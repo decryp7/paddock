@@ -1054,7 +1054,7 @@ job	ui			{
 job	ui			} >> "$GITHUB_ENV"
 job	ui		eslint	npm test
 job	ui		icons	npm test
-job	ui		ui	node ../scripts/publish.mjs --skip-build
+job	ui		ui	../dev packages publish --skip-build
 job	ui		ui	npm run build
 job	ui		ui	npm run build:e2e
 job	ui		ui	npm run i18n:check

@@ -7,6 +7,8 @@
 //   (b) Every member of a Cargo workspace is tested by a workflow step (`-p <name>` in a cargo test/nextest/llvm-cov command,
 //       or a `--workspace` one that does not `--exclude` it, unless the workspace is in `perCrateSteps`), and, in a workspace with cargo-hakari
 //       (`.config/hakari.toml`), depends on the workspace-hack crate.
+import { execFileSync } from 'node:child_process';
+import { join as pathJoin } from 'node:path';
 import { error, warn } from '../finding.mjs';
 
 const TEST_COMMAND = /cargo\s+(?:\+\S+\s+)?(?:test|nextest\s+run|llvm-cov)\b[^\n]*/g;
@@ -43,6 +45,23 @@ export function workspaceTests(command, name) {
   if (!/\s--workspace\b/.test(command)) return false;
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return !new RegExp(`(?:^|\\s)--exclude(?:\\s+|=)${esc}(?=\\s|$)`).test(command);
+}
+
+/**
+ * The members of the crates workspace that no gated nextest command with `--all-features` covers, from the one query that answers it
+ * (`./dev gates crate-coverage --json`, jobs::crate_coverage of paddock-ci-config, ADR 0123 section 6), or `null` when it cannot be asked:
+ * the tree has no developer tool (a fixture), or the tool failed (the reason is the second element, never silently ignored: ER-33).
+ * `ctx.options.crateCoverage` replaces the call in tests.
+ */
+export function crateCoverage(ctx) {
+  if (ctx.options?.crateCoverage) return { names: new Set(ctx.options.crateCoverage), why: null };
+  if (!ctx.exists('tools/paddock-dev/Cargo.toml') || !ctx.exists('dev')) return { names: null, why: null };
+  try {
+    const out = execFileSync(pathJoin(ctx.root, 'dev'), ['gates', 'crate-coverage', '--json', '--root', ctx.root], { cwd: ctx.root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 600_000 });
+    return { names: new Set(JSON.parse(out).gaps.filter((g) => g.noNextest).map((g) => g.member)), why: null };
+  } catch (e) {
+    return { names: null, why: String(e.message).split('\n')[0] };
+  }
 }
 
 const join = (dir, p) => (dir ? `${dir}/${p}` : p);
@@ -83,6 +102,8 @@ export default {
     // (b) workspace members: a CI step, the workspace-hack dependency.
     const commands = ctx.workflows().flatMap((w) => [...w.text.matchAll(TEST_COMMAND)].map((m) => m[0]));
     const perCrate = new Set(ctx.config.perCrateSteps ?? []);
+    const coverage = manifests.includes('crates/Cargo.toml') ? crateCoverage(ctx) : { names: null, why: null };
+    if (coverage.why) out.push(warn('C37', 40, 'crates/Cargo.toml', 1, `the crate-coverage query could not run (${coverage.why}); the members of crates/ are read from the workflow text this time`, 'Run `./dev gates crate-coverage --json` and fix what it prints.'));
     for (const root of manifests) {
       const members = workspaceMembers(ctx.read(root));
       if (!members) continue;
@@ -100,7 +121,9 @@ export default {
         const text = ctx.read(manifest);
         const name = packageName(text);
         if (!name || name === hack) continue;
-        if (!commands.some((c) => namesPackage(c, name) || (wholeWorkspace && workspaceTests(c, name)))) {
+        // crates/ asks the query (one definition of "tested": gated, branch level, --all-features); every other workspace reads the text.
+        const tested = wsDir === 'crates' && coverage.names ? !coverage.names.has(name) : commands.some((c) => namesPackage(c, name) || (wholeWorkspace && workspaceTests(c, name)));
+        if (!tested) {
           out.push(error('C37', 40, manifest, 1, `${name} is a workspace member that no workflow tests`, `Add a CI step for it (\`cargo nextest run -p ${name}\`, as the other members have).`));
         }
         if (hack && !new RegExp(`^${hack.replace(/[-]/g, '\\-')}(?:\\.workspace)?\\s*=`, 'm').test(text ?? '')) {

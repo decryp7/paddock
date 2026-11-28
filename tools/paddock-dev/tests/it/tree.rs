@@ -292,7 +292,7 @@ fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_the
     assert_eq!(names(&run(&["icons/tools/build.mjs"])["apps"]), apps());
     assert_eq!(names(&run(&["conformance/src/checks/C03-icons.mjs"])["apps"]), apps());
     assert_eq!(run(&["conformance/test/core.test.mjs"])["apps"], json!([]));
-    let s = run(&["scripts/publish.mjs"]);
+    let s = run(&["scripts/new-app.mjs"]);
     assert_eq!(
         (s["tools"].clone(), s["ui"].clone(), s["crates"].clone()),
         (json!(true), json!(true), json!(false))
@@ -328,7 +328,7 @@ fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_the
 
 #[test]
 fn graph_scripts_mark_tools_and_ui_never_an_app_and_the_rust_inputs_only_the_rust_builds() {
-    for f in ["scripts/publish.mjs", "scripts/new-app.test.mjs"] {
+    for f in ["scripts/new-app.mjs", "scripts/new-app.test.mjs"] {
         let r = run(&[f]);
         assert_eq!(
             (

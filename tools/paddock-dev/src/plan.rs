@@ -1477,7 +1477,7 @@ mod tests {
 
     #[test]
     fn the_planner_marks_scripts_tools_and_ui_but_no_app_and_rust_inputs_only_the_rust_builds() {
-        for f in ["scripts/publish.mjs", "scripts/new-app.test.mjs"] {
+        for f in ["scripts/new-app.mjs", "scripts/new-app.test.mjs"] {
             let p = plan(&[f]);
             assert_eq!((p["all"].clone(), p["apps"].clone()), (json!(false), json!([])), "{f}");
             assert_eq!(

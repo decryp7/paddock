@@ -1060,7 +1060,7 @@ jobs:
 
       # Whole-workspace steps: one build per feature set instead of one per crate (each `-p X --all-features` resolved its own
       # features and rebuilt the shared dependencies). Every step runs even after another failed; nextest and clippy name
-      # the crate of every failure. scripts/publish.test.mjs and conformance C37 fail when a workspace member is left out.
+      # the crate of every failure. `./dev packages publish` (the crate-coverage query) and conformance C37 fail when a workspace member is left out.
       # A leg with a filter (a rerun of failed tests) runs only the test steps below: its other steps passed in the earlier run.
       # Once per OS: the partitions of the Linux tests (`matrix.part_extra` is "false" on all but the first) do not repeat it.
       - name: Clippy (workspace, every feature)
