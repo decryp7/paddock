@@ -84,6 +84,22 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-11-29: tests never reach the real CI server (fix/tests-never-reach-ci)
+
+One seam (`ci_server::resolve`, plus the transport guard in `wait::CurlOnce`) refuses the real Gitea under a test run; the shared stand-in is
+`paddock_testkit::ci_server::url()`. The whole `tools/paddock-dev` suite (`cargo nextest run`, default profile, 3165 tests before, 3170 after
+with the new ones), through `./dev throttle`, Mac mini, load 6 to 10, Gitea up, one run each:
+
+| Run | wall | result |
+| --- | --- | --- |
+| before (base 76d63f857 + the golden stand-in) | 278.2 s | 3164 passed, 1 failed (C102: the golden listener was not in docs/ipc-endpoints.toml) |
+| after | 262.4 s | 3170 passed |
+
+The new push-plan test without `GITHUB_SERVER_URL`: with the guard off it timed out at 120.0 s (the stop; the plan read the real server and its retrying reader held it, Gitea answering 401 to
+anonymous reads at the time; cause not separated further); with the guard on it ends at 1.9 s with the refusal. Tests found reaching the real server: only
+the three golden plan tests already moved by fix/golden-audit-timeout; no other test in the suite hit the refusal (checked over the full
+output of a run with `--success-output immediate`). Not measured: the suite with Gitea down (it was up for both runs).
+
 ### 2026-11-28: golden plan tests offline (fix/golden-audit-timeout)
 
 Cause of the `member-audits` 120 s stops on `golden::ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main`

@@ -13,6 +13,8 @@
 //!   home and temp folder, a curated `PATH` (ADR 0100, check C123).
 //! - [`git_fixture`]: `template` and `copy_tree`, a git fixture built once per machine and copied per test, so a test of git
 //!   code starts no `git` to set up (ER-20, rule 102).
+//! - [`ci_server`]: `url()`, a loopback stand-in for the CI server that answers an empty run list, for a test of code that reads CI runs
+//!   (code that defaults to the real server refuses under a test run).
 //! - [`golden`]: expected-output files; a difference fails with the first differing line, `PADDOCK_UPDATE_GOLDEN=1`
 //!   rewrites them.
 //! - [`FakeRunner`]: a scripted stand-in for "run an OS command" seams (launchctl, systemctl, reg, ...), recording every call.
@@ -54,6 +56,7 @@ mod broken_server;
 pub mod build_cost;
 pub mod cargo_layout;
 pub mod cases;
+pub mod ci_server;
 pub mod env;
 pub mod exe;
 pub mod git_fixture;
