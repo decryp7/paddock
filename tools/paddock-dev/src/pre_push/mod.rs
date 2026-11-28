@@ -499,17 +499,14 @@ fn command_in(
     let queue_stall = queue_stall(&env);
     let history = GitHistory::new(&work, GIT_TIMEOUT);
     // `explain`: the conformance-tests row reads why the change reaches conformance (plan::reaches_conformance).
-    let req = Request {
-        files: change.files.clone(),
-        all: false,
-        explain: true,
-        root: None,
-        base: None,
-        head: "HEAD".into(),
-    };
+    let req = plan_request(&root, &base, &args.files, &pushed, &change);
     let (graph, plan) = plan_with_graph(&work, &history, &req).map_err(|e| {
-        CliError::failure(format!("The planner could not plan this change: {e}."))
-            .with_hint("Run `./dev plan --files <a,b>` to see the same error.")
+        let hint = if matches!(e, paddock_repo_graph::GraphError::CommittedPath { .. }) {
+            "Commit the uncommitted files (never stash) and run it again, or pass --base for a clean tree."
+        } else {
+            "Run `./dev plan --files <a,b>` to see the same error."
+        };
+        CliError::failure(format!("The planner could not plan this change: {e}")).with_hint(hint)
     })?;
     let mut facts = read_facts(&work, &plan, &env, given.unwrap_or(&real));
     facts.inactive = inactive_apps(&work, &graph.apps, args.all_apps);
@@ -1573,6 +1570,37 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
         notes,
         extra,
     ))
+}
+
+/// The planner's request for this change. Committed changes are planned from their commit range (base mode): files mode compares HEAD
+/// with the working tree, so it cannot read a committed workflow or traced script and used to answer "everything" for any push that
+/// touched one (ER-21, ER-33). A pushed commit is planned as `<merge base>..<pushed commit>`; a person's run on a clean tree as
+/// `<merge base>..HEAD`. Only a list of files the caller gave, or a run with uncommitted or untracked files, plans files.
+fn plan_request(root: &Path, base: &str, files: &[String], pushed: &[String], change: &Change) -> Request {
+    let merge_base = |tip: &str| {
+        git_text(root, &["merge-base", base, tip])
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+    };
+    let range = match pushed.first() {
+        Some(tip) => merge_base(tip).map(|mb| (mb, tip.clone())),
+        None if files.is_empty() && git_text(root, &["status", "--porcelain"]).is_some_and(|t| t.trim().is_empty()) => {
+            merge_base("HEAD").map(|mb| (mb, "HEAD".to_string()))
+        }
+        None => None,
+    };
+    let (files, base, head) = match range {
+        Some((mb, tip)) => (Vec::new(), Some(mb), tip),
+        None => (change.files.clone(), None, "HEAD".into()),
+    };
+    Request {
+        files,
+        all: false,
+        explain: true,
+        root: None,
+        base,
+        head,
+    }
 }
 
 /// What the repository says that the plan does not: the conformance contract's check list, the apps that lint Windows, the CI image.

@@ -3569,6 +3569,46 @@ fn a_given_file_list_has_no_base_and_a_measured_change_has_one() {
     assert_eq!(pushed.base.as_deref(), Some(c1.as_str()));
 }
 
+/// The push's own plan reads COMMITTED changes, so it is asked in base mode (a commit range): files mode compares HEAD with the working
+/// tree, cannot read a committed workflow or traced script, and answered "everything" for any push that touched one (the class of
+/// `fix/overlap-docs-reach`, ER-21). Only a list of files the caller gave, or a person's run with uncommitted files, plans files.
+#[test]
+fn the_pushs_plan_is_asked_from_its_commit_range_never_from_a_committed_file_list() {
+    let r = Repo::new();
+    let c1 = r.commit("a");
+    r.remote("main", &c1);
+    std::fs::create_dir_all(r.root.join(".gitea/workflows")).unwrap();
+    let c2 = r.commit(".gitea/workflows/ci.yml");
+    let change = |files: &[String], pushed: &[String]| super::discover(&r.root, &c1, files, pushed).unwrap().0;
+    let range = |req: &crate::plan::Request| (req.files.clone(), req.base.clone(), req.head.clone());
+
+    let pushed = [c2.clone()];
+    let req = super::plan_request(&r.root, &c1, &[], &pushed, &change(&[], &pushed));
+    assert_eq!(range(&req), (vec![], Some(c1.clone()), c2.clone()), "a pushed commit: its range");
+
+    let req = super::plan_request(&r.root, &c1, &[], &[], &change(&[], &[]));
+    assert_eq!(
+        range(&req),
+        (vec![], Some(c1.clone()), "HEAD".into()),
+        "a person's run on a clean tree: the commits since the base"
+    );
+
+    // Uncommitted files exist: the working tree is part of the change, so its files are planned (and the committed workflow refused).
+    std::fs::write(r.root.join("dirty.txt"), "y\n").unwrap();
+    let c = change(&[], &[]);
+    let req = super::plan_request(&r.root, &c1, &[], &[], &c);
+    assert_eq!(
+        (req.base.clone(), req.files.clone()),
+        (None, c.files.clone()),
+        "a dirty tree: files"
+    );
+    assert!(req.files.contains(&"dirty.txt".to_string()));
+
+    let given = vec!["x.rs".to_string()];
+    let req = super::plan_request(&r.root, &c1, &given, &[], &change(&given, &[]));
+    assert_eq!((req.base, req.files), (None, given), "a list the caller gave stays files");
+}
+
 /// A push that renames or deletes a file measures it (`Change::moved`, git's `-M` through the shared reader): a pushed range, a working
 /// tree with an uncommitted move, and a plain change that only adds or edits say so; a list the caller gave has no base and no answer.
 #[test]
