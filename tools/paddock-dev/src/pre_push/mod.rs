@@ -552,17 +552,13 @@ fn command_in(
         (None, _) => overlap::Overlap::NotAsked,
         (Some(_), None) => overlap::Overlap::Unknown("the change has no base to measure main's side from".into()),
         (Some(since), Some(base)) => {
-            let main_side = Request {
-                files: Vec::new(),
-                all: false,
-                explain: false,
-                root: None,
-                base: Some(since.clone()),
-                head: base.clone(),
+            let (member_side, main_side) = overlap::requests(base, since);
+            let plan_of = |what: &str, req: &Request| {
+                crate::plan::plan_on_graph(&work, &history, req, &graph).map_err(|e| format!("{what} could not be planned: {e}"))
             };
-            match crate::plan::plan_on_graph(&work, &history, &main_side, &graph) {
-                Ok(main_plan) => overlap::of_plans(&plan, &main_plan),
-                Err(e) => overlap::Overlap::Unknown(format!("main's side ({since}..{base}) could not be planned: {e}")),
+            match (plan_of("the member's side", &member_side), plan_of(&format!("main's side ({since}..{base})"), &main_side)) {
+                (Ok(member_plan), Ok(main_plan)) => overlap::of_plans(&member_plan, &main_plan),
+                (Err(e), _) | (_, Err(e)) => overlap::Overlap::Unknown(e),
             }
         }
     };
