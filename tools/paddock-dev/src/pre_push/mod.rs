@@ -556,7 +556,10 @@ fn command_in(
             let plan_of = |what: &str, req: &Request| {
                 crate::plan::plan_on_graph(&work, &history, req, &graph).map_err(|e| format!("{what} could not be planned: {e}"))
             };
-            match (plan_of("the member's side", &member_side), plan_of(&format!("main's side ({since}..{base})"), &main_side)) {
+            match (
+                plan_of("the member's side", &member_side),
+                plan_of(&format!("main's side ({since}..{base})"), &main_side),
+            ) {
                 (Ok(member_plan), Ok(main_plan)) => overlap::of_plans(&member_plan, &main_plan),
                 (Err(e), _) | (_, Err(e)) => overlap::Overlap::Unknown(e),
             }
