@@ -19,6 +19,42 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// A stand-in for the CI server (Gitea) the planner reads the runs of main from on a push to main (`plan_cmd::green_base`): it
+/// answers every request with an empty run list, so the planner finds no green base and plans everything, as it does for a fixture
+/// whose commits no run knows. Without it the plan asked the real server (the default `GITHUB_SERVER_URL`), and while that server was
+/// down the retrying reader held the plan for minutes: both tests passed the 120 s stop with no fixture or planner cost (2026-11-28,
+/// docs/benchmarks.md "golden plan tests offline"; ER-14: a test never reaches a real service). One listener per test process.
+fn offline_server() -> &'static str {
+    use std::io::{Read, Write};
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                    let (mut seen, mut buf) = (Vec::new(), [0u8; 1024]);
+                    while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => seen.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let body = r#"{"workflow_runs":[],"total_count":0}"#;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        url
+    })
+}
+
 fn repo_root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
 }
@@ -281,7 +317,8 @@ fn run_cli(program: &mut TestCommand, root: &Path, case: &Value) -> Value {
     }
     program
         .env("GITHUB_OUTPUT", dir.path().join("out"))
-        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"));
+        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+        .env("GITHUB_SERVER_URL", offline_server());
     for (k, v) in case["env"].as_object().unwrap() {
         let v = v.as_str().unwrap();
         program.env(k, if v == "__HEAD__" { head.as_str() } else { v });
@@ -443,7 +480,8 @@ fn declared_scope(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, St
     }
     program
         .env("GITHUB_OUTPUT", dir.path().join("out"))
-        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"));
+        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+        .env("GITHUB_SERVER_URL", offline_server());
     for (k, v) in env {
         program.env(k, v);
     }
@@ -918,7 +956,8 @@ fn plan_ci_in(root: &Path, env: &[(&str, &str)]) -> (String, String, String, Str
     }
     program
         .env("GITHUB_OUTPUT", dir.path().join("out"))
-        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"));
+        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+        .env("GITHUB_SERVER_URL", offline_server());
     for (k, v) in env {
         program.env(k, v);
     }

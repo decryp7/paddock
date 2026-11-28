@@ -84,6 +84,27 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-11-28: golden plan tests offline (fix/golden-audit-timeout)
+
+Cause of the `member-audits` 120 s stops on `golden::ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main`
+and `golden::a_member_run_narrows_nextest_to_the_reached_packages_and_a_full_run_never_does`: no fixture or planner cost. A `push`
+plan calls `plan_cmd::green_base`, which reads main's CI runs from `GITHUB_SERVER_URL` (default: the real Gitea). The tests did not set it,
+so with Gitea down (API 401, git 500, 2026-11-28) the retrying reader (`wait::Retrying`, READ_HOLD) held the plan: one `plan --ci`
+on a push took 300.7 s wall for 0.3 s CPU (`sample` showed it in `CurlHttp::get_json` sleeping). The fixture build is 0.1 s.
+Fix: the golden tests point `GITHUB_SERVER_URL` at a local stand-in that answers an empty run list (ER-14).
+
+Machine: Mac mini, 1-minute load 6.6 (before) and 5.4 (after), via `./dev throttle`, debug test profile, single run each.
+
+| Test (alone, `golden::` filter) | before (Gitea down) | after |
+| --- | --- | --- |
+| ci_plan_declares_a_scope... | timed out at 120.0 s | 6.4 s |
+| a_member_run_narrows_nextest... | timed out at 120.0 s | 4.9 s |
+| whole `golden::` set (11 tests) | not finishing | 16.6 s |
+
+Not measured: with Gitea up the old tests (one real round trip each, a fraction of a second); the member-audits profile as a whole
+on an idle machine.
+
+
 ### 2026-11-28, the in-test fixture build and the parent's configuration (fix/in-test-build-flags)
 
 - **Commit:** base 9d812f1ba (origin/main), this branch. Question from the test build cost class entry below: the in-test `cargo build` does not get the parent's `--config` rustflags.
