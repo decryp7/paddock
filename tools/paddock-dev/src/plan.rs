@@ -1919,9 +1919,7 @@ mod tests {
             ..request(None)
         };
         let history = Tracked(vec![]);
-        let err = plan_for(d.path(), &history, &req(".gitea/workflows/ci.yml"))
-            .err()
-            .expect("a committed workflow is refused");
+        let err = plan_for(d.path(), &history, &req(".gitea/workflows/ci.yml")).expect_err("a committed workflow is refused");
         assert!(
             matches!(&err, GraphError::CommittedPath { path } if path == ".gitea/workflows/ci.yml"),
             "{err:?}"
