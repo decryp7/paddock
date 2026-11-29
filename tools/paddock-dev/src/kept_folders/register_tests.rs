@@ -1,7 +1,6 @@
 //! The register `docs/kept-folders.toml` through its accessor and the scan that holds the code to it (test code only: nothing in the
 //! tool reads the register at run time, the test is what keeps it true).
 
-use crate::kept_folders::*;
 use std::path::Path;
 
 /// The register, relative to the repository root.
