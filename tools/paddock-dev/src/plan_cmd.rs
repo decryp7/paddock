@@ -182,6 +182,20 @@ pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliErro
         ..req
     };
     let (graph, plan) = plan_with_graph(&root, &history, &req).map_err(|e| fail(e.to_string()))?;
+    // The plain plan answers as the plan job does (user decision 161, 2026-11-29): from the planner `[planner]` names. The rule tables
+    // read no declared input but the markdown ones, so a declared input naming a path another project owns (the publisher's files as an
+    // input of ui's publish dry run) marked nothing here while the graph marked the job. `--compare` keeps both answers.
+    let plan = if compare {
+        plan
+    } else {
+        let planner = crate::repo_inputs::load_planner(&root).map_err(fail)?;
+        if planner.mode == crate::repo_inputs::PlannerMode::Graph {
+            let (world, reached) = graph_reach(&root, &history, &req, &graph).map_err(fail)?;
+            crate::plan_graph::plan(&plan, &reached, &world, &graph, &root, &planner.lint_phases)
+        } else {
+            plan
+        }
+    };
     if compare {
         // The migration net (ADR 0117 §8): the model's answer beside the rule tables', which still decide the plan.
         let world = crate::repo_model::build_world(&root, &history, &graph, req.base.as_ref().map(|_| req.head.as_str())).map_err(fail)?;
