@@ -154,8 +154,14 @@ pub fn line_diff(have: &str, want: &str) -> Vec<String> {
 
 /// `./dev check lists [--check]`.
 pub fn command(root: Option<PathBuf>, check: bool) -> Result<Report, CliError> {
+    command_with(root, check, std::env::var("CI").is_ok_and(|v| v == "true"))
+}
+
+/// [`command`] with its one input from the environment, whether this is a CI run (`CI=true`), passed in (ER-47: a test declares it
+/// instead of depending on the one it inherited).
+pub fn command_with(root: Option<PathBuf>, check: bool, ci: bool) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
-    if !check && std::env::var("CI").is_ok_and(|v| v == "true") {
+    if !check && ci {
         return Err(
             CliError::refused("::error::check lists: CI=true: CI checks the lists (--check) and never rewrites them.")
                 .with_hint(format!("Run `{REGENERATE}` on your machine and commit the result.")),

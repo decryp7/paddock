@@ -173,9 +173,26 @@ fn check_flags_a_stale_list_and_regenerating_fixes_it() {
         std::fs::read_to_string(&readme).unwrap().contains("| C18X |"),
         "--check changes nothing"
     );
-    lists::command(root.clone(), false).unwrap();
+    lists::command_with(root.clone(), false, false).unwrap();
     assert!(std::fs::read_to_string(&readme).unwrap().contains("| C183 |"));
     assert!(lists::command(root, true).is_ok(), "after writing, the lists are current");
+}
+
+/// Writing is refused in a CI run, whatever the environment the test inherited (the input is passed in, ER-47), and refuses before it
+/// touches a file.
+#[test]
+fn writing_is_refused_in_ci_and_changes_nothing() {
+    let d = copy_of_the_lists();
+    let readme = d.path().join(README);
+    let text = std::fs::read_to_string(&readme).unwrap().replace("| C183 |", "| C18X |");
+    std::fs::write(&readme, &text).unwrap();
+    let err = lists::command_with(Some(d.path().to_path_buf()), false, true).expect_err("CI must refuse a rewrite");
+    assert!(err.text().contains("CI=true") && err.text().contains("--check"), "{}", err.text());
+    assert_eq!(std::fs::read_to_string(&readme).unwrap(), text);
+    assert!(
+        lists::command_with(Some(d.path().to_path_buf()), true, true).is_err(),
+        "--check still runs in CI, and finds the stale row"
+    );
 }
 
 /// Missing markers or a contract without `conformance` are errors that name the file, never a silent pass.
