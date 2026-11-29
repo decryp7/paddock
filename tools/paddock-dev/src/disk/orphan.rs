@@ -58,7 +58,7 @@ fn secs(t: SystemTime) -> u64 {
     t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// The newest modification time of `dir`, its entries and the entries of its folders (two levels: a cargo target's `debug/deps` gets a
+/// The newest modification time of `dir`, its entries and the entries of its folders (two levels: a cargo target's `debug/...` gets a
 /// new entry with every build, while the top folder's own time never moves).
 pub fn last_activity(dir: &Path) -> u64 {
     let mtime = |p: &Path| p.symlink_metadata().and_then(|m| m.modified()).map_or(0, secs);
@@ -131,15 +131,15 @@ mod tests {
     /// A folder under a root with `marker` (a file name, or `None`) whose newest entry is `age_days` old.
     fn orphan(root: &Path, name: &str, marker: Option<&str>, age_days: u64) -> PathBuf {
         let dir = root.join(name);
-        std::fs::create_dir_all(dir.join("debug/deps")).unwrap();
+        std::fs::create_dir_all(dir.join("debug/out")).unwrap();
         if let Some(m) = marker {
             std::fs::write(dir.join(m), "x").unwrap();
         }
-        std::fs::write(dir.join("debug/deps/lib.rlib"), vec![0u8; 1000]).unwrap();
+        std::fs::write(dir.join("debug/out/lib.rlib"), vec![0u8; 1000]).unwrap();
         let t = SystemTime::UNIX_EPOCH + Duration::from_secs(NOW - age_days * 86_400);
         for p in [
-            dir.join("debug/deps/lib.rlib"),
-            dir.join("debug/deps"),
+            dir.join("debug/out/lib.rlib"),
+            dir.join("debug/out"),
             dir.join("debug"),
             dir.join(marker.unwrap_or("none")),
             dir.clone(),
@@ -193,7 +193,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let r = roots(&d);
         let dir = orphan(&r[0], "busy-target", Some("CACHEDIR.TAG"), 30);
-        std::fs::write(dir.join("debug/deps/fresh.o"), "x").unwrap();
+        std::fs::write(dir.join("debug/out/fresh.o"), "x").unwrap();
         let now = secs(SystemTime::now());
         assert!(judge(&dir, &r, now, &|| Ok(Vec::new())).is_err(), "a build wrote into it just now");
     }
@@ -203,7 +203,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let r = roots(&d);
         let dir = orphan(&r[0], "held-target", Some("CACHEDIR.TAG"), 30);
-        let held = Ok(vec![dir.join("debug/deps/lib.rlib")]);
+        let held = Ok(vec![dir.join("debug/out/lib.rlib")]);
         assert!(judge(&dir, &r, NOW, &|| held.clone()).unwrap_err().contains("open"));
         let unknown = Err("lsof printed nothing".to_string());
         assert!(judge(&dir, &r, NOW, &|| unknown.clone()).unwrap_err().contains("not known"));

@@ -346,13 +346,13 @@ mod tests {
     /// An unrecorded cargo target whose newest entry is `days` old, under the setup's root.
     fn orphan_target(root: &Path, name: &str, days: u64) -> std::path::PathBuf {
         let dir = root.join(name);
-        std::fs::create_dir_all(dir.join("debug/deps")).unwrap();
+        std::fs::create_dir_all(dir.join("debug/out")).unwrap();
         std::fs::write(dir.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
-        std::fs::write(dir.join("debug/deps/lib.rlib"), vec![0u8; 10_000]).unwrap();
+        std::fs::write(dir.join("debug/out/lib.rlib"), vec![0u8; 10_000]).unwrap();
         let t = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400 + 3600);
         std::fs::File::options()
             .write(true)
-            .open(dir.join("debug/deps/lib.rlib"))
+            .open(dir.join("debug/out/lib.rlib"))
             .unwrap()
             .set_modified(t)
             .unwrap();
@@ -362,7 +362,7 @@ mod tests {
             .unwrap()
             .set_modified(t)
             .unwrap();
-        for d in [dir.join("debug/deps"), dir.join("debug"), dir.clone()] {
+        for d in [dir.join("debug/out"), dir.join("debug"), dir.clone()] {
             crate::disk::test_support::set_folder_time(&d, t);
         }
         dir
