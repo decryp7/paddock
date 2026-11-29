@@ -174,9 +174,13 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   only by CI four times in a day), as heavy rows in parallel with the others and through sccache; Windows tests stay CI's. The register (`NOT_RUN` in
   `pre_push/gates.rs`) names them CI-owned.
   A builder may run its affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main`, never main or `train/*`; playbook ER-9 amendment, user 2026-11-27); locally only the fast static rows run.
-- The member gate (`./dev check --pre-push --member-gate`, run by `./dev merge check --gates`) also runs the full nextest `ci`
-  profile of every touched Cargo workspace (the plan's reached packages, as CI's member run) on the host (`tests <ws>`). Inactive apps
-  are skipped and named. A developer's push skips these rows.
+- **A developer's push runs the touched host tests (user decision 164, 2026-11-29).** `./dev check --pre-push` runs the nextest `ci`
+  profile of every touched Cargo workspace (a changed file of its own, documentation aside) on the host (`tests <ws>`), narrowed to the
+  packages the plan reaches (merge-base..tip), through `ci test-cache run`, so a package with a trusted pass record is not run again
+  and a commit with a pass record does not run its rows again. A docs-only push skips the row with its reason; a plan that names no
+  reach leaves it not measured (ER-33). Reason: four times a branch passed its author's push and failed the train's member gate on a host
+  test the push skipped. The member gate (`./dev merge check --gates`, `--member-gate`) builds the very same row, run on the train's
+  combined tree. Inactive apps are skipped and named. Measured: docs/benchmarks.md, "Host tests in a developer's push".
 - **The train's ER-53 split (user, 2026-11-26).** `./dev check --pre-push --member-gate --set fast` runs every row but the host tests
   (fmt, lockfiles, commit-lint, gates-register, conformance, Clippy, conformance-tests, member-audits) before CI is dispatched; then
   `./dev ci dispatch` prints `run <id>`; `--set slow --cancel-ci-run <id>` runs the host tests beside CI and, on a failure, cancels that
