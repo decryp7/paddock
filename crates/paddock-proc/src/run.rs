@@ -566,7 +566,13 @@ mod tests {
         assert_eq!(told.len(), 1, "told once: {told:?}");
         let (id, running) = told[0].expect("the start time of a child of this test is readable");
         assert!(running, "the program ran when the caller was told: {id:?}");
-        assert!(id.has_ended(), "the timed-out program is gone: {id:?}");
+        // The run returns when the pipes closed and the status arrived; Windows still lists an ended process while any handle to it is
+        // open (the run's own waiter thread drops its `Child` a moment after it reports), so "gone" is awaited on the signal Windows
+        // documents, the process handle (WaitForSingleObject), with a hang guard: never read once, right after the return.
+        assert!(
+            crate::statewait::wait_exited(id, paddock_testkit::HANG_GUARD),
+            "the timed-out program is gone: {id:?}"
+        );
     }
 
     #[test]
@@ -784,9 +790,20 @@ mod tests {
 
     #[test]
     fn an_endless_writer_without_stop_on_cap_is_truncated_until_the_timeout() {
-        let o = run_bounded(
-            child(Mode::Endless),
+        // The timeout ends a child that has already written: the callback runs before the run's timer starts, and returns only
+        // once the child (a re-run of this whole test binary, slow to start on a loaded Windows runner) has put output in the pipe.
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let o = run_bounded_noting(
+            crate::testchild::endless_with_ready_file(&ready),
             Limits::new(Duration::from_millis(800)).max_output(1000),
+            &|_| {
+                paddock_testkit::wait_until_within(
+                    "the endless writer's first output",
+                    paddock_testkit::HANG_GUARD,
+                    || ready.exists(),
+                );
+            },
         )
         .unwrap();
         assert_eq!(o.outcome, Outcome::TimedOut);
