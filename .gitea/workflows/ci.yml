@@ -1473,7 +1473,7 @@ jobs:
           bash conformance/ci/kit.sh build-jobs 1 2>"$blog"
           rc=$?
           cat "$blog" >&2
-          [ "$rc" -eq 0 ] || fail - "building ./dev ended with exit $rc ($(grep -v '^[[:space:]]*$' "$blog" | tail -n 2 | head -c 300 | tr '\n' ' '))." "read the log above for the compiler error; the legs build the tool themselves and fail with the same error."
+          [ "$rc" -eq 0 ] || fail - "building ./dev ended with exit $rc ($(grep -v '^[[:space:]]*$' "$blog" | tail -n 2 | tr '\n' ' ' | cut -c1-300))." "read the log above for the compiler error; the legs build the tool themselves and fail with the same error."
           out=$(./dev --wrapper-hash 2>"$elog")
           rc=$?
           hash=$(printf '%s\n' "$out" | sed -n 1p)
@@ -1481,7 +1481,7 @@ jobs:
           self=$(./dev self hash 2>"$elog")
           rc=$?
           [ "$rc" -eq 0 ] || fail "$hash" "./dev self hash ended with exit $rc for hash $hash ($(head -c 200 "$elog" | tr '\n' ' '))." "read the build output above: it holds the launcher's download or build messages."
-          printf '%s\n' "$self" | grep -q "^embedded $hash\$" || fail "$hash" "the tool reports another hash than the wrapper's $hash ($(printf '%s' "$self" | head -c 100 | tr '\n' ' '))." "the launcher builds the tool again for the legs; compare ./dev --wrapper-hash with ./dev self hash."
+          [ -n "$(printf '%s\n' "$self" | sed -n "/^embedded $hash\$/p")" ] || fail "$hash" "the tool reports another hash than the wrapper's $hash ($(printf '%s' "$self" | tr '\n' ' ' | cut -c1-100))." "the launcher builds the tool again for the legs; compare ./dev --wrapper-hash with ./dev self hash."
           source="host folder"
           line=$(grep -m1 "downloaded paddock-dev $hash" "$blog" 2>/dev/null)
           [ -z "$line" ] || source="downloaded"
