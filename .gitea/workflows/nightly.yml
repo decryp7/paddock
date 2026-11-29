@@ -692,17 +692,6 @@ jobs:
       - uses: ./.gitea/actions/job-isolation
       - name: Sweep the user temp folder
         run: ./dev disk temp --apply --root "$(getconf DARWIN_USER_TEMP_DIR)"
-      # User decision 168 (2026-11-29): once a week, on Sunday's run, `disk clean` also removes the merged and stale recorded build folders and
-      # the orphan build outputs (cargo or node markers, idle 7+ days, open in no process) of this Mac's dev disk, so it stays under 70% (ER-24;
-      # docs/kept-folders.toml, orphan-build-outputs). The dev-targets folder is the machine's own (repository variable PADDOCK_DEV_TARGETS); a
-      # run without it says so and cleans nothing.
-      - name: Weekly disk clean (the dev disk's stale and orphan build folders)
-        env:
-          PADDOCK_DEV_TARGETS: ${{ vars.PADDOCK_DEV_TARGETS }}
-        run: |
-          if [ "$(date +%u)" != 7 ]; then echo "disk clean: runs on Sundays only (weekly)"; exit 0; fi
-          if [ -z "${PADDOCK_DEV_TARGETS:-}" ]; then echo "::warning::disk clean not run: the repository variable PADDOCK_DEV_TARGETS names no dev-targets folder. Next step: set it to this Mac's dev-targets folder."; exit 0; fi
-          ./dev disk clean --apply
       - uses: ./.gitea/actions/job-isolation
         if: always()
         with:
