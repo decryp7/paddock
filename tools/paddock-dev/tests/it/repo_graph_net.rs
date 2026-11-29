@@ -63,9 +63,11 @@ fn probe(
         base: None,
         head: "HEAD".into(),
     };
+    let touched = crate::golden::Touched::new(root, &req.files);
     let plan = plan_on_graph(root, history, &req, graph).unwrap();
     let changed = changed_files(history, &req).unwrap();
     let reached = reach_in(world, root, &req, &changed, graph);
+    drop(touched);
     let c = compare_targets(&plan, &reached, graph, world);
     replay::diffs_of(&c, &changed)
 }

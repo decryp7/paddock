@@ -189,6 +189,13 @@ calls = ["std::net::TcpListener::bind"]
 sites = 1
 
 [[out_of_scope]]
+path = "crates/paddock-testkit/src/ci_server.rs"
+reason = "Test support: a loopback stand-in for the CI server that answers an empty run list, one listener per test process, so a test of a CI reader never reaches the real server (ER-14)."
+owner = "paddock-testkit"
+calls = ["std::net::TcpListener::bind"]
+sites = 1
+
+[[out_of_scope]]
 path = "crates/paddock-testkit/src/broken_server.rs"
 reason = "Test support: a loopback server that breaks on purpose (accepts and never answers, drips, cuts mid-answer) for tests of code that talks to a service; bounded in connections and joined on drop."
 owner = "paddock-testkit"

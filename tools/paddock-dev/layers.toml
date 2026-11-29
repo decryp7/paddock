@@ -15,6 +15,7 @@ name = "core"
 modules = [
     "cargo_target",
     "child_env",
+    "ci_server",
     "curl_config",
     "full_tree",
     "git",
