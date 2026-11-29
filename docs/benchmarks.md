@@ -3694,3 +3694,31 @@ Question: what do the generated check lists cost (user, 2026-11-28, in chat: eac
   lines are written by `build.rs` in one directory listing each (file names only); a cold build of the tool runs it once, and cargo reruns it only when
   `src/check` or `tests/it` change.
 - **Not measured:** a cold build of `./dev` with and without the script, and a Windows or Linux run.
+
+### 2026-11-29, the CI tier on the real server: the first train-like run (feat/dev-launcher-ci-tier, run 9491)
+
+- **Commit:** `train/2026-11-29-dev-binary-trial` (7d649e4ca): ci/dev-prebuild-job, ci/dev-ci-tier-writer and feat/dev-launcher-ci-tier
+  together, plus one throwaway commit that gives the Windows legs' `build-jobs` step a fresh `PADDOCK_DEV_HOME` (so the host's shared tools
+  folder cannot answer and the launcher must ask a store). ci.yml run 9491, a member run (`base` = origin/main 09dd868dd), first run of the
+  tool hash 951e6763. The run was cancelled after the Windows legs had started their own builds (the evidence below was complete).
+- **Machine:** the CI runners; one run, no repeat.
+- **Numbers and facts:**
+
+  | Measure | Value |
+  |---|---|
+  | `dev-tool-prebuild` start / build step / publish step | 3 s / 151 s (`built paddock-dev ... in` about 121 to 150 s) / 8 s |
+  | the step's outcome line | `ready 951e6763... from built`, then `published yes` |
+  | the CI tier after the run | one version `951e6763...`: `paddock-dev-x86_64-pc-windows-msvc.exe` 28,412,928 bytes and its `.sha256` (105 bytes) |
+  | the Windows legs' read (fresh folder), at 82 s + 15 s | main store HTTP 404, then CI tier **HTTP 401** after 0 s; the leg built the tool |
+  | the prebuild's own read after its build | main store 404, CI tier 401 (it had built the tool before the tier held it) |
+
+- **Reading:** the writer works on the real server (the user's bot, secret and organisation): train ref, nothing in either store, binary
+  first and `.sha256` last, 8 s. The reader does not: the 401 is the read token. `BUILD_INPUTS_TOKEN` is, from the member lists (the token's owner is
+  not read), the bot `paddock-ci-reader`, which is a member of `paddock-build-inputs` but not of `paddock-build-ci` (members of the new organisation: its owner and
+  `paddock-ci-bot`). Until that bot can read the new organisation's packages (a user step: a team with read access to packages, or the
+  organisation's visibility), every non-`main` job gets one `::warning::` naming the tier and builds, as the ADR's failure table says.
+  The legs could not be shown downloading: the download from the CI tier is tested against stand-in servers only
+  (`tests/it/wrapper_download.rs`).
+- **The step after the build, confirmed:** with the `./dev` calls taken out the prebuild step took 151 s in this run (run 9484's first
+  version: 391 s); the hash comes from the launcher's own line.
+- **Not measured:** a leg that downloads from the CI tier on the real server (needs the read access above); the cleanup rule's run.
