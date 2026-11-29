@@ -87,6 +87,10 @@ env:
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
   # The ref this run is on: ./dev reads the stage of the approval checks from it (a train or trial ref is the member gate, else landing).
   PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}
+  # The CI tier of ./dev's prebuilt download (ADR 0126, decision 3): the package of binaries that train runs built,
+  # asked after the main store misses. Set on every ref but main and tags (dev-tool.yml and a push to main never read it); a job with
+  # PADDOCK_DEV_DOWNLOAD=0 (a release) never downloads at all. No other workflow names it.
+  PADDOCK_DEV_CI_PACKAGES: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && 'https://dev.decryptology.net/api/packages/paddock-build-ci/generic' || '' }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -1406,6 +1410,106 @@ jobs:
           # The history scan reads origin/main..HEAD.
           fetch-depth: 0
       - uses: ./.gitea/actions/gitleaks
+
+  # The Windows `./dev` built early (ADR 0126, decision 1): this job has no `needs`, so it starts with the plan job
+  # and builds the tool for this tree's hash while the plan runs (72 to 81 s); the Windows legs, which start after the plan, find the
+  # binary in the host's shared tool folder or wait for it at the host build lock (one build, as between the two legs today). No job
+  # `needs` it, it never fails the run (`continue-on-error`, and its script ends 0 with a warning), and a queued or slow one costs the
+  # legs nothing: they build as before. Its first steps are the legs' own, in the same order, and its script runs the step the legs'
+  # `build-jobs` action runs (`kit.sh build-jobs`), so it computes the same hash in the same folder (tools/paddock-dev/tests/it/
+  # dev_prebuild_job.rs holds both). The `build-jobs` action itself is not used: its failure would fail the job, and a step with
+  # `continue-on-error` makes every action it uses report-only in the gate register (C100). The job model reads the job-level
+  # `continue-on-error` as "optional": it needs neither the plan nor its `rerun_jobs`, and no scope line expects it.
+  # Placed second to last, before `quick` (tests/it/tree.rs fixes the first jobs after the plan and the last one): a job with no `needs`
+  # is waiting from the start whatever its place, so the file order does not delay it.
+  # Not on a tag or a release run (they build the tool from source) and not on a push to main (dev-tool.yml publishes for main).
+  dev-tool-prebuild:
+    name: dev-tool-prebuild (windows-latest)
+    if: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && inputs.release != true }}
+    continue-on-error: true
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea
+            conformance
+            scripts
+            tools
+            crates
+          filter: blob:none
+
+      - name: Git bash on PATH (Windows)
+        shell: cmd
+        working-directory: .
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      - name: Build ./dev for this tree's hash (never fails the job)
+        env:
+          # The read token of the prebuilt download, in the one step that runs ./dev; never a tag or a release run (the job's `if`), and
+          # the tag rule of every place that holds the token says so anyway (conformance/test/ci-actions.test.mjs).
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+        run: |
+          # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`kit.sh build-jobs`:
+          # `./dev ci build-jobs`, so the launcher builds the tool in the CI home's shared tools folder under the host build lock), and
+          # says in one line what happened. It never fails the job: any problem is one ::warning:: with the cause and the next step and
+          # exit 0, because the legs build the tool themselves and then show the real compiler error. It never builds twice.
+          # (Inline, not a script file: the repository's tooling is Rust, conformance C173; a test runs this text with stand-ins.)
+          set +e
+          t0=$(date +%s)
+          blog=$(mktemp)
+          elog=$(mktemp)
+          trap 'rm -f "$blog" "$elog"' EXIT
+          fail() { # fail <hash or -> <cause> <next step>
+            echo "::warning::dev-tool-prebuild: $2 Next step: $3"
+            echo "dev-tool-prebuild: failed: $2"
+            [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- dev-tool-prebuild: failed for \`$1\`: $2" >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          bash conformance/ci/kit.sh build-jobs 1 2>"$blog"
+          rc=$?
+          cat "$blog" >&2
+          [ "$rc" -eq 0 ] || fail - "building ./dev ended with exit $rc ($(grep -v '^[[:space:]]*$' "$blog" | tail -n 2 | tr '\n' ' ' | cut -c1-300))." "read the log above for the compiler error; the legs build the tool themselves and fail with the same error."
+          t1=$(date +%s)
+          echo "dev-tool-prebuild: the build step took $((t1 - t0)) s"
+          # The hash and the source are in the launcher's own lines (found, downloaded or built: `paddock-dev <hash>`); only when it
+          # printed none (the tool was already in the host's tools folder) is the wrapper asked, which prints the hash and stops.
+          source="host folder"
+          line=$(grep -m1 "downloaded paddock-dev [0-9a-f]\{40\}" "$blog" 2>/dev/null)
+          [ -z "$line" ] || source="downloaded"
+          built=$(grep -m1 "built paddock-dev [0-9a-f]\{40\} in" "$blog" 2>/dev/null)
+          [ -z "$built" ] || { source="built"; line=$built; }
+          if [ -n "$line" ]; then
+            hash=$(printf '%s' "$line" | sed -n 's/.*paddock-dev \([0-9a-f]\{40\}\).*/\1/p')
+          else
+            out=$(./dev --wrapper-hash 2>"$elog")
+            rc=$?
+            hash=$(printf '%s\n' "$out" | sed -n 1p)
+            [ "$rc" -eq 0 ] && [ -n "$hash" ] || fail - "./dev --wrapper-hash ended with exit $rc and no hash ($(head -c 200 "$elog" | tr '\n' ' '))." "run ./dev --wrapper-hash in this checkout and read its error."
+            echo "dev-tool-prebuild: ./dev --wrapper-hash took $(($(date +%s) - t1)) s"
+          fi
+          echo "dev-tool-prebuild: ready $hash from $source ($(($(date +%s) - t0)) s in this step)"
+          [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- dev-tool-prebuild: ready for \`$hash\` from $source." >>"$GITHUB_STEP_SUMMARY"
+
+      # The CI tier (ADR 0126, decision 2): a train run uploads the tool it now holds, when neither store has it, so a
+      # Windows host whose tool folder lacks the hash downloads it instead of building. The write token of a bot that can write only
+      # paddock-build-ci is in this step's env alone (conformance C141 holds that). The script never fails: every refusal is a warning
+      # and an outcome line, so the step needs no `continue-on-error`.
+      - name: Publish the tool to the CI tier (train runs only; never fails the job)
+        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}
+        env:
+          CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}
+          # `./dev --print-binary` finds the tool the step above left; the tag rule of every step that runs ./dev (never on a tag anyway).
+          PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+        run: bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
 
   # The short Linux checks in one job (user, 2026-11-25): each took under 2 minutes as a job of its own (C99 0.7-0.9, the heavy tool
   # 0.6-1.2, audit 0.9; runs 8226 and 9021), mostly container start, checkout and setup, and each held a Linux lane. The secret scan
