@@ -295,16 +295,18 @@ mod script {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// A stand-in for `./dev` in `dir`: records every call and answers like the launcher.
-    fn stand_in(dir: &Path, hash: &str, self_hash: &str) -> PathBuf {
-        let bin = dir.join("tool-bin");
-        std::fs::write(&bin, b"tool").unwrap();
+    /// A stand-in for `./dev` in `dir`: records every call; `--wrapper-hash` prints `hash`, or fails like a broken checkout.
+    fn stand_in(dir: &Path, hash: &str, fails: bool) -> PathBuf {
         let p = dir.join("dev");
         let log = dir.join("calls.log");
+        let answer = if fails {
+            "echo 'error: not a git repository' >&2; exit 101".to_string()
+        } else {
+            format!("printf '%s\\nclean\\n' '{hash}'")
+        };
         let body = format!(
-            "#!/bin/sh\necho \"$*\" >>'{log}'\ncase \"$*\" in\n  --wrapper-hash) printf '%s\\nclean\\n' '{hash}' ;;\n  'self hash') {self_hash} ;;\n  --print-binary) echo '{bin}' ;;\nesac\n",
-            log = log.display(),
-            bin = bin.display(),
+            "#!/bin/sh\necho \"$*\" >>'{log}'\ncase \"$*\" in\n  --wrapper-hash) {answer} ;;\nesac\n",
+            log = log.display()
         );
         executable(&p, &body);
         p
@@ -355,46 +357,56 @@ mod script {
         o.stdout.lines().last().unwrap_or("").to_string()
     }
 
-    fn ok(hash: &str) -> String {
-        format!("echo 'embedded {hash}'")
-    }
+    const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 
     #[test]
     fn a_tool_that_is_there_ends_zero_with_one_outcome_line_naming_the_hash_and_where_it_came_from() {
         let d = tempfile::tempdir().unwrap();
-        let dev = stand_in(d.path(), "abc123", &ok("abc123"));
-        for (says, from) in [
-            ("", "host folder"),
+        let dev = stand_in(d.path(), HASH, false);
+        for (says, from, asks_wrapper) in [
+            ("", "host folder", true),
             (
-                "dev: downloaded paddock-dev abc123 for x86_64-pc-windows-msvc in 7 s, transport checks passed",
+                &format!("dev: downloaded paddock-dev {HASH} for x86_64-pc-windows-msvc in 7 s, transport checks passed")[..],
                 "downloaded",
+                false,
             ),
-            ("dev: built paddock-dev abc123 in 143 s (not downloaded).", "built"),
+            (
+                &format!("dev: built paddock-dev {HASH} in 143 s (not downloaded).")[..],
+                "built",
+                false,
+            ),
         ] {
             let o = run(&dev, &kit(d.path(), says, 0), d.path());
             assert!(o.status.success(), "{}\n{}", o.stdout, o.stderr);
             assert_eq!(
                 last_line(&o).split(" (").next().unwrap(),
-                format!("dev-tool-prebuild: ready abc123 from {from}"),
+                format!("dev-tool-prebuild: ready {HASH} from {from}"),
                 "{}",
                 o.stdout
             );
             assert!(!o.stdout.contains("::warning::"), "{}", o.stdout);
             assert!(o.calls.contains("kit build-jobs 1"), "the legs' step ran: {}", o.calls);
+            // The launcher's own line names the hash, so the tool is not started again (a ./dev call costs minutes on a busy host).
+            assert_eq!(o.calls.contains("--wrapper-hash"), asks_wrapper, "{from}: {}", o.calls);
+            assert!(
+                !o.calls.contains("self hash"),
+                "the build step already checked the tool: {}",
+                o.calls
+            );
             std::fs::remove_file(d.path().join("calls.log")).unwrap();
         }
         let summary = std::fs::read_to_string(d.path().join("summary.md")).unwrap();
-        assert!(summary.contains("abc123"), "{summary}");
+        assert!(summary.contains(HASH), "{summary}");
     }
 
     #[test]
-    fn a_launcher_that_fails_is_a_warning_with_the_cause_and_the_next_step_never_a_red_job() {
+    fn a_checkout_the_wrapper_cannot_hash_is_a_warning_with_the_cause_and_the_next_step_never_a_red_job() {
         let d = tempfile::tempdir().unwrap();
-        let dev = stand_in(d.path(), "abc123", "echo 'error: cargo build failed' >&2; exit 101");
+        let dev = stand_in(d.path(), HASH, true);
         let o = run(&dev, &kit(d.path(), "", 0), d.path());
         assert!(o.status.success(), "the step never fails the job: {}\n{}", o.stdout, o.stderr);
         assert!(
-            o.stdout.contains("::warning::dev-tool-prebuild:") && o.stdout.contains("exit 101") && o.stdout.contains("abc123"),
+            o.stdout.contains("::warning::dev-tool-prebuild:") && o.stdout.contains("exit 101") && o.stdout.contains("Next step:"),
             "{}",
             o.stdout
         );
@@ -404,7 +416,7 @@ mod script {
     #[test]
     fn a_build_that_fails_is_a_warning_naming_the_error_and_is_not_tried_again() {
         let d = tempfile::tempdir().unwrap();
-        let dev = stand_in(d.path(), "abc123", &ok("abc123"));
+        let dev = stand_in(d.path(), HASH, false);
         let o = run(&dev, &kit(d.path(), "error[E0432]: unresolved import", 1), d.path());
         assert!(o.status.success(), "never fails the job");
         assert!(
@@ -420,19 +432,9 @@ mod script {
             o.calls
         );
         assert!(
-            !o.calls.contains("self hash"),
+            !o.calls.contains("--wrapper-hash"),
             "the tool is not asked after a failed build: {}",
             o.calls
         );
-    }
-
-    #[test]
-    fn a_tool_that_reports_another_hash_is_a_warning() {
-        let d = tempfile::tempdir().unwrap();
-        let dev = stand_in(d.path(), "abc123", &ok("other"));
-        let o = run(&dev, &kit(d.path(), "", 0), d.path());
-        assert!(o.status.success());
-        assert!(o.stdout.contains("::warning::dev-tool-prebuild:"), "{}", o.stdout);
-        assert!(last_line(&o).starts_with("dev-tool-prebuild: failed:"), "{}", last_line(&o));
     }
 }

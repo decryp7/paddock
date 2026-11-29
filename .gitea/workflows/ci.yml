@@ -1474,19 +1474,24 @@ jobs:
           rc=$?
           cat "$blog" >&2
           [ "$rc" -eq 0 ] || fail - "building ./dev ended with exit $rc ($(grep -v '^[[:space:]]*$' "$blog" | tail -n 2 | tr '\n' ' ' | cut -c1-300))." "read the log above for the compiler error; the legs build the tool themselves and fail with the same error."
-          out=$(./dev --wrapper-hash 2>"$elog")
-          rc=$?
-          hash=$(printf '%s\n' "$out" | sed -n 1p)
-          [ "$rc" -eq 0 ] && [ -n "$hash" ] || fail - "./dev --wrapper-hash ended with exit $rc and no hash ($(head -c 200 "$elog" | tr '\n' ' '))." "run ./dev --wrapper-hash in this checkout and read its error."
-          self=$(./dev self hash 2>"$elog")
-          rc=$?
-          [ "$rc" -eq 0 ] || fail "$hash" "./dev self hash ended with exit $rc for hash $hash ($(head -c 200 "$elog" | tr '\n' ' '))." "read the build output above: it holds the launcher's download or build messages."
-          [ -n "$(printf '%s\n' "$self" | sed -n "/^embedded $hash\$/p")" ] || fail "$hash" "the tool reports another hash than the wrapper's $hash ($(printf '%s' "$self" | tr '\n' ' ' | cut -c1-100))." "the launcher builds the tool again for the legs; compare ./dev --wrapper-hash with ./dev self hash."
+          t1=$(date +%s)
+          echo "dev-tool-prebuild: the build step took $((t1 - t0)) s"
+          # The hash and the source are in the launcher's own lines (found, downloaded or built: `paddock-dev <hash>`); only when it
+          # printed none (the tool was already in the host's tools folder) is the wrapper asked, which prints the hash and stops.
           source="host folder"
-          line=$(grep -m1 "downloaded paddock-dev $hash" "$blog" 2>/dev/null)
+          line=$(grep -m1 "downloaded paddock-dev [0-9a-f]\{40\}" "$blog" 2>/dev/null)
           [ -z "$line" ] || source="downloaded"
-          line=$(grep -m1 "built paddock-dev $hash in" "$blog" 2>/dev/null)
-          [ -z "$line" ] || source="built"
+          built=$(grep -m1 "built paddock-dev [0-9a-f]\{40\} in" "$blog" 2>/dev/null)
+          [ -z "$built" ] || { source="built"; line=$built; }
+          if [ -n "$line" ]; then
+            hash=$(printf '%s' "$line" | sed -n 's/.*paddock-dev \([0-9a-f]\{40\}\).*/\1/p')
+          else
+            out=$(./dev --wrapper-hash 2>"$elog")
+            rc=$?
+            hash=$(printf '%s\n' "$out" | sed -n 1p)
+            [ "$rc" -eq 0 ] && [ -n "$hash" ] || fail - "./dev --wrapper-hash ended with exit $rc and no hash ($(head -c 200 "$elog" | tr '\n' ' '))." "run ./dev --wrapper-hash in this checkout and read its error."
+            echo "dev-tool-prebuild: ./dev --wrapper-hash took $(($(date +%s) - t1)) s"
+          fi
           echo "dev-tool-prebuild: ready $hash from $source ($(($(date +%s) - t0)) s in this step)"
           [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- dev-tool-prebuild: ready for \`$hash\` from $source." >>"$GITHUB_STEP_SUMMARY"
 
