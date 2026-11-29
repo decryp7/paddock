@@ -137,8 +137,8 @@ or on a Windows machine outside CI (`PADDOCK_DEV_DOWNLOAD=1`). How often that ha
    again, since it replaces nothing a reader trusts. The reader keeps today's checks: the `.sha256` matches the bytes, and the binary
    reports `embedded <hash>`. No signature: a key would sit with the same CI jobs that can write the store, so it would add nothing to
    the checksum (see Common practice). Revisit if the CI tier ever serves a release (it must not).
-5. **Retention and eviction.** A cleanup rule on `paddock-build-ci`, type generic: keep the 20 most recent versions, remove versions
-   older than 7 days (GitHub's unused-entry rule). That is about 8 hashes a day, so roughly a week. The binary's size is measured in WP-2
+5. **Retention and eviction.** A cleanup rule on `paddock-build-ci`, type generic: keep the 25 most recent versions, remove versions
+   older than 7 days (GitHub's unused-entry rule; set by the user on 2026-11-29). At about 8 hashes a day the count alone keeps about 3 days, and the age rule ends a quiet week. The binary's size is measured in WP-2
    (the Linux binary was 5.4 MB in run 7721). An evicted hash costs one build, never a failure. The host folder keeps its own pruning
    (`prune_cache`).
 6. **Failure behaviour: never blocks, always says why (ER-27, ER-33).**
@@ -155,7 +155,7 @@ or on a Windows machine outside CI (`PADDOCK_DEV_DOWNLOAD=1`). How often that ha
    | Upload 409 with other bytes | not replaced; `::warning::` | the version to delete by hand if it is wrong |
 
    The prebuild's last line, and the job summary, state one outcome: `source kept | main store | ci tier | built in N s | failed: <cause>`
-   and `published yes | already | skipped: <reason> | failed: <cause>`. The job model (ADR 0123) marks the job optional, so a skipped or
+   and `published yes | already | skipped: <reason> | failed: <cause>`. The job model (ADR 0123) marks the job optional (`continue-on-error: true` on the job; a model field `optional`, which `expected_of` and the job-model conventions read), so a skipped or
    cancelled prebuild never makes a run incomplete for `ci verdict`.
 7. **Scope.** Only `x86_64-pc-windows-msvc`. The per-app workflows' Windows legs gain through the same host folder and lock when they run
    at the same time; they get no prebuild job of their own.
