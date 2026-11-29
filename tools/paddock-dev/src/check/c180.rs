@@ -333,10 +333,6 @@ impl Check for C180 {
         Mode::ReportOnly
     }
 
-    fn origin(&self) -> super::Origin {
-        super::Origin::BornInRust
-    }
-
     fn control(&self) -> Control {
         Control {
             files: vec![
