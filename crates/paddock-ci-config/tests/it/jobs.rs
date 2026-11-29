@@ -608,3 +608,24 @@ fn the_producer_is_the_first_tool_cache_use_with_producer_true_directly_or_throu
     assert!(!m.job("a").unwrap().tool_cache_producer);
     assert!(m.job("c").unwrap().tool_cache_producer);
 }
+
+/// A job with `continue-on-error: true` on the job itself is optional (ADR NEW-dev-binary-per-hash): its failure never fails the run
+/// and no scope line expects it. A step's `continue-on-error` does not make the job optional.
+#[test]
+fn a_job_with_continue_on_error_is_optional_and_a_step_with_it_does_not_make_it_so() {
+    let text = "jobs:\n  plan:\n    runs-on: x\n    steps:\n      - run: a\n  early:\n    continue-on-error: true\n    runs-on: x\n    steps:\n      - run: a\n  late:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.crates == 'true' }}\n    runs-on: x\n    steps:\n      - run: a\n        continue-on-error: true\n";
+    let declared = Declared {
+        projects: BTreeMap::from([
+            ("plan".to_string(), vec!["everything".to_string()]),
+            ("early".to_string(), vec!["paddock-dev".to_string()]),
+        ]),
+        ..Declared::default()
+    };
+    let m = model(text, &declared).unwrap_or_else(|p| panic!("models: {p:?}"));
+    assert!(
+        m.job("early").unwrap().optional,
+        "the job-level key makes it optional"
+    );
+    assert!(!m.job("late").unwrap().optional, "a step's key does not");
+    assert!(!m.job("plan").unwrap().optional);
+}

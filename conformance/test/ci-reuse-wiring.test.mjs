@@ -49,6 +49,9 @@ test('a reused ci.yml run is declared by the planner: PLAN_REUSE reaches `./dev 
   assert.ok(jobs.length >= 8, `the jobs of ci.yml were read (${jobs.length})`);
   for (const j of jobs) {
     const body = jobText(ci, j);
+    // An optional job (`continue-on-error: true` on the job) reads no plan output: the early build of ./dev, which never runs on main
+    // (a reused run is a push to main) and needs no plan (ADR NEW-dev-binary-per-hash).
+    if (/^ {4}continue-on-error: true$/m.test(body) && !/^ {4}needs:/m.test(body)) continue;
     assert.match(body, /rerun_jobs \|\| '\[/, `${j}: its if reads rerun_jobs, so an empty list ends it`);
   }
 });

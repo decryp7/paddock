@@ -1751,8 +1751,16 @@ test('every job that runs check-temp-leaks gets its temp and socket folders firs
 test('every job on a macOS or Windows host gets the job temp folder (job-isolation acquire or job-tmpdir), and only job-tmpdir.sh sets TMPDIR', () => {
   // Exempt, with the reason: a job that checks nothing out and writes no file.
   const exempt = new Map([['debrief-runner-check.yml:host', 'prints the host tools\' versions; no checkout, no files']]);
+  // Exempt, with the reason, though it checks out: the optional early build of ./dev (ADR NEW-dev-binary-per-hash). It builds the tool in
+  // the CI home's shared tools folder, as the legs' own `build-jobs` step does before their job-isolation, and takes no slot (a slot held
+  // for the build would be one the legs may need). It must stay an optional job (`continue-on-error: true` on the job).
+  const optionalHostJobs = new Map([['ci.yml:dev-tool-prebuild', 'builds ./dev in the shared tools folder before any slot; the legs do the same in build-jobs']]);
+  for (const where of optionalHostJobs.keys()) {
+    const j = jobsWithHost().find((x) => x.where === where);
+    assert.ok(j && /^ {4}continue-on-error: true$/m.test(j.job.text), `${where}: still an optional job`);
+  }
   for (const { job, kind, where } of jobsWithHost()) {
-    if (kind !== 'host' || exempt.has(where)) continue;
+    if (kind !== 'host' || exempt.has(where) || optionalHostJobs.has(where)) continue;
     assert.ok(setsJobTemp(job.text), `${where}: runs on a host without its own TMPDIR (the runner user's temp folder is local runs' too)`);
   }
   for (const where of exempt.keys()) assert.ok(jobsWithHost().some((j) => j.where === where && !j.job.text.includes('actions/checkout')), `${where}: still exempt (no checkout)`);
@@ -2591,7 +2599,9 @@ test('a workflow that runs runner-wait runs it in a first job that every macOS o
       return acc;
     };
     for (const [id, j] of Object.entries(jobs)) {
-      if (waiters.includes(id) || !single(j)) continue;
+      // An optional job (`continue-on-error: true` on the job) starts with the plan job on purpose: the early build of ./dev
+      // (ADR NEW-dev-binary-per-hash). It is one build the Windows legs would make anyway, and nothing waits for it.
+      if (waiters.includes(id) || !single(j) || j['continue-on-error'] === true) continue;
       const up = upstream(id);
       assert.ok(waiters.some((w) => up.has(w)), `${f}: job ${id} runs on macOS or Windows but does not need ${waiters.join(' or ')} (the runner-wait job)`);
     }
