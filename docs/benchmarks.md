@@ -108,6 +108,40 @@ uses it, results in
   60 s) instead of the whole build. Expected saving on the run's wall time: about 70 to 80 s per first run of a tool hash. Not measured
   yet: ADR NEW-dev-binary-per-hash WP-1 records the real figure here.
 
+### 2026-11-29, the Windows `./dev` built early by the `dev-tool-prebuild` job: the legs' wait (ci/dev-prebuild-job, trial run 9484)
+
+- **Commit:** the trial of `ci/dev-prebuild-job` (97847a0c3) merged onto origin/main 1633f84cd, one run (`./dev ci dispatch ci.yml --trial`),
+  ci.yml run 9484 on `trial/ci/dev-prebuild-job`. A first run of a tool hash (the branch changes `tools/paddock-dev`), so nothing was in the
+  host's tools folder and neither store had it. Job times from the Gitea API (`/actions/runs/<id>/jobs`, 1 s resolution), the same reading as
+  the entry above.
+- **Machine:** the CI runners (plan on d-gtr9, the Windows runner with capacity 3, the Mac runner). One run, no repeat: a measurement of one
+  shape, not a distribution. The Dyno release run 9482 held the Windows and Mac runners until the trial was dispatched.
+- **Numbers (seconds from the plan job's start):**
+
+  | Measure | 9412 and 9403 (before) | 9484 (after) |
+  |---|---|---|
+  | `dev-tool-prebuild` starts, builds `./dev` (`built paddock-dev ... in N s`) | not there | 1, built in 121 s |
+  | Plan job ends | 81, 72 | 70 |
+  | Windows legs start | 83, 80 | 77, 78 |
+  | `build-jobs` step in the `paddock-dev` leg (the wait for the tool) | 161 s | 54 s |
+  | `build-jobs` step in the `crate` leg | 160 s | 49 s |
+  | Windows legs end (`paddock-dev`, `crate`) | 770, 760 and 717, 727 | 556, 301 |
+  | Last job that is not on Windows ends | 664, 644 | 600 (`paddock-dev (macos-latest)`) |
+  | Windows ahead of every other job | 96 to 106 and 73 to 83 | behind it by 44 and 299 |
+
+- **Reading:** the legs' wait for the tool fell from 160 s to 49 to 54 s (about 106 to 111 s each): they meet the prebuild's one build at
+  the host's build lock instead of making their own. In this run the Windows legs are no longer the critical path. The run is not the same
+  shape as 9412 and 9403: a trial is a member run with narrowed tests (`os-scoped` and the plan's reach), so the wall times above show the
+  move of the legs, not the saving of a full run. The expected saving in the entry above (70 to 80 s per first run of a hash) is the
+  overlap with the plan job; this run shows 106 to 111 s on the `build-jobs` step, 49 to 54 s of which is still the wait for the build that
+  began at the start.
+- **A cost the first version had:** the prebuild step ended at 391 s although the build was done at about 130 s: the two `./dev` calls it
+  made after the build (`--wrapper-hash`, `self hash`) took 263 s on the busy host (not explained: not measured which call, or why), and
+  held a Windows slot for 423 s. The step now reads the hash from the launcher's own line and calls `./dev` again only when the tool was
+  already in the host's folder, and prints the duration of each phase; that version was not run on the Windows host (the trial is one run).
+- **Not measured:** the `cargo build --timings` of the Windows build (option g of the ADR: which crates recompile) is not recorded: it needs a
+  Windows run of its own, and the ADR's step for it was not built. The CI tier (work packages 2 and 3) is not in this run.
+
 ### 2026-11-29: tests never reach the real CI server (fix/tests-never-reach-ci)
 
 One seam (`ci_server::resolve`, plus the transport guard in `wait::CurlOnce`) refuses the real Gitea under a test run; the shared stand-in is
