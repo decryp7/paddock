@@ -2110,23 +2110,98 @@ mod known_commit {
         assert!(gates.ran.lock().unwrap().is_empty());
     }
 
+    /// The ids of the rows the executor started in a run of `stdin`, and the report.
+    fn rows_run(stdin: &str, r: &Path) -> (Vec<String>, paddock_cli::Report) {
+        let gates = standin_dev();
+        let rep = command_in(
+            &PrePushArgs {
+                root: Some(r.to_path_buf()),
+                ..args()
+            },
+            r,
+            stdin,
+            &fake(None, Err("x")),
+            crate::local_sccache::Lazy::off(),
+            Some(&gates),
+        )
+        .unwrap();
+        let ran = gates.ran.lock().unwrap().clone();
+        (ran, rep)
+    }
+
+    /// User decision 171 (2026-11-29): a push to a scratch ref (`sync/*`, `trial/sync/*`) runs the fast rows only; a normal branch
+    /// still runs the slow ones. Both pushes are of the same commit, so the rows differ by the shape alone.
     #[test]
-    fn only_lines_that_all_delete_make_a_delete_only_push() {
-        let z = "0".repeat(40);
-        let sha = "a".repeat(40);
-        assert_eq!(
-            super::super::delete_only_refs(&format!("(delete) {z} refs/heads/x {sha}\n")),
-            Some(vec!["refs/heads/x".to_string()])
+    fn a_scratch_push_runs_only_the_fast_rows_and_a_branch_push_the_slow_ones_too() {
+        use super::super::push_shape::skipped_row;
+        let (_d, r, _one, two) = repo();
+        let zero = "0".repeat(40);
+        let to = |remote_ref: &str| format!("refs/heads/x {two} {remote_ref} {zero}\n");
+        let (branch_ran, _) = rows_run(&to("refs/heads/feat/x"), &r);
+        let slow_in_branch: Vec<&String> = branch_ran.iter().filter(|id| skipped_row(id)).collect();
+        assert!(
+            !slow_in_branch.is_empty(),
+            "positive control: a branch push runs a slow row here, or this test sees nothing: {branch_ran:?}"
         );
-        for not in [
-            String::new(),
-            "\n".to_string(),
-            format!("refs/heads/x {sha} refs/heads/x {z}\n"),
-            format!("(delete) {z} refs/heads/x {sha}\nrefs/heads/y {sha} refs/heads/y {z}\n"),
-            format!("(delete) {z} refs/heads/x\n"),
-        ] {
-            assert_eq!(super::super::delete_only_refs(&not), None, "{not:?}");
+        for scratch in ["refs/heads/sync/feat/x/abcdef123", "refs/heads/trial/sync/feat/x/abcdef123"] {
+            let (ran, rep) = rows_run(&to(scratch), &r);
+            assert!(ran.iter().all(|id| !skipped_row(id)), "{scratch}: {ran:?}");
+            assert!(ran.contains(&"gates-register".to_string()), "the fast rows still run: {ran:?}");
+            let rows = rep.data["gates"].as_array().unwrap();
+            for id in &slow_in_branch {
+                let row = rows
+                    .iter()
+                    .find(|g| g["id"] == id.as_str())
+                    .unwrap_or_else(|| panic!("{id} is in the table: {rep:?}"));
+                assert_eq!(row["verdict"], "skipped", "{id} is skipped, never a pass: {row}");
+            }
         }
+    }
+
+    /// A scratch run skipped rows, so it is not a complete pass and leaves no pass record (the table's `leaves_record` is tested
+    /// with its positive control in push_shape.rs; these fixtures never reach a green run, so here only the absence is checked).
+    #[test]
+    fn a_scratch_push_leaves_no_pass_record() {
+        let (_d, r, _one, two) = repo();
+        let zero = "0".repeat(40);
+        let (_, rep) = rows_run(&format!("refs/heads/x {two} refs/heads/sync/feat/x/abcdef123 {zero}\n"), &r);
+        assert!(rep.text.contains("leaves no pass record"), "{}", rep.text);
+        assert!(!state(&r).join("records").join(format!("{two}.json")).exists());
+    }
+
+    /// A push to main still runs every row and goes through the guard first.
+    #[test]
+    fn a_main_push_still_runs_every_row_after_the_guard() {
+        use super::super::push_shape::skipped_row;
+        let (_d, r, one, two) = repo();
+        let mut l = fake(None, Err("x"));
+        l.landing = Landing::Landable;
+        let gates = standin_dev();
+        let a = PrePushArgs {
+            root: Some(r.clone()),
+            ..args()
+        };
+        let rep = command_in(
+            &a,
+            &r,
+            &format!("refs/heads/x {two} refs/heads/main {one}\n"),
+            &l,
+            crate::local_sccache::Lazy::off(),
+            Some(&gates),
+        )
+        .unwrap();
+        assert!(
+            l.asked.borrow().iter().any(|q| q.starts_with("landing ")),
+            "the guard asked: {:?}",
+            l.asked.borrow()
+        );
+        let (branch_ran, _) = rows_run(&format!("refs/heads/x {two} refs/heads/feat/x {}\n", "0".repeat(40)), &r);
+        let ran = gates.ran.lock().unwrap().clone();
+        assert!(rep.data["verdict"] != "known_commit", "{rep:?}");
+        assert!(
+            ran.iter().any(|id| skipped_row(id)) && ran.len() >= branch_ran.len(),
+            "{ran:?} vs {branch_ran:?}"
+        );
     }
 
     /// The executor of the gates with a stand-in for this program: in a test process the real one is the test harness, which the
@@ -2644,28 +2719,24 @@ fn a_tracking_upstream_wins_only_a_tie() {
 
 #[test]
 fn a_push_of_only_reservation_refs_has_nothing_to_check() {
+    use super::push_shape::{Shape, classify};
     let zero = "0".repeat(40);
-    let paddock = format!("refs/paddock/check-ids/C9 aaa refs/paddock/check-ids/C9 {zero}\n");
+    let paddock = format!("refs/heads/x aaa refs/paddock/check-ids/C9 {zero}\n");
     let blob = |sha: &str| sha == "aaa";
-    assert!(super::only_reservation_refs(&paddock, &blob));
+    assert_eq!(classify(&paddock, &blob), Shape::Reservation);
     let deletion = format!("(delete) {zero} refs/paddock/check-ids/C9 aaa\n");
-    assert!(super::only_reservation_refs(&deletion, &blob), "a deletion is a reservation push");
+    assert_eq!(classify(&deletion, &blob), Shape::Reservation, "a deletion is a reservation push");
     let mixed = format!("{paddock}refs/heads/a bbb refs/heads/a {zero}\n");
-    assert!(
-        !super::only_reservation_refs(&mixed, &blob),
-        "a branch in the same push is still checked"
-    );
-    assert!(!super::only_reservation_refs("", &blob), "no lines is not a reservation push");
-    let commit = format!("refs/paddock/check-ids/C9 ccc refs/paddock/check-ids/C9 {zero}\n");
-    assert!(
-        !super::only_reservation_refs(&commit, &blob),
+    assert_eq!(classify(&mixed, &blob), Shape::Branch, "a branch in the same push is still checked");
+    assert_eq!(classify("", &blob), Shape::Branch, "no lines is the full gate");
+    let commit = format!("refs/heads/x ccc refs/paddock/check-ids/C9 {zero}\n");
+    assert_eq!(
+        classify(&commit, &blob),
+        Shape::Branch,
         "a commit under check-ids goes through the gates"
     );
-    let other = format!("refs/paddock/x aaa refs/paddock/x {zero}\n");
-    assert!(
-        !super::only_reservation_refs(&other, &blob),
-        "only refs/paddock/check-ids/ is exempt"
-    );
+    let other = format!("refs/heads/x aaa refs/paddock/x {zero}\n");
+    assert_eq!(classify(&other, &blob), Shape::Branch, "only refs/paddock/check-ids/ is exempt");
 }
 
 #[test]

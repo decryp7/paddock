@@ -46,6 +46,7 @@ pub mod landing_held;
 pub mod main_guard;
 pub mod outcome;
 pub mod overlap;
+pub mod push_shape;
 pub mod reuse;
 pub mod row_timings;
 pub mod train_split;
@@ -366,32 +367,33 @@ fn command_in(
     wrapper: crate::local_sccache::Lazy,
     given: Option<&dyn exec::Exec>,
 ) -> Result<Report, CliError> {
-    if args.refs_from_stdin
-        && only_reservation_refs(stdin, &|sha| {
+    // What the push is decides what runs (push_shape.rs: one table). A person's run, with no stdin, is the full gate.
+    let shape = if args.refs_from_stdin {
+        push_shape::classify(stdin, &|sha| {
             git_text(root, &["cat-file", "-t", sha]).is_some_and(|t| t.trim() == "blob")
         })
-    {
-        return Ok(Report::new(
-            json!({"gates": [], "changed": 0, "outcome": outcome::reservation_push().json()}),
-            "pre-push: the push only creates or deletes refs under refs/paddock/check-ids/ that hold a blob (check-id reservations, no commit); nothing to check."
-                .to_string(),
-        ));
-    }
-    // The guard also refuses a delete of main, so it runs before the delete-only shortcut below (ER-33).
-    // A push to main lands only a landing-held fast-forward: before any gate, known commit or checkout (ER-49, ER-33).
-    if args.refs_from_stdin
+    } else {
+        push_shape::Shape::Branch
+    };
+    let rule = shape.rule();
+    // A push to main lands only a landing-held fast-forward (a delete of it is refused): before any gate, known commit or checkout (ER-49, ER-33).
+    if rule.main_guard
         && let Some((exit, line)) = main_guard::check(root, stdin, look)
     {
         return Ok(Report::new(json!({"gates": [], "changed": 0, "main_guard": "refused"}), line).with_exit(exit));
     }
-    // A delete sends no commit: there is no code to check (user, 2026-11-29; the full gate took about 5 minutes on `git push --delete`).
-    if args.refs_from_stdin
-        && let Some(refs) = delete_only_refs(stdin)
-    {
-        return Ok(Report::new(
-            json!({"gates": [], "changed": 0, "outcome": outcome::delete_only_push().json()}),
-            format!("pre-push: deleting {}, nothing to check.", refs.join(", ")),
-        ));
+    if !rule.gate {
+        return Ok(match &shape {
+            push_shape::Shape::DeleteOnly(refs) => Report::new(
+                json!({"gates": [], "changed": 0, "outcome": outcome::delete_only_push().json()}),
+                format!("pre-push: deleting {}, nothing to check.", refs.join(", ")),
+            ),
+            _ => Report::new(
+                json!({"gates": [], "changed": 0, "outcome": outcome::reservation_push().json()}),
+                "pre-push: the push only creates or deletes refs under refs/paddock/check-ids/ that hold a blob (check-id reservations, no commit); nothing to check."
+                    .to_string(),
+            ),
+        });
     }
     let look = &OnceLookups {
         inner: look,
@@ -594,6 +596,14 @@ fn command_in(
     let mut planned = gates::plan_gates(&plan, &change, &facts);
     planned = select_rows(planned, &args.only)?;
     planned = train_split::select(planned, args.set);
+    // A scratch push leaves the slow rows to the train's member gate (push_shape.rs, user decision 171); the table says so.
+    let mut left_out = 0;
+    if rule.skip_slow {
+        (planned, left_out) = push_shape::skip_for_scratch(planned);
+        notes.push(format!(
+            "scratch ref push: {left_out} slow row(s) (member-audits, the host tests) are left to the train's member gate (user decision 171, 2026-11-29); this run leaves no pass record"
+        ));
+    }
     notes.extend(
         planned
             .iter()
@@ -712,9 +722,9 @@ fn command_in(
     );
     report.data["outcome"] = run_outcome.json();
     report.data["outcomes"] = shared.json();
-    if let Some(sha) =
-        checked.filter(|_| known::recordable(args, accept.len(), extra.len(), report.exit) && outcome::leaves_record(&run_outcome))
-    {
+    if let Some(sha) = checked.filter(|_| {
+        known::recordable(args, accept.len(), extra.len(), report.exit) && rule.leaves_record() && outcome::leaves_record(&run_outcome)
+    }) {
         let passed: Vec<String> = rows
             .iter()
             .filter(|(_, v)| v.kind() == Kind::Passed)
@@ -1183,38 +1193,6 @@ fn nearest_base(
             format!("{notes}no commit of {tracking_of} that the pushed commit contains is usable ({took})"),
         ),
     }
-}
-
-/// True when git's pre-push lines all create or delete a ref under `refs/paddock/check-ids/` and every created one holds a blob
-/// (`./dev check new-id --reserve` pushes a blob there; `is_blob` asks git for the object's type). A commit pushed to such a ref,
-/// or any other ref, goes through the gates (ER-39).
-pub fn only_reservation_refs(input: &str, is_blob: &dyn Fn(&str) -> bool) -> bool {
-    let mut any = false;
-    for l in input.lines().filter(|l| !l.trim().is_empty()) {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        let [_, sha, remote_ref, _] = f[..] else { return false };
-        let deletion = sha.chars().all(|c| c == '0');
-        if !remote_ref.starts_with("refs/paddock/check-ids/") || !(deletion || is_blob(sha)) {
-            return false;
-        }
-        any = true;
-    }
-    any
-}
-
-/// The remote refs of a push that only deletes (every line has git's all-zero local sha), or `None` when any line sends a commit, is not
-/// one of git's four-field lines or there is no line: a line this cannot read is checked by the full gate (fail closed, ER-33).
-pub fn delete_only_refs(input: &str) -> Option<Vec<String>> {
-    let mut refs = Vec::new();
-    for l in input.lines().filter(|l| !l.trim().is_empty()) {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        let [_, sha, remote_ref, _] = f[..] else { return None };
-        if !sha.chars().all(|c| c == '0') {
-            return None;
-        }
-        refs.push(remote_ref.to_string());
-    }
-    (!refs.is_empty()).then_some(refs)
 }
 
 /// The commits a push sends, from git's pre-push input: the local sha of every ref that is not a deletion.
