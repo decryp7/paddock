@@ -71,6 +71,7 @@ register_checks! {
     c181::C181,
     c182::C182,
     c183::C183,
+    c184::C184,
 }
 
 use config::Config;
