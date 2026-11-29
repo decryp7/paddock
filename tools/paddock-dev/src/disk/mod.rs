@@ -15,6 +15,7 @@ pub mod clean;
 pub mod config;
 pub mod index;
 pub mod measure;
+pub mod orphan;
 pub mod record;
 pub mod report;
 pub mod scan;

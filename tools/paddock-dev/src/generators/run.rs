@@ -190,31 +190,34 @@ impl Real {
         self
     }
 
-    /// The worktree's identity in a folder name: its folder name and an FNV-1a hash of its resolved path, so two worktrees (even of
-    /// the same name in different places) never share a build folder and one worktree always gets the same one.
-    fn worktree_key(&self) -> String {
-        let path = paddock_env::winpath::real(&self.root).unwrap_or_else(|_| self.root.clone());
-        let hash = path
-            .to_string_lossy()
-            .bytes()
-            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-        let name: String = path
-            .file_name()
-            .map(|n| {
-                n.to_string_lossy()
-                    .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                    .collect()
-            })
-            .unwrap_or_default();
-        format!("{name}-{:08x}", hash & 0xffff_ffff)
-    }
-
     /// The kept build folder of a workspace: `<root>/gen-check/<worktree>/<workspace>`, one per worktree (ER-51, AGENTS.md "Build
     /// folders": a folder shared by trees of different ages lets cargo's mtime check skip a build.rs, train ai), where the root is `PADDOCK_DEV_TARGET_DIR`, else the
     /// first of `./dev disk`'s configured roots that exists. Never inside the checkout and never under `$HOME` (ER-14: the
     /// internal disk), and never on d8 unless that is what is configured.
     pub fn target_dir(&self, workspace: &str) -> Result<PathBuf, String> {
+        let base = self.build_root()?;
+        let slug: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let key_dir = base.join("gen-check").join(crate::kept_folders::worktree_key(&self.root));
+        let dir = key_dir.join(if slug == "-" { "root".to_string() } else { slug });
+        if dir.starts_with(&self.root) {
+            return Err(format!(
+                "the build folder {} is inside the checkout; point PADDOCK_DEV_TARGET_DIR outside it",
+                dir.display()
+            ));
+        }
+        // The owner record of the worktree's folder names the worktree it serves: `./dev worktree drop` removes the folder with it and
+        // `./dev disk clean` finds it once the worktree is gone (crate::kept_folders; `docs/kept-folders.toml`, entry `gen-check`).
+        crate::kept_folders::record_owner(&key_dir, "dev:gen-check", &self.root)
+            .map_err(|e| format!("cannot record the owner of the build folder {}: {e}", key_dir.display()))?;
+        if !dir.exists() {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make the build folder {}: {e}", dir.display()))?;
+        }
+        Ok(dir)
+    }
+
+    /// The root the kept build folders live under: `PADDOCK_DEV_TARGET_DIR`, else the first of `./dev disk`'s configured roots that
+    /// exists; refused under `$HOME` (ER-14).
+    fn build_root(&self) -> Result<PathBuf, String> {
         let configured = self.env.get("PADDOCK_DEV_TARGET_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
         let base = configured
             .or_else(|| self.default_roots.iter().find(|r| r.is_dir()).cloned())
@@ -228,26 +231,7 @@ impl Real {
                 home.display()
             ));
         }
-        let slug: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let dir = base
-            .join("gen-check")
-            .join(self.worktree_key())
-            .join(if slug == "-" { "root".to_string() } else { slug });
-        if dir.starts_with(&self.root) {
-            return Err(format!(
-                "the build folder {} is inside the checkout; point PADDOCK_DEV_TARGET_DIR outside it",
-                dir.display()
-            ));
-        }
-        if !dir.exists() {
-            std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make the build folder {}: {e}", dir.display()))?;
-            // The owner record lets `./dev disk` and `safe_remove` know the folder is a build folder of ours.
-            let _ = crate::disk::record::write(
-                &dir,
-                &crate::disk::record::Record::new(crate::disk::record::Kind::Build, "dev:gen-check"),
-            );
-        }
-        Ok(dir)
+        Ok(base)
     }
 }
 
@@ -290,7 +274,7 @@ impl Runner for Real {
         if spec.heavy {
             // The same resolver as the push gate; a heavy built from the tree goes into the configured root, not the checkout.
             let mut env = self.env.clone();
-            if let Some(root) = target.parent().and_then(Path::parent) {
+            if let Ok(root) = self.build_root() {
                 env.entry("PADDOCK_DEV_TARGET_DIR".into())
                     .or_insert_with(|| root.display().to_string());
             }

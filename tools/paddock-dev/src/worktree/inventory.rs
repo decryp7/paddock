@@ -258,11 +258,12 @@ pub fn clean(repo: &Repo, base: &str, dry_run: bool) -> Result<Report, CliError>
             continue;
         }
         if dry_run {
+            let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true);
             text.push_str(&format!(
-                "would remove {k}{}\n",
+                "would remove {k}{}{kept_text}\n",
                 r.info.branch.as_ref().map_or(String::new(), |b| format!(", branch {b}"))
             ));
-            removed.push(json!({"path": k, "branch": r.info.branch, "dry_run": true}));
+            removed.push(json!({"path": k, "branch": r.info.branch, "dry_run": true, "evicted": kept_data}));
             continue;
         }
         // No --force: git refuses what is modified, and a locked worktree was already kept above.
@@ -273,6 +274,7 @@ pub fn clean(repo: &Repo, base: &str, dry_run: bool) -> Result<Report, CliError>
             continue;
         }
         let _ = store.update(|m| m.remove(&k));
+        let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false);
         let mut branch_note = String::new();
         if let Some(b) = &r.info.branch {
             // The tip is an ancestor of the base, so no commit is lost; naming the snapshot head makes git refuse if the
@@ -282,8 +284,8 @@ pub fn clean(repo: &Repo, base: &str, dry_run: bool) -> Result<Report, CliError>
                 Err(e) => branch_note = format!(", branch {b} kept ({})", e.stderr.trim()),
             }
         }
-        text.push_str(&format!("removed {k}{branch_note}\n"));
-        removed.push(json!({"path": k, "branch": r.info.branch}));
+        text.push_str(&format!("removed {k}{branch_note}{kept_text}\n"));
+        removed.push(json!({"path": k, "branch": r.info.branch, "evicted": kept_data}));
     }
     Ok(Report::new(
         json!({"base": base, "dry_run": dry_run, "removed": removed, "kept": kept}),

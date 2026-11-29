@@ -1,6 +1,7 @@
 //! add, claim, reassign, release and drop: ADR 0083 §1 and R8's worktree cases.
 use super::Fixture;
 use paddock_testkit::{Actions, Case};
+use std::path::Path;
 
 fn p(path: &std::path::Path) -> &str {
     path.to_str().unwrap()
@@ -607,6 +608,42 @@ fn drop_removes_the_owners_clean_review_copy_with_its_lock_and_entry() {
     assert!(!path.exists());
     assert!(!fx.porcelain().contains(p(&path)));
     assert_eq!(fx.owner_of(&path), None);
+}
+
+#[test]
+fn drop_removes_the_build_folders_recorded_for_that_worktree_and_no_others() {
+    use paddock_dev::disk::record::{self, Kind, Record};
+    let fx = Fixture::new();
+    let path = add_copy(&fx, "copy", "agent-R");
+    let other = add_copy(&fx, "other", "agent-R");
+    // The dev-targets folder is the parent of the worktree root: the fixture's own folder.
+    let record_for = |rel: &str, wt: Option<&Path>| {
+        let dir = fx.root.join(rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("artifact"), vec![1u8; 8192]).unwrap();
+        if let Some(wt) = wt {
+            let mut r = Record::new(Kind::Build, "dev:gen-check");
+            r.link = wt.display().to_string();
+            record::write(&dir, &r).unwrap();
+        }
+        dir
+    };
+    let mine = record_for("gen-check/copy-aaaa", Some(&path));
+    let mine_top = record_for("copy-crates-target", Some(&path));
+    let theirs = record_for("gen-check/other-bbbb", Some(&other));
+    let unrecorded = record_for("copy-unrecorded", None);
+    let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-R"]);
+    assert_eq!(r.code, 0, "{} {}", r.json, r.err);
+    assert!(!path.exists());
+    assert!(
+        !mine.exists() && !mine_top.exists(),
+        "the dropped worktree's own folders go: {}",
+        r.json
+    );
+    assert!(theirs.exists(), "another worktree's folder stays");
+    assert!(unrecorded.exists(), "a folder with no owner record is never touched");
+    assert_eq!(r.json["evicted"]["removed"].as_array().unwrap().len(), 2, "{}", r.json);
+    assert!(r.json["evicted"]["bytes"].as_u64().unwrap() >= 2 * 8192, "{}", r.json);
 }
 
 #[test]

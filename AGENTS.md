@@ -56,6 +56,11 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   [docs/dev-setup.md](docs/dev-setup.md#where-things-live), the one place that names a disk, rule 40). The worktree root is
   machine config, not code: `git config paddock.worktreeRoot <dev-targets>/wt` (repo-local, so it covers every worktree), or
   `PADDOCK_WORKTREE_ROOT`, or `--root`; the flag wins, then git config, then the variable.
+  **Every kept folder is declared in [docs/kept-folders.toml](docs/kept-folders.toml)** (ER-51: who shares it, its key, the lock held for the
+  whole build and use, its owner, its size limit and its eviction). A folder made for one worktree carries the worktree in its name
+  (`kept_folders::worktree_key`) and an owner record whose `link` names it, so `./dev worktree drop` and `clean` remove it with the
+  worktree; a folder shared by several worktrees is keyed by content or held under one lock for the whole use. Code that derives a
+  new kept folder's root without an entry there fails the test in `tools/paddock-dev/src/kept_folders/tests.rs`.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
   `apps/<app>/app/src-tauri`). Run cargo inside the repo: it reads the root `.cargo/config.toml` (the `decryp7` registry,
