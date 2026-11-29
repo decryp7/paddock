@@ -78,11 +78,20 @@ pub fn sync_ref(member: &str, synced_sha: &str) -> String {
     format!("sync/{member}/{}", short(synced_sha))
 }
 
-/// `sync/<member>/<short sha>` as `(member, short sha)`: a last component of exactly nine hex digits (what [`sync_ref`] writes). An
-/// old flat `sync/<member>` (no sha) is `None`.
+/// `sync/<member>/<sha>` as `(member, sha)`: a last component of 7 to 40 hex digits (a short sha as git prints it, up to a full one;
+/// [`sync_ref`] writes nine). A flat `sync/<member>` (no sha) is `None`.
 pub fn split_sync_ref(reference: &str) -> Option<(&str, &str)> {
     let (member, sha) = reference.strip_prefix("sync/")?.rsplit_once('/')?;
-    (sha.len() == 9 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && !member.is_empty()).then_some((member, sha))
+    ((7..=40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit()) && !member.is_empty()).then_some((member, sha))
+}
+
+/// Whether `arg` (a branch, with or without `origin/`) is in the `sync/` namespace but is not `sync/<member>/<sha>`: a flat
+/// `sync/<member>`, which clashes with the nested ref (git cannot hold a ref and a folder of one name) and, given as a member, would
+/// be written into `Paddock-Member` as it is. [`named`] and [`member_key`](crate::merge_check::trial_dispatch::member_key) read only
+/// the nested form as a sync ref.
+pub fn is_flat_sync_ref(arg: &str) -> bool {
+    let name = arg.strip_prefix("origin/").unwrap_or(arg);
+    name.starts_with("sync/") && split_sync_ref(name).is_none()
 }
 
 /// The member a ref names: the branch (`origin/` dropped), and for `sync/<member>/<hex>` the member's own branch and the ref.
@@ -215,10 +224,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_sync_name_that_is_not_member_slash_sha_is_flat() {
+        for flat in [
+            "sync/feat/x",
+            "origin/sync/feat/x",
+            "sync/feat/x/notasha",
+            "sync/x",
+            "sync/feat/x/abc123",
+        ] {
+            assert!(is_flat_sync_ref(flat), "{flat}");
+        }
+        for fine in [
+            "feat/x",
+            "origin/feat/x",
+            "synced/x",
+            "sync/feat/x/012345678",
+            "origin/sync/feat/x/0123456",
+        ] {
+            assert!(!is_flat_sync_ref(fine), "{fine}");
+        }
+    }
+
+    #[test]
     fn a_sync_ref_splits_into_member_and_sha_and_a_flat_one_does_not() {
         assert_eq!(split_sync_ref("sync/feat/x/012345678"), Some(("feat/x", "012345678")));
         assert_eq!(split_sync_ref("sync/feat/x"), None);
-        assert_eq!(split_sync_ref("sync/feat/0123456789"), None);
+        assert_eq!(split_sync_ref("sync/feat/0123456789"), Some(("feat", "0123456789")));
+        assert_eq!(split_sync_ref("sync/feat/012345"), None, "six digits are not a short sha");
+        assert_eq!(split_sync_ref(&format!("sync/feat/{}", "a".repeat(41))), None);
         assert_eq!(split_sync_ref("feat/x/012345678"), None);
         let made = sync_ref("feat/x", "0123456789abcdef0123456789abcdef01234567");
         assert_eq!(split_sync_ref(&made), Some(("feat/x", "012345678")));
