@@ -2035,27 +2035,12 @@ mod known_commit {
     }
 
     #[test]
-    fn graph_a_delete_only_push_and_an_explicit_base_never_use_evidence() {
+    fn graph_an_explicit_base_never_uses_evidence() {
         let (_d, r, _one, two) = repo();
         known::write_record(&r, &state(&r), &two, "origin/main", &[], 5, &pass_for(&r, &two)).unwrap();
         let l = fake(None, Err("x"));
-        let delete = format!("(delete) {} refs/heads/old {}\n", "0".repeat(40), two);
         // The gates of the run are measured afresh, never read from the record: gates-register reaches the executor, started as
         // the stand-in dev program (a test process is never started as paddock-dev, 48fa2449a).
-        let gates = standin_dev();
-        let got = command_in(
-            &PrePushArgs {
-                root: Some(r.clone()),
-                ..args()
-            },
-            &r,
-            &delete,
-            &l,
-            crate::local_sccache::Lazy::off(),
-            Some(&gates),
-        );
-        assert!(got.as_ref().map_or(true, |rep| rep.data["verdict"] != "known_commit"), "{got:?}");
-        assert_measured_afresh(&got, &gates);
         let a = PrePushArgs {
             root: Some(r.clone()),
             base: Some("origin/main".into()),
@@ -2065,6 +2050,75 @@ mod known_commit {
         let got = command_in(&a, &r, &push_line(&two), &l, crate::local_sccache::Lazy::off(), Some(&gates));
         assert!(got.as_ref().map_or(true, |rep| rep.data["verdict"] != "known_commit"), "{got:?}");
         assert_measured_afresh(&got, &gates);
+    }
+
+    /// `git push origin --delete <branch>` sends no commit: the gate does not run (it took about 5 minutes), one line says so, and
+    /// no gate row reaches the executor. Positive control: the same refs with a commit on one line still run the gates.
+    #[test]
+    fn a_delete_only_push_skips_the_gate_with_one_line() {
+        let (_d, r, _one, two) = repo();
+        let l = fake(None, Err("x"));
+        let delete = format!("(delete) {} refs/heads/old {}\n", "0".repeat(40), two);
+        let gates = standin_dev();
+        let a = PrePushArgs {
+            root: Some(r.clone()),
+            ..args()
+        };
+        let rep = command_in(&a, &r, &delete, &l, crate::local_sccache::Lazy::off(), Some(&gates)).unwrap();
+        assert_eq!(rep.exit, Exit::Ok, "{}", rep.text);
+        assert_eq!(rep.text, "pre-push: deleting refs/heads/old, nothing to check.");
+        assert_eq!(rep.data["outcome"]["status"], "not-applicable", "{}", rep.data);
+        assert!(gates.ran.lock().unwrap().is_empty(), "no row ran: {:?}", gates.ran.lock().unwrap());
+        assert!(l.asked.borrow().is_empty(), "no lookup of any kind: {:?}", l.asked.borrow());
+        // Several deletes are one line naming all of them.
+        let two_deletes = format!("{delete}(delete) {} refs/heads/older {}\n", "0".repeat(40), two);
+        let rep = command_in(&a, &r, &two_deletes, &l, crate::local_sccache::Lazy::off(), Some(&gates)).unwrap();
+        assert_eq!(rep.text, "pre-push: deleting refs/heads/old, refs/heads/older, nothing to check.");
+        // A push that deletes one ref and sends a commit on another is gated like any push.
+        let mixed = format!("{delete}{}", push_line(&two));
+        let gates = standin_dev();
+        let got = command_in(&a, &r, &mixed, &l, crate::local_sccache::Lazy::off(), Some(&gates));
+        assert_measured_afresh(&got, &gates);
+    }
+
+    /// Deleting main is refused with its reason, in the hook's own path (not only in the guard's unit).
+    #[test]
+    fn deleting_main_is_refused_not_skipped() {
+        let (_d, r, _one, two) = repo();
+        let l = fake(None, Err("x"));
+        let gates = standin_dev();
+        let delete = format!("(delete) {} refs/heads/main {}\n", "0".repeat(40), two);
+        let rep = command_in(
+            &PrePushArgs {
+                root: Some(r.clone()),
+                ..args()
+            },
+            &r,
+            &delete,
+            &l,
+            crate::local_sccache::Lazy::off(),
+            Some(&gates),
+        )
+        .unwrap();
+        assert_eq!(rep.exit, Exit::Findings, "{}", rep.text);
+        assert!(rep.text.starts_with("::error::pre-push: refused: this push deletes refs/heads/main"), "{}", rep.text);
+        assert!(gates.ran.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_lines_that_all_delete_make_a_delete_only_push() {
+        let z = "0".repeat(40);
+        let sha = "a".repeat(40);
+        assert_eq!(super::super::delete_only_refs(&format!("(delete) {z} refs/heads/x {sha}\n")), Some(vec!["refs/heads/x".to_string()]));
+        for not in [
+            String::new(),
+            "\n".to_string(),
+            format!("refs/heads/x {sha} refs/heads/x {z}\n"),
+            format!("(delete) {z} refs/heads/x {sha}\nrefs/heads/y {sha} refs/heads/y {z}\n"),
+            format!("(delete) {z} refs/heads/x\n"),
+        ] {
+            assert_eq!(super::super::delete_only_refs(&not), None, "{not:?}");
+        }
     }
 
     /// The executor of the gates with a stand-in for this program: in a test process the real one is the test harness, which the

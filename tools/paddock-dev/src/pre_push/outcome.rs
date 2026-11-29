@@ -109,6 +109,11 @@ pub fn reservation_push() -> Outcome {
     ))
 }
 
+/// The outcome of a push that only deletes refs (git's local sha is all zeros): no commit is sent, so not applicable, never a pass.
+pub fn delete_only_push() -> Outcome {
+    Outcome::NotApplicable(Reason::new("the push only deletes refs, so no commit was sent and there was nothing to check"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::exec::Done;

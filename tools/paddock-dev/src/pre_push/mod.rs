@@ -377,11 +377,21 @@ fn command_in(
                 .to_string(),
         ));
     }
+    // The guard also refuses a delete of main, so it runs before the delete-only shortcut below (ER-33).
     // A push to main lands only a landing-held fast-forward: before any gate, known commit or checkout (ER-49, ER-33).
     if args.refs_from_stdin
         && let Some((exit, line)) = main_guard::check(root, stdin, look)
     {
         return Ok(Report::new(json!({"gates": [], "changed": 0, "main_guard": "refused"}), line).with_exit(exit));
+    }
+    // A delete sends no commit: there is no code to check (user, 2026-11-29; the full gate took about 5 minutes on `git push --delete`).
+    if args.refs_from_stdin
+        && let Some(refs) = delete_only_refs(stdin)
+    {
+        return Ok(Report::new(
+            json!({"gates": [], "changed": 0, "outcome": outcome::delete_only_push().json()}),
+            format!("pre-push: deleting {}, nothing to check.", refs.join(", ")),
+        ));
     }
     let look = &OnceLookups {
         inner: look,
@@ -1190,6 +1200,21 @@ pub fn only_reservation_refs(input: &str, is_blob: &dyn Fn(&str) -> bool) -> boo
         any = true;
     }
     any
+}
+
+/// The remote refs of a push that only deletes (every line has git's all-zero local sha), or `None` when any line sends a commit, is not
+/// one of git's four-field lines or there is no line: a line this cannot read is checked by the full gate (fail closed, ER-33).
+pub fn delete_only_refs(input: &str) -> Option<Vec<String>> {
+    let mut refs = Vec::new();
+    for l in input.lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let [_, sha, remote_ref, _] = f[..] else { return None };
+        if !sha.chars().all(|c| c == '0') {
+            return None;
+        }
+        refs.push(remote_ref.to_string());
+    }
+    (!refs.is_empty()).then_some(refs)
 }
 
 /// The commits a push sends, from git's pre-push input: the local sha of every ref that is not a deletion.
