@@ -24,6 +24,12 @@ pub enum GraphError {
     },
     /// A history query (git) failed.
     History(String),
+    /// A `--files` plan names a committed path whose reach can only be read from a commit range (a workflow, action or traced
+    /// script): files mode compares HEAD with the working tree and sees no change in it, so it would have to answer "everything".
+    CommittedPath {
+        /// The repository-relative path.
+        path: String,
+    },
 }
 
 impl std::fmt::Display for GraphError {
@@ -45,6 +51,10 @@ impl std::fmt::Display for GraphError {
             GraphError::History(reason) => write!(
                 f,
                 "{reason}. Check that this is a git repository and the revisions exist."
+            ),
+            GraphError::CommittedPath { path } => write!(
+                f,
+                "{path} is committed; plan it with a base, e.g. ./dev plan <base> (--files plans uncommitted files only)."
             ),
         }
     }
@@ -69,5 +79,7 @@ mod tests {
                 .to_string()
                 .contains("git repository")
         );
+        let committed = GraphError::CommittedPath { path: "a".into() }.to_string();
+        assert!(committed.contains("a is committed") && committed.contains("./dev plan <base>"));
     }
 }

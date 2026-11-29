@@ -719,7 +719,11 @@ fn trust_check() -> Trust {
         return Box::new(|_| Ok(()));
     }
     let token = env_get("PLAN_TOKEN").or_else(|| env_get("GITEA_TOKEN")).unwrap_or_default();
-    let server = env_get("GITHUB_SERVER_URL").unwrap_or_else(|| "https://dev.decryptology.net".into());
+    let server = match crate::ci_server::resolve(None, &env_get) {
+        Ok(s) => s,
+        // Undecided, never trusted and never replaced: a refused server is not a pass.
+        Err(e) => return Box::new(move |_| Err(super::trust::Distrust::Unknown(e.clone()))),
+    };
     let repo = env_get("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
     let p = super::trust::Provenance::new(move |id, attempt| {
         if token.is_empty() {
@@ -976,7 +980,10 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
     if token.is_empty() {
         return not_measured("no API token (GITEA_TOKEN)".into());
     }
-    let server = env_get("GITHUB_SERVER_URL").unwrap_or_else(|| "https://dev.decryptology.net".into());
+    let server = match crate::ci_server::resolve(None, &env_get) {
+        Ok(s) => s,
+        Err(e) => return not_measured(e),
+    };
     let repo = env_get("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
     let mut http = crate::wait::CurlHttp;
     let mut client = crate::ci_runs::client::Client::new(&mut http, &server, &repo, &token);
