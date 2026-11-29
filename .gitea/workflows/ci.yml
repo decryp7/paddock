@@ -1495,6 +1495,18 @@ jobs:
           echo "dev-tool-prebuild: ready $hash from $source ($(($(date +%s) - t0)) s in this step)"
           [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- dev-tool-prebuild: ready for \`$hash\` from $source." >>"$GITHUB_STEP_SUMMARY"
 
+      # The CI tier (ADR NEW-dev-binary-per-hash, decision 2): a train run uploads the tool it now holds, when neither store has it, so a
+      # Windows host whose tool folder lacks the hash downloads it instead of building. The write token of a bot that can write only
+      # paddock-build-ci is in this step's env alone (conformance C141 holds that). The script never fails: every refusal is a warning
+      # and an outcome line, so the step needs no `continue-on-error`.
+      - name: Publish the tool to the CI tier (train runs only; never fails the job)
+        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}
+        env:
+          CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}
+          # `./dev --print-binary` finds the tool the step above left; the tag rule of every step that runs ./dev (never on a tag anyway).
+          PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+        run: bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
+
   # The short Linux checks in one job (user, 2026-11-25): each took under 2 minutes as a job of its own (C99 0.7-0.9, the heavy tool
   # 0.6-1.2, audit 0.9; runs 8226 and 9021), mostly container start, checkout and setup, and each held a Linux lane. The secret scan
   # stays a job of its own that no plan output can switch off (scripts/gitleaks-config.test.mjs).

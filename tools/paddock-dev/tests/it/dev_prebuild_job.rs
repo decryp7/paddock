@@ -145,6 +145,36 @@ fn findings(ci: &str) -> Vec<String> {
                     ));
                 }
             }
+            // The CI tier's publish step (ADR NEW-dev-binary-per-hash, decision 2): after the script step, only on a train ref, holding the
+            // write token in its own `env:` and nowhere else.
+            let publish = steps[at + 1..]
+                .iter()
+                .find(|s| s.get_text("run").is_some_and(|r| r.contains("dev-tool-publish.sh --ci-tier")));
+            match publish {
+                None => out.push("no step after the script step publishes to the CI tier (`dev-tool-publish.sh --ci-tier`)".to_string()),
+                Some(p) => {
+                    if !p
+                        .get_text("if")
+                        .is_some_and(|c| c.contains("startsWith(github.ref, 'refs/heads/train/')"))
+                    {
+                        out.push(
+                            "the publish step must run only on a train ref (`startsWith(github.ref, 'refs/heads/train/')`)".to_string(),
+                        );
+                    }
+                    if p.get("env").and_then(|e| e.get_text("CI_PUBLISH_TOKEN")) != Some("${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}") {
+                        out.push(
+                            "the publish step must pass `CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}` in its own env"
+                                .to_string(),
+                        );
+                    }
+                    if p.get_text("continue-on-error").is_some() {
+                        out.push("the publish step has no `continue-on-error`: the script never fails, and a step that may fail on purpose makes the script report-only in the gate register (C100)".to_string());
+                    }
+                }
+            }
+            if ci.matches("DEV_TOOL_CI_PUBLISH_TOKEN").count() != 1 {
+                out.push("DEV_TOOL_CI_PUBLISH_TOKEN must be named exactly once in ci.yml, in the publish step".to_string());
+            }
             // The script step runs what the legs' `build-jobs` action runs, and the action itself is not used here: a step that may
             // fail on purpose (`continue-on-error`) makes every action it uses report-only in the gate register (C100).
             if steps.iter().any(|s| s.get_text("uses") == Some("./.gitea/actions/build-jobs")) {
@@ -244,6 +274,25 @@ fn a_prebuild_job_that_would_hold_a_leg_back_or_run_where_it_must_not_is_seen() 
         t.replace(
             "    continue-on-error: true\n    runs-on: windows-latest\n",
             "    runs-on: windows-latest\n",
+        )
+    });
+    broken("the job has no publish step", &|t| {
+        t.replace("dev-tool-publish.sh --ci-tier", "dev-tool-other.sh")
+    });
+    broken("the publish step runs on every ref", &|t| {
+        t.replace("        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}\n", "")
+    });
+    broken("the publish step may fail on purpose", &|t| {
+        t.replace(
+            "        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}\n",
+            "        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}\n        continue-on-error: true\n",
+        )
+    });
+    broken("the token is passed to the whole job", &|t| {
+        t.replacen(
+            "    runs-on: windows-latest\n    defaults:\n      run:\n        shell: bash\n    steps:",
+            "    runs-on: windows-latest\n    defaults:\n      run:\n        shell: bash\n    env:\n      CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n    steps:",
+            1,
         )
     });
     broken("the job uses the build-jobs action, whose failure would fail it", &|t| {
