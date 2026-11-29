@@ -419,3 +419,9 @@ contracts = ["paddock.ci.json"]
 image_files = ["ci-image/VERSION", "ci-image/Dockerfile"]
 workspace_files = ["Cargo.lock", "Cargo.toml"]
 cargo_config_folders = [".cargo"]
+
+[[input]]
+name = "ui-publish-dry-run"
+files = ["tools/paddock-dev/src/packages/**"]
+reaches = ["project:ui"]
+adds = true
