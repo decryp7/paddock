@@ -597,8 +597,8 @@ fn command_in(
     planned = select_rows(planned, &args.only)?;
     planned = train_split::select(planned, args.set);
     // A scratch push leaves the slow rows to the train's member gate (push_shape.rs, user decision 171); the table says so.
-    let mut left_out = 0;
     if rule.skip_slow {
+        let left_out;
         (planned, left_out) = push_shape::skip_for_scratch(planned);
         notes.push(format!(
             "scratch ref push: {left_out} slow row(s) (member-audits, the host tests) are left to the train's member gate (user decision 171, 2026-11-29); this run leaves no pass record"
