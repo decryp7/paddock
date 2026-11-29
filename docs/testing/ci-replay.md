@@ -55,6 +55,7 @@ expected map lists the e2e legs a train skips), so the reader refuses it as "dec
 | `green-full-v3` | 9180 | a full green train run, v3, clean shadow | green |
 | `push-reused-v3` | 9180, 9181 | the push over it | skip, reusing 9180 |
 | `member-trial-v3` | 9179 | a member's trial, v3, narrowed | green: its own scope line ran |
+| `member-trial-prebuild` | 9484 | a member's trial whose run has the optional `dev-tool-prebuild` job, v3 | trial green: the job is no part of the scope line |
 | `lost-report-rerun` | 9388 | train ad: the `ui` job's first attempt failed with every step success (the runner's report was lost), rerun, the run ended success | landing green with one `report lost` notice (decision 137); the full-run bases say landing run, as before |
 | `failing-step-rerun` | 9280 | a trial whose `crates` job failed on attempt 1 with failing steps (`Orphan guardian as a user`, `Dependency policy`), rerun green | trial red: green only after a retry, the first attempt had failing steps; no full run |
 | `plan-record-artifact` | 9272 | a trial's plan job whose v4 upload `plan-record` the REST API lists; the zip download answers 302 to `/zip/raw` | read back to the run's record (`ARTIFACT_SHAPES`) |

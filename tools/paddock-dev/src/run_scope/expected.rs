@@ -234,6 +234,10 @@ pub fn expected_of(model: &JobModel, outputs: &[(String, String)], planned: &Pla
         if job.projects.contains("everything") {
             continue;
         }
+        // An optional job (`continue-on-error: true` on the job) is never expected: a run is complete without it.
+        if job.optional {
+            continue;
+        }
         // A job without an `if:` always runs.
         if let Some(condition) = &job.condition {
             match expr::condition(condition, &lookup).0 {

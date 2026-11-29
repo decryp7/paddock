@@ -1,14 +1,14 @@
 //! `dev ci dyno-linux-units`: Dyno's release step 2c in CI (user decision 2026-11-26: no VM or container on the developer's Mac, so
 //! the OrbStack machine this check used to drive is gone). The benchmark-unit tests (ADR 0030 D5) run on the Linux runner in the
 //! `linux-units` job of `dyno-release.yml`. They need a systemd user manager and are `#[ignore]`d in a plain `cargo test`. Where the
-//! job's container has none, the check is NOT MEASURED (exit 6), never a pass (ER-33): the run says what the manager reported and
-//! what to change. Ported behaviour for behaviour from the shell script of the branch chore/dyno-linux-units-on-ci (f36010990), which never landed:
+//! job's container has none (always, by design: user decision 159, 2026-11-29), the check is NOT MEASURED, never a pass (ER-33): the
+//! job says so as a notice and ends exit 0, so it never goes red, and the installers verdict and the release do not count it. Ported behaviour for behaviour from the shell script of the branch chore/dyno-linux-units-on-ci (f36010990), which never landed:
 //!
 //! 1. `XDG_RUNTIME_DIR` is the caller's, or `/run/user/<uid>` when it is unset or empty.
 //! 2. `systemctl --user is-system-running` gives the manager's state (a failure to run it, a non-zero exit and any stderr are not an
 //!    error here: the state is then empty and said as `none`). The line `linux-units: user manager: <state>` is printed first.
-//! 3. `running` and `degraded` are a manager. Any other state ends with one `::error::` line (the state quoted, `nothing` when empty)
-//!    and exit 6.
+//! 3. `running` and `degraded` are a manager. Any other state ends with the `::notice::` line [`NOT_MEASURED_LINE`] and exit 0 (the
+//!    state is in the first line and the report's JSON; the tests do not run).
 //! 4. In `apps/dyno`, `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1`, its output streamed. It failing
 //!    ends with one `::error::` line and exit 1 (as the script did, not 5); passing prints `linux-units: passed` and exits 0.
 //!
@@ -59,13 +59,9 @@ pub fn has_manager(state: &str) -> bool {
     matches!(state, "running" | "degraded")
 }
 
-/// The line that ends a run without a manager.
-pub fn not_measured_line(state: &str) -> String {
-    let said = if state.is_empty() { "nothing" } else { state };
-    format!(
-        "::error::linux-units: no systemd user manager here (is-system-running said '{said}'): the benchmark unit tests are NOT MEASURED. Next step: run this job on a runner whose container has systemd as init and a user session (docs/linux.md), or record the first green run that moves the job from report-only to blocking."
-    )
-}
+/// The line that ends a run without a manager: a notice, not an error (user decision 159, 2026-11-29: no CI container has a systemd
+/// user manager, so this check is NOT MEASURED BY DESIGN; the by-hand Linux check is a step of apps/dyno/docs/releasing.md).
+pub const NOT_MEASURED_LINE: &str = "::notice::not measured: no systemd user manager in CI containers (by design, decision 159)";
 
 /// The line that ends a run whose tests failed.
 pub const FAILED_LINE: &str = "::error::linux-units: the benchmark unit tests failed: read the output above; the Linux runner must not ship units until they pass (docs/linux.md)";
@@ -77,7 +73,7 @@ pub fn run(machine: &dyn Machine, env: &HashMap<String, String>, root: &Path, ou
     let _ = writeln!(out, "linux-units: user manager: {}", if state.is_empty() { "none" } else { &state });
     let report = |exit: Exit, outcome: &str, text: String| Report::new(json!({"outcome": outcome, "manager": state}), text).with_exit(exit);
     if !has_manager(&state) {
-        return report(Exit::NotMeasured, "not measured", not_measured_line(&state));
+        return report(Exit::Ok, "not measured", NOT_MEASURED_LINE.to_string());
     }
     match machine.bench_tests(&root.join("apps/dyno"), &dir) {
         Ok(true) => report(Exit::Ok, "passed", "linux-units: passed".to_string()),
@@ -222,30 +218,25 @@ mod tests {
         }
     }
 
-    /// Positive control (ER-33): hide the manager and the step is exit 6 with the error line, and cargo never ran: not a pass.
+    /// Positive control (ER-33): hide the manager and the step says "not measured" (a notice, exit 0: by design, decision 159, no CI
+    /// container has a systemd user manager, so the job never goes red for it), and cargo never ran: not a pass.
     #[test]
-    fn no_manager_is_not_measured_exit_6_and_the_tests_do_not_run() {
+    fn no_manager_is_not_measured_as_a_notice_exit_0_and_the_tests_do_not_run() {
         for state in ["", "offline", "stopping", "starting", "maintenance", "initializing", "unknown"] {
             let f = Fake::new(state, Ok(true));
             let (r, out) = go(&f, &[]);
-            assert_eq!(r.exit, Exit::NotMeasured, "{state:?}");
+            assert_eq!(r.exit, Exit::Ok, "{state:?}");
+            assert_eq!(r.text, NOT_MEASURED_LINE, "{state:?}");
             assert_eq!(f.cargo_calls.get(), 0, "{state:?}");
             assert!(
                 out.contains(&format!("user manager: {}", if state.is_empty() { "none" } else { state })),
                 "{out}"
             );
             assert!(
-                r.text.starts_with("::error::linux-units: no systemd user manager here"),
+                !r.text.contains("::error::") && r.text.starts_with("::notice::not measured: no systemd user manager"),
                 "{}",
                 r.text
             );
-            assert!(
-                r.text
-                    .contains(&format!("said '{}'", if state.is_empty() { "nothing" } else { state })),
-                "{}",
-                r.text
-            );
-            assert!(r.text.contains("NOT MEASURED") && r.text.contains("Next step"), "{}", r.text);
         }
     }
 

@@ -4735,3 +4735,19 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   and they differ, also when nothing narrows it to jobs. `ci_change_is_inert` and `without_uploads` are deleted (they were the per-reason classification this replaces). A
   Rust build input (toolchain, `.cargo/`, `lint/`), a UI file, a global file, a file with no reader, and revisions with no difference stay whole (fail closed).
   The real run is the replay shape `flaky-ci-header-reach`.
+
+## Two paddock-proc run tests failed once on Windows: a timeout that ran before the child started, and a read right after the return (2026-11-29, fix/proc-run-windows-flakes, ER-12, ER-28)
+- **What happened.** In train al's run 9503 (`crate (windows-latest)`) `a_run_tells_its_caller_who_it_started_while_the_program_runs` (`id.has_ended()`,
+  run.rs) and `an_endless_writer_without_stop_on_cap_is_truncated_until_the_timeout` (`o.truncated`) failed their first try and passed the retry.
+- **Causes.** (1) The endless child is this whole test binary re-executed; `run_bounded` starts its timer after the start, so on a loaded Windows
+  runner (image load, antivirus scan) the 800 ms timeout can end the run before the child has written 1000 bytes. Reproduced on macOS with a child
+  that starts 1.5 s late: the old test fails at the same line, the new one passes 20 of 20. (2) The run returns when the pipes closed and the
+  status arrived, but Windows lists an ended process while any handle to it is open (the run's own waiter thread drops its `Child` a moment later),
+  so a table read right after the return can still say "running"; the documented signal is the process handle (`WaitForSingleObject`, Microsoft
+  Learn: Terminating a process; "TerminateProcess is asynchronous"), which `statewait::wait_exited` already waits on (trial run 9253).
+- **Rejected.** Pipe handle inherited by a concurrent spawn (it would delay EOF, not hide the bytes; test 2 failed after 1.4 s, inside the pipe
+  grace); a product bug in `run_bounded` (its outcome and output were right for what the child had done).
+- **Fix.** Test 1 waits on `wait_exited` with the hang guard. Test 2 gates the start on a ready file the child writes after its first block
+  (`run_bounded_noting`'s callback returns before the timer starts), so the timeout always ends a child that has written. No sleep, no longer timeout.
+- **Class.** A test that asserts what a child produced inside a short run timeout. `a_hung_program_and_its_grandchild_are_ended_at_the_timeout` (1.5 s,
+  needs the child's pid line) has the same shape and has not failed yet.

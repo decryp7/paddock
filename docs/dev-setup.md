@@ -70,6 +70,18 @@ The Mac mini's layout since 2026-11-14 (one SSD for all dev data; media and back
 After a disk move: move the folders, run `git config paddock.worktreeRoot <new dev-targets>/wt` in the main checkout,
 update the shell profile's `SCCACHE_DIR` and `PADDOCK_DEV_HOME`, and change the table above. Nothing else names the disk.
 
+### The disk cleans itself (user decision 2026-11-29, ER-62)
+
+No CI job and no CI variable cleans a developer's disk: the machine does it. The first heavy `./dev` step of a process (every gate row,
+build and test run goes through `heavy_tool::throttle_command_for`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`,
+table `meta`). When no clean has finished or the last one is 7+ days old, or the dev disk is above 70% used (ER-24), it starts
+`./dev disk clean --apply --scheduled` detached, at nice 10, and goes on: it never waits for the clean and never fails the step. One lock
+(`<dev-targets>/disk-clean-lock`) keeps one clean per machine; a clean that started in the last 6 hours is not started again whatever its
+outcome. Its log is `<dev-targets>/disk-clean-last.log`; a failed start warns once. It never runs in a CI job (`CI`, `GITHUB_ACTIONS` or
+`GITEA_ACTIONS` set) and never under a test run (`PADDOCK_TEST_RUN`, nextest, `cargo test`). Everything is derived from
+`git config paddock.worktreeRoot`; a new or moved machine needs only that. Run `./dev disk clean --apply` by hand any time; a finished clean
+moves the next scheduled one a week away. Nothing in `.gitea/` names a dev-targets folder any more.
+
 ## Shared npm cache (`./dev deps`)
 
 `npm ci` and the `ui/dist` build are done once per content key, not once per worktree. `./dev deps install` gives the worktree its
@@ -278,6 +290,33 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   never fails it.
 - Hit rates: the `sccache-stats` step at the end of each job prints `sccache --show-stats`; look at "Cache hits rate". A
   cold first run is all misses; later runs of the same crates should mostly hit.
+
+## The `./dev` binary: three tiers and the early Windows build (ADR 0126)
+
+Built on origin/main by the first work package: the prebuild job. The CI tier's writer and the launcher's read of it are the second and
+third (branches `ci/dev-ci-tier-writer` and `feat/dev-launcher-ci-tier`); until they land, `PADDOCK_DEV_CI_PACKAGES` is not read.
+
+`./dev` finds its tool in this order: the per-user cache (on a host runner the CI home's shared tools folder), the prebuilt download,
+then a build under the host build lock. The download tries the main store (`PADDOCK_DEV_PACKAGES`, default
+`paddock-build-inputs/generic`, written only by `main`) and then, when `PADDOCK_DEV_CI_PACKAGES` is set, the CI tier
+(`paddock-build-ci/generic`, written only by `train/*` runs). ci.yml sets `PADDOCK_DEV_CI_PACKAGES` on every ref but `main` and tags; a
+job with `PADDOCK_DEV_DOWNLOAD=0` (a release) never downloads at all. The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
+organisations).
+
+| Variable | Meaning |
+|---|---|
+| `PADDOCK_DEV_PACKAGES` | the main store's base URL |
+| `PADDOCK_DEV_CI_PACKAGES` | the CI tier's base URL; unset: never read |
+| `DEV_TOOL_PUBLISH_TOKEN` (secret) | write token of the main store, `dev-tool.yml` only |
+| `DEV_TOOL_CI_PUBLISH_TOKEN` (secret) | write token of the CI tier (a bot in `paddock-build-ci` only), the one publish step of the prebuild job |
+
+User decisions of 2026-11-29 (in chat, relayed by the coordinator): the `[ci.jobs]` entry `dev-tool-prebuild = ["paddock-dev"]` in docs/repo-graph.toml and the optional-job exemptions in conformance/test/ci-actions.test.mjs, ci-reuse-wiring.test.mjs and tests/it/tree.rs are approved growth (ER-46); the prebuild job starting without waiting for `runner-wait` (so it may overlap an older run's Windows jobs) is accepted.
+
+The ci.yml job `dev-tool-prebuild (windows-latest)` has no `needs` and nothing needs it: it starts with the plan job and builds `./dev`
+for the hash the Windows legs will ask for (the legs' own first steps, held equal by `tests/it/dev_prebuild_job.rs`). It is optional
+(`continue-on-error: true`; the job model reads that as "no scope line expects it") and never fails: its last step ends 0 with a
+`::warning::` naming the cause. Cleanup rule of the CI tier's package, set in Gitea (organisation `paddock-build-ci`, Packages,
+cleanup rules): type generic, keep the 25 most recent versions, remove versions older than 7 days.
 
 ## Builds
 

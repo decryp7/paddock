@@ -1,0 +1,5 @@
+2026-11-29T08:15:27.6352570Z Job: gitleaks
+2026-11-29T08:16:19.3536708Z Success - Post ./.gitea/actions/gitleaks
+2026-11-29T08:16:19.5753660Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T08:16:19.5754578Z Cleaning up container for job gitleaks (secret scan)
+2026-11-29T08:16:20.4347806Z Job succeeded

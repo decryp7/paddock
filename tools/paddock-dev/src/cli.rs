@@ -428,8 +428,8 @@ enum CiCommand {
     /// over the legs the planner emits. Report-only (warnings, exit 0) until its first green run is recorded; the plan job and the member gate run it.
     JobModel(ci_job_model::JobModelArgs),
     /// Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p
-    /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager is exit 6, not measured, never a pass; failing
-    /// tests are exit 1.
+    /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container, by design: decision 159) is a
+    /// `::notice::` line, not measured, exit 0, never a pass; failing tests are exit 1.
     DynoLinuxUnits(ci_dyno_linux_units::DynoLinuxUnitsArgs),
     /// CARGO_BUILD_JOBS and NEXTEST_TEST_THREADS for the job: the runner's share of the host (the port of
     /// conformance/ci/build-jobs.sh). Assignments to $GITHUB_ENV (or standard output without it), the reason on standard error.

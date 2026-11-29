@@ -184,6 +184,9 @@ pub fn throttle_command_for(
     built: &std::sync::OnceLock<Result<crate::tool_cache::Held, String>>,
     build_limit: Duration,
 ) -> Result<Vec<String>, String> {
+    // Every heavy step goes through here: the first one of the process may start the self-scheduled disk clean (detached, never
+    // waited for, never fails this step; skipped in CI and under tests).
+    let _ = crate::disk::self_clean::on_heavy_step(root, env);
     if throttle::throttle_override(env).map(|v| v.trim()) == Some("off") {
         // Only a test may run without the slot: anything else is an override that makes the gate not measured.
         return if env.contains_key(throttle::TEST_THROTTLE_OFF) {
