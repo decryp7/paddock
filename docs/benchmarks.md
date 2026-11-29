@@ -84,6 +84,25 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-11-29, the self-scheduled disk clean's cost on a heavy step (feat/disk-clean-self-scheduled)
+
+What the check adds to the first heavy `./dev` step of a process: the environment test, one `git config` read (the dev-targets folder), one
+read-only index query and, only when no clean started in the last 6 hours and the last finished one is under 7 days old, one `df`.
+Measured as `dev throttle -- true` with `PADDOCK_THROTTLE=/usr/bin/env` (so the machine-wide queue is not in the number), release builds,
+base (main 09dd868dd) against the branch, interleaved A/B, 15 pairs per row, a throwaway index and root (`PADDOCK_DISK_INDEX`, `PADDOCK_DISK_ROOTS`,
+`TMPDIR`), Mac mini, load 6 to 19 (a busy host: ranges, not one number; ER-28):
+
+| State of the index | base median (min) | branch median (min) | difference of medians |
+| --- | --- | --- | --- |
+| clean 1 h ago, last start 7 h ago (not due; `df` runs) | 52.1 ms (26.7) | 60.5 ms (28.3) | +8.4 ms (min +1.6) |
+| clean 1 h ago, start 1 min ago (backoff; no `df`) | 65.5 ms (40.1) | 56.6 ms (35.3) | -8.8 ms (noise: the branch is faster than base) |
+
+So the added cost is a few milliseconds, inside the noise of a loaded host. When a clean is due, the step also starts the detached child: the parent
+returned in 50 ms in the end-to-end run below, and the child (nice 10, own process group) finished a clean of an empty root in 0.7 s on its own.
+End to end on a throwaway root: last clean 8 days ago, the first step started the clean (log, both stamps written), the second step and a step with
+`CI=true` started none. Not measured: the added cost with the real dev-targets index on a large index (the query is two keyed reads of a table
+of two rows), and the clean's own duration on the real dev disk.
+
 ### 2026-11-29: tests never reach the real CI server (fix/tests-never-reach-ci)
 
 One seam (`ci_server::resolve`, plus the transport guard in `wait::CurlOnce`) refuses the real Gitea under a test run; the shared stand-in is
