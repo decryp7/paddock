@@ -30,10 +30,6 @@ pub struct CleanArgs {
     /// Say what would be removed and remove nothing (the default).
     #[arg(long)]
     pub dry_run: bool,
-    /// Started by the self-scheduler ([`super::self_clean`]): takes the machine's one clean lock, stamps its start and logs. Not
-    /// for typing.
-    #[arg(long, hide = true, requires = "apply")]
-    pub scheduled: bool,
 }
 
 /// Why a folder may not be removed, `None` when it may. `kind` and `state` are the freshly worked-out ones.
@@ -223,8 +219,6 @@ pub fn run_with(
         let (index, _) = Index::open_or_recover(&index_path, crate::worktree::note::now_secs());
         if let Some(mut i) = index {
             let _ = scan(&s, Sizes::Skip, Some(&mut i), &mut |_| {});
-            // A finished clean, manual or scheduled, moves the next scheduled one a week away (self_clean).
-            let _ = i.set_meta(super::self_clean::KEY_DONE, crate::worktree::note::now_secs());
         }
     }
     // The temp folder's declared leftovers go with the same command (ER-51, one clean-up): only the folder the environment names, never
@@ -310,7 +304,6 @@ mod tests {
             },
             apply: false,
             dry_run: false,
-            scheduled: false,
         };
         (d, a)
     }
@@ -326,32 +319,6 @@ mod tests {
         for n in ["stale-build", "fresh-build", "stale-slot", "stale-orphan"] {
             assert!(d.path().join("dev-targets").join(n).is_dir(), "{n} must still be there");
         }
-    }
-
-    // Reading other processes' folders is not implemented on Windows (ADR 0083 §1), so it never judges a folder unused: see the test below.
-    #[cfg(not(windows))]
-    #[test]
-    fn a_real_clean_stamps_its_end_in_the_index_and_a_dry_run_does_not() {
-        let (_d, mut a) = setup();
-        let index = a.common.index.clone().unwrap();
-        run(&a, &|_| None, &mut |_| {}).unwrap();
-        assert!(
-            !index.exists()
-                || Index::open_read_only(&index)
-                    .unwrap()
-                    .meta(super::super::self_clean::KEY_DONE)
-                    .unwrap()
-                    .is_none()
-        );
-        a.apply = true;
-        let before = crate::worktree::note::now_secs();
-        run(&a, &|_| None, &mut |_| {}).unwrap();
-        let done = Index::open_read_only(&index)
-            .unwrap()
-            .meta(super::super::self_clean::KEY_DONE)
-            .unwrap()
-            .expect("stamped");
-        assert!(done >= before);
     }
 
     // Reading other processes' folders is not implemented on Windows (ADR 0083 §1), so it never judges a folder unused: see the test below.
