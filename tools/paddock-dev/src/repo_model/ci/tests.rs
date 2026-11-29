@@ -498,7 +498,10 @@ fn an_input_that_names_the_paddock_checkout_is_the_root_after_the_callers_value_
 fn a_variable_with_a_default_path_stands_for_the_default_not_for_an_unresolved_path() {
     // conformance/ci/playwright-browsers.sh: `signer="${PADDOCK_MAC_SIGNING:-$here/../../tools/mac-ci-signing.sh}"` then `bash "$signer"`
     // was an unresolved `$signer`, so every user of the script (the four apps' screenshots) ran in full.
-    let tracked: BTreeSet<String> = ["conformance/ci/x.sh", "tools/mac-ci-signing.sh"].iter().map(|s| s.to_string()).collect();
+    let tracked: BTreeSet<String> = ["conformance/ci/x.sh", "tools/mac-ci-signing.sh"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     let script = "here=conformance/ci\nsigner=\"${PADDOCK_MAC_SIGNING:-$here/../../tools/mac-ci-signing.sh}\"\nbash \"$signer\" sign\n";
     let inv = invoked(script, None, &tracked, &|_| None);
     assert!(inv.unresolved.is_empty(), "{:?}", inv.unresolved);
