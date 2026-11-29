@@ -9,7 +9,9 @@
 # PADDOCK_DEV_FRESH=1 (build from source in a fresh folder without a compiler wrapper, as release jobs do).
 # Download: PADDOCK_DEV_DOWNLOAD (1 on, 0 off; default on only when GITHUB_ACTIONS=true), PADDOCK_DEV_PACKAGES (the Gitea generic
 # package base, default https://dev.decryptology.net/api/packages/paddock-build-inputs/generic), PADDOCK_DEV_TOKEN (read token, else the job's
-# GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_TIMEOUT (seconds per file, default 60).
+# GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_TIMEOUT (seconds per file, default 60),
+# PADDOCK_DEV_CI_PACKAGES (the CI tier, ADR 0126: the same kind of package under another owner, written only by
+# train runs; asked after the main store misses, only when set, which ci.yml does on branches and trains and never on main or a tag).
 set -eu
 
 # Set by a restart (restart_or_fail) for this run only: the tool and anything it starts, a nested ./dev included, must not inherit it.
@@ -574,8 +576,12 @@ download_enabled() {
   esac
   [ "${GITHUB_ACTIONS:-}" = true ]
 }
+# download_prebuilt <package base> <tier name> [more]: one tier. `more` says another tier is tried next (the notices say so).
 download_prebuilt() {
-  _base=${PADDOCK_DEV_PACKAGES:-https://dev.decryptology.net/api/packages/paddock-build-inputs/generic}
+  _base=$1
+  _tier=$2
+  _then="building it"
+  [ -z "${3:-}" ] || _then="trying the ci tier"
   _tmo=${PADDOCK_DEV_DOWNLOAD_TIMEOUT:-60}
   command -v curl >/dev/null 2>&1 || {
     echo "::notice::./dev cannot download the prebuilt paddock-dev: curl is not installed. Building it." >&2
@@ -595,13 +601,13 @@ download_prebuilt() {
     case "$_code" in
       200) ;;
       404)
-        echo "::notice::./dev: paddock-dev $hash is not published for $host (HTTP 404 for $_f); building it." >&2
-        explain_hash
+        echo "::notice::./dev: paddock-dev $hash is not published for $host in the $_tier (HTTP 404 for $_f); $_then." >&2
+        [ -n "${3:-}" ] || explain_hash
         rm -rf "$_dl"
         return 1
         ;;
       *)
-        echo "::warning::./dev could not download $_base/paddock-dev/$hash/$_f (HTTP $_code after $(($(date +%s) - _t0)) s, timeout ${_tmo} s, $_tokinfo): $(head -c 300 "$_dl/curl.err" 2>/dev/null | tr '\n' ' ') Building it instead." >&2
+        echo "::warning::./dev could not download $_base/paddock-dev/$hash/$_f from the $_tier (HTTP $_code after $(($(date +%s) - _t0)) s, timeout ${_tmo} s, $_tokinfo): $(head -c 300 "$_dl/curl.err" 2>/dev/null | tr '\n' ' ') Next: $_then." >&2
         rm -rf "$_dl"
         return 1
         ;;
@@ -609,29 +615,42 @@ download_prebuilt() {
   done
   _want=$(tr -d '\r' <"$_dl/$name.sha256" | awk '{print $1; exit}')
   if command -v sha256sum >/dev/null 2>&1; then
+    # Git for Windows' sha256sum writes a backslash before the digest when the path holds one: the digest is the hex only (run 9497).
     _got=$(sha256sum "$_dl/$name" | awk '{print $1}')
+    _got=${_got#\\}
   else
     _got=$(shasum -a 256 "$_dl/$name" | awk '{print $1}')
   fi
   if [ -z "$_want" ] || [ "$_want" != "$_got" ]; then
-    echo "::warning::./dev: the downloaded $name has checksum ${_got:-unknown}, the published one says ${_want:-nothing}: the checksum does not match, so it is not used. Building it instead." >&2
+    echo "::warning::./dev: the $name downloaded from the $_tier has checksum ${_got:-unknown}, the published one says ${_want:-nothing}: the checksum does not match, so it is not used. Next: $_then." >&2
     rm -rf "$_dl"
     return 1
   fi
   chmod +x "$_dl/$name"
   if ! "$_dl/$name" self hash 2>/dev/null | grep -q "^embedded $hash\$"; then
-    echo "::warning::./dev: the downloaded $name is not for hash $hash (it reports another one, or none). Building it instead." >&2
+    echo "::warning::./dev: the $name downloaded from the $_tier is not for hash $hash (it reports another one, or none). Next: $_then." >&2
     rm -rf "$_dl"
     return 1
   fi
   if ! mv -f "$_dl/$name" "$cache/$name"; then
-    echo "::warning::./dev could not move the downloaded $name into $cache. Building it instead." >&2
+    echo "::warning::./dev could not move the $name downloaded from the $_tier into $cache. Next: $_then." >&2
     rm -rf "$_dl"
     return 1
   fi
   rm -rf "$_dl"
-  echo "dev: downloaded paddock-dev $hash for $host in $(($(date +%s) - _t0)) s, transport checks passed (checksum, embedded hash)." >&2
+  echo "dev: downloaded paddock-dev $hash for $host from the $_tier in $(($(date +%s) - _t0)) s, transport checks passed (checksum, embedded hash)." >&2
   return 0
+}
+# The main store first (written only by main), then the CI tier when the run has one (PADDOCK_DEV_CI_PACKAGES: ci.yml sets it on every
+# ref but main and tags). One tier answering ends it: the other is never asked. A tier that is down, slow or wrong costs the caller
+# its bounded wait (connect timeout 10 s, PADDOCK_DEV_DOWNLOAD_TIMEOUT per file) and the build.
+download_any() {
+  _main=${PADDOCK_DEV_PACKAGES:-https://dev.decryptology.net/api/packages/paddock-build-inputs/generic}
+  if [ -z "${PADDOCK_DEV_CI_PACKAGES:-}" ]; then
+    download_prebuilt "$_main" "main store"
+    return
+  fi
+  download_prebuilt "$_main" "main store" more || download_prebuilt "$PADDOCK_DEV_CI_PACKAGES" "ci tier"
 }
 
 # restart_or_fail <build status> <the wrapper's arguments>: 75 starts the wrapper over once (the compiler changed under the build),
@@ -739,7 +758,7 @@ if { [ -n "$stale" ] || [ ! -x "$cache/$name" ]; } && [ -z "${PADDOCK_DEV_BUILD_
 fi
 if [ -n "$stale" ] || [ ! -x "$cache/$name" ]; then
   fetched=
-  if download_enabled && download_prebuilt; then fetched=1; fi
+  if download_enabled && download_any; then fetched=1; fi
   if [ -z "$fetched" ]; then
     # One build folder per compiler (never one that spans two): cargo's own lock on it serialises builds of one compiler, a
     # change to an input rebuilds only the tool's own crate (warm), and a build of another compiler cannot meet its rlibs (run 8027:
