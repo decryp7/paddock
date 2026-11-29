@@ -644,3 +644,26 @@ fn a_shell_trace_of_a_ci_tier_read_never_prints_the_token() {
     assert!(err.contains("HTTP 401") && err.contains("ci tier"), "{err}");
     assert!(!err.contains("ci-trace-secret-5432"), "the token reached the trace");
 }
+
+/// Git for Windows' `sha256sum` writes a backslash before the digest when the file name holds one (a Windows temp path): run 9497, the
+/// CI tier's file was refused because its own checksum "did not match" `\204d...` against `204d...`. The launcher reads the digest only.
+#[test]
+fn a_checksum_tool_that_prefixes_a_backslash_does_not_make_a_good_download_fail() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup();
+    let body = published_tool(&s.hash);
+    let sha = sha256_of(&body, s.scratch.path());
+    let shims = s.f.cargo_home.path().join("shims");
+    std::fs::create_dir_all(&shims).unwrap();
+    let shim = shims.join("sha256sum");
+    std::fs::write(
+        &shim,
+        "#!/bin/sh\nprintf '\\\\%s  %s\\n' \"$(shasum -a 256 \"$1\" | cut -d' ' -f1)\" \"$1\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let server = Server::start(s.published(&body, &sha));
+    let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1")]);
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
+    assert!(!s.built(), "{err}");
+}

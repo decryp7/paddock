@@ -615,7 +615,9 @@ download_prebuilt() {
   done
   _want=$(tr -d '\r' <"$_dl/$name.sha256" | awk '{print $1; exit}')
   if command -v sha256sum >/dev/null 2>&1; then
+    # Git for Windows' sha256sum writes a backslash before the digest when the path holds one: the digest is the hex only (run 9497).
     _got=$(sha256sum "$_dl/$name" | awk '{print $1}')
+    _got=${_got#\\}
   else
     _got=$(shasum -a 256 "$_dl/$name" | awk '{print $1}')
   fi
