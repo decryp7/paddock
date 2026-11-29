@@ -21,6 +21,130 @@ phase_t0=$(date +%s)
 phase() { local now; now=$(date +%s); echo "dev-tool: $1 ($((now - phase_t0)) s since the last phase)"; phase_t0=$now; }
 summary() { [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$*" >>"$GITHUB_STEP_SUMMARY"; }
 
+# ---- CI tier: `dev-tool-publish.sh --ci-tier <file>` (ADR NEW-dev-binary-per-hash, decisions 2 and 4) ------------------------------
+# Uploads the tool a train run's prebuild job holds (<file>, built or found by ./dev) to the CI tier, the generic package `paddock-dev`
+# of the organisation `paddock-build-ci`, in the layout of the main store. It builds nothing. It never fails the job: every refusal and
+# every failure is one `::warning::`, one outcome line (`dev-tool-prebuild: published yes | already (...) | skipped: ... | failed: ...`)
+# and exit 0, because the Windows legs build the tool themselves when the tier lacks it.
+#
+# Environment: CI_PUBLISH_TOKEN (the secret DEV_TOOL_CI_PUBLISH_TOKEN: a bot that can write only `paddock-build-ci`; the only token this
+# mode uses: PUBLISH_TOKEN, the main store's, is never read here), PADDOCK_DEV_CI_PACKAGES (the tier's base URL), PADDOCK_DEV_PACKAGES
+# and PADDOCK_DEV_TOKEN (the main store and the read token: a hash the main store holds is not uploaded), GITHUB_REF (a `train/*`
+# branch only).
+ci_tier() {
+  local file=$1 ci_base main_base code stored name hash out vv host exe sum have sha
+  local ci_def=https://dev.decryptology.net/api/packages/paddock-build-ci/generic
+  local main_def=https://dev.decryptology.net/api/packages/paddock-build-inputs/generic
+  ci_base=${PADDOCK_DEV_CI_PACKAGES:-$ci_def}
+  main_base=${PADDOCK_DEV_PACKAGES:-$main_def}
+  local verb="dev-tool-prebuild"
+  local t_start
+  t_start=$(date +%s)
+  done_with() { # done_with <state>: the duration of this step (its ./dev calls cost minutes on a busy Windows host), the one outcome line, exit 0
+    echo "$verb: the CI tier step took $(($(date +%s) - t_start)) s"
+    echo "$verb: published $1"
+    summary "- $verb: published $1"
+    exit 0
+  }
+  warn_with() { # warn_with <state> <message and next step>: a warning, then done
+    echo "::warning::$verb: $2"
+    done_with "$1"
+  }
+  case "${GITHUB_REF:-}" in
+    refs/heads/train/*) ;;
+    *) done_with "skipped: the ref ${GITHUB_REF:-<none>} is not a train/* branch, and only train runs write the CI tier" ;;
+  esac
+  # The CI tier is never the main store: not by its owner name, and not by being the address the main mode would write.
+  case "$ci_base" in
+    *paddock-build-inputs*) warn_with "skipped: PADDOCK_DEV_CI_PACKAGES names paddock-build-inputs, the main store" "PADDOCK_DEV_CI_PACKAGES ($ci_base) is the main store, which only main writes. Next step: set it to the paddock-build-ci package URL." ;;
+  esac
+  if [ "${ci_base%/}" = "${main_base%/}" ]; then
+    warn_with "skipped: the CI tier and the main store are the same address" "PADDOCK_DEV_CI_PACKAGES equals PADDOCK_DEV_PACKAGES ($ci_base). Next step: set the CI tier to the paddock-build-ci package URL."
+  fi
+  [ -n "${CI_PUBLISH_TOKEN:-}" ] || warn_with "skipped: no write token" "no CI_PUBLISH_TOKEN (the secret DEV_TOOL_CI_PUBLISH_TOKEN is not set). Next step: create it (a token of the bot in paddock-build-ci with write:package); until then the legs build the tool themselves."
+  [ -f "$file" ] || warn_with "failed: no tool file" "the tool file $file does not exist. Next step: pass the path ./dev --print-binary prints."
+
+  out=$(./dev --wrapper-hash 2>/dev/null) || out=
+  hash=$(printf '%s\n' "$out" | sed -n 1p)
+  [ -n "$hash" ] || warn_with "failed: no hash" "./dev --wrapper-hash printed no hash. Next step: run it in this checkout and read its error."
+  [ "$(printf '%s\n' "$out" | sed -n 2p)" = clean ] || warn_with "skipped: the checkout is dirty" "the tool's inputs have uncommitted changes in this checkout, so the hash $hash does not describe the file. Nothing is uploaded."
+  selfhash=$("$file" self hash 2>/dev/null || true)
+  # A here-string, not a pipe into `grep -q`: under pipefail its early exit can turn the writer's SIGPIPE into a failure.
+  grep -q "^embedded $hash\$" <<<"$selfhash" || warn_with "skipped: the tool is not for this hash" "$file does not report 'embedded $hash'. Nothing is uploaded."
+  vv=$(rustc -vV); host=$(printf '%s\n' "$vv" | sed -n 's/^host: //p')
+  exe=; case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=.exe ;; esac
+  name="paddock-dev-$host$exe"
+
+  # A hash the main store holds needs no copy (the reader finds it there first). A read token, not the write one.
+  code=$({ set +x; } 2>/dev/null; printf 'header = "Authorization: token %s"\n' "${PADDOCK_DEV_TOKEN:-}" | curl -sS -K - --connect-timeout 10 --max-time 60 -o /dev/null -w '%{http_code}' "$main_base/paddock-dev/$hash/$name.sha256" 2>/dev/null) || code=000
+  [ "$code" != 200 ] || done_with "already (main store)"
+
+  work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+  sha_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
+  sum=$(sha_of "$file")
+  cp "$file" "$work/$name"
+  printf '%s  %s\n' "$sum" "$name" >"$work/$name.sha256"
+  # curl_ci <curl args...>: the CI token through curl's stdin config, never a command line, with tracing off while it is written.
+  curl_ci() { { set +x; } 2>/dev/null; printf 'header = "Authorization: token %s"\n' "$CI_PUBLISH_TOKEN" | curl -sS -K - --connect-timeout 10 --max-time 300 "$@"; }
+  put() { # put <file name>: the HTTP code of the upload (`-T`, not `--data-binary`: Gitea answers 500 to a form-labelled body)
+    curl_ci -o "$work/put.out" -w '%{http_code}' -T "$work/$1" "$ci_base/paddock-dev/$hash/$1" || echo 000
+  }
+  same_as_stored() { # same_as_stored <file name>: whether the stored file is byte for byte ours; the stored copy's HTTP code is in $scode
+    scode=$(curl_ci -o "$work/stored" -w '%{http_code}' "$ci_base/paddock-dev/$hash/$1") || scode=000
+    [ "$scode" = 200 ] && [ "$(sha_of "$work/stored")" = "$(sha_of "$work/$1")" ]
+  }
+  phase_note() { echo "$verb: $*"; }
+
+  code=$(curl_ci -o /dev/null -w '%{http_code}' "$ci_base/paddock-dev/$hash/$name.sha256") || code=000
+  case "$code" in
+    200) done_with "already (ci tier)" ;;
+    404) ;;
+    *) warn_with "failed: HTTP $code" "could not check $ci_base/paddock-dev/$hash/$name.sha256 (HTTP $code). 401 or 403: the token cannot read paddock-build-ci; 5xx: the server's own state. The legs build the tool themselves." ;;
+  esac
+
+  # Binary first, checksum last: a reader treats the checksum as "complete", so a half entry (a binary alone) is never used.
+  code=$(put "$name")
+  case "$code" in
+    201 | 200) ;;
+    409)
+      if same_as_stored "$name"; then
+        echo "::notice::$verb: $name already exists under $hash and is identical (another run, or a half entry, left it); completing it."
+      else
+        # The checksum is absent (checked above) unless another run finished since: look again before touching anything.
+        code=$(curl_ci -o /dev/null -w '%{http_code}' "$ci_base/paddock-dev/$hash/$name.sha256") || code=000
+        if [ "$code" = 200 ]; then
+          warn_with "failed: a complete entry differs" "$name under $hash differs from this job's tool and its checksum exists: a complete entry is never replaced. Next step: if the stored one is wrong, delete the version $hash from paddock-dev in paddock-build-ci by hand."
+        fi
+        # A binary with no checksum is a half entry no reader uses: it replaces nothing a reader trusts. Delete the version, upload again.
+        code=$(curl_ci -o "$work/del.out" -w '%{http_code}' -X DELETE "$ci_base/paddock-dev/$hash") || code=000
+        case "$code" in
+          200 | 204) ;;
+          *) warn_with "failed: HTTP $code on delete" "the half entry $hash could not be deleted (HTTP $code). Next step: delete the version $hash from paddock-dev in paddock-build-ci by hand." ;;
+        esac
+        code=$(put "$name")
+        case "$code" in
+          201 | 200) ;;
+          *) warn_with "failed: HTTP $code" "upload of $name failed (HTTP $code) after deleting the half entry $hash." ;;
+        esac
+      fi
+      ;;
+    *) warn_with "failed: HTTP $code" "upload of $name failed (HTTP $code: $(head -c 200 "$work/put.out" | tr '\n' ' ')). 401 or 403: the token cannot write paddock-build-ci; 404: the owner in PADDOCK_DEV_CI_PACKAGES is wrong; 5xx: the server's own text is in the parentheses. The legs build the tool themselves." ;;
+  esac
+  code=$(put "$name.sha256")
+  case "$code" in
+    201 | 200) ;;
+    409)
+      if same_as_stored "$name.sha256"; then echo "::notice::$verb: $name.sha256 already exists under $hash and is identical."; else
+        warn_with "failed: the checksum differs" "$name.sha256 under $hash differs from this job's: not replaced. Next step: delete the version $hash from paddock-dev in paddock-build-ci by hand if the stored one is wrong."
+      fi
+      ;;
+    *) warn_with "failed: HTTP $code" "upload of $name.sha256 failed (HTTP $code); the binary is stored without its checksum, which no reader uses, and the next run completes it." ;;
+  esac
+  done_with yes
+}
+if [ "${1:-}" = --ci-tier ]; then ci_tier "${2:-}"; exit 0; fi
+
+# ---- main store: `dev-tool.yml` on main (the rest of this script) -----------------------------------------------------------------
 [ -n "${PUBLISH_TOKEN:-}" ] || err "no write token. Create the Gitea secret DEV_TOOL_PUBLISH_TOKEN (a token with write:package, ADR 0022 section 3.3);"
 
 # curl with the token in a stdin config: curl_auth <curl args...>

@@ -200,6 +200,84 @@ pub struct GitTrain {
     /// How long a push waits while Gitea is down ([`crate::health::hold_gitea`]): the calling command's own `--max`. `None` (the queue,
     /// the member gate: they try again on their next turn) sends the push at once, as before.
     pub push_hold: Option<Duration>,
+    /// The lock on the clone, held from [`GitTrain::open`] until [`GitTrain::release_clone`] or the drop: the clone is one folder
+    /// every agent's trial and sync-member shares (`<dev-targets>/trials`), and two runs fetching, merging and moving its `trusted`
+    /// worktree at once corrupt each other (ER-51: one lock held for the whole use). `None` for a checkout that is not the clone.
+    pub clone_hold: Option<CloneHold>,
+}
+
+/// How long [`GitTrain::open`] waits for another run's hold on the clone: a trial's merge, merge check and push take minutes; a
+/// hold of a run that died is gone with its process, so this only ends a wait behind a run that is still working (ER-32).
+pub const CLONE_LOCK_WAIT: Duration = Duration::from_secs(20 * 60);
+
+/// How often a waiter looks at the held clone lock again.
+const CLONE_LOCK_POLL: Duration = Duration::from_millis(200);
+
+/// The lock file of a clone, in the scratch folder beside `merge`.
+const CLONE_LOCK_FILE: &str = "clone.lock";
+
+/// A hold on the shared trial clone: an advisory file lock, dropped with the process however it ends.
+#[derive(Debug)]
+pub struct CloneHold {
+    _file: std::fs::File,
+}
+
+impl CloneHold {
+    /// Takes the lock of the clone under `scratch`, waiting at most `wait` while another run holds it. The holder writes its process
+    /// id and start time into the file, so the waiter that gives up can name it (ER-27).
+    pub fn take(scratch: &Path, wait: Duration) -> Result<CloneHold, String> {
+        std::fs::create_dir_all(scratch).map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
+        let path = scratch.join(CLONE_LOCK_FILE);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("cannot open the clone lock {}: {e}", path.display()))?;
+        let began = std::time::Instant::now();
+        let mut said = false;
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    use std::io::Write;
+                    let started = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    let mut f = &file;
+                    let _ = file.set_len(0);
+                    let _ = writeln!(f, "pid {} since {started}", std::process::id());
+                    return Ok(CloneHold { _file: file });
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(format!(
+                        "cannot lock the trial clone {}: {e}. Next step: check the folder is on a local disk",
+                        path.display()
+                    ));
+                }
+            }
+            let holder = std::fs::read_to_string(&path).unwrap_or_default();
+            if !said {
+                said = true;
+                eprintln!(
+                    "trial: the clone {} is in use by another run ({}); waiting for it, at most {} s",
+                    scratch.display(),
+                    holder.trim(),
+                    wait.as_secs()
+                );
+            }
+            if began.elapsed() >= wait {
+                return Err(format!(
+                    "the trial clone {} is held by another run ({}) and was not free within {} s. Next step: wait for that run to end, or stop it; the lock goes with its process",
+                    scratch.display(),
+                    holder.trim(),
+                    wait.as_secs()
+                ));
+            }
+            std::thread::sleep(CLONE_LOCK_POLL);
+        }
+    }
 }
 
 /// [`GitTrain::timeout`] by default: a clone or fetch of this repository over the network takes seconds to a few minutes.
@@ -209,7 +287,22 @@ impl GitTrain {
     /// The queue's clone of `url` under `scratch` (made once, then fetched into), and a worktree of `main` beside it for the
     /// planner. Nothing here is the job's own checkout, and nothing in it ever runs.
     pub fn open(url: &str, scratch: &Path, token: Option<String>, authed_fetch: bool, allow_file: bool) -> Result<GitTrain, String> {
+        GitTrain::open_waiting(url, scratch, token, authed_fetch, allow_file, CLONE_LOCK_WAIT)
+    }
+
+    /// [`GitTrain::open`] with the longest wait for another run's hold on the clone given (the tests wait a moment, not minutes).
+    /// The hold lasts until [`GitTrain::release_clone`] or the drop of the value: a caller that goes on to wait for something else
+    /// (a CI run) releases it first, and takes it again with [`CloneHold::take`] before it uses the clone once more.
+    pub fn open_waiting(
+        url: &str,
+        scratch: &Path,
+        token: Option<String>,
+        authed_fetch: bool,
+        allow_file: bool,
+        wait: Duration,
+    ) -> Result<GitTrain, String> {
         std::fs::create_dir_all(scratch).map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
+        let hold = CloneHold::take(scratch, wait)?;
         let g = GitTrain {
             root: scratch.join("merge"),
             trusted: Some(scratch.join("trusted")),
@@ -222,6 +315,7 @@ impl GitTrain {
             planner: run_planner,
             timeout: GIT_TIMEOUT,
             push_hold: None,
+            clone_hold: Some(hold),
         };
         if !g.root.join(".git").exists() {
             let kind = if authed_fetch { Child::Authed } else { Child::Local };
@@ -253,6 +347,7 @@ impl GitTrain {
             planner: run_planner,
             timeout: GIT_TIMEOUT,
             push_hold: None,
+            clone_hold: None,
         }
     }
 
@@ -272,7 +367,13 @@ impl GitTrain {
             planner: run_planner,
             timeout: GIT_TIMEOUT,
             push_hold: None,
+            clone_hold: None,
         }
+    }
+
+    /// Lets go of the clone lock ([`GitTrain::open`]): the caller is done with the clone for now.
+    pub fn release_clone(&mut self) {
+        self.clone_hold = None;
     }
 
     fn redact(&self, text: &str) -> String {

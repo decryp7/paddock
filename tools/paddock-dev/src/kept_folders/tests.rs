@@ -1,0 +1,210 @@
+//! The register and the eviction (ER-51): the register names every file that derives a kept folder's root, and a dropped worktree's
+//! own folders go, through their owner record, with nothing else.
+
+use super::register_tests::*;
+use super::*;
+use crate::disk::record::{Kind, Record};
+
+fn repo_root() -> PathBuf {
+    paddock_env::winpath::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+}
+
+fn register() -> Register {
+    let text = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap_or_else(|e| panic!("{REGISTER} cannot be read: {e}"));
+    parse(&text).unwrap_or_else(|e| panic!("{REGISTER}: {e}"))
+}
+
+#[test]
+fn the_register_names_every_file_that_derives_a_kept_folders_root_and_no_other() {
+    let root = repo_root();
+    let found = marker_files(&root);
+    assert!(!found.is_empty(), "the scan found no file at all: it cannot see the tree");
+    let problems = problems(&register(), &found);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn a_new_file_that_derives_a_kept_folder_is_found_and_refused() {
+    // The positive control: a tree with one registered file and one new file that picks a root itself.
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("tools/paddock-dev/src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("known.rs"), "fn f() { let _ = crate::places::dev_targets(a, b); }\n").unwrap();
+    std::fs::write(
+        src.join("new_cache.rs"),
+        "fn g() { let r = places::dev_targets(a, b); r.join(\"mine\"); }\n",
+    )
+    .unwrap();
+    std::fs::write(d.path().join("dev"), "tbase=${PADDOCK_DEV_TARGET_DIR:-$tool/target}\n").unwrap();
+    let found = marker_files(d.path());
+    assert_eq!(
+        found,
+        ["dev", "tools/paddock-dev/src/known.rs", "tools/paddock-dev/src/new_cache.rs"]
+    );
+    let reg = parse(
+        "[[entry]]\nid='k'\npath='p'\nshared_by='s'\nkey='k'\nlock='l'\nowner='o'\ncap='c'\neviction='e'\nsites=['tools/paddock-dev/src/known.rs', 'dev']\n",
+    )
+    .unwrap();
+    let p = problems(&reg, &found);
+    assert_eq!(p.len(), 1, "{p:?}");
+    assert!(p[0].contains("new_cache.rs") && p[0].contains("does not name it"), "{p:?}");
+}
+
+#[test]
+fn a_register_line_for_a_file_that_no_longer_derives_a_root_is_refused() {
+    let reg = parse(
+        "[[entry]]\nid='k'\npath='p'\nshared_by='s'\nkey='k'\nlock='l'\nowner='o'\ncap='c'\neviction='e'\nsites=['gone.rs']\n[[derivation]]\nfile='also-gone.sh'\nwhy='reads'\n",
+    )
+    .unwrap();
+    let p = problems(&reg, &[]);
+    assert_eq!(p.len(), 2, "{p:?}");
+    assert!(p.iter().all(|m| m.contains("no longer derives")), "{p:?}");
+}
+
+#[test]
+fn test_code_comments_and_strings_do_not_count_as_deriving_a_root() {
+    assert!(
+        !matches_rust("// dev_targets(a)\nfn f() { let s = \"dev_targets(x)\"; }\n"),
+        "a comment and a string"
+    );
+    assert!(
+        !matches_rust("fn f() {}\n#[cfg(test)]\nmod tests { fn t() { dev_targets(a); } }\n"),
+        "a test module"
+    );
+    assert!(
+        matches_rust("#[cfg(test)]\nmod tests { fn t() {} }\nfn f() { dev_targets(a); }\n"),
+        "code after a test module still counts"
+    );
+    assert!(!matches_text("# PADDOCK_DEV_TARGET_DIR is read below\n"), "a script comment");
+    assert!(matches_text("x=\"${SCCACHE_DIR:-t}\"\n"));
+}
+
+#[test]
+fn an_entry_needs_a_cap_and_an_eviction_or_says_why_not() {
+    let base = "[[entry]]\nid='k'\npath='p'\nshared_by='s'\nkey='k'\nlock='l'\nowner='o'\n";
+    let missing = parse(&format!("{base}cap='c'\n")).unwrap_err();
+    assert!(missing.contains("no cap or no eviction"), "{missing}");
+    let both = parse(&format!("{base}cap='c'\neviction='e'\ngap='why'\n")).unwrap_err();
+    assert!(both.contains("remove the gap"), "{both}");
+    let gap = parse(&format!("{base}cap='c'\ngap='no eviction yet'\n")).unwrap();
+    assert_eq!(gap.gaps().len(), 1);
+    let twice = parse(&format!("{base}cap='c'\neviction='e'\n{base}cap='c'\neviction='e'\n")).unwrap_err();
+    assert!(twice.contains("used twice"), "{twice}");
+    let blank = parse("[[entry]]\nid='k'\npath=''\n").unwrap_err();
+    assert!(blank.contains("`path` is empty"), "{blank}");
+}
+
+#[test]
+fn the_gaps_of_the_register_only_shrink() {
+    let r = register();
+    let gaps: Vec<&str> = r.gaps().iter().map(|e| e.id.as_str()).collect();
+    assert!(
+        gaps.len() <= MAX_GAPS,
+        "{} entries declare a gap ({gaps:?}); lower or keep MAX_GAPS, never raise it",
+        gaps.len()
+    );
+}
+
+#[test]
+fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_not() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let wt = |name: &str| dt.join("worktrees").join(name);
+    let alpha = wt("alpha");
+    let make = |rel: &str, kind: Kind, link: Option<PathBuf>| {
+        let dir = dt.join(rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("artifact"), vec![7u8; 4096]).unwrap();
+        if let Some(l) = link {
+            let mut r = Record::new(kind, "dev:test");
+            r.link = key(&l);
+            record::write(&dir, &r).unwrap();
+        }
+        dir
+    };
+    let gen_alpha = make("gen-check/alpha-1111", Kind::Build, Some(wt("alpha")));
+    let top_alpha = make("alpha-crates-target", Kind::Build, Some(wt("alpha")));
+    let scratch_alpha = make("alpha-scratch", Kind::Scratch, Some(wt("alpha")));
+    let gen_beta = make("gen-check/beta-2222", Kind::Build, Some(wt("beta")));
+    let alpha_two = make("gen-check/alpha-2-3333", Kind::Build, Some(wt("alpha-2")));
+    let no_record = make("alpha-unrecorded", Kind::Build, None);
+    let worktree_itself = make("wt/alpha", Kind::Worktree, Some(wt("alpha")));
+
+    let plan = plan_for_worktree(&dt, &alpha);
+    let planned: Vec<&Path> = plan.removed.iter().map(|e| e.path.as_path()).collect();
+    assert_eq!(planned.len(), 3, "{planned:?}");
+    assert!(plan.bytes() >= 3 * 4096, "{}", plan.bytes());
+    assert!(gen_alpha.exists() && top_alpha.exists(), "a plan removes nothing");
+
+    let done = evict_with(&dt, &alpha, Ok(Vec::new()));
+    assert_eq!(done.removed.len(), 3, "{done:?}");
+    assert!(done.kept.is_empty(), "{done:?}");
+    assert!(done.bytes() >= 3 * 4096);
+    for gone in [&gen_alpha, &top_alpha, &scratch_alpha] {
+        assert!(!gone.exists(), "{} should be gone", gone.display());
+    }
+    for kept in [&gen_beta, &alpha_two, &no_record, &worktree_itself] {
+        assert!(
+            kept.exists(),
+            "{} must stay: another worktree's, or no owner record",
+            kept.display()
+        );
+    }
+}
+
+#[test]
+fn a_folder_a_process_works_in_is_kept_and_the_reason_is_said() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let dir = dt.join("gen-check/alpha-1111");
+    std::fs::create_dir_all(&dir).unwrap();
+    let alpha = dt.join("worktrees/alpha");
+    let mut r = Record::new(Kind::Build, "dev:test");
+    r.link = key(&alpha);
+    record::write(&dir, &r).unwrap();
+    let busy = evict_with(&dt, &alpha, Ok(vec![dir.clone()]));
+    assert!(busy.removed.is_empty() && dir.exists(), "{busy:?}");
+    assert_eq!(busy.kept.len(), 1, "{busy:?}");
+    assert!(busy.kept[0].1.contains("process"), "{busy:?}");
+    let unknown = evict_with(&dt, &alpha, Err("unreadable".into()));
+    assert!(
+        unknown.removed.is_empty() && dir.exists(),
+        "an unreadable process list is not 'unused': {unknown:?}"
+    );
+}
+
+#[test]
+fn an_owner_record_names_the_worktree_and_is_only_touched_the_second_time() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("gen-check/x-1");
+    let (x, y) = (d.path().join("worktrees/x"), d.path().join("worktrees/y"));
+    record_owner(&dir, "dev:gen-check", &x).unwrap();
+    let first = record::read(&dir).unwrap().unwrap();
+    assert_eq!(
+        (first.kind, first.owner.as_str(), first.link.clone()),
+        (Kind::Build, "dev:gen-check", key(&x))
+    );
+    record_owner(&dir, "someone:else", &y).unwrap();
+    let second = record::read(&dir).unwrap().unwrap();
+    assert_eq!(
+        (second.owner.as_str(), second.link.clone(), second.created),
+        ("dev:gen-check", key(&x), first.created)
+    );
+}
+
+#[test]
+fn a_worktree_key_is_stable_and_differs_by_place() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b, c) = (d.path().join("wt/alpha"), d.path().join("wt/beta"), d.path().join("other/alpha"));
+    for p in [&a, &b, &c] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    assert_eq!(worktree_key(&a), worktree_key(&a));
+    assert_ne!(worktree_key(&a), worktree_key(&b));
+    assert_ne!(
+        worktree_key(&a),
+        worktree_key(&c),
+        "the same name in another place is another worktree"
+    );
+    assert!(worktree_key(&a).starts_with("alpha-"));
+}

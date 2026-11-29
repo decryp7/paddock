@@ -73,6 +73,10 @@ pub struct Job {
     pub tool_cache_producer: bool,
     /// The projects it runs for: derived from the plan outputs its conditions read, plus the declared ones.
     pub projects: BTreeSet<String>,
+    /// Whether the job is optional: `continue-on-error: true` on the job itself, so its failure never fails the run. An optional job
+    /// need not wait for the plan job (it reads no plan output) and no scope line expects it, so a run in which it was skipped,
+    /// cancelled or never scheduled is complete (ADR NEW-dev-binary-per-hash, decision 6).
+    pub optional: bool,
 }
 
 /// Something the model could not tell, with its place.
@@ -462,6 +466,7 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
             tool_cache_before_first_dev: tool_cache_before_first_dev(steps, declared),
             tool_cache_producer: tool_cache_producer(steps, declared),
             projects,
+            optional: body.get_text("continue-on-error") == Some("true"),
         });
     }
     for job in declared

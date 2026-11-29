@@ -39,12 +39,18 @@ fn children(dir: &std::path::Path) -> Vec<PathBuf> {
 
 /// Every folder the tooling could have made, under every root that exists.
 pub fn discover(s: &Settings) -> Vec<Found> {
+    discover_in(&s.roots, &s.containers)
+}
+
+/// [`discover`] over the given roots and container folder names (`wt`, `gen-check`: a folder with no record whose children are
+/// the tracked folders).
+pub fn discover_in(roots: &[PathBuf], containers: &[String]) -> Vec<Found> {
     let mut out = Vec::new();
-    for root in s.roots.iter().filter(|r| r.is_dir()) {
+    for root in roots.iter().filter(|r| r.is_dir()) {
         for child in children(root) {
             let name = child.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
             let rec = record::read(&child);
-            if matches!(rec, Ok(None)) && s.containers.contains(&name) {
+            if matches!(rec, Ok(None)) && containers.contains(&name) {
                 for inner in children(&child) {
                     out.push(found(inner));
                 }

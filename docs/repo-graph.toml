@@ -160,6 +160,11 @@ files = ["docs/generators.toml"]
 reaches = ["project:paddock-dev"]
 
 [[input]]
+name = "kept-folders-register"
+files = ["docs/kept-folders.toml"]
+reaches = ["project:paddock-dev"]
+
+[[input]]
 name = "known-copies"
 files = ["docs/known-copies.toml"]
 reaches = ["project:tools", "project:conformance"]
@@ -407,6 +412,7 @@ plan = ["everything"]            # the plan job runs on every change
 gitleaks = ["conformance"]       # the secret scan runs for `conformance` by choice
 quick = ["conformance"]          # the short checks run on every change; their C99 and heavy tool steps are derived (c99, tools)
 test-cache-shadow = ["crates"]   # the shadow report reads the crates workspace's test cache
+dev-tool-prebuild = ["paddock-dev"] # the Windows ./dev built early: an optional job with no plan output (ADR NEW-dev-binary-per-hash)
 
 [hash]
 runner_configs = ["**/.config/nextest.toml", "**/vitest.config.*", "**/playwright.config.*", "**/angular.json"]
@@ -414,3 +420,9 @@ contracts = ["paddock.ci.json"]
 image_files = ["ci-image/VERSION", "ci-image/Dockerfile"]
 workspace_files = ["Cargo.lock", "Cargo.toml"]
 cargo_config_folders = [".cargo"]
+
+[[input]]
+name = "ui-publish-dry-run"
+files = ["tools/paddock-dev/src/packages/**"]
+reaches = ["project:ui"]
+adds = true
