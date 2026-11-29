@@ -95,7 +95,7 @@ fleet_load() {
   root=$(cd "$(dirname "$0")/../.." && pwd)
   if [ -n "${PADDOCK_DEV:-}" ]; then
     fleet_text=$("$PADDOCK_DEV" ci fleet "${RUNNER_OS:-}" 2>/dev/null) || fleet_text=""
-  elif [ -f "$root/dev" ]; then
+  elif [ "${PADDOCK_TOOLCHAIN_FAILED:-}" != 1 ] && command -v rustc >/dev/null 2>&1 && [ -f "$root/dev" ]; then
     fleet_text=$(bash "$root/dev" ci fleet "${RUNNER_OS:-}" 2>/dev/null) || fleet_text=""
   fi
 }

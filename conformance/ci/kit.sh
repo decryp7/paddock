@@ -96,22 +96,29 @@ release_reason() {
   return 1
 }
 
+# tool_missing: prints why `./dev` cannot run in this checkout and succeeds, or prints nothing and fails when it can. The kit choice below
+# and the shell build-jobs route (it asks `./dev ci fleet` for the layout, user decision 175) both ask it.
+tool_missing() {
+  # ./dev runs the tool of the checkout it is started in (as setup-rust does): another repository using these actions, or a
+  # sparse checkout without tools/, has none.
+  top=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  if [ -z "$top" ] || [ ! -f "$top/tools/paddock-dev/Cargo.toml" ]; then echo "no tools/paddock-dev in this checkout"; return 0; fi
+  if [ ! -f "$root/dev" ]; then echo "no ./dev wrapper beside this script"; return 0; fi
+  if ! command -v rustc >/dev/null 2>&1; then echo "no rustc on PATH"; return 0; fi
+  # A rustup shim passes `command -v` and still cannot run when the pinned toolchain is missing: the steps that must always work
+  # (host-cleanup, prune, release) then use the shell kit instead of exiting 2 and hiding it behind `|| true`.
+  if [ "${PADDOCK_TOOLCHAIN_FAILED:-}" = 1 ] || ! (cd "$top/tools/paddock-dev" && rustc -vV >/dev/null 2>&1); then
+    echo "rustc does not run in this checkout (the pinned toolchain is not installed)"
+    return 0
+  fi
+  return 1
+}
+
 # kit_choice: prints "<dev|shell> <reason>".
 kit_choice() {
   if [ "${PADDOCK_CI_KIT:-}" = shell ]; then echo "shell PADDOCK_CI_KIT=shell"; return; fi
   if why=$(release_reason); then echo "shell $why"; return; fi
-  # ./dev runs the tool of the checkout it is started in (as setup-rust does): another repository using these actions, or a
-  # sparse checkout without tools/, has none.
-  top=$(git rev-parse --show-toplevel 2>/dev/null || true)
-  if [ -z "$top" ] || [ ! -f "$top/tools/paddock-dev/Cargo.toml" ]; then echo "shell no tools/paddock-dev in this checkout"; return; fi
-  if [ ! -f "$root/dev" ]; then echo "shell no ./dev wrapper beside this script"; return; fi
-  if ! command -v rustc >/dev/null 2>&1; then echo "shell no rustc on PATH"; return; fi
-  # A rustup shim passes `command -v` and still cannot run when the pinned toolchain is missing: the steps that must always work
-  # (host-cleanup, prune, release) then use the shell kit instead of exiting 2 and hiding it behind `|| true`.
-  if [ "${PADDOCK_TOOLCHAIN_FAILED:-}" = 1 ] || ! (cd "$top/tools/paddock-dev" && rustc -vV >/dev/null 2>&1); then
-    echo "shell rustc does not run in this checkout (the pinned toolchain is not installed)"
-    return
-  fi
+  if why=$(tool_missing); then echo "shell $why"; return; fi
   echo "dev ./dev ci steps are available"
 }
 
@@ -287,11 +294,14 @@ case "${1:-}" in
       first_build_jobs
       job_setup bash "$root/dev" ci build-jobs "$@"
     fi
-    # The script asks `./dev ci fleet` for the class's layout (docs/ci-fleet.toml, user decision 175), so the tool is set up as for the
-    # Rust route; where it cannot run the script says the layout is not held and leaves CARGO_BUILD_JOBS unset (ER-33).
-    dev_env
-    tools_home
-    first_build_jobs
+    # The script asks `./dev ci fleet` for the class's layout (docs/ci-fleet.toml, user decision 175), so where the tool can run it is set up
+    # as for the Rust route (its folder under the CI home, the core limit for its first build, no compiler wrapper), and the release
+    # steps later find the one build; where it cannot, the script says the layout is not held and leaves CARGO_BUILD_JOBS unset (ER-33).
+    if ! tool_missing >/dev/null; then
+      dev_env
+      tools_home
+      first_build_jobs
+    fi
     job_setup bash "$here/build-jobs.sh" "$@"
     ;;
   build-env)
