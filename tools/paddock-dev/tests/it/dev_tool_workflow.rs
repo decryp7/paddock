@@ -69,3 +69,55 @@ fn the_publish_workflow_runs_when_an_input_of_the_tool_changes() {
         "manual and nightly runs are part of the contract"
     );
 }
+
+/// ci.yml hands the CI tier to every job on a branch or train and to no job on `main` or a tag, and no other workflow names it: the
+/// tier is read by non-`main` jobs only (ADR NEW-dev-binary-per-hash, decision 3; `dev-tool.yml` never reads it).
+#[test]
+fn only_ci_ymls_non_main_runs_are_given_the_ci_tier() {
+    use paddock_ci_config::expr::{Val, eval};
+    let dir = repo_root().join(".gitea/workflows");
+    let ci = std::fs::read_to_string(dir.join("ci.yml")).unwrap().replace("\r\n", "\n");
+    let doc = paddock_ci_config::yaml::parse(&ci).unwrap();
+    let value = doc
+        .get("env")
+        .and_then(|e| e.get_text("PADDOCK_DEV_CI_PACKAGES"))
+        .expect("ci.yml's workflow-level env sets PADDOCK_DEV_CI_PACKAGES");
+    let inner = value
+        .trim()
+        .strip_prefix("${{")
+        .and_then(|v| v.strip_suffix("}}"))
+        .expect("an expression");
+    let answer = |git_ref: &str| {
+        let lookup = |name: &str| {
+            if name == "github.ref" {
+                Val::Str(git_ref.to_string())
+            } else {
+                Val::Unknown
+            }
+        };
+        match eval(inner, &lookup).0 {
+            Val::Str(s) => s,
+            other => panic!("{git_ref}: {other:?}"),
+        }
+    };
+    assert_eq!(answer("refs/heads/main"), "", "main reads the main store only");
+    assert_eq!(answer("refs/tags/v1.2.3"), "", "a tag reads the main store only");
+    for r in ["refs/heads/train/2026-11-29-a", "refs/heads/feat/x", "refs/heads/trial/x"] {
+        assert_eq!(
+            answer(r),
+            "https://dev.decryptology.net/api/packages/paddock-build-ci/generic",
+            "{r}"
+        );
+    }
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let p = entry.unwrap().path();
+        if p.extension().is_some_and(|e| e == "yml") && p.file_name().unwrap() != "ci.yml" {
+            let text = std::fs::read_to_string(&p).unwrap();
+            assert!(
+                !text.contains("PADDOCK_DEV_CI_PACKAGES"),
+                "{} names the CI tier: only ci.yml hands it out",
+                p.display()
+            );
+        }
+    }
+}
