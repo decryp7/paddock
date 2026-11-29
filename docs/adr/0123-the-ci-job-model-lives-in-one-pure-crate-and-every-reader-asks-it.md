@@ -257,6 +257,23 @@ Readers switched to `settings`: the compile cache's S3 level (`S3Ci::from_vars`,
 
 Deferred, one cluster per later change (the report of check C175 is the shrinking list; ER-46): the other readers, grouped as `ci_build_jobs` and `ci_isolation` (`PADDOCK_CI_*`, `PADDOCK_SLOT_*`, `PADDOCK_SOCKET_*`), `ci_host` (`PADDOCK_KEPT_CLONE_*`, guardian), `release_isolation`, `pre_push` (gate switches), `places`/`worktree`, `merge_check` and `ci_runs` (stand-in programs), `heavy_install`, `deps_cache`, `test_cost`. Each reads its variables through its own lookup shape today (a closure, a `HashMap`, the step's `Ctx`); each needs an adapter of the same kind as `EnvFn` or `EnvMap` and its own failing test, and none shares behaviour with the S3 cluster.
 
+## WP-3 as built (feat/publish-port-wp3, 2026-11-28; user decision 130c)
+
+Read at origin/main 76d63f857. `scripts/publish.mjs` is ported to `./dev packages publish [--publish|--skip-build|--offline]`
+(`tools/paddock-dev/src/packages/`: `rules` is the pure half, `net` the registry, link and release calls behind a `Net` port with a curl
+adapter, `io` the files and programs behind a `Procs` port), with every behaviour of the table in section 6 and a test for each in
+`tools/paddock-dev/tests/it/packages.rs` (the tests of `scripts/publish.test.mjs` ported, and new ones where the script had none: the
+registry reads and their 404 and unreachable cases, the release, `publish_crate` and `publish_npm` with their masking and the private
+throw-away npm config, the listings, the curl config). `jobs::crate_coverage` (`crates/paddock-ci-config/src/jobs/coverage.rs`) replaces
+`crateCommands`, `readCiModel` and `crateStepsMissing`; it answers over all legs together (what `publish` refuses) and per OS leg, and reads
+a command as words, not text. `./dev gates crate-coverage --json` prints it, and C37's member-tested half asks it for the `crates/` workspace
+(other workspaces and trees without the tool keep reading the workflow text; a failed query warns). Callers changed: `publish.yml`,
+`ui/package.json`, `ui/paddock.ci.json` (and the recorded `commands.tsv`), `docs/generators.toml`, the ci.yml comment, the tooling register,
+READMEs and the new-crate skill. The planner mark of `scripts/publish.mjs` (it reached ui's dry run through the `scripts` input) is NOT carried over: a declared input `publisher` (`tools/paddock-dev/src/packages/**`, `crates/paddock-ci-config/**` reaching `project:ui`) did not mark ui for files that a project owns (`./dev plan --files` on `rules.rs` and on `crates/paddock-ci-config/Cargo.toml` answered `ui: false` with it declared, with and without `adds`), so it was removed instead of left as dead configuration; the open question is which mechanism makes a project's own file reach another project's job. `docs/generators.toml` lists the new paths for the `publish-dry-run` generator. Differences from the script, each on purpose: `--workspace` is matched as a whole word (the script's `\b` also matched
+`--workspace-x`), a `${sel[@]}` selection is still read as the workspace only on the `crate` job's Linux leg (arrays assigned in the same
+block are not resolved generally), and `private` in a package.json is read as JSON truthy. Rule 54: `publish.yml` as a dry run and
+`tag-rehearsal.yml` are dispatched from the branch before it lands (reported with the branch).
+
 ## Checks this ADR relies on (ADR 0096)
 
 - Built on origin/main: `gates/ci.rs`, `gates/yaml.rs`, `gates/expr.rs`, `gates/shell.rs` (ADR 0060), `./dev gates model --json`,
