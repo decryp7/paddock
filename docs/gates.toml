@@ -1275,3 +1275,4 @@ reason = "ER-41: report-only until its first green run on the real tree, recorde
 owner = "ER-21 class: a composite action reads a workflow-only context (setup-rust's vars defaults, dev-tool.yml run 9416 on main, 2026-11-28; build-folder's description held ${{ env.* }}, found by this check before a runner refused it)"
 since = 2026-11-28
 review_by = 2026-12-12
+approved = "user"
