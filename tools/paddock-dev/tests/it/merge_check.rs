@@ -3055,6 +3055,55 @@ mod member_trial {
         assert_eq!(code, 0, "with the old refs gone the sync goes through: {text}");
     }
 
+    /// A flat `sync/<member>` in this clone (a local branch, or the remote-tracking copy of one on origin) clashes with the nested
+    /// ref too: one error names it and the exact delete, and nothing is pushed or dispatched.
+    #[test]
+    fn a_flat_sync_ref_in_this_clone_is_named_with_the_exact_delete_and_nothing_is_pushed() {
+        let r = pushed();
+        let origin = r.git(&["remote", "get-url", "origin"]);
+        for (old, delete) in [
+            ("refs/heads/sync/feat/x", "git branch -D sync/feat/x"),
+            ("refs/remotes/origin/sync/feat/x", "git branch -d -r origin/sync/feat/x"),
+        ] {
+            r.git(&["update-ref", old, "HEAD"]);
+            let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+            assert_eq!(code, 6, "{old}: {text}");
+            assert_eq!(text.matches("::error::").count(), 1, "{text}");
+            assert!(
+                text.contains("flat ref") && text.contains(delete) && !log.contains("ci dispatch"),
+                "{old}: {text}\n{log}"
+            );
+            assert!(
+                r.git(&["--git-dir", &origin, "for-each-ref", "refs/heads/sync/"]).is_empty(),
+                "nothing was pushed"
+            );
+            r.git(&["update-ref", "-d", old]);
+        }
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "with the flat refs gone the sync goes through: {text}");
+    }
+
+    /// The integrator's own checked-out `sync/<member>` is the working branch, not a leftover: it does not block.
+    #[test]
+    fn the_flat_branch_the_integrator_is_on_does_not_block_the_sync() {
+        let r = pushed();
+        r.git(&["checkout", "-q", "-b", "sync/feat/x"]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+    }
+
+    /// `--member` takes a branch or `sync/<member>/<sha>`, never a flat `sync/<member>`.
+    #[test]
+    fn a_flat_sync_ref_given_as_the_member_is_refused() {
+        let r = pushed();
+        let (code, text) = sync_member(&r, "main", &["--member", "sync/feat/x"]);
+        assert_ne!(code, 0, "{text}");
+        assert!(
+            text.contains("sync/feat/x is a flat sync ref; give the member branch or sync/<member>/<sha>"),
+            "{text}"
+        );
+    }
+
     /// Re-landing a member whose merge the train reverted: the member's own reverted merge is its own (the subject carries a
     /// parenthesis and the member works on `sync/<member>`), and the revert the sync tip re-applies is handed to the trial.
     #[test]
@@ -3813,6 +3862,51 @@ mod merge_member {
         let (_, text) = member(&r, &["feat/r"]);
         let t = trailers(&r, "HEAD");
         assert!(!t.contains("Paddock-Reland"), "{t}\n{text}");
+    }
+
+    /// The class (train ak): a flat `sync/<member>` branch given to `merge member` wrote `Paddock-Member: sync/<member>`. It is
+    /// refused before anything is merged, local or remote-prefixed, and so is a sync ref whose last part is not a sha.
+    #[test]
+    fn a_flat_sync_ref_is_refused_and_nothing_is_merged() {
+        let r = train_and_member();
+        let head = r.git(&["rev-parse", "HEAD"]);
+        r.git(&["branch", "sync/feat/x", "feat/x"]);
+        for arg in [
+            "sync/feat/x",
+            "origin/sync/feat/x",
+            "sync/feat/x/notasha",
+            "sync/feat/x/abc123",
+            "sync/feat/x/0123456789abcdef0123456789abcdef012345678",
+        ] {
+            let (code, text) = member(&r, &[arg]);
+            assert_ne!(code, 0, "{arg}: {text}");
+            assert!(
+                text.contains(&format!("{arg} is a flat sync ref; give the member branch or sync/<member>/<sha>")),
+                "{arg}: {text}"
+            );
+            assert_eq!(r.git(&["rev-parse", "HEAD"]), head, "{arg}: nothing merged");
+        }
+    }
+
+    /// The positive control: a `sync/<member>/<sha>` of 7 and of 40 hex digits is merged under its member with the right trailers.
+    #[test]
+    fn a_sync_ref_of_seven_or_forty_hex_digits_merges_with_the_right_trailers() {
+        for len in [7, 40] {
+            let r = train_and_member();
+            let sha = r.git(&["rev-parse", "feat/x"]);
+            let synced = format!("sync/feat/x/{}", &sha[..len]);
+            r.git(&["branch", &synced, "feat/x"]);
+            let (code, text) = member(&r, &[&synced]);
+            assert_eq!(code, 0, "{len}: {text}");
+            assert_eq!(r.git(&["show", "-s", "--format=%s", "HEAD"]), "Merge feat/x into main");
+            let t = trailers(&r, "HEAD");
+            assert!(
+                t.contains("Paddock-Member: feat/x")
+                    && t.contains(&format!("Paddock-Sync-Ref: {synced}"))
+                    && t.contains(&format!("Paddock-Sync-Sha: {sha}")),
+                "{len}: {t}"
+            );
+        }
     }
 
     #[test]

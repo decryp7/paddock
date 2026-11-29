@@ -208,6 +208,48 @@ pub fn flat_ref_blocks(old: &[String], synced: &str) -> Step {
     }
 }
 
+/// The flat `sync/<member>` refs in this clone: a local branch (not the one HEAD is on: the integrator's working branch is
+/// `sync/<member>` and is the way the member is named) and the remote-tracking `origin/sync/<member>`. Each is
+/// `(ref as `git branch` names it, the command that deletes it)`.
+pub fn local_flat_refs(git: &Git, member: &str) -> Result<Vec<(String, String)>, String> {
+    let (local, remote) = (format!("refs/heads/sync/{member}"), format!("refs/remotes/origin/sync/{member}"));
+    let found = git.text(&["for-each-ref", "--format=%(refname)", &local, &remote])?;
+    let head = git
+        .text(&["symbolic-ref", "--quiet", "HEAD"])
+        .map(|h| h.trim().to_string())
+        .unwrap_or_default();
+    Ok(found
+        .lines()
+        .map(str::trim)
+        .filter(|r| (*r == local && *r != head) || *r == remote)
+        .map(|r| match r.strip_prefix("refs/heads/") {
+            Some(b) => (b.to_string(), format!("git branch -D {b}")),
+            None => {
+                let b = r.strip_prefix("refs/remotes/").unwrap_or(r);
+                (b.to_string(), format!("git branch -d -r {b}"))
+            }
+        })
+        .collect())
+}
+
+/// A flat ref in this clone blocks the nested one: nothing is pushed.
+pub fn local_flat_ref_blocks(old: &[(String, String)], synced: &str) -> Step {
+    let names: Vec<&str> = old.iter().map(|(n, _)| n.as_str()).collect();
+    let deletes: Vec<&str> = old.iter().map(|(_, d)| d.as_str()).collect();
+    let why = format!(
+        "this clone holds the flat ref {} and git cannot hold {synced} beside it",
+        names.join(", ")
+    );
+    Step {
+        text: vec![format!(
+            "::error::merge sync-member: CI trial NOT DISPATCHED: {why}. Next step: delete it once its member has landed (`{}`; `./dev ci trial-prune` deletes the flat refs of landed members on origin), then run this again; or --no-trial \"<reason>\".",
+            deletes.join("`, `")
+        )],
+        data: json!({"outcome": "not measured", "why": why, "refs": names}),
+        exit: Exit::NotMeasured,
+    }
+}
+
 /// The sync tip could not be pushed: nothing is dispatched.
 pub fn not_pushed(synced: &str, why: &str) -> Step {
     let why = format!("the sync tip could not be pushed to origin as {synced}: {}", why.trim());
