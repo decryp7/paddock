@@ -13,6 +13,7 @@ use crate::pr::labels;
 use paddock_testkit::TestCommand;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = crate::git_env::git()
@@ -1827,12 +1828,32 @@ fn open_makes_its_own_clone_of_the_given_url_and_resets_a_wrong_origin() {
         "a clone of its own, not the job's checkout"
     );
     git(&g.root, &["remote", "set-url", "origin", "https://example.invalid/evil.git"]);
+    drop(g); // the clone is held by one run at a time
     let g = GitTrain::open(url, scratch.path(), None, false, true).unwrap();
     assert_eq!(
         git(&g.root, &["remote", "get-url", "origin"]),
         url,
         "the URL is the queue's, whatever the clone says"
     );
+}
+
+/// ER-51: the trial clone is one folder every agent's trial shares; one lock is held for the whole use of it.
+#[test]
+fn a_second_run_cannot_use_the_clone_while_the_first_holds_it_and_gets_it_once_the_first_lets_go() {
+    let w = World::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let url = w.repos.origin.to_str().unwrap();
+    let wait = Duration::from_millis(300);
+    let mut first = GitTrain::open_waiting(url, scratch.path(), None, false, true, wait).unwrap();
+    let err = GitTrain::open_waiting(url, scratch.path(), None, false, true, wait).err().expect("the clone is held");
+    assert!(err.contains("is held by another run") && err.contains(&format!("pid {}", std::process::id())), "{err}");
+    // The wait ends at its limit, never before, and says which run holds the clone.
+    first.release_clone();
+    let again = GitTrain::open_waiting(url, scratch.path(), None, false, true, wait).unwrap();
+    assert!(again.clone_hold.is_some(), "the second run now holds it");
+    drop(again);
+    // A hold ends with its holder: a run that died leaves nothing to clean up.
+    GitTrain::open_waiting(url, scratch.path(), None, false, true, wait).unwrap();
 }
 
 #[test]

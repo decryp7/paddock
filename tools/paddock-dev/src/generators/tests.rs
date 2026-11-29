@@ -435,6 +435,27 @@ mod real {
         assert!(dir(&a).starts_with(f.builds.join("gen-check")));
     }
 
+    /// The worktree's folder carries an owner record that names the worktree: a drop removes the folder with it and `./dev disk clean`
+    /// finds it once the worktree is gone (ER-51; `docs/kept-folders.toml`, entry `gen-check`).
+    #[test]
+    fn the_worktrees_build_folder_has_an_owner_record_that_names_the_worktree() {
+        let f = fixture(pass_through());
+        let real = Real::with(&f.repo, env(&f), Vec::new());
+        let dir = real.target_dir("crates").unwrap();
+        let folder = dir.parent().unwrap();
+        let rec = crate::disk::record::read(folder)
+            .unwrap()
+            .expect("the folder of the worktree has an owner record");
+        assert_eq!(rec.kind, crate::disk::record::Kind::Build);
+        assert_eq!(rec.owner, "dev:gen-check");
+        assert_eq!(rec.link, crate::worktree::git::key(&f.repo), "the record names the worktree it serves");
+        assert_eq!(
+            crate::kept_folders::folders_of(&f.builds, &f.repo),
+            vec![folder.to_path_buf()],
+            "a drop of that worktree finds it"
+        );
+    }
+
     /// The fake takes `run [--high] gen -- <command>` and records what it was given before the command.
     fn recording_slot(f: &Fixture) -> HashMap<String, String> {
         let mut e = env(f);

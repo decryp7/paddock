@@ -1381,7 +1381,8 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
     // A trial that was not dispatched leaves no `trial/<branch>` behind (best effort; `ci trial-prune` catches the rest).
     if let Some((g, trial_ref)) = &trial
         && !matches!(result, Ok(dispatch::Dispatched::Yes { .. }))
-        && let Err(e) = trial::delete(g, trial_ref)
+        && let Err(e) = crate::queue::real::CloneHold::take(&g.scratch, crate::queue::real::CLONE_LOCK_WAIT)
+            .and_then(|_held| trial::delete(g, trial_ref))
     {
         eprintln!("::warning::trial: {trial_ref} could not be deleted after the dispatch failed ({e}); run `./dev ci trial-prune`");
     }
@@ -1520,7 +1521,11 @@ fn trial_merge(
         .map(|_| ())
         .map_err(|e| e.message)
     };
-    match trial::prepare_with(&g, branch, a.onto.as_deref(), &a.reland, &check).map_err(fail)? {
+    let prepared = trial::prepare_with(&g, branch, a.onto.as_deref(), &a.reland, &check);
+    // The merge, the check and the push are done with the clone: the dispatch that follows waits for a runner, and another agent's trial
+    // must not wait behind that (ER-43: a waiter never holds what the work it waits for needs).
+    g.release_clone();
+    match prepared.map_err(fail)? {
         trial::Outcome::Ready {
             trial_ref,
             target,

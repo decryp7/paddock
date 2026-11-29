@@ -160,6 +160,11 @@ files = ["docs/generators.toml"]
 reaches = ["project:paddock-dev"]
 
 [[input]]
+name = "kept-folders-register"
+files = ["docs/kept-folders.toml"]
+reaches = ["project:paddock-dev"]
+
+[[input]]
 name = "known-copies"
 files = ["docs/known-copies.toml"]
 reaches = ["project:tools", "project:conformance"]

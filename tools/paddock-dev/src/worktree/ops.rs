@@ -778,7 +778,49 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, Cli
             Ok(k)
         })
         .map_err(owner_failure)??;
-    Ok(Report::new(json!({"path": k, "removed": true}), format!("Dropped {k}.")))
+    let (note, evicted) = evict_kept(repo, &k, false);
+    Ok(Report::new(
+        json!({"path": k, "removed": true, "evicted": evicted}),
+        format!("Dropped {k}.{note}"),
+    ))
+}
+
+/// The kept folders of the worktree `k` (its recorded build and scratch folders under the dev-targets folder,
+/// [`crate::kept_folders`]): removed, or with `plan` only counted. Returns the text for the report and the JSON of what was
+/// found. Never an error: the worktree is already gone, so a folder that stays is said, not failed (ER-27).
+pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_json::Value) {
+    let env = |n: &str| std::env::var(n).ok();
+    let root = resolve_root(repo, None, &env).ok();
+    let targets = match crate::places::dev_targets_of(env(crate::places::DEV_TARGETS_ENV).filter(|v| !v.trim().is_empty()), root) {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                format!("\nThe kept folders of {k} were not looked for: {} {}", e.message, e.hint),
+                json!({"looked": false, "removed": [], "kept": [], "bytes": 0}),
+            );
+        }
+    };
+    let ev = if plan {
+        crate::kept_folders::plan_for_worktree(&targets, Path::new(k))
+    } else {
+        crate::kept_folders::evict_for_worktree(&targets, Path::new(k))
+    };
+    let mut text = String::new();
+    let verb = if plan { "would remove" } else { "removed" };
+    for e in &ev.removed {
+        text.push_str(&format!("\n{verb} {} ({} MiB)", e.path.display(), e.bytes / (1 << 20)));
+    }
+    for (p, why) in &ev.kept {
+        text.push_str(&format!("\nkept {} ({why})", p.display()));
+    }
+    let data = json!({
+        "looked": true,
+        "dry_run": plan,
+        "removed": ev.removed.iter().map(|e| json!({"path": e.path.display().to_string(), "bytes": e.bytes})).collect::<Vec<_>>(),
+        "kept": ev.kept.iter().map(|(p, w)| json!({"path": p.display().to_string(), "reason": w})).collect::<Vec<_>>(),
+        "bytes": ev.bytes(),
+    });
+    (text, data)
 }
 
 #[cfg(test)]

@@ -86,6 +86,7 @@ pub mod http;
 pub mod input_hash;
 pub mod ipc_endpoints;
 pub mod job_outcome;
+pub mod kept_folders;
 pub mod lessons_driver;
 pub mod load;
 pub mod local_sccache;

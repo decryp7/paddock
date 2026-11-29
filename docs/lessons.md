@@ -4700,3 +4700,15 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   test run (`PADDOCK_TEST_RUN`, which `TestCommand` now gives every child, `NEXTEST_RUN_ID`, `RUST_TEST_THREADS` or a `cfg(test)` build), and the same
   refusal stands in the one curl transport so a clap default cannot bypass it. The shared stand-in is `paddock_testkit::ci_server::url()`. A test that
   sets no server fails at once with the fix named; a positive control runs the same plan on the stand-in.
+
+## A kept folder shared by several worktrees, with no per-worktree key and no lock (2026-11-29, fix/shared-folders-audit, ER-51, ER-21)
+- **What happened.** `./dev gen check` kept one build folder per workspace for every worktree (`<dev-targets>/gen-check/<workspace>`, no key, no
+  lock). Cargo's mtime check skipped recompiling paddock-dev's `build.rs` when an older tree had built there first, so `check_registry.rs` was never
+  written (train ai). The per-worktree build-folder rule before it was the first instance. The audit of every kept folder the tools and scripts pick
+  (docs/kept-folders.toml) found one more shared, unlocked folder: the trial clone `<dev-targets>/trials` (one clone for every agent's
+  `ci dispatch --trial`, `merge sync-member` and `ci trial-prune`, each fetching, merging and moving its `trusted` worktree).
+- **Fix.** The gen-check folder is per worktree (`kept_folders::worktree_key`) with an owner record whose `link` names the worktree, so
+  `./dev worktree drop` and `clean` remove it (`kept_folders::evict_for_worktree`, through `safe_remove`) and `./dev disk clean` finds it (container
+  `gen-check`). The trial clone is taken under one lock (`clone.lock`) for the whole use and released before the dispatch waits for a runner (ER-43).
+  The register names every kept folder with its sharing, key, lock, owner, cap and eviction; a test fails when production code derives a kept folder's
+  root that the register does not name (or names and no longer does), and the number of declared gaps only shrinks (`MAX_GAPS`).
