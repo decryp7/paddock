@@ -394,12 +394,20 @@ struct ArtifactShape {
 }
 
 /// The artifact shapes. Add one when the reader of an Actions API endpoint other than runs and jobs changes.
-const ARTIFACT_SHAPES: &[ArtifactShape] = &[ArtifactShape {
-    name: "plan-record-artifact",
-    run: 9272,
-    artifact: 94252,
-    why: "Gitea 28.4, trial of fix/plan-records-artifact: the plan job's v4 upload is listed by the REST API and its zip download answers 302 to a signed /zip/raw URL (a v3 upload was not listed: docs/research/2026-11-ci-artifacts-v4.md)",
-}];
+const ARTIFACT_SHAPES: &[ArtifactShape] = &[
+    ArtifactShape {
+        name: "job-record-artifacts",
+        run: 9516,
+        artifact: 97285,
+        why: "Gitea 28.4, the trial of feat/job-result-records: every graded job's last step uploaded `job-record-<job>-a1` through the v4 fork, next to the plan job's `plan-record`; the runner's `steps` context holds every step, numbered, with its outcome",
+    },
+    ArtifactShape {
+        name: "plan-record-artifact",
+        run: 9272,
+        artifact: 94252,
+        why: "Gitea 28.4, trial of fix/plan-records-artifact: the plan job's v4 upload is listed by the REST API and its zip download answers 302 to a signed /zip/raw URL (a v3 upload was not listed: docs/research/2026-11-ci-artifacts-v4.md)",
+    },
+];
 
 fn dir_of(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(name)
@@ -856,4 +864,29 @@ fn controls_a_push_without_a_base_runs_and_another_members_trial_is_no_run() {
     let mut f = serve("member-trial");
     let other = verdict::trial(&mut client(&mut f), "ci.yml", &branch, &"0".repeat(40));
     assert_eq!(other, verdict::Trial::NoRun);
+}
+
+#[test]
+fn the_job_records_a_real_run_uploaded_are_read_back_by_job_name_and_attempt() {
+    use super::job_record::{Found, Proof, fetch};
+    let mut f = serve("job-record-artifacts");
+    for job in [
+        "crate (ubuntu-latest, 2/3)",
+        "plan (affected projects)",
+        "quick checks (C99, audit, heavy tool)",
+    ] {
+        match fetch(&mut client(&mut f), 9516, 1, job) {
+            Found::Record(r) => {
+                assert_eq!((r.job.as_str(), r.run, r.attempt), (job, 9516, 1));
+                assert_eq!(r.proof(), Proof::AllPassed, "{job}: the trial run was green: {r:?}");
+            }
+            other => panic!("{job}: {other:?}"),
+        }
+    }
+    // Controls: another attempt, another job and another run have no record.
+    assert!(matches!(
+        fetch(&mut client(&mut f), 9516, 2, "crate (ubuntu-latest, 2/3)"),
+        Found::Missing(_)
+    ));
+    assert!(matches!(fetch(&mut client(&mut f), 9516, 1, "no such job"), Found::Missing(_)));
 }

@@ -62,15 +62,24 @@ impl Fake {
                 // The list of a run's artifacts, served whether the reader asks for all or by name.
                 let body: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                 f.json(&format!("{api}/runs/{id}/artifacts"), body.clone());
-                // By name: the plan job's `plan-record` and each artifact the recording lists (a job's `job-record-...`).
-                f.json(&format!("{api}/runs/{id}/artifacts?name=plan-record"), body.clone());
+                // By name, as the server filters: the plan job's `plan-record` and each artifact the recording lists (a job's `job-record-...`).
+                let named = |name: &str| {
+                    let of: Vec<&Value> = body["artifacts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|a| a["name"].as_str() == Some(name))
+                        .collect();
+                    serde_json::json!({"total_count": of.len(), "artifacts": of})
+                };
+                f.json(&format!("{api}/runs/{id}/artifacts?name=plan-record"), named("plan-record"));
                 for name in body["artifacts"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(|a| a["name"].as_str())
                 {
-                    f.json(&format!("{api}/runs/{id}/artifacts?name={name}"), body.clone());
+                    f.json(&format!("{api}/runs/{id}/artifacts?name={name}"), named(name));
                 }
             } else if let Some(id) = n.strip_prefix("artifact-").and_then(|r| r.strip_suffix(".zip.hex")) {
                 let zip = crate::ci_runs::record::unhex(&std::fs::read_to_string(&path).unwrap()).unwrap();
