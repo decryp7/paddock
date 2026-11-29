@@ -1,11 +1,12 @@
 //! The register and the eviction (ER-51): the register names every file that derives a kept folder's root, and a dropped worktree's
 //! own folders go, through their owner record, with nothing else.
 
+use super::register_tests::*;
 use super::*;
 use crate::disk::record::{Kind, Record};
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    paddock_env::winpath::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
 fn register() -> Register {
@@ -75,7 +76,7 @@ fn test_code_comments_and_strings_do_not_count_as_deriving_a_root() {
         "code after a test module still counts"
     );
     assert!(!matches_text("# PADDOCK_DEV_TARGET_DIR is read below\n"), "a script comment");
-    assert!(matches_text("x=\"${CARGO_TARGET_DIR:-t}\"\n"));
+    assert!(matches_text("x=\"${SCCACHE_DIR:-t}\"\n"));
 }
 
 #[test]
@@ -108,33 +109,34 @@ fn the_gaps_of_the_register_only_shrink() {
 fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_not() {
     let d = tempfile::tempdir().unwrap();
     let dt = paddock_env::winpath::real(d.path()).unwrap();
-    let alpha = Path::new("/wt/alpha");
-    let make = |rel: &str, kind: Kind, link: Option<&str>| {
+    let wt = |name: &str| dt.join("worktrees").join(name);
+    let alpha = wt("alpha");
+    let make = |rel: &str, kind: Kind, link: Option<PathBuf>| {
         let dir = dt.join(rel);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("artifact"), vec![7u8; 4096]).unwrap();
         if let Some(l) = link {
             let mut r = Record::new(kind, "dev:test");
-            r.link = l.to_string();
+            r.link = key(&l);
             record::write(&dir, &r).unwrap();
         }
         dir
     };
-    let gen_alpha = make("gen-check/alpha-1111", Kind::Build, Some("/wt/alpha"));
-    let top_alpha = make("alpha-crates-target", Kind::Build, Some("/wt/alpha"));
-    let scratch_alpha = make("alpha-scratch", Kind::Scratch, Some("/wt/alpha"));
-    let gen_beta = make("gen-check/beta-2222", Kind::Build, Some("/wt/beta"));
-    let alpha_two = make("gen-check/alpha-2-3333", Kind::Build, Some("/wt/alpha-2"));
+    let gen_alpha = make("gen-check/alpha-1111", Kind::Build, Some(wt("alpha")));
+    let top_alpha = make("alpha-crates-target", Kind::Build, Some(wt("alpha")));
+    let scratch_alpha = make("alpha-scratch", Kind::Scratch, Some(wt("alpha")));
+    let gen_beta = make("gen-check/beta-2222", Kind::Build, Some(wt("beta")));
+    let alpha_two = make("gen-check/alpha-2-3333", Kind::Build, Some(wt("alpha-2")));
     let no_record = make("alpha-unrecorded", Kind::Build, None);
-    let worktree_itself = make("wt/alpha", Kind::Worktree, Some("/wt/alpha"));
+    let worktree_itself = make("wt/alpha", Kind::Worktree, Some(wt("alpha")));
 
-    let plan = plan_for_worktree(&dt, alpha);
+    let plan = plan_for_worktree(&dt, &alpha);
     let planned: Vec<&Path> = plan.removed.iter().map(|e| e.path.as_path()).collect();
     assert_eq!(planned.len(), 3, "{planned:?}");
     assert!(plan.bytes() >= 3 * 4096, "{}", plan.bytes());
     assert!(gen_alpha.exists() && top_alpha.exists(), "a plan removes nothing");
 
-    let done = evict_with(&dt, alpha, Ok(Vec::new()));
+    let done = evict_with(&dt, &alpha, Ok(Vec::new()));
     assert_eq!(done.removed.len(), 3, "{done:?}");
     assert!(done.kept.is_empty(), "{done:?}");
     assert!(done.bytes() >= 3 * 4096);
@@ -156,14 +158,15 @@ fn a_folder_a_process_works_in_is_kept_and_the_reason_is_said() {
     let dt = paddock_env::winpath::real(d.path()).unwrap();
     let dir = dt.join("gen-check/alpha-1111");
     std::fs::create_dir_all(&dir).unwrap();
+    let alpha = dt.join("worktrees/alpha");
     let mut r = Record::new(Kind::Build, "dev:test");
-    r.link = "/wt/alpha".into();
+    r.link = key(&alpha);
     record::write(&dir, &r).unwrap();
-    let busy = evict_with(&dt, Path::new("/wt/alpha"), Ok(vec![dir.clone()]));
+    let busy = evict_with(&dt, &alpha, Ok(vec![dir.clone()]));
     assert!(busy.removed.is_empty() && dir.exists(), "{busy:?}");
     assert_eq!(busy.kept.len(), 1, "{busy:?}");
     assert!(busy.kept[0].1.contains("process"), "{busy:?}");
-    let unknown = evict_with(&dt, Path::new("/wt/alpha"), Err("unreadable".into()));
+    let unknown = evict_with(&dt, &alpha, Err("unreadable".into()));
     assert!(
         unknown.removed.is_empty() && dir.exists(),
         "an unreadable process list is not 'unused': {unknown:?}"
@@ -174,17 +177,18 @@ fn a_folder_a_process_works_in_is_kept_and_the_reason_is_said() {
 fn an_owner_record_names_the_worktree_and_is_only_touched_the_second_time() {
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().join("gen-check/x-1");
-    record_owner(&dir, "dev:gen-check", Path::new("/wt/x")).unwrap();
+    let (x, y) = (d.path().join("worktrees/x"), d.path().join("worktrees/y"));
+    record_owner(&dir, "dev:gen-check", &x).unwrap();
     let first = record::read(&dir).unwrap().unwrap();
     assert_eq!(
-        (first.kind, first.owner.as_str(), first.link.as_str()),
-        (Kind::Build, "dev:gen-check", "/wt/x")
+        (first.kind, first.owner.as_str(), first.link.clone()),
+        (Kind::Build, "dev:gen-check", key(&x))
     );
-    record_owner(&dir, "someone:else", Path::new("/wt/y")).unwrap();
+    record_owner(&dir, "someone:else", &y).unwrap();
     let second = record::read(&dir).unwrap().unwrap();
     assert_eq!(
-        (second.owner.as_str(), second.link.as_str(), second.created),
-        ("dev:gen-check", "/wt/x", first.created)
+        (second.owner.as_str(), second.link.clone(), second.created),
+        ("dev:gen-check", key(&x), first.created)
     );
 }
 

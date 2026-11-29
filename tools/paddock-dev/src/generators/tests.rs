@@ -448,7 +448,11 @@ mod real {
             .expect("the folder of the worktree has an owner record");
         assert_eq!(rec.kind, crate::disk::record::Kind::Build);
         assert_eq!(rec.owner, "dev:gen-check");
-        assert_eq!(rec.link, crate::worktree::git::key(&f.repo), "the record names the worktree it serves");
+        assert_eq!(
+            rec.link,
+            crate::worktree::git::key(&f.repo),
+            "the record names the worktree it serves"
+        );
         assert_eq!(
             crate::kept_folders::folders_of(&f.builds, &f.repo),
             vec![folder.to_path_buf()],

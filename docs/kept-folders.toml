@@ -197,7 +197,7 @@ lock = "an exclusive OS file lock per slot, held by a detached holder for the wh
 owner = "the CI kit (`./dev ci isolation`, ci_host/*)"
 cap = "per-folder caps by the CI host's prune (ci_host/prune.rs cap_folder) and sccache's LRU"
 eviction = "the slot sweep at the job's end (sweep_slot) and the host prune; `disk clean` never touches a slot"
-sites = ["tools/host-cleanup.sh"]
+sites = []
 
 [[entry]]
 id = "script-build-outputs"
@@ -208,7 +208,7 @@ lock = "cargo's own lock; one script run at a time per checkout"
 owner = "the script"
 cap = "one build's outputs"
 eviction = "removed with the worktree; the container is removed by the script's trap"
-sites = ["scripts/demo/bundle.sh", "scripts/demo/verify-macos.sh", "scripts/shell-demo/build-linux-arm64.sh", "tools/bootstrap.sh", "scripts/setup-dev.sh"]
+sites = ["scripts/setup-dev.sh"]
 
 # Files that match a marker without creating a kept folder of their own: the resolvers, the readers and the helpers.
 

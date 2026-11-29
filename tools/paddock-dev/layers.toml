@@ -64,6 +64,7 @@ modules = [
     "heavy_install",
     "heavy_tool",
     "hook",
+    "kept_folders",
     "local_sccache",
     "locks",
     "locks_guard",
