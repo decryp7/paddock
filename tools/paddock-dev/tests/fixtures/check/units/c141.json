@@ -17,7 +17,7 @@
      "rule": 79,
      "file": ".gitea/workflows/ci.yml",
      "line": 4,
-     "message": "the S3 key lines are missing: paste after line 4:\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}",
+     "message": "the S3 key and store lines are missing: paste after line 4:\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}\n          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}\n          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}",
      "fix": "Paste the lines exactly as shown (the indentation is the file's own); docs/research/2026-11-19-sccache.md section 8."
     }
    ],
@@ -33,13 +33,40 @@
   "files": [
    [
     ".gitea/workflows/ci.yml",
-    "jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}\n"
+    "jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}\n          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}\n          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}\n"
    ]
   ],
   "result": {
    "findings": [],
    "waived": [],
    "errors": 0,
+   "warnings": 0
+  }
+ },
+ {
+  "name": "wired-step-without-store",
+  "app": "paddock",
+  "now": null,
+  "files": [
+   [
+    ".gitea/workflows/ci.yml",
+    "jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}\n"
+   ]
+  ],
+  "result": {
+   "findings": [
+    {
+     "check": "C141",
+     "severity": "error",
+     "rule": 79,
+     "file": ".gitea/workflows/ci.yml",
+     "line": 7,
+     "message": "the S3 key and store lines are missing: paste after line 7:\n          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}\n          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}",
+     "fix": "Paste the lines exactly as shown (the indentation is the file's own); docs/research/2026-11-19-sccache.md section 8."
+    }
+   ],
+   "waived": [],
+   "errors": 1,
    "warnings": 0
   }
  },
@@ -132,7 +159,7 @@
      "rule": 79,
      "file": ".gitea/workflows/nightly.yml",
      "line": 3,
-     "message": "the S3 key lines are missing: paste after line 3:\n    secrets:\n      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}",
+     "message": "the S3 key and store lines are missing: paste after line 3:\n    secrets:\n      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}",
      "fix": "Paste the lines exactly as shown (the indentation is the file's own); docs/research/2026-11-19-sccache.md section 8."
     }
    ],

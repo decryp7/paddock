@@ -70,6 +70,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C181 | a test reads a lock's state through paddock_testkit::lock::await_free or await_held, never once in an assertion | root | report-only | all | born in Rust |
 | C182 | a remote `uses:` in a workflow or action is pinned to a full commit SHA (local paths are exempt) | root | report-only | all | born in Rust |
 | C183 | a file git sees renamed or deleted is not still named by a path register | root | report-only | all | born in Rust |
+| C184 | a composite action reads only the expression contexts an action gets (no vars, secrets or needs) | root | report-only | all | born in Rust |
 <!-- rust-checks:end -->
 
 The check index (generated from each module's id, title, scope, mode and needs):

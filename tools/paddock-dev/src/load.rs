@@ -32,7 +32,7 @@ const MIN_FREE_GIB: u64 = 50;
 /// Default number of queued plus running runs at which no agent is started.
 const CI_HOLD: u64 = 4;
 const GIB: u64 = 1 << 30;
-const SERVER: &str = "https://dev.decryptology.net";
+const SERVER: &str = crate::ci_server::REAL;
 
 /// Arguments of `load`. Every threshold is a setting; without one the default is scaled to this machine's core count.
 #[derive(Args)]

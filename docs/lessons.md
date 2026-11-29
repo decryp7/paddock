@@ -4703,3 +4703,12 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   `rust-check-lists`, ER-40) flags a stale one. A new check is one `c<n>.rs`, its `tests/it/check_c<n>.rs` and its `docs/gates.toml` entry (kept by hand:
   it holds approvals). The class is "a list that must equal the files is kept by hand" (ER-42): the JavaScript lists, the CI golden and the
   `mod` lines of other test binaries are the earlier instances. Cost: docs/benchmarks.md, "The Rust check lists".
+
+## A test read the real CI server and held 300 s when Gitea was down (2026-11-29, fix/tests-never-reach-ci)
+- **What happened.** `plan --ci` run as a push in the golden tests had no `GITHUB_SERVER_URL`, so `plan_cmd::green_base` read the real Gitea. With Gitea
+  down the retrying reader (`wait::READ_HOLD`) held each such test 300 s and the member audits timed out for everyone. Ten places defaulted to the real
+  server, each with its own literal; the test kit's `TestCommand` clears the environment, so nextest's own marker never reached the child.
+- **Fix (ER-14, ER-22, ER-33).** One seam, `ci_server::resolve` (explicit value, then `GITHUB_SERVER_URL`, then the real server), refuses the real server under a
+  test run (`PADDOCK_TEST_RUN`, which `TestCommand` now gives every child, `NEXTEST_RUN_ID`, `RUST_TEST_THREADS` or a `cfg(test)` build), and the same
+  refusal stands in the one curl transport so a clap default cannot bypass it. The shared stand-in is `paddock_testkit::ci_server::url()`. A test that
+  sets no server fails at once with the fix named; a positive control runs the same plan on the stand-in.

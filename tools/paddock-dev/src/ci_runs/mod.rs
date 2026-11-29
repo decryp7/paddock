@@ -44,7 +44,7 @@ use paddock_cli::{CliError, Exit, Report};
 use std::path::PathBuf;
 
 /// The family's Gitea server.
-pub const SERVER: &str = "https://dev.decryptology.net";
+pub const SERVER: &str = crate::ci_server::REAL;
 
 /// Arguments of `ci cache-audit`.
 #[derive(Args)]
@@ -664,11 +664,7 @@ pub struct ScheduleSkipArgs {
 pub fn schedule_skip(a: &ScheduleSkipArgs) -> Result<Report, CliError> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let event = a.event.clone().or_else(|| env("GITHUB_EVENT_NAME")).unwrap_or_default();
-    let server = a
-        .server
-        .clone()
-        .or_else(|| env("GITHUB_SERVER_URL"))
-        .unwrap_or_else(|| SERVER.into());
+    let server = crate::ci_server::resolve(a.server.clone(), &env).map_err(CliError::failure)?;
     let repo = a
         .repo
         .clone()
@@ -897,11 +893,7 @@ pub fn reuse(a: &ReuseArgs) -> Result<Report, CliError> {
         return Err(CliError::usage(format!("the commit {sha:?} is not a full 40-hex id."))
             .with_hint("Pass --sha, or run it in a CI job (GITHUB_SHA)."));
     }
-    let server = a
-        .server
-        .clone()
-        .or_else(|| env("GITHUB_SERVER_URL"))
-        .unwrap_or_else(|| SERVER.into());
+    let server = crate::ci_server::resolve(a.server.clone(), &env).map_err(CliError::failure)?;
     let repo = a
         .repo
         .clone()
@@ -1200,11 +1192,7 @@ pub fn runner_wait(a: &RunnerWaitArgs) -> Result<Report, CliError> {
         None => std::time::Duration::from_secs(30),
     }
     .max(crate::wait::MIN_INTERVAL);
-    let server = a
-        .server
-        .clone()
-        .or_else(|| env("GITHUB_SERVER_URL"))
-        .unwrap_or_else(|| SERVER.into());
+    let server = crate::ci_server::resolve(a.server.clone(), &env).map_err(CliError::failure)?;
     let repo = a
         .repo
         .clone()
