@@ -4670,6 +4670,20 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   log (not measured, never a pass: ER-33) still blocks. Replay shapes `lost-report-rerun` (9388) and `failing-step-rerun` (9280). Gitea's raw log has no
   per-step result line for a main step (only `Success - Post ...`), so the step results come from the job's step records.
 
+## A job's work finished and its result or log was lost (2026-11-29, feat/job-result-records, runs 9501 and 9502, ER-33, ER-27)
+- **What happened.** Train al's run 9501: the `ui` job had all 18 steps green and was marked failed five minutes after its log ended. Run 9502: `quick checks`
+  had every step failed in the same second and Gitea had no log (`unable to open task logs ... .log.zst`). Both were the runner's report or the
+  server's log, not the code (decision 137's class, now in the deciding run, with nothing later to rerun and prove it). A reader that has only the server's
+  records cannot tell them from a failure.
+- **Fix (user decision 172, 2026-11-29).** Each graded job of ci.yml ends with the `job-record` action (`if: always()`): `./dev ci job-record write` records the
+  job's name, run, attempt, `job.status`, the steps that have an `id` and the time, and the pinned v4 fork uploads it as `job-record-<job>-a<attempt>`. The
+  verdict, landing and trial readers ask `job_record::lost_report` for a failed job whose log is missing, or whose log and step records show every step passed (run 9280's `crates` job had failing steps and a log ending `Job succeeded`: its failure was real, so a log alone proves nothing): success is a proven
+  lost report (a `::notice::` line), a failing step is red, a missing or unreadable record stays not measured, and a log that shows a failure is never
+  overridden. A test (`ci_job_model`, `tests/it/job_model.rs`) fails when a graded job lacks the step or its `job-name` drifts from its `name:`. Replay shapes
+  `lost-report-ui-failed` and `lost-log-quick-failed` (9501, 9502), `lost-log-record-all-passed` and `lost-log-record-step-failed` (synthetic).
+  The runner's `steps` context lists every step by its number (trial run 9516: `0`, `1`, `10`, ... with their outcomes), so the record holds all of them; a skipped step
+  ran nothing and counts as no failure; `job.status` is the job's own aggregate.
+
 ## Files moved and the path registers still named the old path (2026-11-28, feat/moved-path-check, C183)
 - **What happened.** During the paddock-dev split, files moved twice and registers keyed by path kept the old path: conformance's `mention` lines and
   `conformance/ci/checkout-profiles.txt`, the `ci-runs-reader:` test list and paddock.ci.json `hostTests` entries. Only a full conformance run saw it, and each

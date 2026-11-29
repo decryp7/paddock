@@ -21,6 +21,7 @@ pub mod dispatch_guards;
 pub mod fix_items;
 pub mod flakes;
 pub mod green;
+pub mod job_record;
 pub mod landing;
 pub mod logfind;
 pub mod members;

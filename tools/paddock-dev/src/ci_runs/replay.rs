@@ -313,6 +313,71 @@ const SHAPES: &[Shape] = &[
         trial: Some(T::Red("only after a retry")),
         why: "a trial whose `crates` job failed on attempt 1 with failing steps (the orphan guardian and cargo deny), rerun green: a rerun that hid a real failure stays red (decision 137 accepts only a proven lost report)",
     },
+    Shape {
+        name: "lost-report-ui-failed",
+        workflow: "ci.yml",
+        run: 9501,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(Some(9501), "paddock-dev (windows-latest)"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Red(Some(9501), "paddock-dev (windows-latest)"),
+        reuse: None,
+        trial: None,
+        why: "train al, before any record existed: `ui` had all 18 steps success and a clean log yet was marked failed (a lost report), and `paddock-dev (windows-latest)` failed for real; the real failure is red (a complete run on the declared scope); with no record `ui` alone would be not measured (job_record tests)",
+    },
+    Shape {
+        name: "lost-log-quick-failed",
+        workflow: "ci.yml",
+        run: 9502,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::NotMeasured("result record"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::NotMeasured("result record"),
+        reuse: None,
+        trial: None,
+        why: "train al, before any record existed: `quick checks` ended with every step failed in one second and the server had no log; every other job passed. A failed job with no log and no record proves nothing: not measured, never green and never a guess (decision 172, ER-33)",
+    },
+    Shape {
+        name: "lost-log-record-all-passed",
+        workflow: "ci.yml",
+        run: 9502,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Green(9502),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Green(9502),
+        reuse: None,
+        trial: None,
+        why: "synthetic positive on run 9502: the job's own record (status success, no failing step) turns the missing log into a proven lost report, so the landing run is green with one notice; it is a complete run, so the full-run and the landing answers agree",
+    },
+    Shape {
+        name: "lost-log-record-step-failed",
+        workflow: "ci.yml",
+        run: 9502,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(Some(9502), "audit"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Red(Some(9502), "audit"),
+        reuse: None,
+        trial: None,
+        why: "synthetic negative on run 9502: the job's own record shows its `audit` step failed, so the missing log does not make it a lost report: red",
+    },
+    Shape {
+        name: "cut-log-success",
+        workflow: "ci.yml",
+        run: 9510,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::NotMeasured("summary"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::NotMeasured("summary"),
+        reuse: None,
+        trial: None,
+        why: "train am, run 9510: `crate (ubuntu-latest, 2/3)` was marked success but d-gtr9 cut its log at test 659 of 2691 (no nextest summary). The reuse reader already said not measured while the verdict and landing-held counted it complete (ER-49: one definition); both now read `job_record::finished`: a cut log is complete only when the job's own record shows it finished, so the landing is not held",
+    },
 ];
 
 /// A recorded artifact reader shape: what the real server answered for a run's artifacts (the list, the redirect of the download, the
@@ -329,12 +394,20 @@ struct ArtifactShape {
 }
 
 /// The artifact shapes. Add one when the reader of an Actions API endpoint other than runs and jobs changes.
-const ARTIFACT_SHAPES: &[ArtifactShape] = &[ArtifactShape {
-    name: "plan-record-artifact",
-    run: 9272,
-    artifact: 94252,
-    why: "Gitea 28.4, trial of fix/plan-records-artifact: the plan job's v4 upload is listed by the REST API and its zip download answers 302 to a signed /zip/raw URL (a v3 upload was not listed: docs/research/2026-11-ci-artifacts-v4.md)",
-}];
+const ARTIFACT_SHAPES: &[ArtifactShape] = &[
+    ArtifactShape {
+        name: "job-record-artifacts",
+        run: 9516,
+        artifact: 97285,
+        why: "Gitea 28.4, the trial of feat/job-result-records: every graded job's last step uploaded `job-record-<job>-a1` through the v4 fork, next to the plan job's `plan-record`; the runner's `steps` context holds every step, numbered, with its outcome",
+    },
+    ArtifactShape {
+        name: "plan-record-artifact",
+        run: 9272,
+        artifact: 94252,
+        why: "Gitea 28.4, trial of fix/plan-records-artifact: the plan job's v4 upload is listed by the REST API and its zip download answers 302 to a signed /zip/raw URL (a v3 upload was not listed: docs/research/2026-11-ci-artifacts-v4.md)",
+    },
+];
 
 fn dir_of(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(name)
@@ -791,4 +864,29 @@ fn controls_a_push_without_a_base_runs_and_another_members_trial_is_no_run() {
     let mut f = serve("member-trial");
     let other = verdict::trial(&mut client(&mut f), "ci.yml", &branch, &"0".repeat(40));
     assert_eq!(other, verdict::Trial::NoRun);
+}
+
+#[test]
+fn the_job_records_a_real_run_uploaded_are_read_back_by_job_name_and_attempt() {
+    use super::job_record::{Found, Proof, fetch};
+    let mut f = serve("job-record-artifacts");
+    for job in [
+        "crate (ubuntu-latest, 2/3)",
+        "plan (affected projects)",
+        "quick checks (C99, audit, heavy tool)",
+    ] {
+        match fetch(&mut client(&mut f), 9516, 1, job) {
+            Found::Record(r) => {
+                assert_eq!((r.job.as_str(), r.run, r.attempt), (job, 9516, 1));
+                assert_eq!(r.proof(), Proof::AllPassed, "{job}: the trial run was green: {r:?}");
+            }
+            other => panic!("{job}: {other:?}"),
+        }
+    }
+    // Controls: another attempt, another job and another run have no record.
+    assert!(matches!(
+        fetch(&mut client(&mut f), 9516, 2, "crate (ubuntu-latest, 2/3)"),
+        Found::Missing(_)
+    ));
+    assert!(matches!(fetch(&mut client(&mut f), 9516, 1, "no such job"), Found::Missing(_)));
 }

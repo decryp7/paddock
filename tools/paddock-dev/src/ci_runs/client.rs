@@ -51,7 +51,7 @@ impl RunInfo {
         self.status == "completed" || matches!(self.status.as_str(), "success" | "failure" | "cancelled" | "skipped")
     }
 
-    fn from_json(v: &Value) -> RunInfo {
+    pub(super) fn from_json(v: &Value) -> RunInfo {
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
         RunInfo {
             id: v["id"].as_u64().unwrap_or(0),
@@ -123,7 +123,7 @@ impl TimedJob {
         self.runner_id == 0 || self.steps.iter().all(|(_, secs)| secs.is_none_or(|s| s <= 0.0))
     }
 
-    fn from_json(j: &Value) -> TimedJob {
+    pub(super) fn from_json(j: &Value) -> TimedJob {
         let t = |v: &Value, k: &str| ts(v[k].as_str().unwrap_or(""));
         TimedJob {
             id: j["id"].as_u64().unwrap_or(0),

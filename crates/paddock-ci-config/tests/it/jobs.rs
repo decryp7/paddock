@@ -629,3 +629,53 @@ fn a_job_with_continue_on_error_is_optional_and_a_step_with_it_does_not_make_it_
     assert!(!m.job("late").unwrap().optional, "a step's key does not");
     assert!(!m.job("plan").unwrap().optional);
 }
+
+/// User decision 172 (2026-11-29): a job's last step writes its result record. The model reads that last step: whether it uses the
+/// `job-record` action, whether it runs `if: always()` and the `job-name` it passes.
+#[test]
+fn the_last_step_that_uses_the_job_record_action_is_the_jobs_result_record() {
+    let wf = "jobs:\n  a:\n    name: a (${{ matrix.os }})\n    steps:\n      - run: ./dev x\n      - uses: ./.gitea/actions/job-record\n        if: always()\n        with:\n          job-name: a (${{ matrix.os }})\n  b:\n    steps:\n      - uses: ./.gitea/actions/job-record\n        with:\n          job-name: b\n      - run: echo after\n  c:\n    steps:\n      - run: echo none\n  d:\n    steps:\n      - uses: ./.gitea/actions/job-record\n        if: ${{ always() }}\n";
+    let d = Declared {
+        projects: ["a", "b", "c", "d"]
+            .iter()
+            .map(|j| (j.to_string(), vec!["ui".to_string()]))
+            .collect(),
+        ..Declared::default()
+    };
+    let m = model(wf, &d).unwrap();
+    let a = m
+        .job("a")
+        .unwrap()
+        .result_record
+        .as_ref()
+        .expect("a ends with the record");
+    assert!(
+        a.always && a.job_name.as_deref() == Some("a (${{ matrix.os }})"),
+        "{a:?}"
+    );
+    // Control: the action used before another step is not the job's last step; a job without it has none.
+    assert!(
+        m.job("b").unwrap().result_record.is_none(),
+        "not the last step"
+    );
+    assert!(m.job("c").unwrap().result_record.is_none());
+    // The condition may be written with its `${{ }}`; no `with` gives no job name.
+    let d = m.job("d").unwrap().result_record.as_ref().unwrap();
+    assert!(d.always && d.job_name.is_none(), "{d:?}");
+    // Control: a record step without `if: always()` is not always.
+    let wf = wf.replace("        if: always()\n", "");
+    let m = model(
+        &wf,
+        &Declared {
+            projects: BTreeMap::from([
+                ("a".into(), vec!["ui".into()]),
+                ("b".into(), vec!["ui".into()]),
+                ("c".into(), vec!["ui".into()]),
+                ("d".into(), vec!["ui".into()]),
+            ]),
+            ..Declared::default()
+        },
+    )
+    .unwrap();
+    assert!(!m.job("a").unwrap().result_record.as_ref().unwrap().always);
+}

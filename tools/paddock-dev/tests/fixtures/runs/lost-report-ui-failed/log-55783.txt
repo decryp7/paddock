@@ -1,0 +1,33 @@
+2026-11-29T12:59:27.1816137Z Job: paddock-dev
+2026-11-29T13:03:34.8383168Z [32;1m    Starting[0m [1m976[0m tests across [1m3[0m binaries ([1m1818[0m tests [33;1mskipped[0m, including [1m98[0m tests via [1mprofile.ci.default-filter[0m)
+2026-11-29T13:03:41.1830014Z [35;1m  TRY 1 FAIL[0m [   0.058s] (───────) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1ma_due_clean_starts_once_and_the_lock_keeps_the_second_trigger_from_starting_another[0m
+2026-11-29T13:03:41.1854496Z [35;1m  TRY 1 FAIL[0m [   0.051s] (───────) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1man_unreadable_index_warns_and_starts_nothing[0m
+2026-11-29T13:03:41.1983906Z [35;1m  TRY 1 FAIL[0m [   0.048s] (───────) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1mci_and_test_runs_are_skipped_and_a_plain_environment_is_not[0m
+2026-11-29T13:03:41.2463370Z [31;1m  TRY 2 FAIL[0m [   0.041s] (247/976) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1mci_and_test_runs_are_skipped_and_a_plain_environment_is_not[0m
+2026-11-29T13:03:41.2463370Z [31;1m  TRY 2 FAIL[0m [   0.064s] (248/976) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1man_unreadable_index_warns_and_starts_nothing[0m
+2026-11-29T13:03:41.2620173Z [31;1m  TRY 2 FAIL[0m [   0.064s] (249/976) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1ma_due_clean_starts_once_and_the_lock_keeps_the_second_trigger_from_starting_another[0m
+2026-11-29T13:03:41.3093658Z [35;1m  TRY 1 FAIL[0m [   0.061s] (───────) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1mpositive_control_the_facts_that_start_a_clean_start_none_in_ci_or_under_a_test_run[0m
+2026-11-29T13:03:41.3723664Z [31;1m  TRY 2 FAIL[0m [   0.049s] (254/976) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1mpositive_control_the_facts_that_start_a_clean_start_none_in_ci_or_under_a_test_run[0m
+2026-11-29T13:03:41.4352635Z [35;1m  TRY 1 FAIL[0m [   0.143s] (───────) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1mthe_scheduled_run_stamps_its_start_logs_and_a_second_one_exits_at_once[0m
+2026-11-29T13:03:41.5925745Z [31;1m  TRY 2 FAIL[0m [   0.144s] (265/976) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1mthe_scheduled_run_stamps_its_start_logs_and_a_second_one_exits_at_once[0m
+2026-11-29T13:07:13.0274394Z [31;1m     Summary[0m [ 218.175s] [1m976[0m tests run: [1m971[0m [32;1mpassed[0m, [1m5[0m [31;1mfailed[0m, [1m1818[0m [33;1mskipped[0m
+2026-11-29T13:07:13.0274394Z [31;1m  TRY 2 FAIL[0m [   0.041s] (247/976) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1mci_and_test_runs_are_skipped_and_a_plain_environment_is_not[0m
+2026-11-29T13:07:13.0274394Z [31;1m  TRY 2 FAIL[0m [   0.064s] (248/976) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1man_unreadable_index_warns_and_starts_nothing[0m
+2026-11-29T13:07:13.0274394Z [31;1m  TRY 2 FAIL[0m [   0.064s] (249/976) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1ma_due_clean_starts_once_and_the_lock_keeps_the_second_trigger_from_starting_another[0m
+2026-11-29T13:07:13.0285736Z [31;1m  TRY 2 FAIL[0m [   0.049s] (254/976) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1mpositive_control_the_facts_that_start_a_clean_start_none_in_ci_or_under_a_test_run[0m
+2026-11-29T13:07:13.0285736Z [31;1m  TRY 2 FAIL[0m [   0.144s] (265/976) [35;1mpaddock-dev[0m [36mdisk::self_clean::tests[0m[36m::[0m[34;1mthe_scheduled_run_stamps_its_start_logs_and_a_second_one_exits_at_once[0m
+2026-11-29T13:07:13.0825463Z ##[error]Process completed with exit code 100.
+2026-11-29T13:07:33.3493381Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T13:07:33.3537471Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T13:07:33.3588600Z Success - Post ./.gitea/actions/prune-build-folder
+2026-11-29T13:07:33.3623561Z Success - Post ./.gitea/actions/host-tools
+2026-11-29T13:07:33.3686058Z Success - Post ./dev tool cache
+2026-11-29T13:07:33.3708270Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T13:07:33.3759271Z Success - Post ./.gitea/actions/build-folder
+2026-11-29T13:07:33.3810834Z Success - Post ./.gitea/actions/kept-clone
+2026-11-29T13:07:33.3856810Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T13:07:33.3915866Z Success - Post ./dev tool cache
+2026-11-29T13:07:33.3947141Z Success - Post ./.gitea/actions/build-jobs
+2026-11-29T13:07:36.7852612Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T13:07:36.7859370Z Cleaning up container for job paddock-dev (windows-latest)
+2026-11-29T13:07:38.2941242Z Job failed

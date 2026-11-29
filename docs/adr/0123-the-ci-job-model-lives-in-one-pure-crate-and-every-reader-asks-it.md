@@ -203,6 +203,8 @@ a member-gate row (ER-9, ER-53), so a layout change fails before it reaches a tr
 
 - any `Problem` of the model;
 - a job without `needs: [plan]`, `asks_rerun_jobs`, or the tool-cache step before its first `./dev`;
+- a graded job (not `optional`) whose last step is not the `job-record` action with `if: always()` and a `job-name` equal to the job's `name:`
+  (`Job::result_record`; user decision 172, 2026-11-29: the job's own result record, which the readers use when a report or log is lost);
 - **`render` not injective over every leg shape the planner can emit**: whole and partitioned Linux, each OS alone, the since-run
   rerun legs (one failed partition, one app leg with an e2e leg), the fallbacks; two legs with one name would make the lookup
   ambiguous;
