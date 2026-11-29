@@ -28,6 +28,8 @@ report() {
   check "cargo-machete" "cargo machete --version"
   check "docker" "docker version --format '{{.Server.Version}}'"
   if [ "$(uname)" = "Darwin" ]; then check "Xcode Command Line Tools" "xcode-select -p"; fi
+  echo "Git hooks:"
+  check "pre-push hook installed (./dev hooks install)" "cmp -s \"\$(git rev-parse --show-toplevel)/tools/githooks/pre-push\" \"\$(git rev-parse --path-format=absolute --git-path hooks)/pre-push\""
   echo "Environment:"
   if [ -n "${SCCACHE_DIR:-}" ]; then echo "  ok       SCCACHE_DIR=$SCCACHE_DIR"; else echo "  not set  SCCACHE_DIR (the cache then lands on the system disk)"; fi
   if [ "$(basename "${RUSTC_WRAPPER:-}")" = "sccache" ] && [ "$(basename "$(dirname "$RUSTC_WRAPPER")")" != "shim" ]; then echo "  wrong    RUSTC_WRAPPER=$RUSTC_WRAPPER (cc-rs wraps clang-cl in it and sccache cannot probe it: unset it; \`eval \"\$(./dev sccache env)\"\` sets the shim)"; fi
