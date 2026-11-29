@@ -52,6 +52,11 @@ enum Command {
         #[command(subcommand)]
         command: GatesCommand,
     },
+    /// The Paddock packages (ADR 0123 section 6): `publish` is the dry run of the crates and npm packages a `v*` tag publishes, and the publish itself in CI.
+    Packages {
+        #[command(subcommand)]
+        command: crate::packages::PackagesCommand,
+    },
     /// Advisory audits (cargo deny, npm audit): `nightly` on main, `compare` judges only what a change adds.
     Audit {
         #[command(subcommand)]
@@ -623,6 +628,8 @@ enum GatesCommand {
     List(GatesListArgs),
     /// The globs whose files change C100's answer (the planner's inputs).
     Inputs,
+    /// The workspace members no gated clippy or nextest command with `--all-features` covers (ADR 0123 section 6; C37's member-tested half; use --json).
+    CrateCoverage(GatesRootArgs),
     /// Refuse a release tag while the lint-adoption ratchets of its app are not empty (nothing else of C100 can refuse it).
     Ratchet(GatesRatchetArgs),
 }
@@ -997,6 +1004,10 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Gates {
             command: GatesCommand::Inputs,
         } => gates::command::inputs(),
+        Command::Gates {
+            command: GatesCommand::CrateCoverage(a),
+        } => crate::packages::coverage_command(a.root.as_deref()),
+        Command::Packages { command } => crate::packages::command(command),
         Command::Gates {
             command: GatesCommand::Ratchet(a),
         } => gates::command::ratchet(a.root.as_deref(), &a.base, &a.release_tag),

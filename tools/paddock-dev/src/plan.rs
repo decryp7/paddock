@@ -1097,6 +1097,11 @@ pub fn plan_on_graph(root: &Path, history: &dyn History, req: &Request, graph: &
             &req.head,
         )?)
     };
+    if let Some(g) = gitea.as_ref().filter(|_| files_mode)
+        && let Some(path) = req.files.iter().find(|f| crate::plan_gitea::committed_unreadable(f, g))
+    {
+        return Err(GraphError::CommittedPath { path: path.clone() });
+    }
     let naming = |f: &str| crate::plan_repo::files_naming_generated(root, f);
     // Files mode: HEAD before, the working tree after (as the script does); base mode: the two revisions.
     let content = |f: &str| {
@@ -1477,7 +1482,7 @@ mod tests {
 
     #[test]
     fn the_planner_marks_scripts_tools_and_ui_but_no_app_and_rust_inputs_only_the_rust_builds() {
-        for f in ["scripts/publish.mjs", "scripts/new-app.test.mjs"] {
+        for f in ["scripts/new-app.mjs", "scripts/new-app.test.mjs"] {
             let p = plan(&[f]);
             assert_eq!((p["all"].clone(), p["apps"].clone()), (json!(false), json!([])), "{f}");
             assert_eq!(
@@ -1890,6 +1895,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(none["all"], true, "--all ignores the base");
+    }
+
+    /// A repository whose HEAD commits `.gitea/workflows/ci.yml`.
+    fn repo_with_workflow(d: &Path) {
+        repo(d);
+        std::fs::create_dir_all(d.join(".gitea/workflows")).unwrap();
+        std::fs::write(d.join(".gitea/workflows/ci.yml"), "jobs: {}\n").unwrap();
+        for args in [
+            ["add", "."].as_slice(),
+            &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "w"],
+        ] {
+            assert!(crate::git::git_text(d, args).is_some());
+        }
+    }
+
+    #[test]
+    fn files_mode_refuses_a_committed_workflow_it_cannot_read_and_plans_a_dirty_one() {
+        let d = tempfile::tempdir().unwrap();
+        repo_with_workflow(d.path());
+        let req = |f: &str| Request {
+            files: vec![f.into()],
+            ..request(None)
+        };
+        let history = Tracked(vec![]);
+        let err = plan_for(d.path(), &history, &req(".gitea/workflows/ci.yml")).expect_err("a committed workflow is refused");
+        assert!(
+            matches!(&err, GraphError::CommittedPath { path } if path == ".gitea/workflows/ci.yml"),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("plan it with a base"), "{err}");
+        std::fs::write(d.path().join(".gitea/workflows/ci.yml"), "jobs:\n  x: {}\n").unwrap();
+        assert!(
+            plan_for(d.path(), &history, &req(".gitea/workflows/ci.yml")).is_ok(),
+            "a dirty one is read"
+        );
+        assert!(
+            plan_for(d.path(), &history, &req("README.md")).is_ok(),
+            "a path that is no workflow is planned as before"
+        );
     }
 
     // ---- .gitea changes are narrowed to the jobs they reach (the cases of the retired scripts/affected.test.mjs, on synthetic trees) ----
