@@ -348,7 +348,9 @@ pub fn run_scheduled(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
+    #[cfg(unix)]
+    use std::cell::RefCell;
 
     const NOW: u64 = 10_000_000;
     const DAY: u64 = 86_400;
@@ -438,10 +440,37 @@ mod tests {
         assert_eq!(asked.get(), 1);
     }
 
+    #[cfg(unix)]
     fn ci(k: &str) -> Option<String> {
         (k == "GITEA_ACTIONS").then(|| "true".into())
     }
 
+    /// The positive control of the platform skip: where the clean cannot run, nothing starts, for any environment, and the message
+    /// says why. (The tests that expect a start are Unix only.)
+    #[cfg(not(unix))]
+    #[test]
+    fn off_unix_nothing_starts_whatever_the_environment_and_the_reason_is_named() {
+        for test_run in [false, true] {
+            let why = skip_reason(&no_env, test_run).expect("skipped off Unix");
+            assert!(why.contains("cannot read which folders are in use"), "{why}");
+        }
+        let spawn = |_: &Why| -> Result<u32, String> { panic!("started off Unix") };
+        let (stamps, free) = (|| Ok(Stamps::default()), || true);
+        let o = trigger(
+            &no_env,
+            false,
+            &Deps {
+                now: NOW,
+                stamps: &stamps,
+                used_percent: &used(99),
+                lock_free: &free,
+                spawn: &spawn,
+            },
+        );
+        assert!(matches!(o, Outcome::Skipped(why) if why.contains("cannot read which folders")));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn ci_and_test_runs_are_skipped_and_a_plain_environment_is_not() {
         assert_eq!(skip_reason(&no_env, false), None);
@@ -455,6 +484,7 @@ mod tests {
         assert!(skip_reason(&no_env, true).is_some_and(|r| r.contains("test")));
     }
 
+    #[cfg(unix)]
     struct World {
         lock: tempfile::TempDir,
         spawned: RefCell<Vec<Why>>,
@@ -462,6 +492,7 @@ mod tests {
     }
 
     /// Runs one trigger the way a heavy step does; the spawned "child" takes the real lock like `run_scheduled` does.
+    #[cfg(unix)]
     fn fire(w: &World, env: &dyn Fn(&str) -> Option<String>, test_run: bool, stamps: Stamps, pct: u8) -> Outcome {
         let dir = w.lock.path().to_path_buf();
         let stamps_f = move || Ok(stamps);
@@ -486,6 +517,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     fn world() -> World {
         World {
             lock: tempfile::tempdir().unwrap(),
@@ -494,6 +526,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_due_clean_starts_once_and_the_lock_keeps_the_second_trigger_from_starting_another() {
         let w = world();
@@ -522,6 +555,7 @@ mod tests {
     }
 
     /// The positive control for the skips: the very same facts do start a clean when nothing skips it.
+    #[cfg(unix)]
     #[test]
     fn positive_control_the_facts_that_start_a_clean_start_none_in_ci_or_under_a_test_run() {
         let due = Stamps { done: None, started: None };
@@ -560,6 +594,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_unreadable_index_warns_and_starts_nothing() {
         let w = world();
@@ -640,6 +675,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "nothing was created");
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_scheduled_run_stamps_its_start_logs_and_a_second_one_exits_at_once() {
         let d = tempfile::tempdir().unwrap();
