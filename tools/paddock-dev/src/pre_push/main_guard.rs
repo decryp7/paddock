@@ -240,7 +240,9 @@ mod tests {
         let (exit, text) = check(&r, &del, &never).unwrap();
         assert_eq!(exit, Exit::Findings);
         assert!(
-            text.starts_with("::error::pre-push: refused: this push deletes refs/heads/main;") && text.contains("Next step:") && !text.contains('\n'),
+            text.starts_with("::error::pre-push: refused: this push deletes refs/heads/main;")
+                && text.contains("Next step:")
+                && !text.contains('\n'),
             "{text}"
         );
         let mixed = line("refs/heads/a", &two, "refs/heads/feat/a", &zero()) + &del;

@@ -2101,7 +2101,12 @@ mod known_commit {
         )
         .unwrap();
         assert_eq!(rep.exit, Exit::Findings, "{}", rep.text);
-        assert!(rep.text.starts_with("::error::pre-push: refused: this push deletes refs/heads/main"), "{}", rep.text);
+        assert!(
+            rep.text
+                .starts_with("::error::pre-push: refused: this push deletes refs/heads/main"),
+            "{}",
+            rep.text
+        );
         assert!(gates.ran.lock().unwrap().is_empty());
     }
 
@@ -2109,7 +2114,10 @@ mod known_commit {
     fn only_lines_that_all_delete_make_a_delete_only_push() {
         let z = "0".repeat(40);
         let sha = "a".repeat(40);
-        assert_eq!(super::super::delete_only_refs(&format!("(delete) {z} refs/heads/x {sha}\n")), Some(vec!["refs/heads/x".to_string()]));
+        assert_eq!(
+            super::super::delete_only_refs(&format!("(delete) {z} refs/heads/x {sha}\n")),
+            Some(vec!["refs/heads/x".to_string()])
+        );
         for not in [
             String::new(),
             "\n".to_string(),
