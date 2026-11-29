@@ -4724,3 +4724,14 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   `gen-check`). The trial clone is taken under one lock (`clone.lock`) for the whole use and released before the dispatch waits for a runner (ER-43).
   The register names every kept folder with its sharing, key, lock, owner, cap and eviction; a test fails when production code derives a kept folder's
   root that the register does not name (or names and no longer does), and the number of declared gaps only shrinks (`MAX_GAPS`).
+
+## A new env var and a new job in ci.yml made every crates test "touched", and two untouched paddock-proc flakes blocked train al (2026-11-29, fix/flaky-grade-untouched-crate, ER-12, ER-21, decision 173)
+- **What happened.** Train al (run 9503) changed no file of paddock-proc, but ci.yml's header gained an env var and a new job. The planner could not split that
+  change into jobs (`gitea_targets` gave `None`), planned everything with a reason that can alter a test, and the grade (`Touched::reaches_test`) read "every test of crates
+  is touched": two paddock-proc tests that failed once and passed on the retry blocked the landing.
+- **Class (ER-21, third instance).** The FLAKY grade's "every test of a reached project" reading, narrowed one reason at a time: a lockfile (decision 95), ci.yml's plan job and
+  upload steps (run 9329, `ci_change_is_inert`), now ci.yml headers and new jobs. Each fix classified a smaller set of reasons.
+- **Fix (user decision 173).** Every reason from a `.gitea` workflow or action or a `conformance/(ci|release)` script is `Alters::No` when the planner read the file's two revisions
+  and they differ, also when nothing narrows it to jobs. `ci_change_is_inert` and `without_uploads` are deleted (they were the per-reason classification this replaces). A
+  Rust build input (toolchain, `.cargo/`, `lint/`), a UI file, a global file, a file with no reader, and revisions with no difference stay whole (fail closed).
+  The real run is the replay shape `flaky-ci-header-reach`.

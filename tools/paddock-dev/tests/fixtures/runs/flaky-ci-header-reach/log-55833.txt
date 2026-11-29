@@ -1,0 +1,33 @@
+2026-11-29T13:37:18.2882872Z Job: crate
+2026-11-29T13:38:13.8873733Z [32;1m    Starting[0m [1m4534[0m tests across [1m105[0m binaries ([1m123[0m tests [33;1mskipped[0m)
+2026-11-29T13:39:35.8773197Z [35;1m  TRY 1 FAIL[0m [   2.530s] (─────────) [35;1mpaddock-proc[0m [36mrun::tests[0m[36m::[0m[34;1ma_run_tells_its_caller_who_it_started_while_the_program_runs[0m
+2026-11-29T13:39:37.4058107Z [35;1m  TRY 1 FAIL[0m [   1.423s] (─────────) [35;1mpaddock-proc[0m [36mrun::tests[0m[36m::[0m[34;1man_endless_writer_without_stop_on_cap_is_truncated_until_the_timeout[0m
+2026-11-29T13:39:37.4065371Z [31;1m  TRY 2 PASS[0m [   1.525s] (2411/4534) [35;1mpaddock-proc[0m [36mrun::tests[0m[36m::[0m[34;1ma_run_tells_its_caller_who_it_started_while_the_program_runs[0m
+2026-11-29T13:39:38.3379158Z [31;1m  TRY 2 PASS[0m [   0.924s] (2436/4534) [35;1mpaddock-proc[0m [36mrun::tests[0m[36m::[0m[34;1man_endless_writer_without_stop_on_cap_is_truncated_until_the_timeout[0m
+2026-11-29T13:42:13.5892733Z [31;1m     Summary[0m [ 239.709s] [1m4534[0m tests run: [1m4532[0m [32;1mpassed[0m, [1m2[0m [31;1mfailed[0m, [1m123[0m [33;1mskipped[0m
+2026-11-29T13:42:13.5892733Z [31;1m FLKY-FL 2/2[0m [   1.525s] (2411/4534) [35;1mpaddock-proc[0m [36mrun::tests[0m[36m::[0m[34;1ma_run_tells_its_caller_who_it_started_while_the_program_runs[0m
+2026-11-29T13:42:13.5892733Z [31;1m FLKY-FL 2/2[0m [   0.924s] (2436/4534) [35;1mpaddock-proc[0m [36mrun::tests[0m[36m::[0m[34;1man_endless_writer_without_stop_on_cap_is_truncated_until_the_timeout[0m
+2026-11-29T13:42:13.7305736Z ##[error]Process completed with exit code 100.
+2026-11-29T13:42:31.9300458Z ::error::test-cache soundness finding: rust:crates/paddock-proc matched a valid record and then failed in this run. Next step: find the input its key misses (ADR 0116 section 8); the switch stays off.
+2026-11-29T13:42:35.1085530Z [32;1m    Starting[0m [1m140[0m tests across [1m4[0m binaries
+2026-11-29T13:42:39.2732563Z [32;1m     Summary[0m [   4.165s] [1m140[0m tests run: [1m140[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T13:42:41.4532481Z [32;1m    Starting[0m [1m197[0m tests across [1m7[0m binaries
+2026-11-29T13:42:44.1850646Z [32;1m     Summary[0m [   2.732s] [1m197[0m tests run: [1m197[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T13:42:46.4335113Z [32;1m    Starting[0m [1m119[0m tests across [1m2[0m binaries
+2026-11-29T13:42:52.5013474Z [32;1m     Summary[0m [   6.066s] [1m119[0m tests run: [1m119[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T13:42:54.3323782Z [32;1m    Starting[0m [1m124[0m tests across [1m2[0m binaries
+2026-11-29T13:42:55.1795600Z [32;1m     Summary[0m [   0.846s] [1m124[0m tests run: [1m124[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T13:43:03.6881054Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T13:43:03.6925421Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T13:43:03.6976221Z Success - Post Chrome for Testing (macOS, Windows)
+2026-11-29T13:43:03.7020732Z Success - Post ./.gitea/actions/host-tools
+2026-11-29T13:43:03.7084010Z Success - Post ./dev tool cache
+2026-11-29T13:43:03.7115388Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T13:43:03.7169106Z Success - Post ./.gitea/actions/build-folder
+2026-11-29T13:43:03.7237456Z Success - Post ./.gitea/actions/kept-clone
+2026-11-29T13:43:03.7301018Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T13:43:03.7357380Z Success - Post ./dev tool cache
+2026-11-29T13:43:03.7384044Z Success - Post ./.gitea/actions/build-jobs
+2026-11-29T13:43:07.7058275Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T13:43:07.7058275Z Cleaning up container for job crate (windows-latest)
+2026-11-29T13:43:09.6146919Z Job failed

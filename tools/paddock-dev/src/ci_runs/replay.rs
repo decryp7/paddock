@@ -249,6 +249,19 @@ const SHAPES: &[Shape] = &[
         why: "train aa before its fix (landing run, smoke icons): a FLAKY paddock-throttle test; with nothing touched it is a fix item and the landing is green; the grade on a real plan is the test below",
     },
     Shape {
+        name: "flaky-ci-header-reach",
+        workflow: "ci.yml",
+        run: 9503,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::FixItems(9503, "a_run_tells_its_caller_who_it_started"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::FixItems(9503, "a_run_tells_its_caller_who_it_started"),
+        reuse: None,
+        trial: None,
+        why: "train al (full landing run): two FLAKY paddock-proc tests; with nothing touched they are fix items and the landing is green; the grade on the real plan is the test below (user decision 173)",
+    },
+    Shape {
         name: "member-trial-v3",
         workflow: "ci.yml",
         run: 9179,
@@ -637,11 +650,99 @@ fn a_flaky_test_on_train_aas_real_plan_is_a_fix_item_and_a_code_change_to_its_pa
     old.as_object_mut().unwrap().remove("gradePackages");
     let r = grade(old);
     assert!(matches!(&r, GradedResult::Red(why) if why.contains("touched code")), "{r:?}");
-    // Control: without `packageGraded` the project is reached for a reason beyond Cargo and every test of it is touched.
+    // Control (decision 173): without `packageGraded` the reason beyond Cargo is not CI plumbing (a Rust build input, a UI file, a global
+    // file) and every test of the project is touched.
     let mut whole = recorded.clone();
     whole.as_object_mut().unwrap().remove("packageGraded");
     let r = grade(whole);
     assert!(matches!(&r, GradedResult::Red(why) if why.contains("not a Cargo reach")), "{r:?}");
+}
+
+#[test]
+fn a_flaky_test_on_train_als_real_plan_is_a_fix_item_and_a_change_to_its_package_blocks() {
+    // Run 9503 (train al): the train changed no file of paddock-proc, but ci.yml's header (a new env var) and a new job (a Windows prebuild
+    // of ./dev) reached crates for a reason beyond Cargo that the planner took to alter a test, so the grade read "every test of crates is
+    // touched" and two paddock-proc tests that failed once and passed on the retry blocked the landing. Decision 95 (user, 2026-11-26): a
+    // FLAKY test is judged by its Cargo package and the planner's Cargo graph, "and no stricter reading stands in for it"; user decision
+    // 173 (2026-11-29): a workflow, action or CI script says how jobs run, never what a test exercises, so the planner declares it
+    // `packageGraded` whenever it read the file's two revisions. The log is the real one; `plan-9503.json` is the plan of the train's
+    // range made by this planner (`paddock-dev plan --root <checkout of dd33bb3b0> 09dd868dd dd33bb3b0`).
+    use super::green::{FailedJob, GradedResult, grade_failures};
+    let dir = dir_of("flaky-ci-header-reach");
+    let jobs: Value = serde_json::from_slice(&std::fs::read(dir.join("jobs-9503.json")).unwrap()).unwrap();
+    let job = jobs["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["conclusion"] == "failure")
+        .unwrap();
+    let id = job["id"].as_u64().unwrap();
+    let failed = FailedJob {
+        name: job["name"].as_str().unwrap().to_string(),
+        id,
+        url: job["html_url"].as_str().unwrap().to_string(),
+        failed_steps: job["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["conclusion"] == "failure")
+            .map(|s| s["name"].as_str().unwrap().to_string())
+            .collect(),
+        log: Some(std::fs::read_to_string(dir.join(format!("log-{id}.txt"))).unwrap()),
+    };
+    let plan_log = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| std::fs::read_to_string(e.unwrap().path()).ok())
+        .find(|t| t.contains("plan scope: "))
+        .unwrap();
+    let expected = crate::run_scope::read(&plan_log).unwrap().unwrap().expected;
+    let recorded: Value = serde_json::from_slice(&std::fs::read(dir.join("plan-9503.json")).unwrap()).unwrap();
+    // The reason beyond Cargo is in the recording (crates runs whole, `cargoOnly` is empty) and the planner declared it CI plumbing
+    // (user decision 173, 2026-11-29): `packageGraded` names the project, so the grade reads `gradePackages`.
+    assert_eq!(recorded["cargoOnly"], json!([]), "{recorded}");
+    assert!(
+        recorded["packageGraded"].as_array().unwrap().contains(&json!("crates")),
+        "{recorded}"
+    );
+    assert_eq!(recorded["gradePackages"]["crates"], json!(["paddock-ci-config"]), "{recorded}");
+    let members: std::collections::BTreeSet<String> = ["paddock-ci-config", "paddock-proc"].map(String::from).into();
+    let grade = |plan: Value| {
+        let mut t = Touched::from_plan(&plan);
+        t.members = [("crates".to_string(), members.clone())].into();
+        t.expected = expected.clone();
+        grade_failures("ci.yml", std::slice::from_ref(&failed), &expected, &mut || Some(t.clone()))
+    };
+    // Train al's real plan: both paddock-proc tests are fix items and the train lands.
+    let GradedResult::GreenWithFixItems(items) = grade(recorded.clone()) else {
+        panic!("two fix items expected")
+    };
+    let tests: Vec<&str> = items.iter().map(|i| i.test.as_str()).collect();
+    assert!(
+        tests.iter().any(|t| t.contains("a_run_tells_its_caller_who_it_started")),
+        "{tests:?}"
+    );
+    assert!(
+        tests.iter().any(|t| t.contains("an_endless_writer_without_stop_on_cap")),
+        "{tests:?}"
+    );
+    // Control (ER-33): a change to paddock-proc itself, in the same plan, still blocks.
+    let mut changed = recorded.clone();
+    changed["gradePackages"]["crates"] = json!(["paddock-ci-config", "paddock-proc"]);
+    let r = grade(changed);
+    assert!(matches!(&r, GradedResult::Red(why) if why.contains("touched code")), "{r:?}");
+    // Control: the same plan with its reason not declared (a Rust build input, a UI file: no `packageGraded`) touches every test of crates.
+    let mut whole = recorded.clone();
+    whole.as_object_mut().unwrap().remove("packageGraded");
+    let r = grade(whole);
+    assert!(matches!(&r, GradedResult::Red(why) if why.contains("not a Cargo reach")), "{r:?}");
+    // Control: a change that cannot be bounded still blocks, and a workspace the graph did not read cannot place the test.
+    let mut t = Touched::from_plan(&recorded);
+    t.all = true;
+    let r = grade_failures("ci.yml", std::slice::from_ref(&failed), &expected, &mut || Some(t.clone()));
+    assert!(matches!(&r, GradedResult::Red(why) if why.contains("a FLAKY test")), "{r:?}");
+    let unplaced = Touched::from_plan(&recorded);
+    let r = grade_failures("ci.yml", std::slice::from_ref(&failed), &expected, &mut || Some(unplaced.clone()));
+    assert!(matches!(&r, GradedResult::Red(why) if why.contains("cannot place")), "{r:?}");
 }
 
 #[test]
