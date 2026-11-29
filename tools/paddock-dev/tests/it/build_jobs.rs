@@ -415,10 +415,15 @@ fn a_script_with_no_tool_to_ask_holds_no_layout_and_leaves_cargo_its_default() {
     let r = s.shell(None, &vars, true);
     assert_eq!((r.code, r.env_file.as_str()), (0, ""), "{r:?}");
     assert!(
-        r.stdout.starts_with("::warning::build-jobs: the fleet layout is not held") && r.stdout.contains("Next step: fix docs/ci-fleet.toml"),
+        r.stdout.starts_with("::warning::build-jobs: the fleet layout is not held")
+            && r.stdout.contains("Next step: fix docs/ci-fleet.toml"),
         "{}",
         r.stdout
     );
     // Positive control: with the tool the same inputs set the variable.
-    assert!(s.shell(None, &host("Linux", "30", "65536"), true).env_file.starts_with("CARGO_BUILD_JOBS=5\n"));
+    assert!(
+        s.shell(None, &host("Linux", "30", "65536"), true)
+            .env_file
+            .starts_with("CARGO_BUILD_JOBS=5\n")
+    );
 }

@@ -722,14 +722,29 @@ mod tests {
         // ER-48: another core count than the class declares is named.
         let (mut out, mut err) = (Vec::new(), Vec::new());
         run_with(&env, &fleet, &Fixed("24", "65536"), false, &args, &mut out, &mut err);
-        assert!(String::from_utf8(out).unwrap().contains("the Lab layout documents 20 cores, this host has 24"));
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("the Lab layout documents 20 cores, this host has 24")
+        );
         // Positive control for the check below: with a readable file the same host sets the variable.
         // A layout that cannot be read: nothing is guessed, cargo keeps its default, one warning with the next step.
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = run_with(&env, &Err("docs/ci-fleet.toml cannot be read (gone)".into()), &Fixed("20", "65536"), false, &args, &mut out, &mut err);
+        let code = run_with(
+            &env,
+            &Err("docs/ci-fleet.toml cannot be read (gone)".into()),
+            &Fixed("20", "65536"),
+            false,
+            &args,
+            &mut out,
+            &mut err,
+        );
         let out = String::from_utf8(out).unwrap();
         assert_eq!(code, 0);
-        assert!(out.starts_with("::warning::build-jobs: the fleet layout is not held (docs/ci-fleet.toml cannot be read (gone))"), "{out}");
+        assert!(
+            out.starts_with("::warning::build-jobs: the fleet layout is not held (docs/ci-fleet.toml cannot be read (gone))"),
+            "{out}"
+        );
         assert!(!out.contains("CARGO_BUILD_JOBS="), "{out}");
         // The runner's own PADDOCK_CI_BUILD_JOBS needs no layout.
         let mut with = env.clone();

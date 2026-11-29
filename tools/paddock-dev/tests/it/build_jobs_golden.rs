@@ -228,10 +228,22 @@ fn os_total_memory_mb() -> u64 {
 #[test]
 fn fleet_prints_the_declared_layout_of_a_class() {
     for (class, want) in [
-        ("Linux", "jobs_per_host=6\nreserved_cores=0\nreserved_ram_mb=2048\nrustc_mb=1536\ncores=30\ntest_threads=-\n"),
-        ("Windows", "jobs_per_host=3\nreserved_cores=0\nreserved_ram_mb=2048\nrustc_mb=1536\ncores=16\ntest_threads=-\n"),
-        ("macOS", "jobs_per_host=4\nreserved_cores=2\nreserved_ram_mb=32768\nrustc_mb=1536\ncores=14\ntest_threads=-\n"),
-        ("FreeBSD", "jobs_per_host=1\nreserved_cores=0\nreserved_ram_mb=2048\nrustc_mb=1536\ncores=-\ntest_threads=-\n"),
+        (
+            "Linux",
+            "jobs_per_host=6\nreserved_cores=0\nreserved_ram_mb=2048\nrustc_mb=1536\ncores=30\ntest_threads=-\n",
+        ),
+        (
+            "Windows",
+            "jobs_per_host=3\nreserved_cores=0\nreserved_ram_mb=2048\nrustc_mb=1536\ncores=16\ntest_threads=-\n",
+        ),
+        (
+            "macOS",
+            "jobs_per_host=4\nreserved_cores=2\nreserved_ram_mb=32768\nrustc_mb=1536\ncores=14\ntest_threads=-\n",
+        ),
+        (
+            "FreeBSD",
+            "jobs_per_host=1\nreserved_cores=0\nreserved_ram_mb=2048\nrustc_mb=1536\ncores=-\ntest_threads=-\n",
+        ),
     ] {
         let out = crate::dev_bin::command().args(["ci", "fleet", class]).output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{class}");

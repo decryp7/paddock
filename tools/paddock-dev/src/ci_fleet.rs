@@ -48,7 +48,14 @@ pub struct Fleet {
     classes: BTreeMap<String, Layout>,
 }
 
-const KEYS: [&str; 6] = ["jobs_per_host", "reserved_cores", "reserved_ram_mb", "rustc_mb", "cores", "test_threads"];
+const KEYS: [&str; 6] = [
+    "jobs_per_host",
+    "reserved_cores",
+    "reserved_ram_mb",
+    "rustc_mb",
+    "cores",
+    "test_threads",
+];
 
 fn number(t: &toml::Table, table: &str, key: &str, min: i64) -> Result<Option<i64>, String> {
     match t.get(key) {
@@ -86,7 +93,9 @@ impl Fleet {
             number(d, "default", key, min)?.ok_or_else(|| format!("{FILE}: [default] has no `{key}`"))
         };
         if d.contains_key("cores") || d.contains_key("test_threads") {
-            return Err(format!("{FILE}: [default] takes no `cores` or `test_threads`: they belong to one class"));
+            return Err(format!(
+                "{FILE}: [default] takes no `cores` or `test_threads`: they belong to one class"
+            ));
         }
         let default = Layout {
             jobs_per_host: need("jobs_per_host", 1)?,
@@ -101,9 +110,7 @@ impl Fleet {
             let c = v.as_table().ok_or_else(|| format!("{FILE}: [class.{name}] is not a table"))?;
             let at = format!("class.{name}");
             check_keys(c, &at)?;
-            let get = |key: &str, min: i64, base: Option<i64>| -> Result<Option<i64>, String> {
-                Ok(number(c, &at, key, min)?.or(base))
-            };
+            let get = |key: &str, min: i64, base: Option<i64>| -> Result<Option<i64>, String> { Ok(number(c, &at, key, min)?.or(base)) };
             classes.insert(
                 name.clone(),
                 Layout {
@@ -169,7 +176,10 @@ pub fn run(args: &FleetArgs, out: &mut dyn Write) -> i32 {
             let _ = writeln!(
                 out,
                 "{}",
-                crate::log_text::error_line(&e, "fix docs/ci-fleet.toml (its header says what each key means), then run the job again.")
+                crate::log_text::error_line(
+                    &e,
+                    "fix docs/ci-fleet.toml (its header says what each key means), then run the job again."
+                )
             );
             1
         }
@@ -201,7 +211,14 @@ mod tests {
         for (class, share, cores_kept, ram_kept, cores) in OLD {
             let l = fleet.layout(class);
             assert_eq!(
-                (l.jobs_per_host, l.reserved_cores, l.reserved_ram_mb, l.cores, l.test_threads, l.rustc_mb),
+                (
+                    l.jobs_per_host,
+                    l.reserved_cores,
+                    l.reserved_ram_mb,
+                    l.cores,
+                    l.test_threads,
+                    l.rustc_mb
+                ),
                 (share, cores_kept, ram_kept, cores, None, 1536),
                 "{class}"
             );
@@ -212,9 +229,14 @@ mod tests {
 
     #[test]
     fn a_class_leaves_out_what_the_default_says() {
-        let f = Fleet::parse("[default]\njobs_per_host = 2\nreserved_cores = 1\nreserved_ram_mb = 10\nrustc_mb = 7\n[class.X]\ncores = 8\n").unwrap();
+        let f =
+            Fleet::parse("[default]\njobs_per_host = 2\nreserved_cores = 1\nreserved_ram_mb = 10\nrustc_mb = 7\n[class.X]\ncores = 8\n")
+                .unwrap();
         let l = f.layout("X");
-        assert_eq!((l.jobs_per_host, l.reserved_cores, l.reserved_ram_mb, l.rustc_mb, l.cores), (2, 1, 10, 7, Some(8)));
+        assert_eq!(
+            (l.jobs_per_host, l.reserved_cores, l.reserved_ram_mb, l.rustc_mb, l.cores),
+            (2, 1, 10, 7, Some(8))
+        );
     }
 
     #[test]
