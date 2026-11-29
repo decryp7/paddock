@@ -428,7 +428,14 @@ pub fn invoked_env(
                 }
                 continue;
             }
-            let v = expand(v.trim_matches('"'), &vars);
+            let mut v = expand(v.trim_matches('"'), &vars);
+            // `${NAME:-default}` stands for its default when that is a relative path (the override is a test's, not the repository's).
+            if let Some(d) = v.strip_prefix("${").and_then(|r| r.strip_suffix('}')).and_then(|r| r.split_once(":-")).map(|(_, d)| d)
+                && is_name(v[2..].split(":-").next().unwrap_or(""))
+                && !d.starts_with('/')
+            {
+                v = expand(d, &vars);
+            }
             let from_system = system.iter().any(|s| {
                 [format!("${s}"), format!("${{{s}}}")]
                     .iter()
