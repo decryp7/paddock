@@ -23,6 +23,7 @@ mod ci_isolation_windows;
 mod cli;
 mod contracts;
 mod dev_bin;
+mod dev_prebuild_job;
 mod dev_tool_publish;
 mod dev_tool_workflow;
 mod doctests_off;

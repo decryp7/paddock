@@ -883,6 +883,15 @@ fn every_ci_yml_job_is_in_the_job_table_and_asks_rerun_jobs() {
         if key == "plan" {
             continue;
         }
+        // An optional job (`continue-on-error: true` on the job: the early Windows build of ./dev, ADR NEW-dev-binary-per-hash) starts
+        // with the plan, reads none of its outputs and is never rerun by name: no plan, no rerun gate, and it must stay that way.
+        if text.contains("\n    continue-on-error: true\n") {
+            assert!(
+                !text.contains("needs:"),
+                "an optional job {key} needs nothing, so that it starts with the plan"
+            );
+            continue;
+        }
         let gate = format!("contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"{key}\"]'), '{key}')");
         assert!(text.contains("needs: [plan]"), "job {key} needs the plan");
         let cond = text

@@ -291,6 +291,33 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
 - Hit rates: the `sccache-stats` step at the end of each job prints `sccache --show-stats`; look at "Cache hits rate". A
   cold first run is all misses; later runs of the same crates should mostly hit.
 
+## The `./dev` binary: three tiers and the early Windows build (ADR NEW-dev-binary-per-hash)
+
+Built on origin/main by the first work package: the prebuild job. The CI tier's writer and the launcher's read of it are the second and
+third (branches `ci/dev-ci-tier-writer` and `feat/dev-launcher-ci-tier`); until they land, `PADDOCK_DEV_CI_PACKAGES` is not read.
+
+`./dev` finds its tool in this order: the per-user cache (on a host runner the CI home's shared tools folder), the prebuilt download,
+then a build under the host build lock. The download tries the main store (`PADDOCK_DEV_PACKAGES`, default
+`paddock-build-inputs/generic`, written only by `main`) and then, when `PADDOCK_DEV_CI_PACKAGES` is set, the CI tier
+(`paddock-build-ci/generic`, written only by `train/*` runs). ci.yml sets `PADDOCK_DEV_CI_PACKAGES` on every ref but `main` and tags; a
+job with `PADDOCK_DEV_DOWNLOAD=0` (a release) never downloads at all. The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
+organisations).
+
+| Variable | Meaning |
+|---|---|
+| `PADDOCK_DEV_PACKAGES` | the main store's base URL |
+| `PADDOCK_DEV_CI_PACKAGES` | the CI tier's base URL; unset: never read |
+| `DEV_TOOL_PUBLISH_TOKEN` (secret) | write token of the main store, `dev-tool.yml` only |
+| `DEV_TOOL_CI_PUBLISH_TOKEN` (secret) | write token of the CI tier (a bot in `paddock-build-ci` only), the one publish step of the prebuild job |
+
+User decisions of 2026-11-29 (in chat, relayed by the coordinator): the `[ci.jobs]` entry `dev-tool-prebuild = ["paddock-dev"]` in docs/repo-graph.toml and the optional-job exemptions in conformance/test/ci-actions.test.mjs, ci-reuse-wiring.test.mjs and tests/it/tree.rs are approved growth (ER-46); the prebuild job starting without waiting for `runner-wait` (so it may overlap an older run's Windows jobs) is accepted.
+
+The ci.yml job `dev-tool-prebuild (windows-latest)` has no `needs` and nothing needs it: it starts with the plan job and builds `./dev`
+for the hash the Windows legs will ask for (the legs' own first steps, held equal by `tests/it/dev_prebuild_job.rs`). It is optional
+(`continue-on-error: true`; the job model reads that as "no scope line expects it") and never fails: its last step ends 0 with a
+`::warning::` naming the cause. Cleanup rule of the CI tier's package, set in Gitea (organisation `paddock-build-ci`, Packages,
+cleanup rules): type generic, keep the 25 most recent versions, remove versions older than 7 days.
+
 ## Builds
 
 - **One feature set per dependency (cargo-hakari).** With resolver 2, `cargo build -p <crate>` resolves features for that

@@ -175,7 +175,9 @@ fn conventions(model: &JobModel, out: &mut Vec<Finding>) {
         if job.id == "plan" {
             continue;
         }
-        if job.needs != ["plan"] {
+        // An optional job starts with the plan job and reads none of its outputs (ADR NEW-dev-binary-per-hash): it needs neither the
+        // plan nor its `rerun_jobs` gate; the restore of the dev tool below still holds.
+        if !job.optional && job.needs != ["plan"] {
             out.push(finding(
                 Some(&job.id),
                 format!(
@@ -184,7 +186,7 @@ fn conventions(model: &JobModel, out: &mut Vec<Finding>) {
                 ),
             ));
         }
-        if !job.asks_rerun_jobs {
+        if !job.optional && !job.asks_rerun_jobs {
             out.push(finding(
                 Some(&job.id),
                 format!(
