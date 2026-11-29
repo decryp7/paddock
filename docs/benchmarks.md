@@ -3654,3 +3654,43 @@ conformance run does (user, 2026-11-28, in chat: two gate rounds in the paddock-
   ...-moved.mjs`; the file was moved back after the run. The fixture-repository tests in `tests/it/check_c183.rs` hold the same shape.
 - **Not measured:** a cold build of `./dev`, a quiet machine, and the row on a push that deletes hundreds of files (one `git diff` of the same size
   as the push's own file list).
+
+## Host tests in a developer's push (2026-11-29, feat/push-runs-affected-tests)
+
+User decision 164 (2026-11-29): `./dev check --pre-push` runs the `tests <ws>` row of the member gate (one row builder, `gates::tests_gate`)
+for the Cargo workspaces the push touches, narrowed to the packages the planner reaches (merge base to tip) and through `ci test-cache run`.
+Reason: four times a branch passed its author's push and failed the train's member gate on a host test the push skipped.
+
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, other agents' gates running (1-minute load 18.5 at the start of the first run). Rows
+  wait for the machine-wide heavy slot; "queued" is that wait and never run time. `--base` was the commit before the change.
+- **Commands:** `./dev check --pre-push --base origin/main` (paddock-dev change, whole gate); `./dev check --pre-push --base <tip> --only tests`
+  (crates change, a one-line comment in `crates/paddock-slots/src/lib.rs` on a throw-away branch, dropped); `--dry-run` (docs change).
+- **Not measured:** a warm test cache with reuse on (`docs/test-cache.toml` is still in shadow, so every package that was reached ran, 0 reused).
+
+| Change | Row | Packages run | Run | Queued |
+|---|---|---|---|---|
+| `tools/paddock-dev` (this change's own push: gates.rs, tests.rs, AGENTS.md) | `tests tools/paddock-dev` | 1 of 1 (the workspace is one package, listed in `no_test_cache`, so nothing narrows or reuses) | 271.4 s (nextest 267.9 s) | 911.7 s |
+| `crates` (`paddock-slots` one line) | `tests crates --filter 'package(=paddock-slots)'` | 1 of 62 (61 outside the filter, none stored) | 127.2 s (nextest 124.4 s, mostly build) | 490.5 s |
+| docs only (`docs/benchmarks.md`) | none: `tests` skipped, "nothing but documentation, or no Cargo workspace of its own, changed" | 0 | 0 s | 0 s |
+
+Reading: the added wall time of a developer's push is the row's run time plus the slot queue behind other gates, about 2 to 4.5 minutes of
+run for a paddock-dev or a one-package crates change; a docs change adds none. A paddock-dev change always runs the whole workspace.
+
+## The Rust check lists (2026-11-28, feat/generated-check-lists)
+
+Question: what do the generated check lists cost (user, 2026-11-28, in chat: each check declares itself once; the lists are generated and checked by `./dev gen check`)?
+
+- **Machine:** the shared Mac mini (arm64), other agents running (1-minute load about 12); `/usr/bin/time -p`, three runs each; the `./dev` binary warm.
+- **Commands:** `./dev check lists --check` (the `rust-check-lists` entry of docs/generators.toml: read the registry, the JavaScript module names, the contract and
+  the README, compare) and, for comparison, the JavaScript generator `node conformance/bin/paddock-check-lists.mjs --check` and `./dev --version`.
+
+  | What | Wall s |
+  |---|---:|
+  | `./dev check lists --check`, 21 checks, 3 runs | 0.61, 0.63, 0.64 |
+  | `./dev --version` (the wrapper alone), 3 runs | 0.98, 1.23, 1.17 |
+  | `node conformance/bin/paddock-check-lists.mjs --check`, 59 modules, 3 runs | 0.07, 0.05, 0.05 |
+
+- **Result:** the generation inside the process is under 1 ms (`ms` in the command's own line); what a run costs is starting `./dev`. The registry and the test module
+  lines are written by `build.rs` in one directory listing each (file names only); a cold build of the tool runs it once, and cargo reruns it only when
+  `src/check` or `tests/it` change.
+- **Not measured:** a cold build of `./dev` with and without the script, and a Windows or Linux run.

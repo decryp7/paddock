@@ -4053,23 +4053,77 @@ mod member_tests {
         f
     }
 
+    /// User decision 164 (2026-11-29): a developer's push runs the host tests of the workspaces it touches, narrowed to the packages the
+    /// plan reaches, through the same row builder as the member gate (`ci test-cache run`, so a trusted pass record is reused).
+    /// A docs-only change skips them with the reason. The positive control: the member gate plans the same row for the same change.
     #[test]
-    fn a_developers_push_and_a_docs_only_change_run_no_tests_and_say_why() {
+    fn a_developers_push_runs_the_tests_of_the_packages_it_reaches_and_a_docs_change_skips_them() {
+        let mut dev = Facts {
+            member_gate: false,
+            ..member()
+        };
+        dev.test_filters.insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
+        let c141 = change(&["tools/paddock-dev/src/check/c141.rs"]);
+        let planned = plan_gates(&plan2(), &c141, &dev);
+        let g = *run_gates(&planned)
+            .iter()
+            .find(|g| g.id == "tests tools/paddock-dev")
+            .unwrap_or_else(|| panic!("a developer's push plans the tests row: {:?}", ids(&planned)));
+        assert!(g.heavy && g.ci_env, "the row is CI's own test command, heavy: {g:?}");
+        assert_eq!(&g.args[..3], ["ci", "test-cache", "run"], "through the test cache: {:?}", g.args);
+        assert!(
+            g.args.windows(2).any(|w| w == ["--filter", "package(=paddock-dev)"]),
+            "narrowed to the reached packages: {:?}",
+            g.args
+        );
+        assert!(
+            !ids(&planned).contains(&"tests crates".to_string()),
+            "an untouched workspace is not tested"
+        );
+        // The member gate builds the very same row (ER-22: one builder).
+        let member_rows = plan_gates(
+            &plan2(),
+            &c141,
+            &Facts {
+                member_gate: true,
+                ..dev.clone()
+            },
+        );
+        let m = *run_gates(&member_rows)
+            .iter()
+            .find(|g| g.id == "tests tools/paddock-dev")
+            .expect("member row");
+        assert_eq!(m.args, g.args);
+        // A docs-only change runs no test and says why.
+        let docs = plan_gates(&plan2(), &change(&["tools/paddock-dev/README.md", "docs/x.md"]), &dev);
+        assert!(!ids(&docs).iter().any(|i| i.starts_with("tests")), "{:?}", ids(&docs));
+        assert!(
+            docs.iter()
+                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "tests" && reason.contains("documentation"))),
+            "{docs:?}"
+        );
+        let planned = plan_gates(&plan2(), &change(&["crates/paddock-proc/README.md"]), &member());
+        assert!(!ids(&planned).iter().any(|i| i.starts_with("tests")), "{:?}", ids(&planned));
+    }
+
+    /// ER-33: a plan with no package list does not say what the change reaches, so the tests are not measured, never a pass or a skip;
+    /// the positive control is the same change with a plan that names its packages.
+    #[test]
+    fn a_plan_with_no_reach_leaves_the_tests_not_measured() {
         let dev = Facts {
             member_gate: false,
             ..member()
         };
-        let planned = plan_gates(&plan2(), &change(FILES), &dev);
-        assert!(!ids(&planned).iter().any(|i| i.starts_with("tests")), "{:?}", ids(&planned));
+        let blind = json!({"conformance": true, "apps": []});
+        let planned = plan_gates(&blind, &change(&["tools/paddock-dev/src/check/c141.rs"]), &dev);
         assert!(
             planned
                 .iter()
-                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "tests" && reason.contains("--member-gate"))),
+                .any(|p| matches!(p, Planned::NotMeasured { id, .. } if id == "tests")),
             "{planned:?}"
         );
-        let planned = plan_gates(&plan2(), &change(&["crates/paddock-proc/README.md"]), &member());
-        assert!(!ids(&planned).iter().any(|i| i.starts_with("tests")), "{:?}", ids(&planned));
-        assert!(planned.iter().any(|p| matches!(p, Planned::Skip { id, .. } if id == "tests")));
+        let seen = plan_gates(&plan2(), &change(&["tools/paddock-dev/src/check/c141.rs"]), &dev);
+        assert!(ids(&seen).contains(&"tests tools/paddock-dev".to_string()), "{:?}", ids(&seen));
     }
 
     /// The train's split (ER-53): the fast set is every row but the host tests, and holds the rows the plan names (fmt, lockfiles,

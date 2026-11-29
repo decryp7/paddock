@@ -27,6 +27,16 @@ scripts/setup-dev.sh --install  # macOS: installs the missing tools, then report
 | Playwright browsers | e2e: Chromium in branches, Chromium + WebKit on the combined branch and in CI | `npx playwright install chromium webkit` in `app/` | `npx playwright install --with-deps chromium webkit` | `npx playwright install chromium` |
 | Chrome for Testing (pinned) | tests that drive a real browser; never the installed Google Chrome (rule 7) | each app's `install-test-browser` script sets `CHROMIUM_TEST_PATH` | same | same |
 
+## Git hooks
+
+Run `./dev hooks install` once per clone (from any worktree; it is shared) and again after the tool's hook changes. It puts the tracked
+`tools/githooks/pre-push` in the shared hooks folder: git's own pre-push hook, which runs `./dev check --pre-push --refs-from-stdin` on
+every push, and so the guard that refuses a push to `main` unless `./dev ci landing-held` says it may land (ER-49). It does not set
+`core.hooksPath` and leaves `commit-msg` and the other lefthook hooks (`npx lefthook install`) alone; a pre-push file that is not ours
+(lefthook's old stub, or any other) is kept as `pre-push.old`. pre-push is not in `lefthook.yml` on purpose: lefthook skips a pre-push
+hook whose own list of pushed files is empty, which is the case for a sha pushed from a checkout at its upstream. `scripts/setup-dev.sh`
+reports a missing or different hook, and a person's `./dev check --pre-push` prints a `::warning::` for one.
+
 ## Where things live
 
 Code, scripts and docs never name a disk (rule 40): a disk gets renamed or replaced, and a hard-coded path then goes
@@ -278,7 +288,7 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   on it, so all builds share one compiled copy. Tauri is left out on purpose (the libraries take it without a webview
   runtime). After adding or changing a dependency: `cargo hakari generate && cargo hakari manage-deps`; CI runs
   `cargo hakari generate --diff`, `cargo hakari manage-deps --dry-run` and `cargo hakari verify`. The crate is never
-  published: `scripts/publish.mjs` publishes with `cargo hakari publish`, which drops the dependency for the upload.
+  published: `./dev packages publish` publishes with `cargo hakari publish`, which drops the dependency for the upload.
 - **A dependency added to a shared crate (`./dev locks guard`).** Twice (`toml`, then `oxc` and `syn` in `paddock-repo-graph`) a new
   dependency of a shared crate changed the workspace hack and the features Cargo resolves for `serde_json` (oxc_resolver forces
   `preserve_order`), so every app's `Cargo.lock` changed and Clippy broke in paddock-mcp under `--all-features`. `./dev locks guard`
