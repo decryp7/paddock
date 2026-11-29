@@ -1,0 +1,140 @@
+//! The register of kept folders (`docs/kept-folders.toml`) and the eviction of a dropped worktree's own folders (ER-51, ER-22;
+//! the class "a kept folder shared by several worktrees with no per-worktree key and no lock": the gen-check folder poisoned by
+//! cargo's mtime check across trees on 2026-11-29, the per-worktree build-folder rule before it).
+//!
+//! A *kept folder* is a build, cache or scratch folder that outlives one command and that code picks by a root derived from the
+//! machine (the dev-targets folder, the tool home, the git common directory), not by a path the caller handed in. The register
+//! declares each one once: where it is, who shares it, its key, whether a lock is held for the whole use, its owner, its size
+//! limit and its eviction. Three rules keep it true:
+//!
+//! - a folder one worktree makes for itself carries that worktree in its name ([`worktree_key`]) and an owner record whose
+//!   `link` is the worktree ([`record_owner`]); `./dev worktree drop` then removes it through [`evict_for_worktree`], and
+//!   `./dev disk clean` finds it once the worktree is gone (its container is [`crate::disk::config::DEFAULT_CONTAINERS`]);
+//! - a folder shared by several worktrees is keyed by content or held under one lock for the whole use, as its entry says;
+//! - an entry with no size limit or no eviction says so in `gap`; the number of gaps only shrinks (`MAX_GAPS`, ER-46).
+//!
+//! The test in `kept_folders/tests.rs` (with `kept_folders/register_tests.rs`, test code only) scans the production code for the functions
+//! that derive such a root (`RUST_MARKERS`) and the scripts for the variables that name one (`TEXT_MARKERS`), and fails when a file does
+//! so that the register does not name, or names and no longer does (ER-42: a declared list read through its accessor, the code
+//! through the project's own lexer).
+
+use crate::disk::measure::folder_size;
+use crate::disk::record::{self, Kind, Record};
+use crate::worktree::git::key;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long the size of a folder is measured for the report of an eviction.
+const MEASURE_LIMIT: Duration = Duration::from_secs(120);
+
+/// The worktree's identity in a folder name: its folder name and an FNV-1a hash of its resolved path, so two worktrees (even of the
+/// same name in different places) never share a folder and one worktree always gets the same one.
+pub fn worktree_key(root: &Path) -> String {
+    let path = paddock_env::winpath::real(root).unwrap_or_else(|_| root.to_path_buf());
+    let hash = path
+        .to_string_lossy()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let name: String = path
+        .file_name()
+        .map(|n| {
+            n.to_string_lossy()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect()
+        })
+        .unwrap_or_default();
+    format!("{name}-{:08x}", hash & 0xffff_ffff)
+}
+
+/// Makes `dir` (and its parents) and gives it the owner record of a build folder that serves `worktree`; an existing record is only
+/// touched (its last use moves), so the folder keeps its creation time and owner.
+pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    if matches!(record::read(dir), Ok(Some(_))) {
+        record::touch(dir);
+        return Ok(());
+    }
+    let mut r = Record::new(Kind::Build, owner);
+    r.link = key(worktree);
+    record::write(dir, &r)
+}
+
+/// One folder a drop removed (or would remove).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evicted {
+    /// The folder.
+    pub path: PathBuf,
+    /// Its size in bytes (the walk stopped at [`MEASURE_LIMIT`] gives the part counted).
+    pub bytes: u64,
+}
+
+/// What an eviction found: what it removed and what it kept, with the reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Eviction {
+    /// The folders removed (or, for a plan, to be removed).
+    pub removed: Vec<Evicted>,
+    /// Folders that name the worktree and were kept, with the reason (`safe_remove`'s refusal).
+    pub kept: Vec<(PathBuf, String)>,
+}
+
+impl Eviction {
+    /// The bytes of the removed folders.
+    pub fn bytes(&self) -> u64 {
+        self.removed.iter().map(|e| e.bytes).sum()
+    }
+}
+
+/// The recorded folders under `dev_targets` (directly, and inside the containers of [`crate::disk::config::DEFAULT_CONTAINERS`])
+/// whose owner record says they serve `worktree`: the build and scratch folders of that worktree. A folder with no record, with
+/// another worktree's link or of another kind is never named here.
+pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
+    let wanted = key(worktree);
+    let containers: Vec<String> = crate::disk::config::DEFAULT_CONTAINERS.iter().map(|s| (*s).to_string()).collect();
+    crate::disk::scan::discover_in(&[dev_targets.to_path_buf()], &containers)
+        .into_iter()
+        .filter_map(|f| f.record.map(|r| (f.path, r)))
+        .filter(|(_, r)| matches!(r.kind, Kind::Build | Kind::Scratch) && !r.link.is_empty())
+        .filter(|(_, r)| r.link == wanted || key(Path::new(&r.link)) == wanted)
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// What a drop of `worktree` would reclaim, removing nothing.
+pub fn plan_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
+    Eviction {
+        removed: folders_of(dev_targets, worktree)
+            .into_iter()
+            .map(|p| Evicted {
+                bytes: folder_size(&p, MEASURE_LIMIT).bytes,
+                path: p,
+            })
+            .collect(),
+        kept: Vec::new(),
+    }
+}
+
+/// Removes the recorded folders of `worktree` through [`crate::safe_remove`] (the owner record proves the folder is ours; a folder a
+/// process works in is kept). Call it after the worktree itself is gone.
+pub fn evict_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
+    evict_with(dev_targets, worktree, crate::worktree::procs::process_folders())
+}
+
+/// [`evict_for_worktree`] with the process list given (tests).
+pub fn evict_with(dev_targets: &Path, worktree: &Path, processes: crate::safe_remove::ProcessFolders) -> Eviction {
+    let mut out = Eviction::default();
+    let roots = [dev_targets.to_path_buf()];
+    for p in folders_of(dev_targets, worktree) {
+        let bytes = folder_size(&p, MEASURE_LIMIT).bytes;
+        match crate::safe_remove::remove_with(&p, &roots, processes.clone()) {
+            Ok(r) => out.removed.push(Evicted { path: r.path, bytes }),
+            Err(why) => out.kept.push((p, why)),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod register_tests;
+#[cfg(test)]
+mod tests;

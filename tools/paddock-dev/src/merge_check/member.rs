@@ -42,6 +42,7 @@ pub fn command(root: Option<&Path>, member: &str, opts: &Options) -> Result<Repo
         return Err(CliError::usage("--old-base-anyway needs a reason.")
             .with_hint("Say why, for example --old-base-anyway \"hotfix, the newer main work is unrelated\"."));
     }
+    refuse_flat_sync_ref(member)?;
     let root = crate::repo_root::repo_root(root)?;
     let git = Git::new(&root);
     let step = |why: String, next: &str| CliError::failure(format!("::error::merge member: {why}. Next step: {next}"));
@@ -219,6 +220,18 @@ then run `./dev merge check HEAD`; or `git merge --abort`.\n{}",
             Err(e)
         }
     }
+}
+
+/// A flat `sync/<member>` clashes with the nested `sync/<member>/<sha>` and would be written as the member's name (train ak): refused
+/// before anything is read or merged.
+pub fn refuse_flat_sync_ref(member: &str) -> Result<(), CliError> {
+    if trailers::is_flat_sync_ref(member) {
+        return Err(CliError::usage(format!(
+            "{member} is a flat sync ref; give the member branch or sync/<member>/<sha>"
+        ))
+        .with_hint("Give the member's own branch, or the nested ref `sync/<member>/<sha>` that `./dev merge sync-member` pushed."));
+    }
+    Ok(())
 }
 
 /// The file the message is written to for `git merge -F`: under the checkout's own git folder, which this command owns while it runs.

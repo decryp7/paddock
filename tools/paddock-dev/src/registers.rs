@@ -11,3 +11,6 @@ pub const LESSONS: &str = "docs/lessons.md";
 
 /// The test-cache configuration, repository-relative.
 pub const TEST_CACHE: &str = "docs/test-cache.toml";
+
+/// The register of kept build, cache and scratch folders ([`crate::kept_folders`]), repository-relative.
+pub const KEPT_FOLDERS: &str = "docs/kept-folders.toml";
