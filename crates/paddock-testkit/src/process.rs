@@ -78,8 +78,14 @@ pub const BUILD_VARS: &[&str] = &[
     "CARGO_INCREMENTAL",
 ];
 
+/// The variable every [`TestCommand`] child carries so the program knows it runs under a test: code that defaults to a real service
+/// (`paddock-dev`'s `ci_server`) refuses it then (ER-14). The kit clears the environment, so nextest's own `NEXTEST_RUN_ID` never
+/// reaches the child; this does, under `cargo test` too.
+pub const TEST_RUN_VAR: &str = "PADDOCK_TEST_RUN";
+
 /// Fixed values every command carries, so git runs the same on every machine and never reads the user's or the system's config.
 const FIXED: &[(&str, &str)] = &[
+    (TEST_RUN_VAR, "1"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("GIT_AUTHOR_NAME", "Paddock Test"),
     ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
