@@ -732,7 +732,7 @@ fn base_mode_a_committed_change_to_an_imported_helper_marks_the_job_of_the_actio
 }
 
 #[test]
-fn files_mode_an_uncommitted_change_is_narrowed_a_committed_one_marks_everything() {
+fn files_mode_an_uncommitted_change_is_narrowed_a_committed_one_is_refused() {
     let (_keep, root) = scratch();
     put(&root, ".gitea/workflows/ci.yml", &ci_text("node a --only C06"));
     let dirty = plan_in(&root, &request(&[".gitea/workflows/ci.yml"], None));
@@ -741,7 +741,13 @@ fn files_mode_an_uncommitted_change_is_narrowed_a_committed_one_marks_everything
         (json!(false), json!(true), json!(false))
     );
     sh(&root, &["commit", "-q", "-am", "one job"]);
-    assert_eq!(plan_in(&root, &request(&[".gitea/workflows/ci.yml"], None))["all"], true);
+    let refused = plan_for(
+        &root,
+        &GitHistory::new(&root, Duration::from_secs(60)),
+        &request(&[".gitea/workflows/ci.yml"], None),
+    )
+    .expect_err("a committed workflow cannot be read in files mode");
+    assert!(refused.to_string().contains("plan it with a base"), "{refused}");
 }
 
 // ------------------------------------------------------------------------------------- the workflows' contracts
