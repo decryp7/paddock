@@ -111,6 +111,7 @@ modules = [
     "generators",
     "load",
     "merge_check",
+    "packages",
     "plan_cmd",
     "pr",
     "queue",

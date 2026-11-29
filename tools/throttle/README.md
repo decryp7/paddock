@@ -330,7 +330,7 @@ CI leg needed (not added here: `.gitea/` and `./dev plan` belong to the integrat
 `ci.yml` on Linux, macOS and Windows runners with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo nextest run --profile ci` and `cargo deny check` in `tools/throttle`; `paddock.ci.json`/the planner entry for the
 `tools/throttle` workspace (inputs: `tools/throttle`, `crates/paddock-proc`); and `tools/throttle` in the publish plan of
-`scripts/publish.mjs` (registry `decryp7`) for the tag workflow.
+`./dev packages publish` (registry `decryp7`) for the tag workflow.
 
 ## Tests
 

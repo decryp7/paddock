@@ -239,6 +239,10 @@ impl Check for C184 {
         Mode::ReportOnly
     }
 
+    fn origin(&self) -> super::Origin {
+        super::Origin::BornInRust
+    }
+
     fn control(&self) -> Control {
         Control {
             files: vec![

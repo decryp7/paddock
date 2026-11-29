@@ -96,6 +96,7 @@ pub mod merge_check;
 pub mod mutants_gate;
 pub mod nextest_log;
 pub mod os_placement;
+pub mod packages;
 pub mod pathfind;
 pub mod places;
 pub mod plan;

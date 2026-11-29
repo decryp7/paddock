@@ -39,7 +39,7 @@
   ],
   "publish-dry-run": [
     "cd ui",
-    "node ../scripts/publish.mjs --skip-build"
+    "../dev packages publish --skip-build"
   ],
   "e2e": [
     "cd ui",

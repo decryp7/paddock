@@ -52,6 +52,11 @@ enum Command {
         #[command(subcommand)]
         command: GatesCommand,
     },
+    /// The Paddock packages (ADR 0123 section 6): `publish` is the dry run of the crates and npm packages a `v*` tag publishes, and the publish itself in CI.
+    Packages {
+        #[command(subcommand)]
+        command: crate::packages::PackagesCommand,
+    },
     /// Advisory audits (cargo deny, npm audit): `nightly` on main, `compare` judges only what a change adds.
     Audit {
         #[command(subcommand)]
@@ -187,6 +192,17 @@ enum CheckCommand {
         /// Reserve on origin (refs/paddock/check-ids/C<n>), then create conformance/reserved/C<n>-<branch-slug> (commit it: the record).
         #[arg(long)]
         reserve: Option<String>,
+        /// The repository root (default: the folder containing .git, found from the current folder).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// The lists that name the Rust host's checks, written from the checks' own `impl Check` (user decision 2026-11-28, ER-40):
+    /// `conformance.rust` of conformance/paddock.ci.json and the table of Rust checks in conformance/README.md. `--check` changes
+    /// nothing and exits 1 with the difference when one is stale (`./dev gen check`, entry `rust-check-lists`).
+    Lists {
+        /// Only check; rewrite nothing (refused otherwise when CI=true).
+        #[arg(long)]
+        check: bool,
         /// The repository root (default: the folder containing .git, found from the current folder).
         #[arg(long)]
         root: Option<PathBuf>,
@@ -623,6 +639,8 @@ enum GatesCommand {
     List(GatesListArgs),
     /// The globs whose files change C100's answer (the planner's inputs).
     Inputs,
+    /// The workspace members no gated clippy or nextest command with `--all-features` covers (ADR 0123 section 6; C37's member-tested half; use --json).
+    CrateCoverage(GatesRootArgs),
     /// Refuse a release tag while the lint-adoption ratchets of its app are not empty (nothing else of C100 can refuse it).
     Ratchet(GatesRatchetArgs),
 }
@@ -998,6 +1016,10 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             command: GatesCommand::Inputs,
         } => gates::command::inputs(),
         Command::Gates {
+            command: GatesCommand::CrateCoverage(a),
+        } => crate::packages::coverage_command(a.root.as_deref()),
+        Command::Packages { command } => crate::packages::command(command),
+        Command::Gates {
             command: GatesCommand::Ratchet(a),
         } => gates::command::ratchet(a.root.as_deref(), &a.base, &a.release_tag),
         Command::Check {
@@ -1022,6 +1044,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Check {
             command: CheckCommand::NewId { reserve, root },
         } => check_ids::command(root, reserve),
+        Command::Check {
+            command: CheckCommand::Lists { check: only_check, root },
+        } => check::lists::command(root, only_check),
         Command::Check {
             command: CheckCommand::IpcEndpoints { tag, root },
         } => ipc_endpoints::command(root, tag),

@@ -24,7 +24,7 @@ conformance/ eslint/ tsconfig/ lint/ icons/ templates/    shared checks, presets
 docs/            family docs: rules, lessons, ADRs, plans, research; an app's docs stay in apps/<app>/docs
 tools/paddock-dev  the Rust developer and CI tool (ADR 0022: its own Cargo workspace and lockfile; run it with `./dev`, which
                  builds or fetches the binary its inputs name)
-scripts/         family scripts: ./dev plan (CI's plan), publish.mjs, new-app.mjs, demo-release.mjs
+scripts/         family scripts: ./dev plan (CI's plan), new-app.mjs, demo-release.mjs
 .gitea/          ci.yml (the plan job and the per-project jobs), nightly.yml, each app's <app>.yml, the shared actions
 package.json     the one npm workspace and package-lock.json (ui, eslint, icons, the demos, apps/*/app)
 ```
@@ -118,7 +118,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   plan job asks `./dev plan --ci --app <app>`; extra jobs are `<app>-<what>.yml` (Debrief's fuzz, bench,
   corpus, mutants). An app whose gates fit one Linux job (the demos) is a leg of ci.yml and releases through
   `<app>-release.yml`. Any of these files marks only its app in the plan.
-- **A new conformance check** gets its id from `./dev check new-id --reserve <branch>` (the next free id across all branches and `conformance/reserved/`; it takes the id on origin at once by pushing a ref `refs/paddock/check-ids/C<n>`, which a second agent cannot create, so two agents never get one id; commit the reservation file as the record), never a hand-picked number.
+- **A new conformance check** gets its id from `./dev check new-id --reserve <branch>` (the next free id across all branches and `conformance/reserved/`; it takes the id on origin at once by pushing a ref `refs/paddock/check-ids/C<n>`, which a second agent cannot create, so two agents never get one id; commit the reservation file as the record), never a hand-picked number. A Rust check is one file, `tools/paddock-dev/src/check/c<n>.rs`, that declares itself once in its `impl Check`, plus its `tests/it/check_c<n>.rs`: `build.rs` writes the registry and the test `mod` lines, and `./dev check lists` writes `conformance.rust` and the README table (`./dev gen check` flags a stale list; user, 2026-11-28); nothing names the check by hand but its `docs/gates.toml` entry.
 - **A new app** gets `apps/<app>/paddock.ci.json` (`workflow` for its own workflow, or its leg: Cargo workspace,
   prepare, checks, UI commands), a CODEOWNERS line and its workflow. `tools/paddock-dev/tests/it/contracts.rs` checks all three.
 
@@ -174,9 +174,13 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   only by CI four times in a day), as heavy rows in parallel with the others and through sccache; Windows tests stay CI's. The register (`NOT_RUN` in
   `pre_push/gates.rs`) names them CI-owned.
   A builder may run its affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main`, never main or `train/*`; playbook ER-9 amendment, user 2026-11-27); locally only the fast static rows run.
-- The member gate (`./dev check --pre-push --member-gate`, run by `./dev merge check --gates`) also runs the full nextest `ci`
-  profile of every touched Cargo workspace (the plan's reached packages, as CI's member run) on the host (`tests <ws>`). Inactive apps
-  are skipped and named. A developer's push skips these rows.
+- **A developer's push runs the touched host tests (user decision 164, 2026-11-29).** `./dev check --pre-push` runs the nextest `ci`
+  profile of every touched Cargo workspace (a changed file of its own, documentation aside) on the host (`tests <ws>`), narrowed to the
+  packages the plan reaches (merge-base..tip), through `ci test-cache run`, so a package with a trusted pass record is not run again
+  and a commit with a pass record does not run its rows again. A docs-only push skips the row with its reason; a plan that names no
+  reach leaves it not measured (ER-33). Reason: four times a branch passed its author's push and failed the train's member gate on a host
+  test the push skipped. The member gate (`./dev merge check --gates`, `--member-gate`) builds the very same row, run on the train's
+  combined tree. Inactive apps are skipped and named. Measured: docs/benchmarks.md, "Host tests in a developer's push".
 - **The train's ER-53 split (user, 2026-11-26).** `./dev check --pre-push --member-gate --set fast` runs every row but the host tests
   (fmt, lockfiles, commit-lint, gates-register, conformance, Clippy, conformance-tests, member-audits) before CI is dispatched; then
   `./dev ci dispatch` prints `run <id>`; `--set slow --cancel-ci-run <id>` runs the host tests beside CI and, on a failure, cancels that

@@ -288,7 +288,7 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   on it, so all builds share one compiled copy. Tauri is left out on purpose (the libraries take it without a webview
   runtime). After adding or changing a dependency: `cargo hakari generate && cargo hakari manage-deps`; CI runs
   `cargo hakari generate --diff`, `cargo hakari manage-deps --dry-run` and `cargo hakari verify`. The crate is never
-  published: `scripts/publish.mjs` publishes with `cargo hakari publish`, which drops the dependency for the upload.
+  published: `./dev packages publish` publishes with `cargo hakari publish`, which drops the dependency for the upload.
 - **A dependency added to a shared crate (`./dev locks guard`).** Twice (`toml`, then `oxc` and `syn` in `paddock-repo-graph`) a new
   dependency of a shared crate changed the workspace hack and the features Cargo resolves for `serde_json` (oxc_resolver forces
   `preserve_order`), so every app's `Cargo.lock` changed and Clippy broke in paddock-mcp under `--all-features`. `./dev locks guard`

@@ -893,15 +893,20 @@ fn overlap_tests(facts: &Facts) -> Vec<Planned> {
 /// The member gate's tests (user, 2026-11-25): the full nextest `ci` profile of every Cargo workspace the member touches (a workspace
 /// with a changed file of its own, documentation aside), on this host (`tests <ws>`). The Linux tests, with the orphan guardian's
 /// acting tests as uid 65534, are CI's Linux jobs on the Linux runner: no VM or container starts on this Mac (user, 2026-11-26;
-/// docs/rules.md rule 101), so there is no `tests-linux` row. Only in the member gate (`--member-gate`): a developer's push
-/// skips them with the reason. An inactive app's rows are skipped and named. A missing nextest is not measured, never a pass.
+/// docs/rules.md rule 101), so there is no `tests-linux` row. A developer's push runs the same rows (user decision 164, 2026-11-29: four
+/// times a branch passed its author's push and failed the train's member gate on a host test the push skipped), narrowed to the packages
+/// the change reaches ([`Facts::test_filters`]) and through the test cache, which reuses a trusted pass record. A docs-only change skips
+/// them with the reason; a plan without a reach is not measured. An inactive app's rows are skipped and named. A missing nextest is not measured, never a pass.
 /// Blocking from the start: the tests are CI's own established tests, not a new check (user, 2026-11-25). Measured in
 /// docs/benchmarks.md, "Member gate: CI tests of the touched workspaces".
 fn member_tests(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
-    if !facts.member_gate {
-        return vec![Planned::Skip {
+    // The reach cannot be read (the plan has no per-workspace package list): nothing is known about what to test, which is
+    // "not measured" and never a pass or a skip (ER-33).
+    if !plan["packages"].is_object() {
+        return vec![Planned::NotMeasured {
             id: "tests".into(),
-            reason: "they run in the member gate of `./dev merge check --gates` (`--member-gate`), not in a developer's push".into(),
+            reason: "the planner gave no per-workspace package list, so the packages the change reaches are unknown".into(),
+            next: "run `./dev plan origin/main --explain` to see the plan's error, or run the nextest `ci` profile of the touched workspaces yourself; this is not a finding in your change".into(),
         }];
     }
     let (candidates, off): (BTreeSet<String>, BTreeSet<String>) = touched_workspaces(plan, change)
@@ -1126,7 +1131,7 @@ pub const NOT_RUN: &[(&str, &str)] = &[
         "CI covers them (ER-9 overlap); only workspaces with a changed file of their own are linted here",
     ),
     (
-        "tests (nextest, vitest, Playwright) in a developer's push, other than the member audits; Windows tests anywhere locally",
-        "slower local checks run beside CI after dispatch (ER-9); the member gate (`--member-gate`) runs the nextest `ci` profile of every touched Cargo workspace on this host (`tests`) and the repository-wide audits (`member-audits`); Windows stays CI's. Doctests run nowhere (the `doctests` row)",
+        "vitest and Playwright in a developer's push; Windows tests anywhere locally",
+        "slower local checks run beside CI after dispatch (ER-9); the nextest `ci` profile of every touched Cargo workspace runs on this host (`tests <ws>`, narrowed to the reached packages, through the test cache; a developer's push too since user decision 164, 2026-11-29) with the repository-wide audits (`member-audits`); Windows stays CI's. Doctests run nowhere (the `doctests` row)",
     ),
 ];
