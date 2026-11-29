@@ -84,6 +84,30 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-11-29, where the Windows `./dev` build sits on a train run's critical path (docs/adr-dev-binary-per-hash)
+
+- **Commit:** origin/main 76d63f857 (train 2026-11-28-ag). Not a new run: job start and end times of train runs 9412 and 9403 from the
+  Gitea API (`/actions/runs/<id>/jobs`, 1 s resolution), and the build times of the `build-jobs` step from the entry "the Windows legs of
+  ci.yml" on `fix/windows-leg-time` (13a0a0a5f, not on main when read).
+- **Machine:** the CI runners: the plan job on d-gtr9 (Linux container), the Windows legs on the Windows runner (capacity 3).
+- **Numbers (seconds from the plan job's start):**
+
+  | Measure | 9412 (76d63f857) | 9403 (9d812f1ba) |
+  |---|---|---|
+  | Plan job ends | 81 | 72 |
+  | Windows legs start | 83 | 80 |
+  | `./dev` build in a Windows leg (`built paddock-dev ... in N s`) | 143 | 128 |
+  | Windows legs end (`paddock-dev`, `crate`) | 770, 760 | 717, 727 |
+  | Last job that is not on Windows ends | 664 | 644 |
+  | Windows ahead of every other job (critical margin) | 96 to 106 | 73 to 83 |
+
+  ci.yml runs on 2026-11-28 (from 06:42 +08:00, the API's newest 100 runs): 8 on `train/*`, 9 on `trial/*`, 6 on `main`. The
+  `paddock-dev` generic package holds 5 to 9 new versions a day (2026-11-25 to 2026-11-28), one per landed tool hash.
+- **Reading:** the Windows legs are the critical path of both runs, and both legs start only after the plan job. A build of `./dev` on
+  Windows that starts with the plan job overlaps its 72 to 81 s; the legs then wait on the host's build lock for the rest (about 50 to
+  60 s) instead of the whole build. Expected saving on the run's wall time: about 70 to 80 s per first run of a tool hash. Not measured
+  yet: ADR NEW-dev-binary-per-hash WP-1 records the real figure here.
+
 ### 2026-11-28, the in-test fixture build and the parent's configuration (fix/in-test-build-flags)
 
 - **Commit:** base 9d812f1ba (origin/main), this branch. Question from the test build cost class entry below: the in-test `cargo build` does not get the parent's `--config` rustflags.
