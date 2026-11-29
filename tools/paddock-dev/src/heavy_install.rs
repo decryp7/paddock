@@ -22,6 +22,26 @@ pub const RELEASES_ENV: &str = "PADDOCK_THROTTLE_RELEASES";
 /// The user's own Gitea.
 pub const DEFAULT_RELEASES: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download";
 
+/// The releases URL: [`RELEASES_ENV`], else [`DEFAULT_RELEASES`]; the real default is refused under a test run (ER-14).
+///
+/// A small local guard: it should later move onto the shared `ci_server` seam of `fix/tests-never-reach-ci` (`under_test`, `check_with`),
+/// which refuses the real Gitea host the same way; until that lands this file keeps its own marker list.
+pub fn releases_base(env: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
+    if let Some(v) = env(RELEASES_ENV).filter(|v| !v.is_empty()) {
+        return Ok(v);
+    }
+    let under_test = cfg!(test)
+        || ["PADDOCK_TEST_RUN", "NEXTEST_RUN_ID", "RUST_TEST_THREADS"]
+            .iter()
+            .any(|k| env(k).is_some());
+    if under_test {
+        return Err(format!(
+            "a test reached the real releases server ({DEFAULT_RELEASES}): set {RELEASES_ENV} to a fake server; tests never reach a real service (ER-14)"
+        ));
+    }
+    Ok(DEFAULT_RELEASES.to_string())
+}
+
 /// Arguments of `dev throttle-install`.
 #[derive(Args, Debug)]
 pub struct InstallArgs {
@@ -357,11 +377,7 @@ pub fn command(a: &InstallArgs) -> Result<Report, CliError> {
             "throttle-install: {version:?} is not a version like 1.2.3; pass --version X.Y.Z"
         )));
     }
-    let base = env
-        .get(RELEASES_ENV)
-        .cloned()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| DEFAULT_RELEASES.to_string());
+    let base = releases_base(&|k| env.get(k).cloned()).map_err(CliError::failure)?;
     let token = env
         .get("PADDOCK_DEV_TOKEN")
         .or_else(|| env.get("GITHUB_TOKEN"))
@@ -419,6 +435,20 @@ mod tests {
     }
 
     use super::*;
+
+    /// Positive control: the real server default is refused in a test run, the one a test names is used.
+    #[test]
+    fn the_real_releases_default_is_refused_under_a_test() {
+        let err = releases_base(&|_| None).unwrap_err();
+        assert!(err.contains(RELEASES_ENV) && err.contains("ER-14"), "{err}");
+        let fake = |k: &str| (k == RELEASES_ENV).then(|| "http://127.0.0.1:9/r".to_string());
+        assert_eq!(releases_base(&fake).unwrap(), "http://127.0.0.1:9/r");
+        let empty = |k: &str| (k == RELEASES_ENV).then(String::new);
+        assert!(
+            releases_base(&empty).is_err(),
+            "an empty variable falls back to the real default and is refused"
+        );
+    }
 
     #[test]
     fn versions_are_semver_and_only_loopback_may_be_plain_http() {
