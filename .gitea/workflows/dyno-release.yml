@@ -211,10 +211,11 @@ jobs:
       APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
-  # Release step 2c (apps/dyno/docs/releasing.md), moved here from a local OrbStack machine (user decision 2026-11-26: no VM or container on the
-  # Mac): the benchmark-unit tests on the Linux runner. They need a systemd user manager, which the CI container may not have: then
-  # `./dev ci dyno-linux-units` ends "not measured" (exit 6) and, because the job is report-only (ER-41: it blocks only after its first green run on the
-  # runner, recorded here), the run goes on. It is not part of the installers verdict (rule 54), so the release path is as before.
+  # Release step 2c (apps/dyno/docs/releasing.md): the benchmark-unit tests need a systemd user manager, which no CI container has. They are
+  # NOT MEASURED BY DESIGN (user decision 159, 2026-11-29, in chat): `./dev ci dyno-linux-units` prints `not measured: no systemd user
+  # manager in CI containers (by design, decision 159)` as a notice and ends exit 0, so the job does not go red. It is not part of the
+  # installers verdict (rule 54; nothing `needs` it, tests/it/dyno_release_units.rs) and the release does not count it. The check is run by
+  # hand on a Linux machine with a user session before a Dyno tag (releasing.md, step 2c).
   linux-units:
     name: benchmark units (Linux, systemd user manager)
     needs: [plan]
