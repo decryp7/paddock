@@ -16,39 +16,13 @@
 #        memory: (the host's RAM - PADDOCK_CI_RESERVED_RAM_MB) / (PADDOCK_CI_JOBS_PER_HOST x PADDOCK_CI_RUSTC_MB)
 #      divided by <split>, at least 1. PADDOCK_CI_RUSTC_MB defaults to 1536, an estimate (about 1 GB per debug rustc plus
 #      a margin), not a measurement: the A/B in docs/benchmarks.md (Gaps) is to measure it.
-#      Without the runner.envs, the runner class's known layout (verified 2026-10-30 from Gitea's job list: the most jobs
-#      one runner ran at once over the last 100 runs):
-#                 jobs/host  cores kept  RAM kept
-#        Linux    6          0           2 GB     d-gtr9, a Proxmox LXC raised to 30 CPUs and 64 GiB on 2026-11-20, runner
-#                                                 capacity 6, containers without a CPU limit: 30 / 6 = 5 build jobs and 5
-#                                                 test threads. Cause and measurement: with no share each of the 6 jobs
-#                                                 used all 30 cores and the Linux jobs ran 1.2 to 1.7 times slower than at
-#                                                 3 lanes (runs 8335 against 8346; Linux compile in ci.yml 9.4 -> 17.6
-#                                                 job-min; docs/benchmarks.md, "CI job cost, step by step"). The 6 and the
-#                                                 30 must match the runner (a host with other cores gets a ::warning::).
-#        Windows  3          0           2 GB     decryp7ology-dev, a Proxmox VM resized to 16 vCPU and 32 GB, runner
-#                                                 capacity 3 (2026-11-09): 16 / 3 = 5 build jobs by cores, (32768 - 2048)
-#                                                 / (3 x 1536) = 6 by RAM, so 5, and 5 test threads (the core
-#                                                 share, not 3 x 8: that oversubscribed the 16 vCPUs, runs 8335 vs 8359). The 3 must match the runner's `capacity` until the ADR 0074
-#                                                 host inventory replaces this table; the runner's runner.envs need no
-#                                                 repo setting, and PADDOCK_CI_JOBS_PER_HOST still overrides it. On the
-#                                                 old 8-core, 16 GB host: 2 build jobs and 2 test threads.
-#        macOS    4          2           32 GB    ADR 0120 D8 (user decision 2026-11-25): one runner, d7-mac-mini, a
-#                                                 LaunchDaemon of capacity 4 on the developer Mac its agents share:
-#                                                 (14 - 2) / 4 = 3 build jobs per job and 3 test
-#                                                 threads (below; 3 lanes and 4 until 2026-11-25, 8 until 2026-11-24). Reserve: 2 cores for the agents' own
-#                                                 work and the system, a choice (agents cap themselves at 2 build jobs each, so
-#                                                 more than 1 busy agent still oversubscribes; the lane count is the runner's).
-#                                                 Measured
-#                                                 2026-11-09 (docs/benchmarks.md, "CI share on the shared Mac"): 23 busy
-#                                                 threads besides a CPU-bound test (3 x 4 rustc plus 10 for the agents)
-#                                                 slowed it from 2.7 to 4.0 s, so the share does not explain the 60 s
-#                                                 timeouts of run 7775. In the job logs those tests were slow whenever
-#                                                 they overlapped dyno-bench's all-core tests; that is a correlation, not
-#                                                 reproduced (ER-28), and the cause is still open.
+#      Without the runner.envs, the runner class's declared layout: docs/ci-fleet.toml (jobs per host, cores kept, RAM kept, the
+#      documented cores; user decision 175, 2026-11-30), read through `./dev ci fleet <class>`, the one reader. This script holds no
+#      copy of those numbers and no TOML parser. Without a tool that can answer (no ./dev for this checkout) the layout is not
+#      held (ER-33): a ::warning:: says so and CARGO_BUILD_JOBS stays unset, as it does for a host whose cores cannot be counted.
 #
 # NEXTEST_TEST_THREADS, written with CARGO_BUILD_JOBS and divided by <split>: a runner's PADDOCK_CI_TEST_THREADS
-# (runner.envs), else the job's core share, no class has a fixed number (macOS had 8 until 2026-11-24: 3 jobs x 8 threads on 12
+# (runner.envs), else the class's test_threads when the layout sets one, else the job's core share, no class has a fixed number (macOS had 8 until 2026-11-24: 3 jobs x 8 threads on 12
 # usable cores; its measurement was one dyno lib run alone, 47.8 s at 4 threads against 15.7 s at 8, not three lanes at once, docs/benchmarks.md,
 # "CI share on the shared Mac"; Windows: 3 jobs x 8 threads oversubscribed its 16 vCPUs, runs 8335 against 8359), i.e. the job's
 # core share ((cores - kept) / jobs per host, not capped by RAM: that ceiling is per rustc; PADDOCK_CI_BUILD_JOBS stands in
@@ -56,7 +30,8 @@
 #
 # Cores: nproc (Linux and Git Bash; honours the container's cpuset), else sysctl hw.ncpu (macOS), else NUMBER_OF_PROCESSORS,
 # else getconf. RAM: the cgroup's memory.max when it is a number, else /proc/meminfo (Linux and Git Bash), else sysctl
-# hw.memsize. PADDOCK_CI_CORES, PADDOCK_CI_RAM_MB and RUNNER_OS replace the probes in tests. Runs under macOS' bash 3.2.
+# hw.memsize. PADDOCK_CI_CORES, PADDOCK_CI_RAM_MB and RUNNER_OS replace the probes in tests; PADDOCK_DEV names the tool that answers
+# `ci fleet` (else the checkout's ./dev). Runs under macOS' bash 3.2.
 set -euo pipefail
 
 say() { echo "build-jobs: $*" >&2; }
@@ -113,22 +88,28 @@ setting() {
   eval "v=\${$1:-}"
   if [ -n "$v" ]; then echo "$v"; else echo "$2"; fi
 }
-class_default() { # <share|cores|ram>
-  case "${RUNNER_OS:-}:$1" in
-    Linux:share) echo 6 ;;
-    Linux:doc_cores) echo 30 ;;
-    Windows:doc_cores) echo 16 ;;
-    macOS:doc_cores) echo 14 ;;
-    *:doc_cores) echo - ;;
-    Windows:share) echo 3 ;;
-    macOS:share) echo 4 ;;
-    macOS:cores) echo 2 ;;
-    macOS:ram) echo 32768 ;;
-    *:threads) echo - ;;
-    *:share) echo 1 ;;
-    *:cores) echo 0 ;;
-    *:ram) echo 2048 ;;
+# The class's layout from `./dev ci fleet` (docs/ci-fleet.toml): lines of key=value, read once. Empty when the tool cannot answer.
+fleet_text=""
+fleet_load() {
+  local root
+  root=$(cd "$(dirname "$0")/../.." && pwd)
+  if [ -n "${PADDOCK_DEV:-}" ]; then
+    fleet_text=$("$PADDOCK_DEV" ci fleet "${RUNNER_OS:-}" 2>/dev/null) || fleet_text=""
+  elif [ -f "$root/dev" ]; then
+    fleet_text=$(bash "$root/dev" ci fleet "${RUNNER_OS:-}" 2>/dev/null) || fleet_text=""
+  fi
+}
+class_default() { # <share|cores|ram|rustc|doc_cores|threads>: the declared value, `-` where the class sets none
+  local key
+  case "$1" in
+    share) key=jobs_per_host ;;
+    cores) key=reserved_cores ;;
+    ram) key=reserved_ram_mb ;;
+    rustc) key=rustc_mb ;;
+    doc_cores) key=cores ;;
+    threads) key=test_threads ;;
   esac
+  printf '%s\n' "$fleet_text" | sed -n "s/^$key=//p"
 }
 
 put() { # <name> <value> <why>
@@ -140,7 +121,9 @@ emit() { put CARGO_BUILD_JOBS "$@"; }
 # runner's PADDOCK_CI_TEST_THREADS, else the given share; divided by the split.
 emit_threads() {
   local t="$1" why="$2" class
+  [ -n "$fleet_text" ] || fleet_load
   class="$(class_default threads)"
+  [ -n "$class" ] || class=-
   if [ -n "${PADDOCK_CI_TEST_THREADS:-}" ]; then
     t=$((PADDOCK_CI_TEST_THREADS / split))
     why="the runner's PADDOCK_CI_TEST_THREADS / $split test runs at once"
@@ -191,19 +174,24 @@ if [ -n "${PADDOCK_CI_BUILD_JOBS:-}" ]; then
   exit 0
 fi
 
+fleet_load
+if [ -z "$fleet_text" ]; then
+  echo "::warning::build-jobs: the fleet layout is not held (\`./dev ci fleet\` gave no answer: docs/ci-fleet.toml unreadable or no ./dev for this checkout); CARGO_BUILD_JOBS stays unset (cargo uses every core it sees). Next step: fix docs/ci-fleet.toml, then run the job again."
+  exit 0
+fi
 share=$(setting PADDOCK_CI_JOBS_PER_HOST "$(class_default share)")
 if [ -n "${PADDOCK_CI_JOBS_PER_HOST:-}" ]; then
   share_src="the runner's PADDOCK_CI_JOBS_PER_HOST"
 else
   share_src="the ${RUNNER_OS:-unknown} class default of $share jobs per host"
-  [ "${RUNNER_OS:-}" != Windows ] || echo "::notice::build-jobs assumes the Windows runner's capacity is $share (the class default); set PADDOCK_CI_JOBS_PER_HOST or fix build-jobs.sh if it differs"
+  [ "${RUNNER_OS:-}" != Windows ] || echo "::notice::build-jobs assumes the Windows runner's capacity is $share (the class default); set PADDOCK_CI_JOBS_PER_HOST or fix its class in docs/ci-fleet.toml if it differs"
 fi
 is_count "$share" || fail "PADDOCK_CI_JOBS_PER_HOST must be a whole number >= 1, not '$share'"
 reserved=$(setting PADDOCK_CI_RESERVED_CORES "$(class_default cores)")
 is_amount "$reserved" || fail "PADDOCK_CI_RESERVED_CORES must be a whole number >= 0 without leading zeros, not '$reserved'"
 ram_kept=$(setting PADDOCK_CI_RESERVED_RAM_MB "$(class_default ram)")
 is_amount "$ram_kept" || fail "PADDOCK_CI_RESERVED_RAM_MB must be a whole number >= 0 without leading zeros, not '$ram_kept'"
-per_rustc=$(setting PADDOCK_CI_RUSTC_MB 1536)
+per_rustc=$(setting PADDOCK_CI_RUSTC_MB "$(class_default rustc)")
 is_count "$per_rustc" || fail "PADDOCK_CI_RUSTC_MB must be a whole number >= 1, not '$per_rustc'"
 
 if ! is_count "$n"; then
@@ -213,7 +201,7 @@ if ! is_count "$n"; then
 fi
 doc_cores=$(class_default doc_cores)
 if [ -z "${PADDOCK_CI_JOBS_PER_HOST:-}" ] && [ "$doc_cores" != - ] && [ "$n" -ne "$doc_cores" ]; then
-  echo "::warning::build-jobs: the ${RUNNER_OS} layout documents $doc_cores cores, this host has $n; the share follows the real cores, but update the ${RUNNER_OS} layout in ci_build_jobs.rs and .gitea/actions/README.md to the runner's new capacity"
+  echo "::warning::build-jobs: the ${RUNNER_OS} layout documents $doc_cores cores, this host has $n; the share follows the real cores, but update the ${RUNNER_OS} class in docs/ci-fleet.toml to the runner's new capacity"
 fi
 if [ "$reserved" -ge "$n" ]; then
   echo "::warning::PADDOCK_CI_RESERVED_CORES ($reserved) keeps all of this host's $n cores; the job gets 1 build job"

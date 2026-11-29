@@ -41,7 +41,7 @@
 #
 # build-jobs: the tool's own first build needs a core limit before CARGO_BUILD_JOBS exists; it gets the default of 4 (the share of
 # a runner on the shared Mac; on Linux measured in docs/benchmarks.md, "Kit shim default"), and `./dev ci build-jobs` then writes
-# the job's real value.
+# the job's real value. The shell script reads the layout through `./dev ci fleet`, so it gets the same set-up.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -287,6 +287,11 @@ case "${1:-}" in
       first_build_jobs
       job_setup bash "$root/dev" ci build-jobs "$@"
     fi
+    # The script asks `./dev ci fleet` for the class's layout (docs/ci-fleet.toml, user decision 175), so the tool is set up as for the
+    # Rust route; where it cannot run the script says the layout is not held and leaves CARGO_BUILD_JOBS unset (ER-33).
+    dev_env
+    tools_home
+    first_build_jobs
     job_setup bash "$here/build-jobs.sh" "$@"
     ;;
   build-env)

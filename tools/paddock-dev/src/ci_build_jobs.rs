@@ -11,14 +11,15 @@
 //! is unset), or leaves them unset where the runner class keeps cargo's own default, and says why on standard error
 //! (`build-jobs: ...`).
 //!
-//! The behaviour is the shell's, case for case (`tests/it/build_jobs.rs` runs both on the same inputs and compares the exit
+//! The behaviour is the shell's (which reads the same layout through `dev ci fleet`), case for case (`tests/it/build_jobs.rs` runs both on the same inputs and compares the exit
 //! code, `$GITHUB_ENV`, standard output and standard error). The rules, from the script:
 //!
 //! 1. `PADDOCK_CI_BUILD_JOBS` (a runner's `runner.envs`), a whole number >= 1: used as it is, divided by the split.
 //! 2. Otherwise the smaller of the cores share, `(cores - PADDOCK_CI_RESERVED_CORES) / PADDOCK_CI_JOBS_PER_HOST`, and the memory
 //!    share, `(RAM - PADDOCK_CI_RESERVED_RAM_MB) / (PADDOCK_CI_JOBS_PER_HOST x PADDOCK_CI_RUSTC_MB)`, divided by the split, at
-//!    least 1. Without the `runner.envs` the runner class's known layout decides ([`class_default`]); Linux is d-gtr9's layout (6 jobs
-//!    on 30 cores, [`layout_cores`]; a different core count is a warning).
+//!    least 1. Without the `runner.envs` the runner class's declared layout decides (`docs/ci-fleet.toml`, read through
+//!    [`crate::ci_fleet`]: user decision 175, 2026-11-30); Linux is d-gtr9's layout (6 jobs on 30 cores; a different core count is a
+//!    warning, ER-48). A layout that cannot be read is not held (ER-33): `CARGO_BUILD_JOBS` stays unset, with a warning.
 //! 3. NEXTEST_TEST_THREADS: the runner's `PADDOCK_CI_TEST_THREADS`, else the job's core share (no class has a fixed number).
 //! 4. PADDOCK_E2E_WORKERS (Playwright's workers, read by `e2eWorkers` of `@decryp7/paddock-e2e`) and VITEST_MAX_WORKERS (Vitest reads
 //!    it itself): the runner's `PADDOCK_CI_TEST_WORKERS`, else the job's core share. Both are browsers or test processes that each
@@ -32,6 +33,7 @@
 //!
 //! A failure is one `::error::` line with the cause then `Next step:`, exit 1; a warning stays a warning and exit 0.
 
+use crate::ci_fleet::{Fleet, Layout};
 use crate::ci_isolation::home;
 use crate::ci_tool::ToolCall;
 use crate::log_text::error_line;
@@ -42,8 +44,6 @@ use std::time::Duration;
 
 /// How long a probe (`nproc`, `sysctl`, `getconf`) may run.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-/// The estimate of one debug rustc's memory when the runner does not say (docs/benchmarks.md, Gaps).
-const DEFAULT_RUSTC_MB: i64 = 1536;
 
 /// `dev ci build-jobs`.
 #[derive(Args, Debug)]
@@ -157,55 +157,6 @@ pub fn is_amount(s: &str) -> bool {
     s == "0" || is_count(s)
 }
 
-/// What a runner class is assumed to be when its `runner.envs` do not say (verified 2026-10-30 from Gitea's job list, and
-/// 2026-11-09 for Windows and the shared Mac; docs/benchmarks.md, "CI share on the shared Mac").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Setting {
-    /// Jobs the host runs at once (the runner's capacity).
-    Share,
-    /// Cores kept for other work.
-    Cores,
-    /// RAM in MB kept for other work.
-    Ram,
-    /// Test threads (`-`: the class has no measured number).
-    Threads,
-}
-
-/// The class default of a setting as the script's text: a number, or `-` for "not set for this class".
-pub fn class_default(os: &str, what: Setting) -> &'static str {
-    match (os, what) {
-        // d-gtr9: a Proxmox LXC raised to 30 CPUs and 64 GiB on 2026-11-20, runner capacity 6. With no share each of the 6 jobs
-        // used all 30 cores and the Linux jobs ran 1.2 to 1.7 times slower than at 3 lanes (runs 8335 against 8346; Linux
-        // compile in ci.yml 9.4 -> 17.6 job-min): docs/benchmarks.md, "CI job cost, step by step".
-        ("Linux", Setting::Share) => "6",
-        ("Windows", Setting::Share) => "3",
-        // No class has a measured test-thread number: each takes the job's core share ((cores - kept) / jobs per host), so
-        // lanes x threads stays within the cores (ER-48). Windows: 16 / 3 = 5, because 3 jobs x 8 threads plus a 5-job build
-        // oversubscribed the 16 vCPUs and git-heavy tests ran 2-8 times slower (runs 8335 against 8359). macOS: four jobs since ADR 0120 D8
-        // (user decision 2026-11-25: one runner, d7-mac-mini, a LaunchDaemon of capacity 4), (14 - 2) / 4 = 3;
-        // its former 8 threads (3 x 8 = 24 on 12 usable cores) rested on one dyno lib run alone, not on three lanes at once, and
-        // is gone (2026-11-24, user: "cut the Mac now"; the cost of 4 threads there is the 47.8 s against 15.7 s in docs/benchmarks.md).
-        ("macOS", Setting::Share) => "4",
-        ("macOS", Setting::Cores) => "2",
-        ("macOS", Setting::Ram) => "32768",
-        (_, Setting::Threads) => "-",
-        (_, Setting::Share) => "1",
-        (_, Setting::Cores) => "0",
-        (_, Setting::Ram) => "2048",
-    }
-}
-
-/// The cores a class's layout was written for (the `Share` is that host's runner capacity); `None` where the layout names none.
-/// A host that reports another count is named in a warning: the layout needs the runner's new capacity.
-pub fn layout_cores(os: &str) -> Option<i64> {
-    match os {
-        "Linux" => Some(30),
-        "Windows" => Some(16),
-        "macOS" => Some(14),
-        _ => None,
-    }
-}
-
 /// The variable when it is set and not empty, else the default.
 fn setting(env: &HashMap<String, String>, name: &str, default: &str) -> String {
     env.get(name)
@@ -267,15 +218,14 @@ impl Step<'_> {
 
     /// NEXTEST_TEST_THREADS: the runner's `PADDOCK_CI_TEST_THREADS`, else the class's measured number, else the given share;
     /// divided by the split.
-    fn put_threads(&mut self, threads: i64, why: &str, split: i64) -> Result<(), i32> {
+    fn put_threads(&mut self, threads: i64, why: &str, split: i64, class: Option<i64>) -> Result<(), i32> {
         let os = var(self.env, "RUNNER_OS").unwrap_or("").to_string();
-        let class = class_default(&os, Setting::Threads);
         let (mut t, mut why) = (threads, why.to_string());
         if let Some(runner) = var(self.env, "PADDOCK_CI_TEST_THREADS") {
             t = number(runner) / split;
             why = format!("the runner's PADDOCK_CI_TEST_THREADS / {split} test runs at once");
-        } else if class != "-" {
-            t = number(class) / split;
+        } else if let Some(class) = class {
+            t = class / split;
             why = format!("the {os} class's measured test threads / {split} test runs at once");
         }
         if t < 1 {
@@ -318,12 +268,13 @@ fn number(s: &str) -> i64 {
 pub fn run(args: &BuildJobsArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let windows = cfg!(windows) || var(&env, "PADDOCK_CI_ASSUME_WINDOWS") == Some("1");
-    run_with(&env, &Probes, windows, args, out, err)
+    run_with(&env, &Fleet::load_here(), &Probes, windows, args, out, err)
 }
 
 /// The command over an explicit environment and host (tests).
 pub fn run_with(
     env: &HashMap<String, String>,
+    fleet: &Result<Fleet, String>,
     host: &dyn Host,
     windows: bool,
     args: &BuildJobsArgs,
@@ -331,13 +282,13 @@ pub fn run_with(
     err: &mut dyn Write,
 ) -> i32 {
     let mut step = Step { env, out, err, windows };
-    match decide(&mut step, host, &args.split) {
+    match decide(&mut step, fleet, host, &args.split) {
         Ok(()) => 0,
         Err(code) => code,
     }
 }
 
-fn decide(step: &mut Step<'_>, host: &dyn Host, split_text: &str) -> Result<(), i32> {
+fn decide(step: &mut Step<'_>, fleet: &Result<Fleet, String>, host: &dyn Host, split_text: &str) -> Result<(), i32> {
     let env = step.env;
     if !is_count(split_text) {
         return Err(step.fail(
@@ -389,6 +340,7 @@ fn decide(step: &mut Step<'_>, host: &dyn Host, split_text: &str) -> Result<(), 
             jobs,
             &format!("the runner's PADDOCK_CI_BUILD_JOBS / {split} test runs at once"),
             split,
+            fleet.as_ref().ok().and_then(|f| f.layout(&os).test_threads),
         )?;
         return step.put_workers(
             jobs,
@@ -397,14 +349,25 @@ fn decide(step: &mut Step<'_>, host: &dyn Host, split_text: &str) -> Result<(), 
         );
     }
 
-    let share = setting(env, "PADDOCK_CI_JOBS_PER_HOST", class_default(&os, Setting::Share));
+    // The class's declared layout (docs/ci-fleet.toml). One that cannot be read is not held (ER-33): nothing is guessed, cargo keeps its
+    // own default, and the line says what to fix; never a failed build over it.
+    let layout: Layout = match fleet {
+        Ok(f) => f.layout(&os),
+        Err(why) => {
+            step.print(&format!(
+                "::warning::build-jobs: the fleet layout is not held ({why}); CARGO_BUILD_JOBS stays unset (cargo uses every core it sees). Next step: fix docs/ci-fleet.toml, then run the job again."
+            ));
+            return Ok(());
+        }
+    };
+    let share = setting(env, "PADDOCK_CI_JOBS_PER_HOST", &layout.jobs_per_host.to_string());
     let share_src = if var(env, "PADDOCK_CI_JOBS_PER_HOST").is_some() {
         "the runner's PADDOCK_CI_JOBS_PER_HOST".to_string()
     } else {
         let shown = if os.is_empty() { "unknown" } else { &os };
         if os == "Windows" {
             step.print(&format!(
-                "::notice::build-jobs assumes the Windows runner's capacity is {share} (the class default); set PADDOCK_CI_JOBS_PER_HOST or fix the class table in ci_build_jobs.rs if it differs"
+                "::notice::build-jobs assumes the Windows runner's capacity is {share} (the class default); set PADDOCK_CI_JOBS_PER_HOST or fix its class in docs/ci-fleet.toml if it differs"
             ));
         }
         format!("the {shown} class default of {share} jobs per host")
@@ -415,21 +378,21 @@ fn decide(step: &mut Step<'_>, host: &dyn Host, split_text: &str) -> Result<(), 
             "fix the variable in the runner's runner.envs.",
         ));
     }
-    let reserved = setting(env, "PADDOCK_CI_RESERVED_CORES", class_default(&os, Setting::Cores));
+    let reserved = setting(env, "PADDOCK_CI_RESERVED_CORES", &layout.reserved_cores.to_string());
     if !is_amount(&reserved) {
         return Err(step.fail(
             &format!("PADDOCK_CI_RESERVED_CORES must be a whole number >= 0 without leading zeros, not '{reserved}'"),
             "fix the variable in the runner's runner.envs.",
         ));
     }
-    let ram_kept = setting(env, "PADDOCK_CI_RESERVED_RAM_MB", class_default(&os, Setting::Ram));
+    let ram_kept = setting(env, "PADDOCK_CI_RESERVED_RAM_MB", &layout.reserved_ram_mb.to_string());
     if !is_amount(&ram_kept) {
         return Err(step.fail(
             &format!("PADDOCK_CI_RESERVED_RAM_MB must be a whole number >= 0 without leading zeros, not '{ram_kept}'"),
             "fix the variable in the runner's runner.envs.",
         ));
     }
-    let per_rustc = setting(env, "PADDOCK_CI_RUSTC_MB", &DEFAULT_RUSTC_MB.to_string());
+    let per_rustc = setting(env, "PADDOCK_CI_RUSTC_MB", &layout.rustc_mb.to_string());
     if !is_count(&per_rustc) {
         return Err(step.fail(
             &format!("PADDOCK_CI_RUSTC_MB must be a whole number >= 1, not '{per_rustc}'"),
@@ -444,11 +407,11 @@ fn decide(step: &mut Step<'_>, host: &dyn Host, split_text: &str) -> Result<(), 
     }
     let (cores, reserved_n, share_n) = (number(&n), number(&reserved), number(&share));
     if var(env, "PADDOCK_CI_JOBS_PER_HOST").is_none()
-        && let Some(documented) = layout_cores(&os)
+        && let Some(documented) = layout.cores
         && documented != cores
     {
         step.print(&format!(
-            "::warning::build-jobs: the {os} layout documents {documented} cores, this host has {cores}; the share follows the real cores, but update the {os} layout in ci_build_jobs.rs and .gitea/actions/README.md to the runner's new capacity"
+            "::warning::build-jobs: the {os} layout documents {documented} cores, this host has {cores}; the share follows the real cores, but update the {os} class in docs/ci-fleet.toml to the runner's new capacity"
         ));
     }
     if reserved_n >= cores {
@@ -472,7 +435,7 @@ fn decide(step: &mut Step<'_>, host: &dyn Host, split_text: &str) -> Result<(), 
     }
     jobs = (jobs / split).max(1);
     step.put("CARGO_BUILD_JOBS", &jobs.to_string(), &format!("{why} / {split} builds at once"))?;
-    step.put_threads(threads, &threads_why, split)?;
+    step.put_threads(threads, &threads_why, split, layout.test_threads)?;
     step.put_workers(threads.max(1), &threads_why, Some((cores, share_n)))
 }
 
@@ -506,11 +469,16 @@ mod tests {
         }
     }
 
+    /// The checkout's own docs/ci-fleet.toml, as the command reads it.
+    fn declared() -> Result<Fleet, String> {
+        Fleet::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    }
+
     fn go(split: &str, host: &Fixed, vars: &[(&str, &str)]) -> (i32, String, String) {
         let env: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let args = BuildJobsArgs { split: split.to_string() };
-        let code = run_with(&env, host, false, &args, &mut out, &mut err);
+        let code = run_with(&env, &declared(), host, false, &args, &mut out, &mut err);
         (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
@@ -577,7 +545,7 @@ mod tests {
         assert_eq!(code, 0);
         assert!(
             out.starts_with("::warning::build-jobs: the Linux layout documents 30 cores, this host has 16")
-                && out.contains("update the Linux layout in ci_build_jobs.rs and .gitea/actions/README.md to the runner's new capacity"),
+                && out.contains("update the Linux class in docs/ci-fleet.toml to the runner's new capacity"),
             "{out}"
         );
         assert!(
@@ -628,8 +596,8 @@ mod tests {
     fn no_class_layout_oversubscribes_its_cores() {
         // (class, cores, RAM MB) of the runner hosts: d-gtr9, decryp7ology-dev, the shared Mac (docs/benchmarks.md).
         for (os, cores, ram) in [("Linux", "30", "65536"), ("Windows", "16", "32768"), ("macOS", "14", "65536")] {
-            let share: i64 = class_default(os, Setting::Share).parse().unwrap();
-            let kept: i64 = class_default(os, Setting::Cores).parse().unwrap();
+            let layout = declared().unwrap().layout(os);
+            let (share, kept) = (layout.jobs_per_host, layout.reserved_cores);
             let cores_n: i64 = cores.parse().unwrap();
             let (_, out, _) = go("1", &Fixed(cores, ram), &[("RUNNER_OS", os)]);
             let (jobs, threads) = (value(&out, "CARGO_BUILD_JOBS"), value(&out, "NEXTEST_TEST_THREADS"));
@@ -667,17 +635,15 @@ mod tests {
     #[test]
     fn the_class_table_has_no_fixed_test_threads_that_break_the_core_share() {
         for (os, cores) in [("Linux", 30), ("Windows", 16), ("macOS", 14)] {
-            let fixed = class_default(os, Setting::Threads);
-            if fixed != "-" {
-                let share: i64 = class_default(os, Setting::Share).parse().unwrap();
-                let kept: i64 = class_default(os, Setting::Cores).parse().unwrap();
-                let t: i64 = fixed.parse().unwrap();
+            let layout = declared().unwrap().layout(os);
+            if let Some(t) = layout.test_threads {
+                let (share, kept) = (layout.jobs_per_host, layout.reserved_cores);
                 assert!(
                     !oversubscribed(share, t, cores - kept),
                     "{os}: fixed {t} test threads x {share} jobs on {cores} cores"
                 );
             }
-            assert_eq!(layout_cores(os), Some(cores), "{os}: the cores this test assumes are the layout's");
+            assert_eq!(layout.cores, Some(cores), "{os}: the cores this test assumes are the layout's");
         }
     }
 
@@ -738,5 +704,38 @@ mod tests {
             out.contains("CARGO_BUILD_JOBS=1\n") && out.contains("NEXTEST_TEST_THREADS=1"),
             "{out}"
         );
+    }
+    /// User decision 175: the numbers come from the declared file, not from the code. A fleet with other numbers gives other jobs.
+    #[test]
+    fn the_declared_layout_decides_and_an_unreadable_one_is_not_held() {
+        let fleet = Fleet::parse(
+            "[default]\njobs_per_host = 1\nreserved_cores = 0\nreserved_ram_mb = 0\nrustc_mb = 1\n[class.Lab]\njobs_per_host = 2\nreserved_cores = 4\ncores = 20\n",
+        );
+        let env: HashMap<String, String> = [("RUNNER_OS".to_string(), "Lab".to_string())].into();
+        let args = BuildJobsArgs { split: "1".into() };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(run_with(&env, &fleet, &Fixed("20", "65536"), false, &args, &mut out, &mut err), 0);
+        let out = String::from_utf8(out).unwrap();
+        // (20 cores - 4 kept) / 2 jobs per host; the same host with the class's own core count warns nothing.
+        assert!(out.starts_with("CARGO_BUILD_JOBS=8\nNEXTEST_TEST_THREADS=8\n"), "{out}");
+        assert!(!out.contains("::warning::"), "{out}");
+        // ER-48: another core count than the class declares is named.
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        run_with(&env, &fleet, &Fixed("24", "65536"), false, &args, &mut out, &mut err);
+        assert!(String::from_utf8(out).unwrap().contains("the Lab layout documents 20 cores, this host has 24"));
+        // Positive control for the check below: with a readable file the same host sets the variable.
+        // A layout that cannot be read: nothing is guessed, cargo keeps its default, one warning with the next step.
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_with(&env, &Err("docs/ci-fleet.toml cannot be read (gone)".into()), &Fixed("20", "65536"), false, &args, &mut out, &mut err);
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(code, 0);
+        assert!(out.starts_with("::warning::build-jobs: the fleet layout is not held (docs/ci-fleet.toml cannot be read (gone))"), "{out}");
+        assert!(!out.contains("CARGO_BUILD_JOBS="), "{out}");
+        // The runner's own PADDOCK_CI_BUILD_JOBS needs no layout.
+        let mut with = env.clone();
+        with.insert("PADDOCK_CI_BUILD_JOBS".into(), "4".into());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        run_with(&with, &Err("gone".into()), &Fixed("20", "65536"), false, &args, &mut out, &mut err);
+        assert!(String::from_utf8(out).unwrap().starts_with("CARGO_BUILD_JOBS=4\n"));
     }
 }
