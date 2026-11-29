@@ -22,6 +22,11 @@ use std::path::{Path, PathBuf};
 pub const SHIM: &str = include_str!("claude-pre-tool-use.sh");
 /// The shim's place in the repository (a tracked file).
 pub const SHIM_PATH: &str = "tools/githooks/claude-pre-tool-use";
+/// The text of the tracked git hook `tools/githooks/pre-push`, which `install` puts in the shared hooks folder (user, 2026-11-29: lefthook
+/// skips a pre-push hook whose own file list is empty, so the push gate is git's hook itself).
+pub const PRE_PUSH: &str = include_str!("pre-push.sh");
+/// Its place in the repository (a tracked file; a test compares it with [`PRE_PUSH`]).
+pub const PRE_PUSH_PATH: &str = "tools/githooks/pre-push";
 /// The folder of tracked hook scripts.
 pub const HOOKS_DIR: &str = "tools/githooks";
 /// The installed binary's file name.
@@ -150,6 +155,56 @@ pub fn expected_hash(exec: &dyn Exec, root: &Path, rev: &str) -> Result<String, 
     Ok(input_hash::compute(&AtRev { exec, rev }, &env, &vars, root)?.hash)
 }
 
+/// The installed git `pre-push` hook, told apart by what is in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrePush {
+    /// This tool's [`PRE_PUSH`].
+    Ours,
+    /// No file: a push runs no gate.
+    Missing,
+    /// A stub lefthook generated (it skips when its own file list is empty, and the config no longer names pre-push).
+    LefthookStub,
+    /// Some other file.
+    Foreign,
+}
+
+impl PrePush {
+    /// What is at `hook` (the `pre-push` file of the hooks folder).
+    pub fn of(hook: &Path) -> PrePush {
+        match std::fs::read_to_string(hook) {
+            Err(_) => PrePush::Missing,
+            Ok(t) if t == PRE_PUSH => PrePush::Ours,
+            Ok(t) if t.contains("lefthook") => PrePush::LefthookStub,
+            Ok(_) => PrePush::Foreign,
+        }
+    }
+}
+
+/// The hooks folder git runs hooks from for the repository at `root`: `core.hooksPath` when set, else `<git-common-dir>/hooks` (one for
+/// every worktree).
+fn hooks_dir(exec: &dyn Exec, root: &Path) -> Result<PathBuf, CliError> {
+    let out = exec
+        .run("git", &["rev-parse", "--path-format=absolute", "--git-path", "hooks"], root, None)
+        .map_err(|e| e.with_hint("Run ./dev hooks install inside a git repository."))?;
+    Ok(PathBuf::from(out.trim()))
+}
+
+/// A `::warning::` line when the installed pre-push hook is not this tool's, `None` when it is (or when git cannot say: a person's
+/// run of the gate must not fail over its own warning). The push gate (`./dev check --pre-push`) prints it for a person's run.
+pub fn pre_push_warning(exec: &dyn Exec, root: &Path) -> Option<String> {
+    let dir = hooks_dir(exec, root).ok()?;
+    let why = match PrePush::of(&dir.join("pre-push")) {
+        PrePush::Ours => return None,
+        PrePush::Missing => "there is none, so a push runs no gate",
+        PrePush::LefthookStub => "it is lefthook's, which skips the whole gate when its own list of pushed files is empty",
+        PrePush::Foreign => "it is another program's file",
+    };
+    Some(format!(
+        "::warning::pre-push: the installed git pre-push hook in {} is not Paddock's: {why}. Next step: ./dev hooks install",
+        dir.display()
+    ))
+}
+
 /// What the tracked shim looks like in the checkout `install` ran in.
 fn shim_state(root: &Path) -> &'static str {
     match std::fs::read_to_string(root.join(SHIM_PATH)) {
@@ -167,7 +222,8 @@ pub const LESSONS_DRIVER: (&str, &str) = ("merge.lessons.driver", "./dev merge l
 /// the merge driver of the lessons file ([`LESSONS_DRIVER`]; a union merge dropped a blank line four times, so a clone without the
 /// driver falls back to git's plain merge, which conflicts, never to a silent drop). Not written: a file of the checkout (the shim is
 /// tracked; a missing or different one is a warning) and `core.hooksPath` (it would switch off `.git/hooks/commit-msg`, the ER-5
-/// guard; setting it belongs to the tracked-hooks change of ADR 0038).
+/// guard; setting it belongs to the tracked-hooks change of ADR 0038). It also writes git's `pre-push` hook ([`PRE_PUSH`]) into the
+/// hooks folder, keeping a different file there as `pre-push.old`; commit-msg and every other hook are left alone.
 pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Result<Report, CliError> {
     let fail = |what: &str, e: std::io::Error| {
         CliError::failure(format!("{what}: {e}.")).with_hint("Check that the folder is writable, then run ./dev hooks install again.")
@@ -211,6 +267,25 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
     exec.run("git", &["config", "--local", LESSONS_DRIVER.0, LESSONS_DRIVER.1], root, None)
         .map_err(|e| e.with_hint("Run ./dev hooks install inside a git repository whose configuration is writable."))?;
 
+    let hooks = hooks_dir(exec, root)?;
+    std::fs::create_dir_all(&hooks).map_err(|e| fail(&format!("{} could not be made", hooks.display()), e))?;
+    let hook = hooks.join("pre-push");
+    let before = PrePush::of(&hook);
+    if matches!(before, PrePush::Foreign | PrePush::LefthookStub) {
+        let old = hooks.join("pre-push.old");
+        std::fs::copy(&hook, &old).map_err(|e| fail(&format!("{} could not be saved as {}", hook.display(), old.display()), e))?;
+    }
+    if before != PrePush::Ours {
+        place_bytes(PRE_PUSH.as_bytes(), &hook, true).map_err(|e| fail(&format!("{} could not be written", hook.display()), e))?;
+    }
+    let pre_push_line = match before {
+        PrePush::Ours => format!("pre-push  {} is current", hook.display()),
+        PrePush::Missing => format!("pre-push  installed {}", hook.display()),
+        PrePush::LefthookStub | PrePush::Foreign => {
+            format!("pre-push  replaced {} (the old file is kept as pre-push.old)", hook.display())
+        }
+    };
+
     let state = shim_state(root);
     let shim_line = match state {
         "current" => format!("shim      {SHIM_PATH} is current"),
@@ -225,7 +300,7 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
         Origin::Local => "local build".to_string(),
         Origin::Base { base, commit, .. } => format!("built from {base} ({})", commit.get(..9).unwrap_or(commit)),
     };
-    let text = format!("binary    {} ({size} bytes, {kind})\n{shim_line}", dest.display());
+    let text = format!("binary    {} ({size} bytes, {kind})\n{shim_line}\n{pre_push_line}", dest.display());
     Ok(Report::new(
         json!({
             "binary": dest.display().to_string(),
@@ -233,6 +308,8 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
             "stamp": stamp_path.display().to_string(),
             "local": matches!(origin, Origin::Local),
             "shim_state": state,
+            "pre_push": hook.display().to_string(),
+            "pre_push_before": format!("{before:?}"),
         }),
         text,
     ))
@@ -792,5 +869,199 @@ mod tests {
         ] {
             assert!(text.contains(needle), "the README does not mention {needle}");
         }
+    }
+
+    // ---- the git pre-push hook (user, 2026-11-29): real pushes to a local bare remote, no network ----
+
+    #[test]
+    fn the_tracked_pre_push_hook_is_the_text_install_writes() {
+        let tracked = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../githooks/pre-push")).unwrap();
+        assert_eq!(tracked, PRE_PUSH);
+        assert!(PRE_PUSH.starts_with("#!/bin/sh\n"));
+        assert!(PRE_PUSH.contains("exec ./dev check --pre-push --refs-from-stdin --remote \"$1\""));
+        for bypass in ["LEFTHOOK", "--no-verify", "SKIP"] {
+            assert!(!PRE_PUSH.contains(bypass), "no bypass variable in the hook: {bypass}");
+        }
+    }
+
+    /// lefthook 2.2.2 skips a whole pre-push hook when its own file list is empty ("no matching push files"), which skipped the main
+    /// guard on a landing; so the config must not name pre-push at all (read through the YAML parser, ER-42).
+    #[test]
+    fn lefthook_yml_no_longer_owns_pre_push_and_keeps_its_other_hooks() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lefthook.yml")).unwrap();
+        let docs = yaml_rust2::YamlLoader::load_from_str(&text).unwrap();
+        let top = docs[0].as_hash().unwrap();
+        let has = |k: &str| top.contains_key(&yaml_rust2::Yaml::String(k.into()));
+        assert!(
+            !has("pre-push"),
+            "pre-push belongs to tools/githooks/pre-push (./dev hooks install)"
+        );
+        assert!(has("pre-commit") && has("commit-msg"), "the other hooks stay with lefthook");
+    }
+
+    /// A repository that has `./dev` as a stand-in logging every call and its standard input, a bare remote and the hook installed
+    /// through [`install`].
+    #[cfg(unix)]
+    struct Pushing {
+        f: Fixture,
+        bare: PathBuf,
+        log: PathBuf,
+    }
+
+    #[cfg(unix)]
+    fn pushing() -> Pushing {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture();
+        let log = f.root.parent().unwrap().join("gate.log");
+        let dev = f.root.join("dev");
+        std::fs::write(
+            &dev,
+            format!(
+                "#!/bin/sh\n{{ echo \"ARGS $*\"; cat; }} >> '{log}'\n[ -e '{log}.fail' ] && exit 1\nexit 0\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&f, &["add", "-A"]);
+        git(&f, &["commit", "-q", "-m", "dev"]);
+        let bare = f.root.parent().unwrap().join("remote.git");
+        f.exec
+            .run(
+                "git",
+                &["clone", "-q", "--bare", f.root.to_str().unwrap(), bare.to_str().unwrap()],
+                &f.root,
+                None,
+            )
+            .unwrap();
+        git(&f, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git(&f, &["fetch", "-q", "origin"]);
+        git(&f, &["branch", "-q", "--set-upstream-to=origin/main", "main"]);
+        install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
+        Pushing { f, bare, log }
+    }
+
+    #[cfg(unix)]
+    impl Pushing {
+        fn gate_log(&self) -> String {
+            std::fs::read_to_string(&self.log).unwrap_or_default()
+        }
+        fn commit(&self, file: &str) -> String {
+            std::fs::write(self.f.root.join(file), "x\n").unwrap();
+            git(&self.f, &["add", "-A"]);
+            git(&self.f, &["commit", "-q", "-m", file]);
+            git(&self.f, &["rev-parse", "HEAD"]).trim().to_string()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_docs_only_commit_pushed_to_main_runs_the_gate_with_gits_lines_on_stdin() {
+        let p = pushing();
+        let sha = p.commit("docs.md");
+        git(&p.f, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+        let log = p.gate_log();
+        assert!(log.contains("ARGS check --pre-push --refs-from-stdin --remote origin"), "{log}");
+        assert!(
+            log.contains(&format!("{sha} refs/heads/main")),
+            "git's pre-push line reached the gate: {log}"
+        );
+    }
+
+    /// The landing that skipped the guard: a sha pushed from a checkout whose HEAD is its own upstream (lefthook's file list was empty).
+    #[cfg(unix)]
+    #[test]
+    fn a_sha_pushed_from_a_checkout_at_its_upstream_runs_the_gate() {
+        let p = pushing();
+        git(&p.f, &["checkout", "-q", "-b", "feat"]);
+        let sha = p.commit("f.txt");
+        git(&p.f, &["checkout", "-q", "main"]);
+        assert_eq!(
+            git(&p.f, &["rev-parse", "HEAD"]),
+            git(&p.f, &["rev-parse", "origin/main"]),
+            "HEAD is the upstream"
+        );
+        git(&p.f, &["push", "-q", "origin", &format!("{sha}:refs/heads/main")]);
+        let log = p.gate_log();
+        assert!(
+            log.contains(&format!("{sha} refs/heads/main")),
+            "the gate ran for the pushed sha: {log:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_normal_branch_push_runs_the_gate_and_a_failing_gate_refuses_the_push() {
+        let p = pushing();
+        git(&p.f, &["checkout", "-q", "-b", "feat"]);
+        let sha = p.commit("g.txt");
+        git(&p.f, &["push", "-q", "origin", "feat"]);
+        assert!(p.gate_log().contains(&format!("{sha} refs/heads/feat")), "{}", p.gate_log());
+        std::fs::write(format!("{}.fail", p.log.display()), "").unwrap();
+        p.commit("h.txt");
+        let e = p.f.exec.run("git", &["push", "-q", "origin", "feat"], &p.f.root, None);
+        assert!(e.is_err(), "a gate that exits 1 refuses the push");
+        let remote = p.f.exec.run("git", &["rev-parse", "refs/heads/feat"], &p.bare, None).unwrap();
+        assert_eq!(remote.trim(), sha, "the remote branch did not move");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_places_the_hook_keeps_a_foreign_one_and_leaves_commit_msg_and_hooks_path_alone() {
+        let f = fixture();
+        let hooks = f.root.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("commit-msg"), "#!/bin/sh\necho theirs\n").unwrap();
+        std::fs::write(hooks.join("pre-push"), "#!/bin/sh\n# generated by lefthook\nexit 0\n").unwrap();
+        let report = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
+        assert_eq!(std::fs::read_to_string(hooks.join("pre-push")).unwrap(), PRE_PUSH);
+        assert_eq!(
+            std::fs::read_to_string(hooks.join("pre-push.old")).unwrap(),
+            "#!/bin/sh\n# generated by lefthook\nexit 0\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(hooks.join("commit-msg")).unwrap(),
+            "#!/bin/sh\necho theirs\n"
+        );
+        assert!(
+            f.exec
+                .run("git", &["config", "--local", "--get", "core.hooksPath"], &f.root, None)
+                .is_err()
+        );
+        assert!(
+            report.text.contains("replaced") && report.data["pre_push_before"] == "LefthookStub",
+            "{}",
+            report.text
+        );
+        let again = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
+        assert!(
+            again.text.contains("is current") && again.data["pre_push_before"] == "Ours",
+            "{}",
+            again.text
+        );
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(hooks.join("pre-push")).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_check_warns_when_the_installed_pre_push_is_not_ours_and_is_silent_when_it_is() {
+        let f = fixture();
+        let hooks = f.root.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let w = pre_push_warning(&f.exec, &f.root).unwrap();
+        assert!(
+            w.starts_with("::warning::pre-push:") && w.contains("there is none") && w.contains("./dev hooks install"),
+            "{w}"
+        );
+        std::fs::write(hooks.join("pre-push"), "#!/bin/sh\n# lefthook\n").unwrap();
+        assert!(pre_push_warning(&f.exec, &f.root).unwrap().contains("lefthook's"));
+        std::fs::write(hooks.join("pre-push"), "#!/bin/sh\nexit 0\n").unwrap();
+        assert!(pre_push_warning(&f.exec, &f.root).unwrap().contains("another program's"));
+        std::fs::write(hooks.join("pre-push"), PRE_PUSH).unwrap();
+        assert_eq!(pre_push_warning(&f.exec, &f.root), None);
     }
 }
