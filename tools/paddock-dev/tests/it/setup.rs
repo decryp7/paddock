@@ -1,7 +1,7 @@
 //! `./dev setup` (ER-62): a new or moved development PC is made ready by configuration alone. Tests use the testkit's fake Gitea
 //! (`paddock_testkit::ci_server::serve`), a temporary HOME and a temporary folder for the worktree root (ER-14, ER-45: never the real
 //! HOME, repository or server). The machine's other effects (hooks, probes) are counted fakes.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::http::Http;
 use paddock_dev::setup::{Keys, Machine, Options, fetch_variables, run};
 use paddock_dev::wait::CurlHttp;
