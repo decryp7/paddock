@@ -272,7 +272,7 @@ const SHAPES: &[Shape] = &[
         on_landing: V::Red(None, ""),
         reuse: None,
         trial: Some(T::Green),
-        why: "a member's trial (ADR NEW-dev-binary-per-hash WP-1, ci/dev-prebuild-job) whose run has the optional `dev-tool-prebuild (windows-latest)` job, which no scope line expects: the trial reader grades it on its own scope line, green; a prebuild that were skipped, cancelled or failed would leave it green too (the model's `optional` jobs are never expected: tests/it/dev_prebuild_job.rs)",
+        why: "a member's trial (ADR 0126 WP-1, ci/dev-prebuild-job) whose run has the optional `dev-tool-prebuild (windows-latest)` job, which no scope line expects: the trial reader grades it on its own scope line, green; a prebuild that were skipped, cancelled or failed would leave it green too (the model's `optional` jobs are never expected: tests/it/dev_prebuild_job.rs)",
     },
     Shape {
         name: "lost-report-rerun",

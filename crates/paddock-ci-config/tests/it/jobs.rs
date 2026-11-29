@@ -609,7 +609,7 @@ fn the_producer_is_the_first_tool_cache_use_with_producer_true_directly_or_throu
     assert!(m.job("c").unwrap().tool_cache_producer);
 }
 
-/// A job with `continue-on-error: true` on the job itself is optional (ADR NEW-dev-binary-per-hash): its failure never fails the run
+/// A job with `continue-on-error: true` on the job itself is optional (ADR 0126): its failure never fails the run
 /// and no scope line expects it. A step's `continue-on-error` does not make the job optional.
 #[test]
 fn a_job_with_continue_on_error_is_optional_and_a_step_with_it_does_not_make_it_so() {

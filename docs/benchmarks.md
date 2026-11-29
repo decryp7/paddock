@@ -106,7 +106,7 @@ uses it, results in
 - **Reading:** the Windows legs are the critical path of both runs, and both legs start only after the plan job. A build of `./dev` on
   Windows that starts with the plan job overlaps its 72 to 81 s; the legs then wait on the host's build lock for the rest (about 50 to
   60 s) instead of the whole build. Expected saving on the run's wall time: about 70 to 80 s per first run of a tool hash. Not measured
-  yet: ADR NEW-dev-binary-per-hash WP-1 records the real figure here.
+  yet: ADR 0126 WP-1 records the real figure here.
 
 ### 2026-11-29, the Windows `./dev` built early by the `dev-tool-prebuild` job: the legs' wait (ci/dev-prebuild-job, trial run 9484)
 

@@ -291,7 +291,7 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
 - Hit rates: the `sccache-stats` step at the end of each job prints `sccache --show-stats`; look at "Cache hits rate". A
   cold first run is all misses; later runs of the same crates should mostly hit.
 
-## The `./dev` binary: three tiers and the early Windows build (ADR NEW-dev-binary-per-hash)
+## The `./dev` binary: three tiers and the early Windows build (ADR 0126)
 
 Built on origin/main by the first work package: the prebuild job. The CI tier's writer and the launcher's read of it are the second and
 third (branches `ci/dev-ci-tier-writer` and `feat/dev-launcher-ci-tier`); until they land, `PADDOCK_DEV_CI_PACKAGES` is not read.

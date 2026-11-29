@@ -75,7 +75,7 @@ pub struct Job {
     pub projects: BTreeSet<String>,
     /// Whether the job is optional: `continue-on-error: true` on the job itself, so its failure never fails the run. An optional job
     /// need not wait for the plan job (it reads no plan output) and no scope line expects it, so a run in which it was skipped,
-    /// cancelled or never scheduled is complete (ADR NEW-dev-binary-per-hash, decision 6).
+    /// cancelled or never scheduled is complete (ADR 0126, decision 6).
     pub optional: bool,
 }
 

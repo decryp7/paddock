@@ -257,7 +257,7 @@ fn a_binary_that_is_already_stored_is_checked_before_its_checksum_is_uploaded() 
     );
 }
 
-// ---- the CI tier's writer (ADR NEW-dev-binary-per-hash, decisions 2, 4 and 5): `dev-tool-publish.sh --ci-tier <file>` ----
+// ---- the CI tier's writer (ADR 0126, decisions 2, 4 and 5): `dev-tool-publish.sh --ci-tier <file>` ----
 
 const CI_SECRET: &str = "ci-write-token-9876543210";
 const TRAIN: &str = "refs/heads/train/2026-11-29-a";

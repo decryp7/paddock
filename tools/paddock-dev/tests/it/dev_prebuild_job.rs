@@ -1,4 +1,4 @@
-//! The `dev-tool-prebuild` job of ci.yml (ADR NEW-dev-binary-per-hash, decision 1 and 6): a Windows job at the start of the run that
+//! The `dev-tool-prebuild` job of ci.yml (ADR 0126, decision 1 and 6): a Windows job at the start of the run that
 //! builds `./dev` for the hash the Windows legs will ask for, so the one Windows build overlaps the plan job instead of following it.
 //! It must never hold a leg back: no `needs`, nothing needs it, never on a tag, a release run or a push to `main`, and its first
 //! steps are the legs' own, so it computes the same hash, in the same folder, under the same host build lock.
@@ -145,7 +145,7 @@ fn findings(ci: &str) -> Vec<String> {
                     ));
                 }
             }
-            // The CI tier's publish step (ADR NEW-dev-binary-per-hash, decision 2): after the script step, only on a train ref, holding the
+            // The CI tier's publish step (ADR 0126, decision 2): after the script step, only on a train ref, holding the
             // write token in its own `env:` and nowhere else.
             let publish = steps[at + 1..]
                 .iter()

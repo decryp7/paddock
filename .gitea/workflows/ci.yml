@@ -87,7 +87,7 @@ env:
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
   # The ref this run is on: ./dev reads the stage of the approval checks from it (a train or trial ref is the member gate, else landing).
   PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}
-  # The CI tier of ./dev's prebuilt download (ADR NEW-dev-binary-per-hash, decision 3): the package of binaries that train runs built,
+  # The CI tier of ./dev's prebuilt download (ADR 0126, decision 3): the package of binaries that train runs built,
   # asked after the main store misses. Set on every ref but main and tags (dev-tool.yml and a push to main never read it); a job with
   # PADDOCK_DEV_DOWNLOAD=0 (a release) never downloads at all. No other workflow names it.
   PADDOCK_DEV_CI_PACKAGES: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && 'https://dev.decryptology.net/api/packages/paddock-build-ci/generic' || '' }}
@@ -1411,7 +1411,7 @@ jobs:
           fetch-depth: 0
       - uses: ./.gitea/actions/gitleaks
 
-  # The Windows `./dev` built early (ADR NEW-dev-binary-per-hash, decision 1): this job has no `needs`, so it starts with the plan job
+  # The Windows `./dev` built early (ADR 0126, decision 1): this job has no `needs`, so it starts with the plan job
   # and builds the tool for this tree's hash while the plan runs (72 to 81 s); the Windows legs, which start after the plan, find the
   # binary in the host's shared tool folder or wait for it at the host build lock (one build, as between the two legs today). No job
   # `needs` it, it never fails the run (`continue-on-error`, and its script ends 0 with a warning), and a queued or slow one costs the
@@ -1499,7 +1499,7 @@ jobs:
           echo "dev-tool-prebuild: ready $hash from $source ($(($(date +%s) - t0)) s in this step)"
           [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- dev-tool-prebuild: ready for \`$hash\` from $source." >>"$GITHUB_STEP_SUMMARY"
 
-      # The CI tier (ADR NEW-dev-binary-per-hash, decision 2): a train run uploads the tool it now holds, when neither store has it, so a
+      # The CI tier (ADR 0126, decision 2): a train run uploads the tool it now holds, when neither store has it, so a
       # Windows host whose tool folder lacks the hash downloads it instead of building. The write token of a bot that can write only
       # paddock-build-ci is in this step's env alone (conformance C141 holds that). The script never fails: every refusal is a warning
       # and an outcome line, so the step needs no `continue-on-error`.

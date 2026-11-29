@@ -434,7 +434,7 @@ fn a_shell_trace_of_a_download_never_prints_the_token() {
     assert!(!err.contains("trace-secret-token-9876"), "the token reached the trace");
 }
 
-// ---- the CI tier (ADR NEW-dev-binary-per-hash, decisions 3, 4 and 6): `PADDOCK_DEV_CI_PACKAGES`, tried after the main store ----
+// ---- the CI tier (ADR 0126, decisions 3, 4 and 6): `PADDOCK_DEV_CI_PACKAGES`, tried after the main store ----
 
 impl Setup {
     /// A server that serves the tool for this setup's hash, as published by a train's prebuild job (a checksum that matches).

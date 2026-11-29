@@ -57,7 +57,7 @@ pub const TEST_CACHE_SECRETS: [&str; 2] = ["PADDOCK_TEST_CACHE_KEY_ID", "PADDOCK
 /// What a step that may hold [`TEST_CACHE_SECRETS`] runs.
 const TEST_CACHE_COMMAND: &str = "ci test-cache";
 
-/// The CI tier's write token (ADR NEW-dev-binary-per-hash, decision 2): a Gitea repository secret of a bot that can write only the
+/// The CI tier's write token (ADR 0126, decision 2): a Gitea repository secret of a bot that can write only the
 /// organisation `paddock-build-ci`. It may be named only in a step that runs the writer in its CI mode, never in a workflow- or
 /// job-level `env:`, another step or an action file ([`ci_publish_strays`]).
 pub const CI_PUBLISH_SECRET: &str = "DEV_TOOL_CI_PUBLISH_TOKEN";
@@ -586,7 +586,7 @@ impl Check for C141 {
                         f,
                         i + 1,
                         "names the CI tier's write token outside a step that runs `dev-tool-publish.sh --ci-tier`",
-                        "Remove it here: DEV_TOOL_CI_PUBLISH_TOKEN reaches only the CI-tier publish step, in its own `env:` (ADR NEW-dev-binary-per-hash, decision 2).",
+                        "Remove it here: DEV_TOOL_CI_PUBLISH_TOKEN reaches only the CI-tier publish step, in its own `env:` (ADR 0126, decision 2).",
                     )
                 })),
                 Err(e) => findings.push(Finding::error("C141", RULE, f, 1, format!("the CI tier's token lines cannot be placed: {e}"), "Write that part as a block on lines of its own.")),

@@ -21,7 +21,7 @@ phase_t0=$(date +%s)
 phase() { local now; now=$(date +%s); echo "dev-tool: $1 ($((now - phase_t0)) s since the last phase)"; phase_t0=$now; }
 summary() { [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$*" >>"$GITHUB_STEP_SUMMARY"; }
 
-# ---- CI tier: `dev-tool-publish.sh --ci-tier <file>` (ADR NEW-dev-binary-per-hash, decisions 2 and 4) ------------------------------
+# ---- CI tier: `dev-tool-publish.sh --ci-tier <file>` (ADR 0126, decisions 2 and 4) ------------------------------
 # Uploads the tool a train run's prebuild job holds (<file>, built or found by ./dev) to the CI tier, the generic package `paddock-dev`
 # of the organisation `paddock-build-ci`, in the layout of the main store. It builds nothing. It never fails the job: every refusal and
 # every failure is one `::warning::`, one outcome line (`dev-tool-prebuild: published yes | already (...) | skipped: ... | failed: ...`)

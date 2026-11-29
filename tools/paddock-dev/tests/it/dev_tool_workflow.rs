@@ -71,7 +71,7 @@ fn the_publish_workflow_runs_when_an_input_of_the_tool_changes() {
 }
 
 /// ci.yml hands the CI tier to every job on a branch or train and to no job on `main` or a tag, and no other workflow names it: the
-/// tier is read by non-`main` jobs only (ADR NEW-dev-binary-per-hash, decision 3; `dev-tool.yml` never reads it).
+/// tier is read by non-`main` jobs only (ADR 0126, decision 3; `dev-tool.yml` never reads it).
 #[test]
 fn only_ci_ymls_non_main_runs_are_given_the_ci_tier() {
     use paddock_ci_config::expr::{Val, eval};

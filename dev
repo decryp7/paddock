@@ -10,7 +10,7 @@
 # Download: PADDOCK_DEV_DOWNLOAD (1 on, 0 off; default on only when GITHUB_ACTIONS=true), PADDOCK_DEV_PACKAGES (the Gitea generic
 # package base, default https://dev.decryptology.net/api/packages/paddock-build-inputs/generic), PADDOCK_DEV_TOKEN (read token, else the job's
 # GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_TIMEOUT (seconds per file, default 60),
-# PADDOCK_DEV_CI_PACKAGES (the CI tier, ADR NEW-dev-binary-per-hash: the same kind of package under another owner, written only by
+# PADDOCK_DEV_CI_PACKAGES (the CI tier, ADR 0126: the same kind of package under another owner, written only by
 # train runs; asked after the main store misses, only when set, which ci.yml does on branches and trains and never on main or a tag).
 set -eu
 
