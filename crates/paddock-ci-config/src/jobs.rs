@@ -5,6 +5,9 @@ use crate::yaml::{self, Node};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod coverage;
+pub use coverage::{CRATES_DIR, Coverage, CoverageLine, Gap, crate_coverage};
+
 /// A leg of a matrix: its values by key (`os`, `part_label`, ...).
 pub type Leg = BTreeMap<String, String>;
 

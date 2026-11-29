@@ -192,10 +192,10 @@ cost = "fast"
 
 [[generator]]
 id = "publish-dry-run"
-what = "the shared packages publish: versions, manifests and ui/dist agree (scripts/publish.mjs without --publish)"
-check = ["node", "scripts/publish.mjs", "--skip-build", "--offline"]
+what = "the shared packages publish: versions, manifests and ui/dist agree (`./dev packages publish` without --publish)"
+check = ["./dev", "packages", "publish", "--skip-build", "--offline"]
 regenerate = "none: fix what it names (a version, a manifest), then `npm run build -w ui` if ui/dist is old"
-paths = ["crates/*/Cargo.toml", "crates/Cargo.lock", "ui/projects/paddock-ui/**", "ui/package.json", "scripts/publish.mjs"]
+paths = ["crates/*/Cargo.toml", "crates/Cargo.lock", "ui/projects/paddock-ui/**", "ui/package.json", "tools/paddock-dev/src/packages/**", "crates/paddock-ci-config/**"]
 outputs = []
 cost = "heavy"
 setup = "npm ci && npm run build -w ui && npm run build:e2e -w ui"
@@ -425,6 +425,15 @@ outputs = ["conformance/src/checks/index.mjs", "conformance/paddock.ci.json", "c
 cost = "fast"
 setup = "npm ci"
 requires = ["node_modules/.package-lock.json"]   # the modules are imported to check their ids (they import yaml)
+
+[[generator]]
+id = "rust-check-lists"
+what = "`conformance.rust` of conformance/paddock.ci.json (the registry's checks that have no JavaScript module) and the table of Rust checks in conformance/README.md (between its `rust-checks:` markers), from each check's own `impl Check` in tools/paddock-dev/src/check/c<n>.rs (user decision 2026-11-28: a check declares itself once); a new, removed or retitled check leaves them stale. The registry and the test module lines are written by build.rs into OUT_DIR and can never be stale"
+check = ["./dev", "check", "lists", "--check"]
+regenerate = "./dev check lists   # then commit what it rewrites (it prints each changed line)"
+paths = ["tools/paddock-dev/src/check/c*.rs", "tools/paddock-dev/src/check/lists.rs", "tools/paddock-dev/src/check/scan.rs", "tools/paddock-dev/build.rs", "conformance/paddock.ci.json", "conformance/README.md", "conformance/src/checks/*"]
+outputs = ["conformance/paddock.ci.json", "conformance/README.md"]   # in part: `conformance.rust` and the README's table of Rust checks
+cost = "fast"
 
 [[generator]]
 id = "ci-run-golden"

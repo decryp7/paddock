@@ -315,6 +315,18 @@ fn app_of(path: &str, apps: &[String]) -> Option<String> {
     crate::plan::app_of_workflow(path, &set).map(str::to_string)
 }
 
+/// Whether `f` is a `.gitea` file or traced script that files mode (HEAD against the working tree) cannot read: it is committed and
+/// not dirty, so both sides are the same text. Files mode refuses it ([`crate::plan::plan_on_graph`]); a commit range can read it.
+pub fn committed_unreadable(f: &str, gitea: &dyn GiteaSource) -> bool {
+    needs_a_commit_range(f) && gitea.dirty(f) == Some(false)
+}
+
+/// Whether the reach of `f` is read from its text (a `.gitea` workflow or action, or a script a workflow runs): files mode can read it
+/// only when it is dirty, a commit range always.
+pub fn needs_a_commit_range(f: &str) -> bool {
+    TRACED_SCRIPT.is_match(f) || GITEA_FILE.is_match(f)
+}
+
 /// The `[project, reason]` pairs a changed `.gitea` file or shared script reaches, or `None` when that cannot be told (fail
 /// safe: everything). ci.yml: its changed jobs through [`CI_JOBS`]; other workflows, actions and scripts: their users (a ci.yml
 /// job, an app's workflow). Users that are no pull-request gate (nightly, publish, canary) are reported as such and mark tools.

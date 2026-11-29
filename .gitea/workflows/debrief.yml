@@ -347,7 +347,7 @@ jobs:
 
       - name: Test report (JUnit)
         if: always()
-        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: rust-tests-junit
           path: apps/debrief/target/nextest/ci/junit.xml
@@ -782,7 +782,7 @@ jobs:
 
       - name: Upload Playwright report
         if: failure()
-        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: playwright-report-${{ matrix.shard }}
           path: apps/debrief/app/playwright-report
@@ -1020,7 +1020,7 @@ jobs:
       # Screenshots and page sources of failed smoke tests (wdio.conf.ts `afterTest`).
       - name: Smoke test failures
         if: failure()
-        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: tauri-smoke-${{ runner.os }}
           path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app/e2e-tauri/.artifacts
@@ -1054,7 +1054,7 @@ jobs:
 
       - name: Start-up timings
         if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/debrief-v')) && !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'Windows'
-        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: startup-timings-${{ runner.os }}
           path: ${{ runner.temp }}/startup-timings.json
@@ -1297,14 +1297,16 @@ jobs:
         run: |
           bundle="$PADDOCK_BUILD_FOLDER/dist/bundle"
           if [ "$RUNNER_OS" = Linux ]; then
-            deb=$(find "$bundle/deb" -name '*.deb' | head -n 1)
+            debs=$(find "$bundle/deb" -name '*.deb')
+            deb=${debs%%$'\n'*}
             tree=$(mktemp -d)
             dpkg-deb -x "$deb" "$tree"
             bin="$tree/usr/bin/debrief-store-worker"; lib=libduckdb.so; origin='$ORIGIN'
             readelf -d "$bin" | grep -E 'R(UN)?PATH' || true
             paths=$(readelf -d "$bin" | sed -n 's/.*(R\(UN\)\{0,1\}PATH).*\[\(.*\)\]/\2/p')
           else
-            app=$(find "$bundle/macos" -maxdepth 1 -name '*.app' | head -n 1)
+            apps=$(find "$bundle/macos" -maxdepth 1 -name '*.app')
+            app=${apps%%$'\n'*}
             bin="$app/Contents/MacOS/debrief-store-worker"; lib=libduckdb.dylib; origin='@executable_path'
             otool -L "$bin" | grep duckdb
             paths=$(otool -l "$bin" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }' | paste -sd: -)
@@ -1345,8 +1347,8 @@ jobs:
           stale="$(ls dist | grep -E '_[0-9]+\.[0-9]+\.[0-9]+' | grep -v "_${version}_" || true)"
           if [ -n "$stale" ]; then echo "::error::Installers from another version: $stale"; exit 1; fi
 
-      # Gitea Actions supports upload/download-artifact v3.
-      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
+      # Gitea 28 lists only v4 artifacts: the Gitea fork of the v4 actions (docs/research/2026-11-ci-artifacts-v4.md).
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: debrief-${{ runner.os }}
           path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/dist/*
@@ -1400,7 +1402,7 @@ jobs:
       # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in ci_build_jobs.rs: Linux 6 jobs on 30 cores).
       - uses: ./.gitea/actions/build-jobs
 
-      - uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3.0.2
+      - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
         with:
           path: apps/debrief/artifacts
 
@@ -1441,7 +1443,7 @@ jobs:
           # http address, which the updater must never be given.
           BASE_URL: https://dev.decryptology.net/${{ github.repository }}/releases/download/${{ github.ref_name }}
         run: |
-          if ! find artifacts -name '*.sig' | grep -q .; then
+          if [ -z "$(find artifacts -name '*.sig')" ]; then
             echo '::warning::No signed updater artifacts; latest.json is not published (installed apps will not see this release).'
             exit 0
           fi

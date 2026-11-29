@@ -398,7 +398,11 @@ mod real {
         assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
         assert!(f.dir.path().join("slot").is_file(), "the fake heavy ran first");
         let c = calls(&f);
-        let want = f.builds.join("gen-check/apps-dyno-app-src-tauri");
+        let want = real.target_dir("apps/dyno/app/src-tauri").unwrap();
+        assert!(
+            want.starts_with(f.builds.join("gen-check")) && want.ends_with("apps-dyno-app-src-tauri"),
+            "{want:?}"
+        );
         assert!(c.contains("jobs=2"), "{c}");
         // The folder goes in as cargo configuration after the subcommand, and never as the variable sccache would hash.
         assert!(
@@ -411,6 +415,24 @@ mod real {
             "kept and recorded"
         );
         assert!(!want.starts_with(&f.repo), "never inside the worktree");
+    }
+
+    /// Two worktrees must never share a build folder (cargo's mtime check let an older tree's build.rs poison it: train ai), and one
+    /// worktree always gets the same folder (so its builds stay warm).
+    #[test]
+    fn the_build_folder_is_per_worktree_and_stable_for_one_worktree() {
+        let f = fixture(pass_through());
+        let a = f.dir.path().join("wt/alpha");
+        let b = f.dir.path().join("wt/beta");
+        let c = f.dir.path().join("other/alpha");
+        for d in [&a, &b, &c] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let dir = |root: &std::path::Path| Real::with(root, env(&f), Vec::new()).target_dir("crates").unwrap();
+        assert_eq!(dir(&a), dir(&a), "the same worktree, the same folder");
+        assert_ne!(dir(&a), dir(&b), "two worktrees, two folders");
+        assert_ne!(dir(&a), dir(&c), "the same folder name in another place is another worktree");
+        assert!(dir(&a).starts_with(f.builds.join("gen-check")));
     }
 
     /// The fake takes `run [--high] gen -- <command>` and records what it was given before the command.
@@ -462,7 +484,7 @@ mod real {
         assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
         assert!(!f.dir.path().join("slot").exists(), "a fast entry does not queue");
         let c = calls(&f);
-        assert!(c.contains("jobs=3") && c.contains("gen-check/root"), "{c}");
+        assert!(c.contains("jobs=3") && c.contains("gen-check/") && c.contains("/root"), "{c}");
         assert_eq!(Cost::Fast.name(), "fast");
     }
 
@@ -537,7 +559,8 @@ mod real {
         let d7 = f.dir.path().join("d7");
         std::fs::create_dir_all(&d7).unwrap();
         let real = Real::with(&f.repo, e.clone(), vec![f.dir.path().join("missing"), d7.clone()]);
-        assert_eq!(real.target_dir("crates").unwrap(), d7.join("gen-check/crates"));
+        let got = real.target_dir("crates").unwrap();
+        assert!(got.starts_with(d7.join("gen-check")) && got.ends_with("crates"), "{got:?}");
         // A root under $HOME is refused, whether configured or one of the default roots.
         let home = f.dir.path().join("home");
         std::fs::create_dir_all(home.join("builds")).unwrap();

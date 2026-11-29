@@ -12,7 +12,7 @@ Work in your own worktree with its own `CARGO_TARGET_DIR`; heavy steps through t
 ## Steps
 1. **Create `crates/paddock-<name>/`** with `Cargo.toml`:
    - `edition.workspace = true`, `license.workspace = true`, `repository.workspace = true` (workspace metadata, no own copies);
-   - `publish = ["decryp7"]` (anything else makes `scripts/publish.mjs` and conformance C37 fail);
+   - `publish = ["decryp7"]` (anything else makes `./dev packages publish` and conformance C37 fail);
    - a `description`; `version = "0.1.0"`;
    - `[package.metadata.paddock] scaffold = true` while the crate is unfinished (keeps the publish job from uploading it);
      remove it in the work package that fills the crate;
@@ -27,7 +27,7 @@ Work in your own worktree with its own `CARGO_TARGET_DIR`; heavy steps through t
    `crates/.config/hakari.toml`).
 4. **No `ci.yml` step.** The `crates` job's workspace-wide steps (clippy, nextest, coverage, doc tests) already cover every
    member; do not add `-p`/`--exclude` steps. Only a crate whose behaviour changes with an optional feature off joins the
-   "Tests with the optional features off" step. `scripts/publish.test.mjs` and conformance C37 fail when a member is left out.
+   "Tests with the optional features off" step. `./dev gates crate-coverage` and conformance C37 fail when a member is left out.
 5. **Tests in a single `tests/it` binary:** `tests/it/main.rs` with `mod x;` per topic (one test binary links once; many
    binaries made linking dominate). Unit tests stay beside the code. Test children, ports and temp dirs per rule 7; no real
    user data. A `harness = false` binary must answer `--list --format terse` or nextest cannot list the crate.
@@ -41,7 +41,7 @@ Work in your own worktree with its own `CARGO_TARGET_DIR`; heavy steps through t
 8. **Document it:** add a section to `crates/README.md` (what it is, public API in a few lines, features, which apps use it,
    the generated files and their regenerate command) and a row in the member list at the top.
 9. **Verify:** `cargo fmt` on your files, `cargo clippy -p paddock-<name> --all-targets --all-features -- -D warnings`,
-   `cargo nextest run -p paddock-<name> --all-features`, then `node scripts/publish.test.mjs` (and `node scripts/publish.mjs
+   `cargo nextest run -p paddock-<name> --all-features`, then `./dev gates crate-coverage` (and `./dev packages publish
    --offline` as the dry run: the crate should show as held back while it is a scaffold).
 10. **Commit** with Conventional Commits (`feat(paddock-<name>): ...`), no attribution, one complete crate per commit.
 

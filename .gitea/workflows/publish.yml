@@ -2,7 +2,7 @@
 # crates to the Gitea cargo registry `decryp7` in dependency order (versions the registry already has and crates still
 # marked as scaffolds are skipped), the npm packages (@decryp7/paddock-ui with all its entry points, @decryp7/paddock-e2e)
 # to the Gitea npm registry, then the Gitea release with notes. Nothing is ever published from a workstation;
-# `node scripts/publish.mjs` (or `cd ui && npm run release`) is the local dry run, and ci.yml runs it on every push.
+# `./dev packages publish` (or `cd ui && npm run release`) is the local dry run, and ci.yml runs it on every push.
 #
 # The gates run again here on the tagged commit before anything is uploaded (a workflow cannot wait for ci.yml).
 # Secrets: DOCKER_USERNAME / DOCKER_PASSWORD (basic auth for both registries), the job token for the release.
@@ -94,7 +94,7 @@ jobs:
       - name: Install
         run: npm ci
 
-      # publish.mjs publishes each crate with `cargo hakari publish` (without the workspace-hack dependency).
+      # `./dev packages publish` publishes each crate with `cargo hakari publish` (without the workspace-hack dependency).
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-hakari
@@ -112,4 +112,4 @@ jobs:
           PACKAGE_AUTH=$(printf '%s:%s' "$DOCKER_USERNAME" "$DOCKER_PASSWORD" | base64 | tr -d '\n')
           echo "::add-mask::$PACKAGE_AUTH"
           export PACKAGE_AUTH
-          node scripts/publish.mjs --publish
+          ./dev packages publish --publish

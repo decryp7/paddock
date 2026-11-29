@@ -61,7 +61,8 @@ jobs:
         working-directory: tools/throttle
         run: |
           want="${GITHUB_REF_NAME#throttle-v}"
-          have=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          have=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          have=${have%%$'\n'*}
           [ "$want" = "$have" ] || { echo "::error::the tag $GITHUB_REF_NAME says $want, tools/throttle/Cargo.toml says $have. Next step: bump the version, then request the tag again."; exit 1; }
           echo "VERSION=$have" >> "$GITHUB_ENV"
 
@@ -88,7 +89,7 @@ jobs:
           out="throttle-${VERSION}-${{ matrix.target }}"; case "$exe" in *.exe) out="$out.exe" ;; esac
           cp "target/${{ matrix.target }}/release/$exe" "../../dist/$out"
 
-      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: throttle-${{ matrix.target }}
           path: dist/*
@@ -133,7 +134,8 @@ jobs:
         working-directory: tools/throttle
         run: |
           want="${GITHUB_REF_NAME#throttle-v}"
-          have=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          have=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          have=${have%%$'\n'*}
           [ "$want" = "$have" ] || { echo "::error::the tag $GITHUB_REF_NAME says $want, tools/throttle/Cargo.toml says $have. Next step: bump the version, then request the tag again."; exit 1; }
           echo "VERSION=$have" >> "$GITHUB_ENV"
 
@@ -156,7 +158,7 @@ jobs:
           out="throttle-${VERSION}-${{ matrix.target }}"; case "$exe" in *.exe) out="$out.exe" ;; esac
           cp "target/${{ matrix.target }}/release/$exe" "../../dist/$out"
 
-      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: throttle-${{ matrix.target }}
           path: dist/*
@@ -179,7 +181,7 @@ jobs:
         with:
           node-version: 24
 
-      - uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3
+      - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
         with:
           path: assets
 
