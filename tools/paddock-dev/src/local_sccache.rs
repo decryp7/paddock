@@ -489,8 +489,7 @@ pub fn parse_env_settings(text: &str) -> Vec<(String, String)> {
             let l = l.trim().strip_prefix("export ").unwrap_or(l.trim());
             let (k, v) = l.split_once('=')?;
             let (k, v) = (k.trim(), v.trim().trim_matches(['"', '\'']));
-            (FILE_SETTINGS.contains(&k) && !v.is_empty())
-                .then(|| (k.to_string(), v.to_string()))
+            (FILE_SETTINGS.contains(&k) && !v.is_empty()).then(|| (k.to_string(), v.to_string()))
         })
         .collect()
 }

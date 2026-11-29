@@ -228,28 +228,10 @@ fn has_value(text: &str, key: &str) -> bool {
     text.lines().filter_map(parse_line).any(|(k, v)| k == key && !v.is_empty())
 }
 
-/// Writes `text` to `file` with mode 0600 (Unix) through a private temporary file in the same folder and a rename, so a reader never
-/// sees half a file and the keys are never readable by others, not even for a moment.
+/// Writes `text` to `file` atomically and owner-only (0600 on Unix): the shared writer, so a reader never sees half a file and the keys
+/// are never readable by others, not even for a moment.
 fn write_private(file: &Path, text: &str) -> Result<(), String> {
-    use std::io::Write;
-    let dir = file.parent().ok_or_else(|| format!("{} has no folder", file.display()))?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{} could not be made: {e}", dir.display()))?;
-    let tmp = dir.join(format!(".sccache-s3.env.{}.tmp", std::process::id()));
-    let mut open = std::fs::OpenOptions::new();
-    open.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        open.mode(0o600);
-    }
-    let write = open
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()));
-    if let Err(e) = write.and_then(|()| std::fs::rename(&tmp, file)) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{} could not be written: {e}", file.display()));
-    }
-    Ok(())
+    paddock_env::write_atomic(file, text.as_bytes(), true).map_err(|e| format!("{} could not be written: {e}", file.display()))
 }
 
 /// Sets mode 0600 on `file`.
