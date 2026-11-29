@@ -1694,7 +1694,8 @@ fn train_aa_a_flaky_test_in_a_package_a_ci_yml_change_that_cannot_alter_a_test_l
     // Positive control (ER-33): the same run with the test's own package changed blocks.
     let o = grade(&mut f, &r, ci_graded_plan(&["paddock-chromium"]));
     assert!(matches!(&o.result, GradedResult::Red(why) if why.contains("touched code")), "{o:?}");
-    // Control: without `packageGraded` the project is reached for a reason beyond Cargo and every test of it is touched (fail closed).
+    // Control (user decision 173, 2026-11-29): without `packageGraded` the reason beyond Cargo is not CI plumbing (a Rust build input, a UI
+    // file, a global file) and every test of the project is touched (fail closed).
     let mut whole = ci_graded_plan(&["paddock-core"]);
     whole.cargo_only.clear();
     let o = grade(&mut f, &r, whole);
