@@ -2423,4 +2423,50 @@ mod tests {
         let mut f = trial_server(vec![trial_run(9, TRIAL_HEAD, "completed", "failure")], &[(TRIAL_HEAD, MEMBER)]);
         assert!(matches!(ask_trial(&mut f), Trial::Red { run: 9, .. }));
     }
+
+    #[test]
+    fn a_success_run_whose_job_log_is_cut_is_not_complete_unless_the_jobs_record_shows_it_finished() {
+        // Run 9510: `crate (ubuntu-latest, 2/3)` was marked success, its log stops at test 659 of 2691 (d-gtr9 cut it): one definition of
+        // "complete" for the verdict, the landing check and the reuse of a run (ER-49).
+        let cut = "2026-11-29T10:00:01Z Starting 2691 tests across 46 binaries\n2026-11-29T10:00:02Z         PASS [   0.002s] ( 659/2691) a b::c d\n";
+        let ok_run = |log: &str, record: Option<JobRecord>| {
+            let line = declared_line(&["conformance"], &["conformance"]);
+            let mut f = push_with_jobs(&line, &[(51, CONF, "success")]);
+            // A job that ran: a runner and a step with a duration (`TimedJob::never_ran` is false).
+            f.json(
+                &format!("{API}/runs/5/jobs?limit=50&page=1"),
+                json!({"total_count": 2, "jobs": [
+                    {"id": 50, "name": "plan (affected projects)", "conclusion": "success"},
+                    {"id": 51, "name": CONF, "conclusion": "success", "runner_id": 3, "steps": [
+                        {"name": "checks", "number": 1, "conclusion": "success",
+                         "started_at": "2026-11-29T10:00:00Z", "completed_at": "2026-11-29T10:00:05Z"}]}]}),
+            );
+            f.log(51, log);
+            if let Some(r) = record {
+                serve_record(&mut f, API, 7, &r);
+            }
+            f
+        };
+        assert_eq!(
+            ask(&mut ok_run(PASSED_LOG, None)),
+            Verdict::Green { run: 5 },
+            "control: a finished log is green"
+        );
+        let v = ask(&mut ok_run(cut, None));
+        assert!(
+            matches!(&v, Verdict::NotMeasured(w) if w.contains(CONF) && w.contains("summary")),
+            "{v:?}"
+        );
+        assert_eq!(code(&v), 6);
+        green::take_notices();
+        let v = ask(&mut ok_run(cut, Some(conf_record(5, "success", &[("tests", "success")]))));
+        assert_eq!(
+            v,
+            Verdict::Green { run: 5 },
+            "a cut log plus a record that shows the job finished green"
+        );
+        assert!(green::take_notices().iter().any(|n| n.contains("result record")));
+        let v = ask(&mut ok_run(cut, Some(conf_record(5, "failure", &[("tests", "failure")]))));
+        assert!(matches!(v, Verdict::Red { run: Some(5), .. }), "{v:?}");
+    }
 }

@@ -537,6 +537,24 @@ pub fn read_failures(
     }
 }
 
+/// Whether every job of a run the server marks success finished ([`job_record::finished`]): the first job that did not decides, red when
+/// its record shows a failure, not measured when its log is cut or missing and nothing else shows it finished (ER-33, ER-49).
+fn all_finished(client: &mut Client, run: &RunInfo, jobs: &[TimedJob]) -> Result<(), GradedResult> {
+    let attempt = run.run_attempt.max(1);
+    for j in jobs
+        .iter()
+        .filter(|j| j.outcome == JobOutcome::Passed && !j.is_caller() && !j.never_ran())
+    {
+        match job_record::finished(client, run.id, attempt, j) {
+            job_record::Finish::Finished(Some(note)) => notice(&note),
+            job_record::Finish::Finished(None) | job_record::Finish::NoLog(_) => {}
+            job_record::Finish::Cut(why) | job_record::Finish::Unread(why) => return Err(GradedResult::NotMeasured(why)),
+            job_record::Finish::Failing(why) => return Err(GradedResult::Red(why)),
+        }
+    }
+    Ok(())
+}
+
 /// The outcome of one run. A cancelled or skipped run is `Partial` times `NotMeasured`, and one still going is `NotMeasured` on
 /// the scope it declared: never a pass and never a failure (ER-33). The one function that grades a run: `ci verdict`, `ci reuse`,
 /// the landing queue and the planner's base all read its answer.
@@ -634,7 +652,12 @@ fn grade_run_inner(
         }
     }
     if state == "success" {
-        return Outcome::of(scope, GradedResult::Green).noted(why);
+        // A job the server marks success is complete only when its log, or its own result record, shows the finished run (the one
+        // definition, `job_record::finished`: run 9510's `crate (ubuntu-latest, 2/3)` ended success with a log cut at test 659 of 2691).
+        return match all_finished(client, run, &read.jobs) {
+            Ok(()) => Outcome::of(scope, GradedResult::Green).noted(why),
+            Err(result) => Outcome::of(scope, result).noted(why),
+        };
     }
     // A job that was cancelled (or ended in no state) is neither a pass nor a failure; one the plan declared and that was skipped
     // is caught by the declared scope below, and one it did not declare is off.

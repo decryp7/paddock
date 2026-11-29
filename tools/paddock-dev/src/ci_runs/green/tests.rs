@@ -727,11 +727,14 @@ fn the_search_costs_pages_plus_the_candidate_runs_not_a_call_per_commit() {
     let b = base(&mut f, &commits, touched(&[])).expect("the green one is found");
     assert_eq!(b.sha, commits[139]);
     let calls = f.requested().len();
-    let (pages, evidence) = (3, 20 + 1);
+    // The deciding run's jobs that ran each have their log read once more: a job is complete only when its log (or its record) shows the
+    // finished run (`job_record::finished`, ER-49), so the budget is the pages, two calls per run that is evidence, and the logs of the
+    // jobs of the one run that decides (3 here).
+    let (pages, evidence, deciding_job_logs) = (3, 20 + 1, 3);
     assert_eq!(
         calls,
-        pages + 2 * evidence,
-        "pages plus a job list and a plan log per run that is evidence: {:?}",
+        pages + 2 * evidence + deciding_job_logs,
+        "pages plus a job list and a plan log per run that is evidence, plus the deciding run's job logs: {:?}",
         f.requested().len()
     );
     assert!(

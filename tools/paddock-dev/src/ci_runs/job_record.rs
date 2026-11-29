@@ -14,6 +14,7 @@
 //! ([`JobRecord`]) and the one name ([`artifact_name`]) (ER-22).
 
 use super::client::{Client, RunInfo, TimedJob};
+use super::logfind;
 use crate::escape_ci::artifact::unzip_one;
 use crate::log_text::plain;
 use clap::{Args, Subcommand};
@@ -299,6 +300,58 @@ pub fn lost_report(client: &mut Client, run: &RunInfo, attempt: u64, job: &Timed
             "job {name:?} is marked failed and {log_says}, and its result record cannot be read ({why})"
         )),
     })
+}
+
+/// Whether a job the server marks success (or any job whose run is graded) really finished: ONE definition of "complete" for every
+/// reader (ER-49: the verdict, the landing check, the reuse of a run). A job is finished when its log shows the finished run (no
+/// failure marker, the container clean-up reached, and a test runner that started has its summary), or, when the log is missing or
+/// cut (run 9510's `crate (ubuntu-latest, 2/3)`: success, a log that stops at test 659 of 2691), when the job's own result record
+/// shows it finished green.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Finish {
+    /// Finished: the notice line when the record, not the log, shows it.
+    Finished(Option<String>),
+    /// The log is cut (a test runner started and has no summary, or the log is empty) and no record shows the job finished: not
+    /// complete (ER-33).
+    Cut(String),
+    /// The server has no log and no record shows the job finished. Nothing shows it cut: the verdict leaves the server's success
+    /// standing (as before), the reuse of a run, which reads every log, refuses it.
+    NoLog(String),
+    /// The job's record shows a failing step.
+    Failing(String),
+    /// The log could not be read: not measured.
+    Unread(String),
+}
+
+/// [`Finish`] of `job` in attempt `attempt` of `run`.
+pub fn finished(client: &mut Client, run: u64, attempt: u64, job: &TimedJob) -> Finish {
+    let name = &job.name;
+    let log = match client.log(job.id) {
+        Ok(l) => l,
+        Err(e) => return Finish::Unread(format!("the log of job {name:?} could not be read: {e}")),
+    };
+    let missing = log.is_none();
+    let why = match log.as_deref() {
+        None => "it has no log".to_string(),
+        Some(l) if l.trim().is_empty() => "its log is empty".to_string(),
+        Some(l) => match (log_shows(Some(l)), logfind::read(l).broken) {
+            (LogShows::Failure(m), _) => return Finish::Failing(format!("job {name:?}: its log has a failure line ({m})")),
+            (_, None) => return Finish::Finished(None),
+            (_, Some(w)) => w,
+        },
+    };
+    match fetch(client, run, attempt, name) {
+        Found::Record(r) => match r.proof() {
+            Proof::AllPassed => Finish::Finished(Some(format!(
+                "run {run}: job {name:?}, attempt {attempt}: {why}; its result record shows it finished and green"
+            ))),
+            Proof::Failing(w) => Finish::Failing(format!("job {name:?}: its result record shows a failure ({w})")),
+        },
+        Found::Missing(w) | Found::Unreadable(w) => {
+            let text = format!("job {name:?} is not complete: {why}, and it has no readable result record ({w})");
+            if missing { Finish::NoLog(text) } else { Finish::Cut(text) }
+        }
+    }
 }
 
 /// Arguments of `dev ci job-record`.
@@ -616,6 +669,41 @@ mod tests {
             assert_eq!(lost_report(&mut client(&mut f), &run_info(), 1, &job, Some(log)), None, "{log:?}");
             assert!(f.requested().is_empty(), "no artifact is read for {log:?}: {:?}", f.requested());
         }
+    }
+
+    const CUT_LOG: &str = "2026-11-29T10:00:00Z Job: x\n2026-11-29T10:00:01Z Starting 2691 tests across 46 binaries\n2026-11-29T10:00:02Z         PASS [   0.002s] ( 659/2691) a b::c d\n";
+
+    #[test]
+    fn a_job_is_finished_by_its_log_or_by_its_record_and_a_cut_log_alone_is_not_complete() {
+        let ok = record("success", &[("tests", "success")]);
+        let ask = |log: Option<&str>, rec: Option<&JobRecord>| {
+            let mut f = rec.map_or_else(Fake::default, server_with);
+            if let Some(l) = log {
+                f.log(1, l);
+            }
+            finished(&mut client(&mut f), 77, 1, &job(1))
+        };
+        // The log shows the finished run: no record is asked for.
+        assert_eq!(ask(Some(PASSED_LOG), None), Finish::Finished(None));
+        // Run 9510: a log that stops at test 659 of 2691. No record: not complete.
+        assert!(matches!(ask(Some(CUT_LOG), None), Finish::Cut(w) if w.contains("summary") || w.contains("record")));
+        // No log at all: not complete either (nothing shows the run finished).
+        assert!(matches!(ask(None, None), Finish::NoLog(_)));
+        // The cut log with the job's record showing a finished green job: finished, named.
+        assert!(matches!(ask(Some(CUT_LOG), Some(&ok)), Finish::Finished(Some(n)) if n.contains("record")));
+        assert!(matches!(ask(None, Some(&ok)), Finish::Finished(Some(_))));
+        // The record shows a failing step: not finished green.
+        let bad = record("failure", &[("tests", "failure")]);
+        assert!(matches!(ask(Some(CUT_LOG), Some(&bad)), Finish::Failing(w) if w.contains("tests") || w.contains("failure")));
+        // A log with a failure marker is no finished green job whatever a record says.
+        assert!(matches!(
+            ask(Some("Job: x\nFailure - Main t\nCleaning up container for job x\n"), Some(&ok)),
+            Finish::Failing(_)
+        ));
+        // An unreadable log is not measured, and asks no record.
+        let mut f = server_with(&ok);
+        f.fail(1, "curl exited with 28: timed out");
+        assert!(matches!(finished(&mut client(&mut f), 77, 1, &job(1)), Finish::Unread(_)));
     }
 
     #[test]
