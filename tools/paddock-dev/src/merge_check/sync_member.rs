@@ -110,6 +110,9 @@ fn command_with(
     let root = crate::repo_root::repo_root(root)?;
     let git = Git::new(&root);
     let step = |why: String, next: &str| CliError::failure(format!("::error::merge sync-member: {why}. Next step: {next}"));
+    if let Some(m) = member {
+        super::member::refuse_flat_sync_ref(m)?;
+    }
     let name = member_name(&git, member).map_err(|e| step(e, "check out the member's branch, or pass --member <branch>"))?;
     let train_tip = git
         .text(&["rev-parse", "--verify", &format!("{train}^{{commit}}")])
@@ -249,17 +252,22 @@ fn command_with(
             let synced = crate::trailers::sync_ref(&branch, &head);
             match trial_dispatch::trial_dir(&root) {
                 Err(why) => trial_dispatch::not_pushed(&synced, &why),
-                // An old flat `sync/<member>` on origin would clash with the new ref: said before the push, naming the old ref.
+                // An old flat `sync/<member>` would clash with the new ref: said before the push, naming the old ref. First the
+                // ones on origin (the authority: a push to one leaves its remote-tracking ref here), then the leftovers in this clone.
                 Ok(dir) => match pusher.flat_refs(&root, &dir, &branch) {
                     Err(why) => trial_dispatch::not_pushed(&synced, &why),
                     Ok(old) if !old.is_empty() => trial_dispatch::flat_ref_blocks(&old, &synced),
-                    Ok(_) => match pusher.push(&root, &dir, &synced, opts.trial_max) {
-                        Ok(()) => trial_dispatch::interpret(
-                            dispatcher.dispatch(&root, &dir, &synced, train, opts.trial_max, &relands),
-                            &synced,
-                            train,
-                        ),
+                    Ok(_) => match trial_dispatch::local_flat_refs(&git, &branch) {
                         Err(why) => trial_dispatch::not_pushed(&synced, &why),
+                        Ok(local) if !local.is_empty() => trial_dispatch::local_flat_ref_blocks(&local, &synced),
+                        Ok(_) => match pusher.push(&root, &dir, &synced, opts.trial_max) {
+                            Ok(()) => trial_dispatch::interpret(
+                                dispatcher.dispatch(&root, &dir, &synced, train, opts.trial_max, &relands),
+                                &synced,
+                                train,
+                            ),
+                            Err(why) => trial_dispatch::not_pushed(&synced, &why),
+                        },
                     },
                 },
             }

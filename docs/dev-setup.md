@@ -27,6 +27,16 @@ scripts/setup-dev.sh --install  # macOS: installs the missing tools, then report
 | Playwright browsers | e2e: Chromium in branches, Chromium + WebKit on the combined branch and in CI | `npx playwright install chromium webkit` in `app/` | `npx playwright install --with-deps chromium webkit` | `npx playwright install chromium` |
 | Chrome for Testing (pinned) | tests that drive a real browser; never the installed Google Chrome (rule 7) | each app's `install-test-browser` script sets `CHROMIUM_TEST_PATH` | same | same |
 
+## Git hooks
+
+Run `./dev hooks install` once per clone (from any worktree; it is shared) and again after the tool's hook changes. It puts the tracked
+`tools/githooks/pre-push` in the shared hooks folder: git's own pre-push hook, which runs `./dev check --pre-push --refs-from-stdin` on
+every push, and so the guard that refuses a push to `main` unless `./dev ci landing-held` says it may land (ER-49). It does not set
+`core.hooksPath` and leaves `commit-msg` and the other lefthook hooks (`npx lefthook install`) alone; a pre-push file that is not ours
+(lefthook's old stub, or any other) is kept as `pre-push.old`. pre-push is not in `lefthook.yml` on purpose: lefthook skips a pre-push
+hook whose own list of pushed files is empty, which is the case for a sha pushed from a checkout at its upstream. `scripts/setup-dev.sh`
+reports a missing or different hook, and a person's `./dev check --pre-push` prints a `::warning::` for one.
+
 ## Where things live
 
 Code, scripts and docs never name a disk (rule 40): a disk gets renamed or replaced, and a hard-coded path then goes
@@ -59,6 +69,18 @@ The Mac mini's layout since 2026-11-14 (one SSD for all dev data; media and back
 
 After a disk move: move the folders, run `git config paddock.worktreeRoot <new dev-targets>/wt` in the main checkout,
 update the shell profile's `SCCACHE_DIR` and `PADDOCK_DEV_HOME`, and change the table above. Nothing else names the disk.
+
+### The disk cleans itself (user decision 2026-11-29, ER-62)
+
+No CI job and no CI variable cleans a developer's disk: the machine does it. The first heavy `./dev` step of a process (every gate row,
+build and test run goes through `heavy_tool::throttle_command_for`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`,
+table `meta`). When no clean has finished or the last one is 7+ days old, or the dev disk is above 70% used (ER-24), it starts
+`./dev disk clean --apply --scheduled` detached, at nice 10, and goes on: it never waits for the clean and never fails the step. One lock
+(`<dev-targets>/disk-clean-lock`) keeps one clean per machine; a clean that started in the last 6 hours is not started again whatever its
+outcome. Its log is `<dev-targets>/disk-clean-last.log`; a failed start warns once. It never runs in a CI job (`CI`, `GITHUB_ACTIONS` or
+`GITEA_ACTIONS` set) and never under a test run (`PADDOCK_TEST_RUN`, nextest, `cargo test`). Everything is derived from
+`git config paddock.worktreeRoot`; a new or moved machine needs only that. Run `./dev disk clean --apply` by hand any time; a finished clean
+moves the next scheduled one a week away. Nothing in `.gitea/` names a dev-targets folder any more.
 
 ## Shared npm cache (`./dev deps`)
 

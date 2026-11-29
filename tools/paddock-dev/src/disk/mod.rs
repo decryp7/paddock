@@ -15,9 +15,11 @@ pub mod clean;
 pub mod config;
 pub mod index;
 pub mod measure;
+pub mod orphan;
 pub mod record;
 pub mod report;
 pub mod scan;
+pub mod self_clean;
 pub mod state;
 pub mod temp;
 #[cfg(test)]
@@ -98,6 +100,7 @@ pub fn command(c: DiskCommand) -> Result<Report, CliError> {
     match c {
         DiskCommand::Check(_) => Err(CliError::failure("`disk check` was dispatched through the report path.")),
         DiskCommand::Report(a) => report::run(&a, &env, &mut say),
+        DiskCommand::Clean(a) if a.scheduled => self_clean::run_scheduled(&a, &env, &mut say),
         DiskCommand::Clean(a) => clean::run(&a, &env, &mut say),
         DiskCommand::Adopt(a) => adopt::run(&a, &env),
         DiskCommand::Scan(a) => scan_command(&a),

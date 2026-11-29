@@ -418,6 +418,12 @@ fn command_in(
     }
     let (change, mut notes, extra) = discover(&root, &base, &args.files, &pushed)?;
     notes.insert(0, format!("base: {base} ({base_why})"));
+    // A person's run says when pushes do not run this gate at all (a missing, lefthook's or a foreign hook).
+    if !args.refs_from_stdin
+        && let Some(w) = crate::hook::install::pre_push_warning(&crate::input_hash::Real, &root)
+    {
+        notes.push(w);
+    }
     let dropped: Vec<&str> = crate::git_env::REPO_VARS
         .iter()
         .copied()
