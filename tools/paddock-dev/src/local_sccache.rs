@@ -477,7 +477,11 @@ pub fn parse_env_file(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The store's own settings in the credentials file: the optional lines `PADDOCK_SCCACHE_S3_ENDPOINT` and `PADDOCK_SCCACHE_S3_BUCKET`
+/// The store's own settings the credentials file may hold, besides the keys: the Gitea repository variables `./dev setup` copies there
+/// (ER-62). Neither is a secret (a test checks the declarations).
+pub const FILE_SETTINGS: [&str; 2] = [PADDOCK_SCCACHE_S3_ENDPOINT.name, PADDOCK_SCCACHE_S3_BUCKET.name];
+
+/// The store's own settings in the credentials file: the optional lines named by [`FILE_SETTINGS`]
 /// (not secret; any other line is left to [`parse_env_file`] or ignored). They rank after the environment and before the defaults.
 pub fn parse_env_settings(text: &str) -> Vec<(String, String)> {
     text.lines()
@@ -485,7 +489,7 @@ pub fn parse_env_settings(text: &str) -> Vec<(String, String)> {
             let l = l.trim().strip_prefix("export ").unwrap_or(l.trim());
             let (k, v) = l.split_once('=')?;
             let (k, v) = (k.trim(), v.trim().trim_matches(['"', '\'']));
-            (matches!(k, "PADDOCK_SCCACHE_S3_ENDPOINT" | "PADDOCK_SCCACHE_S3_BUCKET") && !v.is_empty())
+            (FILE_SETTINGS.contains(&k) && !v.is_empty())
                 .then(|| (k.to_string(), v.to_string()))
         })
         .collect()

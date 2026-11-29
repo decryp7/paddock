@@ -132,6 +132,7 @@ mod test_sleeper;
 pub mod throttle;
 pub mod tool_cache;
 pub mod trailers;
+pub mod setup;
 pub mod wait;
 pub mod wait_lock;
 pub mod worktree;
