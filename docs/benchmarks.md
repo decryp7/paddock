@@ -84,24 +84,63 @@ uses it, results in
 
 ## Results of shared tooling
 
-### 2026-11-29, the self-scheduled disk clean's cost on a heavy step (feat/disk-clean-self-scheduled)
+### 2026-11-29, where the Windows `./dev` build sits on a train run's critical path (docs/adr-dev-binary-per-hash)
 
-What the check adds to the first heavy `./dev` step of a process: the environment test, one `git config` read (the dev-targets folder), one
-read-only index query and, only when no clean started in the last 6 hours and the last finished one is under 7 days old, one `df`.
-Measured as `dev throttle -- true` with `PADDOCK_THROTTLE=/usr/bin/env` (so the machine-wide queue is not in the number), release builds,
-base (main 09dd868dd) against the branch, interleaved A/B, 15 pairs per row, a throwaway index and root (`PADDOCK_DISK_INDEX`, `PADDOCK_DISK_ROOTS`,
-`TMPDIR`), Mac mini, load 6 to 19 (a busy host: ranges, not one number; ER-28):
+- **Commit:** origin/main 76d63f857 (train 2026-11-28-ag). Not a new run: job start and end times of train runs 9412 and 9403 from the
+  Gitea API (`/actions/runs/<id>/jobs`, 1 s resolution), and the build times of the `build-jobs` step from the entry "the Windows legs of
+  ci.yml" on `fix/windows-leg-time` (13a0a0a5f, not on main when read).
+- **Machine:** the CI runners: the plan job on d-gtr9 (Linux container), the Windows legs on the Windows runner (capacity 3).
+- **Numbers (seconds from the plan job's start):**
 
-| State of the index | base median (min) | branch median (min) | difference of medians |
-| --- | --- | --- | --- |
-| clean 1 h ago, last start 7 h ago (not due; `df` runs) | 52.1 ms (26.7) | 60.5 ms (28.3) | +8.4 ms (min +1.6) |
-| clean 1 h ago, start 1 min ago (backoff; no `df`) | 65.5 ms (40.1) | 56.6 ms (35.3) | -8.8 ms (noise: the branch is faster than base) |
+  | Measure | 9412 (76d63f857) | 9403 (9d812f1ba) |
+  |---|---|---|
+  | Plan job ends | 81 | 72 |
+  | Windows legs start | 83 | 80 |
+  | `./dev` build in a Windows leg (`built paddock-dev ... in N s`) | 143 | 128 |
+  | Windows legs end (`paddock-dev`, `crate`) | 770, 760 | 717, 727 |
+  | Last job that is not on Windows ends | 664 | 644 |
+  | Windows ahead of every other job (critical margin) | 96 to 106 | 73 to 83 |
 
-So the added cost is a few milliseconds, inside the noise of a loaded host. When a clean is due, the step also starts the detached child: the parent
-returned in 50 ms in the end-to-end run below, and the child (nice 10, own process group) finished a clean of an empty root in 0.7 s on its own.
-End to end on a throwaway root: last clean 8 days ago, the first step started the clean (log, both stamps written), the second step and a step with
-`CI=true` started none. Not measured: the added cost with the real dev-targets index on a large index (the query is two keyed reads of a table
-of two rows), and the clean's own duration on the real dev disk.
+  ci.yml runs on 2026-11-28 (from 06:42 +08:00, the API's newest 100 runs): 8 on `train/*`, 9 on `trial/*`, 6 on `main`. The
+  `paddock-dev` generic package holds 5 to 9 new versions a day (2026-11-25 to 2026-11-28), one per landed tool hash.
+- **Reading:** the Windows legs are the critical path of both runs, and both legs start only after the plan job. A build of `./dev` on
+  Windows that starts with the plan job overlaps its 72 to 81 s; the legs then wait on the host's build lock for the rest (about 50 to
+  60 s) instead of the whole build. Expected saving on the run's wall time: about 70 to 80 s per first run of a tool hash. Not measured
+  yet: ADR 0126 WP-1 records the real figure here.
+
+### 2026-11-29, the Windows `./dev` built early by the `dev-tool-prebuild` job: the legs' wait (ci/dev-prebuild-job, trial run 9484)
+
+- **Commit:** the trial of `ci/dev-prebuild-job` (97847a0c3) merged onto origin/main 1633f84cd, one run (`./dev ci dispatch ci.yml --trial`),
+  ci.yml run 9484 on `trial/ci/dev-prebuild-job`. A first run of a tool hash (the branch changes `tools/paddock-dev`), so nothing was in the
+  host's tools folder and neither store had it. Job times from the Gitea API (`/actions/runs/<id>/jobs`, 1 s resolution), the same reading as
+  the entry above.
+- **Machine:** the CI runners (plan on d-gtr9, the Windows runner with capacity 3, the Mac runner). One run, no repeat: a measurement of one
+  shape, not a distribution. The Dyno release run 9482 held the Windows and Mac runners until the trial was dispatched.
+- **Numbers (seconds from the plan job's start):**
+
+  | Measure | 9412 and 9403 (before) | 9484 (after) |
+  |---|---|---|
+  | `dev-tool-prebuild` starts, builds `./dev` (`built paddock-dev ... in N s`) | not there | 1, built in 121 s |
+  | Plan job ends | 81, 72 | 70 |
+  | Windows legs start | 83, 80 | 77, 78 |
+  | `build-jobs` step in the `paddock-dev` leg (the wait for the tool) | 161 s | 54 s |
+  | `build-jobs` step in the `crate` leg | 160 s | 49 s |
+  | Windows legs end (`paddock-dev`, `crate`) | 770, 760 and 717, 727 | 556, 301 |
+  | Last job that is not on Windows ends | 664, 644 | 600 (`paddock-dev (macos-latest)`) |
+  | Windows ahead of every other job | 96 to 106 and 73 to 83 | behind it by 44 and 299 |
+
+- **Reading:** the legs' wait for the tool fell from 160 s to 49 to 54 s (about 106 to 111 s each): they meet the prebuild's one build at
+  the host's build lock instead of making their own. In this run the Windows legs are no longer the critical path. The run is not the same
+  shape as 9412 and 9403: a trial is a member run with narrowed tests (`os-scoped` and the plan's reach), so the wall times above show the
+  move of the legs, not the saving of a full run. The expected saving in the entry above (70 to 80 s per first run of a hash) is the
+  overlap with the plan job; this run shows 106 to 111 s on the `build-jobs` step, 49 to 54 s of which is still the wait for the build that
+  began at the start.
+- **A cost the first version had:** the prebuild step ended at 391 s although the build was done at about 130 s: the two `./dev` calls it
+  made after the build (`--wrapper-hash`, `self hash`) took 263 s on the busy host (not explained: not measured which call, or why), and
+  held a Windows slot for 423 s. The step now reads the hash from the launcher's own line and calls `./dev` again only when the tool was
+  already in the host's folder, and prints the duration of each phase; that version was not run on the Windows host (the trial is one run).
+- **Not measured:** the `cargo build --timings` of the Windows build (option g of the ADR: which crates recompile) is not recorded: it needs a
+  Windows run of its own, and the ADR's step for it was not built. The CI tier (work packages 2 and 3) is not in this run.
 
 ### 2026-11-29: tests never reach the real CI server (fix/tests-never-reach-ci)
 
@@ -3713,3 +3752,31 @@ Question: what do the generated check lists cost (user, 2026-11-28, in chat: eac
   lines are written by `build.rs` in one directory listing each (file names only); a cold build of the tool runs it once, and cargo reruns it only when
   `src/check` or `tests/it` change.
 - **Not measured:** a cold build of `./dev` with and without the script, and a Windows or Linux run.
+
+### 2026-11-29, the CI tier on the real server: the first train-like run (feat/dev-launcher-ci-tier, run 9491)
+
+- **Commit:** `train/2026-11-29-dev-binary-trial` (7d649e4ca): ci/dev-prebuild-job, ci/dev-ci-tier-writer and feat/dev-launcher-ci-tier
+  together, plus one throwaway commit that gives the Windows legs' `build-jobs` step a fresh `PADDOCK_DEV_HOME` (so the host's shared tools
+  folder cannot answer and the launcher must ask a store). ci.yml run 9491, a member run (`base` = origin/main 09dd868dd), first run of the
+  tool hash 951e6763. The run was cancelled after the Windows legs had started their own builds (the evidence below was complete).
+- **Machine:** the CI runners; one run, no repeat.
+- **Numbers and facts:**
+
+  | Measure | Value |
+  |---|---|
+  | `dev-tool-prebuild` start / build step / publish step | 3 s / 151 s (`built paddock-dev ... in` about 121 to 150 s) / 8 s |
+  | the step's outcome line | `ready 951e6763... from built`, then `published yes` |
+  | the CI tier after the run | one version `951e6763...`: `paddock-dev-x86_64-pc-windows-msvc.exe` 28,412,928 bytes and its `.sha256` (105 bytes) |
+  | the Windows legs' read (fresh folder), at 82 s + 15 s | main store HTTP 404, then CI tier **HTTP 401** after 0 s; the leg built the tool |
+  | the prebuild's own read after its build | main store 404, CI tier 401 (it had built the tool before the tier held it) |
+
+- **Reading:** the writer works on the real server (the user's bot, secret and organisation): train ref, nothing in either store, binary
+  first and `.sha256` last, 8 s. The reader does not: the 401 is the read token. `BUILD_INPUTS_TOKEN` is, from the member lists (the token's owner is
+  not read), the bot `paddock-ci-reader`, which is a member of `paddock-build-inputs` but not of `paddock-build-ci` (members of the new organisation: its owner and
+  `paddock-ci-bot`). Until that bot can read the new organisation's packages (a user step: a team with read access to packages, or the
+  organisation's visibility), every non-`main` job gets one `::warning::` naming the tier and builds, as the ADR's failure table says.
+  The legs could not be shown downloading: the download from the CI tier is tested against stand-in servers only
+  (`tests/it/wrapper_download.rs`).
+- **The step after the build, confirmed:** with the `./dev` calls taken out the prebuild step took 151 s in this run (run 9484's first
+  version: 391 s); the hash comes from the launcher's own line.
+- **Not measured:** a leg that downloads from the CI tier on the real server (needs the read access above); the cleanup rule's run.

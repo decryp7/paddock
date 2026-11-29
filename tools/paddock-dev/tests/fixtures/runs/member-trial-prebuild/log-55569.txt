@@ -1,0 +1,10 @@
+2026-11-29T08:15:28.6361699Z Job: quick
+2026-11-29T08:17:21.1848832Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T08:17:21.2503315Z Success - Post ./.gitea/actions/keychain
+2026-11-29T08:17:21.3037198Z Success - Post ./dev tool cache
+2026-11-29T08:17:21.3507376Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T08:17:21.4251372Z Success - Post ./dev tool cache
+2026-11-29T08:17:21.4757905Z Success - Post ./.gitea/actions/build-jobs
+2026-11-29T08:17:21.9928781Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T08:17:21.9930501Z Cleaning up container for job quick checks (C99, audit, heavy tool)
+2026-11-29T08:17:24.1628064Z Job succeeded

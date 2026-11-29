@@ -152,8 +152,7 @@ impl Index {
                 created INTEGER NOT NULL, last_used INTEGER NOT NULL, state TEXT NOT NULL, repo TEXT NOT NULL, link TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS sizes (
                 path TEXT NOT NULL, bytes INTEGER NOT NULL, partial INTEGER NOT NULL, measured_at INTEGER NOT NULL,
-                PRIMARY KEY (path, measured_at));
-             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
+                PRIMARY KEY (path, measured_at));",
         )
         .map_err(classify("schema"))?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -275,41 +274,6 @@ impl Index {
         )
         .map_err(e("prune"))?;
         tx.commit().map_err(e("commit"))
-    }
-
-    /// Stores one number under `key` (the scheduled clean's last start and last end, [`super::self_clean`]).
-    pub fn set_meta(&self, key: &str, value: u64) -> Result<(), String> {
-        self.conn
-            .execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-                params![key, value as i64],
-            )
-            .map(|_| ())
-            .map_err(e("write meta"))
-    }
-
-    /// The number stored under `key`; `None` when none was stored, and also when the index was made before the `meta` table existed
-    /// (a read-only open cannot add it; the next writer does).
-    pub fn meta(&self, key: &str) -> Result<Option<u64>, String> {
-        let has: i64 = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(e("read meta"))?;
-        if has == 0 {
-            return Ok(None);
-        }
-        match self
-            .conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get::<_, i64>(0))
-        {
-            Ok(v) => Ok(Some(v.max(0) as u64)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(err) => Err(format!("read meta: {err}")),
-        }
     }
 
     /// Every stored folder.
@@ -438,25 +402,6 @@ mod tests {
             last_used: 20,
             ..FolderRow::default()
         }
-    }
-
-    #[test]
-    fn a_meta_number_round_trips_and_a_missing_key_or_table_reads_as_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("i.sqlite");
-        let i = Index::open(&path).unwrap();
-        assert_eq!(i.meta("k").unwrap(), None);
-        i.set_meta("k", 5).unwrap();
-        i.set_meta("k", 9).unwrap();
-        assert_eq!(i.meta("k").unwrap(), Some(9));
-        drop(i);
-        assert_eq!(Index::open_read_only(&path).unwrap().meta("k").unwrap(), Some(9));
-        // An index made before the table existed.
-        let old = dir.path().join("old.sqlite");
-        let c = rusqlite::Connection::open(&old).unwrap();
-        c.execute_batch("CREATE TABLE sizes (path TEXT);").unwrap();
-        drop(c);
-        assert_eq!(Index::open_read_only(&old).unwrap().meta("k").unwrap(), None);
     }
 
     #[test]

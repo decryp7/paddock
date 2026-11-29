@@ -18,6 +18,7 @@ fn re(pattern: &str) -> Regex {
 /// What each job of ci.yml runs for: the plan project(s) that make the job run (`apps` = every app leg).
 pub const CI_JOBS: &[(&str, &[&str])] = &[
     ("plan", &["everything"]),
+    ("dev-tool-prebuild", &["paddock-dev"]),
     ("paddock-dev", &["paddock-dev"]),
     ("ui", &["ui", "eslint", "icons"]),
     ("e2e", &["ui"]),

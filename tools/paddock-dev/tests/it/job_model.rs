@@ -57,7 +57,8 @@ fn a_job_table_that_differs_from_the_model_is_seen() {
 fn every_job_but_the_plan_needs_the_plan_and_asks_rerun_jobs_for_itself() {
     let m = real_model();
     for job in &m.jobs {
-        if job.id == "plan" {
+        // The plan, and an optional job (`continue-on-error: true` on the job: the early Windows tool build) which reads no plan output.
+        if job.id == "plan" || job.optional {
             continue;
         }
         assert_eq!(job.needs, ["plan"], "job {}", job.id);
