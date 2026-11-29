@@ -1276,3 +1276,11 @@ owner = "ER-21 class: a composite action reads a workflow-only context (setup-ru
 since = 2026-11-28
 review_by = 2026-12-12
 approved = "user"
+
+[[report_only]]
+id = "C186"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c186.rs, then flip the mode to Gate. Code, workflows, actions, checks and tests (not docs/, prose or history) that name a development machine (a host such as d-gtr9, a disk such as vault-dev or /d7, an address on its network, its user's home) are flagged; the project's own server (dev.decryptology.net) is the repository's identity and is allowed per site in conformance/c186-allow.json, which only shrinks (ER-46). Positive control in the check: a host in a workflow and a disk and an address in code must be flagged, else check broken"
+owner = "ER-62 class: tools, CI and checks tied to one development PC (the S3 store's default endpoint was the user's RustFS address, 172.16.1.220:15000, found by the 2026-11-29 audit, branch fix/er62-machine-independence)"
+since = 2026-11-29
+review_by = 2026-12-13
+approved = "coordinator"
