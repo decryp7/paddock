@@ -1268,3 +1268,11 @@ owner = "ER-21 class: path-keyed registers kept old paths after files moved (pad
 since = 2026-11-28
 review_by = 2026-12-12
 approved = "coordinator"
+
+[[report_only]]
+id = "C184"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c184.rs, then flip the mode to Gate. A composite action (.gitea/actions/**/action.yml) that names an expression context the runner does not give an action (vars, secrets, needs; or any expression in a field that allows none, such as a description) is refused when gitea runner 6.1 or later loads it (actionslib 1.7 validates every action.yml against GitHub's action schema). Positive control in the check: the incident's text, `default: ${{ vars.X }}` in an input, must be flagged, else check broken"
+owner = "ER-21 class: a composite action reads a workflow-only context (setup-rust's vars defaults, dev-tool.yml run 9416 on main, 2026-11-28; build-folder's description held ${{ env.* }}, found by this check before a runner refused it)"
+since = 2026-11-28
+review_by = 2026-12-12
+approved = "user"

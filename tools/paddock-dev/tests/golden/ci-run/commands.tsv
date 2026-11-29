@@ -82,7 +82,7 @@ app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo i
 app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo notes "$RUNNER_TEMP/notes.md"
 app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo version
 app	workbench-demo	ubuntu-latest		npm run workbench-demo:build -w ui
-job	conformance			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "${{ vars.SCCACHE_REDIS_DB }}" --tauri-linux-deps "false"
+job	conformance			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	conformance			*) continue
 job	conformance			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	conformance			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
@@ -135,7 +135,7 @@ job	conformance			SEP=";"
 job	conformance			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
 job	conformance			SETTINGS+=("SCCACHE_CONF=$CONF"
 job	conformance			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
-job	conformance			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=${{ vars.SCCACHE_REDIS_ENDPOINT }}" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
+job	conformance			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	conformance			SETTINGS=(
 job	conformance			SIZE="${PER}G"
 job	conformance			SIZE=20G
@@ -162,7 +162,7 @@ job	conformance			bash "conformance/ci/dev-tool-cache.sh" verify "${{ steps.stor
 job	conformance			bash "conformance/ci/kit.sh" build-jobs
 job	conformance			bash "conformance/ci/kit.sh" host sccache-stats
 job	conformance			bash "dev" ci setup-rust --help >/dev/null
-job	conformance			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "${{ vars.SCCACHE_REDIS_DB }}" --tauri-linux-deps "false"
+job	conformance			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	conformance			break
 job	conformance			cargo --version
 job	conformance			cargo nextest run --manifest-path tools/paddock-dev/Cargo.toml --profile ci --no-tests=fail -E 'test(/^contracts::/) | test(/^audit::tests::(every_shared_|the_rust_reader_and_the_script_agree|the_families_real_list)/)'
@@ -218,7 +218,7 @@ job	conformance			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), an
 job	conformance			echo "release=$(bash "conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
 job	conformance			echo "sccache: base directories $BASES"
 job	conformance			echo "sccache: local disk $DIR"
-job	conformance			echo "sccache: shared backend ${{ vars.SCCACHE_REDIS_ENDPOINT }} db ${REDIS_DB:-5}"
+job	conformance			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	conformance			echo "sccache: the server did not start; stopping it and starting it once more."
 job	conformance			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
 job	conformance			echo "setup-rust: compile cache through the $kit implementation"
@@ -229,7 +229,7 @@ job	conformance			export PADDOCK_DEV_DOWNLOAD=0
 job	conformance			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	conformance			export SCCACHE_CONF="$CONF"
 job	conformance			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
-job	conformance			export SCCACHE_REDIS_ENDPOINT="${{ vars.SCCACHE_REDIS_ENDPOINT }}" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
+job	conformance			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
 job	conformance			export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	conformance			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
 job	conformance			for attempt in 1 2
@@ -272,7 +272,7 @@ job	conformance			unzip -q "$dl/$NAME.$EXT" -d "$dl"
 job	conformance			{
 job	conformance			} >> "$GITHUB_ENV"
 job	conformance		conformance	npm test
-job	crates			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "${{ vars.SCCACHE_REDIS_DB }}" --tauri-linux-deps "false"
+job	crates			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	crates			*) continue
 job	crates			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	crates			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
@@ -323,7 +323,7 @@ job	crates			SEP=";"
 job	crates			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
 job	crates			SETTINGS+=("SCCACHE_CONF=$CONF"
 job	crates			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
-job	crates			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=${{ vars.SCCACHE_REDIS_ENDPOINT }}" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
+job	crates			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	crates			SETTINGS=(
 job	crates			SIZE="${PER}G"
 job	crates			SIZE=20G
@@ -350,7 +350,7 @@ job	crates			bash "conformance/ci/dev-tool-cache.sh" verify "${{ steps.store.out
 job	crates			bash "conformance/ci/kit.sh" build-jobs
 job	crates			bash "conformance/ci/kit.sh" host sccache-stats
 job	crates			bash "dev" ci setup-rust --help >/dev/null
-job	crates			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "${{ vars.SCCACHE_REDIS_DB }}" --tauri-linux-deps "false"
+job	crates			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	crates			break
 job	crates			cargo --version
 job	crates			case "$P" in */) [ "${#P}" -gt 1 ]
@@ -405,7 +405,7 @@ job	crates			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and thi
 job	crates			echo "release=$(bash "conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
 job	crates			echo "sccache: base directories $BASES"
 job	crates			echo "sccache: local disk $DIR"
-job	crates			echo "sccache: shared backend ${{ vars.SCCACHE_REDIS_ENDPOINT }} db ${REDIS_DB:-5}"
+job	crates			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	crates			echo "sccache: the server did not start; stopping it and starting it once more."
 job	crates			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
 job	crates			echo "setup-rust: compile cache through the $kit implementation"
@@ -416,7 +416,7 @@ job	crates			export PADDOCK_DEV_DOWNLOAD=0
 job	crates			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	crates			export SCCACHE_CONF="$CONF"
 job	crates			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
-job	crates			export SCCACHE_REDIS_ENDPOINT="${{ vars.SCCACHE_REDIS_ENDPOINT }}" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
+job	crates			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
 job	crates			export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	crates			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
 job	crates			for attempt in 1 2
@@ -465,7 +465,7 @@ job	crates		crates	cargo hakari verify
 job	crates		crates	cargo llvm-cov nextest --profile ci --workspace --all-features --ignore-filename-regex '(paddock-window/src/tauri|paddock-panels/src/tauri|paddock-updater/src/tauri|paddock-secrets/src/os|paddock-diag/src/tauri|paddock-files/src/tauri|paddock-service/src|paddock-watch/src|paddock-metrics/src|paddock-health/src/tauri|paddock-siblings/src|paddock-power/src)/native\.rs$|paddock-proc/src/testchild\.rs$|paddock-setup/src/(main\.rs|native/.*)$|paddock-chromium/src/fake\.rs$|paddock-ipc/src/bin/test_child\.rs$|paddock-ipc/src/testing/.*\.rs$|paddock-dialogs/src/probe\.rs$|paddock-plugin-test/src/bin/(fixture|fixture_v1|misbehaving)\.rs$|paddock-plugin-api/src/entry\.rs$|paddock-plugin-test/src/process\.rs$|cargo-paddock-plugin/src/main\.rs$|paddock-ipc/src/endpoint/(unix|windows)\.rs$|paddock-service/src/privileged/trust_real/windows\.rs$' --lcov --output-path lcov.info
 job	crates		crates	cargo machete $(ls -d paddock-*/ | grep -v '^paddock-workspace-hack/$'
 job	crates		crates	node ../scripts/coverage-gate.mjs lcov.info 90
-job	e2e			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "${{ vars.SCCACHE_REDIS_DB }}" --tauri-linux-deps "false"
+job	e2e			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	e2e			*) continue
 job	e2e			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	e2e			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
@@ -515,7 +515,7 @@ job	e2e			SEP=";"
 job	e2e			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
 job	e2e			SETTINGS+=("SCCACHE_CONF=$CONF"
 job	e2e			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
-job	e2e			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=${{ vars.SCCACHE_REDIS_ENDPOINT }}" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
+job	e2e			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	e2e			SETTINGS=(
 job	e2e			SIZE="${PER}G"
 job	e2e			SIZE=20G
@@ -546,7 +546,7 @@ job	e2e			bash "conformance/ci/kit.sh" host node-caches "ui" "e2e-1"
 job	e2e			bash "conformance/ci/kit.sh" host node-caches "ui" "e2e-2"
 job	e2e			bash "conformance/ci/kit.sh" host sccache-stats
 job	e2e			bash "dev" ci setup-rust --help >/dev/null
-job	e2e			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "${{ vars.SCCACHE_REDIS_DB }}" --tauri-linux-deps "false"
+job	e2e			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	e2e			break
 job	e2e			cargo --version
 job	e2e			case "$P" in */) [ "${#P}" -gt 1 ]
@@ -603,7 +603,7 @@ job	e2e			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this p
 job	e2e			echo "release=$(bash "conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
 job	e2e			echo "sccache: base directories $BASES"
 job	e2e			echo "sccache: local disk $DIR"
-job	e2e			echo "sccache: shared backend ${{ vars.SCCACHE_REDIS_ENDPOINT }} db ${REDIS_DB:-5}"
+job	e2e			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	e2e			echo "sccache: the server did not start; stopping it and starting it once more."
 job	e2e			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
 job	e2e			echo "setup-rust: compile cache through the $kit implementation"
@@ -615,7 +615,7 @@ job	e2e			export PADDOCK_DEV_DOWNLOAD=0
 job	e2e			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	e2e			export SCCACHE_CONF="$CONF"
 job	e2e			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
-job	e2e			export SCCACHE_REDIS_ENDPOINT="${{ vars.SCCACHE_REDIS_ENDPOINT }}" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
+job	e2e			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
 job	e2e			export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	e2e			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
 job	e2e			for attempt in 1 2
@@ -662,7 +662,7 @@ job	e2e		ui	npx playwright test --shard=1/2
 job	e2e		ui	npx playwright test --shard=2/2
 job	e2e		ui	npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=chromium --shard=1/2
 job	e2e		ui	npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=chromium --shard=2/2
-job	tools			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "${{ vars.SCCACHE_REDIS_DB }}" --tauri-linux-deps "false"
+job	tools			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	tools			*) continue
 job	tools			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	tools			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
@@ -712,7 +712,7 @@ job	tools			SEP=";"
 job	tools			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
 job	tools			SETTINGS+=("SCCACHE_CONF=$CONF"
 job	tools			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
-job	tools			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=${{ vars.SCCACHE_REDIS_ENDPOINT }}" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
+job	tools			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	tools			SETTINGS=(
 job	tools			SIZE="${PER}G"
 job	tools			SIZE=20G
@@ -739,7 +739,7 @@ job	tools			bash "conformance/ci/dev-tool-cache.sh" verify "${{ steps.store.outp
 job	tools			bash "conformance/ci/kit.sh" build-jobs
 job	tools			bash "conformance/ci/kit.sh" host sccache-stats
 job	tools			bash "dev" ci setup-rust --help >/dev/null
-job	tools			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "${{ vars.SCCACHE_REDIS_DB }}" --tauri-linux-deps "false"
+job	tools			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	tools			bash .claude/hooks/run-tests.sh
 job	tools			bash ci-image/fetch-verified.sh "https://github.com/jgraph/drawio-desktop/releases/download/v${v}/drawio-amd64-${v}.deb" "$sum" "$RUNNER_TEMP/drawio.deb"
 job	tools			break
@@ -801,7 +801,7 @@ job	tools			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this
 job	tools			echo "release=$(bash "conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
 job	tools			echo "sccache: base directories $BASES"
 job	tools			echo "sccache: local disk $DIR"
-job	tools			echo "sccache: shared backend ${{ vars.SCCACHE_REDIS_ENDPOINT }} db ${REDIS_DB:-5}"
+job	tools			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	tools			echo "sccache: the server did not start; stopping it and starting it once more."
 job	tools			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
 job	tools			echo "setup-rust: compile cache through the $kit implementation"
@@ -812,7 +812,7 @@ job	tools			export PADDOCK_DEV_DOWNLOAD=0
 job	tools			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	tools			export SCCACHE_CONF="$CONF"
 job	tools			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
-job	tools			export SCCACHE_REDIS_ENDPOINT="${{ vars.SCCACHE_REDIS_ENDPOINT }}" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
+job	tools			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
 job	tools			export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	tools			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
 job	tools			for attempt in 1 2
@@ -859,7 +859,7 @@ job	tools			v=$(sed -n 's/^ARG DRAWIO_VERSION=//p' ci-image/Dockerfile
 job	tools			v=${v%%$'\n'*
 job	tools			{
 job	tools			} >> "$GITHUB_ENV"
-job	ui			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "${{ vars.SCCACHE_REDIS_DB }}" --tauri-linux-deps "false"
+job	ui			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	ui			*) continue
 job	ui			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	ui			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
@@ -909,7 +909,7 @@ job	ui			SEP=";"
 job	ui			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
 job	ui			SETTINGS+=("SCCACHE_CONF=$CONF"
 job	ui			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
-job	ui			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=${{ vars.SCCACHE_REDIS_ENDPOINT }}" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
+job	ui			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	ui			SETTINGS=(
 job	ui			SIZE="${PER}G"
 job	ui			SIZE=20G
@@ -939,7 +939,7 @@ job	ui			bash "conformance/ci/kit.sh" build-jobs
 job	ui			bash "conformance/ci/kit.sh" host node-caches "ui" "${{ github.job }}"
 job	ui			bash "conformance/ci/kit.sh" host sccache-stats
 job	ui			bash "dev" ci setup-rust --help >/dev/null
-job	ui			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "${{ vars.SCCACHE_REDIS_DB }}" --tauri-linux-deps "false"
+job	ui			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	ui			break
 job	ui			cargo --version
 job	ui			case "$P" in */) [ "${#P}" -gt 1 ]
@@ -996,7 +996,7 @@ job	ui			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this pa
 job	ui			echo "release=$(bash "conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
 job	ui			echo "sccache: base directories $BASES"
 job	ui			echo "sccache: local disk $DIR"
-job	ui			echo "sccache: shared backend ${{ vars.SCCACHE_REDIS_ENDPOINT }} db ${REDIS_DB:-5}"
+job	ui			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	ui			echo "sccache: the server did not start; stopping it and starting it once more."
 job	ui			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
 job	ui			echo "setup-rust: compile cache through the $kit implementation"
@@ -1008,7 +1008,7 @@ job	ui			export PADDOCK_DEV_DOWNLOAD=0
 job	ui			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	ui			export SCCACHE_CONF="$CONF"
 job	ui			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
-job	ui			export SCCACHE_REDIS_ENDPOINT="${{ vars.SCCACHE_REDIS_ENDPOINT }}" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
+job	ui			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
 job	ui			export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	ui			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
 job	ui			for attempt in 1 2
