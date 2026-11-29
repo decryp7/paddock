@@ -31,9 +31,15 @@ ok_path() {
 # A launchd job is its own responsible process: its output files go on the boot volume, never on an external one, where
 # macOS (TCC, Removable Volumes) prompts or denies (conformance/ci/boot-volume.sh, the one rule; docs/lessons.md).
 launch_view() {
-  local agent="$1" view_root view label sub_err state line
-  if ! launchctl print "gui/$(id -u)" > /dev/null 2>&1; then
-    echo "::warning::the agent-launch step (the bundled dyno-agent view as a launchd job) is NOT MEASURED: no login session (launchd domain gui/$(id -u)) on this CI service runner (ER-60). Next step: run scripts/check-bundle.sh --launch-view <.app>/Contents/MacOS/dyno-agent by hand in your session before the tag."
+  local agent="$1" view_root view label sub_err state line manager
+  # The probe is the caller's own launchd context, not whether a gui/<uid> domain exists: anyone may query a domain (launchctl(1)),
+  # so `print gui/<uid>` succeeds from the CI daemon whenever the user is logged in at the console, while `submit` (a legacy
+  # subcommand) targets the caller's bootstrap, the daemon's, and fails there with no output (run 9420; TN2083: a daemon uses the
+  # global bootstrap namespace, or its own with SessionCreate). Only a GUI login session's manager is Aqua (launchd.plist(5),
+  # LimitLoadToSessionType); the login service starts the agent there.
+  manager="$(launchctl managername 2>/dev/null || true)"
+  if [[ "$manager" != Aqua ]] || ! launchctl print "gui/$(id -u)" > /dev/null 2>&1; then
+    echo "::warning::the agent-launch step (the bundled dyno-agent view as a launchd job) is NOT MEASURED: no login session (this process's launchd manager is '${manager:-unknown}', not Aqua; launchd domain gui/$(id -u)) on this CI service runner (ER-60). Next step: run scripts/check-bundle.sh --launch-view <.app>/Contents/MacOS/dyno-agent by hand in your session before the tag."
     return 0
   fi
   view_root="$(bash "$(cd "$(dirname "$0")/../../.." && pwd)/conformance/ci/boot-volume.sh" temp "${TMPDIR:-/tmp}")" || view_root="${TMPDIR:-/tmp}"
