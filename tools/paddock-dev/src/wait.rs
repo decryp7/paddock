@@ -611,6 +611,8 @@ impl CurlOnce {
         seconds: u32,
     ) -> Result<Vec<u8>, String> {
         use std::process::Stdio;
+        // The one transport: a test never reaches the real CI server (ER-14), whichever reader or default chose it.
+        crate::ci_server::check_url(url)?;
         // A line break would end the value and start a header of its own, so it is refused; every other character is escaped.
         if url.contains(['\n', '\r']) || token.contains(['\n', '\r']) {
             return Err("the URL or the token has a line break, which cannot be sent".into());
@@ -923,7 +925,7 @@ pub struct WaitArgs {
     #[arg(long, value_name = "PATH", requires = "plock")]
     plock_log: Option<PathBuf>,
     /// The Gitea server for --ci-run.
-    #[arg(long, default_value = "https://dev.decryptology.net", requires = "ci_run")]
+    #[arg(long, default_value = crate::ci_server::REAL, requires = "ci_run")]
     server: String,
     /// The repository for --ci-run.
     #[arg(long, default_value = "decryp7/paddock", requires = "ci_run")]

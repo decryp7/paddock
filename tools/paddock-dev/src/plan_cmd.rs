@@ -62,7 +62,7 @@ pub fn green_base(
     warn: &mut dyn FnMut(&str),
 ) -> Result<Option<(String, u64)>, String> {
     use crate::ci_runs::client::Client;
-    let server = env("GITHUB_SERVER_URL").unwrap_or_else(|| "https://dev.decryptology.net".into());
+    let server = crate::ci_server::resolve(None, env)?;
     let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
     let token = env("PLAN_TOKEN").unwrap_or_default();
     let mut client = Client::new(http, &server, &repo, &token);
@@ -761,7 +761,7 @@ pub(crate) fn read_since_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, 
 
 /// [`read_since_run`]; with `running` a run still going is read (see [`crate::plan_since::since_run_with`]).
 pub(crate) fn read_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, running: bool) -> Result<SincePlan, String> {
-    let server = env("GITHUB_SERVER_URL").unwrap_or_else(|| "https://dev.decryptology.net".into());
+    let server = crate::ci_server::resolve(None, env)?;
     let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
     let token = env("PLAN_TOKEN")
         .filter(|t| !t.is_empty())
