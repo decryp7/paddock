@@ -243,7 +243,7 @@ pub fn command_record(
     let run = run
         .or_else(|| env("GITHUB_RUN_ID").and_then(|v| v.parse().ok()))
         .ok_or_else(|| paddock_cli::CliError::usage("no run: pass --run or set GITHUB_RUN_ID"))?;
-    let server = env("GITHUB_SERVER_URL").unwrap_or_else(|| crate::ci_runs::SERVER.into());
+    let server = crate::ci_server::resolve(None, &env).map_err(paddock_cli::CliError::failure)?;
     let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
     let token = env("PLAN_TOKEN").or_else(|| env("GITEA_TOKEN")).unwrap_or_default();
     let mut http = crate::wait::CurlHttp;

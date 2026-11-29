@@ -281,7 +281,8 @@ fn run_cli(program: &mut TestCommand, root: &Path, case: &Value) -> Value {
     }
     program
         .env("GITHUB_OUTPUT", dir.path().join("out"))
-        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"));
+        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+        .env("GITHUB_SERVER_URL", paddock_testkit::ci_server::url());
     for (k, v) in case["env"].as_object().unwrap() {
         let v = v.as_str().unwrap();
         program.env(k, if v == "__HEAD__" { head.as_str() } else { v });
@@ -443,7 +444,8 @@ fn declared_scope(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, St
     }
     program
         .env("GITHUB_OUTPUT", dir.path().join("out"))
-        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"));
+        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+        .env("GITHUB_SERVER_URL", paddock_testkit::ci_server::url());
     for (k, v) in env {
         program.env(k, v);
     }
@@ -454,6 +456,39 @@ fn declared_scope(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, St
         .unwrap_or_else(|| panic!("no `plan scope:` line in the log of {env:?}:\n{log}"))
         .unwrap();
     (declared, std::fs::read_to_string(dir.path().join("out")).unwrap_or_default())
+}
+
+/// ER-14: a push plan that was given no `GITHUB_SERVER_URL` would read the real CI server (and, with Gitea down, hold 300 s). Under a
+/// test the planner refuses it at once and says how to fix the test; the same plan on the stand-in is the positive control that the
+/// refusal is the server's and not another failure.
+#[test]
+fn a_push_plan_with_no_server_refuses_the_real_one_and_the_stand_in_is_read() {
+    let run = |server: Option<&str>| {
+        let (_keep, root) = fixture_with_origin();
+        let dir = tempfile::tempdir().unwrap();
+        let mut program = crate::dev_bin::command();
+        program.arg("plan").current_dir(&root);
+        for (k, _) in paddock_dev::process_env::vars() {
+            if k.starts_with("GITHUB_") || k.starts_with("PLAN_") {
+                program.env_remove(k);
+            }
+        }
+        program
+            .env("GITHUB_OUTPUT", dir.path().join("out"))
+            .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+            .env("GITHUB_EVENT_NAME", "push")
+            .env("GITHUB_REF", "refs/heads/main");
+        if let Some(url) = server {
+            program.env("GITHUB_SERVER_URL", url);
+        }
+        let out = program.arg("--ci").output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    };
+    let refused = run(None);
+    assert!(refused.contains("a test reached the real CI server"), "{refused}");
+    assert!(refused.contains("paddock_testkit::ci_server::url()"), "{refused}");
+    let stand_in = run(Some(paddock_testkit::ci_server::url()));
+    assert!(!stand_in.contains("a test reached the real CI server"), "{stand_in}");
 }
 
 /// ADR 0113: what a ci.yml plan declares for each kind of run, read back by the one reader. A push to main, a full dispatch (with
@@ -918,7 +953,8 @@ fn plan_ci_in(root: &Path, env: &[(&str, &str)]) -> (String, String, String, Str
     }
     program
         .env("GITHUB_OUTPUT", dir.path().join("out"))
-        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"));
+        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+        .env("GITHUB_SERVER_URL", paddock_testkit::ci_server::url());
     for (k, v) in env {
         program.env(k, v);
     }

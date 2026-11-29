@@ -187,7 +187,7 @@ pub fn read_failures(text: &str) -> Result<Vec<Failure>, String> {
 /// The commit of the newest finished, green run of the nightly workflow other than `current` (ADR 0117 §8: the span runs from the last
 /// green nightly, across a weekend and a paused night). `Err` says what to pass instead.
 pub fn previous_green(http: &mut dyn crate::http::Http, env: &dyn Fn(&str) -> Option<String>, current: u64) -> Result<String, String> {
-    let server = env("GITHUB_SERVER_URL").unwrap_or_else(|| "https://dev.decryptology.net".into());
+    let server = crate::ci_server::resolve(None, env)?;
     let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
     let token = env("PLAN_TOKEN").unwrap_or_default();
     let url = format!(
@@ -266,7 +266,7 @@ pub fn command(root: &Path, args: &[String], env: &dyn Fn(&str) -> Option<String
         (None, Some(id)) => failures_of(&crate::plan_cmd::read_run(root, env, id, true)?),
         _ => return Err("exactly one of --results <file> and --run <id> is needed".into()),
     };
-    let server = env("GITHUB_SERVER_URL").unwrap_or_else(|| "https://dev.decryptology.net".into());
+    let server = crate::ci_server::resolve(None, env)?;
     let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
     let token = env("PLAN_TOKEN").unwrap_or_default();
     let mut http = crate::wait::CurlHttp;

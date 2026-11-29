@@ -4691,3 +4691,12 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   as JSON lines (`paddock_throttle::status`, one definition for writer and reader, no text parsing, ER-42). The watchdog judges a queued child
   as waiting, the row cap and the table leave the queue out of run time, and a wait is not quiet time in the stall report. Such a row is never
   heavy itself (a test asserts it, ER-43). Cost and numbers: docs/benchmarks.md, "Gate rows whose child queues".
+
+## A test read the real CI server and held 300 s when Gitea was down (2026-11-29, fix/tests-never-reach-ci)
+- **What happened.** `plan --ci` run as a push in the golden tests had no `GITHUB_SERVER_URL`, so `plan_cmd::green_base` read the real Gitea. With Gitea
+  down the retrying reader (`wait::READ_HOLD`) held each such test 300 s and the member audits timed out for everyone. Ten places defaulted to the real
+  server, each with its own literal; the test kit's `TestCommand` clears the environment, so nextest's own marker never reached the child.
+- **Fix (ER-14, ER-22, ER-33).** One seam, `ci_server::resolve` (explicit value, then `GITHUB_SERVER_URL`, then the real server), refuses the real server under a
+  test run (`PADDOCK_TEST_RUN`, which `TestCommand` now gives every child, `NEXTEST_RUN_ID`, `RUST_TEST_THREADS` or a `cfg(test)` build), and the same
+  refusal stands in the one curl transport so a clap default cannot bypass it. The shared stand-in is `paddock_testkit::ci_server::url()`. A test that
+  sets no server fails at once with the fix named; a positive control runs the same plan on the stand-in.

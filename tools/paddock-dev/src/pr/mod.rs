@@ -31,7 +31,7 @@ use paddock_cli::{CliError, Exit, Report};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-const SERVER: &str = "https://dev.decryptology.net";
+const SERVER: &str = crate::ci_server::REAL;
 
 /// Where the ledger lives.
 #[derive(Args, Clone)]
