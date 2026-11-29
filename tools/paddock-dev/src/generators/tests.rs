@@ -399,7 +399,10 @@ mod real {
         assert!(f.dir.path().join("slot").is_file(), "the fake heavy ran first");
         let c = calls(&f);
         let want = real.target_dir("apps/dyno/app/src-tauri").unwrap();
-        assert!(want.starts_with(f.builds.join("gen-check")) && want.ends_with("apps-dyno-app-src-tauri"), "{want:?}");
+        assert!(
+            want.starts_with(f.builds.join("gen-check")) && want.ends_with("apps-dyno-app-src-tauri"),
+            "{want:?}"
+        );
         assert!(c.contains("jobs=2"), "{c}");
         // The folder goes in as cargo configuration after the subcommand, and never as the variable sccache would hash.
         assert!(

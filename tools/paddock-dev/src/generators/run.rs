@@ -193,11 +193,19 @@ impl Real {
     /// The worktree's identity in a folder name: its folder name and an FNV-1a hash of its resolved path, so two worktrees (even of
     /// the same name in different places) never share a build folder and one worktree always gets the same one.
     fn worktree_key(&self) -> String {
-        let path = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
-        let hash = path.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        let path = paddock_env::winpath::real(&self.root).unwrap_or_else(|_| self.root.clone());
+        let hash = path
+            .to_string_lossy()
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
         let name: String = path
             .file_name()
-            .map(|n| n.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect())
+            .map(|n| {
+                n.to_string_lossy()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect()
+            })
             .unwrap_or_default();
         format!("{name}-{:08x}", hash & 0xffff_ffff)
     }
@@ -221,7 +229,10 @@ impl Real {
             ));
         }
         let slug: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let dir = base.join("gen-check").join(self.worktree_key()).join(if slug == "-" { "root".to_string() } else { slug });
+        let dir = base
+            .join("gen-check")
+            .join(self.worktree_key())
+            .join(if slug == "-" { "root".to_string() } else { slug });
         if dir.starts_with(&self.root) {
             return Err(format!(
                 "the build folder {} is inside the checkout; point PADDOCK_DEV_TARGET_DIR outside it",
