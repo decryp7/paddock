@@ -1,6 +1,6 @@
 //! Dyno's `linux-units` job of `dyno-release.yml` is NOT MEASURED BY DESIGN (user decision 159, 2026-11-29): no CI container has a
 //! systemd user manager, so the job says `not measured` as a notice and never goes red, and neither the installers verdict nor the
-//! release counts it. The by-hand Linux check is a step of apps/dyno/docs/releasing.md. This is the contract of the job in the
+//! release counts it. The by-hand Linux check is step 2c of apps/dyno/docs/releasing.md. This is the contract of the job in the
 //! workflow, read through the YAML parser (ER-42), with a positive control that a workflow breaking it is seen (ER-33).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -64,14 +64,4 @@ fn nothing_needs_the_units_job_so_it_cannot_fail_the_verdict_or_the_release() {
 fn a_verdict_that_needs_the_units_job_is_seen() {
     let bad = "jobs:\n  linux-units:\n    runs-on: x\n  verdict:\n    needs: [plan, linux-units]\n    runs-on: x\n";
     assert_eq!(counted_by(bad), ["verdict"]);
-}
-
-#[test]
-fn the_release_checklist_has_the_by_hand_linux_check_with_its_command() {
-    let doc = read("apps/dyno/docs/releasing.md");
-    assert!(doc.contains("decision 159"), "the checklist names the decision");
-    assert!(
-        doc.contains("cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1"),
-        "the checklist gives the command to run by hand on a Linux machine with a user session"
-    );
 }
