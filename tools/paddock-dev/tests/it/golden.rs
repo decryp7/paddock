@@ -186,6 +186,41 @@ pub(crate) fn fixture_repo() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
+/// Files mode compares HEAD with the working tree and refuses a committed workflow, action or traced script (its reach is read from a
+/// change of its text). A case that names one models a change of it: the file is made dirty with one appended line (created when the
+/// fixture has none) for the plan, and restored when the guard drops.
+pub(crate) struct Touched(Vec<(PathBuf, Option<Vec<u8>>)>);
+
+impl Touched {
+    pub(crate) fn new(root: &Path, files: &[String]) -> Touched {
+        let saved = files
+            .iter()
+            .filter(|f| paddock_dev::plan_gitea::needs_a_commit_range(f))
+            .map(|f| {
+                let path = root.join(f);
+                let before = std::fs::read(&path).ok();
+                let mut after = before.clone().unwrap_or_default();
+                after.extend_from_slice(b"\n");
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, after).unwrap();
+                (path, before)
+            })
+            .collect();
+        Touched(saved)
+    }
+}
+
+impl Drop for Touched {
+    fn drop(&mut self) {
+        for (path, before) in self.0.drain(..) {
+            match before {
+                Some(bytes) => std::fs::write(path, bytes).unwrap(),
+                None => std::fs::remove_file(path).unwrap(),
+            }
+        }
+    }
+}
+
 #[test]
 fn graph_recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
     let (_keep, root) = fixture_repo();
@@ -208,7 +243,9 @@ fn graph_recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
         };
         let expected: Value =
             serde_json::from_str(&std::fs::read_to_string(golden_dir().join("expected").join(format!("{name}.json"))).unwrap()).unwrap();
+        let touched = Touched::new(&root, &req.files);
         let got = plan_for(&root, &history, &req);
+        drop(touched);
         if bless() {
             let recorded = match &got {
                 Ok(plan) => plan.clone(),

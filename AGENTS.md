@@ -78,7 +78,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   the `plan` job changed), a shared action or a script of `conformance/ci` or `conformance/release` only the jobs and
   workflows that use it, following scripts that import or name it (imports built at run time are not seen), reusable
   workflows to their callers, and ignoring mentions in comments and README prose; an action nobody uses marks everything.
-  `--files` means working tree against HEAD: a committed change cannot be diffed, so it marks everything. Users that run only
+  `--files` means working tree against HEAD and takes uncommitted files only: a committed workflow, action or traced script cannot be read that way, so it is refused (`<path> is committed; plan it with a base`), never planned as everything; plan committed changes with a base (`./dev plan <base>`), as `./dev check --pre-push` does for a pushed commit or a clean tree. Users that run only
   nightly, on a tag or manually are named as such in `--explain`; the reference apps' browser jobs (`e2e`, `e2e-webkit`) and the
   apps' WebKit legs run only in the nightly, on a `v*` tag and on a manual run with `webkit` (user, 2026-11-24). `./dev plan`
   (`tools/paddock-dev`) narrows the same way and answers the same plan; its golden test compares it with the script.
