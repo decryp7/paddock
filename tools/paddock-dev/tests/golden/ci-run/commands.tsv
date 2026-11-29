@@ -86,7 +86,6 @@ job	conformance			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.eve
 job	conformance			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "conformance (checks, release scripts)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	conformance			*) continue
 job	conformance			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
-job	conformance			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
 job	conformance			*[!0-9]*) TOTAL=40
 job	conformance			*[!0-9]*) TOTAL=60
 job	conformance			./dev check test-features
@@ -117,9 +116,6 @@ job	conformance			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner 
 job	conformance			LANE="${PADDOCK_CI_SLOT:-}"
 job	conformance			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
 job	conformance			LANE_ERR="$(mktemp)"
-job	conformance			Linux-aarch64
-job	conformance			Linux-arm64) T=aarch64-unknown-linux-musl
-job	conformance			Linux-x86_64)            T=x86_64-unknown-linux-musl
 job	conformance			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	conformance			NAME="sccache-v$VERSION-$T"
 job	conformance			P="$(cygpath -m "$P")"
@@ -145,6 +141,10 @@ job	conformance			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f
 job	conformance			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
 job	conformance			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
 job	conformance			SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec
+job	conformance			T=aarch64-apple-darwin
+job	conformance			T=aarch64-unknown-linux-musl
+job	conformance			T=x86_64-pc-windows-msvc
+job	conformance			T=x86_64-unknown-linux-musl
 job	conformance			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	conformance			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	conformance			TOOLCHAIN=${TOOLCHAIN:-stable
@@ -153,7 +153,6 @@ job	conformance			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	conformance			UP=""
 job	conformance			UP=1
 job	conformance			VERSION=0.20.1
-job	conformance			Windows-x86_64)          T=x86_64-pc-windows-msvc
 job	conformance			bash "conformance/ci/dev-tool-cache.sh" key
 job	conformance			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	conformance			bash "conformance/ci/dev-tool-cache.sh" probe
@@ -197,6 +196,7 @@ job	conformance			echo "::notice::sccache-backend s3 is not used by this shell p
 job	conformance			echo "::warning::could not download sccache $VERSION; building without the compile cache."
 job	conformance			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	conformance			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
+job	conformance			echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
 job	conformance			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	conformance			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
 job	conformance			echo "::warning::sccache: cannot write its config $CONF; the client keeps its 10 s start wait."
@@ -243,7 +243,6 @@ job	conformance			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --ins
 job	conformance			iso="conformance/ci/job-isolation.sh"
 job	conformance			kit="$(bash "conformance/ci/kit.sh" which)"
 job	conformance			local
-job	conformance			macOS-arm64)             T=aarch64-apple-darwin
 job	conformance			missing=0
 job	conformance			missing=1
 job	conformance			mkdir -p "$DEST"
@@ -278,7 +277,6 @@ job	crates			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.in
 job	crates			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	crates			*) continue
 job	crates			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
-job	crates			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
 job	crates			*[!0-9]*) TOTAL=40
 job	crates			*[!0-9]*) TOTAL=60
 job	crates			./dev locks guard
@@ -307,9 +305,6 @@ job	crates			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUN
 job	crates			LANE="${PADDOCK_CI_SLOT:-}"
 job	crates			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
 job	crates			LANE_ERR="$(mktemp)"
-job	crates			Linux-aarch64
-job	crates			Linux-arm64) T=aarch64-unknown-linux-musl
-job	crates			Linux-x86_64)            T=x86_64-unknown-linux-musl
 job	crates			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	crates			NAME="sccache-v$VERSION-$T"
 job	crates			P="$(cygpath -m "$P")"
@@ -335,6 +330,10 @@ job	crates			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f223
 job	crates			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
 job	crates			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
 job	crates			SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec
+job	crates			T=aarch64-apple-darwin
+job	crates			T=aarch64-unknown-linux-musl
+job	crates			T=x86_64-pc-windows-msvc
+job	crates			T=x86_64-unknown-linux-musl
 job	crates			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	crates			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	crates			TOOLCHAIN=${TOOLCHAIN:-stable
@@ -343,7 +342,6 @@ job	crates			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	crates			UP=""
 job	crates			UP=1
 job	crates			VERSION=0.20.1
-job	crates			Windows-x86_64)          T=x86_64-pc-windows-msvc
 job	crates			bash "conformance/ci/dev-tool-cache.sh" key
 job	crates			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	crates			bash "conformance/ci/dev-tool-cache.sh" probe
@@ -386,6 +384,7 @@ job	crates			echo "::notice::sccache-backend s3 is not used by this shell path (
 job	crates			echo "::warning::could not download sccache $VERSION; building without the compile cache."
 job	crates			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	crates			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
+job	crates			echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
 job	crates			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	crates			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
 job	crates			echo "::warning::sccache: cannot write its config $CONF; the client keeps its 10 s start wait."
@@ -432,7 +431,6 @@ job	crates			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installe
 job	crates			iso="conformance/ci/job-isolation.sh"
 job	crates			kit="$(bash "conformance/ci/kit.sh" which)"
 job	crates			local
-job	crates			macOS-arm64)             T=aarch64-apple-darwin
 job	crates			missing=0
 job	crates			missing=1
 job	crates			mkdir -p "$DEST"
@@ -474,7 +472,6 @@ job	e2e			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --jo
 job	e2e			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "reference apps (shard 2/2)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	e2e			*) continue
 job	e2e			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
-job	e2e			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
 job	e2e			*[!0-9]*) TOTAL=40
 job	e2e			*[!0-9]*) TOTAL=60
 job	e2e			BACKEND=local
@@ -502,9 +499,6 @@ job	e2e			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER
 job	e2e			LANE="${PADDOCK_CI_SLOT:-}"
 job	e2e			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
 job	e2e			LANE_ERR="$(mktemp)"
-job	e2e			Linux-aarch64
-job	e2e			Linux-arm64) T=aarch64-unknown-linux-musl
-job	e2e			Linux-x86_64)            T=x86_64-unknown-linux-musl
 job	e2e			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	e2e			NAME="sccache-v$VERSION-$T"
 job	e2e			P="$(cygpath -m "$P")"
@@ -530,6 +524,10 @@ job	e2e			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
 job	e2e			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
 job	e2e			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
 job	e2e			SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec
+job	e2e			T=aarch64-apple-darwin
+job	e2e			T=aarch64-unknown-linux-musl
+job	e2e			T=x86_64-pc-windows-msvc
+job	e2e			T=x86_64-unknown-linux-musl
 job	e2e			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	e2e			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	e2e			TOOLCHAIN=${TOOLCHAIN:-stable
@@ -538,7 +536,6 @@ job	e2e			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	e2e			UP=""
 job	e2e			UP=1
 job	e2e			VERSION=0.20.1
-job	e2e			Windows-x86_64)          T=x86_64-pc-windows-msvc
 job	e2e			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
 job	e2e			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
 job	e2e			bash "conformance/ci/dev-tool-cache.sh" key
@@ -587,6 +584,7 @@ job	e2e			echo "::notice::sccache-backend s3 is not used by this shell path (a r
 job	e2e			echo "::warning::could not download sccache $VERSION; building without the compile cache."
 job	e2e			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	e2e			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
+job	e2e			echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
 job	e2e			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	e2e			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
 job	e2e			echo "::warning::sccache: cannot write its config $CONF; the client keeps its 10 s start wait."
@@ -634,7 +632,6 @@ job	e2e			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2
 job	e2e			iso="conformance/ci/job-isolation.sh"
 job	e2e			kit="$(bash "conformance/ci/kit.sh" which)"
 job	e2e			local
-job	e2e			macOS-arm64)             T=aarch64-apple-darwin
 job	e2e			missing=0
 job	e2e			missing=1
 job	e2e			mkdir -p "$DEST"
@@ -673,7 +670,6 @@ job	tools			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inp
 job	tools			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "tools and shared scripts" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	tools			*) continue
 job	tools			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
-job	tools			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
 job	tools			*[!0-9]*) TOTAL=40
 job	tools			*[!0-9]*) TOTAL=60
 job	tools			BACKEND=local
@@ -701,9 +697,6 @@ job	tools			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNN
 job	tools			LANE="${PADDOCK_CI_SLOT:-}"
 job	tools			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
 job	tools			LANE_ERR="$(mktemp)"
-job	tools			Linux-aarch64
-job	tools			Linux-arm64) T=aarch64-unknown-linux-musl
-job	tools			Linux-x86_64)            T=x86_64-unknown-linux-musl
 job	tools			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	tools			NAME="sccache-v$VERSION-$T"
 job	tools			P="$(cygpath -m "$P")"
@@ -729,6 +722,10 @@ job	tools			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
 job	tools			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
 job	tools			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
 job	tools			SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec
+job	tools			T=aarch64-apple-darwin
+job	tools			T=aarch64-unknown-linux-musl
+job	tools			T=x86_64-pc-windows-msvc
+job	tools			T=x86_64-unknown-linux-musl
 job	tools			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	tools			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	tools			TOOLCHAIN=${TOOLCHAIN:-stable
@@ -737,7 +734,6 @@ job	tools			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	tools			UP=""
 job	tools			UP=1
 job	tools			VERSION=0.20.1
-job	tools			Windows-x86_64)          T=x86_64-pc-windows-msvc
 job	tools			bash "conformance/ci/dev-tool-cache.sh" key
 job	tools			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	tools			bash "conformance/ci/dev-tool-cache.sh" probe
@@ -786,6 +782,7 @@ job	tools			echo "::notice::the CI image has no draw.io yet (it comes with the n
 job	tools			echo "::warning::could not download sccache $VERSION; building without the compile cache."
 job	tools			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	tools			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
+job	tools			echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
 job	tools			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	tools			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
 job	tools			echo "::warning::sccache: cannot write its config $CONF; the client keeps its 10 s start wait."
@@ -833,7 +830,6 @@ job	tools			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed
 job	tools			iso="conformance/ci/job-isolation.sh"
 job	tools			kit="$(bash "conformance/ci/kit.sh" which)"
 job	tools			local
-job	tools			macOS-arm64)             T=aarch64-apple-darwin
 job	tools			missing=0
 job	tools			missing=1
 job	tools			mkdir -p "$DEST"
@@ -872,7 +868,6 @@ job	ui			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs
 job	ui			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	ui			*) continue
 job	ui			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
-job	ui			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
 job	ui			*[!0-9]*) TOTAL=40
 job	ui			*[!0-9]*) TOTAL=60
 job	ui			BACKEND=local
@@ -900,9 +895,6 @@ job	ui			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_
 job	ui			LANE="${PADDOCK_CI_SLOT:-}"
 job	ui			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
 job	ui			LANE_ERR="$(mktemp)"
-job	ui			Linux-aarch64
-job	ui			Linux-arm64) T=aarch64-unknown-linux-musl
-job	ui			Linux-x86_64)            T=x86_64-unknown-linux-musl
 job	ui			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	ui			NAME="sccache-v$VERSION-$T"
 job	ui			P="$(cygpath -m "$P")"
@@ -928,6 +920,10 @@ job	ui			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
 job	ui			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
 job	ui			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
 job	ui			SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec
+job	ui			T=aarch64-apple-darwin
+job	ui			T=aarch64-unknown-linux-musl
+job	ui			T=x86_64-pc-windows-msvc
+job	ui			T=x86_64-unknown-linux-musl
 job	ui			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	ui			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	ui			TOOLCHAIN=${TOOLCHAIN:-stable
@@ -936,7 +932,6 @@ job	ui			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	ui			UP=""
 job	ui			UP=1
 job	ui			VERSION=0.20.1
-job	ui			Windows-x86_64)          T=x86_64-pc-windows-msvc
 job	ui			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
 job	ui			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
 job	ui			bash "conformance/ci/dev-tool-cache.sh" key
@@ -984,6 +979,7 @@ job	ui			echo "::notice::sccache-backend s3 is not used by this shell path (a re
 job	ui			echo "::warning::could not download sccache $VERSION; building without the compile cache."
 job	ui			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	ui			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
+job	ui			echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
 job	ui			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	ui			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
 job	ui			echo "::warning::sccache: cannot write its config $CONF; the client keeps its 10 s start wait."
@@ -1031,7 +1027,6 @@ job	ui			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>
 job	ui			iso="conformance/ci/job-isolation.sh"
 job	ui			kit="$(bash "conformance/ci/kit.sh" which)"
 job	ui			local
-job	ui			macOS-arm64)             T=aarch64-apple-darwin
 job	ui			missing=0
 job	ui			missing=1
 job	ui			mkdir -p "$DEST"
