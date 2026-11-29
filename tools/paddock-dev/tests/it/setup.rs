@@ -157,7 +157,7 @@ fn what_the_file_already_holds_is_kept() {
     let home = Home::new();
     std::fs::create_dir_all(home.file().parent().unwrap()).unwrap();
     std::fs::write(
-        &home.file(),
+        home.file(),
         "# mine\nexport AWS_ACCESS_KEY_ID=OLDID\nAWS_SECRET_ACCESS_KEY=OLDSECRET\nPADDOCK_SCCACHE_S3_ENDPOINT=http://old.invalid:1\nEXTRA=kept value\n",
     )
     .unwrap();
@@ -287,18 +287,14 @@ fn an_unreadable_api_is_a_clear_error_and_nothing_is_written() {
     // A token the server refuses.
     let mut m = Fake::new(g.url());
     m.token = "wrong".into();
-    let e = run(&home.opts(false), &home.env(), &mut m)
-        .err()
-        .expect("a refused token is an error");
+    let e = run(&home.opts(false), &home.env(), &mut m).expect_err("a refused token is an error");
     let shown = format!("{} {}", e.message, e.hint);
     assert!(shown.contains("variables") && shown.contains("GITEA_TOKEN"), "{shown}");
     assert!(!shown.contains("wrong") && !shown.contains(TOKEN), "the token was shown: {shown}");
     // A repository the token cannot see (the server answers 404). A server that is down is not tried: the transport retries it for
     // minutes, which is its own tested behaviour (wait.rs), not this command's.
     let none = paddock_testkit::ci_server::serve(TOKEN, &[]);
-    let e = run(&home.opts(false), &home.env(), &mut Fake::new(none.url()))
-        .err()
-        .expect("a 404 is an error");
+    let e = run(&home.opts(false), &home.env(), &mut Fake::new(none.url())).expect_err("a 404 is an error");
     assert!(e.hint.contains("Next step"), "{} / {}", e.message, e.hint);
     assert!(!home.file().exists() && !home.dir.path().join("home").exists());
 }
