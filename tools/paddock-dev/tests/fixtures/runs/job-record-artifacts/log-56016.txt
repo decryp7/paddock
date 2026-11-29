@@ -1,0 +1,24 @@
+2026-11-29T16:42:34.8077855Z Job: crate
+2026-11-29T16:43:47.5518992Z [32;1m    Starting[0m [1m1117[0m tests across [1m28[0m binaries
+2026-11-29T16:44:09.2145652Z [32;1m     Summary[0m [  21.663s] [1m1117[0m tests run: [1m1117[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T16:44:15.8455007Z [32;1m    Starting[0m [1m147[0m tests across [1m4[0m binaries
+2026-11-29T16:44:21.8606945Z [32;1m     Summary[0m [   6.015s] [1m147[0m tests run: [1m147[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T16:44:24.0604164Z [32;1m    Starting[0m [1m199[0m tests across [1m7[0m binaries
+2026-11-29T16:44:25.6000894Z [32;1m     Summary[0m [   1.540s] [1m199[0m tests run: [1m199[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T16:44:27.5926104Z [32;1m    Starting[0m [1m119[0m tests across [1m2[0m binaries
+2026-11-29T16:44:29.2970493Z [32;1m     Summary[0m [   1.705s] [1m119[0m tests run: [1m119[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T16:44:31.9337279Z [32;1m    Starting[0m [1m124[0m tests across [1m2[0m binaries
+2026-11-29T16:44:32.0828970Z [32;1m     Summary[0m [   0.149s] [1m124[0m tests run: [1m124[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T16:44:34.8174092Z Success - Post ./.gitea/actions/job-record
+2026-11-29T16:44:34.8572681Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T16:44:34.8901296Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T16:44:34.9188083Z Success - Post ./.gitea/actions/host-tools
+2026-11-29T16:44:34.9570245Z Success - Post ./dev tool cache
+2026-11-29T16:44:34.9826564Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T16:44:35.0133859Z Success - Post ./.gitea/actions/build-folder
+2026-11-29T16:44:35.0489505Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T16:44:35.0832381Z Success - Post ./dev tool cache
+2026-11-29T16:44:35.1105942Z Success - Post ./.gitea/actions/build-jobs
+2026-11-29T16:44:35.3291829Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T16:44:35.9899074Z Cleaning up container for job crate (ubuntu-latest, 1/3)
+2026-11-29T16:44:37.3938783Z Job succeeded

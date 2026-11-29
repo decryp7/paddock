@@ -1,5 +1,5 @@
 name: job-record
-description: "The job's own result record (user decision 172, 2026-11-29): the last step of every graded job of ci.yml, `if: always()`. `./dev ci job-record write` writes a small record (the job's name, the run and attempt, `job.status`, the steps that have an `id` with their outcome, the time) and the pinned v4 upload fork publishes it as the artifact `job-record-<job>-a<attempt>`, as the plan job's `plan-record` is. The verdict, landing and trial readers read it when the server marks a job failed but its log is missing, or its log and its step records show every step passed: a record that shows success proves a lost report, a record with a failing step is red, and a missing record stays not measured (ER-33). It never fails the job: a record that cannot be written is one `::warning::` and the readers say not measured. The caller passes its own context as inputs (a composite action sees none of it): `job-name` is the job's `name:` copied exactly (a test, `ci_job_model`, keeps them equal), `status` is the job's status (`cancelled` when the run was cancelled), `steps` is the workflow's steps context as JSON; ci.yml's record steps show both expressions."
+description: "The job's own result record (user decision 172, 2026-11-29): the last step of every graded job of ci.yml, `if: always()`. `./dev ci job-record write` writes a small record (the job's name, the run and attempt, `job.status`, every step by its number with its outcome, the time) and the pinned v4 upload fork publishes it as the artifact `job-record-<job>-a<attempt>`, as the plan job's `plan-record` is. The verdict, landing and trial readers read it when the server marks a job failed but its log is missing, or its log and its step records show every step passed: a record that shows success proves a lost report, a record with a failing step is red, and a missing record stays not measured (ER-33). It never fails the job: a record that cannot be written is one `::warning::` and the readers say not measured. The caller passes its own context as inputs (a composite action sees none of it): `job-name` is the job's `name:` copied exactly (a test, `ci_job_model`, keeps them equal), `status` is the job's status (`cancelled` when the run was cancelled), `steps` is the workflow's steps context as JSON; ci.yml's record steps show both expressions."
 inputs:
   job-name:
     description: "The job's display name: its `name:` in the workflow, matrix values filled in."
@@ -8,7 +8,7 @@ inputs:
     description: "The job's status when this step runs: `cancelled` when the run was cancelled, else the job status."
     required: true
   steps:
-    description: "The workflow's steps context as JSON (the steps that have an id, with their outcomes)."
+    description: "The workflow's steps context as JSON (every step by its number, with its outcome)."
     default: "{}"
 runs:
   using: composite

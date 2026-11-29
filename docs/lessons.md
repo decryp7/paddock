@@ -4681,7 +4681,8 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   lost report (a `::notice::` line), a failing step is red, a missing or unreadable record stays not measured, and a log that shows a failure is never
   overridden. A test (`ci_job_model`, `tests/it/job_model.rs`) fails when a graded job lacks the step or its `job-name` drifts from its `name:`. Replay shapes
   `lost-report-ui-failed` and `lost-log-quick-failed` (9501, 9502), `lost-log-record-all-passed` and `lost-log-record-step-failed` (synthetic).
-  The step list holds only steps with an `id` (the workflow context holds no other); `job.status` is the job's own aggregate of every step.
+  The runner's `steps` context lists every step by its number (trial run 9516: `0`, `1`, `10`, ... with their outcomes), so the record holds all of them; a skipped step
+  ran nothing and counts as no failure; `job.status` is the job's own aggregate.
 
 ## Files moved and the path registers still named the old path (2026-11-28, feat/moved-path-check, C183)
 - **What happened.** During the paddock-dev split, files moved twice and registers keyed by path kept the old path: conformance's `mention` lines and

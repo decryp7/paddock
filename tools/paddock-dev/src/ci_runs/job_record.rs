@@ -1,7 +1,7 @@
 //! The job result record (user decision 172, 2026-11-29): a backstop for a d-gtr9 job whose work finished but whose result or log was
 //! lost (run 9501's `ui`: every step green, marked failed after its log ended; run 9502's `quick checks`: every step failed in one
 //! second and the server had no log). Every graded job of ci.yml ends with the `job-record` action (`if: always()`), which writes a
-//! small record of the job (name, run, attempt, the job's status, the steps that have an `id`, the end time) and uploads it as the
+//! small record of the job (name, run, attempt, the job's status, every step by its number with its outcome, the end time) and uploads it as the
 //! artifact [`artifact_name`] through the pinned v4 fork the plan job's `plan-record` uses (docs/research/2026-11-ci-artifacts-v4.md).
 //!
 //! The readers ([`super::verdict`], [`super::green`], the trial reader) ask [`lost_report`] for a failed job whose log is missing or
@@ -53,7 +53,7 @@ pub struct JobRecord {
     pub attempt: u64,
     /// `job.status` when the record step ran: `success` while no earlier step failed.
     pub status: String,
-    /// The steps that have an `id`, in file order.
+    /// Every step by its number (the runner's `steps` context), with its outcome.
     pub steps: Vec<StepResult>,
     /// When the record was written, RFC 3339 UTC.
     pub ended: String,
@@ -175,7 +175,7 @@ pub fn artifact_name(job: &str, attempt: u64) -> String {
     format!("{ARTIFACT_PREFIX}-{}-a{attempt}", slug.trim_end_matches('-'))
 }
 
-/// The steps of the workflow's `steps` context (`toJSON(steps)`): the steps that have an `id`, with their `outcome`.
+/// The steps of the workflow's `steps` context (`toJSON(steps)`): each step by its id or number, with its `outcome`.
 pub fn steps_of(json_text: &str) -> Result<Vec<StepResult>, String> {
     let v: Value = serde_json::from_str(json_text).map_err(|e| format!("the steps context is not JSON: {e}"))?;
     if v.is_null() {
