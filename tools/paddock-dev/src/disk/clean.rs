@@ -3,7 +3,8 @@
 //! Dry run is the default; only `--apply` removes. The state is worked out again right before each removal, never taken from
 //! the index. Worktrees go through `git worktree remove` (no force: git itself refuses a locked or modified one); other
 //! folders are removed only when they carry an owner record and lie under a configured root. Orphans, unsaved and live folders,
-//! CI slot folders, user folders, runners, sccache, VMs and Docker (none of which carry a record) are never touched.
+//! CI slot folders, user folders, runners, sccache, VMs and Docker (none of which carry a record) are never touched. The one exception is
+//! an orphan build output (user decision 168): [`super::orphan`].
 
 use super::config::{CommonArgs, Settings, gib};
 use super::index::Index;
@@ -83,6 +84,42 @@ pub fn run_with(
         // The clock and the processes are read again for every folder: a long clean must not judge by what it saw minutes ago.
         let ctx = context(&s, crate::worktree::note::now_secs());
         let state = inspect(&f.path, f.record.as_ref(), &ctx).state;
+        // An orphan build output (no owner record, cargo or node markers, idle seven days, open in no process): user decision 168.
+        if f.record.is_none() && f.record_error.is_none() {
+            let now = crate::worktree::note::now_secs();
+            if super::orphan::judge(&f.path, &s.roots, now, &crate::worktree::procs::open_paths).is_err() {
+                continue;
+            }
+            let p = f.path.display().to_string();
+            let bytes = cached
+                .remove(&p)
+                .map(|r| r.bytes)
+                .unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes);
+            if !a.apply {
+                text.push_str(&format!("would remove {p} ({}, orphan build output, idle 7+ days)\n", gib(bytes)));
+                removed.push(json!({"path": p, "bytes": bytes, "state": "orphan", "kind": "orphan-build", "owner": "", "dry_run": true}));
+                total += bytes;
+                continue;
+            }
+            before_remove(&f.path);
+            match super::orphan::remove(&f.path, &s.roots, crate::worktree::note::now_secs()) {
+                Ok(()) => {
+                    note(&format!(
+                        "disk clean: removed {p} ({}, orphan build output, idle 7+ days)",
+                        gib(bytes)
+                    ));
+                    text.push_str(&format!("removed {p} ({}, orphan build output, idle 7+ days)\n", gib(bytes)));
+                    removed.push(json!({"path": p, "bytes": bytes, "state": "orphan", "kind": "orphan-build", "owner": ""}));
+                    total += bytes;
+                }
+                Err(why) => {
+                    note(&format!("disk clean: kept {p} ({why})"));
+                    text.push_str(&format!("keep {p} ({why})\n"));
+                    kept.push(json!({"path": p, "reason": why}));
+                }
+            }
+            continue;
+        }
         if let Some(why) = refusal(&f, state) {
             // Orphans and non-reclaimable states are the bulk: only the reclaimable-but-refused ones are worth a line.
             if state.reclaimable() {
@@ -148,6 +185,36 @@ pub fn run_with(
         removed.len(),
         gib(total)
     ));
+    // ER-24: the disk stays under 70% full. Said after a real clean (a dry run changes nothing), with the next step when it is not.
+    if a.apply
+        && let Some(root) = s.roots.iter().find(|r| r.is_dir())
+    {
+        let df = env("PADDOCK_DF").filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
+        match super::check::used_percent(root, &df) {
+            Ok(p) if p > super::check::TARGET_USED_PERCENT => {
+                let line = format!(
+                    "::warning::disk clean: {} is {p}% used, above the {}% target (ER-24). Next step: `./dev disk report` shows the largest folders; drop merged worktrees and unused apps' build folders.",
+                    root.display(),
+                    super::check::TARGET_USED_PERCENT
+                );
+                note(&line);
+                text.push_str(&format!("{line}\n"));
+            }
+            Ok(p) => text.push_str(&format!(
+                "disk: {p}% used on {} (target under {}%)\n",
+                root.display(),
+                super::check::TARGET_USED_PERCENT
+            )),
+            Err(why) => {
+                let line = format!(
+                    "::warning::disk clean: how full {} is was not measured ({why}); the 70% target is not checked",
+                    root.display()
+                );
+                note(&line);
+                text.push_str(&format!("{line}\n"));
+            }
+        }
+    }
     if a.apply {
         let (index, _) = Index::open_or_recover(&index_path, crate::worktree::note::now_secs());
         if let Some(mut i) = index {
@@ -274,6 +341,60 @@ mod tests {
             "{logged:?}"
         );
         assert_eq!(r.data["removed"].as_array().unwrap().len(), 1);
+    }
+
+    /// An unrecorded cargo target whose newest entry is `days` old, under the setup's root.
+    fn orphan_target(root: &Path, name: &str, days: u64) -> std::path::PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(dir.join("debug/deps")).unwrap();
+        std::fs::write(dir.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
+        std::fs::write(dir.join("debug/deps/lib.rlib"), vec![0u8; 10_000]).unwrap();
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400 + 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("debug/deps/lib.rlib"))
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("CACHEDIR.TAG"))
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+        for d in [dir.join("debug/deps"), dir.join("debug"), dir.clone()] {
+            crate::disk::test_support::set_folder_time(&d, t);
+        }
+        dir
+    }
+
+    /// User decision 168: an orphan build output idle for seven days goes with `--apply`; a younger one and one without markers stay.
+    #[cfg(not(windows))]
+    #[test]
+    fn apply_removes_an_old_orphan_build_output_and_keeps_a_young_one_and_one_without_markers() {
+        let (d, mut a) = setup();
+        let root = d.path().join("dev-targets");
+        let old = orphan_target(&root, "old-target", 8);
+        let young = orphan_target(&root, "young-target", 6);
+        let mut dry = a.clone();
+        dry.apply = false;
+        let r = run(&dry, &|_| None, &mut |_| {}).unwrap();
+        assert!(
+            r.text.contains("would remove") && r.text.contains("old-target") && !r.text.contains("young-target"),
+            "{}",
+            r.text
+        );
+        assert!(old.is_dir(), "a dry run removes nothing");
+        a.apply = true;
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(!old.exists(), "{}", r.text);
+        assert!(young.is_dir(), "six days is too young");
+        assert!(root.join("stale-orphan").is_dir(), "no markers: kept");
+        assert!(
+            r.data["removed"].as_array().unwrap().iter().any(|e| e["kind"] == "orphan-build"),
+            "{}",
+            r.data
+        );
     }
 
     /// ER-51, one clean-up: `disk clean` also sweeps the temp folder the environment names (`disk temp`), dry run and apply alike, and
