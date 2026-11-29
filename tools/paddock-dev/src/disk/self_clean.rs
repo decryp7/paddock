@@ -266,7 +266,7 @@ fn warn_once(o: Outcome) -> Outcome {
 
 #[cfg(unix)]
 fn spawn_clean(root: &Path, log: &Path, why: &Why) -> Result<u32, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("this program's own path is unknown: {e}"))?;
+    let exe = crate::tool_cache::self_exe().map_err(|e| format!("this program's own path is unknown: {e}"))?;
     let out = std::fs::File::create(log).map_err(|e| format!("the log {} cannot be written: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| format!("the log cannot be shared: {e}"))?;
     use std::io::Write as _;
@@ -599,7 +599,7 @@ mod tests {
     #[test]
     fn the_start_never_waits_for_the_clean() {
         let started = std::time::Instant::now();
-        let mut cmd = std::process::Command::new("sleep");
+        let mut cmd = paddock_proc::command("sleep");
         cmd.arg("20");
         let mut child = start_detached(&mut cmd).unwrap();
         assert!(
