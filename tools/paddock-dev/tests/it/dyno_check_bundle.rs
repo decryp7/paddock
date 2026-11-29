@@ -1,6 +1,9 @@
 //! The agent-launch step of Dyno's `check-bundle.sh` (`--launch-view <agent>`), run as the script runs it against a stand-in
 //! `launchctl` (nothing real is started, ER-14). Nightly 9103: the Dyno bundle job failed there because the CI Mac is a
 //! LaunchDaemon with no login session (ADR 0120, ER-60); without a session the step is NOT MEASURED, never a failure and never a pass.
+//! Run 9420: the user was logged in at the console, so `launchctl print gui/<uid>` succeeded (anyone may query a domain), yet the
+//! daemon's own `launchctl submit` (a legacy subcommand: it targets the caller's bootstrap) failed with no output. The probe is
+//! the caller's own context, `launchctl managername` (`Aqua` only in a GUI login session), not whether some gui domain exists.
 // windows-twin: none: it runs a bash script that checks a macOS bundle, with Unix paths and PATH with `:`
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -26,14 +29,30 @@ struct Seen {
     submits: usize,
 }
 
-/// One run of `check-bundle.sh --launch-view` with a stand-in `launchctl` (and `sw_vers`, 15.1) first on the PATH. `session`: whether
-/// `launchctl print gui/<uid>` finds a user session.
-fn run(session: bool, submit: Submit) -> Seen {
+/// The caller's launchd context as the stand-in `launchctl` reports it.
+#[derive(Clone, Copy)]
+enum Context {
+    /// In the user's GUI login session: `managername` is `Aqua`, `print gui/<uid>` succeeds.
+    LoginSession,
+    /// A LaunchDaemon (the CI runner, ADR 0120) while nobody is logged in: `managername` is `System`, `print gui/<uid>` fails.
+    DaemonNobodyLoggedIn,
+    /// A LaunchDaemon while the user is logged in at the console: `print gui/<uid>` succeeds, but `managername` is `System`
+    /// (run 9420).
+    DaemonUserAtConsole,
+}
+
+/// One run of `check-bundle.sh --launch-view` with a stand-in `launchctl` (and `sw_vers`, 15.1) first on the PATH.
+fn run(context: Context, submit: Submit) -> Seen {
     let dir = tempfile::Builder::new().prefix("paddock-cb-").tempdir().unwrap();
     let root = paddock_env::winpath::real(dir.path()).unwrap();
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let print = Actions::new().exit(if session { 0 } else { 1 });
+    let (gui_domain, manager) = match context {
+        Context::LoginSession => (true, "Aqua"),
+        Context::DaemonNobodyLoggedIn => (false, "System"),
+        Context::DaemonUserAtConsole => (true, "System"),
+    };
+    let print = Actions::new().exit(if gui_domain { 0 } else { 1 });
     let submit_actions = match submit {
         // `submit -l <label> -o <view> -e <err> -- <agent> view`: the fifth argument is the view's file.
         Submit::Writes(line) => Actions::new().writes_with("{arg:5}", &format!("{line}\n")),
@@ -42,6 +61,10 @@ fn run(session: bool, submit: Submit) -> Seen {
     let launchctl = StandIn::new(&bin, "launchctl")
         .records_args()
         .when(&Case::new().args_start_with(&["print"]), print)
+        .when(
+            &Case::new().args_start_with(&["managername"]),
+            Actions::new().stdout(&format!("{manager}\n")),
+        )
         .when(&Case::new().args_start_with(&["submit"]), submit_actions)
         .install()
         .unwrap();
@@ -72,7 +95,7 @@ const GOOD: &str = "identifier=net.decryptology.dyno.agent announced=3 sent=3 cu
 
 #[test]
 fn without_a_login_session_the_step_says_not_measured_starts_nothing_and_is_neither_pass_nor_failure() {
-    let r = run(false, Submit::Writes(GOOD));
+    let r = run(Context::DaemonNobodyLoggedIn, Submit::Writes(GOOD));
     assert_eq!(r.code, 0, "{}", r.out);
     assert!(
         r.out.contains("::warning::") && r.out.contains("NOT MEASURED") && r.out.contains("no login session") && r.out.contains("ER-60"),
@@ -89,7 +112,7 @@ fn without_a_login_session_the_step_says_not_measured_starts_nothing_and_is_neit
 
 #[test]
 fn with_a_login_session_the_agent_view_is_measured_and_its_line_printed() {
-    let r = run(true, Submit::Writes(GOOD));
+    let r = run(Context::LoginSession, Submit::Writes(GOOD));
     assert_eq!(r.code, 0, "{}", r.out);
     assert_eq!(r.submits, 1);
     assert!(
@@ -103,7 +126,7 @@ fn with_a_login_session_the_agent_view_is_measured_and_its_line_printed() {
 
 #[test]
 fn a_failing_launchctl_submit_fails_the_check_and_prints_what_launchctl_said() {
-    let r = run(true, Submit::Fails("Bad request: Could not find service"));
+    let r = run(Context::LoginSession, Submit::Fails("Bad request: Could not find service"));
     assert_ne!(r.code, 0, "{}", r.out);
     assert!(
         r.out
@@ -116,9 +139,23 @@ fn a_failing_launchctl_submit_fails_the_check_and_prints_what_launchctl_said() {
 #[test]
 fn a_view_that_is_not_dynos_own_identifier_fails_the_check() {
     let r = run(
-        true,
+        Context::LoginSession,
         Submit::Writes("identifier=com.example.other announced=1 sent=1 cut_down=false"),
     );
     assert_ne!(r.code, 0, "{}", r.out);
     assert!(r.out.contains("code-signing identifier is not net.decryptology.dyno."), "{}", r.out);
+}
+
+#[test]
+fn a_daemon_caller_is_not_measured_even_when_the_user_is_logged_in_at_the_console() {
+    // Run 9420: `print gui/<uid>` found the console user's domain, the daemon's submit then failed with no output.
+    let r = run(Context::DaemonUserAtConsole, Submit::Fails(""));
+    assert_eq!(r.code, 0, "{}", r.out);
+    assert!(
+        r.out.contains("::warning::") && r.out.contains("NOT MEASURED") && r.out.contains("ER-60"),
+        "{}",
+        r.out
+    );
+    assert_eq!(r.submits, 0, "launchctl submit must not be called from a daemon's context");
+    assert!(!r.out.contains("::error::"), "{}", r.out);
 }

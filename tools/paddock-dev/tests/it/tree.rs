@@ -292,7 +292,7 @@ fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_the
     assert_eq!(names(&run(&["icons/tools/build.mjs"])["apps"]), apps());
     assert_eq!(names(&run(&["conformance/src/checks/C03-icons.mjs"])["apps"]), apps());
     assert_eq!(run(&["conformance/test/core.test.mjs"])["apps"], json!([]));
-    let s = run(&["scripts/publish.mjs"]);
+    let s = run(&["scripts/new-app.mjs"]);
     assert_eq!(
         (s["tools"].clone(), s["ui"].clone(), s["crates"].clone()),
         (json!(true), json!(true), json!(false))
@@ -328,7 +328,7 @@ fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_the
 
 #[test]
 fn graph_scripts_mark_tools_and_ui_never_an_app_and_the_rust_inputs_only_the_rust_builds() {
-    for f in ["scripts/publish.mjs", "scripts/new-app.test.mjs"] {
+    for f in ["scripts/new-app.mjs", "scripts/new-app.test.mjs"] {
         let r = run(&[f]);
         assert_eq!(
             (
@@ -732,7 +732,7 @@ fn base_mode_a_committed_change_to_an_imported_helper_marks_the_job_of_the_actio
 }
 
 #[test]
-fn files_mode_an_uncommitted_change_is_narrowed_a_committed_one_marks_everything() {
+fn files_mode_an_uncommitted_change_is_narrowed_a_committed_one_is_refused() {
     let (_keep, root) = scratch();
     put(&root, ".gitea/workflows/ci.yml", &ci_text("node a --only C06"));
     let dirty = plan_in(&root, &request(&[".gitea/workflows/ci.yml"], None));
@@ -741,7 +741,13 @@ fn files_mode_an_uncommitted_change_is_narrowed_a_committed_one_marks_everything
         (json!(false), json!(true), json!(false))
     );
     sh(&root, &["commit", "-q", "-am", "one job"]);
-    assert_eq!(plan_in(&root, &request(&[".gitea/workflows/ci.yml"], None))["all"], true);
+    let refused = plan_for(
+        &root,
+        &GitHistory::new(&root, Duration::from_secs(60)),
+        &request(&[".gitea/workflows/ci.yml"], None),
+    )
+    .expect_err("a committed workflow cannot be read in files mode");
+    assert!(refused.to_string().contains("plan it with a base"), "{refused}");
 }
 
 // ------------------------------------------------------------------------------------- the workflows' contracts

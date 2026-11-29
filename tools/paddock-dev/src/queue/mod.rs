@@ -25,7 +25,7 @@ use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Exit, Report};
 use std::path::PathBuf;
 
-const SERVER: &str = "https://dev.decryptology.net";
+const SERVER: &str = crate::ci_server::REAL;
 
 /// `queue`'s commands.
 #[derive(Subcommand)]

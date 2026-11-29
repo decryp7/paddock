@@ -1673,6 +1673,7 @@ fn a_symlink_into_home_a_relative_path_and_a_tilde_are_refused() {
 
 mod known_commit {
     use super::super::known::{self, Evidence, Lookups};
+    use super::super::train_split::Landing;
     use super::super::{PrePushArgs, command_in, node_env_problem};
     use crate::git::git_text;
     use paddock_cli::Exit;
@@ -1681,6 +1682,7 @@ mod known_commit {
     struct Fake {
         ls: Option<String>,
         ci: Result<u64, String>,
+        landing: Landing,
         asked: std::cell::RefCell<Vec<String>>,
     }
     impl Lookups for Fake {
@@ -1692,11 +1694,16 @@ mod known_commit {
             self.asked.borrow_mut().push(format!("ci {sha}"));
             self.ci.clone()
         }
+        fn landing(&self, sha: &str) -> Landing {
+            self.asked.borrow_mut().push(format!("landing {sha}"));
+            self.landing.clone()
+        }
     }
     fn fake(ls: Option<&str>, ci: Result<u64, &str>) -> Fake {
         Fake {
             ls: ls.map(String::from),
             ci: ci.map_err(String::from),
+            landing: Landing::NotHeld("no landing given to the fake".into()),
             asked: Default::default(),
         }
     }
@@ -1759,7 +1766,7 @@ mod known_commit {
     }
 
     fn push_line(sha: &str) -> String {
-        format!("refs/heads/x {sha} refs/heads/main {}\n", "0".repeat(40))
+        format!("refs/heads/x {sha} refs/heads/feat/x {}\n", "0".repeat(40))
     }
 
     #[test]
@@ -1923,6 +1930,35 @@ mod known_commit {
             log.contains(&two) && log.contains("remote=origin") && log.contains("pass record"),
             "{log}"
         );
+    }
+
+    /// The guard is wired before every gate and every known-commit shortcut: a push to main with a pass record is still refused
+    /// without a landing, and passes (as the known commit) with one; a push to another branch never asks for a landing.
+    #[test]
+    fn a_push_to_main_needs_a_landing_before_the_known_commit_shortcut_applies() {
+        let (_d, r, one, two) = repo();
+        known::write_record(&r, &state(&r), &two, "origin/main", &[], 5, &pass_for(&r, &two)).unwrap();
+        let a = PrePushArgs {
+            root: Some(r.clone()),
+            ..args()
+        };
+        let to_main = format!("refs/heads/x {two} refs/heads/main {one}\n");
+        let run =
+            |l: &Fake, stdin: &str| command_in(&a, &r, stdin, l, crate::local_sccache::Lazy::off(), Some(&super::Fake::default())).unwrap();
+        let mut l = fake(None, Err("x"));
+        let rep = run(&l, &to_main);
+        assert_eq!(rep.exit, Exit::NotMeasured, "{}", rep.text);
+        assert!(
+            rep.text.starts_with("::error::pre-push: refused:") && !rep.text.contains('\n'),
+            "{}",
+            rep.text
+        );
+        let other = run(&l, &push_line(&two));
+        assert_eq!(other.exit, Exit::Ok, "{}", other.text);
+        l.landing = Landing::Landable;
+        let rep = run(&l, &to_main);
+        assert_eq!(rep.exit, Exit::Ok, "{}", rep.text);
+        assert_eq!(rep.data["verdict"], "known_commit");
     }
 
     /// ADR 0089 amendment (rows 3 and 7): the known commit is an outcome that names the commit and tree it stands on, exits 0 and
@@ -2177,6 +2213,9 @@ mod base_choice {
         fn ci_green(&self, _: &str) -> Result<u64, String> {
             Err("no run".into())
         }
+        fn landing(&self, _: &str) -> crate::pre_push::train_split::Landing {
+            crate::pre_push::train_split::Landing::NotHeld("no run".into())
+        }
     }
     /// The remote's branches as `ls-remote` text, from refs/remotes/origin/* of the fixture (the sha each ref points at).
     pub fn live(r: &Path) -> Remote {
@@ -2369,7 +2408,7 @@ mod base_choice {
             cancel_ci_run: None,
             priority: Default::default(),
         };
-        let line = format!("refs/heads/x {two} refs/heads/main {}\n", "0".repeat(40));
+        let line = format!("refs/heads/x {two} refs/heads/feat/x {}\n", "0".repeat(40));
         let got = command_in(
             &args,
             &r,
@@ -3567,6 +3606,46 @@ fn a_given_file_list_has_no_base_and_a_measured_change_has_one() {
     assert_eq!(measured.base.as_deref(), Some(c1.as_str()));
     let (pushed, _, _) = super::discover(&r.root, &c1, &[], std::slice::from_ref(&c2)).unwrap();
     assert_eq!(pushed.base.as_deref(), Some(c1.as_str()));
+}
+
+/// The push's own plan reads COMMITTED changes, so it is asked in base mode (a commit range): files mode compares HEAD with the working
+/// tree, cannot read a committed workflow or traced script, and answered "everything" for any push that touched one (the class of
+/// `fix/overlap-docs-reach`, ER-21). Only a list of files the caller gave, or a person's run with uncommitted files, plans files.
+#[test]
+fn the_pushs_plan_is_asked_from_its_commit_range_never_from_a_committed_file_list() {
+    let r = Repo::new();
+    let c1 = r.commit("a");
+    r.remote("main", &c1);
+    std::fs::create_dir_all(r.root.join(".gitea/workflows")).unwrap();
+    let c2 = r.commit(".gitea/workflows/ci.yml");
+    let change = |files: &[String], pushed: &[String]| super::discover(&r.root, &c1, files, pushed).unwrap().0;
+    let range = |req: &crate::plan::Request| (req.files.clone(), req.base.clone(), req.head.clone());
+
+    let pushed = [c2.clone()];
+    let req = super::plan_request(&r.root, &c1, &[], &pushed, &change(&[], &pushed));
+    assert_eq!(range(&req), (vec![], Some(c1.clone()), c2.clone()), "a pushed commit: its range");
+
+    let req = super::plan_request(&r.root, &c1, &[], &[], &change(&[], &[]));
+    assert_eq!(
+        range(&req),
+        (vec![], Some(c1.clone()), "HEAD".into()),
+        "a person's run on a clean tree: the commits since the base"
+    );
+
+    // Uncommitted files exist: the working tree is part of the change, so its files are planned (and the committed workflow refused).
+    std::fs::write(r.root.join("dirty.txt"), "y\n").unwrap();
+    let c = change(&[], &[]);
+    let req = super::plan_request(&r.root, &c1, &[], &[], &c);
+    assert_eq!(
+        (req.base.clone(), req.files.clone()),
+        (None, c.files.clone()),
+        "a dirty tree: files"
+    );
+    assert!(req.files.contains(&"dirty.txt".to_string()));
+
+    let given = vec!["x.rs".to_string()];
+    let req = super::plan_request(&r.root, &c1, &given, &[], &change(&given, &[]));
+    assert_eq!((req.base, req.files), (None, given), "a list the caller gave stays files");
 }
 
 /// A push that renames or deletes a file measures it (`Change::moved`, git's `-M` through the shared reader): a pushed range, a working
