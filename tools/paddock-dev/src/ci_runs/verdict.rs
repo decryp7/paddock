@@ -24,6 +24,11 @@
 //!   clean-up, yet the job was marked failed (the runner's final report was lost; run 9388's `ui` job). One `::notice::` line names each
 //!   such job. A failing, cancelled, skipped or missing step, a failure line, an unfinished or empty log is red; a log that cannot be
 //!   read is not measured ([`read_earlier`], [`lost_report_proof`]). FLAKY grading is unchanged.
+//! - The job's own result record (user decision 172, 2026-11-29, [`super::job_record`]): a failed job whose log is missing or shows every
+//!   step passed (run 9502's `quick checks`: no log; run 9501's `ui`: a clean log) is read through the artifact its last step uploaded.
+//!   A record whose job status and every recorded step are success is a proven lost report (decision 137's rule, extended), for an
+//!   earlier attempt, for the deciding run and for a trial alike; a record with a failing step is red; a missing, expired or unreadable
+//!   record stays not measured; a log that shows a failure is never overridden by a record.
 //! - One definition of green (ADR 0117 WP-4, [`super::green`]): a full run whose only failures are FLAKY tests of targets the change
 //!   did not touch is [`Verdict::GreenWithFixItems`] (a landing and a push reuse accept it; a tag needs [`Verdict::Green`], exit 5),
 //!   a FLAKY test in a touched target, a test that failed both tries or a failed step that is no test is red, an unreadable test
@@ -42,6 +47,7 @@
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::green::{self, GradedResult, Touched};
+use super::job_record::{self, Lost, steps_proof};
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::plan_since::{COMPLETE_LINE, read_complete, workflow_file};
@@ -117,17 +123,6 @@ fn earlier_failed(o: &JobOutcome) -> bool {
     }
 }
 
-/// Every step of the job's own records ended `success`, and there is at least one.
-fn steps_proof(job: &TimedJob) -> Result<(), String> {
-    if job.steps.is_empty() {
-        return Err("it lists no steps".into());
-    }
-    match job.unpassed_steps.first() {
-        Some(s) => Err(format!("step {s:?} did not pass")),
-        None => Ok(()),
-    }
-}
-
 /// Whether the first attempt's failed `job` is a proven lost report (user decision 137, 2026-11-28): the runner's own record lists
 /// steps and every one of them ended `success`, and `log` (the attempt's own log) shows the job ran to its end with no failure marker,
 /// yet the job was marked failed, so the runner's final report was lost. `Err` says what is missing: anything short of proof blocks.
@@ -170,24 +165,37 @@ pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
                     if j.outcome != JobOutcome::Failed {
                         return was("");
                     }
-                    // The step records settle most cases without a request: the log is fetched only for a job that could be proven.
-                    if let Err(why) = steps_proof(j) {
-                        return was(&format!(" ({why})"));
-                    }
-                    match client.log(j.id) {
-                        Ok(Some(log)) => match lost_report_proof(j, &log) {
+                    let (steps, log) = (steps_proof(j), client.log(j.id));
+                    // The server's own step records and the attempt's own log both say every step passed: decision 137's proof.
+                    if let (Ok(()), Ok(Some(log))) = (&steps, &log) {
+                        match lost_report_proof(j, log) {
                             Ok(()) => accepted.push(format!(
                                 "run {}: job {:?}, attempt {n}: every step passed in its log; report lost",
                                 run.id, j.name
                             )),
                             Err(why) => return was(&format!(" ({why})")),
+                        }
+                        continue;
+                    }
+                    let log = match &log {
+                        Ok(l) => l.as_deref(),
+                        Err(e) => match &steps {
+                            Ok(()) => {
+                                return Earlier::Unknown(format!(
+                                    "attempt {n}: job {:?} was failure and its log cannot be read: {e}",
+                                    j.name
+                                ));
+                            }
+                            Err(why) => return was(&format!(" ({why})")),
                         },
-                        Ok(None) => {
-                            return Earlier::Unknown(format!("attempt {n}: job {:?} was failure and has no log on the server", j.name));
-                        }
-                        Err(e) => {
-                            return Earlier::Unknown(format!("attempt {n}: job {:?} was failure and its log cannot be read: {e}", j.name));
-                        }
+                    };
+                    // The log is missing, or shows every step passed against the server's records (run 9502's `quick checks`): the job's own
+                    // result record decides (user decision 172). A log that shows a failure is red whatever a record says.
+                    match job_record::lost_report(client, run, n, j, log) {
+                        Some(Lost::Proven(note)) => accepted.push(note),
+                        Some(Lost::Failing(why)) => return was(&format!(" ({why})")),
+                        Some(Lost::NotMeasured(why)) => return Earlier::Unknown(format!("attempt {n}: {why}")),
+                        None => return was(&format!(" ({})", steps.err().unwrap_or_else(|| "its log shows a failure".into()))),
                     }
                 }
             }
@@ -498,22 +506,62 @@ fn declared_scope_of_trial(client: &mut Client, run: &RunInfo) -> Trial {
     }
 }
 
+/// A finished trial run that counts as success: no earlier attempt failed for real, and its own declared scope ran.
+fn green_trial(client: &mut Client, run: &RunInfo) -> Trial {
+    match read_earlier(client, run) {
+        Earlier::Clean => declared_scope_of_trial(client, run),
+        Earlier::Failed(why) => Trial::Red {
+            run: run.id,
+            reason: format!("the run is green only after a retry ({why})"),
+        },
+        Earlier::Unknown(why) => Trial::NotMeasured(format!("run {}: {why}", run.id)),
+    }
+}
+
+/// The notice lines of a failed trial run whose every failed job is a proven lost report ([`job_record::lost_report`]); otherwise the
+/// trial's answer: red when a failed job's log or record shows a failure (or the jobs cannot be listed), not measured when the record
+/// is missing or unreadable.
+fn only_lost_reports(client: &mut Client, run: &RunInfo) -> Result<Vec<String>, Trial> {
+    let red = |why: &str| Trial::Red {
+        run: run.id,
+        reason: why.to_string(),
+    };
+    let Ok(Some(jobs)) = client.timed_jobs(run.id) else {
+        return Err(red("a job of the run failed"));
+    };
+    let failed: Vec<&TimedJob> = jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()).collect();
+    if failed.is_empty() {
+        return Err(red("a job of the run failed"));
+    }
+    let mut notes = Vec::new();
+    for j in failed {
+        let Ok(log) = client.log(j.id) else {
+            return Err(red("a job of the run failed"));
+        };
+        match job_record::lost_report(client, run, run.run_attempt.max(1), j, log.as_deref()) {
+            Some(Lost::Proven(note)) => notes.push(note),
+            Some(Lost::Failing(why)) => return Err(red(&format!("a job of the run failed ({why})"))),
+            Some(Lost::NotMeasured(why)) => return Err(Trial::NotMeasured(format!("run {}: {why}", run.id))),
+            None => return Err(red("a job of the run failed")),
+        }
+    }
+    Ok(notes)
+}
+
 fn state_of(client: &mut Client, run: &RunInfo) -> Trial {
     if !run.finished() {
         return Trial::Running { run: run.id };
     }
     match run.conclusion.as_str() {
-        "success" => match read_earlier(client, run) {
-            Earlier::Clean => declared_scope_of_trial(client, run),
-            Earlier::Failed(why) => Trial::Red {
-                run: run.id,
-                reason: format!("the run is green only after a retry ({why})"),
-            },
-            Earlier::Unknown(why) => Trial::NotMeasured(format!("run {}: {why}", run.id)),
-        },
-        "failure" => Trial::Red {
-            run: run.id,
-            reason: "a job of the run failed".into(),
+        "success" => green_trial(client, run),
+        // A run the server marks failed is still green when every failed job is a proven lost report by its own result record (user
+        // decision 172); a failure its log shows, or a record that shows one, is red; no proof is not measured.
+        "failure" => match only_lost_reports(client, run) {
+            Ok(notes) => {
+                notes.iter().for_each(|n| super::green::notice(n));
+                green_trial(client, run)
+            }
+            Err(t) => t,
         },
         other => Trial::NotMeasured(format!(
             "run {} ended {:?}: a cancelled or skipped run proves nothing",
@@ -1006,7 +1054,8 @@ pub fn report_for(v: &Verdict, workflow: &str, sha: &str, live: &dyn LiveRepo, l
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ci_runs::testutil::Fake;
+    use crate::ci_runs::job_record::{JobRecord, StepResult};
+    use crate::ci_runs::testutil::{Fake, serve_record};
     use serde_json::json;
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1401,6 +1450,7 @@ mod tests {
     fn a_run_green_after_a_rerun_of_failed_jobs_is_red_when_an_earlier_attempt_failed() {
         let mut f = server(vec![rerun(main_push(5, "success"), 2)], &[]);
         attempt(&mut f, 5, 1, json!([{"id": 1, "name": "tests", "conclusion": "failure"}]));
+        f.log(1, "Job: tests\nFailure - Main tests\nCleaning up container for job tests\n");
         let v = ask(&mut f);
         assert!(
             matches!(v, Verdict::Red { run: Some(5), ref reason } if reason.contains("rerun")),
@@ -1472,18 +1522,80 @@ mod tests {
 
     #[test]
     fn a_first_attempt_with_a_failing_cancelled_skipped_or_missing_step_still_blocks() {
+        // The attempt's own log shows the failure too (a failure line): a record is never asked for it (user decision 172).
+        let failing_log = "Job: ui\nFailure - Main step 1\nCleaning up container for job ui\n";
         for steps in [&["success", "failure"][..], &["success", "cancelled"], &["success", "skipped"], &[]] {
-            let mut f = rerun_of_ui(failed_job(11, steps), Some(Ok(LOST_LOG)));
+            let mut f = rerun_of_ui(failed_job(11, steps), Some(Ok(failing_log)));
             let v = ask(&mut f);
             assert!(
                 matches!(v, Verdict::Red { run: Some(5), ref reason } if reason.contains("rerun")),
                 "{steps:?}: {v:?}"
             );
             assert!(
-                f.requested().iter().all(|u| !u.contains("/jobs/11/logs")),
-                "no log is read once a step already disproves it"
+                f.requested().iter().all(|u| !u.contains("/artifacts")),
+                "no record is read once the log shows the failure"
             );
         }
+    }
+
+    /// Records of the failed job `ui` of run 5, attempt 1 (user decision 172).
+    fn ui_record(status: &str, steps: &[(&str, &str)]) -> JobRecord {
+        JobRecord {
+            job: "ui".into(),
+            run: 5,
+            attempt: 1,
+            status: status.into(),
+            steps: steps
+                .iter()
+                .map(|(n, o)| StepResult {
+                    name: n.to_string(),
+                    outcome: o.to_string(),
+                })
+                .collect(),
+            ended: "2026-11-29T10:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn a_first_attempt_whose_log_is_lost_is_proven_by_the_jobs_own_record_and_a_record_that_fails_is_red() {
+        // Run 9502's `quick checks`: every step failed in one second and the server had no log. With the job's own record it is a lost report.
+        green::take_notices();
+        let mut f = rerun_of_ui(failed_job(11, &["failure", "failure"]), None);
+        serve_record(&mut f, API, 7, &ui_record("success", &[("build", "success")]));
+        assert_eq!(ask(&mut f), Verdict::Green { run: 5 });
+        let notes = green::take_notices();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("\"ui\"") && n.contains("attempt 1") && n.contains("result record") && n.contains("report lost")),
+            "{notes:?}"
+        );
+        // The record shows a failing step: the rerun hid a failure.
+        let mut f = rerun_of_ui(failed_job(11, &["failure"]), None);
+        serve_record(&mut f, API, 7, &ui_record("success", &[("tests", "failure")]));
+        let v = ask(&mut f);
+        assert!(
+            matches!(&v, Verdict::Red { run: Some(5), reason } if reason.contains("rerun") && reason.contains("tests")),
+            "{v:?}"
+        );
+        // No record, or one that cannot be read: not measured, never a pass (ER-33).
+        let v = ask(&mut rerun_of_ui(failed_job(11, &["failure"]), None));
+        assert!(matches!(&v, Verdict::NotMeasured(w) if w.contains("result record")), "{v:?}");
+        let mut f = rerun_of_ui(failed_job(11, &["failure"]), None);
+        f.error(
+            &format!("{API}/runs/5/artifacts?name=job-record-ui-a1"),
+            "curl exited with 22: error: 500",
+        );
+        assert!(matches!(ask(&mut f), Verdict::NotMeasured(_)));
+        // The server's step records show a failing step and the log ends clean (run 9280's `crates`): the failure is real, a record is not asked.
+        let mut f = rerun_of_ui(failed_job(11, &["success", "failure"]), Some(Ok(LOST_LOG)));
+        serve_record(&mut f, API, 7, &ui_record("success", &[]));
+        let v = ask(&mut f);
+        assert!(
+            matches!(&v, Verdict::Red { run: Some(5), reason } if reason.contains("rerun")),
+            "{v:?}"
+        );
+        assert!(f.requested().iter().all(|u| !u.contains("/artifacts")), "{:?}", f.requested());
     }
 
     #[test]
@@ -1528,7 +1640,7 @@ mod tests {
             json!([failed_job(11, &["success"]), failed_job(12, &["success", "failure"])]),
         );
         f.log(11, LOST_LOG);
-        f.log(12, LOST_LOG);
+        f.log(12, "Job: ui\nFailure - Main step 1\nCleaning up container for job ui\n");
         assert!(matches!(ask(&mut f), Verdict::Red { run: Some(5), .. }));
     }
 
@@ -2083,7 +2195,8 @@ mod tests {
             &format!("{API}/runs/{run}/jobs?limit=50&page=1"),
             json!({"total_count": 2, "jobs": [
                 {"id": run + 100, "name": "plan (affected projects)", "conclusion": "success"},
-                {"id": run + 200, "name": "conformance (checks, release scripts)", "conclusion": conformance}]}),
+                {"id": run + 200, "name": "conformance (checks, release scripts)", "conclusion": conformance,
+                 "steps": [{"name": "checks", "number": 1, "conclusion": "success"}]}]}),
         );
         f.log(run + 100, plan_log);
     }
@@ -2160,5 +2273,154 @@ mod tests {
             &[(TRIAL_HEAD, MEMBER)],
         );
         assert!(matches!(ask_trial(&mut f), Trial::Red { run: 10, .. }));
+    }
+
+    const CONF: &str = "conformance (checks, release scripts)";
+    const PASSED_LOG: &str = "2026-11-29T10:00:00Z Job: conformance\n2026-11-29T10:01:00Z Cleaning up container for job conformance\n";
+
+    fn conf_record(run: u64, status: &str, steps: &[(&str, &str)]) -> JobRecord {
+        JobRecord {
+            job: CONF.into(),
+            run,
+            attempt: 1,
+            status: status.into(),
+            steps: steps
+                .iter()
+                .map(|(n, o)| StepResult {
+                    name: n.to_string(),
+                    outcome: o.to_string(),
+                })
+                .collect(),
+            ended: "2026-11-29T10:00:00Z".into(),
+        }
+    }
+
+    /// Run 5 (a push to main) ended failure; its declared job `conformance` is the failed one.
+    fn failed_conformance(log: Option<&str>, record: Option<JobRecord>) -> Fake {
+        let line = declared_line(&["conformance"], &["conformance"]);
+        let mut f = push_with_jobs(&line, &[(51, CONF, "failure")]);
+        f.json(
+            &format!("{API}/runs?head_sha={SHA}&limit=50&page=1"),
+            json!({"total_count": 1, "workflow_runs": [main_push(5, "failure")]}),
+        );
+        // The server's steps: all success next to a log that ran clean (run 9501), all failed in one second with no log (run 9502).
+        let step = if log.is_some() { "success" } else { "failure" };
+        f.json(
+            &format!("{API}/runs/5/jobs?limit=50&page=1"),
+            json!({"total_count": 2, "jobs": [
+                {"id": 50, "name": "plan (affected projects)", "conclusion": "success"},
+                {"id": 51, "name": CONF, "conclusion": "failure", "steps": [{"name": "checks", "number": 1, "conclusion": step}]}]}),
+        );
+        if let Some(l) = log {
+            f.log(51, l);
+        }
+        if let Some(r) = record {
+            serve_record(&mut f, API, 7, &r);
+        }
+        f
+    }
+
+    #[test]
+    fn a_failed_run_whose_failed_job_lost_its_report_is_green_on_the_jobs_own_record() {
+        // Runs 9501 (`ui`: every step green, marked failed after its log ended) and 9502 (`quick checks`: no log): user decision 172.
+        for log in [Some(PASSED_LOG), None] {
+            green::take_notices();
+            let mut f = failed_conformance(log, Some(conf_record(5, "success", &[("tests", "success")])));
+            assert_eq!(ask(&mut f), Verdict::Green { run: 5 }, "{log:?}");
+            assert_eq!(code(&ask(&mut f)), 0);
+            let notes = green::take_notices();
+            assert!(
+                notes
+                    .iter()
+                    .any(|n| n.contains(CONF) && n.contains("result record") && n.contains("report lost")),
+                "{notes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_job_with_a_failing_record_a_missing_record_or_a_failing_log_is_never_green() {
+        // The record shows a failing step: red.
+        let v = ask(&mut failed_conformance(
+            Some(PASSED_LOG),
+            Some(conf_record(5, "success", &[("tests", "failure")])),
+        ));
+        assert!(
+            matches!(&v, Verdict::Red { run: Some(5), reason } if reason.contains("tests")),
+            "{v:?}"
+        );
+        let v = ask(&mut failed_conformance(None, Some(conf_record(5, "failure", &[]))));
+        assert!(matches!(&v, Verdict::Red { run: Some(5), .. }), "{v:?}");
+        // No record: not measured (ER-33), exit 6; a record of another run is no record.
+        for record in [None, Some(conf_record(6, "success", &[]))] {
+            for log in [Some(PASSED_LOG), None] {
+                let v = ask(&mut failed_conformance(log, record.clone()));
+                assert!(
+                    matches!(&v, Verdict::NotMeasured(w) if w.contains("result record")),
+                    "{log:?} {record:?}: {v:?}"
+                );
+                assert_eq!(code(&v), 6);
+            }
+        }
+        // A log that shows the failure is never overridden by a record, and no artifact is read for it.
+        let log = "Job: conformance\nFailure - Main checks\nCleaning up container for job conformance\n";
+        let mut f = failed_conformance(Some(log), Some(conf_record(5, "success", &[("tests", "success")])));
+        let v = ask(&mut f);
+        assert!(matches!(v, Verdict::Red { run: Some(5), .. }), "{v:?}");
+        assert!(f.requested().iter().all(|u| !u.contains("/artifacts")), "{:?}", f.requested());
+    }
+
+    #[test]
+    fn a_proven_lost_report_does_not_hide_another_job_that_really_failed() {
+        let line = declared_line(&["conformance", "e2e-webkit"], &["conformance", "e2e-webkit"]);
+        let mut f = push_with_jobs(&line, &[(51, CONF, "failure"), (52, "reference apps in WebKit (macOS)", "failure")]);
+        f.json(
+            &format!("{API}/runs?head_sha={SHA}&limit=50&page=1"),
+            json!({"total_count": 1, "workflow_runs": [main_push(5, "failure")]}),
+        );
+        f.json(
+            &format!("{API}/runs/5/jobs?limit=50&page=1"),
+            json!({"total_count": 3, "jobs": [
+                {"id": 50, "name": "plan (affected projects)", "conclusion": "success"},
+                {"id": 51, "name": CONF, "conclusion": "failure", "steps": [{"name": "checks", "number": 1, "conclusion": "success"}]},
+                {"id": 52, "name": "reference apps in WebKit (macOS)", "conclusion": "failure", "steps": [{"name": "tests", "number": 1, "conclusion": "failure"}]}]}),
+        );
+        f.log(51, PASSED_LOG);
+        f.log(52, "Job: webkit\nFailure - Main tests\nCleaning up container for job webkit\n");
+        serve_record(&mut f, API, 7, &conf_record(5, "success", &[]));
+        let v = ask(&mut f);
+        assert!(
+            matches!(&v, Verdict::Red { run: Some(5), reason } if reason.contains("WebKit")),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_trial_whose_failed_job_lost_its_report_is_green_on_the_jobs_own_record() {
+        let trial_with = |log: Option<&str>, record: Option<JobRecord>| {
+            let mut f = trial_server(vec![trial_run(9, TRIAL_HEAD, "completed", "failure")], &[(TRIAL_HEAD, MEMBER)]);
+            trial_scope(&mut f, 9, run_scope::TEST_COMPLETE, "failure");
+            if let Some(l) = log {
+                f.log(209, l);
+            }
+            if let Some(r) = record {
+                serve_record(&mut f, API, 7, &r);
+            }
+            f
+        };
+        for log in [Some(PASSED_LOG), None] {
+            let mut f = trial_with(log, Some(conf_record(9, "success", &[("tests", "success")])));
+            assert_eq!(ask_trial(&mut f), Trial::Green { run: 9 }, "{log:?}");
+        }
+        let mut f = trial_with(Some(PASSED_LOG), Some(conf_record(9, "success", &[("tests", "failure")])));
+        assert!(matches!(ask_trial(&mut f), Trial::Red { run: 9, .. }));
+        let mut f = trial_with(Some(PASSED_LOG), None);
+        assert!(matches!(ask_trial(&mut f), Trial::NotMeasured(w) if w.contains("result record")));
+        let log = "Job: c\nFailure - Main checks\nCleaning up container for job c\n";
+        let mut f = trial_with(Some(log), Some(conf_record(9, "success", &[])));
+        assert!(matches!(ask_trial(&mut f), Trial::Red { run: 9, .. }));
+        // Control: a failed trial whose jobs the server cannot list stays red, as before.
+        let mut f = trial_server(vec![trial_run(9, TRIAL_HEAD, "completed", "failure")], &[(TRIAL_HEAD, MEMBER)]);
+        assert!(matches!(ask_trial(&mut f), Trial::Red { run: 9, .. }));
     }
 }

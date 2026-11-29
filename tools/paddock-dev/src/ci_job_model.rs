@@ -2,6 +2,8 @@
 //! table and the action files, and fails on:
 //!
 //! - any problem of the job model (`paddock_ci_config::jobs::model`);
+//! - a graded job (not optional) whose last step is not `uses: ./.gitea/actions/job-record` with `if: always()` and a `job-name` equal to
+//!   the job's `name:` (user decision 172, 2026-11-29: the job's own result record, read back when its report is lost, `ci_runs::job_record`);
 //! - a job without `needs: [plan]`, without the `rerun_jobs` gate, or that calls `./dev` before the dev tool is restored (the actions
 //!   that restore it are read from the action files, [`paddock_ci_config::jobs::tool_cache_actions`], ER-42);
 //! - a `render` that is not injective over the legs the planner emits ([`shapes`]: whole and partitioned Linux, each OS alone, apps
@@ -172,6 +174,10 @@ fn all_outputs() -> Vec<(String, String)> {
 /// A job's conventions: the plan is its need, `rerun_jobs` its gate, the dev tool restored before its first `./dev`.
 fn conventions(model: &JobModel, out: &mut Vec<Finding>) {
     for job in &model.jobs {
+        // The plan job is graded too: it carries the record step like every job that is not optional.
+        if !job.optional {
+            result_record(job, out);
+        }
         if job.id == "plan" {
             continue;
         }
@@ -203,6 +209,33 @@ fn conventions(model: &JobModel, out: &mut Vec<Finding>) {
                     job.id
                 ),
             ));
+        }
+    }
+}
+
+/// A graded job ends with the result record: the last step, always, naming the job as the job names itself (the reader looks the artifact
+/// up by the name the server gives the job).
+fn result_record(job: &jobs::Job, out: &mut Vec<Finding>) {
+    let id = &job.id;
+    match &job.result_record {
+        None => out.push(finding(
+            Some(id),
+            format!("job {id} must end with `uses: ./.gitea/actions/job-record` (`if: always()`, `job-name` = its `name:`): without its result record a lost report cannot be proven (user decision 172)"),
+        )),
+        Some(r) => {
+            if !r.always {
+                out.push(finding(Some(id), format!("job {id}'s result record step must run `if: always()`: a failed job writes it too")));
+            }
+            if r.job_name.as_deref() != Some(job.name.as_str()) {
+                out.push(finding(
+                    Some(id),
+                    format!(
+                        "job {id}'s result record `job-name` is {:?} but its `name:` is {:?}: the reader looks the record up by the job's name, so they must be equal",
+                        r.job_name.as_deref().unwrap_or(""),
+                        job.name
+                    ),
+                ));
+            }
         }
     }
 }
@@ -400,8 +433,12 @@ mod tests {
 
     /// A workflow in the shape of ci.yml: a plan job, a `ui` job and a `crate` job over the planner's legs.
     fn workflow(crate_name: &str, ui_extra: &str, crate_extra: &str) -> String {
+        let record = |name: &str| {
+            format!("      - uses: ./.gitea/actions/job-record\n        if: always()\n        with:\n          job-name: {name}\n")
+        };
+        let (plan_record, ui_record, crate_record) = (record("plan"), record("ui"), record(crate_name));
         format!(
-            "name: ci\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./dev plan --ci\n  ui:\n    needs: [plan]\n    if: ${{{{ needs.plan.outputs.ui == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"ui\"]'), 'ui') }}}}\n{ui_extra}    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.gitea/actions/dev-tool-cache\n      - run: ./dev ci run ui tests\n  crate:\n    needs: [plan]\n    if: ${{{{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"crate\"]'), 'crate') }}}}\n    name: {crate_name}\n{crate_extra}    strategy:\n      matrix:\n        include: ${{{{ fromJSON(needs.plan.outputs.crate_legs) }}}}\n    runs-on: ${{{{ matrix.os }}}}\n    steps:\n      - uses: ./.gitea/actions/dev-tool-cache\n      - run: ./dev ci run crates tests\n"
+            "name: ci\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./dev plan --ci\n{plan_record}  ui:\n    needs: [plan]\n    if: ${{{{ needs.plan.outputs.ui == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"ui\"]'), 'ui') }}}}\n{ui_extra}    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.gitea/actions/dev-tool-cache\n      - run: ./dev ci run ui tests\n{ui_record}  crate:\n    needs: [plan]\n    if: ${{{{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"crate\"]'), 'crate') }}}}\n    name: {crate_name}\n{crate_extra}    strategy:\n      matrix:\n        include: ${{{{ fromJSON(needs.plan.outputs.crate_legs) }}}}\n    runs-on: ${{{{ matrix.os }}}}\n    steps:\n      - uses: ./.gitea/actions/dev-tool-cache\n      - run: ./dev ci run crates tests\n{crate_record}"
         )
     }
 
@@ -432,6 +469,87 @@ mod tests {
                 .any(|f| f.message.contains("twice") && f.message.contains("partitions")),
             "{found:?}"
         );
+    }
+
+    /// Positive controls (user decision 172): a graded job must end with its result record, always, naming itself.
+    #[test]
+    fn a_graded_job_without_its_result_record_is_found() {
+        let rec = "      - uses: ./.gitea/actions/job-record\n        if: always()\n        with:\n          job-name: ui\n";
+        assert!(good().contains(rec));
+        // none at all
+        let found = run(&good().replacen(rec, "", 1), INPUTS);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.job.as_deref() == Some("ui") && f.message.contains("job-record")),
+            "{found:?}"
+        );
+        // not the last step
+        let found = run(&good().replacen(rec, &format!("{rec}      - run: echo after\n"), 1), INPUTS);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.job.as_deref() == Some("ui") && f.message.contains("job-record")),
+            "{found:?}"
+        );
+        // not always
+        let found = run(&good().replacen(rec, &rec.replace("        if: always()\n", ""), 1), INPUTS);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.job.as_deref() == Some("ui") && f.message.contains("always()")),
+            "{found:?}"
+        );
+        // another job's name: the reader would look the record up under a name the server never gave
+        let found = run(&good().replacen(rec, &rec.replace("job-name: ui", "job-name: other"), 1), INPUTS);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.job.as_deref() == Some("ui") && f.message.contains("must be equal")),
+            "{found:?}"
+        );
+        // the matrix name written in the job and in the record must be the same text
+        let found = run(
+            &workflow("crate (${{ matrix.os }}${{ matrix.part_label }})", "", "").replace(
+                "job-name: crate (${{ matrix.os }}${{ matrix.part_label }})",
+                "job-name: crate (${{ matrix.os }})",
+            ),
+            INPUTS,
+        );
+        assert!(
+            found
+                .iter()
+                .any(|f| f.job.as_deref() == Some("crate") && f.message.contains("must be equal")),
+            "{found:?}"
+        );
+        // the plan job is graded too
+        let found = run(
+            &good().replacen(
+                "      - uses: ./.gitea/actions/job-record\n        if: always()\n        with:\n          job-name: plan\n",
+                "",
+                1,
+            ),
+            INPUTS,
+        );
+        assert!(
+            found
+                .iter()
+                .any(|f| f.job.as_deref() == Some("plan") && f.message.contains("job-record")),
+            "{found:?}"
+        );
+    }
+
+    /// An optional job (`continue-on-error: true` on the job) is not graded and needs no record.
+    #[test]
+    fn an_optional_job_needs_no_result_record() {
+        let rec = "      - uses: ./.gitea/actions/job-record\n        if: always()\n        with:\n          job-name: ui\n";
+        let wf = good().replacen(rec, "", 1).replacen(
+            "  ui:\n    needs: [plan]\n",
+            "  ui:\n    continue-on-error: true\n    needs: [plan]\n",
+            1,
+        );
+        let found = run(&wf, INPUTS);
+        assert!(!found.iter().any(|f| f.message.contains("job-record")), "{found:?}");
     }
 
     /// Positive control: a job without the rerun gate.

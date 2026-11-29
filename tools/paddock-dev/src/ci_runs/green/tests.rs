@@ -648,6 +648,8 @@ fn a_run_rerun_in_place_is_graded_on_its_earlier_attempts_too() {
     };
     let red = rerun(Some(attempt1_failed));
     let mut f = server(std::slice::from_ref(&red));
+    // The failed job's own log shows the failure (a job whose log is missing is asked for its result record instead, decision 172).
+    f.log(861002, "Job: crate\nFailure - Main tests\nCleaning up container for job crate\n");
     assert!(matches!(&grade(&mut f, &red, touched(&["debrief"])).result, GradedResult::Red(w) if w.contains("attempt 1")));
     let unread = rerun(None);
     let mut f = server(std::slice::from_ref(&unread));

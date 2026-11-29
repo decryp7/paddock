@@ -77,6 +77,17 @@ pub struct Job {
     /// need not wait for the plan job (it reads no plan output) and no scope line expects it, so a run in which it was skipped,
     /// cancelled or never scheduled is complete (ADR 0126, decision 6).
     pub optional: bool,
+    /// The job's last step when it uses the `job-record` action ([`RESULT_RECORD_ACTION`]); `None` when the last step is another one.
+    pub result_record: Option<ResultRecord>,
+}
+
+/// The last step of a job when it writes the job's result record (user decision 172, 2026-11-29).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultRecord {
+    /// Whether the step runs whatever happened before (`if: always()`).
+    pub always: bool,
+    /// The `job-name` it passes: the job's `name:`, copied.
+    pub job_name: Option<String>,
 }
 
 /// Something the model could not tell, with its place.
@@ -103,6 +114,9 @@ impl JobModel {
         self.jobs.iter().find(|j| j.id == id)
     }
 }
+
+/// The local action that writes a job's result record (user decision 172, 2026-11-29): the last step of every graded job.
+pub const RESULT_RECORD_ACTION: &str = "job-record";
 
 /// The local action that restores the dev tool; a step that uses it counts as the restore whatever [`Declared`] says.
 const TOOL_CACHE_ACTION: &str = "dev-tool-cache";
@@ -203,6 +217,27 @@ fn runs_dev(run: &str) -> bool {
         .filter(|l| !l.trim_start().starts_with('#'))
         .flat_map(|l| l.split(|c: char| c.is_whitespace() || ";&|()\"'`".contains(c)))
         .any(|w| w == "./dev")
+}
+
+/// The job's last step when it uses the result-record action: its `if:` and its `job-name`.
+fn result_record(steps: &[Node]) -> Option<ResultRecord> {
+    let last = steps.last()?;
+    if last.get_text("uses")?.strip_prefix("./.gitea/actions/")? != RESULT_RECORD_ACTION {
+        return None;
+    }
+    let condition = last.get_text("if").map(|c| {
+        c.trim()
+            .trim_start_matches("${{")
+            .trim_end_matches("}}")
+            .trim()
+    });
+    Some(ResultRecord {
+        always: condition == Some("always()"),
+        job_name: last
+            .get("with")
+            .and_then(|w| w.get_text("job-name"))
+            .map(str::to_string),
+    })
 }
 
 fn tool_cache_before_first_dev(steps: &[Node], declared: &Declared) -> bool {
@@ -467,6 +502,7 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
             tool_cache_producer: tool_cache_producer(steps, declared),
             projects,
             optional: body.get_text("continue-on-error") == Some("true"),
+            result_record: result_record(steps),
         });
     }
     for job in declared

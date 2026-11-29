@@ -510,7 +510,7 @@ const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
 const KEPT = /actions\/(stable-workspace|kept-clone|build-folder|node-caches|setup-rust|host-tools|host-cleanup|prune-build-folder)\b|(?:job-isolation\.sh|kit\.sh isolation) path/;
 const files = spawnSync('git', ['ls-files', '.gitea/workflows/*.yml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
 
-test('every job that may run on a host and uses a kept folder takes a slot first (after Git bash on Windows) and releases it as its last step, always', () => {
+test('every job that may run on a host and uses a kept folder takes a slot first (after Git bash on Windows) and releases it as its last step (the result record apart), always', () => {
   let checked = 0;
   for (const f of files) {
     for (const job of parseJobs(read(join(PADDOCK, f)))) {
@@ -524,7 +524,9 @@ test('every job that may run on a host and uses a kept folder takes a slot first
       assert.ok(acquire < first, `${f} ${job.id}: the slot is taken before the first kept folder`);
       const gitBash = steps.findIndex((s) => /Git bash on PATH/.test(s.text));
       if (gitBash >= 0) assert.ok(gitBash < acquire, `${f} ${job.id}: Git bash is on PATH before the slot's bash step`);
-      const last = steps[steps.length - 1].text;
+      // The job's result record (user decision 172) is written after the slot is back: it touches no slot folder (the runner's own temp folder and
+      // the shared tools folder only), and it reads the job's status as the release step left it.
+      const last = steps.filter((s) => !/uses: \.\/(\.paddock\/)?\.gitea\/actions\/job-record\n/.test(s.text)).at(-1).text;
       assert.match(last, /uses: \.\/(\.paddock\/)?\.gitea\/actions\/job-isolation\n\s+if: always\(\)\n\s+with:\n\s+mode: release/, `${f} ${job.id}: the last step releases the slot, always`);
     }
   }

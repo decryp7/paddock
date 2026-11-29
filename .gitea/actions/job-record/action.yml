@@ -1,0 +1,40 @@
+name: job-record
+description: "The job's own result record (user decision 172, 2026-11-29): the last step of every graded job of ci.yml, `if: always()`. `./dev ci job-record write` writes a small record (the job's name, the run and attempt, `job.status`, the steps that have an `id` with their outcome, the time) and the pinned v4 upload fork publishes it as the artifact `job-record-<job>-a<attempt>`, as the plan job's `plan-record` is. The verdict, landing and trial readers read it when the server marks a job failed but its log is missing, or its log and its step records show every step passed: a record that shows success proves a lost report, a record with a failing step is red, and a missing record stays not measured (ER-33). It never fails the job: a record that cannot be written is one `::warning::` and the readers say not measured. The caller passes its own context as inputs (a composite action sees none of it): `job-name` is the job's `name:` copied exactly (a test, `ci_job_model`, keeps them equal), `status` is `${{ cancelled() && 'cancelled' || job.status }}`, `steps` is `${{ toJSON(steps) }}`."
+inputs:
+  job-name:
+    description: "The job's display name: its `name:` in the workflow, matrix values filled in."
+    required: true
+  status:
+    description: "The job's status when this step runs: `${{ cancelled() && 'cancelled' || job.status }}`."
+    required: true
+  steps:
+    description: "The workflow's `steps` context as JSON: `${{ toJSON(steps) }}`."
+    default: "{}"
+runs:
+  using: composite
+  steps:
+    - id: write
+      name: Write the result record
+      shell: bash
+      env:
+        JOB_NAME: ${{ inputs.job-name }}
+        JOB_STATUS: ${{ inputs.status }}
+        STEPS_JSON: ${{ inputs.steps }}
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+        # A record that cannot be written is a warning, never a failed job: it is a backstop for a lost report.
+        "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "$JOB_NAME" --status "$JOB_STATUS" --steps "$STEPS_JSON" \
+          --dir "$RUNNER_TEMP/job-record" --run "$RUN_ID" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT" \
+          || echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
+    # The v4 fork the plan job's `plan-record` uses (docs/research/2026-11-ci-artifacts-v4.md); `retention-days` is
+    # job_record::RETENTION_DAYS (a paddock-dev test ties them).
+    - name: Upload the result record
+      if: steps.write.outputs.path != ''
+      uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      with:
+        name: ${{ steps.write.outputs.name }}
+        path: ${{ steps.write.outputs.path }}
+        retention-days: 14
+        if-no-files-found: warn

@@ -121,3 +121,100 @@ fn the_plan_job_runs_the_check_on_every_run_and_the_member_gate_has_its_row() {
         "the member gate's job-model row (pre_push/gates.rs)"
     );
 }
+
+/// User decision 172 (2026-11-29): every graded job of ci.yml ends with the `job-record` step, `if: always()`, naming the job as the job
+/// names itself. Removal test (ER-33): a job that loses the step, or whose `job-name` drifts from its `name:`, fails here (and as a
+/// finding of `ci job-model check`).
+#[test]
+fn every_graded_job_of_ci_yml_ends_with_its_result_record() {
+    let m = real_model();
+    let graded: Vec<_> = m.jobs.iter().filter(|j| !j.optional).collect();
+    assert!(
+        graded.len() >= 10 && graded.iter().any(|j| j.id == "plan"),
+        "a positive control: the graded jobs were read: {graded:?}"
+    );
+    for job in graded {
+        let r = job
+            .result_record
+            .as_ref()
+            .unwrap_or_else(|| panic!("job {} does not end with `uses: ./.gitea/actions/job-record`", job.id));
+        assert!(r.always, "job {}: the record step runs `if: always()`", job.id);
+        assert_eq!(
+            r.job_name.as_deref(),
+            Some(job.name.as_str()),
+            "job {}: `job-name` is the job's `name:`",
+            job.id
+        );
+    }
+    // The same rule through the check, on the real tree.
+    let found = paddock_dev::ci_job_model::findings_at(&root()).unwrap();
+    assert!(!found.iter().any(|f| f.message.contains("job-record")), "{found:#?}");
+}
+
+/// The action uploads through the same pinned v4 fork as the plan job's `plan-record`, keeps the record as long as
+/// `job_record::RETENTION_DAYS` says, reads no context a composite action does not get (C184), and calls `./dev ci job-record write`
+/// with flags the command has.
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn the_job_record_action_uploads_through_the_pinned_fork_and_calls_the_command_it_has() {
+    use paddock_ci_config::yaml::{Node, parse};
+    let ci = parse(&ci_text()).unwrap();
+    let plan_upload = ci
+        .get("jobs")
+        .and_then(|j| j.get("plan"))
+        .and_then(|p| p.get("steps"))
+        .map(Node::items)
+        .unwrap_or_default()
+        .iter()
+        .find_map(|s| s.get_text("uses").filter(|u| u.starts_with("ChristopherHX/gitea-upload-artifact@")))
+        .expect("the plan job's upload step")
+        .to_string();
+    let text = std::fs::read_to_string(root().join(".gitea/actions/job-record/action.yml"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let action = parse(&text).unwrap();
+    let steps = action.get("runs").and_then(|r| r.get("steps")).map(Node::items).unwrap_or_default();
+    let upload = steps
+        .iter()
+        .find(|s| {
+            s.get_text("uses")
+                .is_some_and(|u| u.starts_with("ChristopherHX/gitea-upload-artifact@"))
+        })
+        .expect("the action's upload step");
+    assert_eq!(
+        upload.get_text("uses"),
+        Some(plan_upload.as_str()),
+        "the one pinned v4 fork (docs/research/2026-11-ci-artifacts-v4.md)"
+    );
+    let retention = upload.get("with").and_then(|w| w.get_text("retention-days")).unwrap();
+    assert_eq!(retention, paddock_dev::ci_runs::job_record::RETENTION_DAYS.to_string());
+    // No `vars`, `secrets`, `needs` or `env` context in any expression of the file (C184, user decision 172).
+    for expr in text.split("${{").skip(1).filter_map(|r| r.split("}}").next()) {
+        for banned in ["vars.", "secrets.", "needs.", "env."] {
+            assert!(
+                !expr.contains(banned),
+                "the action reads `{banned}` in `{expr}`: a composite action gets no such context"
+            );
+        }
+    }
+    // The command line the action runs names only flags the command accepts.
+    let run = steps.iter().find_map(|s| s.get_text("run")).expect("the write step");
+    let (code, help, _) = {
+        let o = crate::dev_bin::command()
+            .args(["ci", "job-record", "write", "--help"])
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::new(),
+        )
+    };
+    assert_eq!(code, 0);
+    for flag in run.split_whitespace().filter(|w| w.starts_with("--")) {
+        assert!(
+            help.contains(flag),
+            "the action passes {flag}, which `ci job-record write` does not have:\n{help}"
+        );
+    }
+}

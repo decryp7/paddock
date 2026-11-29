@@ -17,6 +17,10 @@ test feeds them invented runs. A replay feeds them what the server really answer
 - `tools/paddock-dev/src/ci_runs/replay.rs` serves a shape as the server (`testutil::Fake`) and asks each reader: the verdict on the
   declared scope and on the old `plan verdict:` line, the landing verdict, the reuse decision of a push, the trial verdict of a member,
   and the fix items (`fix_items::lines`, `add_to_lessons`). The `SHAPES` table holds the answer of each, with a one-line reason.
+- A job's own result record (user decision 172, `ci_runs/job_record.rs`) is a run artifact named `job-record-<job>-a<attempt>`. A shape
+  that holds one has `artifacts-<run>.json` listing it and `artifact-<id>.zip.hex` (the zip with `record.json`); the replay serves each
+  listed name, so the readers find the record the way they find it on the server. The synthetic shapes below are the 9502 recording with
+  a record added: `record-fixture` records what the server answered, and no run of the server has uploaded a record yet.
 - The recorder also keeps a run's artifacts when it has any (2026-11-27, the escape monitor's `plan-record`): `artifacts-<run>.json` (the
   list as the API answers it), `artifact-<id>.redirect.txt` (where the download redirects, signature dropped) and `artifact-<id>.zip.hex`
   (the zip, as hex so a recording stays text). `ARTIFACT_SHAPES` in `replay.rs` replays them through `escape_ci::artifact::ArtifactStore`.
@@ -60,3 +64,7 @@ expected map lists the e2e legs a train skips), so the reader refuses it as "dec
 | `failing-step-rerun` | 9280 | a trial whose `crates` job failed on attempt 1 with failing steps (`Orphan guardian as a user`, `Dependency policy`), rerun green | trial red: green only after a retry, the first attempt had failing steps; no full run |
 | `plan-record-artifact` | 9272 | a trial's plan job whose v4 upload `plan-record` the REST API lists; the zip download answers 302 to `/zip/raw` | read back to the run's record (`ARTIFACT_SHAPES`) |
 | `flaky-noncargo-reach` | 9329 | train aa before its fix: a FLAKY paddock-throttle test while ci.yml's plan job and upload steps made the plan reach crates | landing green with one fix item (`FixItems`, nothing touched); the FLAKY grade on the planner's `packageGraded` reach is the test `a_flaky_test_on_train_aas_real_plan...`; the recorded plan is `plan-9329.json` |
+| `lost-report-ui-failed` | 9501 | train al: the `ui` job had all 18 steps success and a log that ran to its clean-up, yet it was marked failed (the runner's report was lost); `paddock-dev (windows-latest)` failed for real (Tests). Recorded before any record was uploaded | red: the Windows failure is real; the `ui` job alone would be not measured (no record), asserted by the unit tests |
+| `lost-log-quick-failed` | 9502 | train al: `quick checks` ended with every step failed in one second and the server had no log (`unable to open task logs`); every other job passed. Recorded before any record was uploaded | not measured: a failed job with no log and no record proves nothing (ER-33) |
+| `lost-log-record-all-passed` | 9502 + a record | the same run with the job's result record: `quick checks`, run 9502, attempt 1, status success | landing green: a proven lost report, one `report lost` notice (decision 172) |
+| `lost-log-record-step-failed` | 9502 + a record | the same run with a record whose status and step `audit` are failure | red: the record shows a failing step |

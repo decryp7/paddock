@@ -26,6 +26,7 @@
 //! and logs are read only for a run that is a candidate.
 
 use super::client::{Client, RunInfo, TimedJob};
+use super::job_record::{self, Lost};
 use super::logfind;
 use super::verdict::{self, Earlier, Mode};
 use crate::job_outcome::JobOutcome;
@@ -483,28 +484,57 @@ pub fn grade_flaky(t: &Touched, job: &str, test: &str) -> Result<(), String> {
 
 /// Reads the logs of the failed jobs of a run of `workflow` and grades them. `touched` is given the client, because what a change
 /// touched can need the runs again (the last good commit it is measured from).
+///
+/// A failed job whose log is missing or shows every step passed is first asked for its own result record ([`job_record::lost_report`],
+/// user decision 172): a record that shows every step passed makes it a proven lost report, which is no failure (one `::notice::` line
+/// names it); a record with a failing step is red; no record is not measured. A run whose every failed job is a proven lost report is
+/// green. A log that shows a failure is graded as before, whatever a record says.
 pub fn read_failures(
     client: &mut Client,
-    workflow: &str,
+    run: &RunInfo,
     jobs: &[TimedJob],
     expected: &ExpectedMap,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
 ) -> GradedResult {
-    let failed: Vec<FailedJob> = jobs
-        .iter()
-        .filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller())
-        .map(|j| FailedJob {
-            name: j.name.clone(),
-            id: j.id,
-            url: j.html_url.clone(),
-            failed_steps: j.failed_steps.clone(),
-            log: client.log(j.id).ok().flatten(),
-        })
-        .collect();
-    if failed.is_empty() {
-        return GradedResult::Red("the run failed and no job names a failure".into());
+    let attempt = run.run_attempt.max(1);
+    let (mut failed, mut red, mut unread, mut lost) = (Vec::new(), Vec::new(), Vec::new(), 0usize);
+    for j in jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()) {
+        let read = client.log(j.id);
+        // A log that could not be read is not a missing one: no record is asked for it (ER-33).
+        let by_record = match &read {
+            Ok(log) => job_record::lost_report(client, run, attempt, j, log.as_deref()),
+            Err(_) => None,
+        };
+        match by_record {
+            Some(Lost::Proven(note)) => {
+                notice(&note);
+                lost += 1;
+            }
+            Some(Lost::Failing(why)) => red.push(why),
+            Some(Lost::NotMeasured(why)) => unread.push(why),
+            None => failed.push(FailedJob {
+                name: j.name.clone(),
+                id: j.id,
+                url: j.html_url.clone(),
+                failed_steps: j.failed_steps.clone(),
+                log: read.ok().flatten(),
+            }),
+        }
     }
-    grade_failures(workflow, &failed, expected, &mut || touched(&mut *client))
+    let graded = (!failed.is_empty()).then(|| grade_failures(run.workflow(), &failed, expected, &mut || touched(&mut *client)));
+    if let Some(r) = red.into_iter().next() {
+        return GradedResult::Red(r);
+    }
+    match graded {
+        Some(GradedResult::Red(r)) => GradedResult::Red(r),
+        Some(GradedResult::NotMeasured(w)) => GradedResult::NotMeasured(w),
+        other => match (unread.into_iter().next(), other) {
+            (Some(u), _) => GradedResult::NotMeasured(u),
+            (None, Some(g)) => g,
+            (None, None) if lost > 0 => GradedResult::Green,
+            (None, None) => GradedResult::Red("the run failed and no job names a failure".into()),
+        },
+    }
 }
 
 /// The outcome of one run. A cancelled or skipped run is `Partial` times `NotMeasured`, and one still going is `NotMeasured` on
@@ -622,7 +652,7 @@ fn grade_run_inner(
         let w = format!("job {:?} ended {ended}", j.name);
         return Outcome::of(scope, GradedResult::NotMeasured(w)).noted(why);
     }
-    let result = read_failures(client, run.workflow(), &read.jobs, &read.expected, touched);
+    let result = read_failures(client, run, &read.jobs, &read.expected, touched);
     // Fix items are granted only on the declared scope that ran, whichever basis decides "complete" (ER-41's report-only phase).
     if matches!(result, GradedResult::GreenWithFixItems(_)) {
         match read.scope_view {
