@@ -121,11 +121,12 @@ path = "junit.xml"
 # outside a project folder has an owner, docs/*.toml registers included) is in: a new register without an owner in docs/repo-graph.toml
 # first failed in a train's full run three times (docs/shared-crate-features.toml, docs/ci-active-apps.toml on train 2026-11-25-a,
 # docs/ci-dispatch-guards.toml in run 8999 of train 2026-11-26-c). The `it` binary's register test covers a subset of it on the slower
-# graph path and stays out. The pre-push tests check that each `kind(lib)` clause selects a test of the lib.
+# graph path and stays out. dev_tool_workflow (dev-tool.yml's push paths against inputs.txt) is in: a missing path pulled a member of
+# train af from the slow `tests` row. The pre-push tests check that each `kind(lib)` clause selects a test of the lib.
 [profile.member-audits]
 default-filter = '''
 (binary(it) & (
-    (test(/^(dev_bin|cargo_target_lint|parity_corpus|tree|golden|check_allow_list|safe_remove_lint|build_cost)::/))
+    (test(/^(dev_bin|cargo_target_lint|dev_tool_workflow|parity_corpus|tree|golden|check_allow_list|safe_remove_lint|build_cost)::/))
     | test(/^check::(tree_)?live_/)
     | test(/^check_c1[0-9]{2}::(tree_)?(live_|this_working_tree_)/)
     | test(/^check_engine::(tree_)?this_working_tree_/)
