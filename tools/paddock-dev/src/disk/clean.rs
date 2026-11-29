@@ -344,6 +344,7 @@ mod tests {
     }
 
     /// An unrecorded cargo target whose newest entry is `days` old, under the setup's root.
+    #[cfg(not(windows))]
     fn orphan_target(root: &Path, name: &str, days: u64) -> std::path::PathBuf {
         let dir = root.join(name);
         std::fs::create_dir_all(dir.join("debug/out")).unwrap();
