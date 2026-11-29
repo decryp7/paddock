@@ -192,10 +192,10 @@ cost = "fast"
 
 [[generator]]
 id = "publish-dry-run"
-what = "the shared packages publish: versions, manifests and ui/dist agree (scripts/publish.mjs without --publish)"
-check = ["node", "scripts/publish.mjs", "--skip-build", "--offline"]
+what = "the shared packages publish: versions, manifests and ui/dist agree (`./dev packages publish` without --publish)"
+check = ["./dev", "packages", "publish", "--skip-build", "--offline"]
 regenerate = "none: fix what it names (a version, a manifest), then `npm run build -w ui` if ui/dist is old"
-paths = ["crates/*/Cargo.toml", "crates/Cargo.lock", "ui/projects/paddock-ui/**", "ui/package.json", "scripts/publish.mjs"]
+paths = ["crates/*/Cargo.toml", "crates/Cargo.lock", "ui/projects/paddock-ui/**", "ui/package.json", "tools/paddock-dev/src/packages/**", "crates/paddock-ci-config/**"]
 outputs = []
 cost = "heavy"
 setup = "npm ci && npm run build -w ui && npm run build:e2e -w ui"

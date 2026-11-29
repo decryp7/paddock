@@ -24,7 +24,7 @@ conformance/ eslint/ tsconfig/ lint/ icons/ templates/    shared checks, presets
 docs/            family docs: rules, lessons, ADRs, plans, research; an app's docs stay in apps/<app>/docs
 tools/paddock-dev  the Rust developer and CI tool (ADR 0022: its own Cargo workspace and lockfile; run it with `./dev`, which
                  builds or fetches the binary its inputs name)
-scripts/         family scripts: ./dev plan (CI's plan), publish.mjs, new-app.mjs, demo-release.mjs
+scripts/         family scripts: ./dev plan (CI's plan), new-app.mjs, demo-release.mjs
 .gitea/          ci.yml (the plan job and the per-project jobs), nightly.yml, each app's <app>.yml, the shared actions
 package.json     the one npm workspace and package-lock.json (ui, eslint, icons, the demos, apps/*/app)
 ```

@@ -100,3 +100,14 @@ test('C37: globbed members, a workspace without hakari, the hack crate itself, a
   const single = { 'Cargo.toml': pkg('solo'), 'tests/one.rs': '#[test]\nfn t() {}\n' };
   assert.match(messages(await findingsOf('C37', makeApp(single))), /tests\/one\.rs is a test binary of its own/);
 });
+
+test('C37 member-tested half: crates/ reads the crate-coverage query, other workspaces and fixtures read the workflow text', async () => {
+  // The query says beta has no gated nextest although a text step names it: the query wins in crates/.
+  const files = workspace({ 'tools/paddock-dev/Cargo.toml': '', dev: '' });
+  const f = await findingsOf('C37', makeApp(files), { options: { crateCoverage: ['beta'] } });
+  assert.equal(f.length, 1);
+  assert.match(f[0].message, /beta is a workspace member that no workflow tests/);
+  // Positive control: the query naming nobody passes, and a tree without the developer tool keeps the text rule (alpha and beta have steps).
+  assert.deepEqual(await findingsOf('C37', makeApp(files), { options: { crateCoverage: [] } }), []);
+  assert.deepEqual(await findingsOf('C37', makeApp(workspace())), []);
+});
