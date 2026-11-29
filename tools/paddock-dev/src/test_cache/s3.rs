@@ -1,7 +1,7 @@
 //! The shared store: the user's RustFS (S3 API), bucket [`BUCKET`] (ADR 0116 §4; the user chose a new bucket on 2026-11-26).
 //!
 //! The same endpoint and credentials as the compile cache ([`crate::local_sccache::read_creds`]: the machine's key file outside the
-//! repository, else `AWS_*`; endpoint `PADDOCK_SCCACHE_S3_ENDPOINT`, default [`crate::local_sccache::DEFAULT_S3_ENDPOINT`]). Keys are
+//! repository, else `AWS_*`; endpoint `PADDOCK_SCCACHE_S3_ENDPOINT`, no default, ER-62). Keys are
 //! never printed, never in an argument list: they go to curl on standard input, in its config, which also signs the request
 //! (`aws-sigv4`, the same common practice as the other tools' S3 clients, no signing crate). One curl run serves a whole call, its
 //! transfers in parallel ([`PARALLEL`]); each request has its own budget ([`REQUEST_SECS`]) and the call [`CALL_SECS`] (§5). A

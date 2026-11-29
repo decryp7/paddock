@@ -219,9 +219,20 @@ fn a_missing_key_half_or_variable_says_which_and_how_loudly() {
 }
 
 #[test]
-fn the_store_endpoint_falls_back_to_the_declared_default() {
+fn the_store_endpoint_has_no_default_and_an_unset_one_says_where_to_set_it() {
     let e = |v: MapVars| s3_endpoint(&Settings::new(&v));
-    assert_eq!(e(MapVars::new()), Ok((false, "172.16.1.220:15000".into())));
+    let unset = e(MapVars::new()).unwrap_err();
+    assert!(
+        unset.contains("PADDOCK_SCCACHE_S3_ENDPOINT is not set")
+            && unset.contains("sccache-s3.env"),
+        "{unset}"
+    );
+    assert!(
+        super::declared::PADDOCK_SCCACHE_S3_ENDPOINT
+            .default
+            .is_none(),
+        "a default would be a machine's address in code (ER-62)"
+    );
     assert_eq!(
         e(MapVars::new().with("PADDOCK_SCCACHE_S3_ENDPOINT", "https://x:2")),
         Ok((true, "x:2".into()))
@@ -233,9 +244,9 @@ fn the_store_endpoint_falls_back_to_the_declared_default() {
 fn the_test_cache_address_takes_the_scheme_from_the_endpoint_and_never_adds_it_twice() {
     let a = |v: MapVars| test_cache_address(&Settings::new(&v));
     assert_eq!(
-        a(MapVars::new()).unwrap(),
+        a(MapVars::new().with("PADDOCK_SCCACHE_S3_ENDPOINT", "192.0.2.10:15000")).unwrap(),
         TestCacheAddress {
-            base: "http://172.16.1.220:15000".into(),
+            base: "http://192.0.2.10:15000".into(),
             region: "auto".into()
         }
     );

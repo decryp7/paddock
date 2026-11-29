@@ -37,11 +37,12 @@ pub fn parse_endpoint(endpoint: &str) -> Result<(bool, String), String> {
     Ok((ssl, host_port))
 }
 
-/// The store's endpoint: the variable, else its declared default, through [`parse_endpoint`].
+/// The store's endpoint, through [`parse_endpoint`]. It has no default (ER-62: no machine's address in code): an unset variable is an
+/// error that says where to set it.
 pub fn s3_endpoint(s: &Settings<'_>) -> Result<(bool, String), String> {
-    let endpoint = s
-        .get_or_default(PADDOCK_SCCACHE_S3_ENDPOINT)
-        .unwrap_or_default();
+    let endpoint = s.get(PADDOCK_SCCACHE_S3_ENDPOINT).ok_or_else(|| {
+        "PADDOCK_SCCACHE_S3_ENDPOINT is not set: name the store as http://host:port (the repository variable in CI; on a machine the environment or a line of ~/.config/paddock/sccache-s3.env, docs/dev-setup.md)".to_string()
+    })?;
     parse_endpoint(&endpoint)
 }
 

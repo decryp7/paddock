@@ -315,7 +315,7 @@ impl known::Lookups for RealLookups {
         }
     }
     fn landing(&self, sha: &str) -> train_split::Landing {
-        landing_held::landing_of(crate::ci_runs::SERVER, "decryp7/paddock", known::CI_WORKFLOW, sha, &self.root)
+        landing_held::landing_of(crate::ci_runs::SERVER, crate::ci_server::REPO, known::CI_WORKFLOW, sha, &self.root)
     }
 }
 
