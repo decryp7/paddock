@@ -92,6 +92,7 @@ fn adapter() -> CiExtractor {
             paths: crate::repo_inputs::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
                 .unwrap()
                 .paths,
+            job_projects: BTreeMap::new(),
         },
     }
 }
@@ -492,4 +493,21 @@ fn an_input_that_names_the_paddock_checkout_is_the_root_after_the_callers_value_
             .targets("action:keychain", EdgeKind::Runs)
             .contains(&"script:conformance/bin/cli.mjs")
     );
+}
+
+#[test]
+fn a_variable_with_a_default_path_stands_for_the_default_not_for_an_unresolved_path() {
+    // conformance/ci/playwright-browsers.sh: `signer="${PADDOCK_MAC_SIGNING:-$here/../../tools/mac-ci-signing.sh}"` then `bash "$signer"`
+    // was an unresolved `$signer`, so every user of the script (the four apps' screenshots) ran in full.
+    let tracked: BTreeSet<String> = ["conformance/ci/x.sh", "tools/mac-ci-signing.sh"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let script = "here=conformance/ci\nsigner=\"${PADDOCK_MAC_SIGNING:-$here/../../tools/mac-ci-signing.sh}\"\nbash \"$signer\" sign\n";
+    let inv = invoked(script, None, &tracked, &|_| None);
+    assert!(inv.unresolved.is_empty(), "{:?}", inv.unresolved);
+    assert!(inv.scripts.contains("tools/mac-ci-signing.sh"), "{:?}", inv.scripts);
+    // Control: a default that names no tracked file stays unresolved (fail closed).
+    let gone = script.replace("mac-ci-signing.sh", "gone.sh");
+    assert!(!invoked(&gone, None, &tracked, &|_| None).unresolved.is_empty());
 }

@@ -3,7 +3,7 @@
 
 use super::*;
 use paddock_repo_graph::Graph;
-use paddock_repo_graph::model::{NodeReach, Reach};
+use paddock_repo_graph::model::{Alters, NodeReach, Reach};
 
 fn graph() -> RepoGraph {
     RepoGraph {
@@ -26,6 +26,7 @@ fn hit(reach: Reach, rust: bool, ui: bool) -> NodeReach {
         rust,
         ui,
         why: vec!["model reason".into()],
+        alters: Some(Alters::Yes),
     }
 }
 
@@ -538,6 +539,7 @@ fn the_guard_sees_a_path_fact_put_back_into_each_paddock_dev_module() {
 #[test]
 fn every_extractor_reports_an_unresolvable_reference_and_the_plan_widens_to_its_referrer() {
     use paddock_repo_graph::model::extract::{Extractor, MemoryRead, build};
+    use paddock_repo_graph::model::reach;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let inputs = crate::repo_inputs::load(&root).unwrap();
     let projects: Vec<(String, String)> = [("conformance", "conformance"), ("tools", "tools"), ("app:dyno", "apps/dyno")]

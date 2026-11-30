@@ -128,6 +128,22 @@ pub struct Diff {
     pub why_model: Vec<String>,
 }
 
+/// A commit whose grade fields differ between the rule tables and the graph.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GradeDiff {
+    /// The relation of each field.
+    pub parity: super::grade::Parity,
+    /// The rule tables' `gradePackages`, `packageGraded` and `docs`.
+    pub rules: Value,
+    /// The graph's.
+    pub graph: Value,
+    /// Per project the two sides disagree on: the rule tables' reasons and the graph's (its strongest `alters` and reasons).
+    pub why: Value,
+    /// Why a narrower answer is allowed (ADR 0117 §8's category), when it is: the rule tables' only reason to grade a project's every
+    /// test was a root file nothing owns (`spikes/`), which the model declares not built (G3).
+    pub explained: Option<&'static str>,
+}
+
 /// A replayed commit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Replayed {
@@ -139,6 +155,8 @@ pub struct Replayed {
     pub changed: Vec<String>,
     /// What went wrong asking either planner (the commit counts as an unlisted difference).
     pub error: Option<String>,
+    /// How the graph's grade fields stand against the rule tables' (decision 178 (a)): `None` when they are the same.
+    pub grade: Option<GradeDiff>,
     /// The differences.
     pub diffs: Vec<Diff>,
     /// How long the rule tables and the model each took for this commit (ER-27: the replay logs where its time goes).
@@ -230,11 +248,21 @@ fn replay_one(
     let reached = reach_in(world, root, &req, &changed, graph);
     let c = compare_targets(&plan, &reached, graph, world);
     let diffs = diffs_of(&c, &changed);
+    let fields = crate::plan_graph::grade_fields(&reached, graph);
+    let parity = super::grade::parity(&plan, &fields);
+    let grade = (!parity.same()).then(|| GradeDiff {
+        parity,
+        rules: json!({"gradePackages": plan["gradePackages"], "packageGraded": plan["packageGraded"], "docs": plan["docs"]}),
+        explained: grade_explained(&plan, &fields, parity, &changed),
+        why: grade_why(&plan, &reached, &fields),
+        graph: Value::Object(fields),
+    });
     Replayed {
         member: m.clone(),
         subject,
         changed,
         error: None,
+        grade,
         diffs,
         took: (old, t1.elapsed()),
     }
@@ -271,12 +299,66 @@ pub fn diffs_of(c: &Value, changed: &[String]) -> Vec<Diff> {
         .collect()
 }
 
+/// The §8 category of a narrower grade answer, when there is one. Only `packageGraded` may be explained (`gradePackages` never
+/// narrows). For each project the graph grades by package that the rule tables did not, the rule tables' reasons decide: a root file
+/// nothing owns (G3: a spike is not built, an unknown root file fails closed in the rule tables) explains it alone; otherwise every
+/// reason must be one ADR 0117 §8 lists (a workflow edit reaches the jobs whose text changed, an action or script reaches its users as
+/// plumbing, the conformance split, the half split). Anything else stays a defect until analysed.
+fn grade_explained(
+    plan: &Value,
+    fields: &serde_json::Map<String, Value>,
+    parity: super::grade::Parity,
+    changed: &[String],
+) -> Option<&'static str> {
+    use super::grade::{Relation, narrower_graded};
+    if parity.worst() != Relation::Narrower || parity.grade_packages == Relation::Narrower {
+        return None;
+    }
+    let mut best = Category::Wider;
+    for p in narrower_graded(plan, fields) {
+        let reasons: Vec<&str> = plan["why"][&p].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if reasons.iter().any(|r| r.starts_with("unknown root file ")) {
+            best = best.max(Category::RootFolderG3);
+            continue;
+        }
+        let cats: Option<Vec<Category>> = reasons.iter().map(|r| reason_category(r, changed, false)).collect();
+        best = best.max(cats.filter(|c| !c.is_empty())?.into_iter().max()?);
+    }
+    (best != Category::Wider).then(|| best.name())
+}
+
+/// The reasons of each project whose `packageGraded` membership differs, on both sides, for the replay's record.
+fn grade_why(plan: &Value, reached: &paddock_repo_graph::model::Reached, fields: &serde_json::Map<String, Value>) -> Value {
+    let ids = |v: &Value| -> std::collections::BTreeSet<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    let (r, g) = (
+        ids(&plan["packageGraded"]),
+        ids(fields.get("packageGraded").unwrap_or(&Value::Null)),
+    );
+    let mut out = serde_json::Map::new();
+    for p in r.symmetric_difference(&g) {
+        out.insert(
+            p.clone(),
+            json!({"rules": plan["why"][p], "graph": reached.nodes.get(p).map(|n| json!({"alters": format!("{:?}", n.alters), "why": n.why})),
+                   "rulesGraded": r.contains(p)}),
+        );
+    }
+    Value::Object(out)
+}
+
 fn failed(m: &Member, subject: String, changed: Vec<String>, why: String) -> Replayed {
     Replayed {
         member: m.clone(),
         subject,
         changed,
         error: Some(why),
+        grade: None,
         diffs: Vec::new(),
         took: Default::default(),
     }
@@ -396,12 +478,30 @@ pub fn unlisted(r: &[Replayed]) -> Vec<String> {
     out
 }
 
+/// Every commit whose graph answer grades less than the rule tables' did (decision 178 (a): a defect until analysed), named.
+pub fn grade_narrower(r: &[Replayed]) -> Vec<String> {
+    r.iter()
+        .filter_map(|c| c.grade.as_ref().map(|g| (c, g)))
+        .filter(|(_, g)| g.parity.worst() == super::grade::Relation::Narrower && g.explained.is_none())
+        .map(|(c, g)| {
+            format!(
+                "{} {}: the rule tables grade {} and the graph {}",
+                &c.member.sha[..9],
+                c.subject,
+                g.rules,
+                g.graph
+            )
+        })
+        .collect()
+}
+
 /// The replay as the golden records it: per commit the changed-file count and the differences with their category and drops.
 pub fn to_json(r: &[Replayed]) -> Value {
     Value::Array(
         r.iter()
             .map(|c| {
                 json!({"commit": c.member.sha, "subject": c.subject, "files": c.changed.len(), "error": c.error,
+                       "grade": c.grade.as_ref().map(|g| json!({"relation": g.parity.worst().name(), "docs": g.parity.docs.name(), "explained": g.explained, "rules": g.rules, "graph": g.graph, "why": g.why})),
                        "changed": if c.diffs.is_empty() { Vec::new() } else { c.changed.iter().take(12).cloned().collect() },
                        "differences": c.diffs.iter().map(|d| json!({"project": d.project, "rules": d.rules, "model": d.model,
                            "category": d.category.name(), "dropped": d.dropped, "whyRules": d.why_rules, "whyModel": d.why_model})).collect::<Vec<_>>()})

@@ -488,39 +488,9 @@ pub fn reaches_conformance(plan: &Value) -> bool {
 
 /// The crate folders of the workspace of lockfile `file` whose resolved dependencies changed ([`crate::plan_cargo_lock`]); `None`
 /// (fail closed) when the lock texts are missing or unreadable, or a changed package is no crate of the graph's workspace.
-/// Whether a manifest's two revisions differ only in `package.metadata` and `workspace.metadata`: cargo ignores those tables, so such
-/// an edit cannot alter what a crate builds or tests (a test-reads declaration, a tool's table). `false` whenever it cannot be told
-/// (a side missing, not TOML): the edit then counts as altering (fail closed).
-fn manifest_metadata_only((before, after): (Option<String>, Option<String>)) -> bool {
-    let strip = |text: Option<String>| -> Option<toml::Table> {
-        let mut t: toml::Table = text?.parse().ok()?;
-        for k in ["package", "workspace"] {
-            if let Some(toml::Value::Table(inner)) = t.get_mut(k) {
-                inner.remove("metadata");
-            }
-        }
-        Some(t)
-    };
-    match (strip(before), strip(after)) {
-        (Some(b), Some(a)) => a == b,
-        _ => false,
-    }
-}
-
 fn lock_changed_crates(file: &str, graph: &RepoGraph, opts: &Options) -> Option<Vec<String>> {
-    let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
     let (before, after) = opts.cargo_locks.get(file)?;
-    let names = crate::plan_cargo_lock::changed_members(before.as_deref(), after.as_deref())?;
-    let in_workspace: Vec<(&str, &str)> = graph
-        .cargo
-        .iter()
-        .filter(|(_, n)| n.workspace == dir)
-        .map(|(d, n)| (d, n.name.as_str()))
-        .collect();
-    names
-        .iter()
-        .map(|name| in_workspace.iter().find(|(_, n)| n == name).map(|(d, _)| (*d).to_string()))
-        .collect()
+    crate::repo_model::grade::lock_packages(file, before.as_deref(), after.as_deref(), graph).map(|s| s.into_iter().collect())
 }
 
 /// The plan for a list of changed files, in the JSON shape the retired `scripts/affected.mjs` printed.
@@ -735,7 +705,7 @@ pub fn affected(files: &[String], graph: &RepoGraph, opts: &Options) -> Result<V
         {
             if *f == format!("{c}/Cargo.toml")
                 && let Some(content) = opts.content
-                && manifest_metadata_only(content(f))
+                && crate::repo_model::grade::manifest_metadata_only(content(f))
             {
                 push_unique(&mut meta_crates, c);
             } else {
@@ -1066,7 +1036,69 @@ pub struct Request {
     pub head: String,
 }
 
-/// The plan for a request against the repository at `root`.
+/// THE planner entry (user decision 178, 2026-11-30: one planner): the graph planner's plan for a request against the repository at
+/// `root`. Every reader of a plan (the FLAKY grade, the push and member gate, overlap-tests, warm, the gate register's marks, the
+/// command line) takes its answer from here. The rule tables' [`affected`] stays compiled for the comparison until it is deleted.
+pub fn planned(root: &Path, history: &dyn History, req: &Request) -> Result<Value, GraphError> {
+    planned_with_graph(root, history, req).map(|(_, plan)| plan)
+}
+
+/// [`planned`] with the graph it was computed from (the CI matrix reads the apps' contracts from the graph).
+pub fn planned_with_graph(root: &Path, history: &dyn History, req: &Request) -> Result<(RepoGraph, Value), GraphError> {
+    let graph = read_graph(root, history)?;
+    let plan = planned_on_graph(root, history, req, &graph)?;
+    Ok((graph, plan))
+}
+
+/// [`planned`] on a graph already read from `root` (reading it runs `cargo metadata` over every workspace); one reading serves many
+/// requests. Files mode refuses a committed workflow, action or traced script (the model's reach of it is read from a commit range).
+pub fn planned_on_graph(root: &Path, history: &dyn History, req: &Request, graph: &RepoGraph) -> Result<Value, GraphError> {
+    if !req.files.is_empty() && !req.all {
+        let gitea = crate::plan_repo::GitGitea::new(
+            root,
+            graph.apps.iter().cloned().collect(),
+            true,
+            req.base.as_deref().unwrap_or("HEAD"),
+            &req.head,
+        )?;
+        if let Some(path) = req.files.iter().find(|f| crate::plan_gitea::committed_unreadable(f, &gitea)) {
+            return Err(GraphError::CommittedPath { path: path.clone() });
+        }
+    }
+    let unreadable = |e: String| GraphError::Read {
+        path: "the repository model".into(),
+        reason: e,
+    };
+    let planner = crate::repo_inputs::load_planner(root).map_err(unreadable)?;
+    // The changed files first, so that a base git cannot read keeps its own error (`GraphError::History`).
+    let changed = if req.all {
+        Vec::new()
+    } else if let Some(base) = &req.base {
+        history.changed_files(base, &req.head)?
+    } else {
+        req.files.clone()
+    };
+    let (world, reached) = crate::repo_model::world_reach(root, history, req, graph, &changed).map_err(unreadable)?;
+    Ok(crate::plan_graph::plan(&reached, &world, graph, root, &planner.lint_phases))
+}
+
+/// The graph planner's plan for each file of `files` changed alone, on a graph already read: the world is built once and the reach is
+/// read per file over one reader (the gate register's marks, which ask per file and give no content: a workflow names every job).
+pub fn planned_each(root: &Path, history: &dyn History, graph: &RepoGraph, files: &[String]) -> Result<Vec<Value>, GraphError> {
+    let unreadable = |e: String| GraphError::Read {
+        path: "the repository model".into(),
+        reason: e,
+    };
+    let planner = crate::repo_inputs::load_planner(root).map_err(unreadable)?;
+    let world = crate::repo_model::build_world(root, history, graph, None).map_err(unreadable)?;
+    Ok(crate::repo_model::reach_each(&world, root, graph, files)
+        .iter()
+        .map(|reached| crate::plan_graph::plan(reached, &world, graph, root, &planner.lint_phases))
+        .collect())
+}
+
+/// The rule tables' plan for a request against the repository at `root` (read by `--compare`, `--replay` and the goldens of the
+/// tables until they are deleted; no reader of a plan uses it).
 pub fn plan_for(root: &Path, history: &dyn History, req: &Request) -> Result<Value, GraphError> {
     plan_with_graph(root, history, req).map(|(_, plan)| plan)
 }

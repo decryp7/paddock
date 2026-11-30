@@ -1,0 +1,706 @@
+[
+ {
+  "case": "crate-source",
+  "rules": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ],
+    "crates": [
+     "fx-a",
+     "fx-b"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ],
+    "crates": [
+     "fx-a",
+     "fx-b"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "crates-workspace-manifest",
+  "rules": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ],
+    "crates": [
+     "fx-a",
+     "fx-b"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ],
+    "crates": [
+     "fx-a",
+     "fx-b"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "leaf-crate-and-its-app",
+  "rules": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ],
+    "crates": [
+     "fx-b"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ],
+    "crates": [
+     "fx-b"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "ui-source-reaches-npm-tsconfig-angular-and-frontend-dist",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "eslint-source-reaches-ui-through-the-eslint-config",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "tsconfig-of-an-app",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "angular-json-of-an-app",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "tauri-shell-config",
+  "rules": {
+   "gradePackages": {
+    "apps/z/app/src-tauri": [
+     "z"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {
+    "apps/z/app/src-tauri": [
+     "z"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "app-cargo-lock",
+  "rules": {
+   "gradePackages": {
+    "apps/z/app/src-tauri": [
+     "z"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {
+    "apps/z/app/src-tauri": [
+     "z"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "app-rust-source",
+  "rules": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "app-ui-source",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "shared-workflow",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [
+    "app:x",
+    "app:y",
+    "app:z",
+    "c99",
+    "ci-image",
+    "crates",
+    "eslint",
+    "icons",
+    "paddock-dev",
+    "tools",
+    "ui"
+   ],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "wider",
+   "docs": "same"
+  },
+  "reason": "the fixture's CI files reach no project in the model (no job-to-project edge); the real-tree replay covers them"
+ },
+ {
+  "case": "app-workflow",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "docs-only",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": true
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": true
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "issue-templates",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "declared-doc-inputs",
+  "rules": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ],
+    "crates": [
+     "fx-a",
+     "fx-b"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ],
+    "crates": [
+     "fx-a",
+     "fx-b"
+    ]
+   },
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "unknown-root-file",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "icons-of-one-app-and-the-pipeline",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "conformance-and-scripts",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "lockfile-named-without-a-diff",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "everything",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "range-with-edit-deletion-and-lock-change",
+  "rules": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ],
+    "crates": [
+     "fx-a",
+     "fx-b"
+    ]
+   },
+   "packageGraded": [],
+   "docs": true
+  },
+  "graph": {
+   "gradePackages": {
+    "apps/x/app/src-tauri": [
+     "x"
+    ],
+    "crates": [
+     "fx-a",
+     "fx-b"
+    ]
+   },
+   "packageGraded": [],
+   "docs": true
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "same",
+   "docs": "same"
+  },
+  "reason": null
+ },
+ {
+  "case": "range-from-an-unknown-base",
+  "answer": "error"
+ },
+ {
+  "case": "gitea-ci-yml-one-job",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [
+    "eslint",
+    "icons",
+    "ui"
+   ],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [
+    "ui"
+   ],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "wider",
+   "docs": "same"
+  },
+  "reason": "the fixture's CI files reach no project in the model (no job-to-project edge); the real-tree replay covers them"
+ },
+ {
+  "case": "gitea-shared-action",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [
+    "app:x",
+    "eslint",
+    "icons",
+    "tools",
+    "ui"
+   ],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [
+    "ui"
+   ],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "wider",
+   "docs": "same"
+  },
+  "reason": "the fixture's CI files reach no project in the model (no job-to-project edge); the real-tree replay covers them"
+ },
+ {
+  "case": "gitea-helper-script",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [
+    "app:x",
+    "app:y",
+    "app:z",
+    "crates"
+   ],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [
+    "crates"
+   ],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "wider",
+   "docs": "same"
+  },
+  "reason": "the fixture's CI files reach no project in the model (no job-to-project edge); the real-tree replay covers them"
+ },
+ {
+  "case": "gitea-reusable-workflow",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [
+    "app:x",
+    "tools"
+   ],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "wider",
+   "docs": "same"
+  },
+  "reason": "the fixture's CI files reach no project in the model (no job-to-project edge); the real-tree replay covers them"
+ },
+ {
+  "case": "gitea-action-named-only-in-a-comment",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [
+    "app:x",
+    "app:y",
+    "app:z",
+    "c99",
+    "ci-image",
+    "crates",
+    "eslint",
+    "icons",
+    "paddock-dev",
+    "tools",
+    "ui"
+   ],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "wider",
+   "docs": "same"
+  },
+  "reason": "the fixture's CI files reach no project in the model (no job-to-project edge); the real-tree replay covers them"
+ },
+ {
+  "case": "gitea-ci-yml-header",
+  "rules": {
+   "gradePackages": {},
+   "packageGraded": [
+    "app:x",
+    "app:y",
+    "app:z",
+    "c99",
+    "ci-image",
+    "crates",
+    "eslint",
+    "icons",
+    "paddock-dev",
+    "tools",
+    "ui"
+   ],
+   "docs": false
+  },
+  "graph": {
+   "gradePackages": {},
+   "packageGraded": [
+    "app:x",
+    "app:y",
+    "app:z",
+    "crates",
+    "ui"
+   ],
+   "docs": false
+  },
+  "relation": {
+   "gradePackages": "same",
+   "packageGraded": "wider",
+   "docs": "same"
+  },
+  "reason": "the fixture's CI files reach no project in the model (no job-to-project edge); the real-tree replay covers them"
+ }
+]

@@ -38,6 +38,8 @@ pub struct CiDecl {
     pub release_actions: BTreeSet<String>,
     /// The declared folders and file names (`docs/repo-graph.toml` `[paths]`): the adapter holds none.
     pub paths: Paths,
+    /// The projects a ci.yml job runs for by choice, which no `if:` shows (`[ci.jobs]`), by job name.
+    pub job_projects: BTreeMap<String, Vec<String>>,
 }
 
 /// The CI adapter.
@@ -428,7 +430,18 @@ pub fn invoked_env(
                 }
                 continue;
             }
-            let v = expand(v.trim_matches('"'), &vars);
+            let mut v = expand(v.trim_matches('"'), &vars);
+            // `${NAME:-default}` stands for its default when that is a relative path (the override is a test's, not the repository's).
+            if let Some(d) = v
+                .strip_prefix("${")
+                .and_then(|r| r.strip_suffix('}'))
+                .and_then(|r| r.split_once(":-"))
+                .map(|(_, d)| d)
+                && is_name(v[2..].split(":-").next().unwrap_or(""))
+                && !d.starts_with('/')
+            {
+                v = expand(d, &vars);
+            }
             let from_system = system.iter().any(|s| {
                 [format!("${s}"), format!("${{{s}}}")]
                     .iter()
@@ -900,6 +913,22 @@ impl Extractor for CiExtractor {
             x.nodes.push(ModelNode::new(&wf, NodeKind::Workflow, &[f.as_str()]));
             let app = self.app_of_workflow(f);
             let wf_env = env_of(&root);
+            // The workflow the `[ci.jobs]` table is about is the one that has every job it names (the table is per ci.yml job).
+            let has_declared_jobs = !self.decl.job_projects.is_empty()
+                && self
+                    .decl
+                    .job_projects
+                    .keys()
+                    .all(|k| root.get("jobs").is_some_and(|j| j.entries().iter().any(|(name, _)| name == k)));
+            let modelled = has_declared_jobs
+                .then(|| {
+                    let declared = paddock_ci_config::jobs::Declared {
+                        projects: self.decl.job_projects.clone(),
+                        ..Default::default()
+                    };
+                    paddock_ci_config::jobs::model(text, &declared).ok()
+                })
+                .flatten();
             for (job, body) in root.get("jobs").map(yaml::Node::entries).unwrap_or_default() {
                 let jid = job_id(f, job);
                 let (mut used, mut runs) = (BTreeSet::new(), BTreeSet::new());
@@ -946,6 +975,22 @@ impl Extractor for CiExtractor {
                 x.edges.push(Edge::new(&wf, &jid, EdgeKind::Uses));
                 for out in plan_outputs(body.get_text("if").unwrap_or("")) {
                     runs.extend(self.output_projects(&out));
+                }
+                // What the job model derives (the plan outputs its conditions and its steps' conditions read, plus `[ci.jobs]`): an edited
+                // job runs the projects it runs for.
+                for p in modelled
+                    .as_ref()
+                    .and_then(|m| m.job(job))
+                    .into_iter()
+                    .flat_map(|j| j.projects.iter())
+                {
+                    match p.as_str() {
+                        "everything" => {}
+                        paddock_ci_config::jobs::APPS_PROJECT => runs.extend(self.output_projects("any_app")),
+                        p => {
+                            runs.insert(p.to_string());
+                        }
+                    }
                 }
                 // A job that calls a reusable workflow runs for its app through that workflow's own jobs (ci.yml's app job
                 // runs every app): it adds its app only when the callee releases (bundles, signs, publishes), and is then a

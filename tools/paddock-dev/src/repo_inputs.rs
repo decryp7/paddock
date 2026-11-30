@@ -27,6 +27,7 @@
 //! setup_only = ["setup-rust"]    # actions that stay plumbing in a release job (adding one needs the user, ADR 0117 §14)
 //! release_actions = ["tauri-bundle"]  # actions whose use makes a job a release job
 //! release_gate_phases = ["checks"]    # contract phases a check of a release job runs beside the smoke set (no installers)
+//! plumbing_files = [".gitea/**"]      # CI plumbing: a change read at both revisions cannot alter a test (decision 173; the FLAKY grade)
 //!
 //! [ci.jobs]                      # ci.yml jobs: the projects each runs for by choice, which no `if:` shows (ADR 0123; shrink-only, ER-46)
 //! gitleaks = ["conformance"]     # read by `ci_jobs`; the job model derives the rest from the workflow
@@ -376,10 +377,15 @@ fn read(text: &str) -> Result<Inputs, String> {
         t.get("ci").ok_or("the [ci] section is missing (setup_only and release_actions)")?,
         "ci",
     )?;
-    only_keys(ci, &["setup_only", "release_actions", "release_gate_phases", "jobs"], "[ci]")?;
+    only_keys(
+        ci,
+        &["setup_only", "release_actions", "release_gate_phases", "plumbing_files", "jobs"],
+        "[ci]",
+    )?;
     let setup_only = strings(ci.get("setup_only"), "ci.setup_only")?;
     let release_actions = strings(ci.get("release_actions"), "ci.release_actions")?;
     let gate_phases = strings(ci.get("release_gate_phases"), "ci.release_gate_phases")?;
+    let plumbing = strings(ci.get("plumbing_files"), "ci.plumbing_files")?;
     let prose_table = table(t.get("prose").ok_or("the [prose] section is missing")?, "prose")?;
     only_keys(
         prose_table,
@@ -448,6 +454,7 @@ fn read(text: &str) -> Result<Inputs, String> {
         setup_only,
         release_actions,
         gate_phases,
+        plumbing,
         hash,
         prose,
         projects,

@@ -39,15 +39,6 @@
      "dropped": [
       "tools: no test target known to the model"
      ]
-    },
-    {
-     "project": "ui",
-     "rules": "all",
-     "model": null,
-     "category": "2-6-workflow-g4-g5-g6",
-     "dropped": [
-      "vitest:ui"
-     ]
     }
    ]
   },
