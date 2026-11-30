@@ -4765,3 +4765,17 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   (`run_bounded_noting`'s callback returns before the timer starts), so the timeout always ends a child that has written. No sleep, no longer timeout.
 - **Class.** A test that asserts what a child produced inside a short run timeout. `a_hung_program_and_its_grandchild_are_ended_at_the_timeout` (1.5 s,
   needs the child's pid line) has the same shape and has not failed yet.
+
+## Two readers of one question: what a change reaches was answered by the rule tables and by the graph (2026-11-30, refactor/delete-rule-planner, ER-21, ER-22, decisions 161, 173, 178)
+- **What happened.** `plan.rs` held rule tables (`affected()`, `GLOBAL`, `OWNERS`, `DOC_INPUTS`, the `.gitea` readers) and the repository graph (ADR 0117) answered the same
+  question. Readers of a plan went to one or the other until decision 178 made `plan::planned` the one entry; `--compare` and `--replay` and a `[planner] mode` switch kept
+  the tables alive beside it.
+- **Instances of the class (ER-21).** Decision 161 (the plain `./dev plan --files` answered `ui: false` from the tables for a declared input the plan job marked); decision 173
+  (a workflow, action or CI script edit was graded "alters every test" by one reader and "alters none" by the other, so train al's two paddock-proc flakes blocked a landing);
+  decision 178 (the grade fields `docs`, `gradePackages` and `packageGraded` existed only in the tables until the graph learned them); and the edited-job fail-open of the same class (named in decision 178's brief). Each fix made one reader agree with the other for one more reason.
+- **Fix (user decision 178, 2026-11-30, step c).** One planner. `plan::planned` is the one entry; the rule tables, `plan_for`, `PlannerMode::Rules` and `[planner] mode`,
+  `plan --compare` and `--replay`, `repo_model::compare_targets` and `repo_model/replay.rs`, the rules fallback of `plan --ci` and the parity goldens are deleted. The shared
+  rules both readers called (a manifest edited in its metadata tables only, a lockfile's changed packages, `repo_model/grade.rs`) stay with their own tests. When the model
+  cannot be built, `--ci` plans everything (`plan_graph::whole`) and says why in a `::notice::` line. The D12 gate (five clean nightlies before the tables go) is retired with them.
+- **Rule.** A question the planner answers has one reader. A second answer to it (a table, a script, a "compare" mode kept for safety) is not kept beside the first: it is
+  deleted when the first is proven, and the proof is a golden of the one answer, not a comparison of two.

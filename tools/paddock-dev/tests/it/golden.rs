@@ -10,7 +10,7 @@
 //! - `the_ci_jobs_table_*`: `plan_gitea::CI_JOBS` against `tests/golden/ci-jobs.json`.
 //! - The narrowing tests: edits to a copy of this repository, answered by the planner alone, with positive controls.
 #![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::plan::{Request, plan_for, planned, planned_on_graph, read_graph};
+use paddock_dev::plan::{Request, planned, planned_on_graph, read_graph};
 use paddock_repo_graph::GitHistory;
 use paddock_testkit::TestCommand;
 use serde_json::{Value, json};
@@ -266,8 +266,7 @@ fn graph_recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
     assert!(failures.is_empty(), "{}\n{REGENERATE}", failures.join("\n"));
 }
 
-/// User decision 178: every reader of a plan goes through `plan::planned`, which answers with the graph planner (`planner: "graph"`),
-/// never the rule tables' plan (which carries no such key).
+/// User decision 178: every reader of a plan goes through `plan::planned`, which answers with the graph planner (`planner: "graph"`).
 #[test]
 fn graph_planned_answers_with_the_graph_planner_for_every_request_shape() {
     let (_keep, root) = fixture_repo();
@@ -288,11 +287,6 @@ fn graph_planned_answers_with_the_graph_planner_for_every_request_shape() {
     ] {
         let plan = planned_on_graph(&root, &history, &r, &graph).unwrap();
         assert_eq!(plan["planner"], "graph", "{:?}", r.files);
-        let rules = plan_for(&root, &history, &r).unwrap();
-        assert!(
-            rules.get("planner").is_none(),
-            "positive control: the rule tables' plan has no planner key"
-        );
     }
 }
 

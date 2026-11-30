@@ -4,37 +4,13 @@
 
 use super::artifact::{ArtifactStore, FileSink};
 use crate::escape::{Failure, Record, Sel, WHOLE_JOB, register};
-use crate::plan::{RepoGraph, Request};
+use crate::plan::Request;
 use crate::plan_ci::LINUX;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// What the rule tables' plan runs, project by project (the record of a plan when the switch says `rules`): the halves of each project
-/// on the OS legs of its contract.
-pub fn rules_selected(plan: &Value, inputs: &paddock_repo_graph::model::inputs::Inputs, graph: &RepoGraph) -> BTreeMap<String, Sel> {
-    let mut selected = BTreeMap::new();
-    for (id, runs) in crate::repo_model::old_runs(plan, inputs, graph) {
-        let os = match id.strip_prefix("app:") {
-            Some(app) => {
-                let o: Vec<String> = graph.config(app)["os"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect();
-                if o.is_empty() { vec![LINUX.to_string()] } else { o }
-            }
-            None => vec![LINUX.to_string()],
-        };
-        selected.insert(id, Sel { os, runs, targets: None });
-    }
-    selected
-}
-
-/// The record of a plan: what ran (`selected`: the graph's selection, what CI runs since the wiring, or the rule tables' answer when
-/// the switch says `rules`) and what the change could reach (the model's reach, the conservative one: every project when a file is
+/// The record of a plan: what ran (`selected`: the graph's selection, what CI runs) and what the change could reach (the model's reach, the conservative one: every project when a file is
 /// unowned).
 pub fn record_for(
     commit: &str,

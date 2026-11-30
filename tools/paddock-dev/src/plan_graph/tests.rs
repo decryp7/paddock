@@ -468,3 +468,59 @@ fn the_grade_fields_come_from_the_model_alone() {
     assert!(p.get("packageGraded").is_none(), "{p}");
     assert_eq!((p["gradePackages"].clone(), p["docs"].clone()), (json!({}), json!(false)), "{p}");
 }
+
+/// The plan `--ci` answers when the model cannot be built: every project and app in full, in the shape of the graph's own plan for an
+/// `everything` reach, so the matrix and the scope read it as they read that plan (fail closed).
+#[test]
+fn the_whole_plan_runs_every_project_and_app_in_full_and_gives_the_matrix_what_everything_gives_it() {
+    let g = graph();
+    let whole = whole(&g, "everything (a control)");
+    assert_eq!(whole["all"], true);
+    for (key, _) in PROJECT_KEYS {
+        assert_eq!(whole[key], true, "{key}");
+    }
+    assert_eq!(whole["apps"], json!(["x", "y"]));
+    assert_eq!(whole["kinds"], json!({"x": ["rust", "ui"], "y": ["rust", "ui"]}));
+    assert_eq!(whole["cargoOnly"], json!([]), "no project runs a subset of its packages");
+    assert_eq!(whole["why"]["app:x"], json!(["everything (a control)"]));
+    assert!(crate::plan::reaches_conformance(&whole), "the reason of conformance is its own");
+    // The graph's own plan of an `everything` reach carries the same project flags, apps and halves.
+    let mut reached = Reached {
+        everything: true,
+        ..Reached::default()
+    };
+    for id in [
+        "crates",
+        "ui",
+        "eslint",
+        "conformance",
+        "c99",
+        "tools",
+        "icons",
+        "ci-image",
+        "paddock-dev",
+        "app:x",
+        "app:y",
+    ] {
+        reached.nodes.insert(id.into(), NodeReach::full("everything"));
+    }
+    let planned = plan(&reached, &world(), &g, &root(), &lint());
+    for key in [
+        "all",
+        "crates",
+        "ui",
+        "eslint",
+        "conformance",
+        "c99",
+        "tools",
+        "icons",
+        "ciImage",
+        "paddockDev",
+        "apps",
+        "kinds",
+    ] {
+        assert_eq!(whole[key], planned[key], "{key}");
+    }
+    // Control: a plan that is not whole differs (the check can see a difference).
+    assert_ne!(plan(&Reached::default(), &world(), &g, &root(), &lint())["all"], whole["all"]);
+}
