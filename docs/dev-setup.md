@@ -186,8 +186,9 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   shared cache is not set up on this machine) or `::warning::` (an unreadable file, a store that does not answer) naming the cause),
   `local` (the disk only; `SCCACHE_DIR` and `SCCACHE_CACHE_SIZE` from the profile above) or `s3` (the store alone, through sccache's
   own S3 support; needs `PADDOCK_SCCACHE_S3_BUCKET` and `PADDOCK_SCCACHE_S3_ENDPOINT`). The store is `PADDOCK_SCCACHE_S3_ENDPOINT`
-  (`host:port`, default `172.16.1.220:15000`) and `PADDOCK_SCCACHE_S3_BUCKET` (default `sccache-paddock`), each taken from the environment,
-  else from an optional line of that name in the key file below, else the default (the defaults are declared once in `crates/paddock-ci-config/src/settings/declared.rs`, ADR 0123; `local_sccache.rs` reads `DEFAULT_S3_ENDPOINT` and `DEFAULT_S3_BUCKET` from it); optionally
+  (`host:port` or `http://host:port`; **no default** since ER-62, no machine's address is in code: this machine's value is `172.16.1.220:15000`,
+  one line `PADDOCK_SCCACHE_S3_ENDPOINT=http://172.16.1.220:15000` in the key file below) and `PADDOCK_SCCACHE_S3_BUCKET` (default `sccache-paddock`), each taken from the environment,
+  else from an optional line of that name in the key file below, else the bucket's default (declared once in `crates/paddock-ci-config/src/settings/declared.rs`, ADR 0123; `local_sccache.rs` reads `DEFAULT_S3_BUCKET` from it). With no endpoint an `auto` run is the local disk with a `::warning::` that names the variable; optionally
   `PADDOCK_SCCACHE_S3_PREFIX` (default CI's for this OS and arch, `paddock-ci/<OS>-<arch>`, `paddock_ci_config::settings::sccache::ci_prefix`; a server still on the older `paddock` prefix is restarted once) and, for `s3`, `PADDOCK_SCCACHE_S3_REGION` (default `auto`) and
   `PADDOCK_SCCACHE_S3_SSL` (`true`; default `false`). With `auto` the first level is the sibling folder `<SCCACHE_DIR>-s3` (what S3
   backfills never reaches the plain folder, as in CI, ADR 0111): the first build after the switch starts from the store, not from
@@ -197,8 +198,8 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   is stopped and started again with the store behind the disk at the next call that finds the store up (one `::notice::`); a server on
   another folder or setup is never touched. The keys go to the server's environment only; builds see the disk setting alone.
 - **S3 credentials are never in the repository, a log or a message.** They are read from the key file
-  `~/.config/paddock/sccache-s3.env` (`$XDG_CONFIG_HOME/paddock/sccache-s3.env`, or the file `PADDOCK_SCCACHE_ENV_FILE` names): two
-  `NAME=value` lines, mode 600 (a file others can read is refused), and only when it holds none from `AWS_ACCESS_KEY_ID` and
+  `~/.config/paddock/sccache-s3.env` (`$XDG_CONFIG_HOME/paddock/sccache-s3.env`, or the file `PADDOCK_SCCACHE_ENV_FILE` names): the two key
+  `NAME=value` lines (and the endpoint line, below), mode 600 (a file others can read is refused), and only when it holds none from `AWS_ACCESS_KEY_ID` and
   `AWS_SECRET_ACCESS_KEY` in the environment. A stray `AWS_*` in your shell (another project's login) never outranks the file: it is
   ignored for sccache, with one `::notice::`. The tools
   print only `credentials configured` or `credentials missing`. The macOS keychain is not read by the tools (it would raise a
@@ -207,13 +208,14 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   server with the new setting. A server on the port that uses another cache is never stopped by the tools.
 
 The shared RustFS cache (S3 API `http://172.16.1.220:15000`, bucket `sccache-paddock`, 200 GiB quota with a 30-day expiry (user, 2026-11-28, in chat), policy `sccache-paddock-rw`) is
-used by default once the key file above exists; nothing else to set. A server already running with the old local-only setting is
+used once the key file above exists and names the endpoint (ER-62: the address is not in code, so the file carries it as its third line, below); a server already running with the old local-only setting is
 left alone with a warning: run `sccache --stop-server` once. Create the access key bound to that policy in the RustFS console (port 15001) and write it as:
 
 ```sh
 mkdir -p ~/.config/paddock && umask 077 && cat > ~/.config/paddock/sccache-s3.env <<'KEYS'
 AWS_ACCESS_KEY_ID=<access key>
 AWS_SECRET_ACCESS_KEY=<secret key>
+PADDOCK_SCCACHE_S3_ENDPOINT=http://172.16.1.220:15000
 KEYS
 chmod 600 ~/.config/paddock/sccache-s3.env
 ```

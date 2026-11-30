@@ -1,0 +1,18 @@
+{
+ "findings": [
+  {
+   "check": "C186",
+   "severity": "warn",
+   "rule": 62,
+   "file": "conformance/c186-allow.json",
+   "line": 1,
+   "message": "the check cannot look: conformance/c186-allow.json has no `allow` array",
+   "fix": "Restore conformance/c186-allow.json: {\"allow\": [{\"path\": \"...\", \"site\": \"...\", \"reason\": \"...\", \"count\": 1}]}.",
+   "unwaivable": true,
+   "outcome": "check-broken"
+  }
+ ],
+ "errors": 0,
+ "warnings": 1,
+ "waived": []
+}

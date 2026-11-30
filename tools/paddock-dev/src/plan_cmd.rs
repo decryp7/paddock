@@ -63,7 +63,7 @@ pub fn green_base(
 ) -> Result<Option<(String, u64)>, String> {
     use crate::ci_runs::client::Client;
     let server = crate::ci_server::resolve(None, env)?;
-    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
+    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
     let token = env("PLAN_TOKEN").unwrap_or_default();
     let mut client = Client::new(http, &server, &repo, &token);
     let before = crate::ci_runs::green::push_before(env);
@@ -679,7 +679,7 @@ pub(crate) fn read_since_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, 
 /// [`read_since_run`]; with `running` a run still going is read (see [`crate::plan_since::since_run_with`]).
 pub(crate) fn read_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, running: bool) -> Result<SincePlan, String> {
     let server = crate::ci_server::resolve(None, env)?;
-    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
+    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
     let token = env("PLAN_TOKEN")
         .filter(|t| !t.is_empty())
         .or_else(|| env("GITEA_TOKEN"))

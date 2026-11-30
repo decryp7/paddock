@@ -29,7 +29,7 @@ pub struct LandingHeldArgs {
     #[arg(long, default_value = "ci.yml")]
     workflow: String,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]

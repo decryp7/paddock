@@ -376,7 +376,7 @@ const SHAPES: &[Shape] = &[
         on_landing: V::NotMeasured("summary"),
         reuse: None,
         trial: None,
-        why: "train am, run 9510: `crate (ubuntu-latest, 2/3)` was marked success but d-gtr9 cut its log at test 659 of 2691 (no nextest summary). The reuse reader already said not measured while the verdict and landing-held counted it complete (ER-49: one definition); both now read `job_record::finished`: a cut log is complete only when the job's own record shows it finished, so the landing is not held",
+        why: "train am, run 9510: `crate (ubuntu-latest, 2/3)` was marked success but the Linux runner cut its log at test 659 of 2691 (no nextest summary). The reuse reader already said not measured while the verdict and landing-held counted it complete (ER-49: one definition); both now read `job_record::finished`: a cut log is complete only when the job's own record shows it finished, so the landing is not held",
     },
 ];
 

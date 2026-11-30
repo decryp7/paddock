@@ -63,7 +63,7 @@ pub struct CacheAuditArgs {
     #[arg(long)]
     fail_on_never_saved: bool,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -98,7 +98,7 @@ pub struct TestCostArgs {
     #[arg(long)]
     fail_on_findings: bool,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -319,7 +319,7 @@ pub struct DispatchArgs {
     #[arg(long, value_name = "DURATION")]
     interval: Option<String>,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -402,7 +402,7 @@ pub struct GuardRecordArgs {
     #[arg(long)]
     run: u64,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -488,7 +488,7 @@ pub struct VerdictArgs {
     #[arg(long)]
     sha: String,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -519,7 +519,7 @@ pub struct TrialVerdictArgs {
     #[arg(long)]
     member_sha: String,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -593,7 +593,7 @@ pub struct FixItemsArgs {
     #[arg(long)]
     root: Option<std::path::PathBuf>,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -623,7 +623,7 @@ pub struct TriageArgs {
     #[arg(long, value_name = "BASE")]
     members: Option<String>,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -670,7 +670,7 @@ pub fn schedule_skip(a: &ScheduleSkipArgs) -> Result<Report, CliError> {
         .repo
         .clone()
         .or_else(|| env("GITHUB_REPOSITORY"))
-        .unwrap_or_else(|| "decryp7/paddock".into());
+        .unwrap_or_else(|| crate::ci_server::REPO.into());
     let token = env("PLAN_TOKEN").or_else(|| env("GITEA_TOKEN")).unwrap_or_default();
     let now_ms = time::now_secs() as f64 * 1000.0;
     let mut http = CurlHttp;
@@ -828,7 +828,7 @@ pub struct ScopeRecordArgs {
     #[arg(long)]
     run: u64,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -899,7 +899,7 @@ pub fn reuse(a: &ReuseArgs) -> Result<Report, CliError> {
         .repo
         .clone()
         .or_else(|| env("GITHUB_REPOSITORY"))
-        .unwrap_or_else(|| "decryp7/paddock".into());
+        .unwrap_or_else(|| crate::ci_server::REPO.into());
     let current = a.run_id.or_else(|| env("GITHUB_RUN_ID").and_then(|v| v.parse().ok()));
     let token = env("PLAN_TOKEN").or_else(|| env("GITEA_TOKEN")).unwrap_or_default();
     let d = if token.is_empty() {
@@ -950,7 +950,7 @@ pub struct RecordArgs {
     #[arg(long)]
     name: Option<String>,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -963,7 +963,7 @@ pub struct CancelArgs {
     /// The run to cancel: the id `./dev ci dispatch` printed (`run <id>`). Never "the newest run".
     run: u64,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -1008,7 +1008,7 @@ pub fn landing_verdict(server: &str, repo: &str, workflow: &str, sha: &str, root
 pub fn cancel_by_id(id: u64) -> Result<String, String> {
     let token = token().map_err(|e| e.to_string())?;
     let mut http = CurlHttp;
-    cancel::cancel_run(&mut http, SERVER, "decryp7/paddock", &token, id).map(|d| d.line())
+    cancel::cancel_run(&mut http, SERVER, crate::ci_server::REPO, &token, id).map(|d| d.line())
 }
 
 fn token() -> Result<String, CliError> {
@@ -1033,7 +1033,7 @@ pub fn ci_verdict(workflow: &str, sha: &str) -> verdict::Verdict {
         Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
         Ok(token) => {
             let mut http = CurlHttp;
-            let mut client = Client::new(&mut http, SERVER, "decryp7/paddock", &token);
+            let mut client = Client::new(&mut http, SERVER, crate::ci_server::REPO, &token);
             verdict::verdict(&mut client, workflow, sha)
         }
     }
@@ -1198,7 +1198,7 @@ pub fn runner_wait(a: &RunnerWaitArgs) -> Result<Report, CliError> {
         .repo
         .clone()
         .or_else(|| env("GITHUB_REPOSITORY"))
-        .unwrap_or_else(|| "decryp7/paddock".into());
+        .unwrap_or_else(|| crate::ci_server::REPO.into());
     let token = env("PLAN_TOKEN").or_else(|| env("GITEA_TOKEN")).unwrap_or_default();
     let root = a
         .root
@@ -1571,7 +1571,7 @@ pub struct TrialPruneArgs {
     #[arg(long, value_name = "DIR")]
     trial_dir: Option<PathBuf>,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]

@@ -37,12 +37,6 @@ const PASS: [&str; 1] = ["SCCACHE_SERVER_PORT"];
 /// The cache size when the environment names none (the machine's profile sets 60G; the research note's start size is 30 GiB).
 pub const DEFAULT_SIZE: &str = "30G";
 
-/// The shared store's S3 API (`host:port`) when `PADDOCK_SCCACHE_S3_ENDPOINT` names none: the user's RustFS (docs/dev-setup.md, "Local sccache").
-pub const DEFAULT_S3_ENDPOINT: &str = match PADDOCK_SCCACHE_S3_ENDPOINT.default {
-    Some(v) => v,
-    None => panic!("PADDOCK_SCCACHE_S3_ENDPOINT declares no default"),
-};
-
 /// The shared store's bucket when `PADDOCK_SCCACHE_S3_BUCKET` names none.
 pub const DEFAULT_S3_BUCKET: &str = match PADDOCK_SCCACHE_S3_BUCKET.default {
     Some(v) => v,
@@ -357,7 +351,8 @@ pub fn s3_alive(s3: &S3, env: &HashMap<String, String>) -> Result<(), String> {
 /// The backend this run uses. `auto` (the default) is the local disk first with the shared store behind it ([`Backend::Tiered`])
 /// when the credentials are there and `probe` says the store answers, else the local disk with the [`Fallback`] cause; `local` and
 /// `s3` are as asked ([`backend`]). The endpoint and bucket are `PADDOCK_SCCACHE_S3_ENDPOINT` and `PADDOCK_SCCACHE_S3_BUCKET` (the
-/// same names CI's variables carry), else [`DEFAULT_S3_ENDPOINT`] and [`DEFAULT_S3_BUCKET`].
+/// same names CI's variables carry), else [`DEFAULT_S3_BUCKET`] for the bucket. The endpoint has no default (ER-62): unset, the run is the
+/// local disk with a warning that names where to set it.
 pub fn choose(env: &HashMap<String, String>, probe: &dyn Fn(&S3) -> Result<(), String>) -> Result<(Backend, Option<Fallback>), String> {
     let get = |k: &str| env.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
     if get("PADDOCK_SCCACHE_BACKEND").is_some_and(|b| b != "auto") {
@@ -2605,10 +2600,18 @@ mod tests {
         );
         e.insert("PADDOCK_SCCACHE_S3_BUCKET".into(), "from-env".into());
         assert_eq!(store(&e).1, "from-env", "the environment outranks the file");
-        // Neither: the defaults.
+        // Neither the environment nor the file: the bucket has a default; the endpoint has none, so the run is the local disk and the
+        // warning names the variable and where to set it (ER-62).
         std::fs::write(&file, keys).unwrap();
         e.remove("PADDOCK_SCCACHE_S3_BUCKET");
-        assert_eq!(store(&e), (DEFAULT_S3_ENDPOINT.to_string(), DEFAULT_S3_BUCKET.to_string()));
+        let (backend, fallback) = choose(&e, &|_| Ok(())).unwrap();
+        assert!(matches!(backend, Backend::Local { .. }), "{backend:?}");
+        let f = fallback.expect("a fallback cause");
+        assert!(
+            f.warn && f.why.contains("PADDOCK_SCCACHE_S3_ENDPOINT is not set") && f.why.contains("sccache-s3.env"),
+            "{f:?}"
+        );
+        assert_eq!(DEFAULT_S3_BUCKET, "sccache-paddock");
     }
 
     /// The key file is the machine's declared key: a stray `AWS_*` in the caller's shell (another project's login) never outranks it, and

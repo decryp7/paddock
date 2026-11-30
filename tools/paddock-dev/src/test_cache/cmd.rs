@@ -724,7 +724,7 @@ fn trust_check() -> Trust {
         // Undecided, never trusted and never replaced: a refused server is not a pass.
         Err(e) => return Box::new(move |_| Err(super::trust::Distrust::Unknown(e.clone()))),
     };
-    let repo = env_get("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
+    let repo = env_get("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
     let p = super::trust::Provenance::new(move |id, attempt| {
         if token.is_empty() {
             return Err("no API token (PLAN_TOKEN or GITEA_TOKEN)".into());
@@ -984,7 +984,7 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
         Ok(s) => s,
         Err(e) => return not_measured(e),
     };
-    let repo = env_get("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
+    let repo = env_get("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
     let mut http = crate::wait::CurlHttp;
     let mut client = crate::ci_runs::client::Client::new(&mut http, &server, &repo, &token);
     let run = match client.run(id) {
