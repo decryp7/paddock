@@ -190,10 +190,10 @@ sites = 1
 
 [[out_of_scope]]
 path = "crates/paddock-testkit/src/ci_server.rs"
-reason = "Test support: loopback stand-ins for the CI server, so a test of a CI reader never reaches the real server (ER-14): one that answers an empty run list (one listener per test process) and `serve`, a fake Gitea with fixed answers per path and one accepted token (one listener per call, for `./dev setup`'s tests)."
+reason = "Test support: a loopback stand-in for the CI server that answers an empty run list, one listener per test process, so a test of a CI reader never reaches the real server (ER-14)."
 owner = "paddock-testkit"
 calls = ["std::net::TcpListener::bind"]
-sites = 2
+sites = 1
 
 [[out_of_scope]]
 path = "crates/paddock-testkit/src/broken_server.rs"

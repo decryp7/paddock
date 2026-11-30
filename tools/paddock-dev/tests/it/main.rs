@@ -57,7 +57,6 @@ mod release_isolation;
 mod repo_graph_net;
 mod safe_remove_lint;
 mod sccache_eviction;
-mod setup;
 mod setup_rust;
 mod slots;
 mod sparse;

@@ -141,9 +141,6 @@ enum Command {
         #[command(subcommand)]
         command: HookCommand,
     },
-    /// Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the
-    /// S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies.
-    Setup(crate::setup::SetupArgs),
     /// Put the hook binary and its shim in place.
     Hooks {
         #[command(subcommand)]
@@ -1153,7 +1150,6 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Hooks {
             command: HooksCommand::Install(a),
         } => hook::install::command(&a),
-        Command::Setup(a) => crate::setup::command(&a),
     }
 }
 

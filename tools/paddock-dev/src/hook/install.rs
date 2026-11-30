@@ -66,37 +66,6 @@ pub struct InstallArgs {
     base: String,
 }
 
-impl InstallArgs {
-    /// The arguments of an install in the checkout at `root`: the binary must be built from `origin/main`, as for a bare `./dev hooks install`
-    /// (`./dev setup` installs this way).
-    pub fn at(root: &Path) -> InstallArgs {
-        InstallArgs {
-            local: false,
-            root: Some(root.to_path_buf()),
-            base: "origin/main".to_string(),
-        }
-    }
-}
-
-/// Whether the hooks `install` puts in place are there and current for the checkout at `root`: git's `pre-push` is this tool's, and the
-/// installed binary's stamp carries this binary's input hash. What a second `./dev setup` reads to say "already set" instead of
-/// installing again (an install rewrites the stamp's time).
-pub fn is_installed(exec: &dyn Exec, root: &Path) -> bool {
-    let Ok(common) = exec.run("git", &["rev-parse", "--path-format=absolute", "--git-common-dir"], root, None) else {
-        return false;
-    };
-    let Ok(hooks) = hooks_dir(exec, root) else {
-        return false;
-    };
-    let dir = PathBuf::from(common.trim()).join("paddock").join("hooks");
-    let stamp = std::fs::read_to_string(dir.join(STAMP_NAME))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-    PrePush::of(&hooks.join("pre-push")) == PrePush::Ours
-        && dir.join(BIN_NAME).is_file()
-        && stamp.is_some_and(|s| EMBEDDED.is_some_and(|h| s["hash"].as_str() == Some(h)))
-}
-
 /// Where the binary being installed comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
