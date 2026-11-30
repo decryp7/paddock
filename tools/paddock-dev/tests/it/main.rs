@@ -18,6 +18,7 @@ mod check_lists;
 mod check_renames;
 mod check_units;
 mod check_util;
+mod ci_fleet;
 mod ci_isolation;
 mod ci_isolation_windows;
 mod cli;
