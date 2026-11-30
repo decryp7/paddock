@@ -84,6 +84,15 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-11-30, the git fixtures of the paddock-git reader tests (test/paddock-git-reader-fixture)
+
+- **Commit:** this branch, base f94b1f276. Rule 102 (`git_fixture::template`); the incident was Windows runs 9530 and 9532, where these tests went from 3 to 6 s to 20 to 60 s.
+- **Machine:** Mac mini, macOS 27.2, debug build through sccache, 1-minute load about 17 (other agents), so an indication only; the Windows runner is not measured here.
+- **Command:** `cargo nextest run -p paddock-git --locked --test it`, 5 runs before and 5 after, each run one process per test; the per-test wall time nextest prints, mean of 5 (warm: the templates exist). The runs were taken one set after the other, not interleaved (the base test binary was not kept), so differences under about 0.05 s are noise.
+- **Setup starts per test (git processes, before to after):** `repo()` 7 to 0 in 8 tests; the blob test 7 + config + clone = 9 to 0; the cap test 7 + add, commit, 2 x rev-parse = 11 to 0. Built once per machine instead: 7 (two-commit template, plus its `config`), 4 more for the big-object template, 1 (`clone`) for the partial-clone template. The `starts()` counts the tests assert (the reader's own git starts) are unchanged. C174 flagged `repo` (7 starts) before and is clean after.
+- **Numbers (mean wall seconds per test, before to after):** blob test 0.351 to 0.251; cap test 0.340 to 0.230; walk 0.272 to 0.201; files_at 0.241 to 0.170; folder-as-file 0.230 to 0.161; by-object-id 0.304 to 0.242; two-hundred-reads 0.277 to 0.242; newline request 0.166 to 0.034. Tests with no repository (`a_git_that_ends`, the mode test, the gix-cannot-open test) did not change (0.12 to 0.20 is load noise). The cold run that builds the templates took 0.68 s for the whole binary.
+- **Notes:** about 0.1 s a test saved on a Mac whose git start is cheap; the runner measures about 45 ms a start on Windows ([git fixture repositories of the ci_runs tests](#results-of-shared-tooling)), so 7 to 11 starts a test is 0.3 to 0.5 s idle and far more under load, where each start slowed 10 times in runs 9530 and 9532. A Windows number needs a run there.
+
 ### 2026-11-29, where the Windows `./dev` build sits on a train run's critical path (docs/adr-dev-binary-per-hash)
 
 - **Commit:** origin/main 76d63f857 (train 2026-11-28-ag). Not a new run: job start and end times of train runs 9412 and 9403 from the
