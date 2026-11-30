@@ -1,80 +1,9 @@
-//! `--compare` and the batched reader, with their positive controls (ADR 0117 §8).
+//! The repository model's readers and the batched reader, with their positive controls (ADR 0117).
 #![allow(clippy::unwrap_used)]
 
 use super::*;
 use paddock_repo_graph::Graph;
-use paddock_repo_graph::model::{Alters, NodeReach, Reach};
-
-fn graph() -> RepoGraph {
-    RepoGraph {
-        cargo: Graph::new(),
-        npm: Graph::new(),
-        apps: ["dyno".to_string()].into_iter().collect(),
-        configs: BTreeMap::new(),
-        ..Default::default()
-    }
-}
-
-fn declared_inputs() -> Inputs {
-    crate::repo_inputs::load(&repo_root()).unwrap()
-}
-
-fn hit(reach: Reach, rust: bool, ui: bool) -> NodeReach {
-    NodeReach {
-        reach,
-        kinds: [reach].into_iter().collect(),
-        rust,
-        ui,
-        why: vec!["model reason".into()],
-        alters: Some(Alters::Yes),
-    }
-}
-
-fn plan() -> Value {
-    json!({"all": false, "crates": true, "ui": false, "eslint": false, "conformance": true, "c99": false, "tools": false,
-           "icons": false, "ciImage": false, "paddockDev": false, "docs": false, "apps": ["dyno"],
-           "kinds": {"dyno": ["rust"]}, "why": {"crates": ["crates/a/src/lib.rs"]}})
-}
-
-#[test]
-fn the_same_answer_is_same() {
-    let mut r = Reached::default();
-    r.nodes.insert("crates".into(), hit(Reach::Code, true, true));
-    r.nodes.insert("app:dyno".into(), hit(Reach::Code, true, false));
-    let c = compare(&plan(), &r, &graph(), &declared_inputs(), &BTreeSet::new());
-    assert_eq!(c["same"], true, "{c}");
-}
-
-#[test]
-fn compare_reports_a_rule_the_model_lacks_and_names_what_it_drops() {
-    // Positive control (§8 "--compare"): take the app's edge out of the model's answer; --compare names the difference and the drop.
-    let mut r = Reached::default();
-    r.nodes.insert("crates".into(), hit(Reach::Code, true, true));
-    let c = compare(&plan(), &r, &graph(), &declared_inputs(), &BTreeSet::new());
-    assert_eq!(c["same"], false);
-    assert_eq!(c["dropped"], json!(["app:dyno"]));
-    assert_eq!(c["differences"][0]["project"], "app:dyno");
-    assert_eq!(c["differences"][0]["rules"], "rust");
-    assert_eq!(c["differences"][0]["model"], Value::Null);
-}
-
-#[test]
-fn a_docs_reach_runs_nothing_and_a_half_is_a_narrowing() {
-    let mut r = Reached::default();
-    r.nodes.insert("crates".into(), hit(Reach::Code, true, true));
-    r.nodes.insert("app:dyno".into(), hit(Reach::Docs, false, false));
-    assert_eq!(
-        compare(&plan(), &r, &graph(), &declared_inputs(), &BTreeSet::new())["dropped"],
-        json!(["app:dyno"])
-    );
-    let mut p = plan();
-    p["kinds"]["dyno"] = json!(["all"]);
-    let mut r2 = Reached::default();
-    r2.nodes.insert("crates".into(), hit(Reach::Code, true, true));
-    r2.nodes.insert("app:dyno".into(), hit(Reach::Code, false, true));
-    let c = compare(&p, &r2, &graph(), &declared_inputs(), &BTreeSet::new());
-    assert_eq!(c["dropped"], json!(["app:dyno"]), "{c}");
-}
+use paddock_repo_graph::model::Reach;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -296,30 +225,6 @@ const TS_TOKENS: [&str; 13] = [
 /// Cargo's and nextest's file names (see [`model_findings`]).
 const CARGO_TOKENS: [&str; 4] = ["Cargo.toml", "/build.rs", "/.config", ".config"];
 
-/// The old rule tables' path facts that the replay's categories match in their reasons, and test-file conventions the tables used.
-const REPLAY_TOKENS: [&str; 20] = [
-    "..",
-    ".test.js",
-    ".test.cjs",
-    ".e2e.ts",
-    "_test.rs",
-    "/e2e/",
-    "/tests/",
-    "/test/",
-    "/selftest/",
-    "/fixtures/",
-    "/testing/",
-    "conformance/test/",
-    "tests/",
-    "docs/",
-    "/generated/",
-    ".gitea/",
-    "conformance/ci/",
-    "conformance/release/",
-    ".gitattributes",
-    "conformance conformance/",
-];
-
 fn guarded_sources() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut out: Vec<(String, String)> = GUARDED_EXTRA
@@ -352,9 +257,6 @@ fn model_findings(files: &[(String, String)]) -> Vec<String> {
             .iter()
             .flat_map(|f| CARGO_TOKENS.iter().map(move |t| (*f, *t))),
     );
-    // The replay is the migration net over the old rule tables (ADR 0117 §8): it sorts their reasons, which name the tables' own path
-    // facts (`plan.rs`), into categories, and the range separator. These leave with the tables (D12, WP-9); they decide no plan.
-    allowed.extend(REPLAY_TOKENS.iter().map(|t| ("repo_model/replay.rs", *t)));
     paddock_repo_graph::model::guard::findings(files, &allowed)
 }
 
@@ -673,171 +575,6 @@ fn graph_every_declared_smoke_set_names_real_packages_and_phases() {
     assert!(checked >= 8, "only {checked} smoke sets checked");
     // Positive control: a package that does not exist is found.
     assert_eq!(missing("crates", "package(=paddock-no-such-crate)"), ["paddock-no-such-crate"]);
-}
-
-mod dropped {
-    use super::*;
-    use paddock_repo_graph::model::nodes::{Model, ModelNode, NodeKind};
-
-    fn world() -> (RepoGraph, World) {
-        let mut m = Model::new();
-        m.add_node(ModelNode::new("nextest:paddock-dyno::it", NodeKind::TestTarget, &[]).with_home("apps/dyno/crates/agent"));
-        m.add_node(ModelNode::new("vitest:apps/dyno/app", NodeKind::TestTarget, &[]).with_home("apps/dyno/app"));
-        (graph(), world_of(m, &[]))
-    }
-
-    /// A world of `model` over the declared inputs, with the projects in `smoke` declaring a smoke set.
-    fn world_of(model: Model, smoke: &[&str]) -> World {
-        World {
-            inputs: declared_inputs(),
-            files: Vec::new(),
-            model,
-            smoke: smoke.iter().map(|s| s.to_string()).collect(),
-            decls: BTreeMap::new(),
-            errors: Vec::new(),
-            test_reads: BTreeMap::new(),
-        }
-    }
-
-    #[test]
-    fn a_narrowing_names_the_targets_it_no_longer_runs() {
-        // The rule tables run all of dyno; the model reaches only its UI half: the nextest target is dropped, the vitest one is not.
-        let (g, m) = world();
-        let mut p = plan();
-        p["kinds"]["dyno"] = json!(["all"]);
-        let mut r = Reached::default();
-        r.nodes.insert("crates".into(), hit(Reach::Code, true, true));
-        r.nodes.insert("app:dyno".into(), hit(Reach::Code, false, true));
-        let c = compare_targets(&p, &r, &g, &m);
-        assert_eq!(c["droppedTargets"]["app:dyno"], json!(["nextest:paddock-dyno::it"]), "{c}");
-    }
-
-    #[test]
-    fn a_project_without_a_known_target_names_itself_so_no_narrowing_is_silent() {
-        let (g, _) = world();
-        let mut r = Reached::default();
-        r.nodes.insert("crates".into(), hit(Reach::Code, true, true));
-        let c = compare_targets(&plan(), &r, &g, &world_of(Model::new(), &[]));
-        assert_eq!(
-            c["droppedTargets"]["app:dyno"],
-            json!(["app:dyno: no test target known to the model"]),
-            "{c}"
-        );
-    }
-
-    #[test]
-    fn control_a_widening_drops_nothing() {
-        // The model runs more than the rule tables (the app's whole suite where they ran its Rust half): nothing is dropped.
-        let (g, m) = world();
-        let mut r = Reached::default();
-        r.nodes.insert("crates".into(), hit(Reach::Code, true, true));
-        r.nodes.insert("app:dyno".into(), hit(Reach::Code, true, true));
-        let c = compare_targets(&plan(), &r, &g, &m);
-        assert_eq!(c["droppedTargets"], json!({}), "{c}");
-        assert_eq!(c["dropped"], json!([]));
-    }
-
-    #[test]
-    fn a_plumbing_reach_without_a_declared_smoke_set_runs_the_whole_suite_and_drops_nothing() {
-        // ADR 0117 §5: never less than declared. The old compare called this `smoke` and a narrowing.
-        let (g, m) = world();
-        let mut r = Reached::default();
-        r.nodes.insert("crates".into(), hit(Reach::Code, true, true));
-        r.nodes.insert("app:dyno".into(), hit(Reach::Plumbing, true, true));
-        let c = compare_targets(&plan(), &r, &g, &m);
-        assert_eq!(c["dropped"], json!([]), "{c}");
-        // control: the same reach with a smoke set declared is the smoke set, a narrowing that drops the targets
-        let m2 = world_of(m.model.clone(), &["app:dyno"]);
-        let c2 = compare_targets(&plan(), &r, &g, &m2);
-        assert_eq!(c2["dropped"], json!(["app:dyno"]), "{c2}");
-    }
-}
-
-mod categories {
-    use super::super::replay::{Category, diffs_of, is_test_file};
-    use super::*;
-
-    fn diff(project: &str, rules: &str, model: Option<&str>, why: &[&str]) -> Value {
-        json!({"differences": [{"project": project, "rules": rules, "model": model, "whyRules": why, "whyModel": []}],
-               "dropped": if model.is_none() || model != Some(rules) { json!([project]) } else { json!([]) },
-               "droppedTargets": {}})
-    }
-
-    fn category(c: &Value, changed: &[&str]) -> Category {
-        diffs_of(c, &changed.iter().map(|s| s.to_string()).collect::<Vec<_>>())[0].category
-    }
-
-    #[test]
-    fn each_listed_reason_has_its_category_and_an_unlisted_one_stays_unlisted() {
-        let c = diff("app:dyno", "all", None, &["conformance conformance/src/x.mjs"]);
-        assert_eq!(category(&c, &["conformance/src/x.mjs"]), Category::ConformanceSplit);
-        let c = diff("ci-image", "all", None, &["global .gitea/actions/README.md"]);
-        assert_eq!(category(&c, &[".gitea/actions/README.md"]), Category::GiteaDocs);
-        let c = diff("ci-image", "all", None, &["global .gitea/workflows/ci.yml"]);
-        assert_eq!(category(&c, &[".gitea/workflows/ci.yml"]), Category::Workflow);
-        let c = diff("crates", "all", None, &["global .gitattributes"]);
-        assert_eq!(category(&c, &[".gitattributes"]), Category::AttributesG2);
-        let c = diff("app:dyno", "all", None, &["unknown root file spikes/x/Cargo.lock"]);
-        assert_eq!(category(&c, &["spikes/x/Cargo.lock"]), Category::RootFolderG3);
-        let c = diff("app:dyno", "ui", None, &["npm apps/dyno/app"]);
-        assert_eq!(category(&c, &["ui/e2e/data.spec.ts"]), Category::TestOnly);
-        let c = diff("app:dyno", "all", Some("ui"), &["npm apps/dyno/src-tauri"]);
-        assert_eq!(category(&c, &["ui/projects/paddock-ui/src/a.ts"]), Category::HalfSplit);
-        // controls: the same shapes with a changed source file, or a reason nothing lists, are not explained
-        let c = diff("app:dyno", "ui", None, &["npm apps/dyno/app"]);
-        assert_eq!(
-            category(&c, &["ui/projects/paddock-ui/src/a.ts"]),
-            Category::Unlisted,
-            "a source change reaches its dependents"
-        );
-        let c = diff("app:dyno", "all", None, &["tools/paddock-dev/src/plan.rs"]);
-        assert_eq!(category(&c, &["tools/paddock-dev/src/plan.rs"]), Category::Unlisted);
-        let c = diff("app:dyno", "all", None, &[]);
-        assert_eq!(category(&c, &["x"]), Category::Unlisted, "no reason is no explanation");
-    }
-
-    #[test]
-    fn a_shared_ci_script_the_rules_mark_global_is_the_workflow_category_and_another_global_stays_unlisted() {
-        // G6: a script of conformance/ci or conformance/release reaches the jobs and actions that run it, as plumbing where only a
-        // setup-only action runs it; the rule tables marked it global (the train replay's 31 unlisted on 2026-11-23).
-        for (reason, file) in [
-            ("global conformance/ci/build-jobs.sh", "conformance/ci/build-jobs.sh"),
-            ("global conformance/release/sign.sh", "conformance/release/sign.sh"),
-        ] {
-            let c = diff("crates", "all", Some("smoke"), &["global .gitea/actions/README.md", reason]);
-            assert_eq!(category(&c, &[file]), Category::Workflow, "{reason}");
-        }
-        // Control: a global that is no CI script is not explained.
-        let c = diff("crates", "all", Some("smoke"), &["global tools/notes.sh"]);
-        assert_eq!(category(&c, &["tools/notes.sh"]), Category::Unlisted);
-    }
-
-    #[test]
-    fn a_release_reach_that_selects_installers_only_is_the_pinned_defect_and_a_widening_is_wider() {
-        let c = diff("app:dyno", "all", Some("release"), &["conformance/ci/x.sh used by ci.yml, job app"]);
-        assert_eq!(category(&c, &["conformance/ci/x.sh"]), Category::ReleaseInstallersOnly);
-        let c = json!({"differences": [{"project": "ui", "rules": null, "model": "all", "whyRules": [], "whyModel": []}], "dropped": [], "droppedTargets": {}});
-        assert_eq!(category(&c, &["ui/a.ts"]), Category::Wider);
-    }
-
-    #[test]
-    fn test_files_are_specs_test_folders_and_stand_ins_and_not_sources() {
-        for f in [
-            "ui/e2e/data.spec.ts",
-            "crates/paddock-testkit/tests/it/stand_in.rs",
-            "conformance/test/c1.test.mjs",
-            "apps/a/app/e2e/x.e2e.ts",
-        ] {
-            assert!(is_test_file(f), "{f}");
-        }
-        for f in [
-            "crates/paddock-proc/src/lib.rs",
-            "ui/projects/paddock-ui/src/public-api.ts",
-            "conformance/src/a.mjs",
-        ] {
-            assert!(!is_test_file(f), "{f}");
-        }
-    }
 }
 
 #[test]

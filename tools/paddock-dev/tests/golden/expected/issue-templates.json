@@ -9,15 +9,13 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
- "docs": false,
  "apps": [],
  "kinds": {},
  "packages": {},
  "cargoOnly": [],
- "gradePackages": {},
- "why": {
-  "conformance": [
-   "conformance always runs"
-  ]
- }
+ "why": {},
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
+ "gradePackages": {}
 }

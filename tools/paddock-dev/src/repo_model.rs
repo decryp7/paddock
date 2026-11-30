@@ -1,16 +1,13 @@
 //! The repository model in the planner (ADR 0117 WP-1): the facts the model needs, read from the tree the planner already read
 //! ([`crate::plan::RepoGraph`]) and the inputs file ([`crate::repo_inputs::load`], the one accessor); the file texts through one
-//! batched git reader ([`GitBulk`], `git cat-file --batch-command`, one process for every read); and `--compare`, which sets the
-//! model's answer beside the rule tables' answer project by project (ADR 0117 §8, the migration net).
-//!
-//! The rule tables still decide every plan until WP-5; this module decides nothing CI runs.
+//! batched git reader ([`GitBulk`], `git cat-file --batch-command`, one process for every read). The model decides every plan (user
+//! decision 178, 2026-11-30: one planner; the rule tables and their `--compare` and `--replay` comparison are deleted).
 
 use crate::plan::{RepoGraph, Request};
 use paddock_repo_graph::History;
 use paddock_repo_graph::model::extract::{BulkRead, ExtractError, Read};
 use paddock_repo_graph::model::inputs::Inputs;
 use paddock_repo_graph::model::{Detected, Facts, Reached, reach_graded};
-use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -271,14 +268,15 @@ pub fn build_world_with(
     head_rev: Option<&str>,
     bulk: &GitBulk,
 ) -> Result<(World, usize), String> {
-    let inputs = match head_rev {
-        Some(head) => {
-            let text = text_of(crate::repo_inputs::FILE, bulk.bytes_at(head, crate::repo_inputs::FILE))?
-                .ok_or_else(|| format!("{} is not in {head}", crate::repo_inputs::FILE))?;
-            crate::repo_inputs::parse(&text)?
-        }
-        None => crate::repo_inputs::load(root)?,
+    let inputs_text = match head_rev {
+        Some(head) => text_of(crate::repo_inputs::FILE, bulk.bytes_at(head, crate::repo_inputs::FILE))?
+            .ok_or_else(|| format!("{} is not in {head}", crate::repo_inputs::FILE))?,
+        None => std::fs::read_to_string(root.join(crate::repo_inputs::FILE))
+            .map_err(|e| format!("{} cannot be read: {e}", crate::repo_inputs::FILE))?,
     };
+    let inputs = crate::repo_inputs::parse(&inputs_text)?;
+    // The projects a ci.yml job runs for by choice (`[ci.jobs]`): an edited job runs them.
+    let job_projects = crate::repo_inputs::ci_jobs(&inputs_text)?;
     crate::repo_inputs::check_apps(&inputs, &graph.apps)?;
     let files = match head_rev {
         Some(head) => bulk.tracked_at(head)?,
@@ -292,6 +290,7 @@ pub fn build_world_with(
             setup_only: inputs.setup_only.iter().cloned().collect(),
             release_actions: inputs.release_actions.iter().cloned().collect(),
             paths: inputs.paths.clone(),
+            job_projects,
         },
     };
     let adapters: Vec<Box<dyn paddock_repo_graph::model::extract::Extractor>> = vec![Box::new(adapter)];
@@ -365,9 +364,44 @@ pub fn build_world_with(
     Ok((world, spawned.get()))
 }
 
-/// The model's reach for a planner request on a graph already read: the same changed files the rule tables see, the inputs file
+/// The world of the request's head and the reach of `changed` (the request's changed files, read by the caller so that a history
+/// failure keeps its own error): what the graph planner ([`crate::plan_graph::plan`]) answers from.
+pub fn world_reach(
+    root: &Path,
+    history: &dyn History,
+    req: &Request,
+    graph: &RepoGraph,
+    changed: &[String],
+) -> Result<(World, Reached), String> {
+    let world = build_world(root, history, graph, req.base.as_ref().map(|_| req.head.as_str()))?;
+    let reached = reach_in(&world, root, req, changed, graph);
+    Ok((world, reached))
+}
+
+/// The reach of each file of `files` changed alone (its text the same on both sides, the working tree), in a built [`World`], over one
+/// shared reader: what the gate register asks of the planner per file (no content, so a workflow names every job: fail closed).
+pub fn reach_each(world: &World, root: &Path, graph: &RepoGraph, files: &[String]) -> Vec<Reached> {
+    let bulk = GitBulk::new(root, None);
+    files
+        .iter()
+        // per-item: one reach for each file, over the one reader above (the marks are per file; the texts are read through `bulk`)
+        .map(|f| {
+            let req = Request {
+                files: vec![f.clone()],
+                all: false,
+                explain: false,
+                root: None,
+                base: None,
+                head: "HEAD".into(),
+            };
+            reach_in_with(world, root, &req, std::slice::from_ref(f), graph, &bulk).0
+        })
+        .collect()
+}
+
+/// The model's reach for a planner request on a graph already read: the changed files of the request, the inputs file
 /// through its accessor, and every text through one batched reader, all at the requested revision (the working tree in files
-/// mode), so a replay of old commits does not depend on the checkout.
+/// mode).
 pub fn reach_for(root: &Path, history: &dyn History, req: &Request, graph: &RepoGraph) -> Result<(Vec<String>, Reached), String> {
     let bulk = GitBulk::new(root, req.base.as_ref().map(|_| req.head.as_str()));
     reach_with(root, history, req, graph, &bulk).map(|(c, r, _)| (c, r))
@@ -549,189 +583,6 @@ fn reach_in_with(world: &World, root: &Path, req: &Request, changed: &[String], 
     (reached, spawned.get())
 }
 
-/// The plan key of a project id (`paddock-dev` is `paddockDev`, `ci-image` is `ciImage`); apps are listed under `apps`.
-fn plan_key(id: &str) -> &str {
-    match id {
-        "paddock-dev" => "paddockDev",
-        "ci-image" => "ciImage",
-        other => other,
-    }
-}
-
-/// What one side ran for a project: nothing, or which halves (`rust`, `ui`, `all`).
-fn halves_of(rust: bool, ui: bool) -> &'static str {
-    match (rust, ui) {
-        (true, true) => "all",
-        (true, false) => "rust",
-        (false, true) => "ui",
-        (false, false) => "all",
-    }
-}
-
-/// The rule tables' answer, project by project: id to the halves it runs (`all` for a root project).
-pub(crate) fn old_runs(plan: &Value, inputs: &Inputs, graph: &RepoGraph) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for (id, _) in projects(inputs, graph).iter().filter(|(id, _)| !id.starts_with("app:")) {
-        if plan[plan_key(id)] == true {
-            out.insert(id.clone(), "all".to_string());
-        }
-    }
-    for a in plan["apps"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        let kinds: BTreeSet<&str> = plan["kinds"][a]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let k = if kinds.contains("all") || (kinds.contains("rust") && kinds.contains("ui")) || kinds.is_empty() {
-            "all"
-        } else if kinds.contains("rust") {
-            "rust"
-        } else {
-            "ui"
-        };
-        out.insert(format!("app:{a}"), k.to_string());
-    }
-    out
-}
-
-/// The model's answer in the same shape: what the selection runs for every project (ADR 0117 §5), with its halves: `all` (or an
-/// app's `rust`/`ui` half) for the whole suite, else the parts of the union, joined by `+`: `release` (the installers), `smoke` (the
-/// declared smoke set), `tests` (the reached test targets), `phases:<a,b>` (contract phases). Conformance is in every plan on both
-/// sides (a planner output fact, not a reach).
-fn new_runs(reached: &Reached, smoke: &BTreeSet<String>) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for (id, s) in paddock_repo_graph::model::selection(reached, smoke) {
-        if id == "docs" || s.skip() {
-            continue;
-        }
-        let h = if s.full {
-            match reached.nodes.get(&id) {
-                Some(n) if id.starts_with("app:") && !reached.everything => halves_of(n.rust, n.ui).to_string(),
-                _ => "all".to_string(),
-            }
-        } else {
-            let mut parts: Vec<String> = Vec::new();
-            if s.installers {
-                parts.push("release".into());
-            }
-            if s.smoke {
-                parts.push("smoke".into());
-            }
-            if !s.affected.is_empty() {
-                parts.push("tests".into());
-            }
-            if !s.phases.is_empty() {
-                parts.push(format!("phases:{}", s.phases.iter().cloned().collect::<Vec<_>>().join(",")));
-            }
-            parts.join("+")
-        };
-        out.insert(id, h);
-    }
-    // A project reached only through its contract phases runs those phases (difference 4 of §8).
-    for (id, phases) in &reached.phases {
-        out.entry(id.clone())
-            .or_insert_with(|| format!("phases:{}", phases.iter().cloned().collect::<Vec<_>>().join(",")));
-    }
-    out.insert("conformance".to_string(), "all".to_string());
-    out
-}
-
-/// `--compare`: the projects where the model and the rule tables differ, each with both answers and both reasons. `dropped` lists
-/// the projects the model runs less of (ADR 0117 §8: a narrowing names what it no longer runs).
-pub fn compare(plan: &Value, reached: &Reached, graph: &RepoGraph, inputs: &Inputs, smoke: &BTreeSet<String>) -> Value {
-    let old = old_runs(plan, inputs, graph);
-    let new = new_runs(reached, smoke);
-    let mut differences = Vec::new();
-    let mut dropped = Vec::new();
-    let ids: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
-    for id in ids {
-        let (o, n) = (old.get(id), new.get(id));
-        if o == n {
-            continue;
-        }
-        // Anything but a whole suite or a half (`smoke`, `tests`, `release`, `phases:..` and their unions) runs less than any rule.
-        let narrower = match (o.map(String::as_str), n.map(String::as_str)) {
-            (Some(_), None) => true,
-            (Some(_), Some(h)) if !matches!(h, "all" | "rust" | "ui") => true,
-            (Some("all"), Some(h)) => h != "all",
-            _ => false,
-        };
-        if narrower {
-            dropped.push(json!(id));
-        }
-        let why_new: Vec<String> = reached.nodes.get(id.as_str()).map(|n| n.why.clone()).unwrap_or_default();
-        let why_old = plan["why"].get(id.as_str()).cloned().unwrap_or(Value::Null);
-        differences.push(json!({
-            "project": id,
-            "rules": o,
-            "model": n,
-            "whyRules": why_old,
-            "whyModel": why_new,
-        }));
-    }
-    let mut out = Map::new();
-    out.insert("same".into(), json!(differences.is_empty()));
-    out.insert("allRules".into(), plan["all"].clone());
-    out.insert("allModel".into(), json!(reached.everything));
-    out.insert("differences".into(), Value::Array(differences));
-    out.insert("dropped".into(), Value::Array(dropped));
-    out.insert("unowned".into(), json!(reached.unowned));
-    out.insert("notBuilt".into(), json!(reached.not_built));
-    out.insert("unresolvedRefs".into(), json!(reached.unresolved_refs));
-    let model: Map<String, Value> = reached
-        .nodes
-        .iter()
-        .map(|(id, n)| {
-            (
-                id.clone(),
-                json!({"reach": n.reach.name(), "rust": n.rust, "ui": n.ui, "why": n.why}),
-            )
-        })
-        .collect();
-    out.insert("model".into(), Value::Object(model));
-    let sel: Map<String, Value> = paddock_repo_graph::model::selection(reached, smoke)
-        .into_iter()
-        .map(|(id, s)| {
-            let mut v = Map::new();
-            if s.skip() {
-                v.insert("skip".into(), json!(true));
-            }
-            if s.full {
-                v.insert("full".into(), json!(true));
-                // G11: the reached packages of a workspace, unless something other than their own files reached the project.
-                let packages: Vec<&str> = reached
-                    .crates
-                    .iter()
-                    .filter(|c| {
-                        crate::repo_model::project_dir_of(inputs, graph, &id).is_some_and(|d| c.starts_with(&format!("{d}/")) || **c == d)
-                    })
-                    .filter_map(|c| graph.cargo.get(c).map(|n| n.name.as_str()))
-                    .collect();
-                if !reached.whole.contains(&id) && !reached.everything && !packages.is_empty() {
-                    v.insert("packages".into(), json!(packages));
-                }
-            }
-            if s.smoke {
-                v.insert("smoke".into(), json!(true));
-            }
-            if !s.affected.is_empty() {
-                v.insert("affected".into(), json!(s.affected));
-                v.insert("files".into(), json!(reached.test_files.get(&id).cloned().unwrap_or_default()));
-            }
-            if s.installers {
-                v.insert("installers".into(), json!(true));
-            }
-            if !s.phases.is_empty() {
-                v.insert("phases".into(), json!(s.phases));
-            }
-            (id, Value::Object(v))
-        })
-        .collect();
-    out.insert("selection".into(), Value::Object(sel));
-    Value::Object(out)
-}
-
 /// The folder of a project id (`app:dyno` is `apps/dyno`, a root project its own folder).
 pub fn project_dir_of(inputs: &Inputs, graph: &RepoGraph, id: &str) -> Option<String> {
     projects(inputs, graph)
@@ -741,78 +592,12 @@ pub fn project_dir_of(inputs: &Inputs, graph: &RepoGraph, id: &str) -> Option<St
         .filter(|d| !d.is_empty())
 }
 
-/// The test targets of a project: the target nodes whose home folder the project owns (the deepest project folder wins, so
-/// `tools/paddock-dev` is not part of `tools`).
-fn targets_of(model: &paddock_repo_graph::model::nodes::Model, projects: &[(String, String)], id: &str) -> BTreeSet<String> {
-    use paddock_repo_graph::model::nodes::NodeKind;
-    model
-        .nodes()
-        .filter(|n| n.kind == NodeKind::TestTarget)
-        .filter(|n| {
-            let Some(home) = n.home.as_deref() else { return false };
-            let owner = projects
-                .iter()
-                .filter(|(_, dir)| !dir.is_empty() && (home == dir || home.strip_prefix(dir.as_str()).is_some_and(|r| r.starts_with('/'))))
-                .max_by_key(|(_, dir)| dir.len());
-            owner.is_some_and(|(p, _)| p == id)
-        })
-        .map(|n| n.id.clone())
-        .collect()
-}
-
-/// The targets a run label names for a project: `all` every target, `rust` the nextest ones, `ui` the others, `tests` the reached
-/// ones. `smoke` and `release` name no enumerable target: every target of the project counts as dropped by them.
-fn run_targets(label: Option<&str>, all: &BTreeSet<String>, reached: &Reached, id: &str) -> BTreeSet<String> {
-    // A union (`release+smoke`) runs the targets of each of its parts.
-    let mut out = BTreeSet::new();
-    for part in label.into_iter().flat_map(|l| l.split('+')) {
-        match part {
-            "all" => out.extend(all.iter().cloned()),
-            "rust" => out.extend(all.iter().filter(|t| t.starts_with("nextest:")).cloned()),
-            "ui" => out.extend(all.iter().filter(|t| !t.starts_with("nextest:")).cloned()),
-            "tests" => out.extend(reached.targets.get(id).cloned().unwrap_or_default()),
-            _ => {}
-        }
-    }
-    out
-}
-
-/// [`compare`] plus `droppedTargets`: for every project the model selects less of, the targets it no longer runs (ADR 0117 §8,
-/// `--compare` prints what a narrowing drops). A project with no test target the model knows names itself, so no narrowing is silent.
-pub fn compare_targets(plan: &Value, reached: &Reached, graph: &RepoGraph, world: &World) -> Value {
-    let (inputs, smoke, model) = (&world.inputs, &world.smoke, &world.model);
-    let mut out = compare(plan, reached, graph, inputs, smoke);
-    let old = old_runs(plan, inputs, graph);
-    let new = new_runs(reached, smoke);
-    let projects = projects(inputs, graph);
-    let mut dropped = Map::new();
-    for id in out["dropped"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(Value::as_str)
-    {
-        let all = targets_of(model, &projects, id);
-        let ran = run_targets(old.get(id).map(String::as_str), &all, reached, id);
-        let runs = run_targets(new.get(id).map(String::as_str), &all, reached, id);
-        let mut gone: Vec<String> = ran.difference(&runs).cloned().collect();
-        if gone.is_empty() && all.is_empty() {
-            gone.push(format!("{id}: no test target known to the model"));
-        }
-        dropped.insert(id.to_string(), json!(gone));
-    }
-    out["droppedTargets"] = Value::Object(dropped);
-    out
-}
-
 pub mod ci;
 pub mod code;
 pub mod decl;
 pub mod grade;
 pub mod hash;
 pub mod reads;
-pub mod replay;
 pub mod test_reads;
 pub mod ts;
 

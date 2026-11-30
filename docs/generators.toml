@@ -19,7 +19,7 @@
 #   cwd         the folder both run in, relative to the repository root (default ".").
 #   paths       globs (`*` and `?` stay in a folder, `**` crosses folders) of the inputs and outputs: a change to one makes the
 #               check due. Lists, not the whole tree, unless the check is meant to run on every change. Required unless `reads` is given.
-#   reads       model node ids (`script:scripts/notices.sh`, `wf:ci.yml`; the ids `./dev plan --compare` prints) the generator reads: the
+#   reads       model node ids (`script:scripts/notices.sh`, `wf:ci.yml`; the ids `./dev plan --explain` prints as the keys of `why`) the generator reads: the
 #               graph derives everything they import, run or depend on, so a change to a module a script imports makes the entry due
 #               without a path typed here (ADR 0117 §5, WP-7). `paths` then names only what no edge names (a lockfile, a data file).
 #               A node the model lacks makes the entry due on every change (fail closed) and is named in the warning.
@@ -451,10 +451,10 @@ drift_marker = ["test result: FAILED"]
 
 [[generator]]
 id = "planner-golden"
-what = "the planner's recorded answers (tools/paddock-dev/tests/golden/: cases.json, ci-cases.json, ci-jobs.json, expected/, rules/) against `./dev plan` and the repository model on the committed fixture repositories, and the CI jobs table; a change to the planner, the model or the files they read leaves an answer stale (trial 9360)"
-check = ["cargo", "test", "--test", "it", "golden", "--", "plan_graph_ci::", "repo_graph_net::graph_recorded_rule_goldens"]
+what = "the planner's recorded answers (tools/paddock-dev/tests/golden/: cases.json, ci-cases.json, ci-jobs.json, expected/, rules/content.json) against `./dev plan` and the repository model on the committed fixture repositories, and the CI jobs table; a change to the planner, the model or the files they read leaves an answer stale (trial 9360)"
+check = ["cargo", "test", "--test", "it", "golden", "--", "plan_graph_ci::", "repo_graph_net::recorded_content_rules"]
 build = ["cargo", "test", "--no-run", "--test", "it"]
-regenerate = "PADDOCK_GOLDEN_BLESS=1 cargo nextest run --test it -E 'test(golden) | test(plan_graph_ci::) | test(repo_graph_net::graph_recorded_rule_goldens)'   # in tools/paddock-dev; review the diff, commit it (refused under CI)"
+regenerate = "PADDOCK_GOLDEN_BLESS=1 cargo nextest run --test it -E 'test(golden) | test(plan_graph_ci::) | test(repo_graph_net::recorded_content_rules)'   # in tools/paddock-dev; review the diff, commit it (refused under CI)"
 cwd = "tools/paddock-dev"
 golden = true
 paths = [

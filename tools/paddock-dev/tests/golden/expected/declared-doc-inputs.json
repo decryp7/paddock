@@ -9,7 +9,6 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
- "docs": false,
  "apps": [
   "x"
  ],
@@ -28,8 +27,30 @@
   ]
  },
  "cargoOnly": [
-  "app:x"
+  "app:x",
+  "crates"
  ],
+ "why": {
+  "app:x": [
+   "nextest:x::bin/x (depends crate:apps/x/app/src-tauri)",
+   "cargo apps/x/app/src-tauri"
+  ],
+  "conformance": [
+   "input lessons (docs/rules.md)"
+  ],
+  "crates": [
+   "input changelogs (crates/a/CHANGELOG.md)",
+   "nextest:fx-a (depends crate:crates/a)",
+   "nextest:fx-b (depends crate:crates/b)",
+   "cargo crates/b"
+  ],
+  "tools": [
+   "input lessons (docs/rules.md)"
+  ]
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
  "gradePackages": {
   "apps/x/app/src-tauri": [
    "x"
@@ -37,22 +58,6 @@
   "crates": [
    "fx-a",
    "fx-b"
-  ]
- },
- "why": {
-  "app:x": [
-   "cargo apps/x/app/src-tauri reaches crates/a"
-  ],
-  "conformance": [
-   "docs/rules.md",
-   "conformance always runs"
-  ],
-  "crates": [
-   "crates/a/CHANGELOG.md",
-   "cargo crates/b reaches crates/a"
-  ],
-  "tools": [
-   "docs/rules.md"
   ]
  }
 }

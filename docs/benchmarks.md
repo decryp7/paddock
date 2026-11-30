@@ -93,6 +93,24 @@ uses it, results in
 - **Numbers (mean wall seconds per test, before to after):** blob test 0.351 to 0.251; cap test 0.340 to 0.230; walk 0.272 to 0.201; files_at 0.241 to 0.170; folder-as-file 0.230 to 0.161; by-object-id 0.304 to 0.242; two-hundred-reads 0.277 to 0.242; newline request 0.166 to 0.034. Tests with no repository (`a_git_that_ends`, the mode test, the gix-cannot-open test) did not change (0.12 to 0.20 is load noise). The cold run that builds the templates took 0.68 s for the whole binary.
 - **Notes:** about 0.1 s a test saved on a Mac whose git start is cheap; the runner measures about 45 ms a start on Windows ([git fixture repositories of the ci_runs tests](#results-of-shared-tooling)), so 7 to 11 starts a test is 0.3 to 0.5 s idle and far more under load, where each start slowed 10 times in runs 9530 and 9532. A Windows number needs a run there.
 
+### 2026-11-30, the plan readers on the graph planner (feat/one-planner-readers, user decision 178)
+
+- **Commit:** feat/one-planner-readers 1cb0ffa52 (the readers call `plan::planned`) against its base, feat/graph-grade-fields 2062c7be2.
+- **Machine:** the Mac mini, in the branch's worktree, release builds of `./dev` copied out and run one after the other (base, change,
+  base, change; 7 pairs), load average 9 to 19 during the runs. The walls are medians with the range, CPU is user plus system.
+- **Numbers:**
+
+  | Command | Base wall | Change wall | Base CPU | Change CPU |
+  |---|---|---|---|---|
+  | `./dev plan --ci` (a workflow_dispatch with `PLAN_BASE`) | 4.81 s (4.79 to 4.85) | 3.39 s (3.36 to 3.89) | 11.0 s | 9.7 s |
+  | `./dev check --pre-push --dry-run` (its plan step dominates) | 1.82 s (1.80 to 2.32) | 3.89 s (3.78 to 6.06) | 2.6 s | 10.9 s |
+  | `./dev plan origin/main` | 5.89 s (3.75 to 15.4) | 5.03 s (3.53 to 13.4) | 10.5 s | 10.0 s |
+
+- **Reading:** the push and member gate now build the model's world (the graph planner's input) where they read only the rule tables
+  before: about 2 s of wall and 8 s of CPU more per push (accepted, decision 178). `plan --ci` is faster because the need plan of the
+  whole tree reuses the request's world and the rule tables are no longer planned beside it. `plan origin/main` already ran the graph
+  planner. A first `plan --ci` measurement before the world was shared was 5.17 s wall and 17.6 s CPU.
+
 ### 2026-11-29, where the Windows `./dev` build sits on a train run's critical path (docs/adr-dev-binary-per-hash)
 
 - **Commit:** origin/main 76d63f857 (train 2026-11-28-ag). Not a new run: job start and end times of train runs 9412 and 9403 from the

@@ -3,7 +3,7 @@
 //!
 //! | Selection of a project | What the plan job writes |
 //! |---|---|
-//! | `full` | the project's flag (an app: its legs, both halves the change reaches), exactly as the rule tables' plan did |
+//! | `full` | the project's flag (an app: its legs, both halves the change reaches), as the plan job always wrote it |
 //! | `smoke` | the flag; the declared smoke phases in `selection` (`./dev ci run` skips the others); the smoke filterset as the leg `filter` (apps: member semantics, the gates run) or the `crate`/`paddock-dev` leg `filter` |
 //! | `affected` | the flag; a nextest filterset of the reached targets (`binary_id(=..)`) through the graph's own channel (`graph_filter`, `test_filter`: no test found fails), lint and format phases kept; the affected spec files per runner in `selection` (Vitest `--include`, Playwright and `node --test` file arguments); only the phases whose test runners have an affected file |
 //! | `phases` | the flag; those contract phases in `selection` |
@@ -14,8 +14,8 @@
 //! A narrowed project is named in the `selection` output and in the run's declared scope (`ran.smoke`, `ran.affected`, ADR 0113
 //! v2), so a smoke or affected run is never counted complete; `partial=true` tells the old report-only line the same.
 //!
-//! The switch is data: `docs/repo-graph.toml` `[planner]` ([`crate::repo_inputs::planner`]); `rules` plans from the rule tables
-//! exactly as before (no added output).
+//! The one planner (user decision 178, 2026-11-30): `docs/repo-graph.toml` `[planner]` ([`crate::repo_inputs::planner`]) holds only the
+//! lint phases; there is no switch back to the rule tables.
 
 use crate::ci_run::select::{Narrow, narrow_lines};
 use crate::plan::RepoGraph;
@@ -287,6 +287,36 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
     out.insert("graph".into(), Value::Object(detail));
     out.insert("planner".into(), json!("graph"));
     out.extend(grade_fields(reached, graph));
+    Value::Object(out)
+}
+
+/// The plan that runs everything, made from the graph of the repository alone: what `--ci` answers when the repository model cannot be
+/// built (fail closed, the cause in the log). The shape of [`plan`] for an `everything` reach: every project and every app, both halves
+/// of each app, no reached-package list (a project runs whole), no narrowed record, and `reason` as the reason of each project.
+pub fn whole(graph: &RepoGraph, reason: &str) -> Value {
+    let mut out = Map::new();
+    out.insert("all".into(), json!(true));
+    let mut why = Map::new();
+    for (key, id) in PROJECT_KEYS {
+        out.insert(key.into(), json!(true));
+        let mut reasons = vec![reason.to_string()];
+        if id == "conformance" {
+            reasons.push(crate::plan::CONFORMANCE_ALWAYS.to_string());
+        }
+        why.insert(id.to_string(), json!(reasons));
+    }
+    let apps: Vec<&String> = graph.apps.iter().collect();
+    for a in &apps {
+        why.insert(format!("app:{a}"), json!([reason]));
+    }
+    out.insert("docs".into(), json!(false));
+    out.insert("apps".into(), json!(apps));
+    let kinds: Map<String, Value> = apps.iter().map(|a| (a.to_string(), json!(["rust", "ui"]))).collect();
+    out.insert("kinds".into(), Value::Object(kinds));
+    out.insert("packages".into(), json!({}));
+    out.insert("cargoOnly".into(), json!([]));
+    out.insert("gradePackages".into(), json!({}));
+    out.insert("why".into(), Value::Object(why));
     Value::Object(out)
 }
 
