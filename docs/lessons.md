@@ -4765,3 +4765,21 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   (`run_bounded_noting`'s callback returns before the timer starts), so the timeout always ends a child that has written. No sleep, no longer timeout.
 - **Class.** A test that asserts what a child produced inside a short run timeout. `a_hung_program_and_its_grandchild_are_ended_at_the_timeout` (1.5 s,
   needs the child's pid line) has the same shape and has not failed yet.
+
+## The fleet layout file was not in the host runners' sparse checkout: every Windows and macOS job ran on every core (2026-11-30, fix/fleet-layout-host-root, ER-33, ER-48, ER-27)
+
+- **What happened.** Train ao made `docs/ci-fleet.toml` the one source of the runner layout (decision 175). The `build-jobs` step on the Windows and
+  macOS hosts runs in the bootstrap checkout (sparse: `.cargo .gitea conformance scripts tools crates`, before the kept clone exists), which has
+  no `docs/`. Every host job printed "the fleet layout is not held (docs/ci-fleet.toml cannot be read (os error 3 / 2))", set no
+  `NEXTEST_TEST_THREADS` or `CARGO_BUILD_JOBS`, and nextest ran 16 threads on the 16-vCPU Windows VM with 3 jobs at once. Process-spawning tests went
+  from 2 to 6 s to 20 to 60 s and timed out (runs 9530, 9532; run 9533 had 62 slow tests). Linux containers have a full checkout and read it.
+- **Cause.** The checkout root was right; the file was not there. The first guess (the root found from the current folder) was wrong, and the
+  error line did not say which folder it had tried. Nothing failed: an unreadable layout was a warning, so the step "passed" without the
+  limits it exists to set.
+- **Fix.** `docs/benchmarks` joins the bootstrap list (cone mode also checks out the files directly in `docs/`, 1.6 MiB, which holds the
+  layout file; kept equal to the six workflow lists by `conformance/test/kept-clone.test.mjs`, which now also tests that `docs/ci-fleet.toml` is in the
+  bootstrap). On a CI runner (`GITHUB_ACTIONS=true`) an unreadable layout is an `::error::` and the step fails; off CI it stays a warning. The
+  error names the path it tried (`tests/it/ci_fleet.rs`). No limit was raised (ER-12): the numbers are in docs/benchmarks.md.
+- **Class (ER-21).** A guard that cannot confirm itself must fail closed (ER-33): the second oversubscription of a host after runs 8335 and 8359, and the
+  same shape as any "not held" warning left in a CI step. The Linux shell route (`conformance/ci/build-jobs.sh`, used when the tool cannot run:
+  tag and release runs) still warns and leaves the cores unset; it has no layout without the tool.
