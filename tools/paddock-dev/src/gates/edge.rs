@@ -273,7 +273,7 @@ pub fn outputs_of(plan: &serde_json::Value) -> std::collections::BTreeSet<String
 }
 
 /// The planner's answers from `./dev plan` itself, in this process: the graphs are read once (`cargo metadata` of every
-/// workspace), then one plan per file, with no workflow narrowing and no file content (a change of the file alone).
+/// workspace), then one plan per file (the graph planner's), with no workflow narrowing and no file content (a change of the file alone).
 pub struct RustPlanner {
     root: PathBuf,
     answers: std::cell::RefCell<Option<Answers>>,
@@ -291,10 +291,9 @@ impl RustPlanner {
 
 impl super::gating::Planner for RustPlanner {
     fn prefetch(&self, files: &[String]) {
-        use crate::plan::{Options, affected, conformance_apps, per_machine_apps, read_graph};
         let started = std::time::Instant::now();
         let history = paddock_repo_graph::GitHistory::new(&self.root, std::time::Duration::from_secs(120));
-        let run = read_graph(&self.root, &history)
+        let run = crate::plan::read_graph(&self.root, &history)
             .map_err(|e| {
                 format!(
                     "the planner could not read the graphs for {} files after {} ms: {e}",
@@ -303,21 +302,9 @@ impl super::gating::Planner for RustPlanner {
                 )
             })
             .and_then(|graph| {
-                let naming = |f: &str| crate::plan_repo::files_naming_generated(&self.root, f);
-                let opts = Options {
-                    crates_naming: Some(&naming),
-                    per_machine_apps: per_machine_apps(&self.root),
-                    conformance_apps: conformance_apps(&self.root),
-                    ..Options::default()
-                };
-                files
-                    .iter()
-                    .map(|f| {
-                        affected(std::slice::from_ref(f), &graph, &opts)
-                            .map(|plan| (f.clone(), outputs_of(&plan)))
-                            .map_err(|e| format!("the planner could not plan {f}: {e}"))
-                    })
-                    .collect()
+                crate::plan::planned_each(&self.root, &history, &graph, files)
+                    .map(|plans| files.iter().cloned().zip(plans.iter().map(outputs_of)).collect())
+                    .map_err(|e| format!("the planner could not plan the {} files: {e}", files.len()))
             });
         *self.answers.borrow_mut() = Some(run);
     }

@@ -433,6 +433,17 @@ test('checkout profiles: the bootstrap covers the inputs of paddock-dev, which j
   for (const need of ['.gitea', 'conformance', 'tools']) assert.ok(boot.includes(need), `${need}: the actions, their scripts and ./dev`);
 });
 
+// Runs 9530 to 9533 (Windows, macOS): the build-jobs step runs in the bootstrap checkout, before the kept clone exists, and reads
+// docs/ci-fleet.toml there. Cone mode checks out the files directly in every parent folder of a listed folder, so some bootstrap
+// folder must sit below docs/ (the layout file is not in any other bootstrap folder).
+test('checkout profiles: the bootstrap checkout holds docs/ci-fleet.toml, which the build-jobs step reads before the kept clone exists', () => {
+  const boot = declared().filter((d) => d.kind === 'bootstrap').map((d) => d.parts[0]);
+  const file = 'docs/ci-fleet.toml';
+  const dir = file.slice(0, file.lastIndexOf('/'));
+  const held = boot.some((b) => b === dir || b.startsWith(`${dir}/`) || file.startsWith(`${b}/`));
+  assert.ok(held, `${file} is read by \`./dev ci build-jobs\` in the bootstrap checkout: list a small folder below docs/ as \`bootstrap\` (cone mode then brings the files of docs/ itself)`);
+});
+
 // Run 7816 (macOS): cargo loads every path dependency's manifest, dev-dependencies included (paddock-testkit), to build paddock-dev.
 test('checkout profiles: the bootstrap holds every path dependency, dev-dependencies too, of paddock-dev, transitively', () => {
   const boot = declared().filter((d) => d.kind === 'bootstrap').map((d) => d.parts[0]);

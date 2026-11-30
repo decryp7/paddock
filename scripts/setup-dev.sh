@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks a developer machine for the tools in docs/dev-setup.md. With --install (macOS), installs the missing tools
-# first. Never edits the shell profile; prints the lines to add instead.
+# first. Never edits the shell profile; prints the lines to add instead. The machine's configuration (site settings, S3 keys, worktree
+# root, git hooks) is `./dev setup`, not this script: docs/dev-setup.md, "A new or moved PC".
 set -euo pipefail
 
 install=false
@@ -53,6 +54,9 @@ if $install && [ "${#missing[@]}" -gt 0 ]; then
   done
   report
 fi
+
+echo
+echo "Machine configuration (site settings, S3 keys, worktree root, git hooks): ./dev setup --check, then ./dev setup (docs/dev-setup.md)."
 
 if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
   cat <<'EOF'

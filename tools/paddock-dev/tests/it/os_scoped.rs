@@ -485,7 +485,6 @@ fn tree_the_paddock_dev_host_legs_leave_out_the_os_independent_areas_and_linux_r
         "plan_gitea::",
         "run_scope::",
         "repo_model::hash::",
-        "repo_model::replay::",
     ];
     // Code that holds OS behaviour itself, or that only a Mac runs, stays where it is.
     let os_specific = ["git::", "ci_runs::dispatch_guards::", "local_sccache::", "pre_push::exec::"];

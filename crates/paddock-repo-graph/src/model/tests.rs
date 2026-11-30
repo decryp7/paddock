@@ -864,6 +864,7 @@ fn selection_maps_each_kind_and_falls_back_to_full_without_a_declaration() {
         rust: true,
         ui: true,
         why: vec![],
+        alters: Some(Alters::Yes),
     };
     r.nodes.insert("app:dyno".into(), hit(Reach::Plumbing));
     r.nodes.insert("app:pitwall".into(), hit(Reach::Release));
@@ -931,4 +932,185 @@ fn an_unresolved_reference_from_a_file_no_project_or_node_holds_makes_the_plan_a
     let p = run_model(&w, &unresolved("ui/src/a.ts"), &[], &[]);
     assert!(!p.everything);
     assert_eq!(ids(&p), ["ui"]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The grade: what a reason can alter (user decisions 95 and 173; ER-12).
+
+fn run_graded(w: &World, changed: &[&str], text: TextOf, grade: GradeOf) -> Reached {
+    let facts = Facts {
+        cargo: &w.cargo,
+        npm: &w.npm,
+        projects: &w.projects,
+        files: &w.files,
+        detect: None,
+        model: None,
+        seeds: &[],
+    };
+    let changed: Vec<String> = changed.iter().map(|s| s.to_string()).collect();
+    reach_graded(&changed, &facts, &fixture::inputs(), text, grade)
+}
+
+fn crate_set(dirs: &[&str]) -> BTreeSet<String> {
+    dirs.iter().map(|d| d.to_string()).collect()
+}
+
+#[test]
+fn grade_a_crates_own_file_is_a_cargo_reach_and_grades_the_crate_with_its_dependents() {
+    let w = world();
+    let r = run_graded(&w, &["crates/paddock-proc/src/lib.rs"], &none, &|_| {
+        Grade::Alters
+    });
+    // The crate's own file and its dependents are Cargo reaches: no reason beyond Cargo, so the project's tests narrow to packages.
+    assert_eq!(r.nodes["crates"].alters, None, "{:?}", r.nodes["crates"]);
+    assert_eq!(r.nodes["app:dyno"].alters, None, "a Cargo dependent");
+    // Control: ui reads every Rust source (an input): a reason beyond Cargo that alters.
+    assert_eq!(r.nodes["ui"].alters, Some(Alters::Yes));
+    assert_eq!(
+        r.grade_crates,
+        crate_set(&[
+            "crates/paddock-proc",
+            "crates/paddock-watch",
+            "apps/dyno/app/src-tauri",
+            "tools/paddock-dev"
+        ])
+    );
+}
+
+#[test]
+fn grade_plumbing_read_at_both_revisions_alters_nothing_and_an_unchanged_text_still_does() {
+    let w = world();
+    let changed = ["conformance/ci/run.mjs"];
+    let edited = |_: &str| (Some("a\n".to_string()), Some("b\n".to_string()));
+    let r = run_graded(&w, &changed, &edited, &|_| Grade::Alters);
+    assert_eq!(
+        r.nodes["conformance"].alters,
+        Some(Alters::No),
+        "{:?}",
+        r.nodes["conformance"]
+    );
+    assert!(r.grade_crates.is_empty(), "plumbing changes no crate");
+    // Control (fail closed): the same file with the same text on both sides (a committed file in files mode) cannot be told apart.
+    let same = |_: &str| (Some("a\n".to_string()), Some("a\n".to_string()));
+    let r = run_graded(&w, &changed, &same, &|_| Grade::Alters);
+    assert_eq!(
+        r.nodes["conformance"].alters,
+        Some(Alters::Yes),
+        "{:?}",
+        r.nodes["conformance"]
+    );
+    // Control: a file no plumbing glob names alters, edited or not.
+    let r = run_graded(&w, &["conformance/src/check.mjs"], &edited, &|_| {
+        Grade::Alters
+    });
+    assert_eq!(r.nodes["conformance"].alters, Some(Alters::Yes));
+}
+
+#[test]
+fn grade_a_manifest_edit_confined_to_metadata_runs_the_crate_but_does_not_grade_it() {
+    let w = world();
+    let changed = ["crates/paddock-proc/Cargo.toml"];
+    let metadata = |f: &str| {
+        if f.ends_with("Cargo.toml") {
+            Grade::MetadataOnly
+        } else {
+            Grade::Alters
+        }
+    };
+    let r = run_graded(&w, &changed, &none, &metadata);
+    assert!(
+        r.crates.contains("crates/paddock-proc"),
+        "it still runs: {:?}",
+        r.crates
+    );
+    assert!(
+        r.grade_crates.is_empty(),
+        "cargo ignores the metadata tables: {:?}",
+        r.grade_crates
+    );
+    // Control: the same edit read as altering grades the crate and its dependents.
+    let r = run_graded(&w, &changed, &none, &|_| Grade::Alters);
+    assert!(
+        r.grade_crates.contains("crates/paddock-proc")
+            && r.grade_crates.contains("crates/paddock-watch")
+    );
+    // Control: another file of the crate beside the manifest grades it.
+    let r = run_graded(
+        &w,
+        &[
+            "crates/paddock-proc/Cargo.toml",
+            "crates/paddock-proc/src/lib.rs",
+        ],
+        &none,
+        &metadata,
+    );
+    assert!(
+        r.grade_crates.contains("crates/paddock-proc"),
+        "{:?}",
+        r.grade_crates
+    );
+}
+
+#[test]
+fn grade_a_lockfile_alters_only_the_packages_whose_dependencies_changed() {
+    let w = world();
+    let changed = ["apps/dyno/Cargo.lock"];
+    let read = |_: &str| Grade::Lock(Some(crate_set(&["crates/paddock-watch"])));
+    let r = run_graded(&w, &changed, &none, &read);
+    assert_eq!(
+        r.nodes["app:dyno"].alters,
+        Some(Alters::PerPackage),
+        "{:?}",
+        r.nodes["app:dyno"]
+    );
+    assert!(
+        r.crates.contains("crates/paddock-watch"),
+        "the plan names it: {:?}",
+        r.crates
+    );
+    assert_eq!(
+        r.grade_crates,
+        crate_set(&["crates/paddock-watch", "apps/dyno/app/src-tauri"])
+    );
+    // Control (fail closed): a lock whose changed packages could not be read alters the whole workspace.
+    let r = run_graded(&w, &changed, &none, &|_| Grade::Lock(None));
+    assert_eq!(
+        r.nodes["app:dyno"].alters,
+        Some(Alters::Yes),
+        "{:?}",
+        r.nodes["app:dyno"]
+    );
+    assert_eq!(
+        r.grade_crates,
+        crate_set(&["apps/dyno/app/src-tauri"]),
+        "every member of the workspace, not the packages a read would have named"
+    );
+}
+
+#[test]
+fn grade_a_documentation_file_sets_the_docs_flag_and_code_does_not() {
+    let w = world();
+    let g = |_: &str| Grade::Alters;
+    assert!(
+        run_graded(&w, &["diagrams/flow.md"], &none, &g).docs,
+        "prose under a doc owner"
+    );
+    assert!(
+        run_graded(&w, &["crates/paddock-proc/README.md"], &none, &g).docs,
+        "a project's own prose"
+    );
+    assert!(
+        !run_graded(&w, &["crates/paddock-proc/src/lib.rs"], &none, &g).docs,
+        "control: code"
+    );
+    let r = run_graded(
+        &w,
+        &["diagrams/flow.md", "crates/paddock-proc/src/lib.rs"],
+        &none,
+        &g,
+    );
+    assert!(
+        r.docs && r.nodes["crates"].reach == Reach::Code,
+        "docs beside code"
+    );
 }

@@ -38,12 +38,6 @@ max-threads = 4
 [test-groups.whole-tree]
 max-threads = 4
 
-# waiver: the train replay's tier, eternal (12 periods of 300 s): its rule tables alone took 157.6 to 185.9 s of one thread (2026-11-23,
-# docs/benchmarks.md), times the contention of 15 is 2790 s (the time tiers above). Before the class rows, so it wins over the graph tier.
-[[profile.default.overrides]]
-filter = "test(/^repo_graph_net::graph_train_replay_/)"
-slow-timeout = { period = "300s", terminate-after = 12 }
-
 # Class graph. Group: the runs of `cargo metadata` queue on cargo's package-cache lock, and readers started together on a loaded host
 # runner passed 60 s while they waited (run 7787 macOS; the ownership test on Windows, run 8694 job 45791: stopped at 60 s, then 18.2 s;
 # repo_model::code's syn test, run 8830 job 47457: stopped at 60 s beside the ownership test, then 23.4 s; the same test took 29.8 s
@@ -106,8 +100,7 @@ path = "junit.xml"
 
 # The member audits: the repository-wide tests of tests/it, run by the member gate of `./dev merge check --gates` (`--member-gate`) on the
 # merged tree (src/pre_push/gates.rs, `member_audits`). This filter is the one list of them (ER-42); `--no-tests=fail` makes a selection
-# of nothing a failure, and tests/it/member_audits.rs checks that every clause below selects at least one test of the binary (the replay
-# exclusion included), so a renamed audit shrinks nothing silently. They read every tracked file, so a clash between two members' changes
+# of nothing a failure, and tests/it/member_audits.rs checks that every clause below selects at least one test of the binary , so a renamed audit shrinks nothing silently. They read every tracked file, so a clash between two members' changes
 # shows here and not first in the train-wide run (ER-8). Measured 2026-11-17 (docs/benchmarks.md): the whole `it` binary minus the replay
 # takes 130 s warm on the merged tree (over the 2 minutes the user was told to expect, with a 120 s stop on one test under load), so the
 # list stays positive. The source audits are selected by one rule, a test name (the last clause, outside the `binary(it)` group): every
@@ -132,7 +125,6 @@ default-filter = '''
     | test(/^check_engine::(tree_)?this_working_tree_/)
     | test(/^inputs::(heavy_)?inputs_txt_matches_cargo_metadata/)
     | test(/^ipc_endpoints::(tree_)?the_repository_register_is_complete/)
-    | test(/^contracts::every_markdown_file_that_code_reads/)
     | test(/^generators::the_registry_of_the_repository/)
     | test(/^doctests_off::graph_every_library_target_has_doctests_off/)
 ))

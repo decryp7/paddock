@@ -81,6 +81,36 @@ impl Reach {
     }
 }
 
+/// Whether a reason for reaching a project can alter what a package of it builds or tests: the one property the FLAKY grade reads
+/// (ER-12: a FLAKY test blocks only a change touching the test or its source; user decisions 95 and 173). The strongest over a
+/// project's reasons beyond Cargo is [`NodeReach::alters`]; the default of a reason nobody classified is [`Alters::Yes`] (fail closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Alters {
+    /// It cannot: CI plumbing (a declared plumbing file whose two revisions were read and differ, decision 173).
+    No,
+    /// Only for the packages the plan names (a lockfile whose changed packages were read).
+    PerPackage,
+    /// It can, or nobody classified it: every test of the project is touched.
+    Yes,
+}
+
+/// What the caller's manifest readers say about one changed file, read from its two texts (the Cargo rules the pure model does not
+/// parse: a manifest, a lockfile).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Grade {
+    /// Nothing to say: the file alters what it reaches.
+    Alters,
+    /// A crate's manifest whose two revisions differ only in `package.metadata` and `workspace.metadata`: cargo ignores those
+    /// tables, so the edit cannot alter what the crate builds or tests (the crate still runs).
+    MetadataOnly,
+    /// A workspace lockfile whose changed packages were read: the crate folders whose resolved dependencies changed. `None`: it
+    /// cannot be told (a side missing or unreadable, a changed package that is no crate), so the lock alters the whole workspace.
+    Lock(Option<BTreeSet<String>>),
+}
+
+/// The reader of [`Grade`] that [`reach_graded`] asks for a changed file.
+pub type GradeOf<'a> = &'a dyn Fn(&str) -> Grade;
+
 /// What the model knows about the repository's projects, supplied by the caller.
 #[derive(Clone, Copy)]
 pub struct Facts<'a> {
@@ -129,6 +159,9 @@ pub struct NodeReach {
     pub ui: bool,
     /// Why, one line per reason.
     pub why: Vec<String>,
+    /// The strongest [`Alters`] over the reasons beyond Cargo (a file of the project that is no crate's, an input, a CI node...);
+    /// `None` when every reason is a Cargo reach (a crate's own file, a Cargo dependent): the project's tests narrow to packages.
+    pub alters: Option<Alters>,
 }
 
 /// The answer of [`reach`].
@@ -154,6 +187,12 @@ pub struct Reached {
     /// The Cargo crates (folders) the change reaches: their own files, their Cargo dependents and readers (G11: a run names
     /// these packages).
     pub crates: BTreeSet<String>,
+    /// A documentation file changed (a project's own prose, or prose or an asset under a doc owner): the docs checks run. The plan's
+    /// `docs` flag; a file a declared input names for a project is that project's, not documentation.
+    pub docs: bool,
+    /// The crates (folders) whose tests the change can alter, what the FLAKY grade reads: the changed crates (a manifest edit
+    /// confined to its metadata tables excepted, a lockfile's changed packages included) and their Cargo dependents.
+    pub grade_crates: BTreeSet<String>,
     /// Projects reached in full by something other than their crates' own files (an input, a project file outside every crate, an
     /// unowned file): their whole workspace runs, never a package list (G11).
     pub whole: BTreeSet<String>,
@@ -173,19 +212,39 @@ impl NodeReach {
             rust: true,
             ui: true,
             why: vec![why.to_string()],
+            alters: Some(Alters::Yes),
         }
     }
 }
 
 impl Reached {
+    /// A reason that alters what the project builds or tests ([`Alters::Yes`], the default: a reason nobody classified is the safe side).
     fn mark(&mut self, id: &str, reach: Reach, rust: bool, ui: bool, why: String) {
+        self.mark_as(id, reach, rust, ui, why, Some(Alters::Yes));
+    }
+
+    /// A reason with its [`Alters`]; `None` is a Cargo reach (a crate's own file, a Cargo dependent). A `docs` reach selects nothing
+    /// and says nothing about tests either way.
+    fn mark_as(
+        &mut self,
+        id: &str,
+        reach: Reach,
+        rust: bool,
+        ui: bool,
+        why: String,
+        alters: Option<Alters>,
+    ) {
         let n = self.nodes.entry(id.to_string()).or_insert(NodeReach {
             reach,
             kinds: BTreeSet::new(),
             rust: false,
             ui: false,
             why: Vec::new(),
+            alters: None,
         });
+        if reach != Reach::Docs {
+            n.alters = n.alters.max(alters);
+        }
         n.reach = n.reach.max(reach);
         n.kinds.insert(reach);
         n.rust |= rust;
@@ -249,6 +308,18 @@ fn doc_asset(facts: &Facts, inputs: &Inputs, path: &str) -> bool {
 /// text before and after the change, asked only for attribute inputs. Cargo edges carry the Rust half, npm edges the UI half
 /// only (G9): a Tauri shell reached through npm is not rebuilt for its Rust code.
 pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -> Reached {
+    reach_graded(changed, facts, inputs, text, &|_| Grade::Alters)
+}
+
+/// [`reach`] with the caller's manifest readers: `grade(path)` says what a changed manifest or lockfile can alter ([`Grade`]), so the
+/// answer carries [`NodeReach::alters`] and [`Reached::grade_crates`] for the FLAKY grade.
+pub fn reach_graded(
+    changed: &[String],
+    facts: &Facts,
+    inputs: &Inputs,
+    text: TextOf,
+    grade: GradeOf,
+) -> Reached {
     let mut out = Reached::default();
     let mut crates: BTreeSet<String> = BTreeSet::new();
     let mut packages: BTreeSet<String> = BTreeSet::new();
@@ -262,9 +333,35 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
         .iter()
         .filter_map(|(d, _)| project_of(facts, d))
         .collect();
-    let mut model_seeds: Vec<(String, String)> = Vec::new();
+    // Seeds with the [`Alters`] of the changed file they come from (`None`: a Cargo reach).
+    let mut model_seeds: Vec<(String, String, Option<Alters>)> = Vec::new();
+    // The crates a change can alter the tests of, before their dependents (`Reached::grade_crates`).
+    let mut grade_changed: BTreeSet<String> = BTreeSet::new();
     for f in changed {
         let named = inputs.inputs_of(f);
+        // What a change to this file can alter (user decisions 95 and 173): a declared plumbing file whose two revisions differ
+        // cannot alter a test; a lockfile whose changed packages were read only those packages'; a crate's own file is a Cargo
+        // reach; anything else alters (fail closed).
+        let kind = grade(f);
+        let plumbing = inputs.is_plumbing(f) && {
+            let (before, after) = text(f);
+            before != after
+        };
+        let own: Option<Alters> = if plumbing {
+            Some(Alters::No)
+        } else if let Grade::Lock(read) = &kind {
+            Some(if read.is_some() {
+                Alters::PerPackage
+            } else {
+                Alters::Yes
+            })
+        } else if facts.cargo.node_of(f).is_some() {
+            None
+        } else {
+            Some(Alters::Yes)
+        };
+        // A crate's own file grades the crate, but a manifest edit confined to its metadata tables does not.
+        let grades_crate = !matches!(kind, Grade::MetadataOnly);
         // A file a model node owns outside every project folder: its node reaches what it reaches, and additive inputs add to it.
         let mut model_owned = false;
         // A file a model node owns (a workflow, an action, a script) is reached through the model; outside every project folder
@@ -291,9 +388,13 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
                 && owners.iter().any(|n| n.kind == nodes::NodeKind::TestFile)
                 && let Some(p) = project_of(facts, f)
             {
-                model_seeds.extend(owners.iter().map(|n| (n.id.clone(), f.clone())));
+                model_seeds.extend(owners.iter().map(|n| (n.id.clone(), f.clone(), own)));
                 let (rust, ui) = halves(facts, f);
-                out.mark(p, Reach::Test, rust, ui, f.clone());
+                out.mark_as(p, Reach::Test, rust, ui, f.clone(), own);
+                // The test's own crate is altered, with its dependents (the rule tables' reading; the run narrows further).
+                if let Some(c) = facts.cargo.node_of(f) {
+                    grade_changed.insert(c.to_string());
+                }
                 out.test_files
                     .entry(p.to_string())
                     .or_default()
@@ -308,12 +409,12 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
                 continue;
             }
             let owned = if narrowed.is_empty() {
-                model_seeds.extend(owners.iter().map(|n| (n.id.clone(), f.clone())));
+                model_seeds.extend(owners.iter().map(|n| (n.id.clone(), f.clone(), own)));
                 !owners.is_empty()
             } else {
                 narrowed
                     .iter()
-                    .for_each(|(_, id, why)| model_seeds.push((id.clone(), why.clone())));
+                    .for_each(|(_, id, why)| model_seeds.push((id.clone(), why.clone(), own)));
                 true
             };
             if owned && named.is_empty() && project_of(facts, f).is_none() {
@@ -422,6 +523,9 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
                             // The project's own file: its package's dependents follow, as for any file of the project.
                             if let Some(c) = facts.cargo.node_of(f) {
                                 crates.insert(c.to_string());
+                                if grades_crate {
+                                    grade_changed.insert(c.to_string());
+                                }
                             }
                             if let Some(n) = facts.npm.node_of(f) {
                                 packages.insert(n.to_string());
@@ -446,14 +550,26 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
         // project, everything else is code.
         if let Some(p) = project_of(facts, f) {
             if dir_of(facts, p).is_some_and(|d| inputs.is_project_prose(d, f)) {
+                out.docs = true;
                 out.mark(p, Reach::Docs, false, false, f.clone());
                 continue;
             }
             let (rust, ui) = halves(facts, f);
-            out.mark(p, Reach::Code, rust, ui, f.clone());
+            out.mark_as(p, Reach::Code, rust, ui, f.clone(), own);
             match facts.cargo.node_of(f) {
                 Some(c) => {
                     crates.insert(c.to_string());
+                    if grades_crate {
+                        grade_changed.insert(c.to_string());
+                    }
+                }
+                // A lockfile of a Cargo workspace whose changed packages were read reaches those packages only.
+                None if facts.npm.node_of(f).is_none() && matches!(&kind, Grade::Lock(Some(_))) => {
+                    out.whole.insert(p.to_string());
+                    if let Grade::Lock(Some(dirs)) = &kind {
+                        crates.extend(dirs.iter().cloned());
+                        grade_changed.extend(dirs.iter().cloned());
+                    }
                 }
                 // A file of a Cargo workspace's own folder outside every member and every npm package (its Cargo.toml, its
                 // .config/) reaches every member.
@@ -464,6 +580,7 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
                         if !ws.is_empty() && f.strip_prefix(ws).is_some_and(|r| r.starts_with('/'))
                         {
                             crates.insert(d.to_string());
+                            grade_changed.insert(d.to_string());
                         }
                     }
                 }
@@ -477,10 +594,11 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
         match inputs.owner_of(f) {
             Some(Owner::None) => out.not_built.push(f.clone()),
             Some(Owner::Doc) if inputs.is_prose(f) || doc_asset(facts, inputs, f) => {
+                out.docs = true;
                 out.mark("docs", Reach::Docs, false, false, f.clone())
             }
             Some(Owner::Project(p)) => {
-                out.mark(p, Reach::Code, true, true, f.clone());
+                out.mark_as(p, Reach::Code, true, true, f.clone(), own);
                 out.whole.insert(p.clone());
             }
             // Data under a doc owner that no input names, or a path nothing claims.
@@ -488,18 +606,53 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
         }
     }
     if let Some(m) = facts.model {
-        for (id, hit) in m.reach_from(&model_seeds) {
-            for &kind in &hit.kinds {
-                mark_hit(
-                    &mut out,
-                    &mut crates,
-                    facts,
-                    m,
-                    &id,
-                    kind,
-                    &hit.why,
-                    &inputs.gate_phases,
-                );
+        // The seeds of each [`Alters`] class reach apart, so every mark a hit makes carries the class of the change it came from.
+        let mut classes: BTreeMap<Option<Alters>, Vec<(String, String)>> = BTreeMap::new();
+        for (id, why, alters) in &model_seeds {
+            classes
+                .entry(*alters)
+                .or_default()
+                .push((id.clone(), why.clone()));
+        }
+        for (alters, seeds) in &classes {
+            for (id, hit) in m.reach_from(seeds) {
+                for &kind in &hit.kinds {
+                    mark_hit(
+                        &mut out,
+                        &mut crates,
+                        &mut grade_changed,
+                        facts,
+                        m,
+                        (&id, kind, &hit.why),
+                        &inputs.gate_phases,
+                        *alters,
+                    );
+                }
+            }
+        }
+        // An edited job always runs itself: a seed that is a job reaches the projects the job runs for (its `runs` edges), which the
+        // walk cannot do (an edge is followed from what it points at to its referrer). The kind is the file's: plumbing for a
+        // declared plumbing file (the project's smoke set, its whole suite when it declares none), code for any other workflow.
+        for (id, why, alters) in &model_seeds {
+            if m.node(id).is_none_or(|n| n.kind != nodes::NodeKind::Job) {
+                continue;
+            }
+            let reach = if *alters == Some(Alters::No) {
+                Reach::Plumbing
+            } else {
+                Reach::Code
+            };
+            for p in m.targets(id, nodes::EdgeKind::Runs) {
+                if facts.projects.iter().any(|(project, _)| project == p) {
+                    out.mark_as(
+                        p,
+                        reach,
+                        true,
+                        true,
+                        format!("{id} runs it ({why})"),
+                        *alters,
+                    );
+                }
             }
         }
         // An unresolved reference (an import, a read, a script path no extractor could resolve) leaves the referrer's edges
@@ -541,6 +694,7 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
                 out.whole.insert(p.to_string());
                 if let Some(c) = facts.cargo.node_of(file) {
                     crates.insert(c.to_string());
+                    grade_changed.insert(c.to_string());
                 }
             }
             let mut seeds: Vec<(String, String)> = m
@@ -555,12 +709,12 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
                 mark_hit(
                     &mut out,
                     &mut crates,
+                    &mut grade_changed,
                     facts,
                     m,
-                    &id,
-                    Reach::Code,
-                    &reasons,
+                    (&id, Reach::Code, &reasons),
                     &inputs.gate_phases,
+                    Some(Alters::Yes),
                 );
             }
         }
@@ -591,11 +745,18 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
             out.whole.insert(id.clone());
         }
     }
+    // A Cargo dependent is a Cargo reach: its project's tests narrow to packages.
     for d in facts.cargo.dependents(&crates).difference(&crates) {
         if let Some(p) = project_of(facts, d) {
-            out.mark(p, Reach::Code, true, false, format!("cargo {d}"));
+            out.mark_as(p, Reach::Code, true, false, format!("cargo {d}"), None);
         }
     }
+    out.grade_crates = facts
+        .cargo
+        .dependents(&grade_changed)
+        .union(&grade_changed)
+        .cloned()
+        .collect();
     out.crates = facts
         .cargo
         .dependents(&crates)
@@ -628,12 +789,12 @@ pub fn reach(changed: &[String], facts: &Facts, inputs: &Inputs, text: TextOf) -
 fn mark_hit(
     out: &mut Reached,
     crates: &mut BTreeSet<String>,
+    grade_crates: &mut BTreeSet<String>,
     facts: &Facts,
     m: &nodes::Model,
-    id: &str,
-    kind: Reach,
-    why: &[String],
+    (id, kind, why): (&str, Reach, &[String]),
     gate_phases: &[String],
+    alters: Option<Alters>,
 ) {
     let node = m.node(id);
     let why = why.join("; ");
@@ -679,7 +840,7 @@ fn mark_hit(
                 .insert(id.to_string());
         }
         let (rust, ui) = halves(facts, n.home.as_deref().unwrap_or_default());
-        out.mark(p, kind, rust, ui, format!("{id} ({why})"));
+        out.mark_as(p, kind, rust, ui, format!("{id} ({why})"), alters);
         return;
     }
     // A crate reached over a `reads` edge (it reads data at build or test time) is code for its project.
@@ -688,14 +849,16 @@ fn mark_hit(
         && why.contains("reads ")
         && let Some(p) = project_of(facts, dir)
     {
-        out.mark(
+        out.mark_as(
             p,
             Reach::Code,
             true,
             false,
             format!("{id} reads it ({why})"),
+            alters,
         );
         crates.insert(dir.to_string());
+        grade_crates.insert(dir.to_string());
         return;
     }
     // A setup-only action changed itself is plumbing for the projects it runs; any other action or script is its users' code (the
@@ -719,7 +882,7 @@ fn mark_hit(
                     .or_default()
                     .extend(gate_phases.iter().cloned());
             }
-            out.mark(p, r, true, true, format!("{id} runs it ({why})"));
+            out.mark_as(p, r, true, true, format!("{id} runs it ({why})"), alters);
         }
     }
 }

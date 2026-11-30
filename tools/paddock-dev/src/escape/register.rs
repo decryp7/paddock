@@ -1,14 +1,11 @@
-//! The register of nightlies for the D12 gate (ADR 0117 D12): the old planner's rule tables (`plan_gitea` and the `GLOBAL` table) may
-//! go only after [`REQUIRED`] consecutive clean nightlies. Data in `docs/escape-register.toml`, read by [`load`] and [`parse`] (ER-42),
-//! written by [`append`] (the one writer); [`gate`] is the check that refuses a tree without the tables before the count is reached.
+//! The register of the nightlies the escape monitor judged (ADR 0117 D12). Data in `docs/escape-register.toml`, read by [`load`] and
+//! [`parse`] (ER-42), written by [`append`] (the one writer). The gate that kept the old planner's rule tables until five clean
+//! nightlies were recorded is retired with the tables (user decision 178, 2026-11-30: one planner, the tables deleted now).
 
 use std::path::Path;
 
 /// The register file, relative to the repository root.
 pub const FILE: &str = "docs/escape-register.toml";
-/// How many consecutive clean nightlies free the old tables (D12, a).
-pub const REQUIRED: usize = 5;
-
 /// One nightly's outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -35,22 +32,9 @@ impl Row {
     }
 }
 
-/// A rule table the gate guards: a file that exists, or a file that contains a text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Table {
-    /// The file, relative to the root.
-    pub file: String,
-    /// A text the file must contain (`None`: the file existing is enough).
-    pub contains: Option<String>,
-}
-
 /// The register.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Register {
-    /// How many clean nightlies free the tables.
-    pub required: usize,
-    /// The tables.
-    pub tables: Vec<Table>,
     /// The nightlies, oldest first.
     pub nightly: Vec<Row>,
 }
@@ -59,30 +43,6 @@ pub struct Register {
 pub fn parse(text: &str) -> Result<Register, String> {
     let v: toml::Table = text.parse().map_err(|e| format!("{FILE}: {e}"))?;
     let err = |m: &str| format!("{FILE}: {m}");
-    let required = match v.get("required") {
-        None => REQUIRED,
-        Some(r) => r
-            .as_integer()
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| err("required is not a count"))?,
-    };
-    // The file may not lower the count the ADR sets: a smaller number would open the gate by a data edit.
-    if required < REQUIRED {
-        return Err(err(&format!(
-            "required = {required} is below the {REQUIRED} that ADR 0117 D12 sets"
-        )));
-    }
-    let mut tables = Vec::new();
-    for t in v.get("table").and_then(|t| t.as_array()).into_iter().flatten() {
-        tables.push(Table {
-            file: t
-                .get("file")
-                .and_then(|f| f.as_str())
-                .ok_or_else(|| err("a [[table]] has no file"))?
-                .to_string(),
-            contains: t.get("contains").and_then(|c| c.as_str()).map(str::to_string),
-        });
-    }
     let mut nightly = Vec::new();
     for n in v.get("nightly").and_then(|t| t.as_array()).into_iter().flatten() {
         let num = |k: &str| {
@@ -107,7 +67,7 @@ pub fn parse(text: &str) -> Result<Register, String> {
             unreadable: num("unreadable")?,
         });
     }
-    Ok(Register { required, tables, nightly })
+    Ok(Register { nightly })
 }
 
 /// The register of a checkout.
@@ -148,43 +108,4 @@ pub fn append(root: &Path, row: &Row) -> Result<(), String> {
         .map_err(|e| format!("{FILE} cannot be opened: {e}"))?;
     f.write_all(row_text(row).as_bytes())
         .map_err(|e| format!("{FILE} cannot be written: {e}"))
-}
-
-/// The tables `present` cannot find.
-pub fn missing<'a>(r: &'a Register, present: &dyn Fn(&Table) -> bool) -> Vec<&'a Table> {
-    r.tables.iter().filter(|t| !present(t)).collect()
-}
-
-/// The D12 gate: `Ok` while every table is there, or once the count of clean nightlies is reached; otherwise an error naming what is
-/// gone and the count. A register that lists no table guards nothing and is refused (the control's removal must show red).
-pub fn gate(r: &Register, present: &dyn Fn(&Table) -> bool) -> Result<(), String> {
-    if r.tables.is_empty() {
-        return Err(format!("{FILE} lists no rule table: the gate would guard nothing"));
-    }
-    let gone = missing(r, present);
-    let have = consecutive_clean(r);
-    if gone.is_empty() || have >= r.required {
-        return Ok(());
-    }
-    let names: Vec<String> = gone
-        .iter()
-        .map(|t| match &t.contains {
-            Some(c) => format!("{} ({c:?})", t.file),
-            None => t.file.clone(),
-        })
-        .collect();
-    Err(format!(
-        "the old planner's rule tables are gone ({}) but only {have} of {} consecutive clean nightlies are recorded in {FILE} (ADR 0117 D12). Restore them; they go only after {} clean nightlies with no escape.",
-        names.join(", "),
-        r.required,
-        r.required
-    ))
-}
-
-/// The gate on a checkout: a table is present when its file exists and holds its text.
-pub fn check_tree(root: &Path) -> Result<(), String> {
-    let r = load(root)?;
-    gate(&r, &|t| {
-        std::fs::read_to_string(root.join(&t.file)).is_ok_and(|s| t.contains.as_ref().is_none_or(|c| s.contains(c.as_str())))
-    })
 }

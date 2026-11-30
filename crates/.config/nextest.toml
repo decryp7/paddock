@@ -9,7 +9,7 @@
 # judged on the browser's run state (ADR 0031); the group keeps them from competing with each other.
 [test-groups]
 real-browser = { max-threads = 1 }
-# paddock-watch's real-OS smoke tests (tests/it/native.rs, ADR NEW-watcher-tests): the class `os_watch_` by the test function's name. They wait on
+# paddock-watch's real-OS smoke tests (tests/it/native.rs, ADR 0127): the class `os_watch_` by the test function's name. They wait on
 # the OS's own event delivery (FSEvents on macOS), which one saturated daemon delays for every client, so they take turns instead of
 # competing with each other and with a loaded host's other jobs. A push or member run reaches them only when its plan reaches
 # paddock-watch's test target (a change to the adapter, to a package it depends on or to the `notify` lock entry); a full run and the

@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::register::{self, Register, Row, Table};
+use super::register::{self, Register, Row};
 use super::testutil::{c, fail_ui, rec};
 use super::*;
 use std::cell::RefCell;
@@ -261,25 +261,7 @@ fn row(run: u64, escapes: u64, nm: u64, un: u64) -> Row {
 }
 
 fn reg(rows: Vec<Row>) -> Register {
-    Register {
-        required: register::REQUIRED,
-        tables: vec![Table {
-            file: "plan_gitea.rs".into(),
-            contains: None,
-        }],
-        nightly: rows,
-    }
-}
-
-#[test]
-fn five_consecutive_clean_nightlies_free_the_tables_and_not_four() {
-    let four: Vec<Row> = (1..=4).map(|i| row(i, 0, 0, 0)).collect();
-    let gone = |_: &Table| false;
-    let e = register::gate(&reg(four.clone()), &gone).unwrap_err();
-    assert!(e.contains("only 4 of 5") && e.contains("plan_gitea.rs"), "{e}");
-    let mut five = four;
-    five.push(row(5, 0, 0, 0));
-    assert!(register::gate(&reg(five), &gone).is_ok());
+    Register { nightly: rows }
 }
 
 #[test]
@@ -289,25 +271,14 @@ fn an_escape_a_not_measured_or_an_unreadable_record_starts_the_count_again() {
         rows[2] = bad;
         let r = reg(rows);
         assert_eq!(register::consecutive_clean(&r), 3, "runs 4 to 6 only");
-        assert!(register::gate(&r, &|_| false).is_err());
     }
 }
 
 #[test]
-fn the_tables_present_pass_whatever_the_count_and_an_empty_register_is_refused() {
-    assert!(register::gate(&reg(vec![]), &|_| true).is_ok());
-    let mut r = reg(vec![]);
-    r.tables.clear();
-    assert!(register::gate(&r, &|_| true).unwrap_err().contains("guard nothing"));
-}
-
-#[test]
-fn the_register_parses_and_refuses_a_lowered_count() {
-    let text = "version = 1\nrequired = 5\n[[table]]\nfile = \"a.rs\"\ncontains = \"static X\"\n[[nightly]]\nrun = 1\ndate = \"2026-11-24\"\nhead = \"abc\"\ncommits = 2\nescapes = 0\nnot_measured = 0\nunreadable = 0\n";
+fn the_register_parses_its_rows_and_names_a_missing_count() {
+    let text = "version = 1\n[[nightly]]\nrun = 1\ndate = \"2026-11-24\"\nhead = \"abc\"\ncommits = 2\nescapes = 0\nnot_measured = 0\nunreadable = 0\n";
     let r = register::parse(text).unwrap();
-    assert_eq!((r.nightly.len(), r.tables[0].contains.as_deref()), (1, Some("static X")));
-    let e = register::parse(&text.replace("required = 5", "required = 1")).unwrap_err();
-    assert!(e.contains("below the 5"), "{e}");
+    assert_eq!(r.nightly.len(), 1);
     assert!(register::parse(&text.replace("escapes = 0\n", "")).unwrap_err().contains("escapes"));
 }
 
@@ -315,7 +286,7 @@ fn the_register_parses_and_refuses_a_lowered_count() {
 fn the_register_writer_appends_one_row_per_run() {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(d.path().join("docs")).unwrap();
-    std::fs::write(d.path().join(register::FILE), "version = 1\n[[table]]\nfile = \"a.rs\"\n").unwrap();
+    std::fs::write(d.path().join(register::FILE), "version = 1\n").unwrap();
     register::append(d.path(), &row(7, 0, 0, 0)).unwrap();
     assert_eq!(register::load(d.path()).unwrap().nightly, vec![row(7, 0, 0, 0)]);
     assert!(register::append(d.path(), &row(7, 0, 0, 0)).unwrap_err().contains("already"));
@@ -329,24 +300,4 @@ fn the_register_writer_appends_one_row_per_run() {
         )
         .is_err()
     );
-}
-
-#[test]
-fn the_tree_gate_sees_a_deleted_table_and_its_control_a_present_one() {
-    let d = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(d.path().join("docs")).unwrap();
-    std::fs::write(
-        d.path().join(register::FILE),
-        "version = 1\n[[table]]\nfile = \"plan_gitea.rs\"\n[[table]]\nfile = \"plan.rs\"\ncontains = \"static GLOBAL\"\n",
-    )
-    .unwrap();
-    // Both deleted: refused.
-    assert!(register::check_tree(d.path()).is_err());
-    // The file there but the table in it gone (GLOBAL removed): refused.
-    std::fs::write(d.path().join("plan_gitea.rs"), "").unwrap();
-    std::fs::write(d.path().join("plan.rs"), "// no table\n").unwrap();
-    assert!(register::check_tree(d.path()).unwrap_err().contains("plan.rs"));
-    // Control: all there.
-    std::fs::write(d.path().join("plan.rs"), "static GLOBAL: X = 1;\n").unwrap();
-    assert!(register::check_tree(d.path()).is_ok());
 }

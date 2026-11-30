@@ -1,4 +1,4 @@
-//! The `os_watch_` test class of the crates workspace (ADR NEW-watcher-tests, WP-3): paddock-watch's real-OS smoke tests take turns
+//! The `os_watch_` test class of the crates workspace (ADR 0127, WP-3): paddock-watch's real-OS smoke tests take turns
 //! (one thread, the `os-watch` nextest group) and are selected by the test function's name, in the default profile of
 //! `crates/.config/nextest.toml` so `ci` and the push gate inherit it. Read with the TOML parser (ER-42); the controls feed it the
 //! same file without the group, without the override, with two threads and with another filter, and each goes red (ER-33).

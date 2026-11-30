@@ -117,6 +117,7 @@ modules = [
     "plan_cmd",
     "pr",
     "queue",
+    "setup",
     "test_cache",
 ]
 
