@@ -4783,3 +4783,22 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class (ER-21).** A guard that cannot confirm itself must fail closed (ER-33): the second oversubscription of a host after runs 8335 and 8359, and the
   same shape as any "not held" warning left in a CI step. The Linux shell route (`conformance/ci/build-jobs.sh`, used when the tool cannot run:
   tag and release runs) still warns and leaves the cores unset; it has no layout without the tool.
+
+## Tool-cache holds of killed runs piled up: a hold ends by its run's identity, not by age (ER-51, 2026-11-30)
+`~/.paddock-dev/held` had 588 hard links back to 2026-11-25 (511 `paddock-dev-*`, 42 `throttle-*`, 35 of the retired `heavy-*` name), so
+`./dev`'s prune kept every tool past the five newest (1.7 GB) and printed one line per kept tool (176 on one `./dev setup`). Cause: a hold
+ends by `Drop` or `release_self` on a normal exit only; a run ended by SIGKILL, SIGTERM or Ctrl+C on a command without the stop handler
+(and a panic, which skipped `release_self`) never removes it, and the only sweep removed a hold after a week by its name's time, which no
+hold of those five days had reached. Fix: `tool_cache::sweep_holds` removes a hold whose pid plus start time
+(`ProcessId::recorded_presence`, never the name) is gone, keeps one it cannot verify and counts it; `./dev` runs it (`self sweep-holds`)
+before the prune and prints one summary line; `main` releases its hold on a panic too.
+A pid means something only on the machine and pid namespace that made it, so a hold names both
+(`<tool>-<pid>-<nanos>.<boot id hex><pid-ns inode hex>`): Linux `/proc/sys/kernel/random/boot_id` and `/proc/self/ns/pid`, macOS
+`kern.bootsessionuuid`. The inode alone is not enough: the first pid namespace has the same inode on every Linux kernel
+(`PROC_PID_INIT_INO` = 0xEFFFFFFC, include/linux/proc_ns.h), so two hosts or VMs sharing one folder would judge each other's live holds by
+a local pid. Only a hold with this machine's id is judged by pid; another id, an older name format (no id, or the inode-only or
+boot-seconds id of the first two commits of this branch), or an id that cannot be read goes only after a week, and is counted apart.
+CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
+machines; the rule covers a folder a person shares by mount or network.
+**Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
+

@@ -85,23 +85,64 @@ fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, S
     Ok(Held { path })
 }
 
-/// Who numbers pids here, as hex digits: a pid means the same process only among runs that share it. Linux: the pid namespace's
-/// inode (`/proc/self/ns/pid`, so containers that share a folder differ). Elsewhere there is no pid namespace: the boot time (pid 1's
-/// start, in whole seconds), so a pid from before a reboot is not judged by today's table. `0` when it cannot be read: such a
-/// hold is judged by age only (never by a pid that may mean another process).
-pub fn own_namespace() -> String {
+/// The namespace id from what was read (pure, so its edges are tested on every platform): the boot id's hex digits followed by the
+/// pid namespace's inode, as hex. `0` when either is missing: a hold that cannot say whose pid it names is judged by age only.
+fn compose_namespace(boot_id: Option<&str>, pid_ns: Option<u64>) -> String {
+    let boot: String = boot_id.unwrap_or_default().chars().filter(char::is_ascii_hexdigit).collect();
+    match (boot.is_empty(), pid_ns) {
+        (false, Some(ns)) => format!("{boot}{ns:x}"),
+        _ => "0".to_string(),
+    }
+}
+
+/// This boot's id: Linux `/proc/sys/kernel/random/boot_id` (a random UUID per boot), macOS `kern.bootsessionuuid` (read by
+/// `sysctlbyname`, no process started). Not the boot time in seconds, which two machines can share. `None` elsewhere or when unreadable.
+#[cfg(target_os = "linux")]
+fn boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // one sysctlbyname call with a NUL-terminated name and a buffer of the length it is given
+fn boot_id() -> Option<String> {
+    let name = std::ffi::CString::new("kern.bootsessionuuid").ok()?;
+    let mut buf = [0u8; 64];
+    let mut len = buf.len();
+    // SAFETY: `name` is NUL-terminated and outlives the call; `buf` is valid for `len` bytes, which the call updates and never exceeds.
+    let rc = unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    (rc == 0 && len <= buf.len()).then(|| String::from_utf8_lossy(&buf[..len]).trim_end_matches('\0').to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn boot_id() -> Option<String> {
+    None
+}
+
+/// The pid namespace's inode (Linux `/proc/self/ns/pid`); `Some(0)` where there are no pid namespaces (macOS), `None` when
+/// unreadable. On Linux the first namespace has the same inode on every kernel (`PROC_PID_INIT_INO`, 0xEFFFFFFC,
+/// include/linux/proc_ns.h), so the inode only separates containers of one host: [`boot_id`] separates hosts.
+fn pid_namespace() -> Option<u64> {
     #[cfg(target_os = "linux")]
-    let id = std::fs::read_link("/proc/self/ns/pid").ok().and_then(|l| {
-        l.to_string_lossy()
+    {
+        let link = std::fs::read_link("/proc/self/ns/pid").ok()?;
+        link.to_string_lossy()
             .chars()
             .filter(char::is_ascii_digit)
             .collect::<String>()
-            .parse::<u64>()
+            .parse()
             .ok()
-    });
+    }
     #[cfg(not(target_os = "linux"))]
-    let id = paddock_proc::ProcessId::of(1).map(|p| p.started().as_micros() / 1_000_000);
-    format!("{:x}", id.unwrap_or(0))
+    {
+        cfg!(target_os = "macos").then_some(0)
+    }
+}
+
+/// Who numbers pids here, as hex digits: a pid means the same process only among runs that share the machine's boot and its pid
+/// namespace (containers or hosts that share a tools folder differ). `0` when it cannot be read: such a hold is judged by age only,
+/// never by a pid that may mean another process.
+pub fn own_namespace() -> String {
+    compose_namespace(boot_id().as_deref(), pid_namespace())
 }
 
 /// What a hold's name says: `<tool>-<pid>-<nanos, hex>[.<namespace, hex>][.exe]`: the run's pid, when it made the hold (ms since
@@ -471,6 +512,52 @@ mod tests {
             }
         );
         assert!(dir.path().join(&name).exists());
+    }
+
+    /// The first pid namespace has the same inode on every Linux kernel (`PROC_PID_INIT_INO`, 0xEFFFFFFC), so two hosts or VMs that
+    /// share a tools folder have the same inode: only the boot id tells them apart. Same inode, other boot id, dead local pid: the
+    /// hold is another machine's, so it is kept while young.
+    #[test]
+    fn the_same_pid_namespace_inode_on_another_boot_is_another_namespace_and_its_young_hold_stays() {
+        const INIT_PID_NS: u64 = 0xEFFF_FFFC;
+        let here = compose_namespace(Some("11111111-1111-1111-1111-111111111111"), Some(INIT_PID_NS));
+        let there = compose_namespace(Some("22222222-2222-2222-2222-222222222222"), Some(INIT_PID_NS));
+        assert_ne!(here, there, "the boot id is part of the namespace");
+        assert_eq!(
+            here,
+            compose_namespace(Some("11111111111111111111111111111111"), Some(INIT_PID_NS)),
+            "dashes do not matter"
+        );
+        // A part that cannot be read: not an id at all (age only), never a value that could equal another machine's.
+        assert_eq!(compose_namespace(None, Some(INIT_PID_NS)), "0");
+        assert_eq!(compose_namespace(Some("11111111-1111-1111-1111-111111111111"), None), "0");
+        let dir = tempfile::tempdir().unwrap();
+        let name = hold_name("paddock-dev", dead_pid(), 2 * DAY, Some(&there));
+        std::fs::write(dir.path().join(&name), "").unwrap();
+        let r = sweep_with(dir.path(), &here, &|_, _| paddock_proc::Presence::Gone, SystemTime::now());
+        assert_eq!(
+            r,
+            SweepReport {
+                removed: 0,
+                live: 0,
+                foreign: 1,
+                unverified: 0
+            }
+        );
+        assert!(
+            dir.path().join(&name).exists(),
+            "another machine's young hold is kept though its pid is dead here"
+        );
+    }
+
+    /// On Linux and macOS the boot id and pid namespace can be read, so this machine's id is a real one (not the `0` of "cannot say"),
+    /// longer than a bare inode, and the same on every read.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn this_machines_namespace_is_read_with_its_boot_id() {
+        let ns = own_namespace();
+        assert!(ns.len() > 32 && ns.bytes().all(|b| b.is_ascii_hexdigit()), "{ns}");
+        assert_eq!(ns, own_namespace());
     }
 
     /// `hold` writes the namespace the sweep reads, so a run's own hold is judged by identity, never by age alone.
