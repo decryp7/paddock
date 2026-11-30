@@ -487,6 +487,10 @@ mod tests {
     /// The lines of `text` that read a plan's package list directly (`plan["packages"]`, `plan.get("packages")`, `plan_json[..]`), with
     /// their 1-based numbers: only [`reached_workspaces`] and [`recorded_packages`] may (ER-21, twice). A plan being built (`out[..]`)
     /// and another file's `packages` (cargo metadata, a lockfile) are not plans and are not named.
+    ///
+    /// Blind spot (recorded here, where the audit is defined): the receiver is found by its name, so a read through an alias
+    /// (`let p = &plan; p["packages"]`) is not seen. Closing it needs data flow, which `syn` (a dependency here) does not give; a
+    /// reader that renames the plan to hide the read is a review finding, and the accessor's own tests pin what the field means.
     fn plan_packages_reads(text: &str) -> Vec<usize> {
         let re = Regex::new(r#"\bplan\w*(\[|\.get\()\s*"packages""#).unwrap();
         text.lines()
