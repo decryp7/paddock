@@ -157,7 +157,7 @@ test('the manifest must be asInvoker with supportedOS; a build path in the progr
   const msgs = checkSetupDescribed(args(noManifest)).join('\n');
   assert.match(msgs, /no asInvoker manifest/);
   assert.match(msgs, /no supportedOS/);
-  assert.match(checkSetupDescribed(args(described({ extra: 'C:\\Users\\decryp7\\.cargo\\registry\\src\\x' }))).join('\n'), /build path \(C:\\Users\\decryp7\)/);
+  assert.match(checkSetupDescribed(args(described({ extra: 'C:\\Users\\ana\\.cargo\\registry\\src\\x' }))).join('\n'), /build path \(C:\\Users\\ana\)/);
   assert.match(checkSetupDescribed(args(described({ extra: '/home/x/.cargo/registry/src' }))).join('\n'), /build path/);
   assert.deepEqual(checkSetupDescribed(args(described({ extra: '/cargo/registry/src/x /rustc/abc/library' }))), []);
 });

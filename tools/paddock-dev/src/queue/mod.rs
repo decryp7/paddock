@@ -59,7 +59,7 @@ pub struct Common {
     #[arg(long, default_value = SERVER)]
     server: String,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The checkout holding .gitea/labels.toml (default: found from the current folder).
     #[arg(long)]
@@ -93,7 +93,7 @@ pub struct TickArgs {
     #[arg(long, default_value = SERVER)]
     server: String,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// A checkout of main holding `.gitea/labels.toml` and the workflow files (default: found from the current folder). It is only
     /// read: the queue merges in its own clone under --scratch.

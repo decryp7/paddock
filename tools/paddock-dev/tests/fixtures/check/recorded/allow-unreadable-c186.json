@@ -1,0 +1,36 @@
+{
+ "findings": [
+  {
+   "check": "C186",
+   "severity": "warn",
+   "rule": 62,
+   "file": "x/bad.rs",
+   "line": 1,
+   "message": "names a development machine (a disk); a new or moved machine must work by configuration alone (ER-62)",
+   "fix": "Read the value from configuration (git config, a declared setting in crates/paddock-ci-config, a file the machine owns) and give the machine's own value in docs/dev-setup.md; a test uses an invented value."
+  },
+  {
+   "check": "C186",
+   "severity": "warn",
+   "rule": 62,
+   "file": "x/bad.rs",
+   "line": 2,
+   "message": "names a development machine (an address); a new or moved machine must work by configuration alone (ER-62)",
+   "fix": "Read the value from configuration (git config, a declared setting in crates/paddock-ci-config, a file the machine owns) and give the machine's own value in docs/dev-setup.md; a test uses an invented value."
+  },
+  {
+   "check": "C186",
+   "severity": "error",
+   "rule": 62,
+   "file": "x/bad.yml",
+   "line": 1,
+   "message": "not measured: x/bad.yml could not be read, so a machine or server name in it cannot be seen",
+   "fix": "Make the file readable (permissions) and run the check again.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "errors": 1,
+ "warnings": 2,
+ "waived": []
+}

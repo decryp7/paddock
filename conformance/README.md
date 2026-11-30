@@ -71,6 +71,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C182 | a remote `uses:` in a workflow or action is pinned to a full commit SHA (local paths are exempt) | root | report-only | all | born in Rust |
 | C183 | a file git sees renamed or deleted is not still named by a path register | root | report-only | all | born in Rust |
 | C184 | a composite action reads only the expression contexts an action gets (no vars, secrets or needs) | root | report-only | all | born in Rust |
+| C186 | code, workflows and checks name no development machine (ER-62); the project's server only where listed | root | report-only | all | born in Rust |
 <!-- rust-checks:end -->
 
 The check index (generated from each module's id, title, scope, mode and needs):

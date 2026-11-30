@@ -928,7 +928,7 @@ pub struct WaitArgs {
     #[arg(long, default_value = crate::ci_server::REAL, requires = "ci_run")]
     server: String,
     /// The repository for --ci-run.
-    #[arg(long, default_value = "decryp7/paddock", requires = "ci_run")]
+    #[arg(long, default_value = crate::ci_server::REPO, requires = "ci_run")]
     repo: String,
 }
 

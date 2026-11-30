@@ -227,6 +227,17 @@ fn handler_fails(handler: &str) -> bool {
     })
 }
 
+/// The rest of a line after a `case` arm's pattern (`pat1|pat2) rest`), `None` when the line starts no arm. Only a plain pattern
+/// (no space, quote or substitution) counts; anything else stays as written, so no command is ever dropped by guesswork.
+fn strip_case_arm(line: &str) -> Option<&str> {
+    let (pattern, rest) = line.split_once(')')?;
+    let pattern = pattern.strip_prefix('(').unwrap_or(pattern);
+    let plain = !pattern.is_empty() && !pattern.contains(|c: char| c.is_whitespace() || "(\"'`$;&".contains(c));
+    let rest = rest.trim();
+    // `;;` alone closes the arm.
+    plain.then(|| if rest == ";;" { "" } else { rest })
+}
+
 /// Reads a script as a command list (see [`Opts::CHECKED`]).
 pub fn commands(script: &str, start: Option<String>) -> Vec<Cmd> {
     commands_with(script, start, Opts::CHECKED)
@@ -242,6 +253,7 @@ pub fn commands_with(script: &str, start: Option<String>, opts: Opts) -> Vec<Cmd
     let mut out = Vec::new();
     let mut set_plus_e = false;
     let mut blocks: i32 = 0;
+    let mut cases: i32 = 0;
     let mut in_func = false;
     let mut physical: Vec<(usize, String)> = Vec::new();
     // Join backslash continuations.
@@ -281,6 +293,15 @@ pub fn commands_with(script: &str, start: Option<String>, opts: Opts) -> Vec<Cmd
             }
             continue;
         }
+        // A `case` arm's pattern (`refs/heads/train/*)`, `a|b)`) is no command: only what follows its `)` is.
+        let arm = if cases > 0 { strip_case_arm(trimmed) } else { None };
+        let trimmed = arm.unwrap_or(trimmed);
+        if arm.is_some() && trimmed.is_empty() {
+            continue;
+        }
+        let case_opens = trimmed.matches("case ").count() as i32;
+        let case_closes = trimmed.split(|c: char| !c.is_alphanumeric()).filter(|w| *w == "esac").count() as i32;
+        cases = (cases + case_opens - case_closes).max(0);
         let opens = ["if ", "case "].iter().map(|k| trimmed.matches(k).count()).sum::<usize>() as i32;
         let closes = trimmed
             .split(|c: char| !c.is_alphanumeric())
@@ -356,6 +377,18 @@ mod tests {
         c.iter()
             .map(|c| (c.text.as_str(), c.cwd.as_deref(), c.report_only, c.conditional))
             .collect()
+    }
+
+    #[test]
+    fn a_case_arm_pattern_is_no_command() {
+        // conformance/ci/dev-tool-publish.sh: `refs/heads/train/*) ;;` was read as a command running a path that resolves to no
+        // file, so the model's users ran in full (unresolved ref).
+        let c = commands(
+            "case \"${GITHUB_REF:-}\" in\n  refs/heads/train/*) ;;\n  a|b/c) echo hi ;;\n  *) done_with x ;;\nesac\necho after",
+            Some(String::new()),
+        );
+        let t: Vec<&str> = c.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(t, vec!["case \"${GITHUB_REF:-}\" in", "echo hi", "done_with x", "echo after"]);
     }
 
     #[test]

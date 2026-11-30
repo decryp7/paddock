@@ -193,7 +193,7 @@ impl Real {
     /// The kept build folder of a workspace: `<root>/gen-check/<worktree>/<workspace>`, one per worktree (ER-51, AGENTS.md "Build
     /// folders": a folder shared by trees of different ages lets cargo's mtime check skip a build.rs, train ai), where the root is `PADDOCK_DEV_TARGET_DIR`, else the
     /// first of `./dev disk`'s configured roots that exists. Never inside the checkout and never under `$HOME` (ER-14: the
-    /// internal disk), and never on d8 unless that is what is configured.
+    /// internal disk), and never on a disk that is not configured.
     pub fn target_dir(&self, workspace: &str) -> Result<PathBuf, String> {
         let base = self.build_root()?;
         let slug: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
@@ -221,7 +221,7 @@ impl Real {
         let configured = self.env.get("PADDOCK_DEV_TARGET_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
         let base = configured
             .or_else(|| self.default_roots.iter().find(|r| r.is_dir()).cloned())
-            .ok_or("there is no build-folder root: set PADDOCK_DEV_TARGET_DIR (generator builds never go inside the worktree or under ~, and not onto d8 unless configured)")?;
+            .ok_or("there is no build-folder root: set PADDOCK_DEV_TARGET_DIR (generator builds never go inside the worktree or under ~, and not onto a disk that is not configured)")?;
         if let Some(home) = self.env.get("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
             && paddock_env::home_guard::inside_home(&base.to_string_lossy(), &home, &self.root)
         {
