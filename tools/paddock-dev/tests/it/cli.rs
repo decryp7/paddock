@@ -158,7 +158,7 @@ fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in
     let held = home.path().join("held");
     std::fs::create_dir_all(&held).unwrap();
     let dead = {
-        let mut child = paddock_proc::command("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let mut child = paddock_testkit::TestCommand::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
         let pid = child.id();
         child.wait().unwrap();
         pid

@@ -304,7 +304,7 @@ mod tests {
 
     /// The pid of a process that has run and been reaped: nothing holds it now.
     fn dead_pid() -> u32 {
-        let mut c = paddock_proc::command("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let mut c = paddock_testkit::TestCommand::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
         let pid = c.id();
         c.wait().unwrap();
         pid
