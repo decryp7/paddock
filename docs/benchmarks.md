@@ -3829,7 +3829,7 @@ Question: what do the generated check lists cost (user, 2026-11-28, in chat: eac
 
 ## The real-folder watcher tests on a saturated fseventsd (2026-11-30, docs/adr-watcher-tests)
 
-Measured for the watcher-tests ADR (`docs/adr/NEW-watcher-tests.md`), base `f94b1f276`. No user data: the tests write invented files in temporary
+Measured for the watcher-tests ADR (`docs/adr/0127-a-file-watcher-test-asserts-what-the-watch-promises-the-logic-on-the-fake-source-the-os-watch-in-one-smoke-test-per-os-in-a-quiet-lane.md`), base `f94b1f276`. No user data: the tests write invented files in temporary
 folders.
 
 - **Machine:** Mac mini, Apple M4 Pro, 14 cores; other agents' gates running (1-minute load 11.3 at the start, 5.1 at the end; 15-minute

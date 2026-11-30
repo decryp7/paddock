@@ -1,4 +1,4 @@
-# NEW-watcher-tests. A file-watcher test asserts what the watch promises: the logic on the fake source, the OS watch in one smoke test per OS in a quiet lane
+# 0127. A file-watcher test asserts what the watch promises: the logic on the fake source, the OS watch in one smoke test per OS in a quiet lane
 
 - Status: **Accepted** 2026-11-30 for D1 to D5 (the user, in chat; D1 option C with B as the fallback, D2 the rule "logic on fakes, one real-OS smoke test per adapter that checks only what the product promises", D3 the 30 s limit stays as a hang detector, D4 notify 9 on its own branch, D5 the fseventsd note to another agent). Written for the user's decision
   of 2026-11-30 (in chat): draft a redesign ADR (ER-21, ER-37) for the recurring class "macOS file-watcher tests time out under load". The
@@ -194,7 +194,7 @@ items with their own decisions.
   default profile of `crates/.config/nextest.toml` (so `ci` and the push gate inherit them), checked by `tools/paddock-dev/tests/it/os_watch_class.rs` with a positive
   control. The planner already reaches paddock-watch's test target through the graph (`./dev plan <base> --explain`: a change to `native.rs`, to a package it depends on or to
   the `notify` lock entry); a package that only depends on paddock-watch (packs, Debrief) does not reach it, and a full run (main, a tag, the nightly with `os_full`) runs
-  every OS. The Linux and Windows legs of the nightly run the same two tests. WP-1, WP-2 and the rule (docs/rules.md NEW-watcher-tests, docs/lessons.md) are in the same branch.
+  every OS. The Linux and Windows legs of the nightly run the same two tests. WP-1, WP-2 and the rule (docs/rules.md rule 103, docs/lessons.md) are in the same branch.
 - **WP-4 (0.5 to 1 d, implementer), D4:** notify 9 in `crates/` and Debrief; a test that a notify 9 `Event` with `need_rescan()` maps to
   `Change::Rescan` (exists for 8.2: `rescan::notify_results::*`, kept green); regenerate the notices.
 - **WP-5 (0.5 d, researcher), D5:** the fseventsd research note, read-only on the host.

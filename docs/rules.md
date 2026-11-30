@@ -607,8 +607,8 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     710 s of train n's Windows job (docs/benchmarks.md, "Git fixture repositories of the ci_runs tests").
 
 ## File-watcher tests (user decision, 2026-11-30)
-NEW-watcher-tests. **A test of a file watch puts its logic on the fake source and keeps one real-OS smoke test per adapter, which checks only what the
-    product promises** (user, 2026-11-30, in chat; ADR NEW-watcher-tests D2; ER-12, ER-28, ER-33). Debounce, rescan, resync, settle and every
+103. **A test of a file watch puts its logic on the fake source and keeps one real-OS smoke test per adapter, which checks only what the
+    product promises** (user, 2026-11-30, in chat; ADR 0127 D2; ER-12, ER-28, ER-33). Debounce, rescan, resync, settle and every
     action run on `paddock_watch::FakeSource` (or an app's fake factory). A real-OS test lives only in `crates/paddock-watch/tests/it/native.rs`,
     one per adapter, named `os_watch_*` (one thread at a time in nextest's `os-watch` group), asserts that **a change is seen while the stream is
     alive**, never that one event arrives within a time, and touches only the path under test while it waits: it rewrites that path every

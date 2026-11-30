@@ -1,4 +1,4 @@
-//! The one real-OS smoke test of the adapter (ADR NEW-watcher-tests, D2): while the watch is alive, a file the test keeps
+//! The one real-OS smoke test of the adapter (ADR 0127, D2): while the watch is alive, a file the test keeps
 //! rewriting in a real folder reaches the debounced action, and a recursive watch also sees a sub-folder. The logic (debounce,
 //! rescan, resync, settle) is tested on `FakeSource` in the other modules; this module checks only what the product promises.
 //!
