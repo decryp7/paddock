@@ -65,7 +65,7 @@ fn nudge_until(
 fn host_state() -> String {
     #[cfg(target_os = "macos")]
     {
-        match std::process::Command::new("ps")
+        match paddock_env::command::command("ps")
             .args(["-axo", "pid=,pcpu=,rss=,etime=,comm="])
             .output()
         {
