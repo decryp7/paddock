@@ -11,7 +11,6 @@
   "icons": true,
   "ciImage": true,
   "paddockDev": true,
-  "docs": false,
   "apps": [
    "x",
    "y",
@@ -33,6 +32,47 @@
   },
   "packages": {},
   "cargoOnly": [],
+  "why": {
+   "app:x": [
+    "everything (no base)"
+   ],
+   "app:y": [
+    "everything (no base)"
+   ],
+   "app:z": [
+    "everything (no base)"
+   ],
+   "c99": [
+    "everything (no base)"
+   ],
+   "ci-image": [
+    "everything (no base)"
+   ],
+   "conformance": [
+    "everything (no base)"
+   ],
+   "crates": [
+    "everything (no base)"
+   ],
+   "eslint": [
+    "everything (no base)"
+   ],
+   "icons": [
+    "everything (no base)"
+   ],
+   "paddock-dev": [
+    "everything (no base)"
+   ],
+   "tools": [
+    "everything (no base)"
+   ],
+   "ui": [
+    "everything (no base)"
+   ]
+  },
+  "graph": {},
+  "planner": "graph",
+  "docs": false,
   "gradePackages": {}
  },
  "outputs": null,

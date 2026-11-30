@@ -9,7 +9,6 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
- "docs": false,
  "apps": [
   "x"
  ],
@@ -31,6 +30,30 @@
   "app:x",
   "crates"
  ],
+ "why": {
+  "app:x": [
+   "nextest:x::bin/x (depends crate:apps/x/app/src-tauri)",
+   "cargo apps/x/app/src-tauri"
+  ],
+  "c99": [
+   "input c99-reads (crates/a/src/lib.rs)"
+  ],
+  "conformance": [
+   "input test-guards (crates/a/src/lib.rs)"
+  ],
+  "crates": [
+   "crates/a/src/lib.rs",
+   "nextest:fx-a (depends crate:crates/a)",
+   "nextest:fx-b (depends crate:crates/b)",
+   "cargo crates/b"
+  ],
+  "ui": [
+   "input cause-code-scan (crates/a/src/lib.rs)"
+  ]
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
  "gradePackages": {
   "apps/x/app/src-tauri": [
    "x"
@@ -38,24 +61,6 @@
   "crates": [
    "fx-a",
    "fx-b"
-  ]
- },
- "why": {
-  "app:x": [
-   "cargo apps/x/app/src-tauri reaches crates/a"
-  ],
-  "c99": [
-   "C99 reads crates/a/src/lib.rs"
-  ],
-  "conformance": [
-   "conformance always runs"
-  ],
-  "crates": [
-   "crates/a/src/lib.rs",
-   "cargo crates/b reaches crates/a"
-  ],
-  "ui": [
-   "ui cause-codes.spec.ts scans crates/a/src/lib.rs"
   ]
  }
 }
