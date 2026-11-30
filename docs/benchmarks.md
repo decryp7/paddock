@@ -3799,3 +3799,24 @@ Question: what do the generated check lists cost (user, 2026-11-28, in chat: eac
 - **The step after the build, confirmed:** with the `./dev` calls taken out the prebuild step took 151 s in this run (run 9484's first
   version: 391 s); the hash comes from the launcher's own line.
 - **Not measured:** a leg that downloads from the CI tier on the real server (needs the read access above); the cleanup rule's run.
+
+## The real-folder watcher tests on a saturated fseventsd (2026-11-30, docs/adr-watcher-tests)
+
+Measured for the watcher-tests ADR (`docs/adr/NEW-watcher-tests.md`), base `f94b1f276`. No user data: the tests write invented files in temporary
+folders.
+
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores; other agents' gates running (1-minute load 11.3 at the start, 5.1 at the end; 15-minute
+  load 17.3 to 14.8). **fseventsd** (`ps -o pcpu,rss,etime -p $(pgrep -x fseventsd)`, read before and after): 101% CPU, 11.1 to 11.2 GB
+  resident, up 3 days 0 h. The 2026-11-21 lesson measured the same state at 6.5 days (100 to 130% CPU, 12.7 GB).
+- **Command:** `./dev throttle -- cargo nextest run -p paddock-watch -p paddock-packs --all-features -E 'test(/^native::a_real|^native::the_real/)'
+  --stress-count 25 --no-fail-fast --test-threads 1` in `crates/` (default profile, no retries).
+- **Not measured:** a run with fseventsd restarted (the agent does not restart a system daemon, ER-14); a run at the failing loads (32 to 48).
+
+| Test | Runs | Failed | Min | Median | p90 | Max |
+|---|---|---|---|---|---|---|
+| `paddock-watch::it native::a_real_folder_change_reaches_the_action_and_a_recursive_watch_sees_sub_folders` | 25 | 0 | 1.66 s | 2.55 s | 4.16 s | 5.00 s |
+| `paddock-packs::it native::the_real_watcher_applies_an_added_a_broken_and_a_deleted_pack` | 25 | 0 | 0.52 s | 1.88 s | 3.97 s | 6.02 s |
+
+For comparison, the same tests in CI on the Windows runner (`ReadDirectoryChangesW`): 0.31 to 0.88 s (run 9533 and 9539, `crate (windows-latest)`),
+and the 2026-11-21 lesson's probe on a healthy fseventsd: about 10 ms per event. Reading: on a saturated fseventsd each test spends seconds
+waiting for its first event; 25 green runs at this load say nothing about the 1-in-many failures at load 32 to 48 (ER-28).
