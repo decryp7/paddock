@@ -488,39 +488,9 @@ pub fn reaches_conformance(plan: &Value) -> bool {
 
 /// The crate folders of the workspace of lockfile `file` whose resolved dependencies changed ([`crate::plan_cargo_lock`]); `None`
 /// (fail closed) when the lock texts are missing or unreadable, or a changed package is no crate of the graph's workspace.
-/// Whether a manifest's two revisions differ only in `package.metadata` and `workspace.metadata`: cargo ignores those tables, so such
-/// an edit cannot alter what a crate builds or tests (a test-reads declaration, a tool's table). `false` whenever it cannot be told
-/// (a side missing, not TOML): the edit then counts as altering (fail closed).
-fn manifest_metadata_only((before, after): (Option<String>, Option<String>)) -> bool {
-    let strip = |text: Option<String>| -> Option<toml::Table> {
-        let mut t: toml::Table = text?.parse().ok()?;
-        for k in ["package", "workspace"] {
-            if let Some(toml::Value::Table(inner)) = t.get_mut(k) {
-                inner.remove("metadata");
-            }
-        }
-        Some(t)
-    };
-    match (strip(before), strip(after)) {
-        (Some(b), Some(a)) => a == b,
-        _ => false,
-    }
-}
-
 fn lock_changed_crates(file: &str, graph: &RepoGraph, opts: &Options) -> Option<Vec<String>> {
-    let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
     let (before, after) = opts.cargo_locks.get(file)?;
-    let names = crate::plan_cargo_lock::changed_members(before.as_deref(), after.as_deref())?;
-    let in_workspace: Vec<(&str, &str)> = graph
-        .cargo
-        .iter()
-        .filter(|(_, n)| n.workspace == dir)
-        .map(|(d, n)| (d, n.name.as_str()))
-        .collect();
-    names
-        .iter()
-        .map(|name| in_workspace.iter().find(|(_, n)| n == name).map(|(d, _)| (*d).to_string()))
-        .collect()
+    crate::repo_model::grade::lock_packages(file, before.as_deref(), after.as_deref(), graph).map(|s| s.into_iter().collect())
 }
 
 /// The plan for a list of changed files, in the JSON shape the retired `scripts/affected.mjs` printed.
@@ -735,7 +705,7 @@ pub fn affected(files: &[String], graph: &RepoGraph, opts: &Options) -> Result<V
         {
             if *f == format!("{c}/Cargo.toml")
                 && let Some(content) = opts.content
-                && manifest_metadata_only(content(f))
+                && crate::repo_model::grade::manifest_metadata_only(content(f))
             {
                 push_unique(&mut meta_crates, c);
             } else {

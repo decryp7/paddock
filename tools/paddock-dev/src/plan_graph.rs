@@ -22,7 +22,7 @@ use crate::plan::RepoGraph;
 use crate::plan_ci::LINUX;
 use crate::repo_model::World;
 use paddock_repo_graph::model::glob;
-use paddock_repo_graph::model::{Reached, Selection, selection};
+use paddock_repo_graph::model::{Alters, Reached, Selection, selection};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -177,10 +177,40 @@ fn narrowed(id: &str, s: &Selection, reached: &Reached, world: &World, contract:
     }))
 }
 
+/// The three plan fields only the rule tables made until the graph learned them (user decision 178 (a)), all from the model: `docs`
+/// (a documentation file changed), `gradePackages` (the crates a change can alter the tests of, by workspace: what the FLAKY
+/// grade reads, never the plan's `packages`) and `packageGraded` (the projects whose every reason beyond Cargo cannot alter a test, or
+/// only the named packages': they run whole and the grade reads packages; absent when there is none). The one definition: the plan
+/// and the parity replay take it.
+pub fn grade_fields(reached: &Reached, graph: &RepoGraph) -> Map<String, Value> {
+    let mut out = Map::new();
+    out.insert("docs".into(), json!(reached.docs));
+    let mut grade: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for c in &reached.grade_crates {
+        if let Some(n) = graph.cargo.get(c) {
+            grade.entry(n.workspace.clone()).or_default().push(n.name.clone());
+        }
+    }
+    grade.values_mut().for_each(|v| v.sort());
+    out.insert("gradePackages".into(), json!(grade));
+    let graded: Vec<&String> = reached
+        .nodes
+        .iter()
+        // Conformance runs in every plan for a reason that alters (`conformance always runs`, user decision 2026-11-12), so it is never
+        // graded by package; docs is no project.
+        .filter(|(id, n)| *id != "docs" && *id != "conformance" && matches!(n.alters, Some(Alters::No | Alters::PerPackage)))
+        .map(|(id, _)| id)
+        .collect();
+    if !graded.is_empty() {
+        out.insert("packageGraded".into(), json!(graded));
+    }
+    out
+}
+
 /// The graph's plan in the rule tables' JSON shape (`plan.rs` `affected`): the project flags, the apps and their halves, the reached
-/// packages and the reasons, plus `graph` (each narrowed project's [`narrowed`] record) and `planner: "graph"`. `rules` gives the
-/// facts the graph does not decide (`docs`); `root` holds the root projects' contracts.
-pub fn plan(rules: &Value, reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, lint: &[String]) -> Value {
+/// packages and the reasons, plus `graph` (each narrowed project's [`narrowed`] record) and `planner: "graph"`; `root` holds the root
+/// projects' contracts. Every field comes from the model: the rule tables' plan is read for nothing.
+pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, lint: &[String]) -> Value {
     let sel = selection(reached, &world.smoke);
     let runs = |id: &str| sel.get(id).is_some_and(|s| !s.skip());
     let mut out = Map::new();
@@ -189,7 +219,6 @@ pub fn plan(rules: &Value, reached: &Reached, world: &World, graph: &RepoGraph, 
         // The conformance job is in every plan, whatever changed (user decision 2026-11-12).
         out.insert(key.into(), json!(runs(id) || id == "conformance"));
     }
-    out.insert("docs".into(), rules["docs"].clone());
     let apps: Vec<&String> = graph.apps.iter().filter(|a| runs(&format!("app:{a}"))).collect();
     out.insert("apps".into(), json!(apps));
     let mut kinds = Map::new();
@@ -257,6 +286,7 @@ pub fn plan(rules: &Value, reached: &Reached, world: &World, graph: &RepoGraph, 
     out.insert("why".into(), Value::Object(why));
     out.insert("graph".into(), Value::Object(detail));
     out.insert("planner".into(), json!("graph"));
+    out.extend(grade_fields(reached, graph));
     Value::Object(out)
 }
 

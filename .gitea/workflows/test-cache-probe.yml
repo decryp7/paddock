@@ -60,6 +60,7 @@ jobs:
             scripts
             tools
             crates
+            docs/benchmarks
           filter: blob:none
 
       - name: Git bash on PATH (Windows)

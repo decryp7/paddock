@@ -320,6 +320,7 @@ node = "none"
 [ci]
 setup_only = ["setup-rust", "build-jobs", "node-caches", "dev-tool-cache", "sccache-stats", "cache-report"]
 release_actions = ["tauri-bundle", "publish-release", "macos-verify", "keychain", "strip-signing-keys"]
+plumbing_files = [".gitea/**", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
 
 # The toy ci.yml of the fixture (tests/golden/fixture/.gitea/workflows/ci.yml) has no `if:` that reads a project output, so its jobs'
 # projects are declared: with them the job model builds and the scope lines carry the job names (ADR 0123 §2).
@@ -333,3 +334,4 @@ app = ["apps"]
 runner_configs = ["**/.config/nextest.toml", "**/vitest.config.*", "**/playwright.config.*", "**/angular.json"]
 contracts = ["paddock.ci.json"]
 image_files = ["ci-image/VERSION", "ci-image/Dockerfile"]
+workspace_files = ["Cargo.lock", "Cargo.toml"]

@@ -302,6 +302,7 @@ jobs:
             scripts
             tools
             crates
+            docs/benchmarks
           filter: blob:none
 
       - name: Git bash on PATH (Windows)
@@ -1082,6 +1083,7 @@ jobs:
             scripts
             tools
             crates
+            docs/benchmarks
           filter: blob:none
 
       # Host-mode Windows runner: Git's bash on PATH (`shell: bash` needs it).
@@ -1333,6 +1335,7 @@ jobs:
             scripts
             tools
             crates
+            docs/benchmarks
           filter: blob:none
 
       # Host-mode Windows runner: Git's bash on PATH (`shell: bash` needs it).
@@ -1537,6 +1540,7 @@ jobs:
             scripts
             tools
             crates
+            docs/benchmarks
           filter: blob:none
 
       - name: Git bash on PATH (Windows)

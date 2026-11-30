@@ -4,6 +4,25 @@ One setup for every Paddock app (Debrief, Pitcrew, Pitwall, Spotter, Dyno, and l
 `docs/development.md` adds only what is specific to it (for example Debrief's libduckdb). The binding way of working is in
 [rules.md](rules.md); this page is how to get a machine ready for it.
 
+## A new or moved PC: clone, `./dev setup`, paste keys
+
+`./dev setup` makes a development PC ready by configuration alone (ER-62; user decision 2026-11-30, in chat). Clone the repository,
+export a Gitea token (`GITEA_TOKEN`) that can read it, and run, in the checkout:
+
+```sh
+./dev setup --dev-targets <folder on the data disk>   # asks for the S3 keys without echo; or --keys-from-stdin (id, then secret)
+./dev setup --check                                   # only verifies; writes nothing
+```
+
+It reads the site settings from the repository's Gitea **variables** through the API (the S3 endpoint and bucket; secrets are not
+readable that way and never asked of the API), merges them into `~/.config/paddock/sccache-s3.env` (lines it does not model are kept;
+mode 0600; the two S3 keys are asked for once, only when the file holds none, and never reach the repository, a log or its output), sets
+`git config --local paddock.worktreeRoot <dev-targets>/wt` after checking the folder exists and is writable, runs `./dev hooks install`,
+then prints a checklist: the S3 probe, `./dev disk check`, `./dev load`, the hooks and the worktree root, each `already set`, `set` or
+`MISSING` with its next step. A second run changes nothing. The endpoint is the repository variable `PADDOCK_SCCACHE_S3_ENDPOINT`
+(Settings, Actions, Variables): set it in Gitea when `setup` says it is missing. `scripts/setup-dev.sh` below checks and installs the
+tools; `./dev setup` does the machine's configuration.
+
 Check a machine, and install what is missing on macOS, with:
 
 ```sh
@@ -209,15 +228,14 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
 
 The shared RustFS cache (S3 API `http://172.16.1.220:15000`, bucket `sccache-paddock`, 200 GiB quota with a 30-day expiry (user, 2026-11-28, in chat), policy `sccache-paddock-rw`) is
 used once the key file above exists and names the endpoint (ER-62: the address is not in code, so the file carries it as its third line, below); a server already running with the old local-only setting is
-left alone with a warning: run `sccache --stop-server` once. Create the access key bound to that policy in the RustFS console (port 15001) and write it as:
+left alone with a warning: run `sccache --stop-server` once. Create the access key bound to that policy in the RustFS console (port 15001), then run `./dev setup` (above): it asks for the two keys
+once and writes the key file, with the endpoint and bucket it reads from the repository's Gitea variables, in mode 0600. By hand, the file
+is these lines (`PADDOCK_SCCACHE_S3_ENDPOINT` is the third; mode 600):
 
-```sh
-mkdir -p ~/.config/paddock && umask 077 && cat > ~/.config/paddock/sccache-s3.env <<'KEYS'
+```
 AWS_ACCESS_KEY_ID=<access key>
 AWS_SECRET_ACCESS_KEY=<secret key>
-PADDOCK_SCCACHE_S3_ENDPOINT=http://172.16.1.220:15000
-KEYS
-chmod 600 ~/.config/paddock/sccache-s3.env
+PADDOCK_SCCACHE_S3_ENDPOINT=http://<host>:<port>
 ```
 
 **CI keeps its own caches.** The Mac, Windows and Linux CI jobs run `setup-rust`'s per-slot sccache folders and ports exactly as

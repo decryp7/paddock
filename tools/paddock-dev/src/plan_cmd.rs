@@ -191,7 +191,7 @@ pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliErro
         let planner = crate::repo_inputs::load_planner(&root).map_err(fail)?;
         if planner.mode == crate::repo_inputs::PlannerMode::Graph {
             let (world, reached) = graph_reach(&root, &history, &req, &graph).map_err(fail)?;
-            crate::plan_graph::plan(&plan, &reached, &world, &graph, &root, &planner.lint_phases)
+            crate::plan_graph::plan(&reached, &world, &graph, &root, &planner.lint_phases)
         } else {
             plan
         }
@@ -221,7 +221,18 @@ fn replay(root: &Path, range: Option<&str>, out: Option<PathBuf>) -> Result<Repo
             .unwrap_or_default()
     };
     let replayed = crate::repo_model::replay::replay(root, &history, &graph, &world, &members, &subject);
-    let bad = crate::repo_model::replay::unlisted(&replayed);
+    let mut bad = crate::repo_model::replay::unlisted(&replayed);
+    // Decision 178 (a): the graph's grade fields against the rule tables', by relation (a narrower one is a defect until analysed).
+    bad.extend(crate::repo_model::replay::grade_narrower(&replayed));
+    let mut by_relation: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for c in &replayed {
+        let worst = c
+            .grade
+            .as_ref()
+            .map_or(crate::repo_model::grade::Relation::Same, |g| g.parity.worst());
+        *by_relation.entry(worst.name()).or_default() += 1;
+    }
+    eprintln!("replay: grade fields by relation to the rule tables {by_relation:?}");
     let v = crate::repo_model::replay::to_json(&replayed);
     if let Some(path) = out {
         std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
@@ -336,7 +347,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         None
     };
     let planned = match &model {
-        Some(Ok((world, reached))) => crate::plan_graph::plan(&rules_planned, reached, world, &graph, root, &planner.lint_phases),
+        Some(Ok((world, reached))) => crate::plan_graph::plan(reached, world, &graph, root, &planner.lint_phases),
         // The model could not be built: every project in full (fail closed), said in the log.
         Some(Err(e)) => {
             log(&format!(
