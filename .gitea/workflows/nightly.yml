@@ -104,8 +104,9 @@ jobs:
 
   # ADR 0117 WP-9 (D12): the escape monitor. The night ran everything; a target that failed here but that the plan of a commit since
   # the last green nightly dropped, though the change could reach it, is an escape (`::error::` with the commit, the dropped target and
-  # the graph's reason). The row it prints goes into docs/escape-register.toml; five consecutive clean rows free the old rule tables
-  # (the paddock-dev test escape_gate). Not measured (a missing record, an unmappable job, a bisect past its bound) is never clean.
+  # the graph's reason). The row it prints goes into docs/escape-register.toml, each night's record of the one planner (the graph);
+  # the gate that kept the old rule tables was retired with them (user decisions 178 and 179). Not measured (a missing record, an
+  # unmappable job, a bisect past its bound) is never clean.
   escapes:
     name: escapes (did a plan drop a target that fails tonight?)
     needs: [gate, ci]
