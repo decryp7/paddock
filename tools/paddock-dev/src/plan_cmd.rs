@@ -329,12 +329,12 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // Which planner decides (docs/repo-graph.toml [planner]): the graph's selection, or the rule tables (the emergency switch).
     let planner = crate::repo_inputs::load_planner(root).map_err(fail)?;
     let graph_mode = planner.mode == crate::repo_inputs::PlannerMode::Graph;
-    let model = if graph_mode {
+    let reach_model = if graph_mode {
         Some(graph_reach(root, &history, &req, &graph))
     } else {
         None
     };
-    let planned = match &model {
+    let planned = match &reach_model {
         Some(Ok((world, reached))) => crate::plan_graph::plan(reached, world, &graph, root, &planner.lint_phases),
         // The model could not be built: every project in full (fail closed), said in the log.
         Some(Err(e)) => {
@@ -421,7 +421,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
                 .unwrap_or_default()
         };
         let mut reach = |commit: &str| -> Result<(paddock_repo_graph::model::Reached, Vec<(String, String)>), String> {
-            if let Some(Ok((world, reached))) = &model {
+            if let Some(Ok((world, reached))) = &reach_model {
                 return Ok((reached.clone(), crate::repo_model::projects(&world.inputs, &graph)));
             }
             let world = crate::repo_model::build_world(root, &history, &graph, Some(commit))?;
@@ -651,12 +651,21 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             base: None,
             head: "HEAD".into(),
         };
-        let on_graph = if graph_mode {
-            crate::plan::planned_on_graph
-        } else {
-            crate::plan::plan_on_graph
-        };
-        on_graph(root, &history, &all, &graph).map_err(|e| fail(e.to_string()))?
+        match &reach_model {
+            // The world of the request serves the whole tree's need too (the model does not depend on what changed): one build.
+            Some(Ok((world, _))) => {
+                let reached = crate::repo_model::reach_in(world, root, &all, &[], &graph);
+                crate::plan_graph::plan(&reached, world, &graph, root, &planner.lint_phases)
+            }
+            _ => {
+                let on_graph = if graph_mode {
+                    crate::plan::planned_on_graph
+                } else {
+                    crate::plan::plan_on_graph
+                };
+                on_graph(root, &history, &all, &graph).map_err(|e| fail(e.to_string()))?
+            }
+        }
     };
     let mut need_plan = need_plan;
     crate::active_apps::apply(&mut need_plan, &inactive);
