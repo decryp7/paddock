@@ -40,7 +40,7 @@ pub struct Common {
     #[arg(long, default_value = SERVER)]
     server: String,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The repository checkout (default: the folder containing .git, found from the current folder).
     #[arg(long)]

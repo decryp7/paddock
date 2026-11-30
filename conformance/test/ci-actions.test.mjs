@@ -439,7 +439,7 @@ test('every job that uses setup-rust sets the tag rule for ./dev (it runs ./dev 
   assert.ok(seen >= 15, `the jobs that use setup-rust are found (${seen})`);
   assert.deepEqual(missing, [], 'these jobs run setup-rust without PADDOCK_DEV_DOWNLOAD set by the tag rule in the job env');
   const kit = read(join(ACTIONS, 'setup-rust', 'action.yml'));
-  assert.match(read(join(PADDOCK, 'conformance/ci/kit.sh')), /tools\/paddock-dev\/Cargo\.toml" \]; then echo "shell/, 'a checkout without the tool (another repository) keeps the shell steps');
+  assert.match(read(join(PADDOCK, 'conformance/ci/kit.sh')), /tools\/paddock-dev\/Cargo\.toml" \]; then echo "no tools\/paddock-dev in this checkout"[\s\S]*echo "shell \$why"/, 'a checkout without the tool (another repository) keeps the shell steps');
 });
 
 // docs/plans/ci-in-rust.md, WP-1: the build-jobs and job-isolation actions (and the path and port calls of workflows) run ./dev through
@@ -2068,10 +2068,14 @@ test('every release workflow whose app imports @decryp7/paddock-ui builds the sh
 // Build parallelism (docs/benchmarks.md, 2026-10-30): the agents' local cap of two rustc (ER-24) once leaked into CI scripts, and
 // the Mac and Windows legs each spelled their own number. CI sets CARGO_BUILD_JOBS in one place, conformance/ci/build-jobs.sh:
 // the runner's share of its host's cores and memory.
+// The script reads each class's layout (docs/ci-fleet.toml, user decision 175) through `./dev ci fleet`, the one reader, so the tool is
+// the checkout's own binary (`./dev --print-binary`, found once); this test holds no copy of the numbers.
+let devBinary;
+const devTool = () => (devBinary ??= spawnSync('bash', [join(PADDOCK, 'dev'), '--print-binary'], { encoding: 'utf8' }).stdout.trim());
 const buildJobs = (env, args = []) =>
   spawnSync('bash', [join(PADDOCK, 'conformance/ci/build-jobs.sh'), ...args], {
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, PADDOCK_DEV: devTool(), ...env },
   });
 const jobsOf = (r) => /^CARGO_BUILD_JOBS=(\d+)$/m.exec(r.stdout)?.[1];
 // The hosts of 2026-10-30 (the RAM a host reports is a little under its nominal size).
@@ -2092,7 +2096,7 @@ test('build-jobs gives each runner class its share of the host, never the agents
   assert.equal(jobsOf(buildJobs({ ...WINDOWS, PADDOCK_CI_CORES: '2', PADDOCK_CI_JOBS_PER_HOST: '4' })), '1', 'never below one');
 });
 
-test('build-jobs gives Linux d-gtr9\'s layout (6 jobs on 30 cores) and names a host with other cores', () => {
+test('build-jobs gives the Linux layout (6 jobs on 30 cores) and names a host with other cores', () => {
   // d-gtr9 since 2026-11-20: 30 CPUs, 64 GiB, runner capacity 6: min(30 / 6, (65536 - 2048) / (6 x 1536)) = 5, 5 test threads
   // (docs/benchmarks.md, "CI job cost, step by step": without a share the jobs ran 1.2 to 1.7 times slower).
   const r = buildJobs(LINUX);
@@ -2103,7 +2107,7 @@ test('build-jobs gives Linux d-gtr9\'s layout (6 jobs on 30 cores) and names a h
   assert.doesNotMatch(r.stdout, /::warning::/);
   // Positive control: another core count is a warning that names both and the next step, never a silent fallback.
   const other = buildJobs({ ...LINUX, PADDOCK_CI_CORES: '16' });
-  assert.match(other.stdout, /::warning::build-jobs: the Linux layout documents 30 cores, this host has 16;.*update the Linux layout/);
+  assert.match(other.stdout, /::warning::build-jobs: the Linux layout documents 30 cores, this host has 16;.*update the Linux class in docs\/ci-fleet\.toml/);
   assert.equal(jobsOf(other), '2');
   // A runner that states its own share is not second-guessed.
   assert.doesNotMatch(buildJobs({ ...LINUX, PADDOCK_CI_CORES: '16', PADDOCK_CI_JOBS_PER_HOST: '4' }).stdout, /::warning::/);

@@ -10,6 +10,9 @@
 /// The family's Gitea server.
 pub const REAL: &str = "https://dev.decryptology.net";
 
+/// The family's repository on that server (`owner/name`): the default of every `--repo` flag and of a missing `GITHUB_REPOSITORY`.
+pub const REPO: &str = "decryp7/paddock";
+
 /// The variable `paddock_testkit::TestCommand` gives every child (its `TEST_RUN_VAR`; a unit test below checks they agree): the kit clears
 /// the environment, so the programs a test starts never inherit nextest's own marker.
 pub const TEST_RUN_VAR: &str = "PADDOCK_TEST_RUN";

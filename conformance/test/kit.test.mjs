@@ -118,10 +118,12 @@ test('build-jobs: Rust with a core limit for the tool\'s own first build, the sc
     assert.match(r.log, /^dev ci build-jobs 3 .* jobs=4 /m, r.log);
     r = c.run(['build-jobs'], { CARGO_BUILD_JOBS: '7', GITHUB_TOKEN: 't' });
     assert.match(r.log, /jobs=7 /, 'a value set earlier in the job is kept for the tool\'s build');
+    // The script asks `./dev ci fleet` for the layout (user decision 175), so the tool gets its set-up first: its folder under the CI
+    // home, the core limit for its first build (4), no compiler wrapper.
     r = c.run(['build-jobs', '2'], { PADDOCK_DEV_DOWNLOAD: '0' });
-    assert.match(r.log, /^build-jobs\.sh 2 /, r.log);
+    assert.match(r.log, /^build-jobs\.sh 2 home=\S+\/tools\/paddock-dev target=\S+ dl=0 jobs=4 /m, r.log);
     r = c.run(['build-jobs'], { GITHUB_REF: 'refs/tags/x-v1' });
-    assert.match(r.log, /^build-jobs\.sh /, r.log);
+    assert.match(r.log, /^build-jobs\.sh .*jobs=4 /m, r.log);
   } finally {
     c.done();
   }
@@ -212,7 +214,7 @@ test('PADDOCK_CI_KIT=shell is the fallback switch: every step runs its script, a
   const c = checkout();
   try {
     let r = c.run(['build-jobs', '2'], { PADDOCK_CI_KIT: 'shell' });
-    assert.match(r.log, /^build-jobs\.sh 2 /, r.log);
+    assert.match(r.log, /^build-jobs\.sh 2 /m, r.log);
     assert.match(r.stderr, /^kit: shell \(PADDOCK_CI_KIT=shell\)$/m, r.stderr);
     r = c.run(['isolation', 'acquire'], { PADDOCK_CI_KIT: 'shell' });
     assert.match(r.log, /^job-isolation\.sh acquire /, r.log);

@@ -129,8 +129,8 @@ test("the program's bytes do not depend on the app release: no app version in it
 });
 
 test('path remapping: home, cargo home and the checkout, narrowest last, as one cfg(windows) config', () => {
-  const c = remapConfig({ root: 'C:\\Users\\decryp7\\paddock', cargoHome: 'C:\\Users\\decryp7\\.cargo', home: 'C:\\Users\\decryp7' });
-  assert.equal(c, "target.'cfg(windows)'.rustflags=['--remap-path-prefix=C:\\Users\\decryp7=/home', '--remap-path-prefix=C:\\Users\\decryp7\\.cargo=/cargo', '--remap-path-prefix=C:\\Users\\decryp7\\paddock=/paddock']");
+  const c = remapConfig({ root: 'C:\\Users\\ana\\paddock', cargoHome: 'C:\\Users\\ana\\.cargo', home: 'C:\\Users\\ana' });
+  assert.equal(c, "target.'cfg(windows)'.rustflags=['--remap-path-prefix=C:\\Users\\ana=/home', '--remap-path-prefix=C:\\Users\\ana\\.cargo=/cargo', '--remap-path-prefix=C:\\Users\\ana\\paddock=/paddock']");
   assert.throws(() => remapConfig({ root: "/a'b", cargoHome: '/c', home: '/h' }), /quote/);
 });
 

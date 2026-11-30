@@ -188,6 +188,15 @@ files = ["docs/ci-active-apps.toml"]
 reaches = ["project:paddock-dev", "project:conformance"]
 
 [[input]]
+# The CI fleet's per-runner-class layout (tools/paddock-dev/src/ci_fleet.rs, its one accessor; user decision 175, 2026-11-30):
+# `dev ci build-jobs`, setup-rust's lane count and conformance/ci/build-jobs.sh (through `dev ci fleet`) read it, and the tests that
+# hold the file equal to the numbers the code had are paddock-dev's. A job's parallelism follows it at run time; no other project's
+# test reads it.
+name = "ci-fleet-layout"
+files = ["docs/ci-fleet.toml"]
+reaches = ["project:paddock-dev"]
+
+[[input]]
 # The dispatch guards' first green uses (tools/paddock-dev/src/ci_runs/dispatch_guards.rs, its one reader and `ci guard-record` its
 # one writer): which guards of `./dev ci dispatch` block and which are report-only (ER-41).
 name = "ci-dispatch-guards"

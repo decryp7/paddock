@@ -1144,6 +1144,7 @@ fn ci_uses_its_own_test_cache_key_before_the_machines_usual_source() {
     let env: HashMap<String, String> = [
         ("PADDOCK_TEST_CACHE_KEY_ID", "CIKEY"),
         ("PADDOCK_TEST_CACHE_SECRET", "ci-secret"),
+        ("PADDOCK_SCCACHE_S3_ENDPOINT", "192.0.2.10:15000"),
         ("PADDOCK_SCCACHE_ENV_FILE", d.path().join("absent.env").to_str().unwrap()),
     ]
     .iter()
@@ -1467,20 +1468,20 @@ fn s3_with(endpoint: &str, ssl: Option<&str>) -> super::s3::S3Store {
 
 #[test]
 fn the_endpoint_forms_of_the_repository_variable_all_make_one_address() {
-    // CI's exact form (run 9135 log: `PADDOCK_SCCACHE_S3_ENDPOINT: http://172.16.1.220:15000`) was turned into `http://http://...`.
+    // CI's exact form (run 9135 log: `PADDOCK_SCCACHE_S3_ENDPOINT: http://192.0.2.10:15000`) was turned into `http://http://...`.
     let shown = |e: &str, ssl| format!("{:?}", s3_with(e, ssl));
     assert_eq!(
-        shown("http://172.16.1.220:15000", None),
-        "S3Store(http://172.16.1.220:15000/test-results-paddock)"
+        shown("http://192.0.2.10:15000", None),
+        "S3Store(http://192.0.2.10:15000/test-results-paddock)"
     );
     assert_eq!(
-        shown("172.16.1.220:15000", None),
-        "S3Store(http://172.16.1.220:15000/test-results-paddock)",
+        shown("192.0.2.10:15000", None),
+        "S3Store(http://192.0.2.10:15000/test-results-paddock)",
         "the bare host:port of a local setup"
     );
     assert_eq!(
-        shown("http://172.16.1.220:15000/", None),
-        "S3Store(http://172.16.1.220:15000/test-results-paddock)",
+        shown("http://192.0.2.10:15000/", None),
+        "S3Store(http://192.0.2.10:15000/test-results-paddock)",
         "a trailing slash"
     );
     assert_eq!(
@@ -1488,8 +1489,8 @@ fn the_endpoint_forms_of_the_repository_variable_all_make_one_address() {
         "S3Store(https://store.lan:9000/test-results-paddock)"
     );
     assert_eq!(
-        shown("172.16.1.220:15000", Some("true")),
-        "S3Store(https://172.16.1.220:15000/test-results-paddock)",
+        shown("192.0.2.10:15000", Some("true")),
+        "S3Store(https://192.0.2.10:15000/test-results-paddock)",
         "the SSL switch of the compile cache"
     );
     // The same reading as the compile cache's (one definition, ER-22): what it refuses, the store refuses too.
@@ -1516,11 +1517,11 @@ fn the_endpoint_forms_of_the_repository_variable_all_make_one_address() {
 
 #[test]
 fn a_redirect_is_never_followed_and_is_named_with_its_target() {
-    let e = super::s3::parse_done("308|http://172.16.1.220:15000/test-results-paddock/v1/x|/tmp/body-0\n")
+    let e = super::s3::parse_done("308|http://192.0.2.10:15000/test-results-paddock/v1/x|/tmp/body-0\n")
         .unwrap_err()
         .to_string();
     assert!(
-        e.contains("308") && e.contains("a redirect to http://172.16.1.220:15000/test-results-paddock/v1/x") && e.contains("not followed"),
+        e.contains("308") && e.contains("a redirect to http://192.0.2.10:15000/test-results-paddock/v1/x") && e.contains("not followed"),
         "{e}"
     );
     let none = super::s3::parse_done("301||/tmp/b\n").unwrap_err().to_string();

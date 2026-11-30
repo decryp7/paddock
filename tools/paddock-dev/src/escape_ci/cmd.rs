@@ -188,7 +188,7 @@ pub fn read_failures(text: &str) -> Result<Vec<Failure>, String> {
 /// green nightly, across a weekend and a paused night). `Err` says what to pass instead.
 pub fn previous_green(http: &mut dyn crate::http::Http, env: &dyn Fn(&str) -> Option<String>, current: u64) -> Result<String, String> {
     let server = crate::ci_server::resolve(None, env)?;
-    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
+    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
     let token = env("PLAN_TOKEN").unwrap_or_default();
     let url = format!(
         "{}/api/v1/repos/{repo}/actions/runs?event=schedule&limit=50",
@@ -267,7 +267,7 @@ pub fn command(root: &Path, args: &[String], env: &dyn Fn(&str) -> Option<String
         _ => return Err("exactly one of --results <file> and --run <id> is needed".into()),
     };
     let server = crate::ci_server::resolve(None, env)?;
-    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| "decryp7/paddock".into());
+    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
     let token = env("PLAN_TOKEN").unwrap_or_default();
     let mut http = crate::wait::CurlHttp;
     let store = ArtifactStore::new(crate::ci_runs::client::Client::new(&mut http, &server, &repo, &token));

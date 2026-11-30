@@ -1,0 +1,147 @@
+//! C186 (code, workflows and checks name no development machine, ER-62): the Rust host over fixture trees, the positive control, a
+//! tree with nothing to read and this working tree. Rust only: there is no JavaScript twin.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use super::check::{LIVE_STALL, repo_root};
+use paddock_dev::check::tree::Tree;
+use paddock_dev::check::{RunOptions, registry, run_checks, run_checks_in};
+use std::path::Path;
+
+fn options(root: &Path, app: &str) -> RunOptions {
+    RunOptions {
+        root: root.to_path_buf(),
+        config: paddock_dev::check::config::Config::bare(app),
+        scope: None,
+        only: Some(vec!["C186".into()]),
+        files: None,
+        today: "2026-11-29".into(),
+        base_ref: Some("origin/main".into()),
+        ci: Some(false),
+    }
+}
+
+fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    for (rel, text) in files {
+        let to = d.path().join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    d
+}
+
+const ALLOW: &str = "{\"allow\":[{\"path\":\"x/ok.yml\",\"site\":\"dev.decryptology.net\",\"reason\":\"the project's own registry\"}]}";
+
+/// A host in a workflow and an address and a disk path in code are warnings at their lines (report-only, ER-41), never errors; the
+/// listed server, a comment and prose are not findings.
+#[test]
+fn c186_reports_a_machine_in_code_and_lets_the_listed_server_stand() {
+    let tree = tree_of(&[
+        ("conformance/c186-allow.json", ALLOW),
+        ("x/bad.yml", "jobs:\n  a:\n    runs-on: d-gtr9\n"),
+        (
+            "x/bad.rs",
+            "const R: &str = \"/Volumes/vault-dev/x\";\nconst E: &str = \"172.16.1.220:15000\";\n",
+        ),
+        ("x/ok.yml", "# d-gtr9 is described here\nimage: dev.decryptology.net/x\n"),
+        ("docs/prose-of-a-fixture.md", "d-gtr9 and vault-dev\n"),
+    ]);
+    let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
+    let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
+    assert_eq!(got, vec![("x/bad.rs", 1), ("x/bad.rs", 2), ("x/bad.yml", 3)], "{:?}", r.findings);
+    assert!(
+        r.findings[0].message.contains("a disk") && r.findings[0].fix.contains("configuration"),
+        "{:?}",
+        r.findings
+    );
+    assert_eq!((r.errors(), r.warnings()), (0, 3));
+}
+
+/// A server site that is not in the list is a warning that names the allow file.
+#[test]
+fn c186_an_unlisted_server_site_is_a_warning() {
+    let tree = tree_of(&[
+        ("conformance/c186-allow.json", "{\"allow\":[]}"),
+        ("x/new.yml", "image: dev.decryptology.net/x\n"),
+    ]);
+    let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
+    assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+    assert!(r.findings[0].message.contains("c186-allow.json"), "{:?}", r.findings);
+    assert_eq!((r.errors(), r.warnings()), (0, 1));
+}
+
+/// The positive control (ER-33): the host ran the check over its own planted tree and it saw the planted machine names.
+#[test]
+fn c186_control_sees_its_planted_machine_names() {
+    let tree = tree_of(&[("conformance/c186-allow.json", "{\"allow\":[]}"), ("x/a.rs", "let a = 1;\n")]);
+    let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
+    let record = &r.runs.iter().find(|x| x.record.check == "C186").expect("a run record").record;
+    assert!(record.control, "the control found its planted names");
+    assert!(record.probes >= 1, "a file was read");
+}
+
+/// "Delete the check": it is in the registry, reserved, and runs from the conformance contract; removing it fails here.
+#[test]
+fn c186_is_registered_reserved_and_listed() {
+    assert!(registry().iter().any(|c| c.id() == "C186"), "C186 is not in the registry");
+    let root = repo_root();
+    assert!(
+        std::fs::read_dir(root.join("conformance/reserved")).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("C186-"))
+    );
+    let ci = std::fs::read_to_string(root.join("conformance/paddock.ci.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&ci).unwrap();
+    assert!(
+        v["conformance"]["rust"].to_string().contains("C186"),
+        "C186 is not in conformance.rust"
+    );
+    let gates = std::fs::read_to_string(root.join("docs/gates.toml")).unwrap();
+    let t: toml::Table = gates.parse().unwrap();
+    let listed = t["report_only"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["id"].as_str() == Some("C186") && e["approved"].as_str() == Some("coordinator"));
+    assert!(listed, "C186 has no [[report_only]] entry in docs/gates.toml");
+}
+
+/// "Delete the files": a whole-tree run that reads no code file did not look at anything, which is never a pass.
+#[test]
+fn c186_without_code_is_not_measured() {
+    let tree = tree_of(&[("conformance/c186-allow.json", "{\"allow\":[]}"), ("docs/other.md", "d-gtr9\n")]);
+    let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
+    assert!(r.errors() >= 1, "{:?}", r.findings);
+}
+
+/// A missing allow file is a check-broken finding, not a pass.
+#[test]
+fn c186_a_missing_allow_file_is_check_broken() {
+    let tree = tree_of(&[("x/a.rs", "let a = 1;\n")]);
+    let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
+    assert!(r.findings.iter().any(|f| f.message.contains("cannot look")), "{:?}", r.findings);
+}
+
+/// This working tree: the check runs over every code file and never fails the run (report-only). After the ER-62 audit's fixes the
+/// machine kind is empty and every server site is listed.
+#[test]
+fn live_c186_no_code_names_a_development_machine() {
+    let root = repo_root();
+    let r = paddock_testkit::guarded("the Rust C186 over the live tree", LIVE_STALL, {
+        let root = root.clone();
+        move |progress| {
+            let tree = Tree::open(&root).with_progress(move || progress.tick());
+            run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
+        }
+    });
+    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    // The one finding allowed is the allow list's growth against the merge base: the branch that adds the list has nothing to compare
+    // with and needs the user's approval for the inventory (ER-46); after it lands the base has the list and the report is empty.
+    let rest: Vec<_> = r
+        .findings
+        .iter()
+        .filter(|f| !(f.file == "conformance/c186-allow.json" && f.message.contains("grew")))
+        .collect();
+    assert!(rest.is_empty(), "a machine or an unlisted server in code: {rest:?}");
+}
