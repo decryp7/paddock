@@ -217,6 +217,7 @@ jobs:
             scripts
             tools
             crates
+            docs/benchmarks
           filter: blob:none
 
       # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).

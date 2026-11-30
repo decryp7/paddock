@@ -110,6 +110,10 @@ pub struct Inputs {
     /// The contract phases a check of a release job runs beside the app's smoke set (`[ci] release_gate_phases`, `checks`): a gate,
     /// never the installers (rule 54 narrowed, user decision 2026-11-23).
     pub gate_phases: Vec<String>,
+    /// Globs of the CI plumbing files (`[ci] plumbing_files`): a workflow, an action or a CI script says how jobs run, never what a
+    /// package's test exercises, so a change to one whose two revisions were read and differ cannot alter a test (user decision
+    /// 173, 2026-11-29; the FLAKY grade of ER-12). Adding a glob narrows the grade, so it is the unsafe direction (ADR 0117 §14).
+    pub plumbing: Vec<String>,
     /// What an input hash adds beyond a node's own files (ADR 0117 §5, WP-7).
     pub hash: HashDecl,
     /// What counts as prose (review round 3, P1-A).
@@ -209,6 +213,11 @@ impl Inputs {
             }
         }
         best.map(|(_, o)| o)
+    }
+
+    /// A declared CI plumbing file ([`Inputs::plumbing`]).
+    pub fn is_plumbing(&self, path: &str) -> bool {
+        self.plumbing.iter().any(|g| glob::matches(g, path))
     }
 
     /// Prose under a doc owner.

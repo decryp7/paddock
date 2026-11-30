@@ -19,7 +19,8 @@
 //!    share, `(RAM - PADDOCK_CI_RESERVED_RAM_MB) / (PADDOCK_CI_JOBS_PER_HOST x PADDOCK_CI_RUSTC_MB)`, divided by the split, at
 //!    least 1. Without the `runner.envs` the runner class's declared layout decides (`docs/ci-fleet.toml`, read through
 //!    [`crate::ci_fleet`]: user decision 175, 2026-11-30); Linux is d-gtr9's layout (6 jobs on 30 cores; a different core count is a
-//!    warning, ER-48). A layout that cannot be read is not held (ER-33): `CARGO_BUILD_JOBS` stays unset, with a warning.
+//!    warning, ER-48). A layout that cannot be read is not held (ER-33): on a CI runner (`GITHUB_ACTIONS=true`) the step fails with an `::error::` naming the path it tried,
+//!    because a job left on every core oversubscribes the host (ER-48); elsewhere `CARGO_BUILD_JOBS` stays unset, with a warning.
 //! 3. NEXTEST_TEST_THREADS: the runner's `PADDOCK_CI_TEST_THREADS`, else the job's core share (no class has a fixed number).
 //! 4. PADDOCK_E2E_WORKERS (Playwright's workers, read by `e2eWorkers` of `@decryp7/paddock-e2e`) and VITEST_MAX_WORKERS (Vitest reads
 //!    it itself): the runner's `PADDOCK_CI_TEST_WORKERS`, else the job's core share. Both are browsers or test processes that each
@@ -349,10 +350,17 @@ fn decide(step: &mut Step<'_>, fleet: &Result<Fleet, String>, host: &dyn Host, s
         );
     }
 
-    // The class's declared layout (docs/ci-fleet.toml). One that cannot be read is not held (ER-33): nothing is guessed, cargo keeps its
-    // own default, and the line says what to fix; never a failed build over it.
+    // The class's declared layout (docs/ci-fleet.toml). One that cannot be read is not held (ER-33): nothing is guessed. On a CI runner
+    // that is a failed step: a job left on every core oversubscribes the host (ER-48; runs 9530 to 9533, the second time after runs
+    // 8335 and 8359). Off CI (a developer's shell) it is one warning and cargo keeps its own default.
     let layout: Layout = match fleet {
         Ok(f) => f.layout(&os),
+        Err(why) if var(env, "GITHUB_ACTIONS") == Some("true") => {
+            return Err(step.fail(
+                &format!("build-jobs: the fleet layout is not held ({why}); the job would run on every core of the host (ER-48)."),
+                "make the checkout this step runs in hold docs/ci-fleet.toml (the host bootstrap list in conformance/ci/checkout-profiles.txt), or set the runner's PADDOCK_CI_BUILD_JOBS.",
+            ));
+        }
         Err(why) => {
             step.print(&format!(
                 "::warning::build-jobs: the fleet layout is not held ({why}); CARGO_BUILD_JOBS stays unset (cargo uses every core it sees). Next step: fix docs/ci-fleet.toml, then run the job again."
@@ -743,6 +751,26 @@ mod tests {
         assert_eq!(code, 0);
         assert!(
             out.starts_with("::warning::build-jobs: the fleet layout is not held (docs/ci-fleet.toml cannot be read (gone))"),
+            "{out}"
+        );
+        assert!(!out.contains("CARGO_BUILD_JOBS="), "{out}");
+        // On a CI runner the same unreadable layout fails the step (positive control of the warning above, ER-33, ER-48).
+        let mut ci = env.clone();
+        ci.insert("GITHUB_ACTIONS".into(), "true".into());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_with(
+            &ci,
+            &Err("docs/ci-fleet.toml cannot be read (gone)".into()),
+            &Fixed("20", "65536"),
+            false,
+            &args,
+            &mut out,
+            &mut err,
+        );
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.starts_with("::error::build-jobs: the fleet layout is not held (docs/ci-fleet.toml cannot be read (gone))"),
             "{out}"
         );
         assert!(!out.contains("CARGO_BUILD_JOBS="), "{out}");
