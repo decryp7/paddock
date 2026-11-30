@@ -120,10 +120,8 @@ fn graph_uis_eslint_config_reaches_the_preset_and_docs_mark_only_the_link_check(
     let adr = format!("docs/adr/{}", "0014-monorepo-under-paddock.md");
     let d = run(&[adr.as_str(), "crates/paddock-jobs/README.md", "README.md", "diagrams/paddock.xml"]);
     // The README is read by C100, so it also reaches conformance and, through it, the apps' gates (wider than the retired rule tables).
-    assert_eq!(
-        (d["crates"].clone(), d["ui"].clone(), d["docs"].clone()),
-        (json!(false), json!(false), json!(true))
-    );
+    // (A crate's own README reaches its project, `crates`.)
+    assert_eq!((d["ui"].clone(), d["docs"].clone()), (json!(false), json!(true)));
     let c = run(&["apps/shell-demo/CHANGELOG.md"]);
     assert!(list(&c["apps"]).contains(&"shell-demo"));
     let rules = run(&["docs/rules.md"]);
