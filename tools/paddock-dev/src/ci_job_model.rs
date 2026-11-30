@@ -309,9 +309,42 @@ pub fn findings(workflow: &str, inputs: &str, actions: &BTreeMap<String, String>
         }
     };
     conventions(&model, &mut out);
+    record_action(actions, &mut out);
     names(&model, &mut out);
     bridge(&model, &mut out);
     out
+}
+
+/// The result record never fails a job and never costs minutes (user decision 172: "it never fails the job"; the 2026-11-30 incident,
+/// runs 9529 and 9530: a dead artifact service failed five jobs after every real step had passed, 5 tries and about 2 minutes each): every
+/// step of the `job-record` action that calls another action (the upload) is `continue-on-error: true` and has a `timeout-minutes`. The
+/// runner honours both on a composite action's steps (the same step executor as a workflow's: nektos/act `pkg/runner/step.go`, the
+/// `isContinueOnError` branch and `evaluateStepTimeout`).
+fn record_action(actions: &BTreeMap<String, String>, out: &mut Vec<Finding>) {
+    let Some(text) = actions.get("job-record") else {
+        out.push(finding(
+            None,
+            "the `job-record` action file (.gitea/actions/job-record/action.yml) is missing: the result record cannot be checked",
+        ));
+        return;
+    };
+    let doc = match paddock_ci_config::yaml::parse(text) {
+        Ok(d) => d,
+        Err(e) => return out.push(finding(None, format!("the `job-record` action file cannot be read: {e}"))),
+    };
+    let steps = doc.get("runs").and_then(|r| r.get("steps")).map(|s| s.items()).unwrap_or_default();
+    for step in steps.iter().filter(|s| s.get_text("uses").is_some()) {
+        let uses = step.get_text("uses").unwrap_or_default();
+        if step.get_text("continue-on-error") != Some("true") {
+            out.push(finding(
+                None,
+                format!("the `job-record` action's step `uses: {uses}` must be `continue-on-error: true`: the record never fails the job"),
+            ));
+        }
+        if step.get_text("timeout-minutes").is_none() {
+            out.push(finding(None, format!("the `job-record` action's step `uses: {uses}` must have a `timeout-minutes`: a dead artifact service must cost seconds, not minutes")));
+        }
+    }
 }
 
 /// While `CI_JOBS` exists: the model's projects of every job equal it.
@@ -427,8 +460,14 @@ mod tests {
     const INPUTS: &str = "version = 1\n[[project]]\nid = \"ui\"\n[[project]]\nid = \"crates\"\n[ci.jobs]\nplan = [\"everything\"]\n";
     const RESTORE: &str = "runs:\n  using: composite\n  steps:\n    - run: echo restore\n";
 
+    /// The result-record action in the shape of the real one: its upload step is non-fatal and bounded.
+    const RECORD: &str = "runs:\n  using: composite\n  steps:\n    - id: write\n      run: echo write\n    - id: upload\n      uses: ChristopherHX/gitea-upload-artifact@abc\n      continue-on-error: true\n      timeout-minutes: 1\n    - if: steps.upload.outcome == 'failure'\n      run: echo warn\n";
+
     fn actions() -> BTreeMap<String, String> {
-        BTreeMap::from([("dev-tool-cache".to_string(), RESTORE.to_string())])
+        BTreeMap::from([
+            ("dev-tool-cache".to_string(), RESTORE.to_string()),
+            ("job-record".to_string(), RECORD.to_string()),
+        ])
     }
 
     /// A workflow in the shape of ci.yml: a plan job, a `ui` job and a `crate` job over the planner's legs.
@@ -535,6 +574,35 @@ mod tests {
             found
                 .iter()
                 .any(|f| f.job.as_deref() == Some("plan") && f.message.contains("job-record")),
+            "{found:?}"
+        );
+    }
+
+    /// Positive controls (the 2026-11-30 incident, runs 9529 and 9530): the result record never fails a job and never costs minutes, so
+    /// every step of the action that calls another action is `continue-on-error: true` with a `timeout-minutes`.
+    #[test]
+    fn a_result_record_step_that_can_fail_or_hang_the_job_is_found() {
+        let with = |action: &str| {
+            let mut files = actions();
+            files.insert("job-record".into(), action.into());
+            findings(&good(), INPUTS, &files)
+                .into_iter()
+                .filter(|f| !f.message.contains("plan_gitea::CI_JOBS"))
+                .collect::<Vec<Finding>>()
+        };
+        assert_eq!(with(RECORD), Vec::<Finding>::new());
+        let found = with(&RECORD.replace("      continue-on-error: true\n", ""));
+        assert!(found.iter().any(|f| f.message.contains("continue-on-error")), "{found:?}");
+        let found = with(&RECORD.replace("      timeout-minutes: 1\n", ""));
+        assert!(found.iter().any(|f| f.message.contains("timeout-minutes")), "{found:?}");
+        // no action file at all: the check cannot see what it checks, which is a finding, never a pass (ER-33)
+        let mut files = actions();
+        files.remove("job-record");
+        let found = findings(&good(), INPUTS, &files);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.message.contains("job-record") && f.message.contains("action file")),
             "{found:?}"
         );
     }
