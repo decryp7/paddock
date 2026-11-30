@@ -247,6 +247,10 @@ file = "tools/paddock-dev/src/load.rs"
 why = "reads the free space of the dev-targets folder's disk; it creates nothing"
 
 [[derivation]]
+file = "tools/paddock-dev/src/setup.rs"
+why = "`./dev setup` sets `git config paddock.worktreeRoot` from the folder the caller names and checks it is writable with one probe file it removes at once; it keeps no folder"
+
+[[derivation]]
 file = "tools/paddock-dev/src/heavy_cmd.rs"
 why = "hands the dev-targets folder to throttle (which keeps its runs there: entry throttle-runs); it creates nothing"
 
