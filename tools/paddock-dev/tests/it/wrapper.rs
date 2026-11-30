@@ -1992,7 +1992,9 @@ fn many_held_tools_make_one_summary_line_with_the_sweep_counts() {
     let lines: Vec<&str> = err.lines().filter(|l| l.contains("cached tools held by live runs")).collect();
     assert_eq!(
         lines,
-        ["dev: kept 5 cached tools held by live runs; removed 7 stale holds; 2 holds could not be verified and stay; 3 holds from other runs' namespaces kept."],
+        [
+            "dev: kept 5 cached tools held by live runs; removed 7 stale holds; 2 holds could not be verified and stay; 3 holds from other runs' namespaces kept."
+        ],
         "{err}"
     );
     assert!(!err.contains("a run holds it"), "no line per kept tool: {err}");

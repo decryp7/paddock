@@ -181,8 +181,8 @@ fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "swept 1 1\n",
-        "one line: removed 1, unverified 1"
+        "swept 1 1 1\n",
+        "one line: removed 1, unverified 1, foreign 1"
     );
     assert!(!stale.exists(), "the dead run's hold is gone");
     assert!(foreign.exists(), "a young hold of another namespace stays");
