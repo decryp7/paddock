@@ -162,6 +162,19 @@ items with their own decisions.
   is the ADR 0121 class budget, not raised. Rewriting continues every 250 ms (`PROBE_EVERY`), so a stream that is alive but lossy passes and
   a dead one fails within 30 s.
 - **D4 (Accepted: user, 2026-11-30, in chat):** F (notify 9) as its own branch, in the next train that has room; it is the product fix for cause 2.
+  **As built (fix/notify-9, 2026-11-30, user decision 183):** notify 8 to 9.0.0 (released 2026-11-21) in `paddock-watch` (`crates/`, with the lockfiles of `crates/`,
+  Dyno and shell-demo) and `notify-debouncer-mini` 0.7 to 0.8 in Debrief (0.8 is the release that uses notify 9). Read in the sources of the two releases
+  (crates.io): notify 8.2.0 `src/fsevent.rs` (the callback, about line 551) skips an event whose path is not under a watched folder (`if !handle_event { continue; }`)
+  before it translates the flags, so a `MustScanSubDirs` notice (with `UserDropped` or `KernelDropped`) reported at an ancestor of the watch, often `/`, was thrown away
+  and the watch never sent a rescan. notify 9.0.0 reads the flag first: when the path is in no watch, a `MustScanSubDirs` event is still delivered as `EventKind::Other` with
+  `Flag::Rescan` and the info `rescan: user dropped` or `rescan: kernel dropped` (`fsevent.rs`, the `watch_for` miss branch, about line 1094; changelog 9.0.0-rc.6,
+  "deliver FSEvents recovery notifications reported at an ancestor of a watched path as rescan events", PR #1021; the issue number 1018 is the brief's and is not in the
+  changelog text). The adapter needed no code change (`NotifySource::change_from` reads the flag, not the path). The new MSRV is Rust 1.91 (pinned 1.100.0 here), the
+  licence is CC0-1.0 (allowed). New transitive dependencies `xxhash-rust` (BSL-1.0, now in the allow lists of `crates/`, Dyno and shell-demo as in Debrief and Pitwall)
+  and `objc2-core-services`; `fsevent-sys` is gone. Debrief's `notices` file is regenerated. Test: `rescan::notify_results::a_drop_notice_for_a_path_above_the_watched_folder_still_asks_for_a_rescan`
+  (a synthetic notify 9 event with the ancestor path). It passes on 8.2 too: the loss was inside notify's private callback, which the adapter cannot reach, so no test
+  of ours can show the old behaviour red; notify's own unit tests (`callback_user_data_identifies_events_and_watch_specific_rescans`, 9.0.0 `fsevent.rs`) do. The two `os_watch_`
+  tests stay green (stress 10, this Mac).
 - **D5 (Accepted: user, 2026-11-30, in chat):** G as a research note for the user; restarting fseventsd stays the user's call (ER-14: agents never restart
   shared infrastructure).
 
