@@ -1,5 +1,5 @@
 import { expect, test } from './test';
-import { axeViolations, bodyIndentProblems, checkboxLayoutProblems, rowPinProblems, dialogContracts, dialogFitProblems, measureDialogWindow, openEveryDialog, expectNoHorizontalScroll, THEMES, expectNotMoving, pressMod } from '@decryp7/paddock-e2e';
+import { axeViolations, bodyIndentProblems, checkboxLayoutProblems, rowPinProblems, dialogContracts, dialogFitProblems, measureDialogWindow, openEveryDialog, expectNoHorizontalScroll, THEMES, expectNotMoving, pressMod, TRACE_WITHOUT_SCREENSHOTS } from '@decryp7/paddock-e2e';
 
 // The shell demo is the reference consumer of @decryp7/paddock-ui/shell (ADR 0012 §7); each work package adds its checks.
 // It uses only the test kit (@decryp7/paddock-e2e, plan S16); the static source checks are in shell/testing's specs.
@@ -589,7 +589,8 @@ test.describe('dialogs (plan S6)', () => {
 
   test.describe('a window that is not sized yet (ADR 0026 §4, method d)', () => {
     // A hidden window may lay its page out at any width, even 0 (WebKitGTK under Xvfb): the frame measures at the contract's.
-    test.use({ viewport: { width: 1, height: 700 } });
+    // No trace screenshots here: the screencast of a 1 px page would be 0 wide (WebKit on Linux; the viewport stays 1 px, it is the test's point).
+    test.use({ viewport: { width: 1, height: 700 }, trace: TRACE_WITHOUT_SCREENSHOTS });
     test('sd.rename is measured at its contract width, not the 1 px viewport', async ({ app, page }) => {
       await app.dialogs.openWindow('sd.rename', { current: 'Old name' });
       await expect(page.locator('html')).toHaveAttribute('data-dialog-ready', 'true');

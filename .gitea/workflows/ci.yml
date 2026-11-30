@@ -769,7 +769,16 @@ jobs:
           WORKBENCH_DEMO_PORT: "4342"
         run: |
           npx playwright test --project=gallery-webkit --project=shell-demo-webkit --project=workbench-demo-webkit
-          npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
+
+      # Its own step: a red first suite must not hide the kit's own WebKit self-test (it ran after the first command under `bash -e`).
+      - name: Test kit self-test in WebKit
+        if: ${{ !cancelled() }}
+        env:
+          PADDOCK_WEBKIT: "1"
+          PW_PORT: "4340"
+          SHELL_DEMO_PORT: "4341"
+          WORKBENCH_DEMO_PORT: "4342"
+        run: npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
 
       # The traces of failed tests (retain-on-failure, paddockTrace) and each failure's error context: nightly 9103's chart spec failed with
       # only its timeout in the log and nothing kept to show why.
