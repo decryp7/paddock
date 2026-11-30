@@ -14,6 +14,62 @@ pub struct Host {
     tx: Sender<Msg>,
     supervisor: Option<JoinHandle<()>>,
     runtime: Option<tokio::runtime::Runtime>,
+    /// The folder locks of this service, held until it stops (rule 53): the one authority for "a service runs here".
+    _locks: Vec<paddock_proc::InstanceLock>,
+}
+
+/// The lock file of a service folder.
+const LOCK_FILE: &str = "service.lock";
+
+/// Takes the lock of `folder` (made if missing): `<folder>/service.lock`, 0600 and never followed through a link on Unix, never
+/// removed while the service runs. A second service on a folder is refused here, before anything starts: the supervisor adopts the
+/// live service's runners, and a refused one would stop what it adopted.
+fn claim_folder(folder: &std::path::Path) -> Result<paddock_proc::InstanceLock, Error> {
+    let io = |source| Error::Io {
+        path: folder.display().to_string(),
+        source,
+    };
+    std::fs::create_dir_all(folder).map_err(io)?;
+    let lock = folder.join(LOCK_FILE);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(&lock)
+            .map_err(io)?;
+        let m = file.metadata().map_err(io)?;
+        let me = nix::unistd::Uid::effective().as_raw();
+        if !m.is_file() || m.uid() != me || m.mode() & 0o077 != 0 {
+            return Err(Error::Os {
+                what: "Starting the service",
+                reason: format!("{} is not a private regular file of this account", lock.display()),
+            });
+        }
+    }
+    match paddock_proc::InstanceLock::claim(&lock) {
+        Ok(paddock_proc::Claim::Acquired(l)) => Ok(l),
+        Ok(paddock_proc::Claim::Held) => Err(Error::Os {
+            what: "Starting the service",
+            reason: format!(
+                "{} is already in use: another Pitcrew service runs on this folder",
+                folder.display()
+            ),
+        }),
+        Ok(paddock_proc::Claim::Unsupported) => Err(Error::Os {
+            what: "Starting the service",
+            reason: format!(
+                "{} cannot be locked on this file system, so a second service could not be refused",
+                lock.display()
+            ),
+        }),
+        Err(e) => Err(io(e.source)),
+    }
 }
 
 impl Host {
@@ -47,9 +103,26 @@ impl Host {
         gate: ipc::Gate,
         on_fatal: impl FnOnce(String) + Send + 'static,
     ) -> Result<Host, Error> {
-        std::fs::create_dir_all(&data_dir).map_err(|source| Error::Io {
-            path: data_dir.display().to_string(),
-            source,
+        // First, before anything runs: the supervisor adopts live runners (rule 53). Data folder, then socket folder, always in
+        // this order (on Linux they come from different variables).
+        let mut locks = vec![claim_folder(&data_dir)?];
+        if socket_dir != data_dir {
+            locks.push(claim_folder(&socket_dir)?);
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("pitcrew-ipc")
+            .build()
+            .map_err(|e| Error::Os {
+                what: "Starting the IPC runtime",
+                reason: e.to_string(),
+            })?;
+        // The endpoint is made before the supervisor starts: an endpoint that is in use (an older service without a lock, on
+        // any OS) refuses the start here, before a runner is adopted, never by stopping runners afterwards.
+        let bound = runtime.block_on(ipc::bind(&socket_dir)).map_err(|reason| Error::Os {
+            what: "Opening the service endpoint",
+            reason,
         })?;
         let (tx, rx) = std::sync::mpsc::channel();
         let supervisor = Supervisor::new(os_env(data_dir.clone()), tx.clone());
@@ -60,19 +133,10 @@ impl Host {
                 what: "Starting the supervisor",
                 reason: e.to_string(),
             })?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .thread_name("pitcrew-ipc")
-            .build()
-            .map_err(|e| Error::Os {
-                what: "Starting the IPC runtime",
-                reason: e.to_string(),
-            })?;
         let ipc_tx = tx.clone();
         let stop_tx = tx.clone();
         runtime.spawn(async move {
-            if let Err(e) = ipc::serve_gated(ipc_tx, socket_dir, gate).await {
+            if let Err(e) = ipc::run(bound, ipc_tx, gate).await {
                 on_fatal(e);
                 let _ = stop_tx.send(Msg::Shutdown);
             }
@@ -81,6 +145,7 @@ impl Host {
             tx,
             supervisor: Some(handle),
             runtime: Some(runtime),
+            _locks: locks,
         })
     }
 
@@ -194,5 +259,31 @@ mod tests {
         let second = Host::start_at(b.to_path_buf(), sock.to_path_buf(), |_| {});
         assert!(second.err().is_some_and(|e| e.to_string().contains("already in use")));
         first.stop();
+    }
+
+    /// An older service that holds no lock but still answers on the socket refuses the start before a supervisor exists: nothing is
+    /// adopted and nothing is stopped; a socket nobody answers on is replaced.
+    #[cfg(unix)]
+    #[test]
+    fn an_old_service_that_still_answers_refuses_the_start_before_any_runner_is_touched() {
+        let data = paddock_testkit::canonical_tempdir();
+        let path = data.join(crate::ipc::SOCKET_FILE);
+        let old = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let fatal = Arc::new(AtomicBool::new(false));
+        let flag = fatal.clone();
+        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
+        let reason = refused.err().map(|e| e.to_string());
+        assert!(
+            reason.as_deref().is_some_and(|r| r.contains("already in use")),
+            "an answering owner's socket was taken: {reason:?}"
+        );
+        assert!(!fatal.load(Ordering::SeqCst));
+        assert!(
+            std::os::unix::net::UnixStream::connect(&path).is_ok(),
+            "the old service was displaced"
+        );
+        drop(old);
+        let again = Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {}).unwrap();
+        again.stop();
     }
 }

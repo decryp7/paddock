@@ -164,6 +164,19 @@ async fn subscribed<S: AsyncRead + AsyncWrite + Unpin + Send>(stream: S, tx: Sen
     }
 }
 
+/// The endpoint, made and listening (nothing accepted yet). Made before the supervisor starts, so a refused start (the endpoint is
+/// in use) ends there and never reaches the runners.
+pub struct Bound(platform::Bound);
+
+/// Makes the endpoint: refuses with an error saying it is "already in use" when another service owns it, and replaces only a
+/// socket nobody answers on. On Windows the folder names the pipe and the call needs a tokio runtime context.
+///
+/// # Errors
+/// Why the endpoint could not be made, in words.
+pub async fn bind(socket_dir: &std::path::Path) -> Result<Bound, String> {
+    platform::bind(socket_dir).await.map(Bound)
+}
+
 /// Accepts connections until the runtime shuts down.
 pub async fn serve(tx: Sender<Msg>, socket_dir: std::path::PathBuf) -> Result<(), String> {
     serve_gated(tx, socket_dir, Gate::default()).await
@@ -171,8 +184,13 @@ pub async fn serve(tx: Sender<Msg>, socket_dir: std::path::PathBuf) -> Result<()
 
 /// [`serve`] with the act gate `gate` (test only; none in a shipped build).
 pub(crate) async fn serve_gated(tx: Sender<Msg>, socket_dir: std::path::PathBuf, gate: Gate) -> Result<(), String> {
+    run(bind(&socket_dir).await?, tx, gate).await
+}
+
+/// Accepts connections on `bound` until the runtime shuts down.
+pub(crate) async fn run(bound: Bound, tx: Sender<Msg>, gate: Gate) -> Result<(), String> {
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    platform::serve(tx, socket_dir, permits, gate).await
+    platform::run(bound.0, tx, permits, gate).await
 }
 
 /// The OS handle of an accepted connection as the act gate sees it: its file descriptor on Unix, its pipe handle (as an
@@ -255,10 +273,21 @@ mod platform {
         result
     }
 
-    pub async fn serve(tx: Sender<Msg>, data_dir: std::path::PathBuf, permits: Arc<Semaphore>, gate: Gate) -> Result<(), String> {
-        let name = super::pipe_name(&data_dir);
-        let mut server =
-            create(&name, true).map_err(|e| format!("the pipe {name} could not be created ({e}); is another Pitcrew service running?"))?;
+    /// The first instance of the pipe: nobody can have squatted the name, and a second service gets an error here.
+    pub struct Bound {
+        name: String,
+        server: NamedPipeServer,
+    }
+
+    pub async fn bind(data_dir: &std::path::Path) -> Result<Bound, String> {
+        let name = super::pipe_name(data_dir);
+        let server = create(&name, true)
+            .map_err(|e| format!("the pipe {name} is already in use or could not be created ({e}); is another Pitcrew service running?"))?;
+        Ok(Bound { name, server })
+    }
+
+    pub async fn run(bound: Bound, tx: Sender<Msg>, permits: Arc<Semaphore>, gate: Gate) -> Result<(), String> {
+        let Bound { name, mut server } = bound;
         loop {
             server.connect().await.map_err(|e| e.to_string())?;
             let connected = server;
@@ -286,14 +315,39 @@ mod platform {
     use tokio::net::UnixListener;
     use tokio::sync::Semaphore;
 
-    pub async fn serve(tx: Sender<Msg>, socket_dir: std::path::PathBuf, permits: Arc<Semaphore>, gate: Gate) -> Result<(), String> {
-        std::fs::create_dir_all(&socket_dir).map_err(|e| format!("{}: {e}", socket_dir.display()))?;
-        let _ = std::fs::set_permissions(&socket_dir, std::fs::Permissions::from_mode(0o700));
+    /// How long a probe waits for an old service to take a connection: a queue so full that it does not is still an owner.
+    const PROBE: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// Whether something listens on the socket at `path`. Only a refused connection or a missing file says nobody does; a timeout or
+    /// any other error counts as listening (the probe only ever refuses; the folder lock decides between two current services).
+    async fn answers(path: &std::path::Path) -> bool {
+        match tokio::time::timeout(PROBE, tokio::net::UnixStream::connect(path)).await {
+            Ok(Err(e)) => !matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound),
+            Ok(Ok(_)) | Err(_) => true,
+        }
+    }
+
+    pub struct Bound(UnixListener);
+
+    pub async fn bind(socket_dir: &std::path::Path) -> Result<Bound, String> {
+        std::fs::create_dir_all(socket_dir).map_err(|e| format!("{}: {e}", socket_dir.display()))?;
+        let _ = std::fs::set_permissions(socket_dir, std::fs::Permissions::from_mode(0o700));
         let path = socket_dir.join(SOCKET_FILE);
-        // A socket left by a previous run.
-        let _ = std::fs::remove_file(&path);
+        // A socket left by a previous run is replaced; one that still answers (an older service that holds no folder lock) is
+        // not (rule 53). Two current services never get here together: `Host` holds the folder lock first.
+        if std::fs::symlink_metadata(&path).is_ok() {
+            if answers(&path).await {
+                return Err(format!("{} is already in use by a running service", path.display()));
+            }
+            let _ = std::fs::remove_file(&path);
+        }
         let listener = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Bound(listener))
+    }
+
+    pub async fn run(bound: Bound, tx: Sender<Msg>, permits: Arc<Semaphore>, gate: Gate) -> Result<(), String> {
+        let listener = bound.0;
         loop {
             let (stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
             let Ok(permit) = permits.clone().acquire_owned().await else {
@@ -311,9 +365,15 @@ mod platform {
 
 #[cfg(not(any(windows, unix)))]
 mod platform {
-    pub async fn serve(
+    pub struct Bound;
+
+    pub async fn bind(_: &std::path::Path) -> Result<Bound, String> {
+        Err("no local transport on this platform".into())
+    }
+
+    pub async fn run(
+        _: Bound,
         _: std::sync::mpsc::Sender<super::Msg>,
-        _: std::path::PathBuf,
         _: std::sync::Arc<tokio::sync::Semaphore>,
         _: super::Gate,
     ) -> Result<(), String> {

@@ -590,3 +590,47 @@ fn the_owner_lock_refuses_a_symlink_a_non_regular_file_and_a_loose_mode() {
     );
     drop(l);
 }
+
+/// An older owner that holds no lock but still answers keeps its endpoint (the connect probe only ever refuses); the socket
+/// of one that is gone is replaced.
+#[cfg(unix)]
+#[test]
+fn an_owner_without_a_lock_that_still_answers_keeps_its_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let old = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    assert_eq!(
+        Listener::bind_fixed(&path, &Access::owner_only())
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::AddrInUse)
+    );
+    assert!(
+        std::os::unix::net::UnixStream::connect(&path).is_ok(),
+        "the old owner was displaced"
+    );
+    drop(old);
+    assert!(Listener::bind_fixed(&path, &Access::owner_only()).is_ok());
+}
+
+/// The endpoint's folder must be ours and closed to group and others, or no lock is taken and nothing is bound.
+#[cfg(unix)]
+#[test]
+fn a_folder_others_can_write_to_refuses_the_bind() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    for mode in [0o777, 0o770, 0o707] {
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            Listener::bind_fixed(&path, &Access::owner_only())
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::PermissionDenied),
+            "{mode:o}"
+        );
+        assert!(!std::path::Path::new(&format!("{path}.lock")).exists());
+    }
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(Listener::bind_fixed(&path, &Access::owner_only()).is_ok());
+}

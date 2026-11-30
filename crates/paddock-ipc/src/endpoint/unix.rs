@@ -28,6 +28,9 @@ pub(super) struct Listener {
     /// A file descriptor held in reserve: when the process has none left, it is given up for one accept, so a waiting
     /// client can be told why it is turned away ([`Listener::accept_on_spare`]) instead of waiting in the queue.
     spare: Option<std::fs::File>,
+    /// The held lock beside a fixed endpoint's socket (`<socket>.lock`): the one authority for "a live owner has this
+    /// endpoint" (rule 53). Released after `Drop::drop` has unlinked the socket, so a successor never meets it half removed.
+    _owner: Option<paddock_proc::InstanceLock>,
 }
 
 /// The reserve descriptor: any file that is always there to open.
@@ -42,7 +45,125 @@ pub(super) fn out_of_descriptors(e: &io::Error) -> bool {
 
 enum Cleanup {
     Dir(PathBuf),
-    File(PathBuf),
+    /// The socket file of a fixed endpoint and the identity (device, inode) it was bound with: it is unlinked only while it
+    /// still is that file, never a successor's.
+    File(PathBuf, Option<(u64, u64)>),
+}
+
+/// The device and inode of the file at `path` (not following a symlink).
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
+}
+
+/// Whether something listens on the socket at `path`: a non-blocking connect, so a stuck owner with a full queue cannot hold us
+/// (that counts as listening). Only `ECONNREFUSED` and `ENOENT` say nobody does; any other error is treated as listening
+/// (the safe direction: it only refuses).
+#[allow(unsafe_code)]
+fn answers(path: &str) -> bool {
+    // SAFETY: plain libc calls on a descriptor created here and closed on every path; `addr` is zeroed, then its path is
+    // copied in with the length checked (`bind_fixed` refused paths over `MAX_SOCKET_PATH`) and a terminating NUL left.
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return true;
+        }
+        let nonblocking = libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) == 0;
+        let mut addr: libc::sockaddr_un = std::mem::zeroed();
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        let bytes = path.as_bytes();
+        if !nonblocking || bytes.len() >= addr.sun_path.len() {
+            libc::close(fd);
+            return true;
+        }
+        for (d, b) in addr.sun_path.iter_mut().zip(bytes) {
+            *d = *b as libc::c_char;
+        }
+        let rc = libc::connect(
+            fd,
+            (&raw const addr).cast::<libc::sockaddr>(),
+            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        );
+        let errno = if rc == 0 {
+            0
+        } else {
+            io::Error::last_os_error().raw_os_error().unwrap_or(0)
+        };
+        libc::close(fd);
+        !matches!(errno, libc::ECONNREFUSED | libc::ENOENT)
+    }
+}
+
+/// Takes the owner lock of the fixed endpoint at `path`: the file `<path>.lock`, created 0600 and never followed through a
+/// symlink; an existing one must be a regular file of this account that nobody else can open (a lock any user could hold would
+/// let that user keep the service from starting). A held lock is `AddrInUse`; a file system that cannot lock fails closed.
+fn claim_owner_lock(path: &str) -> io::Result<paddock_proc::InstanceLock> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let lock = PathBuf::from(format!("{path}.lock"));
+    // SAFETY: `geteuid` has no arguments and cannot fail.
+    #[allow(unsafe_code)]
+    let me = unsafe { libc::geteuid() };
+    // The folder itself (not its parent) must be ours and closed to group and others: in a folder others can write, another
+    // account could create or replace the lock file, or hold it, and keep the service from starting. Fails closed.
+    let folder = Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fm = std::fs::symlink_metadata(folder)?;
+    if !fm.is_dir() || fm.uid() != me || fm.mode() & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} must be a folder of this account that others cannot write to",
+                folder.display()
+            ),
+        ));
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&lock)
+        .map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} is a symbolic link", lock.display()),
+                )
+            } else {
+                e
+            }
+        })?;
+    let m = file.metadata()?;
+    if !m.is_file() || m.uid() != me || m.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is not a private regular file of this account",
+                lock.display()
+            ),
+        ));
+    }
+    drop(file);
+    match paddock_proc::InstanceLock::claim(&lock).map_err(|e| e.source)? {
+        paddock_proc::Claim::Acquired(l) => Ok(l),
+        paddock_proc::Claim::Held => Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!("{path} is already in use by a running service"),
+        )),
+        paddock_proc::Claim::Unsupported => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "{} cannot be locked on this file system, so the endpoint cannot be claimed safely",
+                lock.display()
+            ),
+        )),
+    }
 }
 
 impl Listener {
@@ -76,6 +197,7 @@ impl Listener {
                         name: sock.to_string_lossy().into_owned(),
                         cleanup: Cleanup::Dir(dir),
                         spare: spare(),
+                        _owner: None,
                     });
                 }
                 Err(e) => {
@@ -97,8 +219,20 @@ impl Listener {
                 "the socket path is too long",
             ));
         }
+        // Held for the listener's life: only the holder may replace a socket file, so a live owner's endpoint is never taken.
+        let owner = claim_owner_lock(path)?;
         match std::fs::symlink_metadata(path) {
-            Ok(m) if m.file_type().is_socket() => std::fs::remove_file(path)?,
+            Ok(m) if m.file_type().is_socket() => {
+                // An owner that holds no lock (an older version) and still answers keeps its endpoint; the probe only ever
+                // refuses (a full queue counts as an answer), and a socket nobody answers on is stale.
+                if answers(path) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!("{path} is already in use by a running service"),
+                    ));
+                }
+                std::fs::remove_file(path)?;
+            }
             Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -118,8 +252,9 @@ impl Listener {
         Ok(Listener {
             listener,
             name: path.to_string(),
-            cleanup: Cleanup::File(PathBuf::from(path)),
+            cleanup: Cleanup::File(PathBuf::from(path), identity(Path::new(path))),
             spare: spare(),
+            _owner: Some(owner),
         })
     }
 
@@ -194,8 +329,11 @@ impl Drop for Listener {
             Cleanup::Dir(d) => {
                 paddock_proc::cleanup::remove_dir_all_warn(d);
             }
-            Cleanup::File(f) => {
-                paddock_proc::cleanup::remove_file_warn(f);
+            Cleanup::File(f, owned) => {
+                // Only what this server still owns: a displaced server must not remove its successor's socket.
+                if owned.is_some() && identity(f) == *owned {
+                    paddock_proc::cleanup::remove_file_warn(f);
+                }
             }
         }
     }

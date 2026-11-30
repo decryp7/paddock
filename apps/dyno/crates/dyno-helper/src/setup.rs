@@ -478,6 +478,11 @@ pub fn remove_endpoint(paths: &HelperPaths) -> Result<String, String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{} cannot be read: {e}", socket.display())),
         }
+        // The owner lock `Listener::bind_fixed` keeps beside the socket (a plain file of ours); the folder goes only when empty.
+        let lock = std::path::PathBuf::from(format!("{}.lock", socket.display()));
+        if std::fs::symlink_metadata(&lock).is_ok_and(|m| m.is_file()) {
+            let _ = std::fs::remove_file(&lock);
+        }
         if let Some(folder) = &paths.endpoint_dir {
             let _ = std::fs::remove_dir(folder);
         }
@@ -821,6 +826,7 @@ mod tests {
         paths.endpoint_dir = Some(run.clone());
         let listener = std::os::unix::net::UnixListener::bind(&paths.endpoint).unwrap();
         drop(listener); // the file stays, as when the process is killed
+        std::fs::write(format!("{}.lock", paths.endpoint), b"").unwrap(); // the owner lock the listener keeps beside it
         assert_eq!(remove_endpoint(&paths).unwrap(), "removed");
         assert!(!run.exists());
         std::fs::create_dir_all(&run).unwrap();
