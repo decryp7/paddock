@@ -1013,8 +1013,8 @@ impl Step<'_> {
             };
             if Path::new(&mount).is_dir() && dir_writable(Path::new(&mount)) {
                 let slots = self.lane_count();
-                match self.lane(&mount, slots) {
-                    Ok(lane) => (
+                match slots.and_then(|slots| self.lane(&mount, slots).map(|lane| (lane, slots))) {
+                    Ok((lane, slots)) => (
                         lane_sccache_dir(&mount, &lane),
                         slot_cache_size_or(self.get("PADDOCK_CI_SCCACHE_GB"), slots, LINUX_SCCACHE_GB),
                         lane_s3_dir(&mount, &lane),
@@ -1093,18 +1093,18 @@ impl Step<'_> {
         }
     }
 
-    /// How many lanes a Linux host has: `PADDOCK_CI_SLOTS`, else the runner's jobs per host, else the class's layout (6 on d-gtr9).
-    fn lane_count(&self) -> u64 {
+    /// How many lanes a Linux host has: `PADDOCK_CI_SLOTS`, else the runner's jobs per host, else the Linux class of docs/ci-fleet.toml
+    /// (6 on d-gtr9); `Err` when that file cannot be read (the caller takes a job-private folder: ER-33).
+    fn lane_count(&self) -> Result<u64, String> {
         let n = |k: &str| {
             self.get(k)
                 .filter(|v| crate::ci_build_jobs::is_count(v))
                 .and_then(|v| v.parse::<u64>().ok())
         };
-        n("PADDOCK_CI_SLOTS").or_else(|| n("PADDOCK_CI_JOBS_PER_HOST")).unwrap_or_else(|| {
-            crate::ci_build_jobs::class_default("Linux", crate::ci_build_jobs::Setting::Share)
-                .parse()
-                .unwrap_or(1)
-        })
+        match n("PADDOCK_CI_SLOTS").or_else(|| n("PADDOCK_CI_JOBS_PER_HOST")) {
+            Some(slots) => Ok(slots),
+            None => Ok(crate::ci_fleet::Fleet::load_here()?.layout("Linux").jobs_per_host as u64),
+        }
     }
 
     /// The job's lane on a Linux host: the slot an earlier step took (`PADDOCK_CI_SLOT`), else one taken now from the mount's

@@ -1,0 +1,46 @@
+# The CI fleet's layout: how many jobs each runner class runs at once and what is kept for other work, so one job knows its share
+# of the host (user decision 175, 2026-11-30, in chat: one repo file that the Rust and the shell code both read). Read only through
+# tools/paddock-dev/src/ci_fleet.rs (`./dev ci fleet <class>` for the shell; ER-42); never a copy of these numbers elsewhere.
+#
+# A class is the runner's OS label (`RUNNER_OS`: Linux, Windows, macOS), never a host name (ER-62): which machine is in a class is the
+# runner's own configuration. A class that is not listed takes [default]. A job on a host with another core count than `cores` warns
+# (ER-48), and the share still follows the real cores. A runner's own `runner.envs` (PADDOCK_CI_JOBS_PER_HOST, PADDOCK_CI_RESERVED_CORES,
+# PADDOCK_CI_RESERVED_RAM_MB, PADDOCK_CI_RUSTC_MB, PADDOCK_CI_TEST_THREADS) still win over everything here.
+#
+# Keys (every one a whole number; a key a class leaves out is taken from [default]):
+#   jobs_per_host    >= 1  jobs the host runs at once (the runner's `capacity`); the host's cores and RAM are divided by it.
+#   reserved_cores   >= 0  cores kept for other work (the agents and the system on a shared developer Mac).
+#   reserved_ram_mb  >= 0  RAM in MB kept for other work.
+#   rustc_mb         >= 1  the estimate of one debug rustc's memory (about 1 GB plus a margin; docs/benchmarks.md, Gaps), not a measurement.
+#   cores            >= 1  the core count the layout was written for; only in a class (no default). A host that reports another count gets a warning.
+#   test_threads     >= 1  a fixed number of test threads; only in a class (no default). No class sets one: each takes the job's core share
+#                          ((cores - reserved_cores) / jobs_per_host), so jobs x threads stays within the cores (ER-48).
+
+[default]
+jobs_per_host = 1
+reserved_cores = 0
+reserved_ram_mb = 2048
+rustc_mb = 1536
+
+# d-gtr9: a Proxmox LXC raised to 30 CPUs and 64 GiB on 2026-11-20, runner capacity 6, containers without a CPU limit. With no share each
+# of the 6 jobs used all 30 cores and the Linux jobs ran 1.2 to 1.7 times slower than at 3 lanes (runs 8335 against 8346; Linux compile
+# in ci.yml 9.4 -> 17.6 job-min): docs/benchmarks.md, "CI job cost, step by step". 30 / 6 = 5 build jobs and 5 test threads.
+[class.Linux]
+jobs_per_host = 6
+cores = 30
+
+# decryp7ology-dev: a Proxmox VM of 16 vCPU and 32 GB, runner capacity 3 (2026-11-09): 16 / 3 = 5 build jobs by cores, 6 by RAM, so 5, and
+# 5 test threads (the core share, not 3 x 8: that oversubscribed the 16 vCPUs, runs 8335 against 8359). The 3 must match the runner's
+# `capacity`; the job prints a notice that it assumed it.
+[class.Windows]
+jobs_per_host = 3
+cores = 16
+
+# d7-mac-mini: one runner, a LaunchDaemon of capacity 4 on the developer Mac its agents share (ADR 0120 D8, user decision 2026-11-25):
+# (14 - 2) / 4 = 3 build jobs and 3 test threads. The 2 cores kept are for the agents' own work and the system, a choice; agents cap
+# themselves at 2 build jobs each. Measured 2026-11-09: docs/benchmarks.md, "CI share on the shared Mac".
+[class.macOS]
+jobs_per_host = 4
+reserved_cores = 2
+reserved_ram_mb = 32768
+cores = 14

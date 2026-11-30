@@ -51,6 +51,7 @@ modules = [
     "ci_build_jobs",
     "ci_dev_tool_store",
     "ci_dyno_linux_units",
+    "ci_fleet",
     "ci_host",
     "ci_isolation",
     "ci_rust_pin",

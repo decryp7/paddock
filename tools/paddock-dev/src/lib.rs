@@ -24,6 +24,7 @@
 //!   ([`ci_setup_rust`]), over [`ci_tool`], the wrapper contract for third-party programs a CI step runs (docs/plans/ci-in-rust.md);
 //! - `ci build-jobs [<split>]`: CARGO_BUILD_JOBS and NEXTEST_TEST_THREADS for a job, the port of `conformance/ci/build-jobs.sh`
 //!   ([`ci_build_jobs`]).
+//! - `ci fleet <class>`: the declared per-class CI layout (`docs/ci-fleet.toml`), the one accessor ([`ci_fleet`]).
 //! - `audit nightly|compare`: advisory audits of every lockfile, main's nightly and a change's new findings only ([`audit`], ER-41).
 //! - `locks sync`: the command that regenerates every lockfile and the workspace hack ([`locks`]).
 //! - `locks guard [--write]`: a dependency added to a shared crate changes neither the workspace hack, the features of a watched crate
@@ -54,6 +55,7 @@ pub mod ci_build_env;
 pub mod ci_build_jobs;
 pub mod ci_dev_tool_store;
 pub mod ci_dyno_linux_units;
+pub mod ci_fleet;
 pub mod ci_host;
 pub mod ci_isolation;
 pub mod ci_job_model;
