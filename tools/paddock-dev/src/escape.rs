@@ -9,7 +9,7 @@
 //! artifact `plan-record`, kept [`RETENTION_DAYS`] days by the server; the nightly reads the artifacts of the commits' runs through
 //! the Actions API ([`crate::escape_ci::artifact::ArtifactStore`]). ci.yml stays read-only: nothing pushes a ref.
 //!
-//! The old planner's rule tables may be deleted only after [`register::REQUIRED`] consecutive clean nightlies ([`register`]).
+//! The nightlies the monitor judged are recorded in [`register`].
 
 pub mod register;
 #[cfg(test)]
@@ -269,7 +269,7 @@ impl Judged {
         let mut out = Vec::new();
         for e in self.escapes() {
             out.push(format!(
-                "::error::escape: commit {} did not run {} on {} (project {}) although its change could reach it ({}); it fails in the nightly{}. Next: fix the graph edge or declared input that missed it, add a golden for it, and keep the old rule tables (ADR 0117 D12).",
+                "::error::escape: commit {} did not run {} on {} (project {}) although its change could reach it ({}); it fails in the nightly{}. Next: fix the graph edge or declared input that missed it, and add a golden for it (ADR 0117 D12).",
                 short(&e.commit),
                 e.failure.target,
                 e.failure.os,
