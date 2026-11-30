@@ -128,7 +128,8 @@ impl Fleet {
 
     /// The layout of the checkout at `root`.
     pub fn load(root: &Path) -> Result<Fleet, String> {
-        let text = std::fs::read_to_string(root.join(FILE)).map_err(|e| format!("{FILE} cannot be read ({e})"))?;
+        let path = root.join(FILE);
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{FILE} cannot be read at {} ({e})", path.display()))?;
         Fleet::parse(&text)
     }
 
