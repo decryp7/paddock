@@ -271,14 +271,15 @@ pub fn build_world_with(
     head_rev: Option<&str>,
     bulk: &GitBulk,
 ) -> Result<(World, usize), String> {
-    let inputs = match head_rev {
-        Some(head) => {
-            let text = text_of(crate::repo_inputs::FILE, bulk.bytes_at(head, crate::repo_inputs::FILE))?
-                .ok_or_else(|| format!("{} is not in {head}", crate::repo_inputs::FILE))?;
-            crate::repo_inputs::parse(&text)?
-        }
-        None => crate::repo_inputs::load(root)?,
+    let inputs_text = match head_rev {
+        Some(head) => text_of(crate::repo_inputs::FILE, bulk.bytes_at(head, crate::repo_inputs::FILE))?
+            .ok_or_else(|| format!("{} is not in {head}", crate::repo_inputs::FILE))?,
+        None => std::fs::read_to_string(root.join(crate::repo_inputs::FILE))
+            .map_err(|e| format!("{} cannot be read: {e}", crate::repo_inputs::FILE))?,
     };
+    let inputs = crate::repo_inputs::parse(&inputs_text)?;
+    // The projects a ci.yml job runs for by choice (`[ci.jobs]`): an edited job runs them.
+    let job_projects = crate::repo_inputs::ci_jobs(&inputs_text)?;
     crate::repo_inputs::check_apps(&inputs, &graph.apps)?;
     let files = match head_rev {
         Some(head) => bulk.tracked_at(head)?,
@@ -292,6 +293,7 @@ pub fn build_world_with(
             setup_only: inputs.setup_only.iter().cloned().collect(),
             release_actions: inputs.release_actions.iter().cloned().collect(),
             paths: inputs.paths.clone(),
+            job_projects,
         },
     };
     let adapters: Vec<Box<dyn paddock_repo_graph::model::extract::Extractor>> = vec![Box::new(adapter)];

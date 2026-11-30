@@ -1,7 +1,7 @@
 {
  "all": false,
  "crates": false,
- "ui": false,
+ "ui": true,
  "eslint": false,
  "conformance": true,
  "c99": false,
@@ -12,10 +12,19 @@
  "apps": [],
  "kinds": {},
  "packages": {},
- "cargoOnly": [],
- "why": {},
+ "cargoOnly": [
+  "ui"
+ ],
+ "why": {
+  "ui": [
+   "job:ci.yml#ui runs it (uses step:ci.yml#ui/0)"
+  ]
+ },
  "graph": {},
  "planner": "graph",
  "docs": false,
- "gradePackages": {}
+ "gradePackages": {},
+ "packageGraded": [
+  "ui"
+ ]
 }

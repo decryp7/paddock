@@ -650,7 +650,12 @@ fn touch(root: &Path, rel: &str, job: Option<&str>) {
         Some(job) => {
             let key = regex::Regex::new(&format!(r"(?m)^  {}:[^\n]*\n", regex::escape(job))).unwrap();
             let m = key.find(&text).unwrap_or_else(|| panic!("job {job} in {rel}"));
-            format!("{}    # touched by the narrowing test\n{}", &text[..m.end()], &text[m.end()..])
+            // A real change of the job (a comment moves no job): the job runs itself.
+            format!(
+                "{}    continue-on-error: false # touched by the narrowing test\n{}",
+                &text[..m.end()],
+                &text[m.end()..]
+            )
         }
         None if rel.ends_with(".mjs") => format!("{text}\n// touched by the narrowing test\n"),
         None => format!("{text}\n# touched by the narrowing test\n"),
@@ -913,10 +918,10 @@ fn edits_on_a_copy(edits: &[(String, Option<String>)], narrowed: &std::sync::ato
         let started = Instant::now();
         let got = canonical(planned_on_graph(&copy, &history, &req, &graph).unwrap());
         eprintln!("edit of {rel} (job {job:?}): plan {:.1} s", started.elapsed().as_secs_f64());
-        // A job edit of ci.yml is CI plumbing (docs/repo-graph.toml `[ci] plumbing_files`): it cannot alter a test, so the graph reaches
-        // the apps' smoke set, paddock-dev (whose planner tests read ci.yml, ADR 0117 gap G5) and conformance, never `everything` (G5:
-        // the plan job's text is not a global either) and not the project the job runs for. Under the rule tables CI_JOBS named that
-        // project (user decision 178: one planner; the table's per-job answer is retired with the tables).
+        // A job edit of ci.yml is CI plumbing (docs/repo-graph.toml `[ci] plumbing_files`): it cannot alter a test, so it is never
+        // everything (ADR 0117 G5/G6), and it also reaches paddock-dev (whose planner tests read ci.yml) and conformance. But an
+        // edited job always runs itself: the projects the job runs for are reached (as plumbing: the app's smoke set, the whole
+        // suite of a project with none). Coordinator's check of 2026-11-30: a job that did not run after its own edit is a fail-open.
         match job {
             Some(job) => {
                 assert_eq!(got["all"], false, "an edit of job {job} is narrowed");
@@ -942,8 +947,13 @@ fn edits_on_a_copy(edits: &[(String, Option<String>)], narrowed: &std::sync::ato
                 })
                 .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
                 .collect();
-                let want: std::collections::BTreeSet<String> = ["apps", "conformance", "paddock-dev"].map(String::from).into();
-                assert_eq!(have, want, "projects reached by an edit of job {job} of {rel}");
+                let runs = paddock_dev::plan_gitea::CI_JOBS.iter().find(|(j, _)| j == job).unwrap().1;
+                let mut want: std::collections::BTreeSet<String> = ["conformance", "paddock-dev"].map(String::from).into();
+                want.extend(runs.iter().filter(|p| **p != "everything").map(|p| p.to_string()));
+                assert!(
+                    have.is_superset(&want),
+                    "an edit of job {job} of {rel} must run what the job runs: want {want:?}, have {have:?}"
+                );
             }
             None => assert_eq!(got["all"], false, "an edit of {rel} is narrowed"),
         }

@@ -1,7 +1,7 @@
 {
  "all": false,
  "crates": false,
- "ui": false,
+ "ui": true,
  "eslint": false,
  "conformance": true,
  "c99": false,
@@ -13,9 +13,16 @@
  "kinds": {},
  "packages": {},
  "cargoOnly": [],
- "why": {},
+ "why": {
+  "ui": [
+   "job:ci.yml#ui runs it (job:ci.yml#ui changed in .gitea/workflows/ci.yml)"
+  ]
+ },
  "graph": {},
  "planner": "graph",
  "docs": false,
- "gradePackages": {}
+ "gradePackages": {},
+ "packageGraded": [
+  "ui"
+ ]
 }
