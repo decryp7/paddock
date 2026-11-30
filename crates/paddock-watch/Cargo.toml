@@ -30,4 +30,6 @@ paddock-watch = { path = ".", features = ["test-support"] }
 paddock-jobs = { workspace = true, features = ["test-support"] }
 # The bounded retry of the real-folder test (`wait::retry_within`) and the hang guard of the rescan tests (`wait::HANG_GUARD`).
 paddock-testkit = { workspace = true }
+# The one constructor of a child process (clippy forbids `Command::new`): the failure message of the real-folder test reads `ps`.
+paddock-env = { workspace = true }
 tempfile = "3"

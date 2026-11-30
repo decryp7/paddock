@@ -4962,6 +4962,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "notify",
+ "paddock-env",
  "paddock-jobs",
  "paddock-testkit",
  "paddock-watch",

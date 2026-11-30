@@ -4766,6 +4766,21 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class.** A test that asserts what a child produced inside a short run timeout. `a_hung_program_and_its_grandchild_are_ended_at_the_timeout` (1.5 s,
   needs the child's pid line) has the same shape and has not failed yet.
 
+## File-watcher tests assert the product promise on one real-OS smoke test, not one event within a time (2026-11-30, feat/watcher-tests-c, ER-12, ER-21, ER-28, ER-33)
+- **What happened.** The class of the 2026-11-21 lesson came back three more times (run 9011 on 2026-11-25, run 9539 and train ap's member gate on 2026-11-30) **after** the probe of
+  `4dd73bcd6` had proven the stream live: a later change was still not reported for 30 s, so the fix that waited out a slow start did not cover a change lost on a live stream.
+  Five instances in all (docs/adr/NEW-watcher-tests.md); the retry kept each run red under flaky-as-failure.
+- **Cause (not told apart, ER-28).** fseventsd delayed the event past 30 s, or FSEvents dropped it and notify 8.2 discarded the ancestor-path drop notice (notify issue 1018). Neither can be
+  made on purpose without loading the user's Mac (ER-14); the fix does not need them told apart: a test that does not depend on one event passes under both while the stream stays alive.
+- **Fix (user, 2026-11-30, in chat; D1 option C, D2, D3).** The packs real-folder test is deleted (its logic stays covered by `reload::the_watcher_thread_applies_a_change_a_break_and_a_delete_without_a_restart`
+  on `FakeSource`). The paddock-watch test is split into two `os_watch_` smoke tests that rewrite the path under test every 250 ms until the action sees it and fail only after 30 s
+  with nothing reported, naming fseventsd's CPU, memory and uptime; the recursive one pre-creates the sub-folder and rewrites only the file inside it, so a root event cannot pass it. The
+  group `os-watch` (one thread) is in `crates/.config/nextest.toml`; the planner already reaches the test target through the graph (a change to `native.rs`, a dependency of the package or the
+  `notify` lock entry), and a full run and the nightly run it on every OS. The rule is NEW-watcher-tests in docs/rules.md.
+- **Controls (ER-33).** A source that never reports fails the wait at its guard and names what it waited for; the daemon-state reader says "not measured" when fseventsd is not in the listing.
+- **Class (ER-21).** "A test of an OS notification assumes it is prompt and lossless" (2026-11-21), five instances; the redesign is the ADR's, this is its first half (notify 9 for the drop notice
+  is a separate branch, the fseventsd research a separate note).
+
 ## Two readers of one question: what a change reaches was answered by the rule tables and by the graph (2026-11-30, refactor/delete-rule-planner, ER-21, ER-22, decisions 161, 173, 178)
 - **What happened.** `plan.rs` held rule tables (`affected()`, `GLOBAL`, `OWNERS`, `DOC_INPUTS`, the `.gitea` readers) and the repository graph (ADR 0117) answered the same
   question. Readers of a plan went to one or the other until decision 178 made `plan::planned` the one entry; `--compare` and `--replay` and a `[planner] mode` switch kept
