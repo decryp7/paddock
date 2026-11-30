@@ -48,4 +48,5 @@ runs:
     - name: Say that the record was not uploaded
       if: steps.upload.outcome == 'failure'
       shell: bash
-      run: echo "::warning::job result record not uploaded (the artifact service failed or timed out; see the step above): the readers will grade this job not measured from its log if its report is lost."
+      run: |
+        echo "::warning::job result record not uploaded (the artifact service failed or timed out, see the step above); the readers grade this job not measured from its log if its report is lost."
