@@ -9,54 +9,29 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": true,
- "docs": false,
- "apps": [
-  "x",
-  "y",
-  "z"
- ],
- "kinds": {
-  "x": [
-   "rust",
-   "ui"
-  ],
-  "y": [
-   "rust",
-   "ui"
-  ],
-  "z": [
-   "rust",
-   "ui"
-  ]
- },
+ "apps": [],
+ "kinds": {},
  "packages": {},
  "cargoOnly": [],
- "gradePackages": {},
  "why": {
-  "app:x": [
-   "conformance conformance/src/a.mjs"
-  ],
-  "app:y": [
-   "conformance conformance/src/a.mjs"
-  ],
-  "app:z": [
-   "conformance conformance/src/a.mjs"
-  ],
   "c99": [
-   "C99 reads conformance/src/a.mjs"
+   "input c99-reads (conformance/src/a.mjs)"
   ],
   "conformance": [
-   "conformance/src/a.mjs",
-   "conformance always runs"
+   "conformance/src/a.mjs"
   ],
   "paddock-dev": [
-   "its parity tests run the JS conformance runner on conformance/src/a.mjs (tools/paddock-dev/tests/it/check.rs)"
+   "input conformance-parity (conformance/src/a.mjs)"
   ],
   "tools": [
-   "scripts/a.mjs"
+   "input scripts (scripts/a.mjs)"
   ],
   "ui": [
-   "scripts/a.mjs"
+   "input scripts (scripts/a.mjs)"
   ]
- }
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
+ "gradePackages": {}
 }

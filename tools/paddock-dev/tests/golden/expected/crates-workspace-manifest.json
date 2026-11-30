@@ -9,7 +9,6 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
- "docs": false,
  "apps": [
   "x"
  ],
@@ -30,6 +29,20 @@
  "cargoOnly": [
   "app:x"
  ],
+ "why": {
+  "app:x": [
+   "cargo apps/x/app/src-tauri"
+  ],
+  "c99": [
+   "input c99-reads (crates/Cargo.toml)"
+  ],
+  "crates": [
+   "crates/Cargo.toml"
+  ]
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
  "gradePackages": {
   "apps/x/app/src-tauri": [
    "x"
@@ -37,20 +50,6 @@
   "crates": [
    "fx-a",
    "fx-b"
-  ]
- },
- "why": {
-  "app:x": [
-   "cargo apps/x/app/src-tauri reaches crates/a, crates/b"
-  ],
-  "c99": [
-   "C99 reads crates/Cargo.toml"
-  ],
-  "conformance": [
-   "conformance always runs"
-  ],
-  "crates": [
-   "crates/Cargo.toml"
   ]
  }
 }

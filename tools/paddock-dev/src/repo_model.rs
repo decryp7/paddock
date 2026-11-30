@@ -365,6 +365,41 @@ pub fn build_world_with(
     Ok((world, spawned.get()))
 }
 
+/// The world of the request's head and the reach of `changed` (the request's changed files, read by the caller so that a history
+/// failure keeps its own error): what the graph planner ([`crate::plan_graph::plan`]) answers from.
+pub fn world_reach(
+    root: &Path,
+    history: &dyn History,
+    req: &Request,
+    graph: &RepoGraph,
+    changed: &[String],
+) -> Result<(World, Reached), String> {
+    let world = build_world(root, history, graph, req.base.as_ref().map(|_| req.head.as_str()))?;
+    let reached = reach_in(&world, root, req, changed, graph);
+    Ok((world, reached))
+}
+
+/// The reach of each file of `files` changed alone (its text the same on both sides, the working tree), in a built [`World`], over one
+/// shared reader: what the gate register asks of the planner per file (no content, so a workflow names every job: fail closed).
+pub fn reach_each(world: &World, root: &Path, graph: &RepoGraph, files: &[String]) -> Vec<Reached> {
+    let bulk = GitBulk::new(root, None);
+    files
+        .iter()
+        // per-item: one reach for each file, over the one reader above (the marks are per file; the texts are read through `bulk`)
+        .map(|f| {
+            let req = Request {
+                files: vec![f.clone()],
+                all: false,
+                explain: false,
+                root: None,
+                base: None,
+                head: "HEAD".into(),
+            };
+            reach_in_with(world, root, &req, std::slice::from_ref(f), graph, &bulk).0
+        })
+        .collect()
+}
+
 /// The model's reach for a planner request on a graph already read: the same changed files the rule tables see, the inputs file
 /// through its accessor, and every text through one batched reader, all at the requested revision (the working tree in files
 /// mode), so a replay of old commits does not depend on the checkout.

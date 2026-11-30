@@ -52,7 +52,7 @@ pub mod row_timings;
 pub mod train_split;
 
 use crate::git::{git_text, state_dir};
-use crate::plan::{Request, plan_with_graph};
+use crate::plan::{Request, planned_with_graph};
 use crate::throttle::{QUEUE_STALL, ROW_CAP};
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, heavy_limit, run_all_limited, workers};
@@ -531,7 +531,7 @@ fn command_in(
     let history = GitHistory::new(&work, GIT_TIMEOUT);
     // `explain`: the conformance-tests row reads why the change reaches conformance (plan::reaches_conformance).
     let req = plan_request(&root, &base, &args.files, &pushed, &change);
-    let (graph, plan) = plan_with_graph(&work, &history, &req).map_err(|e| {
+    let (graph, plan) = planned_with_graph(&work, &history, &req).map_err(|e| {
         let hint = if matches!(e, paddock_repo_graph::GraphError::CommittedPath { .. }) {
             "Commit the uncommitted files (never stash) and run it again, or pass --base for a clean tree."
         } else {
@@ -582,7 +582,7 @@ fn command_in(
         (Some(since), Some(base)) => {
             let (member_side, main_side) = overlap::requests(base, since);
             let plan_of = |what: &str, req: &Request| {
-                crate::plan::plan_on_graph(&work, &history, req, &graph).map_err(|e| format!("{what} could not be planned: {e}"))
+                crate::plan::planned_on_graph(&work, &history, req, &graph).map_err(|e| format!("{what} could not be planned: {e}"))
             };
             match (
                 plan_of("the member's side", &member_side),

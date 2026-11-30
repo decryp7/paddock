@@ -9,7 +9,6 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
- "docs": false,
  "apps": [
   "x"
  ],
@@ -19,17 +18,22 @@
   ]
  },
  "packages": {},
- "cargoOnly": [],
- "gradePackages": {},
+ "cargoOnly": [
+  "app:x"
+ ],
  "why": {
   "app:x": [
    "apps/x/app/src/main.ts"
   ],
   "c99": [
-   "C99 reads apps/x/app/src/main.ts"
+   "input c99-reads (apps/x/app/src/main.ts)"
   ],
   "conformance": [
-   "conformance always runs"
+   "input test-guards (apps/x/app/src/main.ts)"
   ]
- }
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
+ "gradePackages": {}
 }

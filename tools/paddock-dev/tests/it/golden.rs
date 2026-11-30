@@ -1,4 +1,4 @@
-//! The recorded answers of the planner (`./dev plan`) on the fixture repository: the one reference of what it must answer.
+//! The recorded answers of the planner (`./dev plan`: the graph planner, through `plan::planned`) on the fixture repository: the one reference of what it must answer.
 //!
 //! - `recorded_*`: cases in `tests/golden/cases.json` run on the fixture repository in `tests/golden/fixture` (built in a scratch
 //!   folder with two commits, tagged `fixture-base` and `fixture-head`, and one commit per folder of `tests/golden/steps` on a
@@ -10,7 +10,7 @@
 //! - `the_ci_jobs_table_*`: `plan_gitea::CI_JOBS` against `tests/golden/ci-jobs.json`.
 //! - The narrowing tests: edits to a copy of this repository, answered by the planner alone, with positive controls.
 #![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::plan::{Request, plan_for, plan_on_graph, read_graph};
+use paddock_dev::plan::{Request, plan_for, planned, planned_on_graph, read_graph};
 use paddock_repo_graph::GitHistory;
 use paddock_testkit::TestCommand;
 use serde_json::{Value, json};
@@ -244,7 +244,7 @@ fn graph_recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
         let expected: Value =
             serde_json::from_str(&std::fs::read_to_string(golden_dir().join("expected").join(format!("{name}.json"))).unwrap()).unwrap();
         let touched = Touched::new(&root, &req.files);
-        let got = plan_for(&root, &history, &req);
+        let got = planned(&root, &history, &req);
         drop(touched);
         if bless() {
             let recorded = match &got {
@@ -264,6 +264,36 @@ fn graph_recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
         }
     }
     assert!(failures.is_empty(), "{}\n{REGENERATE}", failures.join("\n"));
+}
+
+/// User decision 178: every reader of a plan goes through `plan::planned`, which answers with the graph planner (`planner: "graph"`),
+/// never the rule tables' plan (which carries no such key).
+#[test]
+fn graph_planned_answers_with_the_graph_planner_for_every_request_shape() {
+    let (_keep, root) = fixture_repo();
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let req = |files: &[&str], all: bool, base: Option<&str>| Request {
+        files: files.iter().map(|f| f.to_string()).collect(),
+        all,
+        explain: true,
+        root: None,
+        base: base.map(String::from),
+        head: "HEAD".into(),
+    };
+    let graph = read_graph(&root, &history).unwrap();
+    for r in [
+        req(&["crates/a/src/lib.rs"], false, None),
+        req(&[], true, None),
+        req(&[], false, Some("fixture-base")),
+    ] {
+        let plan = planned_on_graph(&root, &history, &r, &graph).unwrap();
+        assert_eq!(plan["planner"], "graph", "{:?}", r.files);
+        let rules = plan_for(&root, &history, &r).unwrap();
+        assert!(
+            rules.get("planner").is_none(),
+            "positive control: the rule tables' plan has no planner key"
+        );
+    }
 }
 
 #[test]
@@ -881,39 +911,39 @@ fn edits_on_a_copy(edits: &[(String, Option<String>)], narrowed: &std::sync::ato
             head: "HEAD".into(),
         };
         let started = Instant::now();
-        let got = canonical(plan_on_graph(&copy, &history, &req, &graph).unwrap());
+        let got = canonical(planned_on_graph(&copy, &history, &req, &graph).unwrap());
         eprintln!("edit of {rel} (job {job:?}): plan {:.1} s", started.elapsed().as_secs_f64());
-        // A job edit reaches exactly the projects CI_JOBS names for it, plus conformance (in every plan); an action or script edit
-        // is narrowed, never everything. (`plan` wires every other job, so its edit is everything by design.)
+        // A job edit of ci.yml is CI plumbing (docs/repo-graph.toml `[ci] plumbing_files`): it cannot alter a test, so the graph reaches
+        // the apps' smoke set, paddock-dev (whose planner tests read ci.yml, ADR 0117 gap G5) and conformance, never `everything` (G5:
+        // the plan job's text is not a global either) and not the project the job runs for. Under the rule tables CI_JOBS named that
+        // project (user decision 178: one planner; the table's per-job answer is retired with the tables).
         match job {
             Some(job) => {
-                let projects = paddock_dev::plan_gitea::CI_JOBS.iter().find(|(j, _)| j == job).unwrap().1;
-                if projects == ["everything"] {
-                    assert_eq!(got["all"], true, "an edit of the plan job reaches everything");
-                } else {
-                    assert_eq!(got["all"], false, "an edit of job {job} is narrowed");
-                    let mut want: std::collections::BTreeSet<String> = projects.iter().map(|p| p.to_string()).collect();
-                    want.insert("conformance".into());
-                    let mut have: std::collections::BTreeSet<String> = [
-                        ("crates", "crates"),
-                        ("ui", "ui"),
-                        ("eslint", "eslint"),
-                        ("conformance", "conformance"),
-                        ("c99", "c99"),
-                        ("tools", "tools"),
-                        ("icons", "icons"),
-                        ("ciImage", "ci-image"),
-                        ("paddockDev", "paddock-dev"),
-                    ]
-                    .iter()
-                    .filter(|(k, _)| got[k] == true)
-                    .map(|(_, p)| p.to_string())
-                    .collect();
-                    if got["apps"].as_array().is_some_and(|a| !a.is_empty()) {
-                        have.insert("apps".into());
+                assert_eq!(got["all"], false, "an edit of job {job} is narrowed");
+                let have: std::collections::BTreeSet<String> = [
+                    "crates",
+                    "ui",
+                    "eslint",
+                    "conformance",
+                    "c99",
+                    "tools",
+                    "icons",
+                    "ciImage",
+                    "paddockDev",
+                ]
+                .iter()
+                .filter(|k| got[**k] == true)
+                .map(|k| {
+                    if *k == "paddockDev" {
+                        "paddock-dev".to_string()
+                    } else {
+                        k.to_string()
                     }
-                    assert_eq!(have, want, "projects reached by an edit of job {job} of {rel}");
-                }
+                })
+                .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
+                .collect();
+                let want: std::collections::BTreeSet<String> = ["apps", "conformance", "paddock-dev"].map(String::from).into();
+                assert_eq!(have, want, "projects reached by an edit of job {job} of {rel}");
             }
             None => assert_eq!(got["all"], false, "an edit of {rel} is narrowed"),
         }
@@ -967,12 +997,12 @@ fn graph_guard_edits_mark_conformance() {
             head: "HEAD".into(),
         };
         let started = Instant::now();
-        let got = canonical(plan_on_graph(&copy, &history, &req, &graph).unwrap());
+        let got = canonical(planned_on_graph(&copy, &history, &req, &graph).unwrap());
         eprintln!("guard edit of {rel} ({add:?}): plan {:.1} s", started.elapsed().as_secs_f64());
         let reasons = got["why"]["conformance"].as_array().cloned().unwrap_or_default();
         let marked = reasons
             .iter()
-            .any(|r| r.as_str().is_some_and(|r| r.starts_with("C100: an ignore attribute")));
+            .any(|r| r.as_str().is_some_and(|r| r.starts_with("input test-guards")));
         assert_eq!(marked, marks, "the content rule on {rel} with {add:?}");
         std::fs::write(&path, original).unwrap();
     }

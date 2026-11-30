@@ -23,7 +23,7 @@
 use crate::git::git_text;
 use crate::host_tests::HostTests;
 use crate::http::Http;
-use crate::plan::{Request, plan_with_graph};
+use crate::plan::{Request, plan_with_graph, planned, planned_with_graph};
 use crate::plan_ci::{
     BaseInput, MatrixOpts, USAGE, choose_base, ci_outputs, coverage_run, full_os, matrix, member_run, only_app, package_filters,
     parse_args, summary, wants_webkit, workspace_legs,
@@ -181,29 +181,17 @@ pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliErro
         explain: req.explain || compare,
         ..req
     };
-    let (graph, plan) = plan_with_graph(&root, &history, &req).map_err(|e| fail(e.to_string()))?;
-    // The plain plan answers as the plan job does (user decision 161, 2026-11-29): from the planner `[planner]` names. The rule tables
-    // read no declared input but the markdown ones, so a declared input naming a path another project owns (the publisher's files as an
-    // input of ui's publish dry run) marked nothing here while the graph marked the job. `--compare` keeps both answers.
-    let plan = if compare {
-        plan
-    } else {
-        let planner = crate::repo_inputs::load_planner(&root).map_err(fail)?;
-        if planner.mode == crate::repo_inputs::PlannerMode::Graph {
-            let (world, reached) = graph_reach(&root, &history, &req, &graph).map_err(fail)?;
-            crate::plan_graph::plan(&reached, &world, &graph, &root, &planner.lint_phases)
-        } else {
-            plan
-        }
-    };
     if compare {
-        // The migration net (ADR 0117 §8): the model's answer beside the rule tables', which still decide the plan.
+        // The migration net (ADR 0117 §8): the model's answer beside the rule tables' (deleted with the tables).
+        let (graph, plan) = plan_with_graph(&root, &history, &req).map_err(|e| fail(e.to_string()))?;
         let world = crate::repo_model::build_world(&root, &history, &graph, req.base.as_ref().map(|_| req.head.as_str())).map_err(fail)?;
         let changed = crate::repo_model::changed_files(&history, &req).map_err(fail)?;
         let reached = crate::repo_model::reach_in(&world, &root, &req, &changed, &graph);
         let v = crate::repo_model::compare_targets(&plan, &reached, &graph, &world);
         return Ok(Report::new(v.clone(), serde_json::to_string_pretty(&v).unwrap_or_default()));
     }
+    // The plain plan answers as the plan job does (user decision 161, 2026-11-29), through the one planner entry (decision 178).
+    let plan = planned(&root, &history, &req).map_err(|e| fail(e.to_string()))?;
     Ok(Report::new(plan.clone(), plan.to_string()))
 }
 
@@ -337,7 +325,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         base: if plan_app.is_some() { None } else { base.clone() },
         head: "HEAD".into(),
     };
-    let (graph, rules_planned) = plan_with_graph(root, &history, &req).map_err(|e| fail(e.to_string()))?;
+    let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
     // Which planner decides (docs/repo-graph.toml [planner]): the graph's selection, or the rule tables (the emergency switch).
     let planner = crate::repo_inputs::load_planner(root).map_err(fail)?;
     let graph_mode = planner.mode == crate::repo_inputs::PlannerMode::Graph;
@@ -363,7 +351,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             };
             plan_with_graph(root, &history, &all).map_err(|e| fail(e.to_string()))?.1
         }
-        None => rules_planned.clone(),
+        // The emergency switch (`[planner] mode = "rules"`, deleted with the tables): the rule tables' plan.
+        None => crate::plan::plan_on_graph(root, &history, &req, &graph).map_err(|e| fail(e.to_string()))?,
     };
     if let Some(p) = &plan_app
         && !graph.apps.contains(p)
@@ -652,7 +641,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let need_plan = if (event == "push" || landing) && plan_app.is_none() {
         plan.clone()
     } else if req.all {
-        rules_planned.clone()
+        planned.clone()
     } else {
         let all = Request {
             files: Vec::new(),
@@ -662,7 +651,12 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             base: None,
             head: "HEAD".into(),
         };
-        plan_with_graph(root, &history, &all).map_err(|e| fail(e.to_string()))?.1
+        let on_graph = if graph_mode {
+            crate::plan::planned_on_graph
+        } else {
+            crate::plan::plan_on_graph
+        };
+        on_graph(root, &history, &all, &graph).map_err(|e| fail(e.to_string()))?
     };
     let mut need_plan = need_plan;
     crate::active_apps::apply(&mut need_plan, &inactive);
@@ -931,7 +925,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         base: None,
         head: "HEAD".into(),
     };
-    let (graph, mut everything) = plan_with_graph(root, &history, &all).map_err(|e| fail(e.to_string()))?;
+    let (graph, mut everything) = planned_with_graph(root, &history, &all).map_err(|e| fail(e.to_string()))?;
     // A rerun never runs an inactive app either (crate::active_apps).
     let set = crate::active_apps::ActiveApps::load(root).map_err(fail)?;
     let inactive = crate::active_apps::inactive(&set, &graph.apps, crate::active_apps::every_app(env), &[]);

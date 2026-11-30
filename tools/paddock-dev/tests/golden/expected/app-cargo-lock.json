@@ -9,7 +9,6 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
- "docs": false,
  "apps": [
   "z"
  ],
@@ -26,20 +25,21 @@
  "cargoOnly": [
   "app:z"
  ],
+ "why": {
+  "app:z": [
+   "apps/z/app/src-tauri/Cargo.lock",
+   "nextest:z::bin/z (depends crate:apps/z/app/src-tauri)"
+  ],
+  "c99": [
+   "input c99-reads (apps/z/app/src-tauri/Cargo.lock)"
+  ]
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
  "gradePackages": {
   "apps/z/app/src-tauri": [
    "z"
-  ]
- },
- "why": {
-  "app:z": [
-   "apps/z/app/src-tauri/Cargo.lock"
-  ],
-  "c99": [
-   "C99 reads apps/z/app/src-tauri/Cargo.lock"
-  ],
-  "conformance": [
-   "conformance always runs"
   ]
  }
 }
