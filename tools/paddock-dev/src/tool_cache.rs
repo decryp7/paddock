@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The cache folder: `PADDOCK_DEV_HOME`, else `~/.paddock-dev` (what `./dev` uses).
 pub fn home(env: &HashMap<String, String>) -> Result<PathBuf, String> {
@@ -57,9 +57,6 @@ impl Drop for Held {
     }
 }
 
-/// How old a hold must be before a later [`hold`] removes it as left behind by a run that was killed: no run lasts a week.
-const STALE_HOLD: Duration = Duration::from_secs(7 * 24 * 3600);
-
 /// Holds the cached binary `bin` of `tool` for this run (see [`Held`]) and says so on stderr. `Err` is the whole explanation.
 pub fn hold(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, String> {
     let held = link(tool, bin, env)?;
@@ -72,7 +69,7 @@ pub fn hold(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Hel
 fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, String> {
     let dir = home(env)?.join("held");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot hold {tool}: cannot make {}: {e}. Next: make it writable", dir.display()))?;
-    sweep(&dir, SystemTime::now());
+    sweep_holds(&dir);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let path = dir.join(exe(&format!("{tool}-{}-{nanos:x}", std::process::id())));
     // A hard link costs nothing and keeps the file alive whatever happens to the cache's name; a copy where links do not work.
@@ -88,26 +85,66 @@ fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, S
     Ok(Held { path })
 }
 
-/// When a hold was made, from its name (`<tool>-<pid>-<nanos, hex>[.exe]`). Never from the file's times: a hard link shares
-/// them with the cached binary, which may have been built weeks ago.
-fn made(name: &str) -> Option<SystemTime> {
+/// What a hold's name says: `<tool>-<pid>-<nanos, hex>[.exe]`, the run's pid and when it made the hold (ms since the Unix epoch).
+/// Never from the file's times: a hard link shares them with the cached binary, which may have been built weeks ago.
+fn parse_hold(name: &str) -> Option<(u32, i64)> {
     let stem = name.strip_suffix(".exe").unwrap_or(name);
-    let nanos = u128::from_str_radix(stem.rsplit_once('-')?.1, 16).ok()?;
-    UNIX_EPOCH.checked_add(Duration::from_nanos(u64::try_from(nanos).ok()?))
+    let mut parts = stem.rsplitn(3, '-');
+    let nanos = u128::from_str_radix(parts.next()?, 16).ok()?;
+    let pid = parts.next()?.parse::<u32>().ok()?;
+    parts.next().filter(|tool| !tool.is_empty())?;
+    Some((pid, i64::try_from(nanos / 1_000_000).ok()?))
 }
 
-/// Removes holds made more than [`STALE_HOLD`] before `now` (a run that was killed before its hold was dropped). A name this
-/// module did not make is left alone.
-fn sweep(dir: &Path, now: SystemTime) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+/// What [`sweep_holds`] did to a folder of holds.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SweepReport {
+    /// Holds removed: the run that made them is confirmed gone (or its pid now names a later process).
+    pub removed: usize,
+    /// Holds kept because their run is still there.
+    pub live: usize,
+    /// Holds kept because they could not be checked (a name this module did not make, or a process table that cannot be read).
+    pub unverified: usize,
+}
+
+/// Removes the holds in `dir` whose run no longer exists, by identity: the hold's pid plus the time it was made name a process
+/// (`paddock_proc::ProcessId`, rule 53), and a pid that now belongs to a process that started after the hold was made is another
+/// process. A hold that cannot be checked stays and is counted: a wrong removal takes the binary from a running tool (ER-33).
+pub fn sweep_holds(dir: &Path) -> SweepReport {
+    sweep_with(dir, &paddock_proc::ProcessId::recorded_presence)
+}
+
+fn sweep_with(dir: &Path, presence: &dyn Fn(u32, i64) -> paddock_proc::Presence) -> SweepReport {
+    let mut report = SweepReport::default();
+    let Ok(entries) = std::fs::read_dir(dir) else { return report };
     for e in entries.flatten() {
-        let stale = made(&e.file_name().to_string_lossy())
-            .and_then(|t| now.duration_since(t).ok())
-            .is_some_and(|age| age > STALE_HOLD);
-        if stale {
-            let _ = std::fs::remove_file(e.path());
+        let verdict = parse_hold(&e.file_name().to_string_lossy()).map(|(pid, written_ms)| presence(pid, written_ms));
+        match verdict {
+            Some(paddock_proc::Presence::Gone) => {
+                // A name this module made for a run that is gone: nothing else is removed (ER-14).
+                if std::fs::remove_file(e.path()).is_ok() {
+                    report.removed += 1;
+                } else {
+                    report.unverified += 1;
+                }
+            }
+            Some(paddock_proc::Presence::Running) => report.live += 1,
+            Some(paddock_proc::Presence::Unknown) | None => report.unverified += 1,
         }
     }
+    report
+}
+
+/// `dev self sweep-holds`: [`sweep_holds`] over the tool cache's `held/` folder, for `./dev`'s prune (it runs before it decides what
+/// to evict). One line, `swept <removed> <unverified>`, that the wrapper reads into its single summary.
+pub fn sweep_command() -> Result<paddock_cli::Report, paddock_cli::CliError> {
+    let env: HashMap<String, String> = crate::process_env::vars().collect();
+    let dir = home(&env).map_err(paddock_cli::CliError::failure)?.join("held");
+    let r = sweep_holds(&dir);
+    Ok(paddock_cli::Report::new(
+        serde_json::json!({"removed": r.removed, "live": r.live, "unverified": r.unverified}),
+        format!("swept {} {}", r.removed, r.unverified),
+    ))
 }
 
 static SELF_HOLD: OnceLock<Option<Held>> = OnceLock::new();
@@ -117,7 +154,7 @@ static SELF_HOLD: OnceLock<Option<Held>> = OnceLock::new();
 /// a hold [`self_exe`] is the program's own path. Returns the hold's path; `main` calls [`release_self`] before it exits.
 ///
 /// Unix only. On Windows a hard link of a running program cannot be removed while it runs, so every run would leave its hold for
-/// the week-long sweep; and Windows cannot remove the running program's own cache entry either, so the prune or a republish
+/// the sweep of holds whose run is gone; and Windows cannot remove the running program's own cache entry either, so the prune or a republish
 /// fails on it and the entry stays for the run anyway.
 #[cfg(unix)]
 pub fn hold_self(env: &HashMap<String, String>) -> Option<&'static Path> {
@@ -180,6 +217,7 @@ pub fn self_exe_of(exe: &Path) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn fake_tool(home: &Path, entry: &str, name: &str) -> PathBuf {
         let dir = home.join("bin").join(entry);
@@ -258,24 +296,79 @@ mod tests {
         drop(first);
     }
 
+    /// A hold named as `hold` names it: `<tool>-<pid>-<nanos, hex>`, made `ago` before now.
+    fn hold_name(tool: &str, pid: u32, ago: Duration) -> String {
+        let t = (SystemTime::now() - ago).duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        exe(&format!("{tool}-{pid}-{t:x}"))
+    }
+
+    /// The pid of a process that has run and been reaped: nothing holds it now.
+    fn dead_pid() -> u32 {
+        let mut c = paddock_proc::command("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let pid = c.id();
+        c.wait().unwrap();
+        pid
+    }
+
+    /// A hold of a run that is gone is swept whatever its age; a hold of a run that is there (this test's own process) stays;
+    /// names that cannot be read as a hold stay and are counted (ER-33: a hold that cannot be verified is never removed).
     #[test]
-    fn the_sweep_removes_only_holds_made_over_a_week_ago_and_names_it_did_not_make_stay() {
+    fn the_sweep_removes_a_hold_of_a_dead_run_keeps_a_live_one_and_counts_what_it_cannot_verify() {
         let dir = tempfile::tempdir().unwrap();
-        let now = SystemTime::now();
-        let name = |age: Duration| {
-            let t = (now - age).duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            exe(&format!("heavy-1-{t:x}"))
-        };
-        let old = name(Duration::from_secs(8 * 24 * 3600));
-        let young = name(Duration::from_secs(6 * 24 * 3600));
-        for n in [old.as_str(), young.as_str(), "notes.txt", "x-1-zz"] {
+        let dead = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60));
+        // Made after this process started, as a hold is.
+        let live = hold_name("throttle", std::process::id(), Duration::ZERO);
+        // The pid of this process, but a hold made before this process started: the pid was handed on, so that run is gone.
+        let handed_on = hold_name("heavy", std::process::id(), Duration::from_secs(40 * 365 * 24 * 3600));
+        let garbled = [
+            "notes.txt",
+            "x-1-zz",
+            "paddock-dev-abc-1f",
+            "-1-1f",
+            "heavy-1",
+            exe("paddock-dev-x-y").as_str(),
+        ]
+        .map(String::from);
+        for n in [&dead, &live, &handed_on].into_iter().chain(garbled.iter()) {
             std::fs::write(dir.path().join(n), "").unwrap();
         }
-        sweep(dir.path(), now);
-        assert!(!dir.path().join(&old).exists(), "a hold of a run that died a week ago goes");
-        for n in [young.as_str(), "notes.txt", "x-1-zz"] {
+        let r = sweep_holds(dir.path());
+        assert_eq!(
+            r,
+            SweepReport {
+                removed: 2,
+                live: 1,
+                unverified: garbled.len()
+            },
+            "{r:?}"
+        );
+        assert!(!dir.path().join(&dead).exists(), "the hold of a dead run goes");
+        assert!(
+            !dir.path().join(&handed_on).exists(),
+            "a pid that now names a later process is not the run that held"
+        );
+        assert!(dir.path().join(&live).exists(), "the hold of a run that is there stays");
+        for n in &garbled {
             assert!(dir.path().join(n).exists(), "{n} stays");
         }
+    }
+
+    /// A process table that cannot be read says `Unknown`: the hold stays and is counted, never removed.
+    #[test]
+    fn a_hold_whose_run_cannot_be_checked_stays_and_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60));
+        std::fs::write(dir.path().join(&name), "").unwrap();
+        let r = sweep_with(dir.path(), &|_, _| paddock_proc::Presence::Unknown);
+        assert_eq!(
+            r,
+            SweepReport {
+                removed: 0,
+                live: 0,
+                unverified: 1
+            }
+        );
+        assert!(dir.path().join(&name).exists());
     }
 
     #[test]

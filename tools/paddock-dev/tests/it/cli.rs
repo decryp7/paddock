@@ -150,3 +150,38 @@ fn a_trial_with_bad_arguments_is_refused_before_anything_is_cloned_or_pushed() {
         "a clone was made before the arguments were checked"
     );
 }
+
+/// `self sweep-holds` removes the holds of runs that are gone and answers in one line (the line `./dev`'s prune reads).
+#[test]
+fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in_one_line() {
+    let home = tempfile::tempdir().unwrap();
+    let held = home.path().join("held");
+    std::fs::create_dir_all(&held).unwrap();
+    let dead = {
+        let mut child = paddock_proc::command("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let stale = held.join(format!("paddock-dev-{dead}-{nanos:x}"));
+    let own = held.join(format!("throttle-{}-{nanos:x}", std::process::id()));
+    for f in [&stale, &own, &held.join("notes.txt")] {
+        std::fs::write(f, "").unwrap();
+    }
+    let mut cmd = crate::dev_bin::command();
+    cmd.args(["self", "sweep-holds"]).env("PADDOCK_DEV_HOME", home.path());
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "swept 1 1\n",
+        "one line: removed 1, unverified 1"
+    );
+    assert!(!stale.exists(), "the dead run's hold is gone");
+    assert!(own.exists(), "a live run's hold stays (the test's own process)");
+    assert!(held.join("notes.txt").exists(), "an unreadable name stays");
+}
