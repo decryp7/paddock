@@ -1,6 +1,6 @@
 # NEW-watcher-tests. A file-watcher test asserts what the watch promises: the logic on the fake source, the OS watch in one smoke test per OS in a quiet lane
 
-- Status: **Proposed** 2026-11-30; every decision below is **Proposed: coordinator** until the user approves it. Written for the user's decision
+- Status: **Accepted** 2026-11-30 for D1 to D5 (the user, in chat; D1 option C with B as the fallback, D2 the rule "logic on fakes, one real-OS smoke test per adapter that checks only what the product promises", D3 the 30 s limit stays as a hang detector, D4 notify 9 on its own branch, D5 the fseventsd note to another agent). Written for the user's decision
   of 2026-11-30 (in chat): draft a redesign ADR (ER-21, ER-37) for the recurring class "macOS file-watcher tests time out under load". The
   number is assigned when it lands (AGENTS.md, the `NEW-` rule).
 - Date: 2026-11-30
@@ -153,16 +153,16 @@ items with their own decisions.
 
 ## Decision
 
-- **D1 (Proposed: coordinator): option C.** Fallback: B, if the quiet lane (WP-3) cannot be had without new CI machinery.
-- **D2 (Proposed: coordinator):** the rule for every future watcher test, in the paddock-watch crate docs and the testing guide: logic tests use
+- **D1 (Accepted: user, 2026-11-30, in chat): option C.** Fallback: B, if the quiet lane (WP-3) cannot be had without new CI machinery.
+- **D2 (Accepted: user, 2026-11-30, in chat):** the rule for every future watcher test, in the paddock-watch crate docs and the testing guide: logic tests use
   `FakeSource` (or the app's fake factory); a real-OS test is a smoke test of the adapter only, in paddock-watch, asserts the product promise
   (a change is seen while the stream is alive) and never one event within a time, and touches only the path under test while it waits.
-- **D3 (Proposed: coordinator):** the hang guard of the smoke test is a hang detector set from the measured cost: 6.0 s at most on a
+- **D3 (Accepted: user, 2026-11-30, in chat):** the hang guard of the smoke test is a hang detector set from the measured cost: 6.0 s at most on a
   saturated fseventsd (benchmarks.md), 30 s stays (5x) with a `# waiver:`-style reason next to it; nextest's `slow-timeout` for the group
   is the ADR 0121 class budget, not raised. Rewriting continues every 250 ms (`PROBE_EVERY`), so a stream that is alive but lossy passes and
   a dead one fails within 30 s.
-- **D4 (Proposed: coordinator):** F (notify 9) as its own branch, in the next train that has room; it is the product fix for cause 2.
-- **D5 (Proposed: coordinator):** G as a research note for the user; restarting fseventsd stays the user's call (ER-14: agents never restart
+- **D4 (Accepted: user, 2026-11-30, in chat):** F (notify 9) as its own branch, in the next train that has room; it is the product fix for cause 2.
+- **D5 (Accepted: user, 2026-11-30, in chat):** G as a research note for the user; restarting fseventsd stays the user's call (ER-14: agents never restart
   shared infrastructure).
 
 ## What it removes
@@ -190,6 +190,11 @@ items with their own decisions.
   `crates/paddock-watch/tests/it/native.rs` or the `notify` entry of a lockfile; the nightly's macOS, Linux and Windows crate legs run it
   (ER-52). Test: the planner's golden for a change to `native.rs` selects the group, one for an unrelated crate does not; positive control:
   deleting the selection rule makes the first golden fail.
+  **As built (feat/watcher-tests-c, 2026-11-30, user decision D1 option C):** no new selection rule. The group `os-watch` and the `os_watch_` override are in the
+  default profile of `crates/.config/nextest.toml` (so `ci` and the push gate inherit them), checked by `conformance/test/nextest-os-watch.test.mjs` with a positive
+  control. The planner already reaches paddock-watch's test target through the graph (`./dev plan <base> --explain`: a change to `native.rs`, to a package it depends on or to
+  the `notify` lock entry); a package that only depends on paddock-watch (packs, Debrief) does not reach it, and a full run (main, a tag, the nightly with `os_full`) runs
+  every OS. The Linux and Windows legs of the nightly run the same two tests. WP-1, WP-2 and the rule (docs/rules.md NEW-watcher-tests, docs/lessons.md) are in the same branch.
 - **WP-4 (0.5 to 1 d, implementer), D4:** notify 9 in `crates/` and Debrief; a test that a notify 9 `Event` with `need_rescan()` maps to
   `Change::Rescan` (exists for 8.2: `rescan::notify_results::*`, kept green); regenerate the notices.
 - **WP-5 (0.5 d, researcher), D5:** the fseventsd research note, read-only on the host.

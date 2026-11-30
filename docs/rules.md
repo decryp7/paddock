@@ -605,3 +605,15 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     (report-only until its first green run, ER-41; `./dev conformance --only C174`). A test about the build itself says why in its own
     comment and keeps its builder. *Why:* the `ci_runs` fixtures started 14 to 17 gits in every test, 45 ms each on the Windows runner:
     710 s of train n's Windows job (docs/benchmarks.md, "Git fixture repositories of the ci_runs tests").
+
+## File-watcher tests (user decision, 2026-11-30)
+NEW-watcher-tests. **A test of a file watch puts its logic on the fake source and keeps one real-OS smoke test per adapter, which checks only what the
+    product promises** (user, 2026-11-30, in chat; ADR NEW-watcher-tests D2; ER-12, ER-28, ER-33). Debounce, rescan, resync, settle and every
+    action run on `paddock_watch::FakeSource` (or an app's fake factory). A real-OS test lives only in `crates/paddock-watch/tests/it/native.rs`,
+    one per adapter, named `os_watch_*` (one thread at a time in nextest's `os-watch` group), asserts that **a change is seen while the stream is
+    alive**, never that one event arrives within a time, and touches only the path under test while it waits: it rewrites that path every
+    250 ms until the action has seen it. Its limit (30 s) is a hang detector set from the measured cost, and its failure message carries the
+    host's watch-daemon state (fseventsd's CPU, memory and uptime on macOS). A real-folder test in another crate is a finding; a new wait
+    helper has a positive control that hides the signal and goes red. *Why:* FSEvents is advisory, coalesced and lossy and one saturated fseventsd
+    delays every client; five instances in nine days (runs 8389, 8466, 9011, 9539 and train ap's member gate) came from tests that waited for one event.
+    Status: in force; the two tests of the 2026-11-21 lesson are replaced by this one.
