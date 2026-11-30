@@ -87,7 +87,7 @@ mod tests {
             &cwd
         ));
         assert!(
-            !inside_home("../d7", &home, &cwd),
+            !inside_home("../beside", &home, &cwd),
             "a relative folder beside the home"
         );
     }

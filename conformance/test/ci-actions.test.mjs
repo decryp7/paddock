@@ -2096,7 +2096,7 @@ test('build-jobs gives each runner class its share of the host, never the agents
   assert.equal(jobsOf(buildJobs({ ...WINDOWS, PADDOCK_CI_CORES: '2', PADDOCK_CI_JOBS_PER_HOST: '4' })), '1', 'never below one');
 });
 
-test('build-jobs gives Linux d-gtr9\'s layout (6 jobs on 30 cores) and names a host with other cores', () => {
+test('build-jobs gives the Linux layout (6 jobs on 30 cores) and names a host with other cores', () => {
   // d-gtr9 since 2026-11-20: 30 CPUs, 64 GiB, runner capacity 6: min(30 / 6, (65536 - 2048) / (6 x 1536)) = 5, 5 test threads
   // (docs/benchmarks.md, "CI job cost, step by step": without a share the jobs ran 1.2 to 1.7 times slower).
   const r = buildJobs(LINUX);

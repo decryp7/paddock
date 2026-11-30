@@ -193,7 +193,7 @@ pub const DECLARED: &[Decl] = &[
     d("PADDOCK_SCCACHE_RELEASES", Text, TestOnly, None, "The download base for sccache, so a test never reaches the network."),
     d("PADDOCK_SCCACHE_S3_ACCESS_KEY_ID", Sec, Sc, None, "The compile cache's S3 access key id."),
     d("PADDOCK_SCCACHE_S3_BUCKET", Text, Repository, Some("sccache-paddock"), "The compile cache's S3 bucket."),
-    d("PADDOCK_SCCACHE_S3_ENDPOINT", Endpoint, Repository, Some("172.16.1.220:15000"), "The S3 store's endpoint: http://host:port."),
+    d("PADDOCK_SCCACHE_S3_ENDPOINT", Endpoint, Repository, None, "The S3 store's endpoint: http://host:port (no default: the repository variable in CI, a line of the machine's key file elsewhere; ER-62)."),
     d("PADDOCK_SCCACHE_S3_PREFIX", Text, Machine, None, "The key prefix of the local server's S3 level (default: CI's for the same OS and arch)."),
     d("PADDOCK_SCCACHE_S3_REGION", Text, Repository, Some("auto"), "The S3 region the test cache signs requests for."),
     d("PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY", Sec, Sc, None, "The compile cache's S3 secret access key."),

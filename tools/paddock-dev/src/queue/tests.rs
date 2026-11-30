@@ -780,8 +780,8 @@ fn a_busy_runner_means_no_dispatch_and_the_next_tick_looks_again() {
     let mut w = World::new();
     w.approved(1, "crates/x/new.rs", &["x"]);
     w.tick();
-    w.ci.busy = Some("run 7959 on d7-mac-mini".into());
-    assert_eq!(w.tick(), Tick::RunnerBusy("run 7959 on d7-mac-mini".into()));
+    w.ci.busy = Some("run 7959 on runner-a".into());
+    assert_eq!(w.tick(), Tick::RunnerBusy("run 7959 on runner-a".into()));
     assert!(w.ci.dispatched.is_empty());
     w.ci.busy = None;
     assert!(matches!(w.tick(), Tick::Dispatched { .. }));
