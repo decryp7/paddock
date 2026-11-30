@@ -257,13 +257,13 @@ impl Touched {
         };
         // `gradePackages`: the changed packages without the crates whose only change is manifest metadata (cargo ignores it); a plan
         // without it (an older recording) is read as `packages`.
-        let packages = plan
-            .get("gradePackages")
-            .filter(|v| v.is_object())
-            .unwrap_or(&plan["packages"])
-            .as_object()
-            .map(|o| o.iter().map(|(w, l)| (w.clone(), strings(l))).collect())
-            .unwrap_or_default();
+        let packages = match plan.get("gradePackages").filter(|v| v.is_object()) {
+            Some(grade) => grade
+                .as_object()
+                .map(|o| o.iter().map(|(w, l)| (w.clone(), strings(l))).collect())
+                .unwrap_or_default(),
+            None => crate::plan::recorded_packages(plan).unwrap_or_default(),
+        };
         Touched {
             flags,
             apps: strings(&plan["apps"]),

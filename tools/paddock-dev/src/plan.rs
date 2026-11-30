@@ -292,9 +292,254 @@ pub fn planned_each(root: &Path, history: &dyn History, graph: &RepoGraph, files
         .collect())
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The one reader of the Cargo workspaces a plan reaches.
+
+/// What a plan reaches of one Cargo workspace: every package, or the named ones. An enum so that "all" and "none" cannot be confused
+/// (the graph planner's empty `packages` list was read as "no workspace" twice, ER-21).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Members {
+    /// Every package of the workspace: nothing narrows it.
+    All,
+    /// These packages. Empty only for a graded `all` plan whose changed code reaches none of this workspace (nothing to test).
+    Named(BTreeSet<String>),
+}
+
+impl Members {
+    /// What both reach: `All` with `All` is `All`, `All` with `Named` the named ones.
+    pub fn intersect(&self, other: &Members) -> Members {
+        match (self, other) {
+            (Members::All, o) | (o, Members::All) => o.clone(),
+            (Members::Named(a), Members::Named(b)) => Members::Named(a.intersection(b).cloned().collect()),
+        }
+    }
+
+    /// The names, or `None` for every package.
+    pub fn names(&self) -> Option<&BTreeSet<String>> {
+        match self {
+            Members::All => None,
+            Members::Named(n) => Some(n),
+        }
+    }
+
+    /// Nothing at all (a named list with no name).
+    pub fn is_none(&self) -> bool {
+        matches!(self, Members::Named(n) if n.is_empty())
+    }
+}
+
+/// The Cargo workspaces a plan reaches ([`reached_workspaces`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReachedWorkspaces {
+    /// Whether the plan carries a per-workspace package list at all; one without says nothing of the reach (not measured, ER-33).
+    pub listed: bool,
+    /// The plan reaches everything for a reason that can alter a test: every workspace is reached in full, named or not.
+    pub everything: bool,
+    named: BTreeMap<String, Members>,
+}
+
+impl ReachedWorkspaces {
+    /// The workspaces the plan names, in order.
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.named.keys()
+    }
+
+    /// What the plan reaches of `workspace`; `None`: nothing.
+    pub fn members(&self, workspace: &str) -> Option<Members> {
+        match self.named.get(workspace) {
+            Some(m) => Some(m.clone()),
+            None if self.everything => Some(Members::All),
+            None => None,
+        }
+    }
+
+    /// The package names the plan reaches in `workspace`; `None` for every package or no reach (nothing narrows it).
+    pub fn narrowed_names(&self, workspace: &str) -> Option<BTreeSet<String>> {
+        self.members(workspace).and_then(|m| m.names().cloned())
+    }
+}
+
+fn string_set(v: &Value) -> BTreeSet<String> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// The `packages` of an older recording, read as written (a replay of a plan the graph planner did not make).
+pub fn recorded_packages(plan: &Value) -> Option<BTreeMap<String, BTreeSet<String>>> {
+    plan["packages"]
+        .as_object()
+        .map(|o| o.iter().map(|(ws, l)| (ws.clone(), string_set(l))).collect())
+}
+
+/// The Cargo workspaces `plan` reaches and the packages of each: the one reader of the plan's package lists (ER-21, twice: readers took
+/// the graph's `"packages": {}` for a change to a crate's test files only to mean "no workspace", first in the push gate's format and
+/// Clippy rows, then in the `overlap-tests` row; `no_source_file_reads_the_plans_packages_outside_the_accessor` keeps every other reader
+/// off the field). It reads the plan alone, never the changed files:
+/// - a plan that reaches everything reaches each workspace in full, unless every project it names is graded (`packageGraded`): then
+///   the `gradePackages` of each workspace, the dependents of the changed crates' code;
+/// - otherwise the `packages` of each workspace together with the packages of the test targets the change reaches
+///   (`graph.<project>.targetPackages`: a test-only change names no package of its own); a workspace named with none is reached in full.
+pub fn reached_workspaces(plan: &Value) -> ReachedWorkspaces {
+    let recorded = recorded_packages(plan);
+    let mut out = ReachedWorkspaces {
+        listed: recorded.is_some(),
+        ..Default::default()
+    };
+    let recorded = recorded.unwrap_or_default();
+    let all = plan["all"].as_bool().unwrap_or(false);
+    let graded: BTreeSet<String> = string_set(&plan["packageGraded"]);
+    let graded_everywhere = !recorded.is_empty() && recorded.keys().all(|ws| project_of_dir(ws).is_some_and(|p| graded.contains(&p)));
+    if all && graded_everywhere {
+        let grade = plan["gradePackages"].as_object();
+        let by = |ws: &str| grade.and_then(|g| g.get(ws)).map(string_set).unwrap_or_default();
+        for ws in recorded.keys().chain(grade.into_iter().flat_map(|g| g.keys())) {
+            out.named.insert(ws.clone(), Members::Named(by(ws)));
+        }
+    } else if all {
+        out.everything = true;
+        out.named = recorded.into_keys().map(|ws| (ws, Members::All)).collect();
+    } else {
+        for (ws, names) in recorded {
+            out.named
+                .insert(ws, if names.is_empty() { Members::All } else { Members::Named(names) });
+        }
+        let records = plan["graph"].as_object().into_iter().flatten();
+        for (ws, names) in records.filter_map(|(_, d)| d["targetPackages"].as_object()).flatten() {
+            if let Members::Named(set) = out.named.entry(ws.clone()).or_insert_with(|| Members::Named(BTreeSet::new())) {
+                set.extend(string_set(names));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(names: &[&str]) -> Members {
+        Members::Named(names.iter().map(|n| n.to_string()).collect())
+    }
+
+    /// A change to a crate's test files only: `packages` is empty, the reached test target's package is in the graph record.
+    #[test]
+    fn a_test_only_change_reaches_the_package_of_its_test_target() {
+        let plan =
+            json!({"all": false, "crates": true, "packages": {}, "graph": {"crates": {"targetPackages": {"crates": ["paddock-a"]}}}});
+        let r = reached_workspaces(&plan);
+        assert_eq!(r.members("crates"), Some(named(&["paddock-a"])));
+        assert_eq!((r.listed, r.everything), (true, false));
+        // Positive control: the same plan without the record reaches no workspace (the instance the accessor exists for).
+        assert_eq!(reached_workspaces(&json!({"all": false, "packages": {}})).members("crates"), None);
+    }
+
+    /// A code change names its packages; a test target of the same workspace adds its own.
+    #[test]
+    fn a_code_change_reaches_its_packages_and_the_test_targets_add_theirs() {
+        let plan = json!({"all": false, "packages": {"crates": ["paddock-a"]},
+                          "graph": {"crates": {"targetPackages": {"crates": ["paddock-b"]}}}});
+        assert_eq!(
+            reached_workspaces(&plan).members("crates"),
+            Some(named(&["paddock-a", "paddock-b"]))
+        );
+        // A workspace named with no package is reached in full, never as "none".
+        let whole = reached_workspaces(&json!({"all": false, "packages": {"crates": []}}));
+        assert_eq!(whole.members("crates"), Some(Members::All));
+    }
+
+    /// A whole plan reaches every workspace in full; a graded one reaches the dependents of the changed code only.
+    #[test]
+    fn a_whole_plan_reaches_everything_and_a_graded_one_the_grade_packages() {
+        let all = reached_workspaces(&json!({"all": true, "packages": {"crates": ["paddock-a"]}}));
+        assert_eq!(
+            (all.everything, all.members("crates"), all.members("apps/x")),
+            (true, Some(Members::All), Some(Members::All))
+        );
+        let graded = reached_workspaces(&json!({"all": true, "packages": {"crates": ["paddock-a", "paddock-b"]},
+                                                "packageGraded": ["crates"], "gradePackages": {"crates": ["paddock-a"]}}));
+        assert_eq!((graded.everything, graded.members("crates")), (false, Some(named(&["paddock-a"]))));
+        let none = reached_workspaces(
+            &json!({"all": true, "packages": {"crates": ["paddock-a"]}, "packageGraded": ["crates"], "gradePackages": {}}),
+        );
+        assert!(none.members("crates").is_some_and(|m| m.is_none()), "named, with nothing to test");
+    }
+
+    /// An untouched workspace is not reached, and a plan without a package list says it is not listed (not measured, ER-33).
+    #[test]
+    fn an_untouched_workspace_is_not_reached_and_a_plan_without_a_list_is_not_listed() {
+        let r = reached_workspaces(&json!({"all": false, "packages": {"crates": ["paddock-a"]}}));
+        assert_eq!((r.members("apps/x"), r.narrowed_names("apps/x")), (None, None));
+        assert_eq!(r.narrowed_names("crates"), Some(["paddock-a".to_string()].into()));
+        assert!(!reached_workspaces(&json!({})).listed);
+    }
+
+    /// `All` meets `Named` as the named ones; `Named` meets `Named` as the common ones.
+    #[test]
+    fn members_intersect_as_sets_with_all_as_the_identity() {
+        assert_eq!(Members::All.intersect(&Members::All), Members::All);
+        assert_eq!(Members::All.intersect(&named(&["a"])), named(&["a"]));
+        assert_eq!(named(&["a"]).intersect(&Members::All), named(&["a"]));
+        assert_eq!(named(&["a", "b"]).intersect(&named(&["b", "c"])), named(&["b"]));
+        assert!(named(&["a"]).intersect(&named(&["b"])).is_none());
+    }
+
+    /// The lines of `text` that read a plan's package list directly (`plan["packages"]`, `plan.get("packages")`, `plan_json[..]`), with
+    /// their 1-based numbers: only [`reached_workspaces`] and [`recorded_packages`] may (ER-21, twice). A plan being built (`out[..]`)
+    /// and another file's `packages` (cargo metadata, a lockfile) are not plans and are not named.
+    fn plan_packages_reads(text: &str) -> Vec<usize> {
+        let re = Regex::new(r#"\bplan\w*(\[|\.get\()\s*"packages""#).unwrap();
+        text.lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim_start().starts_with("//") && re.is_match(l))
+            .map(|(i, _)| i + 1)
+            .collect()
+    }
+
+    /// Positive control (ER-33): the scan sees each form of the read and ignores a comment, a build and a metadata read.
+    #[test]
+    fn the_scan_finds_a_direct_read_of_the_plans_packages_and_nothing_else() {
+        let sample = concat!(
+            "let a = plan[\"packages\"][ws].as_array();\n",
+            "let b = &plan.get(\"packages\");\n",
+            "let c = plan_json[\"packages\"];\n",
+            "// plan[\"packages\"]\n",
+            "out[\"packages\"] = json!({});\n",
+            "let d = meta[\"packages\"].as_array();\n",
+            "let e = lock[\"packages\"][&place];\n",
+        );
+        assert_eq!(plan_packages_reads(sample), [1, 2, 3]);
+    }
+
+    /// Every source file but this one reads the plan's package lists through [`reached_workspaces`]: the class is a reader that takes an
+    /// empty list for "no Cargo workspace" (the push gate's rows, then the overlap row).
+    #[test]
+    fn no_source_file_reads_the_plans_packages_outside_the_accessor() {
+        fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    rust_files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        assert!(files.len() > 50, "the scan read {} files: wrong folder?", files.len());
+        let mut bad = Vec::new();
+        for f in files.iter().filter(|f| !f.ends_with("plan.rs")) {
+            for n in plan_packages_reads(&std::fs::read_to_string(f).unwrap()) {
+                bad.push(format!("{}:{n}", f.strip_prefix(&src).unwrap().display()));
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "read the plan's packages with `plan::reached_workspaces`, never `plan[\"packages\"]`: {bad:?}"
+        );
+    }
 
     #[test]
     fn a_graph_root_over_the_limit_is_refused_and_a_short_verbatim_one_is_plain() {
