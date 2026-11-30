@@ -167,9 +167,12 @@ fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let stale = held.join(format!("paddock-dev-{dead}-{nanos:x}"));
-    let own = held.join(format!("throttle-{}-{nanos:x}", std::process::id()));
-    for f in [&stale, &own, &held.join("notes.txt")] {
+    let ns = paddock_dev::tool_cache::own_namespace();
+    let stale = held.join(format!("paddock-dev-{dead}-{nanos:x}.{ns}"));
+    let own = held.join(format!("throttle-{}-{nanos:x}.{ns}", std::process::id()));
+    // A dead pid of another namespace, young: kept, counted apart.
+    let foreign = held.join(format!("paddock-dev-{dead}-{nanos:x}.{ns}f"));
+    for f in [&stale, &own, &foreign, &held.join("notes.txt")] {
         std::fs::write(f, "").unwrap();
     }
     let mut cmd = crate::dev_bin::command();
@@ -182,6 +185,7 @@ fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in
         "one line: removed 1, unverified 1"
     );
     assert!(!stale.exists(), "the dead run's hold is gone");
+    assert!(foreign.exists(), "a young hold of another namespace stays");
     assert!(own.exists(), "a live run's hold stays (the test's own process)");
     assert!(held.join("notes.txt").exists(), "an unreadable name stays");
 }

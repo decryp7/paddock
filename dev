@@ -673,7 +673,7 @@ restart_or_fail() {
 #    and every hit touches its entry;
 #  - an entry a run holds is never removed: a hold is a hard link under `$home/held/` (tool_cache::hold), so a file with more
 #    than one link is in use (2026-11-14: the throttle vanished in the middle of a train-10 `gen check`). A hold of a run that is gone
-#    (killed, or its pid handed on) is removed first by `self sweep-holds` (pid plus start time, never by name; 2026-11-30: 588 holds
+#    (killed, or its pid handed on) is removed first by `self sweep-holds` (pid plus start time, never by name, and only for holds of this pid namespace: others go by age, a week; 2026-11-30: 588 holds
 #    since 11-25 kept 1.7 GB of tools), and ONE summary line says what was kept and removed (prune_cache prints `kept` once per kept entry
 #    on stdout, for the caller to count).
 # Only paddock-dev's own entries take their legacy build folders (`target-<hash>`) with them.
@@ -813,15 +813,17 @@ if [ -n "$stale" ] || [ ! -x "$cache/$name" ]; then
   # binary) answers something else: the sweep is then not measured, and the summary says so (never "removed 0").
   _swept=$("$cache/$name" self sweep-holds 2>/dev/null) || _swept=
   case $_swept in
-    "swept "[0-9]*" "[0-9]*) _removed=${_swept#swept }; _unverified=${_removed#* }; _removed=${_removed% *} ;;
-    *) _removed=; _unverified= ;;
+    "swept "[0-9]*" "[0-9]*" "[0-9]*)
+      _removed=${_swept#swept }; _foreign=${_removed##* }; _removed=${_removed% *}; _unverified=${_removed#* }; _removed=${_removed% *} ;;
+    *) _removed=; _unverified=; _foreign= ;;
   esac
   _kept=$(prune_cache "$home/$binroot" | wc -l | tr -d ' ')
   if [ -z "$_removed" ]; then
     [ "$_kept" -eq 0 ] || echo "dev: kept $_kept cached tools held by live runs; stale holds not swept (this cached tool has no sweep-holds)." >&2
-  elif [ "$_kept" -ne 0 ] || [ "$_removed" -ne 0 ] || [ "$_unverified" -ne 0 ]; then
+  elif [ "$_kept" -ne 0 ] || [ "$_removed" -ne 0 ] || [ "$_unverified" -ne 0 ] || [ "$_foreign" -ne 0 ]; then
     _more=
     [ "$_unverified" -eq 0 ] || _more="; $_unverified holds could not be verified and stay"
+    [ "$_foreign" -eq 0 ] || _more="$_more; $_foreign holds from other runs' namespaces kept"
     echo "dev: kept $_kept cached tools held by live runs; removed $_removed stale holds$_more." >&2
   fi
   # Build folders of compilers no longer installed go a week after their last build (each build touches its own folder). A build

@@ -1984,7 +1984,7 @@ fn many_held_tools_make_one_summary_line_with_the_sweep_counts() {
         .unwrap();
     }
     let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
-    let tool = built_tool("built", "{env:PADDOCK_DEV_HASH}").when_args(&["self", "sweep-holds"], Actions::new().stdout("swept 7 2"));
+    let tool = built_tool("built", "{env:PADDOCK_DEV_HASH}").when_args(&["self", "sweep-holds"], Actions::new().stdout("swept 7 2 3"));
     let (code, _, err) = run_wrapper_with_cargo(&f, &home, &[("RUSTC", rustc)], |c| {
         building(c, cargo_builds(BUILD_FOLDER, Actions::new(), &tool))
     });
@@ -1992,7 +1992,7 @@ fn many_held_tools_make_one_summary_line_with_the_sweep_counts() {
     let lines: Vec<&str> = err.lines().filter(|l| l.contains("cached tools held by live runs")).collect();
     assert_eq!(
         lines,
-        ["dev: kept 5 cached tools held by live runs; removed 7 stale holds; 2 holds could not be verified and stay."],
+        ["dev: kept 5 cached tools held by live runs; removed 7 stale holds; 2 holds could not be verified and stay; 3 holds from other runs' namespaces kept."],
         "{err}"
     );
     assert!(!err.contains("a run holds it"), "no line per kept tool: {err}");
