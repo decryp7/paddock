@@ -3827,6 +3827,7 @@ Question: what do the generated check lists cost (user, 2026-11-28, in chat: eac
   | 9516 | 56019 | 5 | - | 3.2 | 2.8 | 2.2 | 2.2 | 2.4 |
   | 9517 | 56042 | 5 | - | 3.8 | 3.4 | 3.0 | 2.1 | 2.2 |
   | 9531 | 56277 | 5 | - | 5.5 | 5.4 | 4.5 | 2.2 | 2.7 |
+  | 9538 (trial of the fix) | 56390 | 5 | 0 | 4.1 | 4.1 | 3.4 | 2.5 | 2.5 |
   | 9529 | 56231 | unset (16) | 15 | 19.3 | 19.0 | 17.7 | 15.0 | 12.3 |
   | 9530 | 56254 | unset (16) | 52 | TMT 60.0, then 53.4 | TMT 60.1, then 50.7 | 49.2 | 26.9 | 30.7 |
   | 9532 | 56300 | unset (16) | 38 | 22.4 | 22.1 | 21.1 | TMT 60.0, then 42.2 | 42.9 |
@@ -3836,4 +3837,5 @@ Question: what do the generated check lists cost (user, 2026-11-28, in chat: eac
   them); with 16 threads on a host that runs 3 jobs they take 12 to 60 s and two timed out at the 60 s limit. The limit is unchanged: the
   right figure is the 5-thread cost class (a few seconds, a wide margin under 60 s); the 16-thread runs were the wrong layout, not a slow
   test. The ER-48 rule that fixes it is the layout file read on every host.
-- **Not measured:** macOS (its value is only read from the trial's log); a repeat of the 16-thread runs.
+- **After the fix (trial run 9538):** the Windows `crate` and `paddock-dev` jobs set `NEXTEST_TEST_THREADS=5` and `CARGO_BUILD_JOBS=5`, the macOS jobs 3 and 3, and no job prints "fleet layout is not held"; the Windows crate job ran 4534 tests.
+- **Not measured:** a repeat of the 16-thread runs.
