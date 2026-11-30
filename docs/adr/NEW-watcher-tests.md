@@ -191,7 +191,7 @@ items with their own decisions.
   (ER-52). Test: the planner's golden for a change to `native.rs` selects the group, one for an unrelated crate does not; positive control:
   deleting the selection rule makes the first golden fail.
   **As built (feat/watcher-tests-c, 2026-11-30, user decision D1 option C):** no new selection rule. The group `os-watch` and the `os_watch_` override are in the
-  default profile of `crates/.config/nextest.toml` (so `ci` and the push gate inherit them), checked by `conformance/test/nextest-os-watch.test.mjs` with a positive
+  default profile of `crates/.config/nextest.toml` (so `ci` and the push gate inherit them), checked by `tools/paddock-dev/tests/it/os_watch_class.rs` with a positive
   control. The planner already reaches paddock-watch's test target through the graph (`./dev plan <base> --explain`: a change to `native.rs`, to a package it depends on or to
   the `notify` lock entry); a package that only depends on paddock-watch (packs, Debrief) does not reach it, and a full run (main, a tag, the nightly with `os_full`) runs
   every OS. The Linux and Windows legs of the nightly run the same two tests. WP-1, WP-2 and the rule (docs/rules.md NEW-watcher-tests, docs/lessons.md) are in the same branch.

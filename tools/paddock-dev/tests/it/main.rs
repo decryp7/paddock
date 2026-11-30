@@ -47,6 +47,7 @@ mod locks_guard;
 mod member_audits;
 mod merge_check;
 mod os_scoped;
+mod os_watch_class;
 mod packages;
 mod parity_corpus;
 mod plan_graph_ci;
