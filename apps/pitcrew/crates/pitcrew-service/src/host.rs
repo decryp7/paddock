@@ -153,3 +153,46 @@ pub fn run_foreground(data_dir: PathBuf) -> Result<(), Error> {
         None => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// A second service on a folder is refused before it builds a supervisor, so it adopts nothing and shuts nothing down; the
+    /// first stays up and a stopped one frees the folder (rule 53).
+    #[test]
+    fn a_second_host_on_a_live_folder_is_refused_before_it_runs_anything() {
+        let data = paddock_testkit::canonical_tempdir();
+        let first = Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {}).unwrap();
+        let fatal = Arc::new(AtomicBool::new(false));
+        let flag = fatal.clone();
+        let second = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
+        let reason = second.err().map(|e| e.to_string());
+        assert!(
+            reason.as_deref().is_some_and(|r| r.contains("already in use")),
+            "a live service's folder was taken: {reason:?}"
+        );
+        assert!(!fatal.load(Ordering::SeqCst), "the refused host started its server");
+        assert!(!first.finished(), "the first host was stopped");
+        first.stop();
+        let again = Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {}).unwrap();
+        again.stop();
+    }
+
+    /// Two data folders that share one socket folder (Linux's runtime folder): the second is refused too.
+    #[cfg(unix)]
+    #[test]
+    fn two_hosts_never_share_a_socket_folder() {
+        let (a, b, sock) = (
+            paddock_testkit::canonical_tempdir(),
+            paddock_testkit::canonical_tempdir(),
+            paddock_testkit::canonical_tempdir(),
+        );
+        let first = Host::start_at(a.to_path_buf(), sock.to_path_buf(), |_| {}).unwrap();
+        let second = Host::start_at(b.to_path_buf(), sock.to_path_buf(), |_| {});
+        assert!(second.err().is_some_and(|e| e.to_string().contains("already in use")));
+        first.stop();
+    }
+}

@@ -258,8 +258,10 @@ fn a_fixed_endpoint_replaces_a_stale_socket_but_nothing_else() {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        // A crashed run leaves the socket file: the next one replaces it.
-        std::mem::forget(l);
+        drop(l);
+        // A crashed run leaves the socket file (and no holder): the next one replaces it.
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        assert!(std::path::Path::new(&path).exists());
         let l = Listener::bind_fixed(&path, &access).unwrap();
         drop(l);
         assert!(!std::path::Path::new(&path).exists());
@@ -487,4 +489,104 @@ fn a_streams_credentials_are_the_os_answer() {
     let me = unsafe { libc::geteuid() };
     assert_eq!(PeerCredentials::peer_uid(&a), Some(me));
     assert_eq!(PeerCredentials::peer_uid(&b), a.peer_uid());
+}
+
+/// A second fixed bind must not take the endpoint from a live owner: the first stays reachable and the second is told it is
+/// in use (rule 53: the held lock decides, never a connect).
+#[cfg(unix)]
+#[test]
+fn a_second_fixed_bind_never_takes_the_endpoint_from_a_live_owner() {
+    let access = Access::owner_only();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let mut first = Listener::bind_fixed(&path, &access).unwrap();
+    let second = Listener::bind_fixed(&path, &access);
+    assert_eq!(
+        second.err().map(|e| e.kind()),
+        Some(io::ErrorKind::AddrInUse),
+        "a live owner's endpoint was taken"
+    );
+    let client = std::thread::spawn({
+        let path = path.clone();
+        move || std::os::unix::net::UnixStream::connect(path).map(|_| ())
+    });
+    assert!(first.accept(std::time::Duration::from_secs(5)).is_ok());
+    client.join().unwrap().unwrap();
+    // The owner going away frees the endpoint again.
+    drop(first);
+    assert!(Listener::bind_fixed(&path, &access).is_ok());
+}
+
+/// Two binds at once: exactly one wins, the other gets "in use".
+#[cfg(unix)]
+#[test]
+fn two_simultaneous_fixed_binds_have_exactly_one_winner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let run = |gate: std::sync::Arc<std::sync::Barrier>, path: String| {
+        std::thread::spawn(move || {
+            gate.wait();
+            Listener::bind_fixed(&path, &Access::owner_only())
+        })
+    };
+    let (a, b) = (run(gate.clone(), path.clone()), run(gate, path));
+    let results = [a.join().unwrap(), b.join().unwrap()];
+    let won = results.iter().filter(|r| r.is_ok()).count();
+    let busy = results
+        .iter()
+        .filter(|r| matches!(r, Err(e) if e.kind() == io::ErrorKind::AddrInUse))
+        .count();
+    assert_eq!((won, busy), (1, 1));
+}
+
+/// A server that was displaced (its socket replaced by a successor's) removes nothing when it ends.
+#[cfg(unix)]
+#[test]
+fn a_displaced_server_leaves_its_successors_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let first = Listener::bind_fixed(&path, &Access::owner_only()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let successor = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    drop(first);
+    assert!(
+        std::path::Path::new(&path).exists(),
+        "the successor's socket was unlinked"
+    );
+    drop(successor);
+}
+
+/// The owner lock is private and never followed: a symlink, a non-regular file or a file others can open refuses the bind.
+#[cfg(unix)]
+#[test]
+fn the_owner_lock_refuses_a_symlink_a_non_regular_file_and_a_loose_mode() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let access = Access::owner_only();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let lock = format!("{path}.lock");
+    let kind = |p: &str| Listener::bind_fixed(p, &access).err().map(|e| e.kind());
+    // A symlink (even to a file we own).
+    let target = dir.path().join("target");
+    std::fs::write(&target, b"").unwrap();
+    symlink(&target, &lock).unwrap();
+    assert_eq!(kind(&path), Some(io::ErrorKind::InvalidInput));
+    std::fs::remove_file(&lock).unwrap();
+    // A directory.
+    std::fs::create_dir(&lock).unwrap();
+    assert!(kind(&path).is_some());
+    std::fs::remove_dir(&lock).unwrap();
+    // A file other users can open.
+    std::fs::write(&lock, b"").unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(kind(&path), Some(io::ErrorKind::PermissionDenied));
+    // Made right, it binds; the lock file itself is 0600.
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let l = Listener::bind_fixed(&path, &access).unwrap();
+    assert_eq!(
+        std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    drop(l);
 }

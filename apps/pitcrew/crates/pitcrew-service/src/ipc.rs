@@ -450,3 +450,40 @@ mod pipe_name_tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+mod socket_owner_tests {
+    use super::{serve, SOCKET_FILE};
+    use std::time::{Duration, Instant};
+
+    /// Connects once the service listens (it announces nothing): bounded polling on the condition.
+    async fn connect_when_listening(path: &std::path::Path) -> tokio::net::UnixStream {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            match tokio::net::UnixStream::connect(path).await {
+                Ok(s) => return s,
+                Err(e) => {
+                    assert!(Instant::now() < deadline, "the service did not listen: {e}");
+                    tokio::task::yield_now().await;
+                }
+            }
+        }
+    }
+
+    /// `serve` called twice on one folder must not unlink a live service's socket (rule 53). Reproduction: today the second
+    /// bind replaces it.
+    #[tokio::test]
+    async fn a_second_serve_never_takes_the_socket_from_a_live_one() {
+        let dir = paddock_testkit::canonical_tempdir();
+        let path = dir.join(SOCKET_FILE);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let first = tokio::spawn(serve(tx.clone(), dir.to_path_buf()));
+        drop(connect_when_listening(&path).await);
+        let second = tokio::time::timeout(Duration::from_secs(5), serve(tx, dir.to_path_buf())).await;
+        assert!(
+            matches!(second, Ok(Err(_))),
+            "the second serve took a live service's socket: {second:?}"
+        );
+        first.abort();
+    }
+}
