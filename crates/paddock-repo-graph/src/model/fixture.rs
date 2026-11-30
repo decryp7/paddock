@@ -515,6 +515,7 @@ pub fn inputs() -> Inputs {
             .map(|s| s.to_string())
             .collect(),
         gate_phases: vec!["checks".to_string()],
+        plumbing: vec![".gitea/**".to_string(), "conformance/ci/**".to_string()],
         hash: Default::default(),
         prose: Prose {
             project_names: ["README*", "CHANGELOG*", "LICENSE*"]
