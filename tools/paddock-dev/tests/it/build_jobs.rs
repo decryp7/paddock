@@ -1,7 +1,7 @@
 //! `dev ci build-jobs` against `conformance/ci/build-jobs.sh`, the script it replaces (docs/plans/ci-in-rust.md, WP-1): both run
 //! on the same inputs, as the runner runs the script (`bash -e -o pipefail`), and must agree on everything that reaches the
-//! job: the exit code, what is appended to `$GITHUB_ENV`, standard output and standard error. Two spellings differ on purpose and
-//! are normalised before the comparison: the one `::notice::` that names the file to fix, and a failure's `Next step:` that the
+//! job: the exit code, what is appended to `$GITHUB_ENV`, standard output and standard error. One spelling differs on purpose and
+//! is normalised before the comparison: a failure's `Next step:` that the
 //! Rust command adds to the shell's cause (ER-27). Cases: every runner class, the runner's own variables, a split job, memory as
 //! the ceiling, wrong values, leading zeros, no core count, no GITHUB_ENV, and the probes (their order, and that no token of the
 //! job reaches them). Unix only: the Windows runner runs the real thing on every run.
@@ -63,6 +63,8 @@ impl Scratch {
             ("HOME".into(), self.dir.path().display().to_string()),
             // A secret of the job that no probe has any use for: the Rust command never passes it on.
             ("PADDOCK_DEV_TOKEN".into(), "tok-secret".into()),
+            // The tool the script asks for the class's layout (`ci fleet`, docs/ci-fleet.toml): the one reader, no second parser.
+            ("PADDOCK_DEV".into(), crate::dev_bin::PATH.into()),
         ];
         if with_env_file {
             env.push(("GITHUB_ENV".into(), self.path("github-env").display().to_string()));
@@ -112,15 +114,9 @@ impl Scratch {
     }
 }
 
-/// The shell's output as the Rust command spells it: the notice that names the file to fix, and a failure's next step.
+/// The shell's output as the Rust command spells it: a failure's next step.
 fn normalised(sh: &Result, rs: &Result) -> (Result, Result) {
-    let fix = |t: &str| {
-        t.replace(
-            "or fix build-jobs.sh if it differs",
-            "or fix the class table in ci_build_jobs.rs if it differs",
-        )
-    };
-    let sh_out = fix(&sh.stdout);
+    let sh_out = sh.stdout.clone();
     // Every `::error::` of the shell is one line; the Rust line starts with it and goes on with ` Next step: ...`.
     let rs_out = rs
         .stdout
@@ -406,5 +402,28 @@ fn on_a_windows_host_github_env_is_read_as_a_drive_path() {
         stdout.lines().filter(|l| l.starts_with("::error::")).count(),
         1,
         "one error line: {stdout}"
+    );
+}
+
+#[test]
+fn a_script_with_no_tool_to_ask_holds_no_layout_and_leaves_cargo_its_default() {
+    // ER-33: no `ci fleet` answer (a tool that fails) is "not held", never a guessed class: the same warning as the Rust command's
+    // unreadable file, the variable unset, exit 0.
+    let s = Scratch::new();
+    let mut vars = host("Linux", "30", "65536");
+    vars.push(("PADDOCK_DEV", "/bin/false"));
+    let r = s.shell(None, &vars, true);
+    assert_eq!((r.code, r.env_file.as_str()), (0, ""), "{r:?}");
+    assert!(
+        r.stdout.starts_with("::warning::build-jobs: the fleet layout is not held")
+            && r.stdout.contains("Next step: fix docs/ci-fleet.toml"),
+        "{}",
+        r.stdout
+    );
+    // Positive control: with the tool the same inputs set the variable.
+    assert!(
+        s.shell(None, &host("Linux", "30", "65536"), true)
+            .env_file
+            .starts_with("CARGO_BUILD_JOBS=5\n")
     );
 }
