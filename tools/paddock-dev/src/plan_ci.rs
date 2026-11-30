@@ -598,8 +598,7 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value]) -> String {
 // ------------------------------------------------------------------------------------------------------ command line
 
 /// The usage line printed under an argument error.
-pub const USAGE: &str =
-    "usage: dev plan <base> [<head>] | --files a,b | --all | --ci [--app <app>]  [--explain] [--compare] | --since-run <run>";
+pub const USAGE: &str = "usage: dev plan <base> [<head>] | --files a,b | --all | --ci [--app <app>]  [--explain] | --since-run <run>";
 
 /// A parsed command line of `dev plan`.
 #[derive(Debug, PartialEq)]
@@ -620,15 +619,13 @@ pub struct PlanArgs {
     pub explain: bool,
     /// `--since-run <run>`: rerun only what failed in that CI run ([`crate::plan_since`]).
     pub since_run: Option<u64>,
-    /// `--compare`: the repository model's answer beside the rule tables' (ADR 0117 §8; [`crate::repo_model::compare`]).
-    pub compare: bool,
 }
 
 /// The command line: `--ci [--app x]`, `--files a,b`, `--all`, `--explain` and up to two positional commits, base then head.
 /// Errors (the caller prints the usage and the reason) for anything incomplete, unknown or contradictory, so a typo never plans
 /// nothing.
 pub fn parse_args(args: &[String]) -> Result<PlanArgs, String> {
-    let known = ["--files", "--all", "--ci", "--app", "--explain", "--since-run", "--compare"];
+    let known = ["--files", "--all", "--ci", "--app", "--explain", "--since-run"];
     let value_of = |name: &str| -> Result<(Option<usize>, Option<String>), String> {
         let Some(i) = args.iter().position(|a| a == name) else {
             return Ok((None, None));
@@ -705,7 +702,6 @@ pub fn parse_args(args: &[String]) -> Result<PlanArgs, String> {
         app,
         explain: args.iter().any(|a| a == "--explain"),
         since_run,
-        compare: args.iter().any(|a| a == "--compare"),
     })
 }
 

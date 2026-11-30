@@ -938,6 +938,57 @@ fn a_claim_stays_fast_while_a_slow_add_runs() {
 }
 
 #[test]
+fn a_second_add_of_a_reserved_path_is_refused_while_git_lists_a_half_made_worktree() {
+    // The CI failure (run 9539, macOS): while the first add is inside `git worktree add`, git has made `.git/worktrees/<name>`
+    // but not yet its `commondir`, and `git worktree list` (the nesting check) fails on it with exit 1. The same path is already
+    // reserved, so the second add must say "being made" (exit 4) before it lists anything. Git's own docs say nothing of
+    // concurrent adds (git-worktree(1)); the half-made admin folder is made by `add_worktree` in builtin/worktree.c.
+    let fx = Fixture::new();
+    let (path_env, reached) = fx.fake_slow_add("half");
+    let slow = fx
+        .cmd(
+            &fx.primary,
+            &[
+                "worktree",
+                "add",
+                "half",
+                "--base",
+                "origin/main",
+                "--owner",
+                "a:b",
+                "--agent",
+                "agent-S",
+            ],
+        )
+        .path_first(&path_env)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    fx.wait_inside_add(&reached);
+    let admin = fx.primary.join(".git/worktrees/half-made");
+    std::fs::create_dir_all(&admin).unwrap();
+    std::fs::write(admin.join("gitdir"), format!("{}\n", fx.path("half-made").join(".git").display())).unwrap();
+    // A folder where git expects the `commondir` file makes the read fail the same way (fatal, exit 1) without a timing window.
+    std::fs::create_dir_all(admin.join("commondir")).unwrap();
+    let dup = fx.dev(&[
+        "worktree",
+        "add",
+        "half",
+        "--base",
+        "origin/main",
+        "--owner",
+        "a:b",
+        "--agent",
+        "agent-T",
+    ]);
+    std::fs::remove_dir_all(&admin).unwrap();
+    assert_eq!(dup.code, 4, "{} {}", dup.json, dup.err);
+    assert!(dup.err.contains("being made"), "{}", dup.err);
+    assert!(slow.wait_with_output().unwrap().status.success());
+}
+
+#[test]
 fn a_failed_add_removes_its_reservation() {
     let fx = Fixture::new();
     assert_eq!(add_branch(&fx, "other", "taken", &[]).code, 0);

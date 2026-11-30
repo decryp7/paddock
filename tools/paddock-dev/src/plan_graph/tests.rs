@@ -9,7 +9,7 @@ use crate::repo_model::code::TestDecl;
 use crate::repo_model::decl::{ProjectDecl, Smoke};
 use paddock_repo_graph::Graph;
 use paddock_repo_graph::model::nodes::Model;
-use paddock_repo_graph::model::{NodeReach, Reach};
+use paddock_repo_graph::model::{Alters, NodeReach, Reach};
 
 fn app_contract() -> Value {
     json!({"dir": "apps/x", "cargo": "app/src-tauri", "os": ["ubuntu-latest", "macos-latest"],
@@ -78,15 +78,12 @@ fn hit(reach: Reach, rust: bool, ui: bool) -> NodeReach {
         rust,
         ui,
         why: vec!["a reason".into()],
+        alters: Some(Alters::Yes),
     }
 }
 
 fn lint() -> Vec<String> {
     vec!["fmt".into(), "lint".into()]
-}
-
-fn rules() -> Value {
-    json!({"docs": false})
 }
 
 fn legs_of(plan: &Value, g: &RepoGraph) -> Vec<Value> {
@@ -112,7 +109,7 @@ fn a_plumbing_change_plans_the_smoke_set_only() {
     let mut r = Reached::default();
     r.nodes.insert("app:x".into(), hit(Reach::Plumbing, true, true));
     let (g, w) = (graph(), world());
-    let p = plan(&rules(), &r, &w, &g, &root(), &lint());
+    let p = plan(&r, &w, &g, &root(), &lint());
     assert_eq!(p["apps"], json!(["x"]));
     assert_eq!(p["graph"]["app:x"]["modes"], json!(["smoke"]));
     let legs = legs_of(&p, &g);
@@ -137,7 +134,7 @@ fn a_plumbing_change_plans_the_smoke_set_only() {
     // Control: without a declared smoke set the same reach runs the app in full.
     let mut w2 = world();
     w2.smoke.clear();
-    let p2 = plan(&rules(), &r, &w2, &g, &root(), &lint());
+    let p2 = plan(&r, &w2, &g, &root(), &lint());
     assert!(p2["graph"].get("app:x").is_none() && p2["apps"] == json!(["x"]));
 }
 
@@ -158,7 +155,7 @@ fn a_test_only_change_passes_only_the_affected_targets_and_spec_files() {
         .into(),
     );
     let (g, w) = (graph(), world());
-    let p = plan(&rules(), &r, &w, &g, &root(), &lint());
+    let p = plan(&r, &w, &g, &root(), &lint());
     let d = &p["graph"]["app:x"];
     assert_eq!(d["modes"], json!(["affected"]));
     assert_eq!(d["nextest"], "binary_id(=x-core::it)");
@@ -191,7 +188,7 @@ fn a_test_only_change_passes_only_the_affected_targets_and_spec_files() {
     assert_eq!(legs[0]["checks"], "", "the checks phase has no affected file");
     // Control: a reached target in a package with OS-specific code keeps the host leg.
     r.targets.get_mut("app:x").unwrap().insert("nextest:x-host".into());
-    let p = plan(&rules(), &r, &w, &g, &root(), &lint());
+    let p = plan(&r, &w, &g, &root(), &lint());
     assert!(legs_of(&p, &g).iter().any(|l| l["os"] == "macos-latest"));
     assert_eq!(partial_projects(&p).1, BTreeSet::from(["app:x".to_string()]));
 }
@@ -203,7 +200,7 @@ fn a_foundation_change_plans_no_app_and_an_app_change_plans_it_in_full() {
     r.nodes.insert("conformance".into(), hit(Reach::Code, true, true));
     r.nodes.insert("docs".into(), hit(Reach::Docs, false, false));
     let (g, w) = (graph(), world());
-    let p = plan(&rules(), &r, &w, &g, &root(), &lint());
+    let p = plan(&r, &w, &g, &root(), &lint());
     assert_eq!(p["apps"], json!([]));
     assert_eq!(
         (p["paddockDev"].as_bool(), p["crates"].as_bool(), p["ui"].as_bool()),
@@ -212,7 +209,7 @@ fn a_foundation_change_plans_no_app_and_an_app_change_plans_it_in_full() {
     assert!(legs_of(&p, &g).is_empty(), "no app leg");
     // An app's code: that app in full, its halves as reached; the other app does not run.
     r.nodes.insert("app:x".into(), hit(Reach::Code, true, false));
-    let p = plan(&rules(), &r, &w, &g, &root(), &lint());
+    let p = plan(&r, &w, &g, &root(), &lint());
     assert_eq!((p["apps"].clone(), p["kinds"]["x"].clone()), (json!(["x"]), json!(["rust"])));
     assert!(p["graph"].get("app:x").is_none(), "full: not narrowed");
     let legs = legs_of(&p, &g);
@@ -231,7 +228,7 @@ fn an_unowned_file_plans_everything_in_full() {
         r.nodes.insert(id.into(), NodeReach::full("fail closed"));
     }
     let (g, w) = (graph(), world());
-    let p = plan(&rules(), &r, &w, &g, &root(), &lint());
+    let p = plan(&r, &w, &g, &root(), &lint());
     assert_eq!(p["all"], true);
     assert_eq!(p["apps"], json!(["x", "y"]));
     assert!(p["graph"].as_object().unwrap().is_empty(), "nothing narrowed");
@@ -294,7 +291,7 @@ fn a_test_only_change_keeps_the_lint_and_format_phases() {
     let mut r = Reached::default();
     r.nodes.insert("crates".into(), hit(Reach::Test, true, false));
     r.targets.insert("crates".into(), ["nextest:paddock-proc".to_string()].into());
-    let p = plan(&rules(), &r, &w, &g, &root(), &lint());
+    let p = plan(&r, &w, &g, &root(), &lint());
     assert_eq!(
         p["graph"]["crates"]["narrow"]["phases"],
         json!(["fmt"]),
@@ -302,7 +299,7 @@ fn a_test_only_change_keeps_the_lint_and_format_phases() {
         p["graph"]
     );
     // Control: without declared lint phases nothing of them is kept.
-    let p = plan(&rules(), &r, &w, &g, &root(), &[]);
+    let p = plan(&r, &w, &g, &root(), &[]);
     assert_eq!(p["graph"]["crates"]["narrow"]["phases"], json!([]));
 }
 
@@ -342,7 +339,7 @@ fn the_escape_record_names_what_the_graph_runs_not_the_rule_tables() {
     r.nodes.insert("app:x".into(), hit(Reach::Test, true, true));
     r.targets.insert("app:x".into(), ["nextest:x-core::it".to_string()].into());
     let (g, w) = (graph(), world());
-    let p = plan(&rules(), &r, &w, &g, &root(), &lint());
+    let p = plan(&r, &w, &g, &root(), &lint());
     let legs = legs_of(&p, &g);
     let sel = escape_selected(&p, &legs, &["ubuntu-latest".to_string()]);
     let x = &sel["app:x"];
@@ -358,7 +355,7 @@ fn the_escape_record_names_what_the_graph_runs_not_the_rule_tables() {
     assert_eq!(sel["conformance"].runs, "all");
     // Control: a full selection records `all` with no target list.
     r.nodes.insert("app:x".into(), hit(Reach::Code, true, true));
-    let p = plan(&rules(), &r, &w, &g, &root(), &lint());
+    let p = plan(&r, &w, &g, &root(), &lint());
     let sel = escape_selected(&p, &legs_of(&p, &g), &[]);
     assert_eq!((sel["app:x"].runs.as_str(), sel["app:x"].targets.is_none()), ("all", true));
 }
@@ -424,4 +421,106 @@ fn a_landing_that_smoke_tests_crates_needs_only_the_legs_its_selection_runs_and_
     let mut ran = need.clone();
     declare_selected_legs(&mut ran, &mut need, true, false, &oses);
     assert!(need.jobs.contains("crate@macos-latest") && !ran.jobs.contains("crate@macos-latest"));
+}
+
+/// A graph with two Cargo workspaces, for the grade fields.
+fn cargo_graph() -> RepoGraph {
+    use paddock_repo_graph::Node;
+    let node = |name: &str, ws: &str| Node {
+        name: name.into(),
+        workspace: ws.into(),
+        deps: Vec::new(),
+    };
+    let mut cargo = Graph::new();
+    cargo.insert("crates/paddock-a", node("paddock-a", "crates"));
+    cargo.insert("crates/paddock-b", node("paddock-b", "crates"));
+    cargo.insert("apps/x/app/src-tauri", node("x-core", "apps/x"));
+    RepoGraph { cargo, ..graph() }
+}
+
+#[test]
+fn the_grade_fields_come_from_the_model_alone() {
+    let mut r = Reached::default();
+    let reason = |alters| NodeReach {
+        alters,
+        ..hit(Reach::Code, true, true)
+    };
+    r.nodes.insert("crates".into(), reason(Some(Alters::PerPackage)));
+    r.nodes.insert("app:x".into(), reason(Some(Alters::No)));
+    // Conformance is in every plan for a reason that alters: never graded by package, whatever its reached reasons say.
+    r.nodes.insert("conformance".into(), reason(Some(Alters::No)));
+    r.nodes.insert("ui".into(), reason(Some(Alters::Yes)));
+    r.nodes.insert("tools".into(), reason(None));
+    r.nodes.insert("docs".into(), hit(Reach::Docs, false, false));
+    r.docs = true;
+    r.grade_crates = ["crates/paddock-b".to_string(), "apps/x/app/src-tauri".to_string()].into();
+    let (g, w) = (cargo_graph(), world());
+    let p = plan(&r, &w, &g, &root(), &lint());
+    // The packages a change can alter the tests of, by workspace; the plan's own `packages` is a different list (what runs).
+    assert_eq!(p["gradePackages"], json!({"crates": ["paddock-b"], "apps/x": ["x-core"]}), "{p}");
+    // The projects whose every reason beyond Cargo cannot alter a test, or only for the named packages; docs is no project.
+    assert_eq!(p["packageGraded"], json!(["app:x", "crates"]), "{p}");
+    assert_eq!(p["docs"], json!(true), "a documentation file changed");
+    // Control: nothing graded, no docs node: the field is absent, gradePackages still answers, docs is false.
+    let mut r = Reached::default();
+    r.nodes.insert("ui".into(), reason(Some(Alters::Yes)));
+    let p = plan(&r, &w, &g, &root(), &lint());
+    assert!(p.get("packageGraded").is_none(), "{p}");
+    assert_eq!((p["gradePackages"].clone(), p["docs"].clone()), (json!({}), json!(false)), "{p}");
+}
+
+/// The plan `--ci` answers when the model cannot be built: every project and app in full, in the shape of the graph's own plan for an
+/// `everything` reach, so the matrix and the scope read it as they read that plan (fail closed).
+#[test]
+fn the_whole_plan_runs_every_project_and_app_in_full_and_gives_the_matrix_what_everything_gives_it() {
+    let g = graph();
+    let whole = whole(&g, "everything (a control)");
+    assert_eq!(whole["all"], true);
+    for (key, _) in PROJECT_KEYS {
+        assert_eq!(whole[key], true, "{key}");
+    }
+    assert_eq!(whole["apps"], json!(["x", "y"]));
+    assert_eq!(whole["kinds"], json!({"x": ["rust", "ui"], "y": ["rust", "ui"]}));
+    assert_eq!(whole["cargoOnly"], json!([]), "no project runs a subset of its packages");
+    assert_eq!(whole["why"]["app:x"], json!(["everything (a control)"]));
+    assert!(crate::plan::reaches_conformance(&whole), "the reason of conformance is its own");
+    // The graph's own plan of an `everything` reach carries the same project flags, apps and halves.
+    let mut reached = Reached {
+        everything: true,
+        ..Reached::default()
+    };
+    for id in [
+        "crates",
+        "ui",
+        "eslint",
+        "conformance",
+        "c99",
+        "tools",
+        "icons",
+        "ci-image",
+        "paddock-dev",
+        "app:x",
+        "app:y",
+    ] {
+        reached.nodes.insert(id.into(), NodeReach::full("everything"));
+    }
+    let planned = plan(&reached, &world(), &g, &root(), &lint());
+    for key in [
+        "all",
+        "crates",
+        "ui",
+        "eslint",
+        "conformance",
+        "c99",
+        "tools",
+        "icons",
+        "ciImage",
+        "paddockDev",
+        "apps",
+        "kinds",
+    ] {
+        assert_eq!(whole[key], planned[key], "{key}");
+    }
+    // Control: a plan that is not whole differs (the check can see a difference).
+    assert_ne!(plan(&Reached::default(), &world(), &g, &root(), &lint())["all"], whole["all"]);
 }

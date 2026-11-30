@@ -20,7 +20,7 @@ unique (C31).
    stays on `main` for the coordinator.
 3. **Tests in a branch: only the affected ones** (touched crates, touched specs, related Playwright files), with
    Playwright in Chromium only. The full suite, Chromium and WebKit, runs once on the combined result before a local
-   build or release, plus CI. CI runs the foundation (`crates/`, `ui/`, tools) plus the active apps (the current release set); the nightly runs all apps. Doctests are off; a crate turns them on only if it is published for others or its docs become a real user guide (ER-7, 2026-11-24). Fix everything locally first; CI confirms, it is not where failures are found.
+   build or release, plus CI. CI runs the foundation (`crates/`, `ui/`, tools) plus the active apps (the current release set); the nightly runs all apps. What a change reaches is answered by one planner, the repository graph's (`./dev plan`, `plan::planned`; user decision 178, 2026-11-30): every reader of a plan (CI's plan job, the push and member gates, the FLAKY grade) takes it from there, and no second rule table answers the same question (lessons.md, "two readers of one question"). Doctests are off; a crate turns them on only if it is published for others or its docs become a real user guide (ER-7, 2026-11-24). Fix everything locally first; CI confirms, it is not where failures are found.
 4. **When CI fails:** fix and re-run only the failed tests locally, push once; never push fix by fix to see what CI says.
    Lint and type-check the touched files before every push.
 5. **Every bug fix starts with a failing regression test.** A test-only failure is fixed properly (deterministic, no
@@ -577,7 +577,7 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
 - **Rule 2:** every agent works in its own git worktree of `paddock` (a full checkout: `./dev worktree add --profile gates`,
   the default; sparse only for a `--detach` review copy), with its own `CARGO_TARGET_DIR` per app and its own e2e port; the
   main checkout stays on `main` for the coordinator.
-- **Rule 3:** the affected tests are what `./dev plan` selects, plus the touched specs; otherwise unchanged
+- **Rule 3:** the affected tests are what `./dev plan` selects (the one planner, the repository graph's), plus the touched specs; otherwise unchanged
   (Playwright in Chromium only in a branch; the full suite, Chromium and WebKit, once on the combined result before a
   local build or release, plus CI).
 - **Rule 8:** rules live once, in this file and the root `AGENTS.md`; no per-app copies. Every lesson still goes into

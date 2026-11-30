@@ -2,7 +2,6 @@
 //! apps' CI contracts (`paddock.ci.json`) and the host-cleanup process patterns they hand to `job-isolation.sh`, the markdown
 //! that code reads (declared doc inputs), CODEOWNERS, Renovate and the one npm workspace.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::plan::{is_declared_doc_input, is_docs};
 use paddock_testkit::TestCommand;
 use regex::Regex;
 use serde_json::Value;
@@ -356,9 +355,9 @@ fn job_isolation_refuses_a_process_pattern_that_names_no_folder_of_the_job() {
     assert!(!out.status.success(), "no job temp folder: nothing to anchor on");
 }
 
-/// The markdown files that code under `root` reads (a quoted repo path or an `include_str!`), and the ones no DOC_INPUTS entry
-/// declares. Whole-tree: `git grep` over the tracked code files, so it runs in the conformance job, not by a planner mark.
-fn markdown_that_code_reads(root: &Path) -> (BTreeSet<String>, Vec<String>) {
+/// The markdown files that code under `root` reads (a quoted repo path or an `include_str!`). Whole-tree: `git grep` over the tracked
+/// code files. Whether each is a declared input of the planner is `tree::graph_every_markdown_file_that_code_reads_is_a_declared_input`.
+pub(crate) fn markdown_that_code_reads(root: &Path) -> BTreeSet<String> {
     // include_str!("rel.md") is resolved from its file; quoted repo paths ('docs/x.md', "apps/a/README.md") are taken as is.
     let pattern = r#"include_str!\("[^"]+\.md"\)|['"](docs|apps|crates|ui)/[A-Za-z0-9_./-]+\.md['"]"#;
     let out = paddock_proc::command("git")
@@ -374,7 +373,7 @@ fn markdown_that_code_reads(root: &Path) -> (BTreeSet<String>, Vec<String>) {
     let mut read = BTreeSet::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let Some((file, text)) = line.split_once(':') else { continue };
-        if comment.is_match(text) || is_docs(file) {
+        if comment.is_match(text) || in_docs_folder(file) {
             continue; // a comment names the file, nothing reads it; a docs tool reading docs is docs
         }
         if matches!(
@@ -391,34 +390,27 @@ fn markdown_that_code_reads(root: &Path) -> (BTreeSet<String>, Vec<String>) {
                 Some(c) => normalize(&format!("{}/{}", file.rsplit_once('/').map_or(".", |(d, _)| d), &c[1])),
                 None => m.as_str()[1..m.as_str().len() - 1].to_string(),
             };
-            if tracked.contains(&path) && is_docs(&path) {
+            // The pattern ends in `.md`, so a tracked path is a documentation file.
+            if tracked.contains(&path) {
                 read.insert(path);
             }
         }
     }
-    let undeclared = read.iter().filter(|f| !is_declared_doc_input(f)).cloned().collect();
-    (read, undeclared)
+    read
 }
 
-#[test]
-fn every_markdown_file_that_code_reads_is_a_declared_doc_input() {
-    let (read, undeclared) = markdown_that_code_reads(&root());
-    assert!(
-        read.contains("apps/shell-demo/CHANGELOG.md"),
-        "the grep finds the shell demo What's New"
-    );
-    assert!(
-        undeclared.is_empty(),
-        "markdown that code reads but no DOC_INPUTS entry declares: {undeclared:?}"
-    );
-    for f in ["docs/rules.md", "docs/blocks/first-launch.md", "docs/blocks/readme-skeleton.md"] {
-        assert!(is_declared_doc_input(f), "{f}");
-    }
+/// A file under a documentation folder (`docs/`, `apps/<app>/docs/`): a docs tool reading docs is docs.
+fn in_docs_folder(file: &str) -> bool {
+    file.starts_with("docs/")
+        || file
+            .strip_prefix("apps/")
+            .and_then(|r| r.split_once('/'))
+            .is_some_and(|(_, rest)| rest.starts_with("docs/"))
 }
 
-/// The check goes red for a script that reads a markdown file no DOC_INPUTS entry declares (the reviewed case: scripts/new-app.mjs).
+/// The finder sees a script's markdown reads (the reviewed case: scripts/new-app.mjs).
 #[test]
-fn a_script_reading_an_undeclared_markdown_file_is_found() {
+fn a_script_reading_markdown_files_is_found() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
         let out = paddock_proc::command("git").current_dir(dir.path()).args(args).output().unwrap();
@@ -435,12 +427,11 @@ fn a_script_reading_an_undeclared_markdown_file_is_found() {
     )
     .unwrap();
     git(&["add", "-A"]);
-    let (read, undeclared) = markdown_that_code_reads(dir.path());
-    assert_eq!(read.len(), 2, "{read:?}");
+    let read = markdown_that_code_reads(dir.path());
     assert_eq!(
-        undeclared,
-        vec!["docs/zz-undeclared-input.md".to_string()],
-        "the declared file passes, the other is found"
+        read.into_iter().collect::<Vec<_>>(),
+        ["docs/rules.md", "docs/zz-undeclared-input.md"],
+        "both reads are found"
     );
 }
 
@@ -638,60 +629,6 @@ fn no_workflow_runs_on_a_pull_request() {
         found.is_empty(),
         "these workflows run on pull requests, which the ledger opens for every branch: {found:?}"
     );
-}
-
-/// Pair P3 (ADR 0022 amendment 2026-11-19): the checks only the Rust host has run in the `paddock` phase of conformance's contract
-/// through `./dev conformance`, and that phase is the conformance job's: a retired side takes its trigger with it (the JS runner ran them
-/// on every plan), so each input a check reads, every file of its control tree, must mark the conformance job in the plan. The plan has
-/// the job in every plan ("conformance always runs", user 2026-11-12); this test says so for these inputs and fails when that rule is
-/// narrowed without them.
-#[test]
-fn the_checks_the_rust_host_runs_in_ci_are_in_the_plan_for_every_input_they_read() {
-    let root = root();
-    let lines = paddock_dev::ci_run::contract::phase_lines(
-        &paddock_dev::ci_run::contract::load(&root, "conformance").unwrap(),
-        "conformance",
-        "paddock",
-    )
-    .unwrap();
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("./dev conformance ") && l.contains("$PADDOCK_CONFORMANCE_RUST_ARGS")),
-        "the paddock phase runs the Rust host: {lines:?}"
-    );
-    let args = paddock_dev::ci_run::contract::conformance_rust_args_at(&root).unwrap();
-    let ids: Vec<&str> = args[args.iter().position(|a| a == "--only").unwrap() + 1].split(',').collect();
-    assert!(ids.len() >= 8, "the Rust-only checks (pair P3 and later): {ids:?}");
-    // An empty graph: no `cargo metadata` (this test runs in the conformance job), and the conformance job does not depend on it.
-    let graph = paddock_dev::plan::RepoGraph {
-        cargo: paddock_repo_graph::Graph::new(),
-        npm: paddock_repo_graph::Graph::new(),
-        apps: BTreeSet::new(),
-        configs: Default::default(),
-        ..Default::default()
-    };
-    let registry = paddock_dev::check::registry();
-    let mut inputs = BTreeSet::new();
-    for id in &ids {
-        let check = registry
-            .iter()
-            .find(|c| c.id() == *id)
-            .unwrap_or_else(|| panic!("{id} is in `conformance.rust` and not in the Rust registry"));
-        inputs.extend(check.control().files.iter().map(|(p, _)| (*p).to_string()));
-    }
-    assert!(inputs.len() >= 20, "the controls name the inputs the checks read: {inputs:?}");
-    for path in &inputs {
-        let opts = paddock_dev::plan::Options {
-            explain: true,
-            ..Default::default()
-        };
-        let plan = paddock_dev::plan::affected(std::slice::from_ref(path), &graph, &opts).unwrap();
-        assert_eq!(
-            plan["conformance"], true,
-            "a change to {path} (read by a check of the Rust host) must run the conformance job"
-        );
-    }
 }
 
 /// The active apps (docs/ci-active-apps.toml, tools/paddock-dev/src/active_apps.rs) read through the one accessor and name only apps

@@ -4780,3 +4780,35 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Controls (ER-33).** A source that never reports fails the wait at its guard and names what it waited for; the daemon-state reader says "not measured" when fseventsd is not in the listing.
 - **Class (ER-21).** "A test of an OS notification assumes it is prompt and lossless" (2026-11-21), five instances; the redesign is the ADR's, this is its first half (notify 9 for the drop notice
   is a separate branch, the fseventsd research a separate note).
+
+## Two readers of one question: what a change reaches was answered by the rule tables and by the graph (2026-11-30, refactor/delete-rule-planner, ER-21, ER-22, decisions 161, 173, 178)
+- **What happened.** `plan.rs` held rule tables (`affected()`, `GLOBAL`, `OWNERS`, `DOC_INPUTS`, the `.gitea` readers) and the repository graph (ADR 0117) answered the same
+  question. Readers of a plan went to one or the other until decision 178 made `plan::planned` the one entry; `--compare` and `--replay` and a `[planner] mode` switch kept
+  the tables alive beside it.
+- **Instances of the class (ER-21).** Decision 161 (the plain `./dev plan --files` answered `ui: false` from the tables for a declared input the plan job marked); decision 173
+  (a workflow, action or CI script edit was graded "alters every test" by one reader and "alters none" by the other, so train al's two paddock-proc flakes blocked a landing);
+  decision 178 (the grade fields `docs`, `gradePackages` and `packageGraded` existed only in the tables until the graph learned them); and the edited-job fail-open of the same class (named in decision 178's brief). Each fix made one reader agree with the other for one more reason.
+- **Fix (user decision 178, 2026-11-30, step c).** One planner. `plan::planned` is the one entry; the rule tables, `plan_for`, `PlannerMode::Rules` and `[planner] mode`,
+  `plan --compare` and `--replay`, `repo_model::compare_targets` and `repo_model/replay.rs`, the rules fallback of `plan --ci` and the parity goldens are deleted. The shared
+  rules both readers called (a manifest edited in its metadata tables only, a lockfile's changed packages, `repo_model/grade.rs`) stay with their own tests. When the model
+  cannot be built, `--ci` plans everything (`plan_graph::whole`) and says why in a `::notice::` line. The D12 gate (five clean nightlies before the tables go) is retired with them.
+- **Rule.** A question the planner answers has one reader. A second answer to it (a table, a script, a "compare" mode kept for safety) is not kept beside the first: it is
+  deleted when the first is proven, and the proof is a golden of the one answer, not a comparison of two.
+
+## The fleet layout file was not in the host runners' sparse checkout: every Windows and macOS job ran on every core (2026-11-30, fix/fleet-layout-host-root, ER-33, ER-48, ER-27)
+
+- **What happened.** Train ao made `docs/ci-fleet.toml` the one source of the runner layout (decision 175). The `build-jobs` step on the Windows and
+  macOS hosts runs in the bootstrap checkout (sparse: `.cargo .gitea conformance scripts tools crates`, before the kept clone exists), which has
+  no `docs/`. Every host job printed "the fleet layout is not held (docs/ci-fleet.toml cannot be read (os error 3 / 2))", set no
+  `NEXTEST_TEST_THREADS` or `CARGO_BUILD_JOBS`, and nextest ran 16 threads on the 16-vCPU Windows VM with 3 jobs at once. Process-spawning tests went
+  from 2 to 6 s to 20 to 60 s and timed out (runs 9530, 9532; run 9533 had 62 slow tests). Linux containers have a full checkout and read it.
+- **Cause.** The checkout root was right; the file was not there. The first guess (the root found from the current folder) was wrong, and the
+  error line did not say which folder it had tried. Nothing failed: an unreadable layout was a warning, so the step "passed" without the
+  limits it exists to set.
+- **Fix.** `docs/benchmarks` joins the bootstrap list (cone mode also checks out the files directly in `docs/`, 1.6 MiB, which holds the
+  layout file; kept equal to the six workflow lists by `conformance/test/kept-clone.test.mjs`, which now also tests that `docs/ci-fleet.toml` is in the
+  bootstrap). On a CI runner (`GITHUB_ACTIONS=true`) an unreadable layout is an `::error::` and the step fails; off CI it stays a warning. The
+  error names the path it tried (`tests/it/ci_fleet.rs`). No limit was raised (ER-12): the numbers are in docs/benchmarks.md.
+- **Class (ER-21).** A guard that cannot confirm itself must fail closed (ER-33): the second oversubscription of a host after runs 8335 and 8359, and the
+  same shape as any "not held" warning left in a CI step. The Linux shell route (`conformance/ci/build-jobs.sh`, used when the tool cannot run:
+  tag and release runs) still warns and leaves the cores unset; it has no layout without the tool.

@@ -84,6 +84,33 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-11-30, the git fixtures of the paddock-git reader tests (test/paddock-git-reader-fixture)
+
+- **Commit:** this branch, base f94b1f276. Rule 102 (`git_fixture::template`); the incident was Windows runs 9530 and 9532, where these tests went from 3 to 6 s to 20 to 60 s.
+- **Machine:** Mac mini, macOS 27.2, debug build through sccache, 1-minute load about 17 (other agents), so an indication only; the Windows runner is not measured here.
+- **Command:** `cargo nextest run -p paddock-git --locked --test it`, 5 runs before and 5 after, each run one process per test; the per-test wall time nextest prints, mean of 5 (warm: the templates exist). The runs were taken one set after the other, not interleaved (the base test binary was not kept), so differences under about 0.05 s are noise.
+- **Setup starts per test (git processes, before to after):** `repo()` 7 to 0 in 8 tests; the blob test 7 + config + clone = 9 to 0; the cap test 7 + add, commit, 2 x rev-parse = 11 to 0. Built once per machine instead: 7 (two-commit template, plus its `config`), 4 more for the big-object template, 1 (`clone`) for the partial-clone template. The `starts()` counts the tests assert (the reader's own git starts) are unchanged. C174 flagged `repo` (7 starts) before and is clean after.
+- **Numbers (mean wall seconds per test, before to after):** blob test 0.351 to 0.251; cap test 0.340 to 0.230; walk 0.272 to 0.201; files_at 0.241 to 0.170; folder-as-file 0.230 to 0.161; by-object-id 0.304 to 0.242; two-hundred-reads 0.277 to 0.242; newline request 0.166 to 0.034. Tests with no repository (`a_git_that_ends`, the mode test, the gix-cannot-open test) did not change (0.12 to 0.20 is load noise). The cold run that builds the templates took 0.68 s for the whole binary.
+- **Notes:** about 0.1 s a test saved on a Mac whose git start is cheap; the runner measures about 45 ms a start on Windows ([git fixture repositories of the ci_runs tests](#results-of-shared-tooling)), so 7 to 11 starts a test is 0.3 to 0.5 s idle and far more under load, where each start slowed 10 times in runs 9530 and 9532. A Windows number needs a run there.
+
+### 2026-11-30, the plan readers on the graph planner (feat/one-planner-readers, user decision 178)
+
+- **Commit:** feat/one-planner-readers 1cb0ffa52 (the readers call `plan::planned`) against its base, feat/graph-grade-fields 2062c7be2.
+- **Machine:** the Mac mini, in the branch's worktree, release builds of `./dev` copied out and run one after the other (base, change,
+  base, change; 7 pairs), load average 9 to 19 during the runs. The walls are medians with the range, CPU is user plus system.
+- **Numbers:**
+
+  | Command | Base wall | Change wall | Base CPU | Change CPU |
+  |---|---|---|---|---|
+  | `./dev plan --ci` (a workflow_dispatch with `PLAN_BASE`) | 4.81 s (4.79 to 4.85) | 3.39 s (3.36 to 3.89) | 11.0 s | 9.7 s |
+  | `./dev check --pre-push --dry-run` (its plan step dominates) | 1.82 s (1.80 to 2.32) | 3.89 s (3.78 to 6.06) | 2.6 s | 10.9 s |
+  | `./dev plan origin/main` | 5.89 s (3.75 to 15.4) | 5.03 s (3.53 to 13.4) | 10.5 s | 10.0 s |
+
+- **Reading:** the push and member gate now build the model's world (the graph planner's input) where they read only the rule tables
+  before: about 2 s of wall and 8 s of CPU more per push (accepted, decision 178). `plan --ci` is faster because the need plan of the
+  whole tree reuses the request's world and the rule tables are no longer planned beside it. `plan origin/main` already ran the graph
+  planner. A first `plan --ci` measurement before the world was shared was 5.17 s wall and 17.6 s CPU.
+
 ### 2026-11-29, where the Windows `./dev` build sits on a train run's critical path (docs/adr-dev-binary-per-hash)
 
 - **Commit:** origin/main 76d63f857 (train 2026-11-28-ag). Not a new run: job start and end times of train runs 9412 and 9403 from the
@@ -3820,3 +3847,43 @@ folders.
 For comparison, the same tests in CI on the Windows runner (`ReadDirectoryChangesW`): 0.31 to 0.88 s (run 9533 and 9539, `crate (windows-latest)`),
 and the 2026-11-21 lesson's probe on a healthy fseventsd: about 10 ms per event. Reading: on a saturated fseventsd each test spends seconds
 waiting for its first event; 25 green runs at this load say nothing about the 1-in-many failures at load 32 to 48 (ER-28).
+
+## Windows crate job: per-test cost of the process-spawning tests with 5 and with 16 test threads (2026-11-30, fix/fleet-layout-host-root)
+
+- **Why measured:** `docs/ci-fleet.toml` (train ao, 529dac3a6) was missing from the host runners' bootstrap checkout, so the `build-jobs` step
+  printed "the fleet layout is not held", set no `NEXTEST_TEST_THREADS` and nextest ran 16 threads on the 16-vCPU Windows VM that runs 3 jobs
+  at once (ER-48). The 60 s limit of the process-spawning tests stays as it is: it is a hang detector (ER-12) and these numbers are the
+  measured class behind it.
+- **Machine:** the Windows CI runner (16 vCPU, capacity 3), runs 9412 to 9533 of ci.yml, the `crate (windows...)` job. Numbers read from
+  the job logs (nextest `PASS [s]` lines and the `Summary` line); no repeats, one reading per run.
+- **Tests:** `blob`, `cap`, `newline` are `paddock-git` `reader::a_blob_a_partial_clone_omitted_is_read_through_git`,
+  `reader::an_object_over_the_cap_is_an_error_in_process_and_through_git`, `reader::a_request_with_a_newline_is_refused_before_git_sees_it`;
+  `shell`, `gitceil` are `paddock-testkit` `process::a_childs_shell_finds_the_tools_the_scripts_call`,
+  `process::a_childs_git_stops_at_the_temp_root_and_still_finds_a_repository_below_it`. A `TMT` is a nextest timeout (60 s), `t1`/`t2` the try.
+- **Numbers (seconds):**
+
+  | Run | Job | Test threads | Slow tests | blob | cap | newline | shell | gitceil |
+  |---|---|---|---|---|---|---|---|---|
+  | 9412 | 54981 | 5 | - | 5.7 | 5.5 | 4.7 | 10.2 | 9.1 |
+  | 9464 | 55304 | 5 | - | 4.9 | 4.5 | 3.7 | 2.7 | 2.6 |
+  | 9472 | 55414 | 5 | - | 3.9 | 3.7 | 3.0 | 4.1 | 4.1 |
+  | 9477 | 55479 | 5 | - | 4.6 | 4.2 | 3.3 | 3.5 | 3.4 |
+  | 9503 | 55833 | 5 | - | 14.7 | 14.1 | 13.4 | 4.0 | 3.4 |
+  | 9504 | 55856 | 5 | - | 15.7 | 15.5 | 13.8 | 4.5 | 3.2 |
+  | 9510 | 55943 | 5 | - | 3.3 | 2.8 | 1.7 | 5.3 | 5.5 |
+  | 9511 | 55995 | 5 | - | 26.0 | 29.1 | 25.7 | 5.4 | 3.4 |
+  | 9516 | 56019 | 5 | - | 3.2 | 2.8 | 2.2 | 2.2 | 2.4 |
+  | 9517 | 56042 | 5 | - | 3.8 | 3.4 | 3.0 | 2.1 | 2.2 |
+  | 9531 | 56277 | 5 | - | 5.5 | 5.4 | 4.5 | 2.2 | 2.7 |
+  | 9538 (trial of the fix) | 56390 | 5 | 0 | 4.1 | 4.1 | 3.4 | 2.5 | 2.5 |
+  | 9529 | 56231 | unset (16) | 15 | 19.3 | 19.0 | 17.7 | 15.0 | 12.3 |
+  | 9530 | 56254 | unset (16) | 52 | TMT 60.0, then 53.4 | TMT 60.1, then 50.7 | 49.2 | 26.9 | 30.7 |
+  | 9532 | 56300 | unset (16) | 38 | 22.4 | 22.1 | 21.1 | TMT 60.0, then 42.2 | 42.9 |
+  | 9533 | 56323 | unset (16) | 62 | 23.4 | 23.2 | 19.4 | 40.3 | 36.1 |
+
+- **Reading:** with 5 threads the five tests take 2 to 6 s on most runs (a few runs at 13 to 29 s while another Windows job ran beside
+  them); with 16 threads on a host that runs 3 jobs they take 12 to 60 s and two timed out at the 60 s limit. The limit is unchanged: the
+  right figure is the 5-thread cost class (a few seconds, a wide margin under 60 s); the 16-thread runs were the wrong layout, not a slow
+  test. The ER-48 rule that fixes it is the layout file read on every host.
+- **After the fix (trial run 9538):** the Windows `crate` and `paddock-dev` jobs set `NEXTEST_TEST_THREADS=5` and `CARGO_BUILD_JOBS=5`, the macOS jobs 3 and 3, and no job prints "fleet layout is not held"; the Windows crate job ran 4534 tests.
+- **Not measured:** a repeat of the 16-thread runs.

@@ -140,10 +140,6 @@
       {
         "name": "repo_model::hash::",
         "reason": "pure logic of repo_model::hash::, no OS behaviour of its own: Linux only (decision 114, user 2026-11-27, ER-52: the Windows and macOS legs run only OS-specific tests; Windows spent 545 s of 1,191 s of test time in merge_check and 228 s in ci_runs and ci_run, run 9212)"
-      },
-      {
-        "name": "repo_model::replay::",
-        "reason": "pure logic of repo_model::replay::, no OS behaviour of its own: Linux only (decision 114, user 2026-11-27, ER-52: the Windows and macOS legs run only OS-specific tests; Windows spent 545 s of 1,191 s of test time in merge_check and 228 s in ci_runs and ci_run, run 9212)"
       }
     ],
     "only": [

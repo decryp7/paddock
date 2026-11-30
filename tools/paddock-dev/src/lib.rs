@@ -122,6 +122,7 @@ pub mod repo_model;
 pub mod repo_root;
 pub mod run_scope;
 pub mod safe_remove;
+pub mod setup;
 pub mod slots;
 pub mod stop_signals;
 pub mod subject;

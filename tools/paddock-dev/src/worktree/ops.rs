@@ -324,7 +324,9 @@ pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report,
     // 1. Under the lock: check, then reserve.
     store
         .update_as("worktree add (reserve)", |map| -> Result<(), CliError> {
-            check_nesting(repo, &k, map)?;
+            // The owner-map and reservation refusals come first and read only the owner map: `git worktree list` (in the nesting
+            // check) can fail while another `add` is inside `git worktree add`, which makes `.git/worktrees/<name>` before it
+            // writes its `commondir` (CI run 9539, macOS: exit 1 where the loser must get 4).
             if let Some(e) = map.get(&k) {
                 return Err(
                     CliError::refused(format!("{k} is already in the owner map (agent {}).", e.agent_id))
@@ -335,6 +337,7 @@ pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report,
                 return Err(CliError::refused(format!("{k} is being made by another `worktree add` right now."))
                     .with_hint("Pick another name, or run it again once that command has finished."));
             }
+            check_nesting(repo, &k, map)?;
             if Path::new(&k).symlink_metadata().is_ok() {
                 return Err(
                     CliError::refused(format!("{k} already exists.")).with_hint("Pick a new name; never reuse another agent's folder.")
