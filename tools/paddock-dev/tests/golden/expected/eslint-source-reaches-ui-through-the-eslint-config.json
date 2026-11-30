@@ -9,6 +9,7 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
+ "docs": false,
  "apps": [
   "x",
   "y",
@@ -22,17 +23,13 @@
    "ui"
   ],
   "z": [
+   "rust",
    "ui"
   ]
  },
  "packages": {},
- "cargoOnly": [
-  "app:x",
-  "app:y",
-  "app:z",
-  "eslint",
-  "ui"
- ],
+ "cargoOnly": [],
+ "gradePackages": {},
  "why": {
   "app:x": [
    "npm apps/x/app"
@@ -43,15 +40,14 @@
   "app:z": [
    "npm apps/z/app/src-tauri"
   ],
+  "conformance": [
+   "conformance always runs"
+  ],
   "eslint": [
    "eslint/src/index.cjs"
   ],
   "ui": [
    "npm ui"
   ]
- },
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {}
+ }
 }

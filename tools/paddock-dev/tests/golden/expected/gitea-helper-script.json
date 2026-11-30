@@ -9,26 +9,54 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
- "apps": [],
- "kinds": {},
- "packages": {},
- "cargoOnly": [],
- "why": {
-  "c99": [
-   "input c99-reads (conformance/src/util/paths.sh)"
+ "docs": false,
+ "apps": [
+  "x",
+  "y",
+  "z"
+ ],
+ "kinds": {
+  "x": [
+   "rust",
+   "ui"
   ],
-  "conformance": [
-   "conformance/src/util/paths.sh"
+  "y": [
+   "rust",
+   "ui"
   ],
-  "crates": [
-   "job:ci.yml#crates runs it (uses step:ci.yml#crates/0)"
+  "z": [
+   "rust",
+   "ui"
   ]
  },
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {},
+ "packages": {},
+ "cargoOnly": [],
  "packageGraded": [
+  "app:x",
+  "app:y",
+  "app:z",
   "crates"
- ]
+ ],
+ "gradePackages": {},
+ "why": {
+  "app:x": [
+   "conformance conformance/src/util/paths.sh"
+  ],
+  "app:y": [
+   "conformance conformance/src/util/paths.sh"
+  ],
+  "app:z": [
+   "conformance conformance/src/util/paths.sh"
+  ],
+  "c99": [
+   "C99 reads conformance/src/util/paths.sh"
+  ],
+  "conformance": [
+   "conformance/src/util/paths.sh",
+   "conformance always runs"
+  ],
+  "crates": [
+   "conformance/src/util/paths.sh used by ci.yml, job crates"
+  ]
+ }
 }

@@ -9,29 +9,27 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
+ "docs": false,
  "apps": [
   "y"
  ],
  "kinds": {
   "y": [
-   "rust",
    "ui"
   ]
  },
  "packages": {},
- "cargoOnly": [
-  "app:y"
- ],
+ "cargoOnly": [],
+ "gradePackages": {},
  "why": {
   "app:y": [
-   "input lint-wiring (apps/y/app/angular.json)"
+   "apps/y/app/angular.json"
+  ],
+  "conformance": [
+   "conformance always runs"
   ],
   "eslint": [
-   "input lint-wiring (apps/y/app/angular.json)"
+   "apps/y/app/angular.json"
   ]
- },
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {}
+ }
 }

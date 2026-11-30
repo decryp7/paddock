@@ -5,17 +5,37 @@
  "eslint": false,
  "conformance": true,
  "c99": false,
- "tools": false,
+ "tools": true,
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
- "apps": [],
- "kinds": {},
+ "docs": false,
+ "apps": [
+  "x"
+ ],
+ "kinds": {
+  "x": [
+   "rust",
+   "ui"
+  ]
+ },
  "packages": {},
  "cargoOnly": [],
- "why": {},
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {}
+ "packageGraded": [
+  "app:x",
+  "tools"
+ ],
+ "gradePackages": {},
+ "why": {
+  "app:x": [
+   ".gitea/workflows/gates.yml used by .gitea/workflows/x.yml"
+  ],
+  "conformance": [
+   "ci files .gitea/workflows/gates.yml",
+   "conformance always runs"
+  ],
+  "tools": [
+   ".gitea/workflows/gates.yml used by .gitea/workflows/nightly.yml, which runs only on a schedule, a tag or a manual run (not a pull request)"
+  ]
+ }
 }

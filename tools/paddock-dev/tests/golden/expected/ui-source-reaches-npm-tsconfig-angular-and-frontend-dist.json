@@ -9,6 +9,7 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
+ "docs": false,
  "apps": [
   "x",
   "y",
@@ -22,16 +23,13 @@
    "ui"
   ],
   "z": [
+   "rust",
    "ui"
   ]
  },
  "packages": {},
- "cargoOnly": [
-  "app:x",
-  "app:y",
-  "app:z",
-  "ui"
- ],
+ "cargoOnly": [],
+ "gradePackages": {},
  "why": {
   "app:x": [
    "npm apps/x/app"
@@ -43,17 +41,13 @@
    "npm apps/z/app/src-tauri"
   ],
   "c99": [
-   "input c99-reads (ui/projects/lib/src/a.ts)"
+   "C99 reads ui/projects/lib/src/a.ts"
   ],
   "conformance": [
-   "input test-guards (ui/projects/lib/src/a.ts)"
+   "conformance always runs"
   ],
   "ui": [
    "ui/projects/lib/src/a.ts"
   ]
- },
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {}
+ }
 }

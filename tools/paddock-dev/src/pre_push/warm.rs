@@ -13,7 +13,7 @@ use super::gates::{self, Gate, LinuxTarget};
 use super::linux_inputs::{ImageProbe, PROBE_NEXT, WsCrates, ci_version, image_probe, left_out};
 use crate::subject::subject_of;
 use super::render;
-use crate::plan::{Request, planned_with_graph};
+use crate::plan::{Request, plan_with_graph};
 use paddock_cli::{CliError, Report};
 use paddock_repo_graph::GitHistory;
 use std::collections::HashMap;
@@ -142,7 +142,7 @@ pub fn command(root: &Option<PathBuf>, named: &[String]) -> Result<Report, CliEr
             base: None,
             head: "HEAD".into(),
         };
-        let (_, plan) = planned_with_graph(&root, &history, &req)
+        let (_, plan) = plan_with_graph(&root, &history, &req)
             .map_err(|e| CliError::failure(format!("The planner could not list the workspaces: {e}.")))?;
         gates::workspaces(&plan)
     } else {

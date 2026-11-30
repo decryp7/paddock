@@ -11,6 +11,7 @@
   "icons": false,
   "ciImage": false,
   "paddockDev": false,
+  "docs": false,
   "apps": [
    "x"
   ],
@@ -31,34 +32,29 @@
    "app:x",
    "crates"
   ],
-  "why": {
-   "app:x": [
-    "cargo apps/x/app/src-tauri",
-    "nextest:x::bin/x (depends crate:apps/x/app/src-tauri)"
-   ],
-   "c99": [
-    "input c99-reads (crates/b/src/lib.rs)"
-   ],
-   "conformance": [
-    "input test-guards (crates/b/src/lib.rs)"
-   ],
-   "crates": [
-    "crates/b/src/lib.rs",
-    "nextest:fx-b (depends crate:crates/b)"
-   ],
-   "ui": [
-    "input cause-code-scan (crates/b/src/lib.rs)"
-   ]
-  },
-  "graph": {},
-  "planner": "graph",
-  "docs": false,
   "gradePackages": {
    "apps/x/app/src-tauri": [
     "x"
    ],
    "crates": [
     "fx-b"
+   ]
+  },
+  "why": {
+   "app:x": [
+    "cargo apps/x/app/src-tauri reaches crates/b"
+   ],
+   "c99": [
+    "C99 reads crates/b/src/lib.rs"
+   ],
+   "conformance": [
+    "conformance always runs"
+   ],
+   "crates": [
+    "crates/b/src/lib.rs"
+   ],
+   "ui": [
+    "ui cause-codes.spec.ts scans crates/b/src/lib.rs"
    ]
   }
  },

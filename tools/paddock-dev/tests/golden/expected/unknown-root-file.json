@@ -9,6 +9,7 @@
  "icons": true,
  "ciImage": true,
  "paddockDev": true,
+ "docs": false,
  "apps": [
   "x",
   "y",
@@ -30,46 +31,44 @@
  },
  "packages": {},
  "cargoOnly": [],
+ "gradePackages": {},
  "why": {
   "app:x": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery"
   ],
   "app:y": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery"
   ],
   "app:z": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery"
   ],
   "c99": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery"
   ],
   "ci-image": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery"
   ],
   "conformance": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery",
+   "conformance always runs"
   ],
   "crates": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery"
   ],
   "eslint": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery"
   ],
   "icons": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery"
   ],
   "paddock-dev": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery"
   ],
   "tools": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery"
   ],
   "ui": [
-   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
+   "unknown root file Mystery"
   ]
- },
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {}
+ }
 }

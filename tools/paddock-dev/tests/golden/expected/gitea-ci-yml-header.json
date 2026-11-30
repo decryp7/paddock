@@ -1,14 +1,15 @@
 {
- "all": false,
+ "all": true,
  "crates": true,
  "ui": true,
- "eslint": false,
+ "eslint": true,
  "conformance": true,
- "c99": false,
- "tools": false,
- "icons": false,
- "ciImage": false,
- "paddockDev": false,
+ "c99": true,
+ "tools": true,
+ "icons": true,
+ "ciImage": true,
+ "paddockDev": true,
+ "docs": false,
  "apps": [
   "x",
   "y",
@@ -30,32 +31,57 @@
  },
  "packages": {},
  "cargoOnly": [],
- "why": {
-  "app:x": [
-   "job:ci.yml#app runs it (job:ci.yml#app changed in .gitea/workflows/ci.yml)"
-  ],
-  "app:y": [
-   "job:ci.yml#app runs it (job:ci.yml#app changed in .gitea/workflows/ci.yml)"
-  ],
-  "app:z": [
-   "job:ci.yml#app runs it (job:ci.yml#app changed in .gitea/workflows/ci.yml)"
-  ],
-  "crates": [
-   "job:ci.yml#crates runs it (job:ci.yml#crates changed in .gitea/workflows/ci.yml)"
-  ],
-  "ui": [
-   "job:ci.yml#ui runs it (job:ci.yml#ui changed in .gitea/workflows/ci.yml)"
-  ]
- },
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {},
  "packageGraded": [
   "app:x",
   "app:y",
   "app:z",
+  "c99",
+  "ci-image",
   "crates",
+  "eslint",
+  "icons",
+  "paddock-dev",
+  "tools",
   "ui"
- ]
+ ],
+ "gradePackages": {},
+ "why": {
+  "app:x": [
+   "global .gitea/workflows/ci.yml"
+  ],
+  "app:y": [
+   "global .gitea/workflows/ci.yml"
+  ],
+  "app:z": [
+   "global .gitea/workflows/ci.yml"
+  ],
+  "c99": [
+   "global .gitea/workflows/ci.yml"
+  ],
+  "ci-image": [
+   "global .gitea/workflows/ci.yml"
+  ],
+  "conformance": [
+   "global .gitea/workflows/ci.yml",
+   "conformance always runs"
+  ],
+  "crates": [
+   "global .gitea/workflows/ci.yml"
+  ],
+  "eslint": [
+   "global .gitea/workflows/ci.yml"
+  ],
+  "icons": [
+   "global .gitea/workflows/ci.yml"
+  ],
+  "paddock-dev": [
+   "global .gitea/workflows/ci.yml"
+  ],
+  "tools": [
+   "global .gitea/workflows/ci.yml"
+  ],
+  "ui": [
+   "global .gitea/workflows/ci.yml"
+  ]
+ }
 }

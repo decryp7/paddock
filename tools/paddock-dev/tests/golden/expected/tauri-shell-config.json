@@ -1,6 +1,6 @@
 {
  "all": false,
- "crates": true,
+ "crates": false,
  "ui": false,
  "eslint": false,
  "conformance": true,
@@ -9,6 +9,7 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
+ "docs": false,
  "apps": [
   "z"
  ],
@@ -25,24 +26,18 @@
  "cargoOnly": [
   "app:z"
  ],
- "why": {
-  "app:z": [
-   "apps/z/app/src-tauri/tauri.conf.json",
-   "nextest:z::bin/z (depends crate:apps/z/app/src-tauri)"
-  ],
-  "conformance": [
-   "input per-machine (apps/z/app/src-tauri/tauri.conf.json)"
-  ],
-  "crates": [
-   "input per-machine (apps/z/app/src-tauri/tauri.conf.json)"
-  ]
- },
- "graph": {},
- "planner": "graph",
- "docs": false,
  "gradePackages": {
   "apps/z/app/src-tauri": [
    "z"
+  ]
+ },
+ "why": {
+  "app:z": [
+   "apps/z/app/src-tauri/tauri.conf.json"
+  ],
+  "conformance": [
+   "C91 reads apps/z/app/src-tauri/tauri.conf.json",
+   "conformance always runs"
   ]
  }
 }

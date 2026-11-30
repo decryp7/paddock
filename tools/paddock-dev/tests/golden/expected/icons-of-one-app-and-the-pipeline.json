@@ -9,6 +9,7 @@
  "icons": true,
  "ciImage": false,
  "paddockDev": false,
+ "docs": false,
  "apps": [
   "x",
   "y",
@@ -16,37 +17,35 @@
  ],
  "kinds": {
   "x": [
-   "rust",
-   "ui"
+   "rust"
   ],
   "y": [
-   "rust",
-   "ui"
+   "rust"
   ],
   "z": [
-   "rust",
-   "ui"
+   "rust"
   ]
  },
  "packages": {},
  "cargoOnly": [],
+ "gradePackages": {},
  "why": {
   "app:x": [
-   "input icon-tools (icons/tools/make.mjs)"
+   "icons icons/x/a.svg",
+   "icons icons/tools/make.mjs"
   ],
   "app:y": [
-   "input icon-tools (icons/tools/make.mjs)"
+   "icons icons/tools/make.mjs"
   ],
   "app:z": [
-   "input icon-tools (icons/tools/make.mjs)"
+   "icons icons/tools/make.mjs"
+  ],
+  "conformance": [
+   "conformance always runs"
   ],
   "icons": [
    "icons/x/a.svg",
    "icons/tools/make.mjs"
   ]
- },
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {}
+ }
 }

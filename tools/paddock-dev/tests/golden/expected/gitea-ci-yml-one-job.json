@@ -2,27 +2,37 @@
  "all": false,
  "crates": false,
  "ui": true,
- "eslint": false,
+ "eslint": true,
  "conformance": true,
  "c99": false,
  "tools": false,
- "icons": false,
+ "icons": true,
  "ciImage": false,
  "paddockDev": false,
+ "docs": false,
  "apps": [],
  "kinds": {},
  "packages": {},
  "cargoOnly": [],
- "why": {
-  "ui": [
-   "job:ci.yml#ui runs it (job:ci.yml#ui changed in .gitea/workflows/ci.yml)"
-  ]
- },
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {},
  "packageGraded": [
+  "eslint",
+  "icons",
   "ui"
- ]
+ ],
+ "gradePackages": {},
+ "why": {
+  "conformance": [
+   "ci files .gitea/workflows/ci.yml",
+   "conformance always runs"
+  ],
+  "eslint": [
+   ".gitea/workflows/ci.yml, job ui"
+  ],
+  "icons": [
+   ".gitea/workflows/ci.yml, job ui"
+  ],
+  "ui": [
+   ".gitea/workflows/ci.yml, job ui"
+  ]
+ }
 }

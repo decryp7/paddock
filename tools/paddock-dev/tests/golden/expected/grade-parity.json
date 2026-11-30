@@ -548,9 +548,7 @@
   },
   "graph": {
    "gradePackages": {},
-   "packageGraded": [
-    "ui"
-   ],
+   "packageGraded": [],
    "docs": false
   },
   "relation": {
@@ -575,9 +573,7 @@
   },
   "graph": {
    "gradePackages": {},
-   "packageGraded": [
-    "ui"
-   ],
+   "packageGraded": [],
    "docs": false
   },
   "relation": {
@@ -601,9 +597,7 @@
   },
   "graph": {
    "gradePackages": {},
-   "packageGraded": [
-    "crates"
-   ],
+   "packageGraded": [],
    "docs": false
   },
   "relation": {
@@ -687,13 +681,7 @@
   },
   "graph": {
    "gradePackages": {},
-   "packageGraded": [
-    "app:x",
-    "app:y",
-    "app:z",
-    "crates",
-    "ui"
-   ],
+   "packageGraded": [],
    "docs": false
   },
   "relation": {

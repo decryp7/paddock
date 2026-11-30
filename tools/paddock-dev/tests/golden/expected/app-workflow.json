@@ -9,13 +9,25 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
- "apps": [],
- "kinds": {},
+ "docs": false,
+ "apps": [
+  "x"
+ ],
+ "kinds": {
+  "x": [
+   "rust",
+   "ui"
+  ]
+ },
  "packages": {},
  "cargoOnly": [],
- "why": {},
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {}
+ "gradePackages": {},
+ "why": {
+  "app:x": [
+   "its workflow .gitea/workflows/x.yml"
+  ],
+  "conformance": [
+   "conformance always runs"
+  ]
+ }
 }

@@ -271,14 +271,7 @@ fn a_push_of_a_commit_that_is_not_head_plans_that_commit_even_with_git_dir_set_a
     std::fs::create_dir(&main).unwrap();
     git(&main, &["init", "-q", "-b", "base"]);
     std::fs::write(main.join("a.txt"), "1\n").unwrap();
-    // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy.
-    std::fs::create_dir(main.join("docs")).unwrap();
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture/docs/repo-graph.toml"),
-        main.join("docs/repo-graph.toml"),
-    )
-    .unwrap();
-    git(&main, &["add", "a.txt", "docs/repo-graph.toml"]);
+    git(&main, &["add", "a.txt"]);
     git(&main, &["commit", "-q", "-m", "base"]);
     let base = git(&main, &["rev-parse", "HEAD"]);
     // The pushed commit: one more plain file.

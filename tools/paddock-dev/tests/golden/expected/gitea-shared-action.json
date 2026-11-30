@@ -2,29 +2,52 @@
  "all": false,
  "crates": false,
  "ui": true,
- "eslint": false,
+ "eslint": true,
  "conformance": true,
  "c99": false,
- "tools": false,
- "icons": false,
+ "tools": true,
+ "icons": true,
  "ciImage": false,
  "paddockDev": false,
- "apps": [],
- "kinds": {},
- "packages": {},
- "cargoOnly": [
-  "ui"
+ "docs": false,
+ "apps": [
+  "x"
  ],
- "why": {
-  "ui": [
-   "job:ci.yml#ui runs it (uses step:ci.yml#ui/0)"
+ "kinds": {
+  "x": [
+   "rust",
+   "ui"
   ]
  },
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {},
+ "packages": {},
+ "cargoOnly": [],
  "packageGraded": [
+  "app:x",
+  "eslint",
+  "icons",
+  "tools",
   "ui"
- ]
+ ],
+ "gradePackages": {},
+ "why": {
+  "app:x": [
+   ".gitea/actions/node-caches/action.yml used by .gitea/workflows/x.yml"
+  ],
+  "conformance": [
+   "ci files .gitea/actions/node-caches/action.yml",
+   "conformance always runs"
+  ],
+  "eslint": [
+   ".gitea/actions/node-caches/action.yml used by ci.yml, job ui"
+  ],
+  "icons": [
+   ".gitea/actions/node-caches/action.yml used by ci.yml, job ui"
+  ],
+  "tools": [
+   ".gitea/actions/node-caches/action.yml used by .gitea/workflows/nightly.yml, which runs only on a schedule, a tag or a manual run (not a pull request)"
+  ],
+  "ui": [
+   ".gitea/actions/node-caches/action.yml used by ci.yml, job ui"
+  ]
+ }
 }

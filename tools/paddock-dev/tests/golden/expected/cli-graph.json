@@ -3,11 +3,11 @@
   "code": 0,
   "log": [
    "planner: graph",
-   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"conformance\",\"ui\"],\"engines\":[\"chromium\"],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":false,\"os_full\":true,\"smoke\":[\"app:x\"],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"eslint\",\"icons\",\"paddockDev\",\"tools\",\"ui\"],\"engines\":[\"chromium\"],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"x@ubuntu-latest:e2e-1\",\"x@ubuntu-latest:e2e-2\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"]},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"]},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"]}}}"
+   "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"conformance\"],\"engines\":[\"chromium\"],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"z@ubuntu-latest\"],\"whole\":false,\"os_full\":true,\"smoke\":[\"app:x\"],\"affected\":[]},\"need\":{\"jobs\":[\"c99\",\"conformance\",\"crates\",\"eslint\",\"icons\",\"paddockDev\",\"tools\",\"ui\"],\"engines\":[\"chromium\"],\"apps\":[\"x@macos-latest\",\"x@ubuntu-latest\",\"x@ubuntu-latest:e2e-1\",\"x@ubuntu-latest:e2e-2\",\"z@ubuntu-latest\"],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"app\":{\"job\":\"app\",\"leg\":{},\"projects\":[\"apps\"]},\"crates\":{\"job\":\"crates\",\"leg\":{},\"projects\":[\"crates\"]},\"ui\":{\"job\":\"ui\",\"leg\":{},\"projects\":[\"ui\"]}}}"
   ],
   "outputs": {
    "crates": "false",
-   "ui": "true",
+   "ui": "false",
    "eslint": "false",
    "conformance": "true",
    "c99": "false",

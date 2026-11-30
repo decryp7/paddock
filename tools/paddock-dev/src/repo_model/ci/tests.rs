@@ -92,7 +92,6 @@ fn adapter() -> CiExtractor {
             paths: crate::repo_inputs::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
                 .unwrap()
                 .paths,
-            job_projects: BTreeMap::new(),
         },
     }
 }

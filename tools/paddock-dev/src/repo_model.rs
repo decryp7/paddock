@@ -271,15 +271,14 @@ pub fn build_world_with(
     head_rev: Option<&str>,
     bulk: &GitBulk,
 ) -> Result<(World, usize), String> {
-    let inputs_text = match head_rev {
-        Some(head) => text_of(crate::repo_inputs::FILE, bulk.bytes_at(head, crate::repo_inputs::FILE))?
-            .ok_or_else(|| format!("{} is not in {head}", crate::repo_inputs::FILE))?,
-        None => std::fs::read_to_string(root.join(crate::repo_inputs::FILE))
-            .map_err(|e| format!("{} cannot be read: {e}", crate::repo_inputs::FILE))?,
+    let inputs = match head_rev {
+        Some(head) => {
+            let text = text_of(crate::repo_inputs::FILE, bulk.bytes_at(head, crate::repo_inputs::FILE))?
+                .ok_or_else(|| format!("{} is not in {head}", crate::repo_inputs::FILE))?;
+            crate::repo_inputs::parse(&text)?
+        }
+        None => crate::repo_inputs::load(root)?,
     };
-    let inputs = crate::repo_inputs::parse(&inputs_text)?;
-    // The projects a ci.yml job runs for by choice (`[ci.jobs]`): an edited job runs them.
-    let job_projects = crate::repo_inputs::ci_jobs(&inputs_text)?;
     crate::repo_inputs::check_apps(&inputs, &graph.apps)?;
     let files = match head_rev {
         Some(head) => bulk.tracked_at(head)?,
@@ -293,7 +292,6 @@ pub fn build_world_with(
             setup_only: inputs.setup_only.iter().cloned().collect(),
             release_actions: inputs.release_actions.iter().cloned().collect(),
             paths: inputs.paths.clone(),
-            job_projects,
         },
     };
     let adapters: Vec<Box<dyn paddock_repo_graph::model::extract::Extractor>> = vec![Box::new(adapter)];
@@ -365,41 +363,6 @@ pub fn build_world_with(
         test_reads,
     };
     Ok((world, spawned.get()))
-}
-
-/// The world of the request's head and the reach of `changed` (the request's changed files, read by the caller so that a history
-/// failure keeps its own error): what the graph planner ([`crate::plan_graph::plan`]) answers from.
-pub fn world_reach(
-    root: &Path,
-    history: &dyn History,
-    req: &Request,
-    graph: &RepoGraph,
-    changed: &[String],
-) -> Result<(World, Reached), String> {
-    let world = build_world(root, history, graph, req.base.as_ref().map(|_| req.head.as_str()))?;
-    let reached = reach_in(&world, root, req, changed, graph);
-    Ok((world, reached))
-}
-
-/// The reach of each file of `files` changed alone (its text the same on both sides, the working tree), in a built [`World`], over one
-/// shared reader: what the gate register asks of the planner per file (no content, so a workflow names every job: fail closed).
-pub fn reach_each(world: &World, root: &Path, graph: &RepoGraph, files: &[String]) -> Vec<Reached> {
-    let bulk = GitBulk::new(root, None);
-    files
-        .iter()
-        // per-item: one reach for each file, over the one reader above (the marks are per file; the texts are read through `bulk`)
-        .map(|f| {
-            let req = Request {
-                files: vec![f.clone()],
-                all: false,
-                explain: false,
-                root: None,
-                base: None,
-                head: "HEAD".into(),
-            };
-            reach_in_with(world, root, &req, std::slice::from_ref(f), graph, &bulk).0
-        })
-        .collect()
 }
 
 /// The model's reach for a planner request on a graph already read: the same changed files the rule tables see, the inputs file

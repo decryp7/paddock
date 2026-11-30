@@ -1738,14 +1738,7 @@ mod known_commit {
         git(&["config", "user.email", "t@t"]);
         git(&["config", "user.name", "t"]);
         std::fs::write(r.join("a.txt"), "1\n").unwrap();
-        // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy.
-        std::fs::create_dir(r.join("docs")).unwrap();
-        std::fs::write(
-            r.join("docs/repo-graph.toml"),
-            include_str!("../../tests/golden/fixture/docs/repo-graph.toml"),
-        )
-        .unwrap();
-        git(&["add", "a.txt", "docs/repo-graph.toml"]);
+        git(&["add", "a.txt"]);
         git(&["commit", "-q", "-m", "one"]);
         let one = git(&["rev-parse", "HEAD"]).trim().to_string();
         git(&["update-ref", "refs/remotes/origin/main", &one]);

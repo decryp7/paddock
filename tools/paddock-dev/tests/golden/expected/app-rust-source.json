@@ -9,6 +9,7 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
+ "docs": false,
  "apps": [
   "x"
  ],
@@ -25,27 +26,23 @@
  "cargoOnly": [
   "app:x"
  ],
- "why": {
-  "app:x": [
-   "apps/x/app/src-tauri/src/main.rs",
-   "nextest:x::bin/x (depends crate:apps/x/app/src-tauri)"
-  ],
-  "c99": [
-   "input c99-reads (apps/x/app/src-tauri/src/main.rs)"
-  ],
-  "conformance": [
-   "input test-guards (apps/x/app/src-tauri/src/main.rs)"
-  ],
-  "ui": [
-   "input cause-code-scan (apps/x/app/src-tauri/src/main.rs)"
-  ]
- },
- "graph": {},
- "planner": "graph",
- "docs": false,
  "gradePackages": {
   "apps/x/app/src-tauri": [
    "x"
+  ]
+ },
+ "why": {
+  "app:x": [
+   "apps/x/app/src-tauri/src/main.rs"
+  ],
+  "c99": [
+   "C99 reads apps/x/app/src-tauri/src/main.rs"
+  ],
+  "conformance": [
+   "conformance always runs"
+  ],
+  "ui": [
+   "ui cause-codes.spec.ts scans apps/x/app/src-tauri/src/main.rs"
   ]
  }
 }

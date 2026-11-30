@@ -1,75 +1,23 @@
 {
  "all": false,
- "crates": true,
- "ui": true,
- "eslint": true,
+ "crates": false,
+ "ui": false,
+ "eslint": false,
  "conformance": true,
- "c99": true,
- "tools": true,
- "icons": true,
- "ciImage": true,
- "paddockDev": true,
- "apps": [
-  "x",
-  "y",
-  "z"
- ],
- "kinds": {
-  "x": [
-   "rust",
-   "ui"
-  ],
-  "y": [
-   "rust",
-   "ui"
-  ],
-  "z": [
-   "rust",
-   "ui"
-  ]
- },
+ "c99": false,
+ "tools": false,
+ "icons": false,
+ "ciImage": false,
+ "paddockDev": false,
+ "docs": false,
+ "apps": [],
+ "kinds": {},
  "packages": {},
  "cargoOnly": [],
+ "gradePackages": {},
  "why": {
-  "app:x": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
-  ],
-  "app:y": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
-  ],
-  "app:z": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
-  ],
-  "c99": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
-  ],
-  "ci-image": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
-  ],
   "conformance": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
-  ],
-  "crates": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
-  ],
-  "eslint": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
-  ],
-  "icons": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
-  ],
-  "paddock-dev": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
-  ],
-  "tools": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
-  ],
-  "ui": [
-   "input npm-lock (package-lock.json): the npm-lock extractor could not read it (the same text before and after the change)"
+   "conformance always runs"
   ]
- },
- "graph": {},
- "planner": "graph",
- "docs": false,
- "gradePackages": {}
+ }
 }
