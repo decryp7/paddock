@@ -170,7 +170,7 @@ items with their own decisions.
   `Flag::Rescan` and the info `rescan: user dropped` or `rescan: kernel dropped` (`fsevent.rs`, the `watch_for` miss branch, about line 1094; changelog 9.0.0-rc.6,
   "deliver FSEvents recovery notifications reported at an ancestor of a watched path as rescan events", PR #1021; the issue number 1018 is the brief's and is not in the
   changelog text). The adapter needed no code change (`NotifySource::change_from` reads the flag, not the path). The new MSRV is Rust 1.91 (pinned 1.100.0 here), the
-  licence is CC0-1.0 (allowed). New transitive dependencies `xxhash-rust` (BSL-1.0, now in the allow lists of `crates/`, Dyno and shell-demo as in Debrief and Pitwall)
+  licence is CC0-1.0 (allowed). New transitive dependencies `xxhash-rust` (BSL-1.0, now in the allow lists of `crates/`, Dyno and shell-demo as in Debrief and Pitwall; user decision 186, 2026-11-30)
   and `objc2-core-services`; `fsevent-sys` is gone. Debrief's `notices` file is regenerated. Test: `rescan::notify_results::a_drop_notice_for_a_path_above_the_watched_folder_still_asks_for_a_rescan`
   (a synthetic notify 9 event with the ancestor path). It passes on 8.2 too: the loss was inside notify's private callback, which the adapter cannot reach, so no test
   of ours can show the old behaviour red; notify's own unit tests (`callback_user_data_identifies_events_and_watch_specific_rescans`, 9.0.0 `fsevent.rs`) do. The two `os_watch_`
