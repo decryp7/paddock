@@ -9,7 +9,7 @@ use crate::plan::{RepoGraph, Request};
 use paddock_repo_graph::History;
 use paddock_repo_graph::model::extract::{BulkRead, ExtractError, Read};
 use paddock_repo_graph::model::inputs::Inputs;
-use paddock_repo_graph::model::{Detected, Facts, Reached, reach};
+use paddock_repo_graph::model::{Detected, Facts, Reached, reach_graded};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -522,7 +522,10 @@ fn reach_in_with(world: &World, root: &Path, req: &Request, changed: &[String], 
         seeds: &seeds,
     };
     let text = |f: &str| (bytes.text(&bytes.before, f, &late), bytes.text(&bytes.after, f, &late));
-    let mut reached = reach(changed, &facts, inputs, &text);
+    let mut reached = {
+        let grade = grade::grade_reader(graph, inputs, &text);
+        reach_graded(changed, &facts, inputs, &text, &grade)
+    };
     errors.extend(late.into_inner());
     // An adapter that cannot read a file fails closed (ADR 0117 §2, review round 2 P2-6).
     if !errors.is_empty() {
@@ -806,6 +809,7 @@ pub fn compare_targets(plan: &Value, reached: &Reached, graph: &RepoGraph, world
 pub mod ci;
 pub mod code;
 pub mod decl;
+pub mod grade;
 pub mod hash;
 pub mod reads;
 pub mod replay;

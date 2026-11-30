@@ -279,12 +279,123 @@ fn graph_train_replay_has_no_unlisted_narrowing() {
     eprintln!("train replay: {} commits, differences by category {by:?}", r.len());
     // The pinned defects only shrink (ER-46): at 0, none may come back.
     assert_eq!(replay::defects(&r), PINNED_DEFECTS, "the release-installers-only defect came back");
+    // Decision 178 (a): the graph's grade fields never grade less than the rule tables' did on a real commit.
+    let narrower = replay::grade_narrower(&r);
+    let (differs, same): (Vec<_>, Vec<_>) = r.iter().partition(|c| c.grade.is_some());
+    eprintln!(
+        "train replay grade fields: {} commits the same, {} differ ({} narrower)",
+        same.len(),
+        differs.len(),
+        narrower.len()
+    );
+    assert!(
+        narrower.is_empty(),
+        "the graph grades less than the rule tables ({}):\n{}",
+        narrower.len(),
+        narrower.join("\n")
+    );
 }
 
 /// How many (commit, project) differences the `ReleaseInstallersOnly` defect of WP-3's `selection` has in the replay today: none
 /// since WP-3's union selection (a release reach keeps the app's smoke set or suite), measured on the combined tree on 2026-11-23.
 #[cfg(target_os = "linux")]
 const PINNED_DEFECTS: usize = 0;
+
+/// Why the graph's grade answer is wider than the rule tables' on a recorded case (decision 178 (a)): a `wider` row without a reason
+/// here fails, and so does a reason whose case no longer differs. A `narrower` row has no entry: it fails.
+const WIDER_REASONS: &[(&str, &str)] = &[
+    ("shared-workflow", FIXTURE_CI),
+    ("gitea-ci-yml-one-job", FIXTURE_CI),
+    ("gitea-shared-action", FIXTURE_CI),
+    ("gitea-helper-script", FIXTURE_CI),
+    ("gitea-reusable-workflow", FIXTURE_CI),
+    ("gitea-action-named-only-in-a-comment", FIXTURE_CI),
+    ("gitea-ci-yml-header", FIXTURE_CI),
+];
+
+/// The toy fixture's workflows and actions have no `if:` that reads a project output, so the model has no edge from a job to a project
+/// and reaches none from a CI file: the graph grades no project where the rule tables name every project the file reaches. The real
+/// tree's workflows carry those edges, and `graph_train_replay_has_no_unlisted_narrowing` holds the CI files' parity there.
+const FIXTURE_CI: &str = "the fixture's CI files reach no project in the model (no job-to-project edge); the real-tree replay covers them";
+
+/// Each reached project with the strongest reason beyond Cargo and the reasons, for a failure message.
+fn alters_of(r: &paddock_repo_graph::model::Reached) -> String {
+    r.nodes
+        .iter()
+        .map(|(id, n)| format!("{id}={:?} {:?}", n.alters, n.why))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The recorded cases of the planner's goldens (`tests/golden/cases.json`) on the graph's fixture: the grade fields the graph plan
+/// writes (`plan_graph::plan`) beside the rule tables' (`gradePackages`, `packageGraded`, `docs`), with the relation of each.
+#[test]
+fn graph_grade_fields_equal_the_rule_tables_on_the_recorded_cases() {
+    use paddock_dev::repo_model::grade::{Relation, parity};
+    let (_keep, root) = rules_fixture();
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let graph = read_graph(&root, &history).unwrap();
+    let world = build_world(&root, &history, &graph, None).unwrap();
+    let cases: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(golden_dir().join("cases.json")).unwrap()).unwrap();
+    let view = |p: &Value| json!({"gradePackages": p["gradePackages"], "packageGraded": p.get("packageGraded").cloned().unwrap_or(json!([])), "docs": p["docs"]});
+    let mut rows = Vec::new();
+    let (mut wider, mut explained) = (Vec::new(), Vec::new());
+    let mut compared = 0;
+    for case in &cases {
+        let name = case["name"].as_str().unwrap();
+        let req = Request {
+            files: case["files"]
+                .as_array()
+                .map(|f| f.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+                .unwrap_or_default(),
+            all: case["all"].as_bool().unwrap_or(false),
+            explain: true,
+            root: None,
+            base: case["base"].as_str().map(String::from),
+            head: case["head"].as_str().unwrap_or("HEAD").to_string(),
+        };
+        let touched = crate::golden::Touched::new(&root, &req.files);
+        let rules = plan_on_graph(&root, &history, &req, &graph);
+        let changed = changed_files(&history, &req);
+        let (Ok(rules), Ok(changed)) = (rules, changed) else {
+            // The recorded error cases (an unknown base): neither planner answers, nothing to compare.
+            rows.push(json!({"case": name, "answer": "error"}));
+            continue;
+        };
+        let reached = reach_in(&world, &root, &req, &changed, &graph);
+        drop(touched);
+        let lint = ["fmt".to_string(), "lint".to_string()];
+        let graph_plan = paddock_dev::plan_graph::plan(&reached, &world, &graph, &root, &lint);
+        let fields = graph_plan.as_object().unwrap();
+        let p = parity(&rules, fields);
+        compared += 1;
+        let reason = WIDER_REASONS.iter().find(|(c, _)| *c == name).map(|(_, r)| *r);
+        match (p.worst(), reason) {
+            (Relation::Same, None) => {}
+            (Relation::Wider, Some(_)) => explained.push(name),
+            (Relation::Wider, None) => wider.push(format!(
+                "{name}: {} vs {} ({})",
+                view(&rules),
+                view(&graph_plan),
+                alters_of(&reached)
+            )),
+            (Relation::Narrower, _) => wider.push(format!(
+                "NARROWER {name}: {} vs {} ({})",
+                view(&rules),
+                view(&graph_plan),
+                alters_of(&reached)
+            )),
+            (Relation::Same, Some(r)) => wider.push(format!("{name} no longer differs; drop its reason {r:?}")),
+        }
+        rows.push(json!({"case": name, "rules": view(&rules), "graph": view(&graph_plan),
+            "relation": {"gradePackages": p.grade_packages.name(), "packageGraded": p.package_graded.name(), "docs": p.docs.name()},
+            "reason": reason}));
+    }
+    assert!(wider.is_empty(), "grade differences without a reason:\n{}", wider.join("\n"));
+    assert!(compared >= 20, "the recorded cases were compared ({compared})");
+    assert_eq!(explained.len(), WIDER_REASONS.len(), "every reason names a differing case");
+    check_recorded(&golden_dir().join("expected/grade-parity.json"), &Value::Array(rows));
+}
 
 #[test]
 fn control_a_narrowing_no_category_explains_is_listed_and_a_listed_one_is_not() {
@@ -297,6 +408,7 @@ fn control_a_narrowing_no_category_explains_is_listed_and_a_listed_one_is_not() 
         subject: "feat: x".into(),
         changed: vec!["crates/a/src/lib.rs".into()],
         error: None,
+        grade: None,
         diffs: vec![Diff {
             project: "app:dyno".into(),
             rules: Some("all".into()),
@@ -325,6 +437,48 @@ fn control_a_narrowing_no_category_explains_is_listed_and_a_listed_one_is_not() 
         1,
         "a commit a planner could not answer is listed"
     );
+}
+
+#[test]
+fn control_a_narrower_grade_answer_is_listed_and_an_explained_one_is_not() {
+    use paddock_dev::repo_model::grade::{Parity, Relation};
+    use paddock_dev::repo_model::replay::GradeDiff;
+    let diff = |explained| GradeDiff {
+        parity: Parity {
+            grade_packages: Relation::Same,
+            package_graded: Relation::Narrower,
+            docs: Relation::Same,
+        },
+        rules: json!({"packageGraded": []}),
+        graph: json!({"packageGraded": ["crates"]}),
+        why: json!({}),
+        explained,
+    };
+    let member = replay::Member {
+        sha: "0123456789abcdef".into(),
+        parent: "fedcba9876543210".into(),
+    };
+    let commit = |grade| Replayed {
+        member: member.clone(),
+        subject: "feat: x".into(),
+        changed: Vec::new(),
+        error: None,
+        grade: Some(grade),
+        diffs: Vec::new(),
+        took: Default::default(),
+    };
+    assert_eq!(
+        replay::grade_narrower(&[commit(diff(None))]).len(),
+        1,
+        "an unexplained narrower answer fails"
+    );
+    assert!(
+        replay::grade_narrower(&[commit(diff(Some("6-g3-root-folder")))]).is_empty(),
+        "control: an explained one does not"
+    );
+    let mut wider = diff(None);
+    wider.parity.package_graded = Relation::Wider;
+    assert!(replay::grade_narrower(&[commit(wider)]).is_empty(), "control: a wider one does not");
 }
 
 /// Run 9021 (nightly 1812), Windows: a host runner's kept clone is shallow (`--depth=1`, ADR 0025) but held the range's objects from
