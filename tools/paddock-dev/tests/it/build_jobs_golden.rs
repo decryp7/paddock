@@ -118,7 +118,7 @@ fn linux_is_d_gtr9s_layout_of_six_jobs_on_thirty_cores() {
         other
             .stdout
             .contains("::warning::build-jobs: the Linux layout documents 30 cores, this host has 16;")
-            && other.stdout.contains("update the Linux layout"),
+            && other.stdout.contains("update the Linux class in docs/ci-fleet.toml"),
         "{}",
         other.stdout
     );
@@ -220,5 +220,33 @@ fn os_total_memory_mb() -> u64 {
             Some(bytes) => total.min(u64::try_from(bytes / 1_048_576).unwrap_or(u64::MAX)),
             None => total,
         }
+    }
+}
+
+/// `dev ci fleet <class>`: the lines the shell reads (user decision 175), as literals on every OS; a class the file does not declare takes
+/// the default and a key it does not set prints `-`.
+#[test]
+fn fleet_prints_the_declared_layout_of_a_class() {
+    for (class, want) in [
+        (
+            "Linux",
+            "jobs_per_host=6\nreserved_cores=0\nreserved_ram_mb=2048\nrustc_mb=1536\ncores=30\ntest_threads=-\n",
+        ),
+        (
+            "Windows",
+            "jobs_per_host=3\nreserved_cores=0\nreserved_ram_mb=2048\nrustc_mb=1536\ncores=16\ntest_threads=-\n",
+        ),
+        (
+            "macOS",
+            "jobs_per_host=4\nreserved_cores=2\nreserved_ram_mb=32768\nrustc_mb=1536\ncores=14\ntest_threads=-\n",
+        ),
+        (
+            "FreeBSD",
+            "jobs_per_host=1\nreserved_cores=0\nreserved_ram_mb=2048\nrustc_mb=1536\ncores=-\ntest_threads=-\n",
+        ),
+    ] {
+        let out = crate::dev_bin::command().args(["ci", "fleet", class]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{class}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), want, "{class}");
     }
 }
