@@ -1,5 +1,5 @@
 # The D12 register (ADR 0117): one [[nightly]] per nightly the escape monitor judged (`dev plan --escapes` prints the row and
 # `dev plan --escapes --register` appends it through tools/paddock-dev/src/escape/register.rs, the one writer; ER-42: one accessor
 # reads it). Clean: no escape, nothing not measured, every selection record read. The gate that kept the old planner's rule tables
-# until five consecutive clean nightlies was retired when the tables were deleted (user decision 178, 2026-11-30).
+# until five consecutive clean nightlies was retired when the tables were deleted (user decision 178, 2026-11-30; the user approved retiring it in chat the same day: "Retire it, delete now").
 version = 1

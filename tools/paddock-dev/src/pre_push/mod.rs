@@ -539,6 +539,7 @@ fn command_in(
         };
         CliError::failure(format!("The planner could not plan this change: {e}")).with_hint(hint)
     })?;
+    let plan = gates::with_changed_workspaces(plan, &graph, &change.files);
     let mut facts = read_facts(&work, &plan, &env, given.unwrap_or(&real));
     facts.inactive = inactive_apps(&work, &graph.apps, args.all_apps);
     notes.extend(inactive_note(&facts.inactive, args.all_apps));

@@ -4593,3 +4593,39 @@ fn a_fuzz_workspace_in_both_changes_is_never_an_overlap_target() {
         ids
     );
 }
+
+/// The graph plans `"packages": {}` for a change to a crate's test files only (it narrows by test target), and the push gate used to
+/// read "no Cargo workspace" and skip the format, Clippy and lockfile rows (found in train ap). ER-33's control: the same plan without
+/// the changed-workspace step still skips them.
+#[test]
+fn a_crates_test_file_only_change_plans_the_fmt_and_clippy_rows_of_its_workspace() {
+    use crate::plan::RepoGraph;
+    use paddock_repo_graph::{Graph, Node};
+    let mut cargo = Graph::new();
+    cargo.insert(
+        "crates/paddock-git",
+        Node {
+            name: "paddock-git".into(),
+            workspace: "crates".into(),
+            deps: Vec::new(),
+        },
+    );
+    let graph = RepoGraph {
+        cargo,
+        ..Default::default()
+    };
+    let plan = json!({"conformance": true, "crates": true, "apps": [], "packages": {},
+                      "graph": {"crates": {"narrow": {"phases": ["fmt"]}}}});
+    let files = ["crates/paddock-git/tests/it/reader.rs"];
+    let blind = plan_gates(&plan, &change(&files), &facts());
+    assert!(
+        !ids(&blind).iter().any(|i| i == "fmt crates"),
+        "control: the bare plan reaches no workspace: {:?}",
+        ids(&blind)
+    );
+    let fixed = super::gates::with_changed_workspaces(plan, &graph, &files.map(String::from));
+    let got = ids(&plan_gates(&fixed, &change(&files), &facts()));
+    for row in ["fmt crates", "clippy crates", "lockfile crates"] {
+        assert!(got.iter().any(|i| i == row), "{row} missing: {got:?}");
+    }
+}
