@@ -14,6 +14,11 @@
  "kinds": {},
  "packages": {},
  "cargoOnly": [],
+ "packageGraded": [
+  "eslint",
+  "icons",
+  "ui"
+ ],
  "gradePackages": {},
  "why": {
   "conformance": [

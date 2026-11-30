@@ -61,6 +61,10 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   (`kept_folders::worktree_key`) and an owner record whose `link` names it, so `./dev worktree drop` and `clean` remove it with the
   worktree; a folder shared by several worktrees is keyed by content or held under one lock for the whole use. Code that derives a
   new kept folder's root without an entry there fails the test in `tools/paddock-dev/src/kept_folders/tests.rs`.
+- **The disk cleans itself (user, 2026-11-29; ER-62).** There is no CI job for it: the first heavy `./dev` step of a process starts
+  `./dev disk clean --apply --scheduled` detached (nice 10, one lock, never waited for) when the last clean is 7+ days old or the dev disk
+  is above 70% used; never in CI or under a test run. Its places come from `git config paddock.worktreeRoot`
+  ([docs/dev-setup.md](docs/dev-setup.md#the-disk-cleans-itself-user-decision-2026-11-29-er-62), `tools/paddock-dev/src/disk/self_clean.rs`).
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
   `apps/<app>/app/src-tauri`). Run cargo inside the repo: it reads the root `.cargo/config.toml` (the `decryp7` registry,
@@ -112,6 +116,8 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - **Dispatching workflows.** Integrators dispatch through `./dev ci dispatch <workflow>.yml --ref <ref> --max <duration>`, never by a bare API call: it waits while another run has an unfinished job on the same single runner (the Mac runner took overlapping runs 7960/7961 and 7969-7971/7967 and timed out tests) and ends at `--max` with an `::error::` naming the busy run. A `train/*` run of a workflow whose first job runs the `runner-wait` action is sent at once and waits in that Linux job instead (`./dev ci runner-wait`, only for older runs), so scheduled runs see the train queued and yield to it. A full dispatch of `ci.yml` on a `train/*` ref (no `base`, no `since_run`) is complete without WebKit, as a push to main's scope has none since 2026-11-24 (the nightly runs it), so the landed train's push to main can reuse it (ER-49, docs/ci-schedules.md). It prints `run <id>`: the run whose title carries the `dispatch_id` token it sent (never "the newest run", ER-51). On a
   `train/*` ref it first runs the failed-first and green-main guards (docs/ci-dispatch-guards.toml: report-only until
   `./dev ci guard-record` records their first green use; overrides `--full-anyway` and `--red-main-anyway` take a logged reason).
+- **The push hook skips a push that sends no commit (user, 2026-11-29).** `git push origin --delete <branch>` prints `pre-push: deleting <ref>, nothing to check.` and runs no gate; a delete of `refs/heads/main` is refused with its reason (`pre_push/main_guard.rs`). A push that also sends a commit is gated as before.
+  **A push of commits to `sync/*` or `trial/sync/*` runs the fast rows only (user decision 171, 2026-11-29):** the slow rows (`member-audits`, the host tests) are shown as skipped, because the train's member gate runs them on the merged tree minutes later and landing still needs the full green run (ER-49); such a run leaves no pass record. The push shapes and each shape's rows are one table in `pre_push/push_shape.rs`.
 - **Ownership.** [CODEOWNERS](CODEOWNERS) (Go regular expressions, Gitea's syntax) says who owns which paths; a brief
   names the paths its task owns. Shared integration points (`crates/*/src/lib.rs`, `crates/Cargo.toml`, `public-api.ts`,
   `_tokens.scss`, the root `package.json`, `.gitea/`, `renovate.json`, `CODEOWNERS`) are changed by the integrating agent

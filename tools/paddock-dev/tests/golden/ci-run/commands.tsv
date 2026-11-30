@@ -83,6 +83,7 @@ app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo n
 app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo version
 app	workbench-demo	ubuntu-latest		npm run workbench-demo:build -w ui
 job	conformance			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
+job	conformance			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "conformance (checks, release scripts)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	conformance			*) continue
 job	conformance			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	conformance			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
@@ -194,6 +195,7 @@ job	conformance			echo "::notice::no /sccache mount in this container; the compi
 job	conformance			echo "::notice::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."
 job	conformance			echo "::notice::sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
 job	conformance			echo "::warning::could not download sccache $VERSION; building without the compile cache."
+job	conformance			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	conformance			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
 job	conformance			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	conformance			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
@@ -273,6 +275,7 @@ job	conformance			{
 job	conformance			} >> "$GITHUB_ENV"
 job	conformance		conformance	npm test
 job	crates			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
+job	crates			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	crates			*) continue
 job	crates			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	crates			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
@@ -381,6 +384,7 @@ job	crates			echo "::notice::no /sccache mount in this container; the compile ca
 job	crates			echo "::notice::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."
 job	crates			echo "::notice::sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
 job	crates			echo "::warning::could not download sccache $VERSION; building without the compile cache."
+job	crates			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	crates			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
 job	crates			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	crates			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
@@ -466,6 +470,8 @@ job	crates		crates	cargo llvm-cov nextest --profile ci --workspace --all-feature
 job	crates		crates	cargo machete $(ls -d paddock-*/ | grep -v '^paddock-workspace-hack/$'
 job	crates		crates	node ../scripts/coverage-gate.mjs lcov.info 90
 job	e2e			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
+job	e2e			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "reference apps (shard 1/2)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
+job	e2e			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "reference apps (shard 2/2)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	e2e			*) continue
 job	e2e			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	e2e			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
@@ -579,6 +585,7 @@ job	e2e			echo "::notice::no /sccache mount in this container; the compile cache
 job	e2e			echo "::notice::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."
 job	e2e			echo "::notice::sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
 job	e2e			echo "::warning::could not download sccache $VERSION; building without the compile cache."
+job	e2e			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	e2e			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
 job	e2e			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	e2e			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
@@ -663,6 +670,7 @@ job	e2e		ui	npx playwright test --shard=2/2
 job	e2e		ui	npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=chromium --shard=1/2
 job	e2e		ui	npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=chromium --shard=2/2
 job	tools			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
+job	tools			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "tools and shared scripts" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	tools			*) continue
 job	tools			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	tools			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
@@ -776,6 +784,7 @@ job	tools			echo "::notice::no lane of $MOUNT could be taken; the compile cache 
 job	tools			echo "::notice::sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
 job	tools			echo "::notice::the CI image has no draw.io yet (it comes with the next image rebuild, ci-image/README.md); unpacking the pinned $v"
 job	tools			echo "::warning::could not download sccache $VERSION; building without the compile cache."
+job	tools			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	tools			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
 job	tools			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	tools			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
@@ -860,6 +869,7 @@ job	tools			v=${v%%$'\n'*
 job	tools			{
 job	tools			} >> "$GITHUB_ENV"
 job	ui			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
+job	ui			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	ui			*) continue
 job	ui			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	ui			*) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."
@@ -972,6 +982,7 @@ job	ui			echo "::notice::no /sccache mount in this container; the compile cache 
 job	ui			echo "::notice::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."
 job	ui			echo "::notice::sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
 job	ui			echo "::warning::could not download sccache $VERSION; building without the compile cache."
+job	ui			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	ui			echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
 job	ui			echo "::warning::sccache is not available on this runner; building without the compile cache."
 job	ui			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."

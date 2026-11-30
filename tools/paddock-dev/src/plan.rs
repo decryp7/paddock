@@ -5,7 +5,7 @@
 //! Paddock's own rules (which paths are global inputs, which markdown is read by code, who owns a folder) live here and not
 //! in `paddock-repo-graph`: they are this repository's, the graph crate is generic (ADR 0022 §6, "CI-only").
 
-use crate::plan_gitea::{GiteaSource, TRACED_SCRIPT, ci_change_is_inert, gitea_targets};
+use crate::plan_gitea::{GiteaSource, TRACED_SCRIPT, gitea_targets};
 use paddock_repo_graph::{CargoCli, FileSource, Graph, GraphError, History, cargo_graph, lock_diff, npm_graph};
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -408,7 +408,7 @@ pub fn conformance_apps(root: &Path) -> Vec<String> {
 enum Alters {
     /// It can (or nobody classified it): every test of the project is touched. The default of [`State::mark`].
     Yes,
-    /// It cannot (a ci.yml step that runs no test, see `plan_gitea::ci_change_is_inert`): no test is touched by this reason.
+    /// It cannot (CI plumbing: a workflow, action or CI script with a reader, user decision 173): no test is touched by this reason.
     No,
     /// Only for the packages it names (a lockfile whose changed packages were read, `plan_cargo_lock`): those packages are touched.
     PerPackage,
@@ -605,46 +605,42 @@ pub fn affected(files: &[String], graph: &RepoGraph, opts: &Options) -> Result<V
             // actions' scripts: conformance, every app's gates, and the jobs of the actions that run the script.
             let hit = opts.gitea.and_then(|g| gitea_targets(f, g));
             let Some(hit) = hit else {
-                mark_all(&mut st, &format!("global {f}"), &mut everything);
+                // Nothing narrows it to jobs, so everything runs. CI plumbing (user decision 173, 2026-11-29): when the two revisions of the
+                // file were read and differ (a header change, a new job, a new script) no test is altered and the grade reads packages;
+                // with no reader, or revisions that show no difference (a committed file in files mode), it stays whole (fail closed).
+                let read = opts.gitea.is_some_and(|g| g.dirty(f) != Some(false) && g.before(f) != g.after(f));
+                if read {
+                    mark_all_ci(&mut st, &format!("global {f}"), &mut everything);
+                } else {
+                    mark_all(&mut st, &format!("global {f}"), &mut everything);
+                }
                 continue;
             };
+            // CI plumbing (user decision 173, 2026-11-29): a workflow, action or CI script says how jobs run, never what a package's test
+            // exercises, so no reason of this branch alters a test and the FLAKY grade reads packages (ER-12, decision 95). A file with
+            // no reader for its revisions (`hit` is `None`, above) still plans everything and fails closed.
             if ci_file {
-                st.mark(Some("conformance".to_string()), format!("ci files {f}"));
+                st.mark_alters(Some("conformance".to_string()), format!("ci files {f}"), Alters::No);
             }
-            let inert = f == ".gitea/workflows/ci.yml"
-                && opts
-                    .gitea
-                    .is_some_and(|g| ci_change_is_inert(g.before(f).as_deref(), g.after(f).as_deref()));
-            let mark = |st: &mut State, p: Option<String>, reason: String| {
-                if inert {
-                    st.mark_alters(p, reason, Alters::No);
-                } else {
-                    st.mark(p, reason);
-                }
-            };
             for (p, reason) in hit {
                 if p == "everything" {
-                    if inert {
-                        mark_all_ci(&mut st, &reason, &mut everything);
-                    } else {
-                        mark_all(&mut st, &reason, &mut everything);
-                    }
+                    mark_all_ci(&mut st, &reason, &mut everything);
                 } else if p == "apps" {
                     for a in &graph.apps {
-                        mark(&mut st, Some(format!("app:{a}")), reason.clone());
+                        st.mark_alters(Some(format!("app:{a}")), reason.clone(), Alters::No);
                         st.kind(Some(&format!("app:{a}")), "all");
                     }
                 } else if p.starts_with("app:") {
-                    mark(&mut st, Some(p.clone()), reason);
+                    st.mark_alters(Some(p.clone()), reason, Alters::No);
                     st.kind(Some(&p), "all");
                 } else {
-                    mark(&mut st, Some(p), reason);
+                    st.mark_alters(Some(p), reason, Alters::No);
                 }
             }
             if !ci_file {
-                st.mark(Some("conformance".to_string()), f.clone());
+                st.mark_alters(Some("conformance".to_string()), f.clone(), Alters::No);
                 for a in &graph.apps {
-                    st.mark(Some(format!("app:{a}")), format!("conformance {f}"));
+                    st.mark_alters(Some(format!("app:{a}")), format!("conformance {f}"), Alters::No);
                     st.kind(Some(&format!("app:{a}")), "all");
                 }
             }
@@ -2106,21 +2102,35 @@ mod tests {
     }
 
     #[test]
-    fn a_ci_yml_change_that_can_alter_what_a_job_runs_is_not_graded_by_package() {
-        // Control (ER-33): a changed run step, a new job, a changed upload step that is not an upload, a header change: no `packageGraded`.
+    fn any_ci_yml_change_with_a_reader_is_graded_by_package_and_build_inputs_stay_whole() {
+        // User decision 173 (2026-11-29; run 9503, train al): a workflow says how jobs run, never what a package's test exercises, so a
+        // changed run step, a new job, a changed non-upload step, a header change (a new workflow env var) are all graded by package.
         let t = base_tree();
+        let header = ci_text("node a", "node b").replace("  push:", "  pull_request:");
+        let brand_new = format!("{}  brand-new:\n    steps: []\n", ci_text("node a", "node b"));
         for text in [
             ci_text("node a", "node b").replace("build-folder", "build-folder2"),
             ci_with_upload("./.gitea/actions/something-else"),
             ci_text("node a", "node b").replace("install-test-browser", "install-test-browser --x"),
+            header,
+            brand_new,
         ] {
             let r = gitea_plan(&[CI_FILE], &fixed(&t, &[(CI_FILE, text.clone())], None));
-            assert!(r.get("packageGraded").is_none(), "{text}\n{r}");
+            let graded: Vec<&str> = r["packageGraded"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            assert!(graded.contains(&"crates"), "{text}\n{r}");
         }
-        // A step that is an upload and also changes a test step in the same job: not inert.
-        let mixed = ci_with_upload("fork/upload-artifact@v4").replace("build-folder", "build-folder2");
-        let r = gitea_plan(&[CI_FILE], &fixed(&t, &[(CI_FILE, mixed)], None));
+        // Control (ER-33): with no reader for the revisions, or revisions that show no difference, the file plans everything and fails closed.
+        let r = plan(&[CI_FILE]);
+        assert_eq!(r["all"], true, "{r}");
         assert!(r.get("packageGraded").is_none(), "{r}");
+        let r = gitea_plan(&[CI_FILE], &fixed(&t, &[], None));
+        assert_eq!(r["all"], true, "{r}");
+        assert!(r.get("packageGraded").is_none(), "{r}");
+        // Control: a Rust build input (toolchain config, `.cargo/`, `lint/`) and a global input stay whole for the grade.
+        for file in ["rust-toolchain.toml", ".cargo/config.toml", "lint/clippy.toml", "package.json"] {
+            let r = plan(&[file]);
+            assert!(r.get("packageGraded").is_none(), "{file}\n{r}");
+        }
     }
 
     #[test]
