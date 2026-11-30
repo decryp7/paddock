@@ -4812,3 +4812,17 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class (ER-21).** A guard that cannot confirm itself must fail closed (ER-33): the second oversubscription of a host after runs 8335 and 8359, and the
   same shape as any "not held" warning left in a CI step. The Linux shell route (`conformance/ci/build-jobs.sh`, used when the tool cannot run:
   tag and release runs) still warns and leaves the cores unset; it has no layout without the tool.
+
+## Debrief's `isMac()` read `navigator.platform` alone: 201 WebKit failures in run 9485, the third "Mac" definition (2026-11-30, fix/debrief-one-mac-definition, ER-21, ER-22)
+
+- **What happened.** Debrief's `isMac()` (`extensions/keybinding.ts`) tested `navigator.platform`, which is `Linux x86_64` in Playwright's WebKit on a Linux
+  runner while the user agent says Macintosh. The shell (`currentPlatform`) and the e2e helpers (`isMacNavigator`) take the Mac from either, so the page drew
+  Ctrl hints and bound Ctrl where the specs pressed Cmd: 201 failures in run 9485. `windowing.e2e.ts` and `workbench-demo`'s `onMac()` carried the same
+  platform-only read.
+- **Fix.** `isMac()` is `currentPlatform() === 'mac'`; the spec and `ShellPage.isMac()` use the new `pageIsMac(page)` of `@decryp7/paddock-e2e`; `onMac()` is
+  `currentOs() === 'mac'`. For real users nothing changes on the three webviews: Rust sets `data-platform` before the page boots (`macos`, `windows`, `linux`), which
+  `currentOs` reads first, and the navigator fallback gives the same answer as before on WKWebView (MacIntel), WebView2 (Win32, no "Mac" in its user agent) and
+  WebKitGTK (Linux, no "Macintosh"). What changes is a browser or a test page whose platform and user agent disagree.
+- **Class (ER-21).** One question ("is this a Mac") answered in several places: 2026-10-29 (run 7134), 2026-11-26 (nightly 9103), now. The check:
+  `paddock/no-navigator-platform` refuses a direct `navigator.platform` read outside `shell/menu/src/keys.ts` and `paddock-e2e/src/keyboard.ts`. Report-only
+  (ER-41; `PADDOCK_BULK_LINT=warn`, the lint:report step), zero findings on the tree when it landed; it blocks after its first green run.
