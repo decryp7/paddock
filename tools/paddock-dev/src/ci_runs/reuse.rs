@@ -20,6 +20,7 @@
 //! that decides the commit.
 
 use super::client::Client;
+use super::job_record;
 use super::logfind;
 use super::verdict::{self, Verdict};
 use crate::job_outcome::JobOutcome;
@@ -74,6 +75,8 @@ fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, String> {
         Ok(None) => return Err(format!("run {run} has no job list on the server")),
         Err(e) => return Err(format!("the jobs of run {run} could not be listed: {e}")),
     };
+    // The attempt names the job's record; a run the server cannot give again is read as its first attempt.
+    let attempt = client.run(run).ok().flatten().map_or(1, |r| r.run_attempt.max(1));
     let mut read = 0;
     for job in jobs
         .iter()
@@ -89,8 +92,15 @@ fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, String> {
                         job.name
                     ));
                 }
-                if let Some(why) = f.broken {
-                    return Err(format!("the log of job {:?} of run {run} is not measured ({why})", job.name));
+                // "Complete" is the verdict's one definition: a cut log is complete only when the job's own record shows it finished.
+                match job_record::finished(client, run, attempt, job) {
+                    job_record::Finish::Finished(_) => {}
+                    job_record::Finish::Cut(why)
+                    | job_record::Finish::NoLog(why)
+                    | job_record::Finish::Unread(why)
+                    | job_record::Finish::Failing(why) => {
+                        return Err(format!("run {run}: not measured ({why})"));
+                    }
                 }
             }
             Ok(None) => return Err(format!("job {:?} of run {run} has no log", job.name)),

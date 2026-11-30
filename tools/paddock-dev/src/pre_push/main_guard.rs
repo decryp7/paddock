@@ -2,7 +2,8 @@
 //! `ci landing-held` says may land (the complete green CI run plus the green slow rows on that exact commit), and only as a
 //! fast-forward. It reads git's pre-push lines (`<local ref> <local sha> <remote ref> <remote sha>`, githooks(5), "pre-push")
 //! and asks [`super::known::Lookups::landing`], which is [`super::landing_held::landing_of`]: the one definition (ER-22).
-//! Deletes and every other ref are left alone. Anything that cannot be read refuses (never a pass, ER-33).
+//! A delete of main is refused (a landing is the only change main takes); deletes of other refs and every other ref are left
+//! alone. Anything that cannot be read refuses (never a pass, ER-33).
 
 use super::known::Lookups;
 use super::train_split::Landing;
@@ -39,8 +40,16 @@ pub fn check(root: &Path, stdin: &str, look: &dyn Lookups) -> Option<(Exit, Stri
     for line in stdin.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
         let [_local_ref, local, remote_ref, remote] = f[..] else { continue };
-        if remote_ref != MAIN_REF || is_zero(local) {
+        if remote_ref != MAIN_REF {
             continue;
+        }
+        if is_zero(local) {
+            return Some((
+                Exit::Findings,
+                format!(
+                    "::error::pre-push: refused: this push deletes {MAIN_REF}; main changes only by a landing (a fast-forward of a landing-held commit). Next step: delete the branch you meant, not main."
+                ),
+            ));
         }
         if !is_zero(remote) {
             match is_ancestor(root, remote, local) {
@@ -215,11 +224,29 @@ mod tests {
             line("refs/heads/x", &side, "refs/heads/train/t", &two),
             line("refs/heads/x", &two, "refs/heads/main2", &one),
             line("refs/tags/v1.0.0", &two, "refs/tags/v1.0.0", &zero()),
-            line("(delete)", &zero(), MAIN_REF, &two),
+            line("(delete)", &zero(), "refs/heads/old", &two),
             String::new(),
         ] {
             assert_eq!(check(&r, &l, &never), None, "{l}");
         }
+    }
+
+    /// Nothing but a landing changes main: a delete of it is refused whatever else the push carries, with the reason and next step.
+    #[test]
+    fn deleting_main_is_refused_alone_or_among_other_refs() {
+        let (_d, r, _one, two, _) = repo();
+        let never = Fake(Landing::Landable);
+        let del = line("(delete)", &zero(), MAIN_REF, &two);
+        let (exit, text) = check(&r, &del, &never).unwrap();
+        assert_eq!(exit, Exit::Findings);
+        assert!(
+            text.starts_with("::error::pre-push: refused: this push deletes refs/heads/main;")
+                && text.contains("Next step:")
+                && !text.contains('\n'),
+            "{text}"
+        );
+        let mixed = line("refs/heads/a", &two, "refs/heads/feat/a", &zero()) + &del;
+        assert_eq!(check(&r, &mixed, &never).map(|(e, _)| e), Some(Exit::Findings));
     }
 
     #[test]

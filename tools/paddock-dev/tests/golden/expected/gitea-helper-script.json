@@ -31,6 +31,12 @@
  },
  "packages": {},
  "cargoOnly": [],
+ "packageGraded": [
+  "app:x",
+  "app:y",
+  "app:z",
+  "crates"
+ ],
  "gradePackages": {},
  "why": {
   "app:x": [

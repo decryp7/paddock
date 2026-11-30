@@ -21,6 +21,13 @@
  },
  "packages": {},
  "cargoOnly": [],
+ "packageGraded": [
+  "app:x",
+  "eslint",
+  "icons",
+  "tools",
+  "ui"
+ ],
  "gradePackages": {},
  "why": {
   "app:x": [

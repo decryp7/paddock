@@ -189,12 +189,23 @@ eviction = "the install sweeps the temporary names it left"
 sites = ["tools/paddock-dev/src/heavy_install.rs"]
 
 [[entry]]
+id = "disk-clean-schedule"
+path = "<dev-targets>/disk-clean-lock/ (the one lock), <dev-targets>/disk-clean-last.log (the last scheduled clean's log), and the `meta` table of <dev-targets>/.paddock-disk.sqlite (last_clean_done, last_clean_started)"
+shared_by = "every `./dev` process on the machine (each may start the clean; one holds the lock)"
+key = "none needed: one clean per machine; the folder is derived from the worktree configuration (`git config paddock.worktreeRoot`), never named (ER-62)"
+lock = "a pid-and-start-time lock file (wait_lock) taken by the clean itself for its whole run; a second clean exits at once; a lock of a dead process is taken over"
+owner = "./dev disk clean --scheduled (disk/self_clean.rs)"
+cap = "the log is one file, overwritten by the next clean; the lock is one small file; the stamps are two rows"
+eviction = "the log is overwritten, the lock file is removed when the clean ends; the stamps are rows of the index, which `disk scan` rebuilds when it is damaged (a missing stamp reads as never cleaned, so a clean is then due)"
+sites = ["tools/paddock-dev/src/disk/self_clean.rs"]
+
+[[entry]]
 id = "orphan-build-outputs"
 path = "<dev-targets>/<folder with no owner record> (cargo or node build outputs of a worktree or job that is gone)"
 shared_by = "nobody known: no owner record says whose it is"
 key = "none (that is why it is an orphan)"
 lock = "none: removed only after a fresh read of the processes' open files (lsof, /proc) finds nothing of it open, and `safe_remove`'s proof (no git work, no process inside) passes right before"
-owner = "./dev disk clean (user decision 168, 2026-11-29): a weekly scheduled run (nightly.yml, job temp-sweep, Sundays) on the Mac that holds the dev disk"
+owner = "./dev disk clean (user decision 168, 2026-11-29), started by the machine itself: the first heavy `./dev` step of a process starts it detached when the last clean is 7+ days old or the dev disk is above 70% (disk/self_clean.rs; user decision 2026-11-29, ER-62: no CI job and no machine path in CI)"
 cap = "the disk stays under 70% used (ER-24); `disk clean --apply` says so and names the next step when it does not"
 eviction = "an unrecorded direct child of a root with cargo or node markers (.rustc_info.json, CACHEDIR.TAG, node_modules), nothing written in it for 7 days and not open in any process; never git repositories or worktrees, CI slots, runners, sccache, VMs, Docker or the caches in this register (disk/orphan.rs PROTECTED); not measured (lsof unreadable) keeps it"
 sites = []

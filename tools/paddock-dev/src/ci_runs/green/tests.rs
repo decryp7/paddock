@@ -648,6 +648,8 @@ fn a_run_rerun_in_place_is_graded_on_its_earlier_attempts_too() {
     };
     let red = rerun(Some(attempt1_failed));
     let mut f = server(std::slice::from_ref(&red));
+    // The failed job's own log shows the failure (a job whose log is missing is asked for its result record instead, decision 172).
+    f.log(861002, "Job: crate\nFailure - Main tests\nCleaning up container for job crate\n");
     assert!(matches!(&grade(&mut f, &red, touched(&["debrief"])).result, GradedResult::Red(w) if w.contains("attempt 1")));
     let unread = rerun(None);
     let mut f = server(std::slice::from_ref(&unread));
@@ -725,11 +727,14 @@ fn the_search_costs_pages_plus_the_candidate_runs_not_a_call_per_commit() {
     let b = base(&mut f, &commits, touched(&[])).expect("the green one is found");
     assert_eq!(b.sha, commits[139]);
     let calls = f.requested().len();
-    let (pages, evidence) = (3, 20 + 1);
+    // The deciding run's jobs that ran each have their log read once more: a job is complete only when its log (or its record) shows the
+    // finished run (`job_record::finished`, ER-49), so the budget is the pages, two calls per run that is evidence, and the logs of the
+    // jobs of the one run that decides (3 here).
+    let (pages, evidence, deciding_job_logs) = (3, 20 + 1, 3);
     assert_eq!(
         calls,
-        pages + 2 * evidence,
-        "pages plus a job list and a plan log per run that is evidence: {:?}",
+        pages + 2 * evidence + deciding_job_logs,
+        "pages plus a job list and a plan log per run that is evidence, plus the deciding run's job logs: {:?}",
         f.requested().len()
     );
     assert!(
@@ -1694,7 +1699,8 @@ fn train_aa_a_flaky_test_in_a_package_a_ci_yml_change_that_cannot_alter_a_test_l
     // Positive control (ER-33): the same run with the test's own package changed blocks.
     let o = grade(&mut f, &r, ci_graded_plan(&["paddock-chromium"]));
     assert!(matches!(&o.result, GradedResult::Red(why) if why.contains("touched code")), "{o:?}");
-    // Control: without `packageGraded` the project is reached for a reason beyond Cargo and every test of it is touched (fail closed).
+    // Control (user decision 173, 2026-11-29): without `packageGraded` the reason beyond Cargo is not CI plumbing (a Rust build input, a UI
+    // file, a global file) and every test of the project is touched (fail closed).
     let mut whole = ci_graded_plan(&["paddock-core"]);
     whole.cargo_only.clear();
     let o = grade(&mut f, &r, whole);

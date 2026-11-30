@@ -31,6 +31,19 @@
  },
  "packages": {},
  "cargoOnly": [],
+ "packageGraded": [
+  "app:x",
+  "app:y",
+  "app:z",
+  "c99",
+  "ci-image",
+  "crates",
+  "eslint",
+  "icons",
+  "paddock-dev",
+  "tools",
+  "ui"
+ ],
  "gradePackages": {},
  "why": {
   "app:x": [

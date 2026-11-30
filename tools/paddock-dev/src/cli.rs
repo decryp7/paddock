@@ -430,6 +430,10 @@ enum CiCommand {
     /// ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective
     /// over the legs the planner emits. Report-only (warnings, exit 0) until its first green run is recorded; the plan job and the member gate run it.
     JobModel(ci_job_model::JobModelArgs),
+    /// The job's own result record (user decision 172, 2026-11-29): `write` puts the record of the job that is ending in a file and names its artifact,
+    /// which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the
+    /// server marks a job failed but its log is missing or shows every step passed.
+    JobRecord(ci_runs::job_record::JobRecordArgs),
     /// Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p
     /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container, by design: decision 159) is a
     /// `::notice::` line, not measured, exit 0, never a pass; failing tests are exit 1.
@@ -934,6 +938,11 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::JobModel(a),
         } => ci_job_model::command(&a),
+        Command::Ci {
+            command: CiCommand::JobRecord(a),
+        } => match a.command {
+            ci_runs::job_record::JobRecordCommand::Write(w) => ci_runs::job_record::write(&w),
+        },
         Command::Ci {
             command: CiCommand::DynoLinuxUnits(a),
         } => ci_dyno_linux_units::command(&a),

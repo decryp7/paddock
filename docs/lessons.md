@@ -4670,6 +4670,20 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   log (not measured, never a pass: ER-33) still blocks. Replay shapes `lost-report-rerun` (9388) and `failing-step-rerun` (9280). Gitea's raw log has no
   per-step result line for a main step (only `Success - Post ...`), so the step results come from the job's step records.
 
+## A job's work finished and its result or log was lost (2026-11-29, feat/job-result-records, runs 9501 and 9502, ER-33, ER-27)
+- **What happened.** Train al's run 9501: the `ui` job had all 18 steps green and was marked failed five minutes after its log ended. Run 9502: `quick checks`
+  had every step failed in the same second and Gitea had no log (`unable to open task logs ... .log.zst`). Both were the runner's report or the
+  server's log, not the code (decision 137's class, now in the deciding run, with nothing later to rerun and prove it). A reader that has only the server's
+  records cannot tell them from a failure.
+- **Fix (user decision 172, 2026-11-29).** Each graded job of ci.yml ends with the `job-record` action (`if: always()`): `./dev ci job-record write` records the
+  job's name, run, attempt, `job.status`, the steps that have an `id` and the time, and the pinned v4 fork uploads it as `job-record-<job>-a<attempt>`. The
+  verdict, landing and trial readers ask `job_record::lost_report` for a failed job whose log is missing, or whose log and step records show every step passed (run 9280's `crates` job had failing steps and a log ending `Job succeeded`: its failure was real, so a log alone proves nothing): success is a proven
+  lost report (a `::notice::` line), a failing step is red, a missing or unreadable record stays not measured, and a log that shows a failure is never
+  overridden. A test (`ci_job_model`, `tests/it/job_model.rs`) fails when a graded job lacks the step or its `job-name` drifts from its `name:`. Replay shapes
+  `lost-report-ui-failed` and `lost-log-quick-failed` (9501, 9502), `lost-log-record-all-passed` and `lost-log-record-step-failed` (synthetic).
+  The runner's `steps` context lists every step by its number (trial run 9516: `0`, `1`, `10`, ... with their outcomes), so the record holds all of them; a skipped step
+  ran nothing and counts as no failure; `job.status` is the job's own aggregate.
+
 ## Files moved and the path registers still named the old path (2026-11-28, feat/moved-path-check, C183)
 - **What happened.** During the paddock-dev split, files moved twice and registers keyed by path kept the old path: conformance's `mention` lines and
   `conformance/ci/checkout-profiles.txt`, the `ci-runs-reader:` test list and paddock.ci.json `hostTests` entries. Only a full conformance run saw it, and each
@@ -4724,3 +4738,30 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   `gen-check`). The trial clone is taken under one lock (`clone.lock`) for the whole use and released before the dispatch waits for a runner (ER-43).
   The register names every kept folder with its sharing, key, lock, owner, cap and eviction; a test fails when production code derives a kept folder's
   root that the register does not name (or names and no longer does), and the number of declared gaps only shrinks (`MAX_GAPS`).
+
+## A new env var and a new job in ci.yml made every crates test "touched", and two untouched paddock-proc flakes blocked train al (2026-11-29, fix/flaky-grade-untouched-crate, ER-12, ER-21, decision 173)
+- **What happened.** Train al (run 9503) changed no file of paddock-proc, but ci.yml's header gained an env var and a new job. The planner could not split that
+  change into jobs (`gitea_targets` gave `None`), planned everything with a reason that can alter a test, and the grade (`Touched::reaches_test`) read "every test of crates
+  is touched": two paddock-proc tests that failed once and passed on the retry blocked the landing.
+- **Class (ER-21, third instance).** The FLAKY grade's "every test of a reached project" reading, narrowed one reason at a time: a lockfile (decision 95), ci.yml's plan job and
+  upload steps (run 9329, `ci_change_is_inert`), now ci.yml headers and new jobs. Each fix classified a smaller set of reasons.
+- **Fix (user decision 173).** Every reason from a `.gitea` workflow or action or a `conformance/(ci|release)` script is `Alters::No` when the planner read the file's two revisions
+  and they differ, also when nothing narrows it to jobs. `ci_change_is_inert` and `without_uploads` are deleted (they were the per-reason classification this replaces). A
+  Rust build input (toolchain, `.cargo/`, `lint/`), a UI file, a global file, a file with no reader, and revisions with no difference stay whole (fail closed).
+  The real run is the replay shape `flaky-ci-header-reach`.
+
+## Two paddock-proc run tests failed once on Windows: a timeout that ran before the child started, and a read right after the return (2026-11-29, fix/proc-run-windows-flakes, ER-12, ER-28)
+- **What happened.** In train al's run 9503 (`crate (windows-latest)`) `a_run_tells_its_caller_who_it_started_while_the_program_runs` (`id.has_ended()`,
+  run.rs) and `an_endless_writer_without_stop_on_cap_is_truncated_until_the_timeout` (`o.truncated`) failed their first try and passed the retry.
+- **Causes.** (1) The endless child is this whole test binary re-executed; `run_bounded` starts its timer after the start, so on a loaded Windows
+  runner (image load, antivirus scan) the 800 ms timeout can end the run before the child has written 1000 bytes. Reproduced on macOS with a child
+  that starts 1.5 s late: the old test fails at the same line, the new one passes 20 of 20. (2) The run returns when the pipes closed and the
+  status arrived, but Windows lists an ended process while any handle to it is open (the run's own waiter thread drops its `Child` a moment later),
+  so a table read right after the return can still say "running"; the documented signal is the process handle (`WaitForSingleObject`, Microsoft
+  Learn: Terminating a process; "TerminateProcess is asynchronous"), which `statewait::wait_exited` already waits on (trial run 9253).
+- **Rejected.** Pipe handle inherited by a concurrent spawn (it would delay EOF, not hide the bytes; test 2 failed after 1.4 s, inside the pipe
+  grace); a product bug in `run_bounded` (its outcome and output were right for what the child had done).
+- **Fix.** Test 1 waits on `wait_exited` with the hang guard. Test 2 gates the start on a ready file the child writes after its first block
+  (`run_bounded_noting`'s callback returns before the timer starts), so the timeout always ends a child that has written. No sleep, no longer timeout.
+- **Class.** A test that asserts what a child produced inside a short run timeout. `a_hung_program_and_its_grandchild_are_ended_at_the_timeout` (1.5 s,
+  needs the child's pid line) has the same shape and has not failed yet.
