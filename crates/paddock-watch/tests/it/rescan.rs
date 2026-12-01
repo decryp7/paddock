@@ -164,7 +164,7 @@ mod notify_results {
 
     #[test]
     fn an_overflow_or_a_dropped_events_notice_asks_for_a_rescan_with_its_cause() {
-        // What notify 8.2's inotify backend sends for IN_Q_OVERFLOW: a bare Rescan flag.
+        // What notify's inotify backend sends for IN_Q_OVERFLOW: a bare Rescan flag.
         let overflow = notify::Event::new(EventKind::Other).set_flag(Flag::Rescan);
         assert_eq!(
             NotifySource::change_from(&Ok(overflow)),
@@ -178,6 +178,35 @@ mod notify_results {
             NotifySource::change_from(&Ok(fsevents)),
             Change::Rescan("the OS dropped change events: rescan: kernel dropped".into())
         );
+    }
+
+    #[test]
+    fn a_drop_notice_for_a_path_above_the_watched_folder_still_asks_for_a_rescan() {
+        // FSEvents reports MustScanSubDirs at an ancestor of the registered watches (often `/`). notify 8.2 threw such an
+        // event away before it read the flag (fsevent.rs, the `handle_event` path filter), so the watch never saw it; notify
+        // 9 delivers it (changelog 9.0.0-rc.6, PR #1021; fsevent.rs, the `watch_for` miss branch). The real callback is
+        // private to notify, so this checks the layer that is ours: such an event (a rescan flag, the ancestor as its path,
+        // the info 9 sets for each cause) is a `Change::Rescan` whatever its path, and never a plain change.
+        for (info, shown) in [
+            ("rescan: user dropped", "rescan: user dropped"),
+            ("rescan: kernel dropped", "rescan: kernel dropped"),
+        ] {
+            let event = notify::Event::new(EventKind::Other)
+                .set_flag(Flag::Rescan)
+                .set_info(info)
+                .add_path(std::path::PathBuf::from("/"));
+            assert_eq!(
+                NotifySource::change_from(&Ok(event)),
+                Change::Rescan(format!("the OS dropped change events: {shown}"))
+            );
+        }
+        let bare = notify::Event::new(EventKind::Other)
+            .set_flag(Flag::Rescan)
+            .add_path(std::path::PathBuf::from("/"));
+        assert!(matches!(
+            NotifySource::change_from(&Ok(bare)),
+            Change::Rescan(_)
+        ));
     }
 
     #[test]
