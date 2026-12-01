@@ -1154,6 +1154,9 @@ impl Exec for RealExec {
             }))
         };
         let stuck: Mutex<Option<Stuck>> = Mutex::new(None);
+        // When each queued child of this row was first seen gone: one map for the watcher and the timing read below, so both count the
+        // same wait.
+        let seen_gone: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
         let began = Instant::now();
         if ours {
             self.set_slot(Slot::Queued { since: began });
@@ -1184,9 +1187,9 @@ impl Exec for RealExec {
             }
             // Always watched: the row cap is enforced here (so the stacks are written before the tree is ended), and the
             // watchdog, when there is one, judges the step.
-            let (log, root, done, stuck, heavy, progress) = (&log, &root, &done, &stuck, gate.heavy, gate.progress);
+            let (log, root, done, stuck, seen_gone, heavy, progress) = (&log, &root, &done, &stuck, &seen_gone, gate.heavy, gate.progress);
             let queue = queue.as_deref();
-            let watcher = s.spawn(move || self.watch_step(watch, log, queue, root, done, stuck, began, ours, heavy, progress));
+            let watcher = s.spawn(move || self.watch_step(watch, log, queue, seen_gone, root, done, stuck, began, ours, heavy, progress));
             let ran = call.run(&self.env, &mut std::io::sink());
             done.store(true, Ordering::SeqCst);
             (ran, watcher.join().ok().flatten())
@@ -1252,7 +1255,7 @@ impl Exec for RealExec {
         }
         // A row whose children queued: its queue seconds are theirs, not run time (the row is not heavy, so no `throttle` timed it).
         if timing.is_none()
-            && let Some(s) = queue.as_deref().and_then(paddock_throttle::status::read)
+            && let Some(s) = queue.as_deref().and_then(|q| read_queue(q, &seen_gone))
             && s.events > 0
         {
             let queued = s.queued_secs(unix_ms()).min(wall);
@@ -1320,6 +1323,21 @@ fn row_cap_verdict(active_for: Duration, cap: Duration) -> Option<Stuck> {
         reason: format!("the row ran its whole cap of {} s", cap.as_secs()),
         quiet: active_for,
     })
+}
+
+/// What the row's children say about their queue, with the wait of a child that is gone closed at the moment it was first seen gone
+/// (`seen_gone`, shared by every reader of the row): a child killed before it was admitted never writes `done`, so without this its
+/// `queued` line keeps the row waiting for ever. Only the OS saying "no such process" counts; unknown keeps waiting (ER-33).
+fn read_queue(path: &Path, seen_gone: &Mutex<BTreeMap<String, u64>>) -> Option<paddock_throttle::status::Summary> {
+    let mut s = paddock_throttle::status::read(path)?;
+    if let Ok(mut seen) = seen_gone.lock() {
+        s.close_gone(
+            &|pid| paddock_proc::presence(pid) == paddock_proc::Presence::Gone,
+            &mut seen,
+            unix_ms(),
+        );
+    }
+    Some(s)
 }
 
 /// Milliseconds since the Unix epoch: the clock the status file's `at_ms` is on.
@@ -1484,6 +1502,7 @@ impl RealExec {
         mut w: Option<Box<dyn StepWatch>>,
         log: &Path,
         queue: Option<&Path>,
+        seen_gone: &Mutex<BTreeMap<String, u64>>,
         root: &Mutex<Option<paddock_proc::ProcessId>>,
         done: &AtomicBool,
         stuck: &Mutex<Option<Stuck>>,
@@ -1513,7 +1532,7 @@ impl RealExec {
             // What the row's children say about their queue ([`paddock_throttle::status`]): time queued for a slot is waiting for others,
             // never run time (the row cap does not count it) and never silence (the watch does not judge it). A file that cannot be
             // read says nothing: no step is taken to wait (ER-33).
-            let queued = queue.and_then(paddock_throttle::status::read);
+            let queued = queue.and_then(|q| read_queue(q, seen_gone));
             let queued_for = queued
                 .as_ref()
                 .map_or(Duration::ZERO, |s| Duration::from_secs_f64(s.queued_secs(unix_ms())));
@@ -2733,6 +2752,105 @@ exit $rc
                 r.kind(),
                 Kind::NotMeasured,
                 "the control: the same time with no queue is over the cap: {r:?}"
+            );
+        }
+
+        /// A row whose queued child was killed before it was admitted: the status file keeps its `queued` line for ever (the child could
+        /// not write `done`), the row's shell goes on with other silent work. Live-loss repro (case 4, reviewed ADR NEW-owned-records
+        /// rev. 2): `Summary` counts that wait up to now, so the row's run time (`elapsed - queued`) stays at zero and the row cap
+        /// never ends it. The id is `<pid>-<agent>` of a pid that is not running; the control above (`queued_for` really waiting)
+        /// is unchanged. No wall-time assertion (ER-12): the step ends by itself after 8 s, so "passed" is the proof it was not ended.
+        #[test]
+        fn a_row_cap_ends_a_row_whose_queued_child_was_killed_before_it_was_admitted() {
+            use paddock_throttle::status::Event;
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = real(d.path(), &d.path().join("l"));
+            ex.row_cap = Duration::from_secs(3);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |t| t.as_millis() as u64);
+            let queued = Event::Queued {
+                id: "4294967294-gen".into(),
+                agent: "gen".into(),
+                at_ms: now,
+            };
+            let cmd = format!("printf '%s\\n' '{}' >> \"$THROTTLE_STATUS_FILE\"; sleep 8", queued.line());
+            let row = Gate {
+                heavy: false,
+                children_queue: true,
+                ..gate("goldens", &cmd)
+            };
+            let r = decide(&row, &ex, &test_subject());
+            assert_eq!(
+                r.kind(),
+                Kind::NotMeasured,
+                "the row cap never ended a row whose only queued child is dead: {r:?}"
+            );
+        }
+
+        /// The same dead queued child and the progress watchdog: the row is silent, but `is_waiting` says it waits for "a throttle
+        /// slot", so the stall guard never judges it. Repro of case 4's second half.
+        #[test]
+        fn the_stall_watch_judges_a_row_whose_queued_child_was_killed_before_it_was_admitted() {
+            use crate::pre_push::stall::Mode;
+            use paddock_throttle::status::Event;
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = real(d.path(), &d.path().join("l"));
+            ex.watchdog = stall_dog(Mode::Enforce, 3, None);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |t| t.as_millis() as u64);
+            let queued = Event::Queued {
+                id: "4294967294-gen".into(),
+                agent: "gen".into(),
+                at_ms: now,
+            };
+            let cmd = format!("printf '%s\\n' '{}' >> \"$THROTTLE_STATUS_FILE\"; sleep 8", queued.line());
+            let row = Gate {
+                heavy: false,
+                children_queue: true,
+                ..gate("goldens", &cmd)
+            };
+            let r = decide(&row, &ex, &test_subject());
+            assert_eq!(
+                r.kind(),
+                Kind::NotMeasured,
+                "the stall watch never judged a silent row whose queued child is dead: {r:?}"
+            );
+        }
+
+        /// The same dead queued child: its wait is queue time only up to the moment the watcher first saw it gone; the rest of the row is
+        /// run time. Before the fix the whole row counted as queued (`ran` stayed at 0). No wall-time assertion (ER-12): the row ends by
+        /// itself after 4 s, the watcher polls once a second, so the first sight falls inside it.
+        #[test]
+        fn the_reported_run_time_excludes_only_the_wait_up_to_first_sight() {
+            use paddock_throttle::status::Event;
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("l"));
+            let queued = Event::Queued {
+                id: "4294967294-gen".into(),
+                agent: "gen".into(),
+                at_ms: unix_ms(),
+            };
+            let cmd = format!("printf '%s\\n' '{}' >> \"$THROTTLE_STATUS_FILE\"; sleep 4", queued.line());
+            let row = Gate {
+                heavy: false,
+                children_queue: true,
+                ..gate("goldens", &cmd)
+            };
+            let done = ex
+                .run(
+                    &row,
+                    Limits {
+                        stall: Duration::from_secs(60),
+                    },
+                )
+                .unwrap();
+            let t = done.timing.expect("a row whose child queued has its queue and run time apart");
+            assert!(t.queued > 0.0, "the wait up to first sight is queue time: {t:?}");
+            assert!(
+                t.ran > 0.0,
+                "the time after the child was seen gone is run time, not queue time: {t:?}"
             );
         }
 

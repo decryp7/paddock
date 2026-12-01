@@ -145,6 +145,34 @@ impl Summary {
         self.queued_closed_secs + open
     }
 
+    /// Closes the wait of every waiting run whose child is gone (`gone(pid)`), so a child killed before it was admitted, which never
+    /// wrote `done`, does not keep its row waiting for ever. Ids are `<pid>-<agent>`; an id that does not parse keeps waiting. The wait
+    /// stays queue time up to the moment the child was first seen gone: `seen` holds that moment per id and is kept by the caller across
+    /// reads (each read builds a new summary), so the counted wait stops growing there. `gone` answers true only when the OS says the
+    /// process does not exist; unknown is false and the run keeps waiting.
+    pub fn close_gone(
+        &mut self,
+        gone: &dyn Fn(u32) -> bool,
+        seen: &mut BTreeMap<String, u64>,
+        now_ms: u64,
+    ) {
+        let closing: Vec<(String, u64)> = self
+            .waiting
+            .iter()
+            .filter(|(id, _)| {
+                id.split_once('-')
+                    .and_then(|(pid, _)| pid.parse::<u32>().ok())
+                    .is_some_and(gone)
+            })
+            .map(|(id, &at)| (id.clone(), at))
+            .collect();
+        for (id, at) in closing {
+            self.waiting.remove(&id);
+            let first_seen = *seen.entry(id).or_insert(now_ms);
+            self.queued_closed_secs += first_seen.saturating_sub(at) as f64 / 1000.0;
+        }
+    }
+
     /// The summary of the events in `text` (the file's content), in order.
     pub fn of(text: &str) -> Summary {
         let mut s = Summary::default();
@@ -305,5 +333,72 @@ mod tests {
             (s.is_waiting(), s.running, s.queued_secs(9_999_999)),
             (false, 1, 2.0)
         );
+    }
+
+    fn gone_pids<'a>(pids: &'a [u32]) -> impl Fn(u32) -> bool + 'a {
+        move |p| pids.contains(&p)
+    }
+
+    #[test]
+    fn a_gone_waiter_stops_growing_at_first_sight() {
+        let mut seen = BTreeMap::new();
+        let mut s = Summary::of(&(queued("7-gen", 10_000).line() + "\n"));
+        s.close_gone(&gone_pids(&[7]), &mut seen, 20_000);
+        assert!(!s.is_waiting(), "a gone child no longer waits");
+        assert_eq!(
+            s.queued_secs(9_000_000),
+            10.0,
+            "the wait counts up to the moment it was first seen gone"
+        );
+        // The next read builds a new summary: the first sight stays, the wait does not grow.
+        let mut again = Summary::of(&(queued("7-gen", 10_000).line() + "\n"));
+        again.close_gone(&gone_pids(&[7]), &mut seen, 50_000);
+        assert_eq!(
+            again.queued_secs(9_000_000),
+            10.0,
+            "later reads keep the first sight"
+        );
+        assert_eq!(seen.get("7-gen"), Some(&20_000));
+    }
+
+    #[test]
+    fn unknown_keeps_waiting() {
+        // `gone` is false for a live and for an unknown process alike.
+        let mut seen = BTreeMap::new();
+        let mut s = Summary::of(&(queued("7-gen", 10_000).line() + "\n"));
+        s.close_gone(&gone_pids(&[]), &mut seen, 20_000);
+        assert!(s.is_waiting() && seen.is_empty());
+        assert_eq!(s.queued_secs(70_000), 60.0);
+    }
+
+    #[test]
+    fn an_id_without_a_pid_keeps_waiting() {
+        let mut seen = BTreeMap::new();
+        let text: String = ["gen", "x-gen", "-gen", "99999999999-gen"]
+            .iter()
+            .map(|i| queued(i, 1_000).line() + "\n")
+            .collect();
+        let mut s = Summary::of(&text);
+        s.close_gone(&|_| true, &mut seen, 5_000);
+        assert_eq!(
+            s.waiting.len(),
+            4,
+            "no id parses to a pid: all keep waiting"
+        );
+        assert!(seen.is_empty());
+    }
+
+    #[test]
+    fn a_live_waiter_without_a_throttle_record_keeps_waiting() {
+        let mut seen = BTreeMap::new();
+        let text = queued("7-gen", 1_000).line() + "\n" + &queued("8-gen", 1_000).line() + "\n";
+        let mut s = Summary::of(&text);
+        s.close_gone(&gone_pids(&[7]), &mut seen, 5_000);
+        assert_eq!(
+            s.waiting.keys().collect::<Vec<_>>(),
+            ["8-gen"],
+            "only the gone child's wait closes"
+        );
+        assert_eq!(s.queued_secs(5_000), 4.0 + 4.0);
     }
 }
