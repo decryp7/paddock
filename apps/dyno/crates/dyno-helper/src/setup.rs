@@ -458,7 +458,6 @@ pub fn remove_files_of_a_stopped_helper(paths: &HelperPaths, quiesce_log: &dyn F
     let data = remove_data_folder_with(paths, use_of_lock, quiesce_log);
     let endpoint = remove_endpoint(paths);
     // `held` lives to the end of this function: held until the folder and the endpoint are gone.
-    drop(held);
     Ok(Removed { data, endpoint })
 }
 

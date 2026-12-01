@@ -437,6 +437,7 @@ fn open_private(path: &Path, seams: &Seams) -> Result<File, Refused> {
 
 /// Whether a lock file with `links` names has one that is not ours. Only MORE than one does: a file unlinked between the open and the
 /// look has none (it is judged by the path comparison after the lock), and a file system that reports 0 must not be refused for ever.
+#[cfg(unix)]
 fn has_other_names(links: u64) -> bool {
     links > 1
 }
