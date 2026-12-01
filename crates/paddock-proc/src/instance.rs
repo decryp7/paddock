@@ -177,10 +177,7 @@ impl InstanceLock {
         Self::claim_with(path, None)
     }
 
-    fn claim_with(
-        path: &Path,
-        tighten: Option<&dyn Fn(&File, u32) -> std::io::Result<()>>,
-    ) -> Result<Claim, InstanceError> {
+    fn claim_with(path: &Path, tighten: Option<Tighten<'_>>) -> Result<Claim, InstanceError> {
         let me = effective_uid();
         Self::claim_private_hooked(
             path,
@@ -223,6 +220,10 @@ impl InstanceLock {
     }
 }
 
+/// The call that tightens a loose folder through its open descriptor (`fchmod`).
+#[cfg(unix)]
+type Tighten<'a> = &'a dyn Fn(&File, u32) -> std::io::Result<()>;
+
 /// What a test may replace in the private claim: a step between taking the lock and comparing the path (the file is replaced
 /// there), the call that tightens a loose folder (made to fail), and the account the folder and the file must belong to (each
 /// half of the uid check is shown separately).
@@ -230,7 +231,7 @@ impl InstanceLock {
 struct Seams<'a> {
     after_lock: &'a mut dyn FnMut(),
     /// `None`: a loose folder is refused, never changed.
-    tighten: Option<&'a dyn Fn(&File, u32) -> std::io::Result<()>>,
+    tighten: Option<Tighten<'a>>,
     folder_uid: u32,
     file_uid: u32,
     /// The locking call (a test makes it answer "unsupported").
@@ -264,11 +265,7 @@ fn refuse(guard: Guard, kind: std::io::ErrorKind, words: String) -> Refused {
 /// Opens the lock file's folder without following a link and judges it on the descriptor: ours, then private (a loose mode of our
 /// own folder is tightened with `tighten`). The folder stays open for the caller only as long as this takes.
 #[cfg(unix)]
-fn check_folder(
-    folder: &Path,
-    me: u32,
-    tighten: Option<&dyn Fn(&File, u32) -> std::io::Result<()>>,
-) -> Result<(), Refused> {
+fn check_folder(folder: &Path, me: u32, tighten: Option<Tighten<'_>>) -> Result<(), Refused> {
     use std::io::ErrorKind;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let dir = OpenOptions::new()
@@ -770,7 +767,7 @@ mod tests {
 
         /// The guard that refused (panics when the claim did not fail).
         fn refused(r: Result<Claim, InstanceError>) -> InstanceError {
-            r.err().expect("the claim was not refused")
+            r.expect_err("the claim was not refused")
         }
 
         /// A claim with the account checks pointed at `folder_uid` and `file_uid`.

@@ -439,8 +439,10 @@ pub fn remove_data_folder_with(paths: &HelperPaths, lock: OwnerLockUse, quiesce_
         .as_ref()
         .and_then(|p| p.file_name())
         .map(|n| n.to_string_lossy().into_owned());
-    let mut lock_note = None;
-    let mut taken = None;
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut lock_note: Option<String> = None;
+    let mut taken: Option<paddock_ipc::endpoint::OwnerLock> = None;
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut remove_lock = lock_name.is_some();
     #[cfg(unix)]
     if let (OwnerLockUse::Take, Some(name)) = (lock, &lock_name) {
@@ -479,7 +481,8 @@ pub fn remove_data_folder_with(paths: &HelperPaths, lock: OwnerLockUse, quiesce_
             Err(e) => return Err(format!("{} could not be removed: {e}", path.display())),
         }
     }
-    drop(taken);
+    // The lock (when taken) is held until the folder is gone; the descriptor closes with this function.
+    let _hold = taken;
     match std::fs::remove_dir(dir) {
         Ok(()) => {
             // `.../Dyno` holds the helper's folder and nothing else of ours: it goes when it is empty (never with something in it).
