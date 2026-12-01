@@ -21,6 +21,7 @@ pub(crate) mod lifecycle;
 mod live;
 mod placement;
 pub(crate) mod profile;
+mod profile_sweep;
 pub(crate) mod renderer;
 pub(crate) mod research;
 pub(crate) mod runtime;
@@ -213,7 +214,8 @@ impl ActionLog for ActivityLog {
     }
 }
 
-/// A throwaway browser profile older than this was left by a run that ended badly: removed at start-up.
+/// A throwaway browser profile older than this was left by a run that ended badly: removed at start-up, unless the process
+/// named in its folder name may still run (`profile_sweep`).
 const STALE_PROFILE_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 /// Manages the hub and the approvals and registers Settings ▸ Web browser. Call from `setup` after
@@ -239,6 +241,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
                 Some("chromium-driver-"),
                 STALE_PROFILE_AGE,
                 "stale browser profiles",
+                profile_sweep::owner_may_be_alive_now,
                 main_instance,
             );
             renderers.set_throwaway_base(Some(base));

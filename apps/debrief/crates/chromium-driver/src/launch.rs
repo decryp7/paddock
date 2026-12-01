@@ -239,9 +239,33 @@ pub struct Chromium {
     pub exe: Browser,
 }
 
-/// A fresh throwaway profile folder below `base` (the caller's own cache folder): created atomically with a random name,
-/// removed by [`cleanup`] when the launch ends. Nothing is put in the shared temp folder, where another local user could
-/// plant a name; an empty `base` is an error.
+/// The name every throwaway profile folder starts with.
+pub const PROFILE_PREFIX: &str = "chromium-driver-";
+
+/// The folder-name start of a throwaway profile made by this process: `chromium-driver-<pid>-s<start µs, 0 when unknown>-`, then
+/// a random part. The owner is read back by [`profile_owner`]; one definition for the writer and the reader (ER-22).
+fn profile_name_start() -> String {
+    let pid = std::process::id();
+    let start = paddock_proc::ProcessId::of(pid).map_or(0, |id| id.started().as_micros());
+    format!("{PROFILE_PREFIX}{pid}-s{start}-")
+}
+
+/// The pid that made a throwaway profile folder, read from its name, or `None` when the name is not the strict pattern
+/// `chromium-driver-<digits>-s<digits>-<at least one more character>` (older folders and any other name have no owner and
+/// go by age). Pure.
+pub fn profile_owner(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(PROFILE_PREFIX)?;
+    let (pid, rest) = rest.split_once('-')?;
+    let (start, random) = rest.strip_prefix('s')?.split_once('-')?;
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    (digits(pid) && digits(start) && !random.is_empty())
+        .then(|| pid.parse().ok())
+        .flatten()
+}
+
+/// A fresh throwaway profile folder below `base` (the caller's own cache folder): created atomically with a random name that
+/// carries this process as its owner ([`profile_owner`]), removed by [`cleanup`] when the launch ends. Nothing is put in the
+/// shared temp folder, where another local user could plant a name; an empty `base` is an error.
 fn unique_dir(base: &Path) -> std::io::Result<PathBuf> {
     if base.as_os_str().is_empty() {
         return Err(std::io::Error::new(
@@ -250,7 +274,7 @@ fn unique_dir(base: &Path) -> std::io::Result<PathBuf> {
         ));
     }
     std::fs::create_dir_all(base)?;
-    Ok(tempfile::Builder::new().prefix("chromium-driver-").tempdir_in(base)?.keep())
+    Ok(tempfile::Builder::new().prefix(&profile_name_start()).tempdir_in(base)?.keep())
 }
 
 /// The browser's own temp folder, inside its profile and emptied at each start: Chromium on macOS takes its temp folder from
@@ -706,6 +730,16 @@ mod tests {
         let d = unique_dir(&base.path().join("browser-profiles")).unwrap();
         assert!(d.starts_with(base.path()) && d.is_dir(), "{d:?}");
         assert!(d.file_name().unwrap().to_string_lossy().starts_with("chromium-driver-"));
+    }
+
+    /// A new profile names this process: the sweep keeps what a live owner made (ADR NEW-owned-records, P2).
+    #[test]
+    fn a_new_profile_names_this_process() {
+        let base = tempfile::tempdir().unwrap();
+        let d = unique_dir(base.path()).unwrap();
+        let name = d.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(profile_owner(&name), Some(std::process::id()), "{name}");
+        assert!(name.starts_with(&profile_name_start()), "{name}");
     }
 
     /// The end of a launch removes a throwaway profile (it lives below the caller's cache folder, so a leftover would stay
