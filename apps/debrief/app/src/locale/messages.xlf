@@ -1162,88 +1162,88 @@
         <source>New chat</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">267</context>
+          <context context-type="linenumber">268</context>
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">354</context>
+          <context context-type="linenumber">355</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.chat.session.answering" datatype="html">
         <source><x id="title" equiv-text="title"/> (answering…)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">268</context>
+          <context context-type="linenumber">269</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.chat.agentStep" datatype="html">
         <source>Step <x id="step" equiv-text="step"/> of <x id="limit" equiv-text="limit"/>: <x id="action" equiv-text="toolLabel(&apos;browser_&apos; + action)"/> <x id="site" equiv-text="where"/>…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">289</context>
+          <context context-type="linenumber">290</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.chat.continueTask" datatype="html">
         <source>Continue.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">327</context>
+          <context context-type="linenumber">328</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.chat.notice.notApplied" datatype="html">
         <source>Not applied: <x id="error" equiv-text="err"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">341</context>
+          <context context-type="linenumber">342</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.chat.notice.applied" datatype="html">
         <source>Applied <x id="query" equiv-text="ql"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">341</context>
+          <context context-type="linenumber">342</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.chat.delete.title" datatype="html">
         <source>Delete this chat?</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">356</context>
+          <context context-type="linenumber">357</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.chat.delete.message" datatype="html">
         <source>&quot;<x id="title" equiv-text="title"/>&quot; and its answers are deleted. This cannot be undone.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">359</context>
+          <context context-type="linenumber">360</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.chat.delete.confirm" datatype="html">
         <source>Delete chat</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">360</context>
+          <context context-type="linenumber">361</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.chat.export.dialogTitle" datatype="html">
         <source>Export chat</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">371</context>
+          <context context-type="linenumber">372</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.chat.notice.exported" datatype="html">
         <source>Exported to <x id="path" equiv-text="written"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">375</context>
+          <context context-type="linenumber">376</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.chat.notice.notExported" datatype="html">
         <source>Not exported: <x id="error" equiv-text="toAiError(e).message"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/ai/chat/chat-panel.ts</context>
-          <context context-type="linenumber">377</context>
+          <context context-type="linenumber">378</context>
         </context-group>
       </trans-unit>
       <trans-unit id="ai.vision.chat.relatedQuestion" datatype="html">
@@ -4953,119 +4953,119 @@
         <source>Matching <x id="done" equiv-text="done"/> of <x id="total" equiv-text="total"/> events (<x id="pct" equiv-text="pct"/>%)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">30</context>
+          <context context-type="linenumber">31</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.progress.evaluating" datatype="html">
         <source>Evaluating <x id="done" equiv-text="done"/> of <x id="total" equiv-text="total"/> events (<x id="pct" equiv-text="pct"/>%)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">31</context>
+          <context context-type="linenumber">32</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryField.label" datatype="html">
         <source>Search messages and exceptions, or type a query</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">65</context>
+          <context context-type="linenumber">67</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.completions" datatype="html">
         <source>Completions</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">87</context>
+          <context context-type="linenumber">89</context>
         </context-group>
       </trans-unit>
       <trans-unit id="workspace.filterBar.regex" datatype="html">
         <source>Regular expression</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">100</context>
+          <context context-type="linenumber">102</context>
         </context-group>
       </trans-unit>
       <trans-unit id="workspace.filterBar.matchCase" datatype="html">
         <source>Match case</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">101</context>
+          <context context-type="linenumber">103</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryField.history" datatype="html">
         <source>Query history</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">104</context>
+          <context context-type="linenumber">106</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryField.historyTitle" datatype="html">
         <source>Query history (Alt+↑ / Alt+↓)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">104</context>
+          <context context-type="linenumber">106</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.historyLabel" datatype="html">
         <source>Query history</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">109</context>
+          <context context-type="linenumber">111</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.clearHistory" datatype="html">
         <source>Clear history</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">113,116</context>
+          <context context-type="linenumber">115,118</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryField.askAi" datatype="html">
         <source>Ask AI to write a query</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">118</context>
+          <context context-type="linenumber">120</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.askAiHint" datatype="html">
         <source>Describe what you want in plain words; the local model writes the query</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">118</context>
+          <context context-type="linenumber">120</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryField.save" datatype="html">
         <source>Save as a saved query</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">122</context>
+          <context context-type="linenumber">124</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryField.saveTitle" datatype="html">
         <source>Save the current search and filters as a saved query</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">122</context>
+          <context context-type="linenumber">124</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryField.cancel" datatype="html">
         <source>Cancel the running query</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">127</context>
+          <context context-type="linenumber">129</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.cancelTitle" datatype="html">
         <source>Cancel the running query (Esc)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">127</context>
+          <context context-type="linenumber">129</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.run" datatype="html">
         <source>Run</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">131,136</context>
+          <context context-type="linenumber">133,138</context>
         </context-group>
         <note priority="1" from="description">Button</note>
         <note priority="1" from="meaning">Run a query</note>
@@ -5074,84 +5074,84 @@
         <source>Run the query (Enter or <x id="key" equiv-text="this.runKey"/>)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">208</context>
+          <context context-type="linenumber">210</context>
         </context-group>
       </trans-unit>
       <trans-unit id="workspace.filterBar.regexPlaceholder" datatype="html">
         <source>Regular expression</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">219</context>
+          <context context-type="linenumber">221</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryField.placeholder" datatype="html">
         <source>Search or query…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">219</context>
+          <context context-type="linenumber">221</context>
         </context-group>
       </trans-unit>
       <trans-unit id="workspace.filterBar.partialOne" datatype="html">
         <source><x id="count" equiv-text="n"/> more partial match added: the text appears inside a word</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">246</context>
+          <context context-type="linenumber">248</context>
         </context-group>
       </trans-unit>
       <trans-unit id="workspace.filterBar.partialMany" datatype="html">
         <source><x id="count" equiv-text="n"/> more partial matches added: the text appears inside words</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">247</context>
+          <context context-type="linenumber">249</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryField.saved" datatype="html">
         <source>Saved as &quot;<x id="name" equiv-text="name"/>&quot;</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">402</context>
+          <context context-type="linenumber">404</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryField.savedShow" datatype="html">
         <source>Show saved queries</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">403</context>
+          <context context-type="linenumber">405</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.progress" datatype="html">
         <source>Query progress</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">439</context>
+          <context context-type="linenumber">441</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.cancelled" datatype="html">
         <source>Query cancelled.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">448,449</context>
+          <context context-type="linenumber">450,451</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.filtering" datatype="html">
         <source>Filtering with <x id="START_TAG_CODE" ctype="x-code" equiv-text="&lt;code class=&quot;mono&quot;&gt;"/><x id="INTERPOLATION" equiv-text="{{ ql }}"/><x id="CLOSE_TAG_CODE" ctype="x-code" equiv-text="&lt;/code&gt;"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">450</context>
+          <context context-type="linenumber">452</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.matched" datatype="html">
         <source> · <x id="INTERPOLATION" equiv-text="{{ session.matched() }}"/> events </source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">450</context>
+          <context context-type="linenumber">452</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.clear" datatype="html">
         <source>Clear</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">451,457</context>
+          <context context-type="linenumber">453,459</context>
         </context-group>
         <note priority="1" from="description">Button</note>
         <note priority="1" from="meaning">Remove the applied query</note>
@@ -5160,21 +5160,21 @@
         <source>Cancelling…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">473</context>
+          <context context-type="linenumber">475</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.running" datatype="html">
         <source>Running…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">474</context>
+          <context context-type="linenumber">476</context>
         </context-group>
       </trans-unit>
       <trans-unit id="analysis.queryView.errorAt" datatype="html">
         <source><x id="message" equiv-text="message"/> at column <x id="column" equiv-text="column"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/analysis/query-field.ts</context>
-          <context context-type="linenumber">482</context>
+          <context context-type="linenumber">484</context>
         </context-group>
       </trans-unit>
       <trans-unit id="964189146601526420" datatype="html">
@@ -5456,14 +5456,14 @@
         <source>Status bar</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/app.ts</context>
-          <context context-type="linenumber">62</context>
+          <context context-type="linenumber">59</context>
         </context-group>
       </trans-unit>
       <trans-unit id="app.drop" datatype="html">
         <source>Drop files or folders to add them to the workspace</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/app.ts</context>
-          <context context-type="linenumber">79,82</context>
+          <context context-type="linenumber">76,79</context>
         </context-group>
       </trans-unit>
       <trans-unit id="browser.chip.stopLabel" datatype="html">
@@ -6874,7 +6874,7 @@
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/regions.ts</context>
-          <context context-type="linenumber">104</context>
+          <context context-type="linenumber">114</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.edit.category" datatype="html">
@@ -6900,7 +6900,7 @@
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/regions.ts</context>
-          <context context-type="linenumber">106</context>
+          <context context-type="linenumber">116</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.regions.previous" datatype="html">
@@ -6911,7 +6911,7 @@
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/regions.ts</context>
-          <context context-type="linenumber">107</context>
+          <context context-type="linenumber">117</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.regions.sidebar" datatype="html">
@@ -6922,7 +6922,7 @@
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/regions.ts</context>
-          <context context-type="linenumber">108</context>
+          <context context-type="linenumber">118</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.regions.events" datatype="html">
@@ -6933,7 +6933,7 @@
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/regions.ts</context>
-          <context context-type="linenumber">109</context>
+          <context context-type="linenumber">119</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.edit.copy" datatype="html">
@@ -7019,86 +7019,86 @@
         <source>Added</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">15</context>
+          <context context-type="linenumber">16</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.kind.removed" datatype="html">
         <source>Removed</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">16</context>
+          <context context-type="linenumber">17</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.kind.changed" datatype="html">
         <source>Changed</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">17</context>
+          <context context-type="linenumber">18</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.kind.unchanged" datatype="html">
         <source>Unchanged</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">18</context>
+          <context context-type="linenumber">19</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.modes" datatype="html">
         <source>Compare</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">46</context>
+          <context context-type="linenumber">47</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.twoFiles" datatype="html">
         <source>Two files</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">47,48</context>
+          <context context-type="linenumber">48,49</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.twoFolders" datatype="html">
         <source>Two snapshot folders</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">48,51</context>
+          <context context-type="linenumber">49,52</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.leftLabel" datatype="html">
         <source>Left (original)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">54,55</context>
+          <context context-type="linenumber">55,56</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.pathPlaceholder" datatype="html">
         <source>Path to a configuration file</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">55</context>
+          <context context-type="linenumber">56</context>
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">61</context>
+          <context context-type="linenumber">62</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.choose" datatype="html">
         <source>Choose…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">57,58</context>
+          <context context-type="linenumber">58,59</context>
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">63,64</context>
+          <context context-type="linenumber">64,65</context>
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">72,74</context>
+          <context context-type="linenumber">73,75</context>
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">77,78</context>
+          <context context-type="linenumber">78,79</context>
         </context-group>
         <note priority="1" from="description">Button</note>
         <note priority="1" from="meaning">Pick a file or folder</note>
@@ -7107,28 +7107,28 @@
         <source>Swap left and right</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">58</context>
+          <context context-type="linenumber">59</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.swapTitle" datatype="html">
         <source>Swap left and right</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">58</context>
+          <context context-type="linenumber">59</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.rightLabel" datatype="html">
         <source>Right (changed)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">60,61</context>
+          <context context-type="linenumber">61,62</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.compare" datatype="html">
         <source>Compare</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">64,67</context>
+          <context context-type="linenumber">65,68</context>
         </context-group>
         <note priority="1" from="description">Button</note>
         <note priority="1" from="meaning">Run the comparison</note>
@@ -7137,358 +7137,358 @@
         <source>Earlier snapshot</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">69,70</context>
+          <context context-type="linenumber">70,71</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.folderPlaceholder" datatype="html">
         <source>Folder, e.g. a collector run</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">70</context>
+          <context context-type="linenumber">71</context>
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">75</context>
+          <context context-type="linenumber">76</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.later" datatype="html">
         <source>Later snapshot</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">74,75</context>
+          <context context-type="linenumber">75,76</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.compareFolders" datatype="html">
         <source>Compare folders</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">78,82</context>
+          <context context-type="linenumber">79,83</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.opts" datatype="html">
         <source>Ignore patterns and options</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">83,84</context>
+          <context context-type="linenumber">84,85</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.ignoreLabel" datatype="html">
         <source>Ignore paths matching (one per line; globs like <x id="START_TAG_CODE" ctype="x-code" equiv-text="&lt;code&gt;"/>*InstallDate*<x id="CLOSE_TAG_CODE" ctype="x-code" equiv-text="&lt;/code&gt;"/>, or <x id="START_TAG_CODE" ctype="x-code" equiv-text="&lt;code&gt;"/>re:<x id="CLOSE_TAG_CODE" ctype="x-code" equiv-text="&lt;/code&gt;"/> regexes)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">85,86</context>
+          <context context-type="linenumber">86,87</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.resetIgnore" datatype="html">
         <source>Reset to defaults</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">89,90</context>
+          <context context-type="linenumber">90,91</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.ignoreCase" datatype="html">
         <source><x id="TAG_INPUT" ctype="x-input" equiv-text="&lt;input type=&quot;checkbox&quot; [checked]=&quot;store.caseInsensitive()&quot; (change)=&quot;store.setCaseInsensitive(checked($event))&quot; /&gt;"/> Ignore case in paths</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">90,91</context>
+          <context context-type="linenumber">91,92</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.formats" datatype="html">
         <source>Formats: <x id="INTERPOLATION" equiv-text="{{ formatNames() }}"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">92,93</context>
+          <context context-type="linenumber">93,94</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.retry" datatype="html">
         <source>Retry</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">100,101</context>
+          <context context-type="linenumber">101,102</context>
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">110,112</context>
+          <context context-type="linenumber">111,113</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.dismiss" datatype="html">
         <source>Dismiss</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">101,104</context>
+          <context context-type="linenumber">102,105</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.filesTable" datatype="html">
         <source>Configuration files in both snapshots</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">113</context>
+          <context context-type="linenumber">114</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.col.file" datatype="html">
         <source>File</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">114</context>
+          <context context-type="linenumber">115</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.col.status" datatype="html">
         <source>Status</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">114</context>
+          <context context-type="linenumber">115</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.col.format" datatype="html">
         <source>Format</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">114</context>
+          <context context-type="linenumber">115</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.col.changes" datatype="html">
         <source>Changes</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">114</context>
+          <context context-type="linenumber">115</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.col.action" datatype="html">
         <source>Action</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">114,115</context>
+          <context context-type="linenumber">115,116</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.showDiff" datatype="html">
         <source>Show diff</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">122,124</context>
+          <context context-type="linenumber">123,125</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.noFiles" datatype="html">
         <source>No configuration files found in these folders.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">125,127</context>
+          <context context-type="linenumber">126,128</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.truncated" datatype="html">
         <source>Only the first files of each folder were compared.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">129,130</context>
+          <context context-type="linenumber">130,131</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.comparingFolders" datatype="html">
         <source>Comparing folders…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">131,133</context>
+          <context context-type="linenumber">132,134</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.chooseFolders" datatype="html">
         <source>Choose two folders, for example two diagnostics-collector runs of the same machine, to see which configuration files changed.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">133,136</context>
+          <context context-type="linenumber">134,137</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.showChanges" datatype="html">
         <source>Show changes</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">138</context>
+          <context context-type="linenumber">139</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.ignored" datatype="html">
         <source><x id="INTERPOLATION" equiv-text="{{ m.counts.ignored }}"/> ignored</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">145,146</context>
+          <context context-type="linenumber">146,147</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.searchLabel" datatype="html">
         <source>Search paths and values</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">147</context>
+          <context context-type="linenumber">148</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.searchPlaceholder" datatype="html">
         <source>Search paths and values</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">147</context>
+          <context context-type="linenumber">148</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.expandChanged" datatype="html">
         <source><x id="TAG_INPUT" ctype="x-input" equiv-text="&lt;input type=&quot;checkbox&quot; [checked]=&quot;store.expand() === &apos;changedOnly&apos;&quot; (change)=&quot;store.setExpand(checked($event) ? &apos;changedOnly&apos; : &apos;all&apos;)&quot; /&gt;"/> Expand changed only</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">148,149</context>
+          <context context-type="linenumber">149,150</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.layout" datatype="html">
         <source>Layout</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">149</context>
+          <context context-type="linenumber">150</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.split" datatype="html">
         <source>Side by side</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">150,151</context>
+          <context context-type="linenumber">151,152</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.unified" datatype="html">
         <source>Unified</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">151,153</context>
+          <context context-type="linenumber">152,154</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.exportCsv" datatype="html">
         <source>Export CSV</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">153,154</context>
+          <context context-type="linenumber">154,155</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.exportHtml" datatype="html">
         <source>Export HTML</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">154,156</context>
+          <context context-type="linenumber">155,157</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.leftSummary" datatype="html">
         <source>− <x id="INTERPOLATION" equiv-text="{{ base(m.left.path) }}"/> (<x id="INTERPOLATION_1" equiv-text="{{ m.left.format }}"/>, <x id="INTERPOLATION_2" equiv-text="{{ m.left.nodes }}"/> nodes)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">157,158</context>
+          <context context-type="linenumber">158,159</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.rightSummary" datatype="html">
         <source>+ <x id="INTERPOLATION" equiv-text="{{ base(m.right.path) }}"/> (<x id="INTERPOLATION_1" equiv-text="{{ m.right.format }}"/>, <x id="INTERPOLATION_2" equiv-text="{{ m.right.nodes }}"/> nodes)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">158,159</context>
+          <context context-type="linenumber">159,160</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.pathsIgnoreCase" datatype="html">
         <source>paths ignore case</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">159,160</context>
+          <context context-type="linenumber">160,161</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.nodeLimit" datatype="html">
         <source>a file is larger than the node limit; the rest is not compared</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">160,164</context>
+          <context context-type="linenumber">161,165</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.tree" datatype="html">
         <source>Configuration diff</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">170</context>
+          <context context-type="linenumber">172</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.changedTo" datatype="html">
         <source>changed to</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">209</context>
+          <context context-type="linenumber">211</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.loading" datatype="html">
         <source>Loading…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">217,219</context>
+          <context context-type="linenumber">219,221</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.comparing" datatype="html">
         <source>Comparing…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">223</context>
+          <context context-type="linenumber">225</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.chooseFiles" datatype="html">
         <source>Choose two configuration files to compare.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">223,224</context>
+          <context context-type="linenumber">225,226</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.noDifferences" datatype="html">
         <source>No differences to show with these filters.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">225,229</context>
+          <context context-type="linenumber">227,231</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.selectedRow" datatype="html">
         <source>Selected row</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">230</context>
+          <context context-type="linenumber">232</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.copyPath" datatype="html">
         <source>Copy path</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">232,233</context>
+          <context context-type="linenumber">234,235</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.copyOld" datatype="html">
         <source>Copy old value</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">233,234</context>
+          <context context-type="linenumber">235,236</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.copyNew" datatype="html">
         <source>Copy new value</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">234,236</context>
+          <context context-type="linenumber">236,238</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.showDiffOf" datatype="html">
         <source>Show diff of <x id="path" equiv-text="path"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">308</context>
+          <context context-type="linenumber">310</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.root" datatype="html">
         <source>(root)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">316</context>
+          <context context-type="linenumber">318</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.collapse" datatype="html">
         <source>Collapse <x id="path" equiv-text="path"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">371</context>
+          <context context-type="linenumber">373</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.view.expand" datatype="html">
         <source>Expand <x id="path" equiv-text="path"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/config-diff/config-diff-view.ts</context>
-          <context context-type="linenumber">372</context>
+          <context context-type="linenumber">374</context>
         </context-group>
       </trans-unit>
       <trans-unit id="configDiff.store.copied.path" datatype="html">
@@ -8132,56 +8132,56 @@
         <source>Applying the profile…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/core/workspace/workspace-data.store.ts</context>
-          <context context-type="linenumber">149</context>
+          <context context-type="linenumber">150</context>
         </context-group>
       </trans-unit>
       <trans-unit id="core.workspace.profileFailed" datatype="html">
         <source>The profile could not be applied.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/core/workspace/workspace-data.store.ts</context>
-          <context context-type="linenumber">155</context>
+          <context context-type="linenumber">156</context>
         </context-group>
       </trans-unit>
       <trans-unit id="core.workspace.busy.rereading" datatype="html">
         <source>Reading files again with their parsers…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/core/workspace/workspace-data.store.ts</context>
-          <context context-type="linenumber">167</context>
+          <context context-type="linenumber">168</context>
         </context-group>
       </trans-unit>
       <trans-unit id="core.workspace.rereadFailed" datatype="html">
         <source>The files could not be read again.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/core/workspace/workspace-data.store.ts</context>
-          <context context-type="linenumber">172</context>
+          <context context-type="linenumber">173</context>
         </context-group>
       </trans-unit>
       <trans-unit id="core.workspace.busy.loading" datatype="html">
         <source>Loading workspace…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/core/workspace/workspace-data.store.ts</context>
-          <context context-type="linenumber">181</context>
+          <context context-type="linenumber">182</context>
         </context-group>
       </trans-unit>
       <trans-unit id="core.workspace.busy.removing" datatype="html">
         <source>Removing source…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/core/workspace/workspace-data.store.ts</context>
-          <context context-type="linenumber">228</context>
+          <context context-type="linenumber">229</context>
         </context-group>
       </trans-unit>
       <trans-unit id="core.workspace.busy.clearing" datatype="html">
         <source>Clearing workspace…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/core/workspace/workspace-data.store.ts</context>
-          <context context-type="linenumber">229</context>
+          <context context-type="linenumber">230</context>
         </context-group>
       </trans-unit>
       <trans-unit id="core.workspace.busy.reimporting" datatype="html">
         <source>Re-importing…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/core/workspace/workspace-data.store.ts</context>
-          <context context-type="linenumber">231</context>
+          <context context-type="linenumber">232</context>
         </context-group>
       </trans-unit>
       <trans-unit id="diagnostics.commands.capture" datatype="html">
@@ -9208,60 +9208,60 @@
         <source>This dialog is not known to this version of Debrief: <x id="id" equiv-text="this.route.id"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dialog-windows/dialog-shell.ts</context>
-          <context context-type="linenumber">217</context>
+          <context context-type="linenumber">220</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.panel.failed" datatype="html">
         <source>This panel failed: <x id="message" equiv-text="message"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/angular-panel.ts</context>
-          <context context-type="linenumber">162</context>
+          <context context-type="linenumber">164</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.panel.stopped" datatype="html">
         <source>The <x id="label" equiv-text="this.label"/> panel stopped, the rest of the app is unaffected.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/angular-panel.ts</context>
-          <context context-type="linenumber">164</context>
+          <context context-type="linenumber">166</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.panel.reload" datatype="html">
         <source>Reload panel</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/angular-panel.ts</context>
-          <context context-type="linenumber">168</context>
+          <context context-type="linenumber">170</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.panel.copyDetails" datatype="html">
         <source>Copy details</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/angular-panel.ts</context>
-          <context context-type="linenumber">169</context>
+          <context context-type="linenumber">171</context>
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/angular-panel.ts</context>
-          <context context-type="linenumber">202</context>
+          <context context-type="linenumber">205</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.panel.copied" datatype="html">
         <source>Copied</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/angular-panel.ts</context>
-          <context context-type="linenumber">198</context>
+          <context context-type="linenumber">200</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.panel.copyFailed" datatype="html">
         <source>Copy failed</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/angular-panel.ts</context>
-          <context context-type="linenumber">200</context>
+          <context context-type="linenumber">202</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.panel.missingView" datatype="html">
         <source>The view &quot;<x id="id" equiv-text="id"/>&quot; is not available. Close this tab or reset the layout.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/angular-panel.ts</context>
-          <context context-type="linenumber">251</context>
+          <context context-type="linenumber">255</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.commands.category" datatype="html">
@@ -9471,7 +9471,7 @@
         <source>1 more tab</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-dom.ts</context>
-          <context context-type="linenumber">35</context>
+          <context context-type="linenumber">36</context>
         </context-group>
         <note priority="1" from="description">Tab strip overflow chip, one hidden tab</note>
       </trans-unit>
@@ -9479,7 +9479,7 @@
         <source><x id="count" equiv-text="hidden"/> more tabs</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-dom.ts</context>
-          <context context-type="linenumber">36</context>
+          <context context-type="linenumber">37</context>
         </context-group>
         <note priority="1" from="description">Tab strip overflow chip, several hidden tabs</note>
       </trans-unit>
@@ -9487,91 +9487,91 @@
         <source>Hide (Esc)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-host.ts</context>
-          <context context-type="linenumber">84</context>
+          <context context-type="linenumber">87</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.host.retry" datatype="html">
         <source>Retry</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-host.ts</context>
-          <context context-type="linenumber">96,98</context>
+          <context context-type="linenumber">99,101</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.host.dismiss" datatype="html">
         <source>Dismiss</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-host.ts</context>
-          <context context-type="linenumber">98,100</context>
+          <context context-type="linenumber">101,103</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.host.barLeft" datatype="html">
         <source>Auto-hidden tool windows (left)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-host.ts</context>
-          <context context-type="linenumber">235</context>
+          <context context-type="linenumber">238</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.host.barRight" datatype="html">
         <source>Auto-hidden tool windows (right)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-host.ts</context>
-          <context context-type="linenumber">237</context>
+          <context context-type="linenumber">240</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.host.barBottom" datatype="html">
         <source>Auto-hidden tool windows (bottom)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-host.ts</context>
-          <context context-type="linenumber">239</context>
+          <context context-type="linenumber">242</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.host.pinTitleKeys" datatype="html">
         <source>Pin (dock it again, <x id="keys" equiv-text="keys"/>)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-host.ts</context>
-          <context context-type="linenumber">246</context>
+          <context context-type="linenumber">249</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.host.pinTitle" datatype="html">
         <source>Pin (dock it again)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-host.ts</context>
-          <context context-type="linenumber">246</context>
+          <context context-type="linenumber">249</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.host.pinLabel" datatype="html">
         <source>Pin <x id="title" equiv-text="title"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-host.ts</context>
-          <context context-type="linenumber">250</context>
+          <context context-type="linenumber">253</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.host.hideLabel" datatype="html">
         <source>Hide <x id="title" equiv-text="title"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-host.ts</context>
-          <context context-type="linenumber">254</context>
+          <context context-type="linenumber">257</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.layout.fit.title" datatype="html">
         <source>Some panes were tabbed to fit this window</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-layout.ts</context>
-          <context context-type="linenumber">362</context>
+          <context context-type="linenumber">386</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.layout.fit.body" datatype="html">
         <source>Your saved layout is kept; it returns when the window is large enough.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-layout.ts</context>
-          <context context-type="linenumber">363</context>
+          <context context-type="linenumber">387</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.layout.fit.undo" datatype="html">
         <source>Undo</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock-layout.ts</context>
-          <context context-type="linenumber">364</context>
+          <context context-type="linenumber">388</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.perspective.investigate" datatype="html">
@@ -9626,21 +9626,21 @@
         <source>Auto-hide to the left</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock.service.ts</context>
-          <context context-type="linenumber">584</context>
+          <context context-type="linenumber">622</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.autoHide.toRight" datatype="html">
         <source>Auto-hide to the right</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock.service.ts</context>
-          <context context-type="linenumber">585</context>
+          <context context-type="linenumber">623</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.autoHide.toBottom" datatype="html">
         <source>Auto-hide to the bottom</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/dock/dock.service.ts</context>
-          <context context-type="linenumber">586</context>
+          <context context-type="linenumber">624</context>
         </context-group>
       </trans-unit>
       <trans-unit id="dock.floatCue.window" datatype="html">
@@ -11757,196 +11757,196 @@
         <source>Note</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">43</context>
+          <context context-type="linenumber">49</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.notesMore" datatype="html">
         <source><x id="note" equiv-text="line"/> (+<x id="more" equiv-text="notes!.length - 1"/> more)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">44</context>
+          <context context-type="linenumber">50</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.title" datatype="html">
         <source>Events</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">123,124</context>
+          <context context-type="linenumber">129,130</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.subtitle" datatype="html">
         <source>of <x id="TOTAL" equiv-text="{{ fmt(data.summary()?.total ?? 0) //i18n(ph=&quot;total&quot;) }}"/> · sorted by time <x id="DIRECTION" equiv-text="{{ prefs.descending() ? &apos;↓&apos; : &apos;↑&apos; //i18n(ph=&quot;direction&quot;) }}"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">125,126</context>
+          <context context-type="linenumber">131,132</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.anchorMissed" datatype="html">
         <source>That event is hidden by the current filters.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">127,129</context>
+          <context context-type="linenumber">133,135</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.sortToggle" datatype="html">
         <source>Toggle sort order</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">130</context>
+          <context context-type="linenumber">136</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.columns" datatype="html">
         <source><x id="START_TAG_DEBRIEF_ICON" ctype="x-debrief_icon" equiv-text="&lt;debrief-icon name=&quot;columns&quot; [size]=&quot;14&quot; /&gt;"/><x id="CLOSE_TAG_DEBRIEF_ICON" ctype="x-debrief_icon" equiv-text="&lt;debrief-icon name=&quot;columns&quot; [size]=&quot;14&quot; /&gt;"/> Columns</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">134,135</context>
+          <context context-type="linenumber">140,141</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.filterFields.placeholder" datatype="html">
         <source>Filter fields</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">137</context>
+          <context context-type="linenumber">143</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.filterFields.aria" datatype="html">
         <source>Filter fields</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">137</context>
+          <context context-type="linenumber">143</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.columns.listLabel" datatype="html">
         <source>Columns</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">138</context>
+          <context context-type="linenumber">144</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.aria" datatype="html">
         <source>Events</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">157</context>
+          <context context-type="linenumber">164</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.header.marker" datatype="html">
         <source>Marker</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">167,168</context>
+          <context context-type="linenumber">176,177</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.header.time" datatype="html">
         <source>Time <x id="DIRECTION" equiv-text="{{ prefs.descending() ? &apos;↓&apos; : &apos;↑&apos; //i18n(ph=&quot;direction&quot;) }}"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">169,170</context>
+          <context context-type="linenumber">178,179</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.header.level" datatype="html">
         <source>Level</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">171,172</context>
+          <context context-type="linenumber">180,181</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.header.instance" datatype="html">
         <source>Instance</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">172,173</context>
+          <context context-type="linenumber">181,182</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.header.message" datatype="html">
         <source>Message</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">176,178</context>
+          <context context-type="linenumber">185,187</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.untimedTitle" datatype="html">
         <source>This event has no timestamp, so it is not on the timeline</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">207</context>
+          <context context-type="linenumber">216</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.untimed" datatype="html">
         <source>no time</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">207,208</context>
+          <context context-type="linenumber">216,217</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.partialMatchTitle" datatype="html">
         <source>Partial match: the search text appears inside a word</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">216</context>
+          <context context-type="linenumber">225</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.partialMatch" datatype="html">
         <source>partial</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">216</context>
+          <context context-type="linenumber">225</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.loading" datatype="html">
         <source>Loading</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">219</context>
+          <context context-type="linenumber">228</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.error.summary" datatype="html">
         <source>Couldn&apos;t load events.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">230</context>
+          <context context-type="linenumber">239</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.sort.newest" datatype="html">
         <source>Newest first</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">330</context>
+          <context context-type="linenumber">347</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.sort.oldest" datatype="html">
         <source>Oldest first</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">330</context>
+          <context context-type="linenumber">347</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.empty.filtered" datatype="html">
         <source>No events match the current filters.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">332</context>
+          <context context-type="linenumber">349</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.empty.noFiles" datatype="html">
         <source>No events: nothing is open yet.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">332</context>
+          <context context-type="linenumber">349</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.removeColumn" datatype="html">
         <source>Remove column <x id="column" equiv-text="column"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">336</context>
+          <context context-type="linenumber">353</context>
         </context-group>
       </trans-unit>
       <trans-unit id="grid.jumpGaveUp" datatype="html">
         <source>Could not go to the event: the filters kept changing. Try again.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/grid/events-grid.ts</context>
-          <context context-type="linenumber">590</context>
+          <context context-type="linenumber">697</context>
         </context-group>
       </trans-unit>
       <trans-unit id="health.host.region" datatype="html">
@@ -13166,74 +13166,74 @@
         <source><x id="START_TAG_SPAN" ctype="x-span" equiv-text="&lt;span aria-hidden=&quot;true&quot;&gt;"/><x id="INTERPOLATION" equiv-text="{{ open() ? &apos;▾&apos; : &apos;▸&apos; }}"/><x id="CLOSE_TAG_SPAN" ctype="x-span" equiv-text="&lt;/span&gt;"/> Context </source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/inspector/context-section.ts</context>
-          <context context-type="linenumber">24,26</context>
+          <context context-type="linenumber">26,28</context>
         </context-group>
       </trans-unit>
       <trans-unit id="inspector.context.loadError" datatype="html">
         <source>Could not load the source lines: <x id="ERROR" equiv-text="{{ e //i18n(ph=&quot;error&quot;) }}"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/inspector/context-section.ts</context>
-          <context context-type="linenumber">34,35</context>
+          <context context-type="linenumber">36,37</context>
         </context-group>
       </trans-unit>
       <trans-unit id="inspector.context.retry" datatype="html">
         <source>Retry</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/inspector/context-section.ts</context>
-          <context context-type="linenumber">35,37</context>
+          <context context-type="linenumber">37,39</context>
         </context-group>
       </trans-unit>
       <trans-unit id="inspector.context.linesAria" datatype="html">
         <source>Source lines around the event</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/inspector/context-section.ts</context>
-          <context context-type="linenumber">38</context>
+          <context context-type="linenumber">40</context>
         </context-group>
       </trans-unit>
       <trans-unit id="inspector.context.more" datatype="html">
         <source>More</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/inspector/context-section.ts</context>
-          <context context-type="linenumber">46,47</context>
+          <context context-type="linenumber">48,49</context>
         </context-group>
       </trans-unit>
       <trans-unit id="inspector.context.radius" datatype="html">
         <source>±<x id="RADIUS" equiv-text="{{ radius() //i18n(ph=&quot;radius&quot;) }}"/> lines</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/inspector/context-section.ts</context>
-          <context context-type="linenumber">48,49</context>
+          <context context-type="linenumber">50,51</context>
         </context-group>
       </trans-unit>
       <trans-unit id="inspector.context.loading" datatype="html">
         <source>Loading…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/inspector/context-section.ts</context>
-          <context context-type="linenumber">51,55</context>
+          <context context-type="linenumber">53,57</context>
         </context-group>
       </trans-unit>
       <trans-unit id="inspector.context.copy" datatype="html">
         <source>Copy</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/inspector/context-section.ts</context>
-          <context context-type="linenumber">81</context>
+          <context context-type="linenumber">86</context>
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/inspector/context-section.ts</context>
-          <context context-type="linenumber">158</context>
+          <context context-type="linenumber">164</context>
         </context-group>
       </trans-unit>
       <trans-unit id="inspector.context.copied" datatype="html">
         <source>Copied</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/inspector/context-section.ts</context>
-          <context context-type="linenumber">154</context>
+          <context context-type="linenumber">159</context>
         </context-group>
       </trans-unit>
       <trans-unit id="inspector.context.copyFailed" datatype="html">
         <source>Copy failed</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/inspector/context-section.ts</context>
-          <context context-type="linenumber">156</context>
+          <context context-type="linenumber">161</context>
         </context-group>
       </trans-unit>
       <trans-unit id="inspector.title" datatype="html">
@@ -15909,42 +15909,42 @@
         <source>Last 1 min</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/live/live-follow.store.ts</context>
-          <context context-type="linenumber">11</context>
+          <context context-type="linenumber">12</context>
         </context-group>
       </trans-unit>
       <trans-unit id="live.follow.preset.5m" datatype="html">
         <source>Last 5 min</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/live/live-follow.store.ts</context>
-          <context context-type="linenumber">12</context>
+          <context context-type="linenumber">13</context>
         </context-group>
       </trans-unit>
       <trans-unit id="live.follow.preset.15m" datatype="html">
         <source>Last 15 min</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/live/live-follow.store.ts</context>
-          <context context-type="linenumber">13</context>
+          <context context-type="linenumber">14</context>
         </context-group>
       </trans-unit>
       <trans-unit id="live.follow.preset.60m" datatype="html">
         <source>Last 60 min</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/live/live-follow.store.ts</context>
-          <context context-type="linenumber">14</context>
+          <context context-type="linenumber">15</context>
         </context-group>
       </trans-unit>
       <trans-unit id="live.follow.preset.custom" datatype="html">
         <source>Custom…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/live/live-follow.store.ts</context>
-          <context context-type="linenumber">15</context>
+          <context context-type="linenumber">16</context>
         </context-group>
       </trans-unit>
       <trans-unit id="live.follow.preset.all" datatype="html">
         <source>All</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/live/live-follow.store.ts</context>
-          <context context-type="linenumber">16</context>
+          <context context-type="linenumber">17</context>
         </context-group>
       </trans-unit>
       <trans-unit id="live.rules.detector.errorSpike" datatype="html">
@@ -16154,14 +16154,14 @@
         <source><x id="START_TAG_SPAN" ctype="x-span" equiv-text="&lt;span aria-hidden=&quot;true&quot;&gt;"/>↑<x id="CLOSE_TAG_SPAN" ctype="x-span" equiv-text="&lt;/span&gt;"/> <x id="ICU" equiv-text="{feed.newEvents(), plural, =1 {{{ fmt(feed.newEvents()) }} new event — show} other {{{ fmt(feed.newEvents()) }} new events — show}}" xid="2771007480211084519"/> </source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/live/new-events-pill.ts</context>
-          <context context-type="linenumber">12,16</context>
+          <context context-type="linenumber">13,17</context>
         </context-group>
       </trans-unit>
       <trans-unit id="5409038695289385333" datatype="html">
         <source>{VAR_PLURAL, plural, =1 {<x id="INTERPOLATION"/> new event — show} other {<x id="INTERPOLATION"/> new events — show}}</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/live/new-events-pill.ts</context>
-          <context context-type="linenumber">12</context>
+          <context context-type="linenumber">13</context>
         </context-group>
       </trans-unit>
       <trans-unit id="live.openLive.intro" datatype="html">
@@ -20824,14 +20824,14 @@
         <source>The browser blocked the pop-out window; allow pop-ups for Debrief</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/popout/popout-backend.ts</context>
-          <context context-type="linenumber">313</context>
+          <context context-type="linenumber">315</context>
         </context-group>
       </trans-unit>
       <trans-unit id="popout.backend.alreadyClosed" datatype="html">
         <source>the pop-out was already closed</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/popout/popout-backend.ts</context>
-          <context context-type="linenumber">323</context>
+          <context context-type="linenumber">325</context>
         </context-group>
       </trans-unit>
       <trans-unit id="popout.shell.connecting" datatype="html">
@@ -21654,35 +21654,35 @@
         <source><x id="name" equiv-text="name"/> type</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/extractor-editor.ts</context>
-          <context context-type="linenumber">184</context>
+          <context context-type="linenumber">185</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profile.extractor.unitAria" datatype="html">
         <source><x id="name" equiv-text="name"/> unit</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/extractor-editor.ts</context>
-          <context context-type="linenumber">186</context>
+          <context context-type="linenumber">187</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profile.extractor.unitFromAria" datatype="html">
         <source><x id="name" equiv-text="name"/> unit from</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/extractor-editor.ts</context>
-          <context context-type="linenumber">188</context>
+          <context context-type="linenumber">189</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profile.extractor.convertAria" datatype="html">
         <source><x id="name" equiv-text="name"/> convert to</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/extractor-editor.ts</context>
-          <context context-type="linenumber">190</context>
+          <context context-type="linenumber">191</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profile.extractor.removeAria" datatype="html">
         <source>Remove output <x id="name" equiv-text="name"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/extractor-editor.ts</context>
-          <context context-type="linenumber">195</context>
+          <context context-type="linenumber">196</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profile.flow.label" datatype="html">
@@ -23000,14 +23000,14 @@
         <source>The active profile changed: your unsaved profile edits are based on the previous version.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/profile-draft.ts</context>
-          <context context-type="linenumber">82</context>
+          <context context-type="linenumber">84</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profile.draft.undoLabel" datatype="html">
         <source>profile edit</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/profile-draft.ts</context>
-          <context context-type="linenumber">160</context>
+          <context context-type="linenumber">162</context>
         </context-group>
         <note priority="1" from="meaning">Undo history entry</note>
       </trans-unit>
@@ -23015,21 +23015,21 @@
         <source>Profile not saved: <x id="error" equiv-text="String(e)"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/profile-draft.ts</context>
-          <context context-type="linenumber">167</context>
+          <context context-type="linenumber">169</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profile.draft.importFailed" datatype="html">
         <source>Import failed: <x id="error" equiv-text="String(e)"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/profile-draft.ts</context>
-          <context context-type="linenumber">181</context>
+          <context context-type="linenumber">183</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profile.draft.exportFailed" datatype="html">
         <source>Export failed: <x id="error" equiv-text="String(e)"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/profile-draft.ts</context>
-          <context context-type="linenumber">193</context>
+          <context context-type="linenumber">195</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profile.editor.unsaved" datatype="html">
@@ -23737,21 +23737,21 @@
         <source>Line <x id="INTERPOLATION" equiv-text="{{ p.line }}"/>, column <x id="INTERPOLATION_1" equiv-text="{{ p.column }}"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/toml-editor.ts</context>
-          <context context-type="linenumber">40,41</context>
+          <context context-type="linenumber">43,44</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profile.toml.line" datatype="html">
         <source>Line <x id="INTERPOLATION" equiv-text="{{ p.line }}"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/toml-editor.ts</context>
-          <context context-type="linenumber">42,43</context>
+          <context context-type="linenumber">45,46</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profile.toml.label" datatype="html">
         <source>Profile TOML</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profile/toml-editor.ts</context>
-          <context context-type="linenumber">63</context>
+          <context context-type="linenumber">66</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.butterfly.title" datatype="html">
@@ -23874,7 +23874,7 @@
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">282</context>
+          <context context-type="linenumber">283</context>
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-model.ts</context>
@@ -24771,224 +24771,224 @@
         <source>Colour legend</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">28</context>
+          <context context-type="linenumber">29</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.legend.less" datatype="html">
         <source><x id="START_TAG_SPAN" ctype="x-span" equiv-text="&lt;span class=&quot;sw&quot; [style.background]=&quot;palette().less&quot;&gt;"/><x id="CLOSE_TAG_SPAN" ctype="x-span" equiv-text="&lt;/span&gt;"/>− less than the baseline (<x id="INTERPOLATION" equiv-text="{{ pp(-scale()) // i18n(ph: &quot;delta&quot;) }}"/>)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">30,31</context>
+          <context context-type="linenumber">31,32</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.legend.more" datatype="html">
         <source><x id="START_TAG_SPAN" ctype="x-span" equiv-text="&lt;span class=&quot;sw&quot; [style.background]=&quot;palette().more&quot;&gt;"/><x id="CLOSE_TAG_SPAN" ctype="x-span" equiv-text="&lt;/span&gt;"/>+ more than the baseline (<x id="INTERPOLATION" equiv-text="{{ pp(scale()) // i18n(ph: &quot;delta&quot;) }}"/>)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">32,33</context>
+          <context context-type="linenumber">33,34</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.legend.same" datatype="html">
         <source><x id="START_TAG_SPAN" ctype="x-span" equiv-text="&lt;span class=&quot;sw&quot; [style.background]=&quot;palette().neutral&quot;&gt;"/><x id="CLOSE_TAG_SPAN" ctype="x-span" equiv-text="&lt;/span&gt;"/>no change</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">33,34</context>
+          <context context-type="linenumber">34,35</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.roleDescription" datatype="html">
         <source>flame graph</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">50,51</context>
+          <context context-type="linenumber">51,52</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.tip.self" datatype="html">
         <source>Self <x id="INTERPOLATION" equiv-text="{{ value(t.rect.selfValue) // i18n(ph: &quot;value&quot;) }}"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">70,71</context>
+          <context context-type="linenumber">71,72</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.tip.baseline" datatype="html">
         <source>Baseline <x id="INTERPOLATION" equiv-text="{{ value(t.rect.baselineValue ?? 0) // i18n(ph: &quot;baseline&quot;) }}"/> · change <x id="INTERPOLATION_1" equiv-text="{{ pp(t.rect.delta * 100) // i18n(ph: &quot;delta&quot;) }}"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">72,74</context>
+          <context context-type="linenumber">73,75</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.tip.hint" datatype="html">
         <source><x id="INTERPOLATION" equiv-text="{{ measurement() // i18n(ph: &quot;measurement&quot;) }}"/> · click to zoom</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">74,75</context>
+          <context context-type="linenumber">75,76</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.col.frame" datatype="html">
         <source>Frame</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">80</context>
+          <context context-type="linenumber">81</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.col.depth" datatype="html">
         <source>Depth</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">80</context>
+          <context context-type="linenumber">81</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.col.total" datatype="html">
         <source>Total</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">80</context>
+          <context context-type="linenumber">81</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.col.share" datatype="html">
         <source>Share</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">80</context>
+          <context context-type="linenumber">81</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.col.change" datatype="html">
         <source>Change</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">80,82</context>
+          <context context-type="linenumber">81,83</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.match" datatype="html">
         <source>match</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">85,86</context>
+          <context context-type="linenumber">86,87</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.defaultLabel" datatype="html">
         <source>Flame graph</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">130</context>
+          <context context-type="linenumber">131</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.noModule" datatype="html">
         <source>no module</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">150</context>
+          <context context-type="linenumber">151</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.otherModules" datatype="html">
         <source>Other modules</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">168</context>
+          <context context-type="linenumber">169</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.noData" datatype="html">
         <source>No data.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">172</context>
+          <context context-type="linenumber">173</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.summary" datatype="html">
         <source><x id="frames" equiv-text="frames"/> frames, <x id="levels" equiv-text="levels"/> levels</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">175</context>
+          <context context-type="linenumber">176</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.truncated" datatype="html">
         <source>truncated: more frames than the limit, zoom in for detail</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">176</context>
+          <context context-type="linenumber">177</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.ariaLabel" datatype="html">
         <source><x id="label" equiv-text="label"/>. <x id="summary" equiv-text="summary"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">182</context>
+          <context context-type="linenumber">183</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.help.flame" datatype="html">
         <source>Arrow keys move between frames (Up to a callee, Down to the caller, Left and Right to neighbours); Enter zooms in, Escape zooms out, Home goes to the top frame.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">186</context>
+          <context context-type="linenumber">187</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.help.icicle" datatype="html">
         <source>Arrow keys move between frames (Down to a callee, Up to the caller, Left and Right to neighbours); Enter zooms in, Escape zooms out, Home goes to the top frame.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">187</context>
+          <context context-type="linenumber">188</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.framesLimited" datatype="html">
         <source>Frames in view (<x id="count" equiv-text="count"/>, largest <x id="limit" equiv-text="limit"/> listed)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">193</context>
+          <context context-type="linenumber">194</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.frames" datatype="html">
         <source>Frames in view (<x id="count" equiv-text="count"/>)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">194</context>
+          <context context-type="linenumber">195</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.announce.change" datatype="html">
         <source>, change <x id="change" equiv-text="change"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">201</context>
+          <context context-type="linenumber">202</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.announce.matched" datatype="html">
         <source>, matches the search</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">202</context>
+          <context context-type="linenumber">203</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.announce" datatype="html">
         <source><x id="name" equiv-text="name"/>, depth <x id="depth" equiv-text="depth"/>, total <x id="total" equiv-text="total"/>, <x id="share" equiv-text="share"/>, self <x id="self" equiv-text="self"/><x id="delta" equiv-text="delta"/><x id="matched" equiv-text="matched"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">208</context>
+          <context context-type="linenumber">209</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.zoomTo" datatype="html">
         <source>Zoom to <x id="name" equiv-text="name"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">287</context>
+          <context context-type="linenumber">288</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.tip.totalAll" datatype="html">
         <source>Total <x id="value" equiv-text="value"/> (<x id="share" equiv-text="share"/> of all)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">294</context>
+          <context context-type="linenumber">295</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.tip.totalZoomed" datatype="html">
         <source>Total <x id="value" equiv-text="value"/> (<x id="share" equiv-text="share"/> of the zoomed frame)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">295</context>
+          <context context-type="linenumber">296</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.measurementValues" datatype="html">
         <source><x id="kind" equiv-text="kind"/> values</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">320</context>
+          <context context-type="linenumber">321</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.kind.managed" datatype="html">
@@ -26220,161 +26220,161 @@
         <source>Hotspots</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">39,40</context>
+          <context context-type="linenumber">40,41</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.groupBy" datatype="html">
         <source>Group by</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">40,41</context>
+          <context context-type="linenumber">41,42</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.groupByLabel" datatype="html">
         <source>Group by</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">41</context>
+          <context context-type="linenumber">42</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.searchPlaceholder" datatype="html">
         <source>Search…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">45</context>
+          <context context-type="linenumber">46</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.searchLabel" datatype="html">
         <source>Search hotspots</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">45</context>
+          <context context-type="linenumber">46</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.empty" datatype="html">
         <source>No samples match this view (range, threads or search).</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">52</context>
+          <context context-type="linenumber">53</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.rowsRegion" datatype="html">
         <source>Hotspot rows</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">53</context>
+          <context context-type="linenumber">54</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.tableLabel" datatype="html">
         <source>Hotspots</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">54</context>
+          <context context-type="linenumber">55</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.actions" datatype="html">
         <source>Actions</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">67,69</context>
+          <context context-type="linenumber">68,70</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.tree" datatype="html">
         <source>Tree</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">88,89</context>
+          <context context-type="linenumber">89,90</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.butterfly" datatype="html">
         <source>Butterfly</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">89,90</context>
+          <context context-type="linenumber">90,91</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.flame" datatype="html">
         <source>Flame</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">90,91</context>
+          <context context-type="linenumber">91,92</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.focus" datatype="html">
         <source>Focus</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">91,92</context>
+          <context context-type="linenumber">92,93</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.loading" datatype="html">
         <source>Loading…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">96,98</context>
+          <context context-type="linenumber">97,99</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.noCapture" datatype="html">
         <source>Open a performance capture to see its hotspots.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">106</context>
+          <context context-type="linenumber">107</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.measurement.sampled" datatype="html">
         <source>sampled (≈): a statistical estimate</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">185</context>
+          <context context-type="linenumber">186</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.measurement.exact" datatype="html">
         <source>exact (=): every occurrence recorded</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">186</context>
+          <context context-type="linenumber">187</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.headerTitle" datatype="html">
         <source><x id="help" equiv-text="help"/> — <x id="measurement" equiv-text="measurement"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">193</context>
+          <context context-type="linenumber">194</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.count" datatype="html">
         <source><x id="count" equiv-text="count"/> <x id="noun" equiv-text="noun"/> · <x id="samples" equiv-text="inView"/> samples in view</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">201</context>
+          <context context-type="linenumber">202</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.treeLabel" datatype="html">
         <source>Show <x id="name" equiv-text="name"/> in the call tree</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">205</context>
+          <context context-type="linenumber">206</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.butterflyLabel" datatype="html">
         <source>Callers and callees of <x id="name" equiv-text="name"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">209</context>
+          <context context-type="linenumber">210</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.flameLabel" datatype="html">
         <source>Show <x id="name" equiv-text="name"/> in the flame graph</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">213</context>
+          <context context-type="linenumber">214</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.hotspots.focusLabel" datatype="html">
         <source>Zoom the flame graph to <x id="name" equiv-text="name"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/hotspots/hotspots-view.ts</context>
-          <context context-type="linenumber">217</context>
+          <context context-type="linenumber">218</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.moment.title" datatype="html">
@@ -27971,7 +27971,7 @@
         <source>Could not open the requested files: <x id="error" equiv-text="errorMessage(e)"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/projects/open-requests.ts</context>
-          <context context-type="linenumber">50</context>
+          <context context-type="linenumber">78</context>
         </context-group>
       </trans-unit>
       <trans-unit id="projects.cmd.new" datatype="html">
@@ -29299,7 +29299,7 @@
         <source><x id="what" equiv-text="what"/> saved.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/engine-settings.store.ts</context>
-          <context context-type="linenumber">156</context>
+          <context context-type="linenumber">161</context>
         </context-group>
         <note priority="1" from="description">Notice after a setting was applied by itself</note>
       </trans-unit>
@@ -29307,7 +29307,7 @@
         <source><x id="section" equiv-text="s.title"/> restored.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/engine-settings.store.ts</context>
-          <context context-type="linenumber">199</context>
+          <context context-type="linenumber">204</context>
         </context-group>
         <note priority="1" from="description">Notice after Undo in Settings</note>
       </trans-unit>
@@ -29315,21 +29315,21 @@
         <source><x id="section" equiv-text="section(id)?.title ?? id"/> reset to defaults.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/engine-settings.store.ts</context>
-          <context context-type="linenumber">241</context>
+          <context context-type="linenumber">246</context>
         </context-group>
       </trans-unit>
       <trans-unit id="settings.notice.applied" datatype="html">
         <source>Settings applied.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/engine-settings.store.ts</context>
-          <context context-type="linenumber">251</context>
+          <context context-type="linenumber">256</context>
         </context-group>
       </trans-unit>
       <trans-unit id="settings.notice.exported" datatype="html">
         <source>Settings exported to <x id="path" equiv-text="path"/>.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/engine-settings.store.ts</context>
-          <context context-type="linenumber">275</context>
+          <context context-type="linenumber">280</context>
         </context-group>
       </trans-unit>
       <trans-unit id="settings.general.language" datatype="html">
@@ -31689,7 +31689,7 @@
         <note priority="1" from="description">Store state</note>
       </trans-unit>
       <trans-unit id="settings.storage.stores.state.session" datatype="html">
-        <source>Kept for session restore</source>
+        <source>Kept: a session may reopen it</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/storage/stores-format.ts</context>
           <context context-type="linenumber">9</context>
@@ -31720,7 +31720,7 @@
         </context-group>
       </trans-unit>
       <trans-unit id="settings.storage.stores.why.session" datatype="html">
-        <source>An autosaved session reopens this store; it is kept so the session can be restored.</source>
+        <source>A saved session reopens this store (restore or discard it first), or this window cannot tell which stores sessions reopen. Only the main Debrief can clear stores: close this window, start Debrief normally (not in safe mode, not with --new-instance) and clear them there.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/storage/stores-format.ts</context>
           <context context-type="linenumber">23</context>
@@ -34370,14 +34370,14 @@
         <source>Copy the full path</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shared/path-text.ts</context>
-          <context context-type="linenumber">47</context>
+          <context context-type="linenumber">51</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shared.pathText.copied" datatype="html">
         <source>Copied</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shared/path-text.ts</context>
-          <context context-type="linenumber">48</context>
+          <context context-type="linenumber">52</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.activityBar.more" datatype="html">
@@ -34528,21 +34528,21 @@
         <source>Open recent</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">206</context>
+          <context context-type="linenumber">216</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.file.clearRecent" datatype="html">
         <source>Clear recent</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">212</context>
+          <context context-type="linenumber">222</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.top.file" datatype="html">
         <source>File</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">243</context>
+          <context context-type="linenumber">253</context>
         </context-group>
         <note priority="1" from="description">Top-level menu</note>
       </trans-unit>
@@ -34550,7 +34550,7 @@
         <source>Edit</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">262</context>
+          <context context-type="linenumber">272</context>
         </context-group>
         <note priority="1" from="description">Top-level menu</note>
       </trans-unit>
@@ -34558,7 +34558,7 @@
         <source>View</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">265</context>
+          <context context-type="linenumber">275</context>
         </context-group>
         <note priority="1" from="description">Top-level menu</note>
       </trans-unit>
@@ -34566,28 +34566,28 @@
         <source>Other windows…</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">274</context>
+          <context context-type="linenumber">284</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.view.theme" datatype="html">
         <source>Theme</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">276</context>
+          <context context-type="linenumber">286</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.view.sourceColors" datatype="html">
         <source>Source colours</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">277</context>
+          <context context-type="linenumber">287</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.top.analyze" datatype="html">
         <source>Analyze</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">282</context>
+          <context context-type="linenumber">292</context>
         </context-group>
         <note priority="1" from="description">Top-level menu</note>
       </trans-unit>
@@ -34595,14 +34595,14 @@
         <source>Time zone</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">288</context>
+          <context context-type="linenumber">298</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.analyze.compare" datatype="html">
         <source>Compare time ranges</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">291</context>
+          <context context-type="linenumber">301</context>
         </context-group>
         <note priority="1" from="description">Menu</note>
       </trans-unit>
@@ -34610,21 +34610,21 @@
         <source>AI</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">294</context>
+          <context context-type="linenumber">304</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.analyze.addToReport" datatype="html">
         <source>Add to report</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">299</context>
+          <context context-type="linenumber">309</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.top.tools" datatype="html">
         <source>Tools</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">304</context>
+          <context context-type="linenumber">314</context>
         </context-group>
         <note priority="1" from="description">Top-level menu</note>
       </trans-unit>
@@ -34632,7 +34632,7 @@
         <source>Window</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">310</context>
+          <context context-type="linenumber">320</context>
         </context-group>
         <note priority="1" from="description">Top-level menu</note>
       </trans-unit>
@@ -34640,14 +34640,14 @@
         <source>Perspectives</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">313</context>
+          <context context-type="linenumber">323</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.top.help" datatype="html">
         <source>Help</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">324</context>
+          <context context-type="linenumber">334</context>
         </context-group>
         <note priority="1" from="description">Top-level menu</note>
       </trans-unit>
@@ -34655,21 +34655,21 @@
         <source>Fields</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">400</context>
+          <context context-type="linenumber">410</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.view.otherPlugins" datatype="html">
         <source>Other plugins</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">419</context>
+          <context context-type="linenumber">429</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.window.windows" datatype="html">
         <source>Windows</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">433</context>
+          <context context-type="linenumber">443</context>
         </context-group>
         <note priority="1" from="description">Menu group</note>
       </trans-unit>
@@ -34677,7 +34677,7 @@
         <source>Pop-out panels</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/shell/menu/menu-model.ts</context>
-          <context context-type="linenumber">434</context>
+          <context context-type="linenumber">444</context>
         </context-group>
       </trans-unit>
       <trans-unit id="shell.menu.help.about" datatype="html">
@@ -43553,28 +43553,28 @@
         <source><x id="level" equiv-text="l"/>: <x id="matching" equiv-text="matching"/> of <x id="total" equiv-text="total"/> match the other filters</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/workspace/filter-bar.ts</context>
-          <context context-type="linenumber">332</context>
+          <context context-type="linenumber">342</context>
         </context-group>
       </trans-unit>
       <trans-unit id="workspace.filterBar.removeAria" datatype="html">
         <source>Remove <x id="name" equiv-text="name"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/workspace/filter-bar.ts</context>
-          <context context-type="linenumber">339</context>
+          <context context-type="linenumber">349</context>
         </context-group>
       </trans-unit>
       <trans-unit id="workspace.filterBar.removeFilterAria" datatype="html">
         <source>Remove filter <x id="field" equiv-text="field"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/workspace/filter-bar.ts</context>
-          <context context-type="linenumber">342</context>
+          <context context-type="linenumber">352</context>
         </context-group>
       </trans-unit>
       <trans-unit id="workspace.filterBar.removeInstanceAria" datatype="html">
         <source>Remove instance filter <x id="group" equiv-text="group"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/workspace/filter-bar.ts</context>
-          <context context-type="linenumber">345</context>
+          <context context-type="linenumber">355</context>
         </context-group>
       </trans-unit>
       <trans-unit id="workspace.liveTail.cannotStart" datatype="html">
@@ -43588,7 +43588,7 @@
         <source>The app context failed to load: <x id="cause" equiv-text="describeError(e"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">../../../ui/projects/paddock-ui/shell/contributions/src/context.ts</context>
-          <context context-type="linenumber">182</context>
+          <context context-type="linenumber">204</context>
         </context-group>
       </trans-unit>
     </body>
