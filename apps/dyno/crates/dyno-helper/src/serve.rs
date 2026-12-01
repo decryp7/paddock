@@ -101,7 +101,11 @@ pub fn serve(paths: &HelperPaths, stop: Arc<AtomicBool>) -> Result<(), StartErro
 pub fn serve_with(paths: &HelperPaths, stop: Arc<AtomicBool>, early: Option<EarlySink>) -> Result<(), StartError> {
     // First of all, before the log, the lifecycle file or any folder is touched: the owner lock in the helper's own persistent private
     // data folder (never beside the socket, so no removal of the runtime folder frees a live owner's lock). A second helper stops
-    // here and changes nothing the live one uses (rule 53), on Unix. Windows takes no lock here: the first pipe instance made in
+    // here and changes nothing the live one uses (rule 53), on Unix. The claim never repairs the folder: a loose one is refused as
+    // `NotProtected`, because its mode is the evidence the protected-location checks below read.
+    // Limit (review 3, finding 7; recorded, not closed): this claim and the lock protect against a helper that takes the lock. A
+    // lock-less 1.1.0 helper that still runs is refused only by the connect probe in `bind_system`, which runs after `starting` is
+    // written to the lifecycle file and the helper's log is opened, so "changes nothing the live one uses" holds against new helpers only. Windows takes no lock here: the first pipe instance made in
     // `start` is the lock, and `start` writes before it (the data root, the log, the policy watcher) as it always did, so on
     // Windows a second helper is not refused before it writes (review 2, finding 8; an administrator or SYSTEM only, and the
     // SCM serialises the service; not changed, because it cannot be run here).
@@ -563,15 +567,38 @@ mod owner_tests {
         assert_eq!(owner_refusal(&e, &paths).failure, StartFailure::NotProtected);
     }
 
-    /// A data folder that others can write to (a hand-made one) is made private and the claim goes on; it was a permanent refusal.
+    /// Review 3, finding 1: a data folder that others can write to is NOT repaired by the claim. On main a loose root folder was
+    /// `NotProtected` because its mode was the only evidence that what is in it can be trusted (a file planted while it was loose);
+    /// a claim that tightened it first made that check pass. The start is refused as `NotProtected` and recorded, and the folder, its
+    /// contents and the lock file are exactly as they were.
     #[test]
-    fn a_loose_data_folder_of_ours_is_made_private_by_the_claim() {
+    fn a_loose_data_folder_is_refused_not_repaired_and_left_as_it_was() {
         use std::os::unix::fs::PermissionsExt;
         let dir = paddock_testkit::private_tempdir().unwrap();
         let paths = paths_in(dir.path());
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         std::fs::set_permissions(&paths.data_dir, std::fs::Permissions::from_mode(0o775)).unwrap();
-        let _held = claim_owner(&paths).expect("a loose folder of ours was refused");
-        assert_eq!(std::fs::metadata(&paths.data_dir).unwrap().permissions().mode() & 0o022, 0);
+        let planted = paths.data_dir.join("planted");
+        std::fs::write(&planted, b"x").unwrap();
+        let e = claim_owner(&paths).expect_err("a loose folder was claimed");
+        assert!(matches!(&e, OwnerError::Refused(r) if r.guard == Guard::FolderMode), "{e:?}");
+        let refused = serve_once(&paths);
+        assert_eq!(refused.failure, StartFailure::NotProtected, "{}", refused.message);
+        assert!(
+            std::fs::read_to_string(paths.lifecycle.as_ref().unwrap())
+                .unwrap()
+                .contains("refused:NotProtected"),
+            "the refusal was not recorded"
+        );
+        assert_eq!(
+            std::fs::metadata(&paths.data_dir).unwrap().permissions().mode() & 0o777,
+            0o775,
+            "the folder was repaired"
+        );
+        assert!(
+            planted.exists() && !paths.owner_lock.as_ref().unwrap().exists(),
+            "the refused start changed the folder"
+        );
+        assert!(!paths.log.exists(), "a refused helper wrote its log");
     }
 }

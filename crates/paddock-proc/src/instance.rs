@@ -77,6 +77,8 @@ pub enum Guard {
     FileKind,
     /// The lock file belongs to another account.
     FileOwner,
+    /// The lock file has another name (a hard link): the claim would change the mode of a file that is not ours to change.
+    FileLinks,
     /// The lock file was replaced or removed while it was locked.
     FileReplaced,
 }
@@ -161,11 +163,19 @@ impl InstanceLock {
     ///   can write to (a umask of 0002 makes every new folder 0775) is made private first, through the same descriptor: the
     ///   write bits of group and others are removed and the claim goes on ([`Guard::FolderMode`] only when that fails). Another
     ///   account's folder is never touched and never accepted.
-    /// - The file is created 0600 and opened without following a link; it must be a regular file of this account. A loose mode
-    ///   on our own file is set to 0600 and the claim goes on (a file system that cannot set modes is guarded by the folder).
+    /// - The file is created 0600 and opened without following a link; it must be a regular file of this account with one name
+    ///   ([`Guard::FileLinks`] otherwise, before any chmod: a hard link may be a file that is not ours). A loose mode on our own
+    ///   file is set to 0600 and the claim goes on (a file system that cannot set modes is guarded by the folder). This tightening
+    ///   happens BEFORE the caller can judge what is in the folder, so a root service whose folder content is evidence uses
+    ///   [`InstanceLock::claim_private_strict`].
     /// - The lock is taken on THAT descriptor, then the path is compared with it: a lock file replaced or removed meanwhile
     ///   refuses the claim ([`Guard::FileReplaced`]).
     /// - A held lock is [`Claim::Held`] after [`HELD_CHECKS`] looks, as in [`InstanceLock::claim`]. Every refusal says what to do.
+    ///
+    /// Not guaranteed (the caller's job): the folder's parents and ACLs (macOS ACLs are ignored) are not judged, the folder is
+    /// re-resolved by path after it was judged, and a lock file unlinked while held lets a second claim succeed. Locks local to one
+    /// host (NFS `local_lock`, some SMB mounts) are undetectable. A reader that opened the file while it was loose keeps its shared
+    /// lock and makes the claim answer [`Claim::Held`] for good (`flock` is not evicted by a chmod).
     pub fn claim_private(path: &Path) -> Result<Claim, InstanceError> {
         Self::claim_with(path, Some(&chmod_fd))
     }
@@ -183,6 +193,8 @@ impl InstanceLock {
             path,
             &mut Seams {
                 after_lock: &mut || {},
+                chmod_file: &chmod_fd,
+                pace: &mut ThreadPace,
                 tighten,
                 folder_uid: me,
                 file_uid: me,
@@ -201,7 +213,9 @@ impl InstanceLock {
         let file = open_private(path, seams).map_err(|(guard, e)| fail(guard, e))?;
         let mut seen = 0;
         loop {
-            match judge((seams.lock)(&file)).map_err(|e| fail(Guard::Io, e))? {
+            match judge((seams.lock)(&file))
+                .map_err(|e| fail(Guard::Io, with_next_step(e, path)))?
+            {
                 Verdict::Free => {
                     (seams.after_lock)();
                     same_file(path, &file).map_err(|e| fail(Guard::FileReplaced, e))?;
@@ -212,7 +226,9 @@ impl InstanceLock {
                     if seen >= HELD_CHECKS {
                         return Ok(Claim::Held);
                     }
-                    ThreadPace.wait(HELD_TICK);
+                    if !seams.pace.wait(HELD_TICK) {
+                        return Ok(Claim::Held);
+                    }
                 }
                 Verdict::Unsupported => return Ok(Claim::Unsupported),
             }
@@ -230,6 +246,10 @@ type Tighten<'a> = &'a dyn Fn(&File, u32) -> std::io::Result<()>;
 #[cfg(unix)]
 struct Seams<'a> {
     after_lock: &'a mut dyn FnMut(),
+    /// Sets the mode of the lock file (a test makes it fail: a file system that cannot set modes).
+    chmod_file: &'a dyn Fn(&File, u32) -> std::io::Result<()>,
+    /// The wait between two looks at a held lock.
+    pace: &'a mut dyn Pace,
     /// `None`: a loose folder is refused, never changed.
     tighten: Option<Tighten<'a>>,
     folder_uid: u32,
@@ -340,7 +360,7 @@ fn check_folder(folder: &Path, me: u32, tighten: Option<Tighten<'_>>) -> Result<
 #[cfg(unix)]
 fn open_private(path: &Path, seams: &Seams) -> Result<File, Refused> {
     use std::io::ErrorKind;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let folder = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -354,19 +374,23 @@ fn open_private(path: &Path, seams: &Seams) -> Result<File, Refused> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
-        .map_err(|e| {
-            if e.raw_os_error() == Some(libc::ELOOP) {
-                refuse(
-                    Guard::FileLink,
-                    ErrorKind::InvalidInput,
-                    format!(
-                        "{} is a symbolic link; remove it and start again",
-                        path.display()
-                    ),
-                )
-            } else {
-                (Guard::Io, e)
-            }
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) => refuse(
+                Guard::FileLink,
+                ErrorKind::InvalidInput,
+                format!("{} is a symbolic link; remove it and start again", path.display()),
+            ),
+            // Another account's 0600 file cannot be opened by us: the entry itself says whose it is, so the refusal names the owner
+            // instead of a bare "Permission denied".
+            Some(libc::EACCES) if std::fs::symlink_metadata(path).is_ok_and(|m| m.uid() != seams.file_uid) => refuse(
+                Guard::FileOwner,
+                ErrorKind::PermissionDenied,
+                format!(
+                    "{} belongs to another account, not the one that runs this program; remove it and start again",
+                    path.display()
+                ),
+            ),
+            _ => (Guard::Io, with_next_step(e, path)),
         })?;
     let m = file.metadata().map_err(|e| (Guard::Io, e))?;
     if !m.is_file() {
@@ -389,13 +413,49 @@ fn open_private(path: &Path, seams: &Seams) -> Result<File, Refused> {
             ),
         ));
     }
+    // Before any chmod: a second name means the file may be someone else's file (a planted hard link), and the chmod below would change
+    // its mode through ours. A lock file made by this claim has one name.
+    if has_other_names(m.nlink()) {
+        return Err(refuse(
+            Guard::FileLinks,
+            ErrorKind::PermissionDenied,
+            format!(
+                "{} has {} names (a hard link), so it may be another file; remove it and start again",
+                path.display(),
+                m.nlink()
+            ),
+        ));
+    }
     if m.mode() & 0o077 != 0 {
         // Our own file with a loose mode: made private, then used. A file system that cannot set modes is guarded by the folder.
-        if let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+        if let Err(e) = (seams.chmod_file)(&file, 0o600) {
             log::warn!(path:% = path.display(), error:% = e; "InstanceLock: the lock file's mode could not be set to 0600; the folder check stands in");
         }
     }
     Ok(file)
+}
+
+/// Whether a lock file with `links` names has one that is not ours. Only MORE than one does: a file unlinked between the open and the
+/// look has none (it is judged by the path comparison after the lock), and a file system that reports 0 must not be refused for ever.
+fn has_other_names(links: u64) -> bool {
+    links > 1
+}
+
+/// What to do about an OS error that no guard judged, added to its words so a refusal always says what to do: a lock service that is
+/// down or full (`ENOLCK`), a read-only file system (`EROFS`), a folder or a device where the file should be (`EISDIR`, `ENXIO`).
+/// Any other error keeps the OS's words.
+#[cfg(unix)]
+fn with_next_step(e: std::io::Error, path: &Path) -> std::io::Error {
+    let step = match e.raw_os_error() {
+        Some(libc::ENOLCK) => {
+            "the lock service of this file system is down or full; start it, or use a local folder"
+        }
+        Some(libc::EROFS) => "the file system is read-only; use a folder that can be written",
+        Some(libc::EISDIR) => "a folder is where the lock file should be; remove it",
+        Some(libc::ENXIO) => "a device is where the lock file should be; remove it",
+        _ => return e,
+    };
+    std::io::Error::new(e.kind(), format!("{} ({e}); {step}", path.display()))
 }
 
 /// The path still names the file we hold (the lock file was not replaced or removed while it was taken).
@@ -776,6 +836,8 @@ mod tests {
                 p,
                 &mut Seams {
                     after_lock: &mut || {},
+                    chmod_file: &chmod_fd,
+                    pace: &mut Ticks::new(usize::MAX),
                     tighten: Some(&chmod_fd),
                     folder_uid,
                     file_uid,
@@ -821,7 +883,9 @@ mod tests {
             let d = folder();
             let p = d.path().join("l");
             std::fs::create_dir(&p).unwrap();
-            assert_eq!(refused(InstanceLock::claim_private(&p)).guard, Guard::Io);
+            let e = refused(InstanceLock::claim_private(&p));
+            assert_eq!(e.guard, Guard::Io);
+            assert!(e.source.to_string().contains("remove it"), "{e}");
         }
 
         /// A named pipe (not a regular file) in the lock's place is refused: opened read-write it would otherwise be "locked".
@@ -947,6 +1011,8 @@ mod tests {
                     &p,
                     &mut Seams {
                         after_lock: &mut || {},
+                        chmod_file: &chmod_fd,
+                        pace: &mut Ticks::new(usize::MAX),
                         tighten: Some(tighten),
                         folder_uid: me,
                         file_uid: me,
@@ -985,6 +1051,8 @@ mod tests {
                 &p,
                 &mut Seams {
                     after_lock: &mut replace,
+                    chmod_file: &chmod_fd,
+                    pace: &mut Ticks::new(usize::MAX),
                     tighten: Some(&chmod_fd),
                     folder_uid: me,
                     file_uid: me,
@@ -998,6 +1066,231 @@ mod tests {
                 Claim::Acquired(_)
             ));
         }
+
+        /// A claim with the lock call, the pace and the file-mode call given (the other seams are the product's).
+        fn claim_seamed(
+            p: &Path,
+            lock: &dyn Fn(&File) -> Result<(), TryLockError>,
+            pace: &mut dyn Pace,
+            chmod_file: &dyn Fn(&File, u32) -> std::io::Result<()>,
+        ) -> Result<Claim, InstanceError> {
+            let me = effective_uid();
+            InstanceLock::claim_private_hooked(
+                p,
+                &mut Seams {
+                    after_lock: &mut || {},
+                    chmod_file,
+                    pace,
+                    tighten: Some(&chmod_fd),
+                    folder_uid: me,
+                    file_uid: me,
+                    lock,
+                },
+            )
+        }
+
+        /// Review 4, N5: only MORE than one name is a hard link. None (a file unlinked between the open and the look, or a file system
+        /// that reports 0) is not refused; one name is the file this claim made.
+        #[test]
+        fn only_more_than_one_name_is_a_hard_link() {
+            assert!(
+                !has_other_names(0),
+                "a file with no name was refused as a hard link"
+            );
+            assert!(!has_other_names(1));
+            assert!(has_other_names(2));
+        }
+
+        /// Review 3, finding 1: a lock file with a second name may be another file (a planted hard link), and the chmod after the open
+        /// would change ITS mode. It is refused by its own guard, before any chmod, and the other name is left as it was.
+        #[test]
+        fn a_lock_file_with_a_second_name_is_refused_by_the_file_links_guard_before_any_chmod() {
+            let d = folder();
+            let victim = d.path().join("victim");
+            std::fs::write(&victim, b"x").unwrap();
+            std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let p = d.path().join("l");
+            std::fs::hard_link(&victim, &p).unwrap();
+            for claim in [
+                InstanceLock::claim_private,
+                InstanceLock::claim_private_strict,
+            ] {
+                let e = refused(claim(&p));
+                assert_eq!(e.guard, Guard::FileLinks, "{e}");
+                assert!(e.source.to_string().contains("remove it"), "{e}");
+                assert_eq!(mode(&victim), 0o644, "the other name's mode was changed");
+            }
+            // One name again: the same file is claimed (and made 0600).
+            std::fs::remove_file(&victim).unwrap();
+            assert!(matches!(
+                InstanceLock::claim_private(&p).unwrap(),
+                Claim::Acquired(_)
+            ));
+        }
+
+        /// Review 3, finding 1c: a reader that opened the lock file while the folder was loose keeps its shared lock, so a tightening
+        /// claim answers `Held` for good, with the folder changed on the way. The strict claim refuses the loose folder first and changes
+        /// nothing: the file keeps its mode and its reader.
+        #[test]
+        fn a_reader_of_a_lock_in_a_loose_folder_is_met_by_the_strict_claim_before_it_changes_anything()
+         {
+            let d = folder();
+            let p = d.path().join("l");
+            std::fs::write(&p, b"").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+            let reader = File::open(&p).unwrap();
+            reader.lock_shared().unwrap();
+            let e = refused(InstanceLock::claim_private_strict(&p));
+            assert_eq!(e.guard, Guard::FolderMode, "{e}");
+            assert_eq!(
+                (mode(d.path()), mode(&p)),
+                (0o777, 0o644),
+                "the strict claim changed what it refused"
+            );
+            // The tightening claim cannot evict the reader: its limit, stated in its contract.
+            assert!(matches!(
+                InstanceLock::claim_private(&p).unwrap(),
+                Claim::Held
+            ));
+            drop(reader);
+        }
+
+        /// The private claim looks again at a held lock, as `claim` does: held on three looks and then free is acquired (a spawn's copy
+        /// of the descriptor goes away within moments), and held on every look is `Held` after exactly five looks.
+        #[test]
+        fn the_private_claim_looks_again_at_a_held_lock_and_reports_it_held_after_five_looks() {
+            let d = folder();
+            let p = d.path().join("l");
+            let left = std::cell::Cell::new(3_u32);
+            let held_three_times = |_: &File| {
+                if left.get() == 0 {
+                    return Ok(());
+                }
+                left.set(left.get() - 1);
+                Err(TryLockError::WouldBlock)
+            };
+            let mut pace = Ticks::new(usize::MAX);
+            let got = claim_seamed(&p, &held_three_times, &mut pace, &chmod_fd);
+            assert!(matches!(got, Ok(Claim::Acquired(_))), "{got:?}");
+            assert_eq!(pace.waited, 3, "one wait between two looks");
+            let mut pace = Ticks::new(usize::MAX);
+            let got = claim_seamed(
+                &p,
+                &|_: &File| Err(TryLockError::WouldBlock),
+                &mut pace,
+                &chmod_fd,
+            );
+            assert!(matches!(got, Ok(Claim::Held)), "{got:?}");
+            assert_eq!(pace.waited, 4, "five looks, four waits");
+            // A cancelled wait reports what was seen.
+            let mut pace = Ticks::new(1);
+            let got = claim_seamed(
+                &p,
+                &|_: &File| Err(TryLockError::WouldBlock),
+                &mut pace,
+                &chmod_fd,
+            );
+            assert!(matches!(got, Ok(Claim::Held)), "{got:?}");
+            assert_eq!(pace.waited, 1);
+        }
+
+        /// A lock file REMOVED (not replaced) while it was taken is refused too: the path then names nothing, and a second claim
+        /// would make a second file and take it.
+        #[test]
+        fn a_lock_file_removed_while_it_is_taken_is_refused_by_the_replaced_guard() {
+            let d = folder();
+            let p = d.path().join("l");
+            let me = effective_uid();
+            let mut remove = || std::fs::remove_file(&p).unwrap();
+            let e = refused(InstanceLock::claim_private_hooked(
+                &p,
+                &mut Seams {
+                    after_lock: &mut remove,
+                    chmod_file: &chmod_fd,
+                    pace: &mut Ticks::new(usize::MAX),
+                    tighten: Some(&chmod_fd),
+                    folder_uid: me,
+                    file_uid: me,
+                    lock: &File::try_lock,
+                },
+            ));
+            assert_eq!(e.guard, Guard::FileReplaced, "{e}");
+        }
+
+        /// The lock file is CREATED 0600: a chmod afterwards (which a file system may refuse) would leave a window in which a reader
+        /// could hold a shared lock. The mode call is made to fail here, so only the creation mode can make the file 0600.
+        #[test]
+        fn a_new_lock_file_is_created_0600_not_made_so_afterwards() {
+            let d = folder();
+            let p = d.path().join("l");
+            let refusing =
+                |_: &File, _| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            let got = claim_seamed(&p, &File::try_lock, &mut Ticks::new(usize::MAX), &refusing);
+            assert!(matches!(got, Ok(Claim::Acquired(_))), "{got:?}");
+            assert_eq!(mode(&p), 0o600);
+        }
+
+        /// Review 3, finding 4: another account's 0600 file cannot be opened by us (EACCES before any uid check), and the refusal still
+        /// names its guard and says what to do. Our own unreadable file stays an I/O error. A test is not root.
+        #[test]
+        fn a_lock_file_we_cannot_open_is_the_file_owner_guard_when_it_is_not_ours() {
+            if effective_uid() == 0 {
+                return; // root opens any file: nothing to refuse
+            }
+            let d = folder();
+            let p = d.path().join("l");
+            std::fs::write(&p, b"").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let me = effective_uid();
+            let e = refused(claim_as(&p, me, me + 1));
+            assert_eq!(e.guard, Guard::FileOwner, "{e}");
+            assert!(e.source.to_string().contains("another account"), "{e}");
+            let e = refused(claim_as(&p, me, me));
+            assert_eq!(
+                e.guard,
+                Guard::Io,
+                "an unreadable file of ours is no owner refusal: {e}"
+            );
+        }
+
+        /// Review 3, finding 4: an OS error no guard judged says what to do when the OS knows the cause.
+        #[test]
+        fn an_io_error_without_a_guard_says_what_to_do() {
+            let p = Path::new("a.lock");
+            for (errno, words) in [
+                (libc::ENOLCK, "lock service"),
+                (libc::EROFS, "read-only"),
+                (libc::EISDIR, "remove it"),
+                (libc::ENXIO, "remove it"),
+            ] {
+                let e = with_next_step(std::io::Error::from_raw_os_error(errno), p);
+                assert!(e.to_string().contains(words), "{errno}: {e}");
+                assert!(e.to_string().contains("a.lock"), "{e}");
+            }
+            let other = with_next_step(std::io::Error::from_raw_os_error(libc::EIO), p);
+            assert_eq!(
+                other.raw_os_error(),
+                Some(libc::EIO),
+                "an unknown cause keeps the OS's error"
+            );
+            // Through the claim: the lock call's ENOLCK carries its next step, and the guard is Io.
+            let d = folder();
+            let nolck = |_: &File| {
+                Err(TryLockError::Error(std::io::Error::from_raw_os_error(
+                    libc::ENOLCK,
+                )))
+            };
+            let e = refused(claim_seamed(
+                &d.path().join("l"),
+                &nolck,
+                &mut Ticks::new(usize::MAX),
+                &chmod_fd,
+            ));
+            assert_eq!(e.guard, Guard::Io);
+            assert!(e.source.to_string().contains("lock service"), "{e}");
+        }
+
         /// The strict claim never changes a folder: a loose one of ours is refused by the folder-mode guard, with what to do, and
         /// left exactly as it was.
         #[test]
@@ -1034,6 +1327,8 @@ mod tests {
                 &p,
                 &mut Seams {
                     after_lock: &mut || {},
+                    chmod_file: &chmod_fd,
+                    pace: &mut Ticks::new(usize::MAX),
                     tighten: Some(&chmod_fd),
                     folder_uid: me,
                     file_uid: me,

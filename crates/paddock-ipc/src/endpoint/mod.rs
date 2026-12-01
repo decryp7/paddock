@@ -111,8 +111,8 @@ impl From<OwnerError> for io::Error {
     }
 }
 
-/// Takes the owner lock at `lock`, a file in the service's own persistent private data folder: on Unix the shared claim of
-/// `paddock_proc::InstanceLock::claim_private` (a held lock is [`OwnerError::Held`], a file system that cannot lock fails closed,
+/// Takes the owner lock at `lock`, a file in the service's own persistent private data folder: on Unix the shared strict claim of
+/// `paddock_proc::InstanceLock::claim_private_strict` (a loose folder is refused, never repaired; a held lock is [`OwnerError::Held`], a file system that cannot lock fails closed,
 /// and a folder or file that fails a check is refused by that check's own [`paddock_proc::Guard`]). On Windows nothing is taken
 /// (`LockFileEx` needs only read access, so any account that can read the folder could hold the lock and keep a LocalSystem
 /// service from starting); the first pipe instance made by [`Listener::bind_system`] is the lock there, and that call is where a
@@ -123,13 +123,22 @@ impl From<OwnerError> for io::Error {
 pub fn claim_owner(lock: &Path) -> Result<OwnerLock, OwnerError> {
     #[cfg(unix)]
     {
-        sys::claim_owner(lock, true).map(|_lock| OwnerLock { _lock })
+        sys::claim_owner(lock).map(|_lock| OwnerLock { _lock })
     }
     #[cfg(not(unix))]
     {
         let _: &Path = lock;
         Ok(OwnerLock {})
     }
+}
+
+/// Whether a live owner answers on the Unix socket at `path`: the connect probe the bind makes, for a caller that must not remove
+/// what a live owner needs (the elevated uninstall, when the owner lock could not settle it). Only a missing socket, or one refused
+/// on every look, says nobody does; anything else, an error included, counts as an owner (the probe only ever refuses). Unix only: a
+/// Windows pipe goes with its process and the first instance of it is the lock.
+#[cfg(unix)]
+pub fn endpoint_answers(path: &Path) -> bool {
+    sys::endpoint_answers(&path.to_string_lossy())
 }
 
 /// Who may open an endpoint: the file mode of a Unix socket, the access list (SDDL) of a Windows pipe. Each OS reads its

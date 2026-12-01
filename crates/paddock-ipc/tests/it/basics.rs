@@ -610,6 +610,25 @@ fn an_owner_without_a_lock_that_still_answers_keeps_its_endpoint() {
     assert!(Listener::bind_fixed(&path, &Access::owner_only()).is_ok());
 }
 
+/// The public probe says what a bind would see: a listener answers, a socket nobody listens on and a missing one do not.
+#[cfg(unix)]
+#[test]
+fn the_public_probe_sees_a_listener_and_not_a_dead_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock");
+    assert!(
+        !endpoint::endpoint_answers(&path),
+        "a missing socket answered"
+    );
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    assert!(
+        endpoint::endpoint_answers(&path),
+        "a listener did not answer"
+    );
+    drop(listener);
+    assert!(!endpoint::endpoint_answers(&path), "a dead socket answered");
+}
+
 /// The endpoint's folder must be ours and closed to group and others, or no lock is taken and nothing is bound.
 #[cfg(unix)]
 #[test]
@@ -811,6 +830,54 @@ fn a_lock_file_that_is_a_link_is_refused_as_a_guard_not_as_held() {
     assert!(
         matches!(&e, endpoint::OwnerError::Refused(r) if r.guard == paddock_proc::Guard::FileLink),
         "{e:?}"
+    );
+}
+
+/// Review 3, finding 1: a root service's loose data folder is evidence, so `claim_owner` refuses it and changes NOTHING (it used to
+/// tighten the folder first, which made the service's own "is it protected?" check pass on what it exists to catch). The folder
+/// keeps its mode and its contents, and no lock file is made.
+#[cfg(unix)]
+#[test]
+fn claim_owner_refuses_a_loose_folder_and_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempfile::tempdir().unwrap();
+    let planted = data.path().join("planted");
+    std::fs::write(&planted, b"x").unwrap();
+    std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let lock = data.path().join("helper.lock");
+    let e = endpoint::claim_owner(&lock).expect_err("a loose folder was claimed");
+    assert!(
+        matches!(&e, endpoint::OwnerError::Refused(r) if r.guard == paddock_proc::Guard::FolderMode),
+        "{e:?}"
+    );
+    let mode = std::fs::metadata(data.path()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o777, "the refused claim changed the folder");
+    assert!(
+        planted.exists() && !lock.exists(),
+        "the refused claim changed the folder's contents"
+    );
+}
+
+/// Review 3, finding 1: a lock file that is a hard link to another file is refused by its own guard, and the other file's mode is
+/// left alone (the claim used to chmod it 0600 through the link).
+#[cfg(unix)]
+#[test]
+fn a_hard_linked_lock_file_is_refused_and_the_other_file_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempfile::tempdir().unwrap();
+    let victim = data.path().join("victim");
+    std::fs::write(&victim, b"x").unwrap();
+    std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let lock = data.path().join("helper.lock");
+    std::fs::hard_link(&victim, &lock).unwrap();
+    let e = endpoint::claim_owner(&lock).expect_err("a hard-linked lock file was claimed");
+    assert!(
+        matches!(&e, endpoint::OwnerError::Refused(r) if r.guard == paddock_proc::Guard::FileLinks),
+        "{e:?}"
+    );
+    assert_eq!(
+        std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+        0o644
     );
 }
 

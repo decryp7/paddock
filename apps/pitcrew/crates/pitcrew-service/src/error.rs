@@ -12,6 +12,8 @@ pub enum Guard {
     LockUnsupported,
     /// A check of a folder or lock file refused (not ours, a link, not a regular file ...): which one is the inner guard.
     Folder(paddock_proc::Guard),
+    /// The socket folder as given is not the folder that was locked any more (a link changed during the start).
+    SocketFolderMoved,
     /// Something already answers on the socket (an older service that holds no lock).
     Probe,
     /// The pipe is taken or refused (Windows).
