@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `./dev ci playwright-list`: a spec that does not load fails in the push gate (user decision 211, 2026-12-02)
+- New row `playwright-list` of `./dev check --pre-push` and the member gate (`pre_push/gates.rs`, rank 0, no heavy slot): for the Playwright projects whose
+  specs, `e2e` files or `playwright.config.ts` changed (and every project when `ui/projects/paddock-e2e` changed), `./dev ci playwright-list` runs
+  `playwright test --list --reporter=json` from `node_modules/.bin` and reads the tool's own `errors` and specs (`ci_playwright_list.rs`). A load error
+  (run 9569: `Cannot use({ trace }) in a describe group` hid every test of the file) is a finding with file, line and message; 0 tests listed is `check broken`
+  (exit 7); a missing `node_modules` or `ui/dist` is not measured (exit 6) with the next step. It starts no server and installs nothing. Inactive apps are
+  named in the row's notice and not run. Report-only until its first green use is recorded (`ci_playwright_list::BLOCKING_RECORD`, review 2027-03-02, ER-41).
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;

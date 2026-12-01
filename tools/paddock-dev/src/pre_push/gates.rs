@@ -220,6 +220,7 @@ pub const ROW_SET: &[&str] = &[
     "moved-paths",
     "pitwall-deny",
     "pitwall-scripts",
+    "playwright-list",
 ];
 
 /// The id prefixes of the rows planned per workspace : they
@@ -537,6 +538,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     }
     out.push(locks_guard(change, facts));
     out.push(moved_paths(change, facts));
+    out.push(playwright_list(change, facts));
     // C100 (ADR 0060) on every push, like the conformance row (ER-41; ER-42: a hand list of its inputs missed apps/*/paddock.ci.json,
     // so that is not kept). Checks landed unwired on 2026-11-12 (four) and 2026-11-17 (C138). `./dev gates check` is CI's own command;
     // 5 to 8 s, in parallel with the conformance tests (docs/benchmarks.md, "C100 in the push gate"). It blocks from its first run:
@@ -1045,6 +1047,60 @@ fn goldens(facts: &Facts) -> Planned {
             ),
         ),
     }
+}
+
+/// User decision 211 (2026-12-02): `./dev ci playwright-list`, `playwright test --list` for the projects whose specs or configurations
+/// changed, so a spec that does not load (run 9569: `Cannot use({ trace }) in a describe group`) fails here and not in a CI run. A fast static
+/// row: it loads files, starts no server and installs nothing (ER-45). Report-only until its first green use is recorded
+/// (`ci_playwright_list::BLOCKING`); an inactive app's projects are named in the row's notice and not run (ER-41).
+fn playwright_list(change: &Change, facts: &Facts) -> Planned {
+    use crate::ci_playwright_list::{app_of, is_candidate};
+    let candidates: Vec<&String> = change.files.iter().filter(|f| is_candidate(f)).collect();
+    if candidates.is_empty() {
+        return Planned::Skip {
+            id: "playwright-list".into(),
+            reason: "no Playwright config, spec, e2e file or ui/projects/paddock-e2e file changed".into(),
+        };
+    }
+    let inactive: BTreeSet<String> = facts.inactive.as_ref().map(|s| s.iter().cloned().collect()).unwrap_or_default();
+    let (own, left_out): (Vec<&&String>, Vec<&&String>) = candidates.iter().partition(|f| !app_of(f).is_some_and(|a| inactive.contains(a)));
+    if own.is_empty() {
+        let app = app_of(left_out[0]).unwrap_or_default();
+        return Planned::Skip {
+            id: "playwright-list".into(),
+            reason: inactive_reason(app),
+        };
+    }
+    let mut args = strs(&["ci", "playwright-list"]);
+    if !inactive.is_empty() {
+        args.push("--inactive".into());
+        args.push(inactive.iter().cloned().collect::<Vec<_>>().join(","));
+    }
+    args.push("--files".into());
+    args.extend(own.iter().map(|f| f.to_string()));
+    let notice = (!left_out.is_empty()).then(|| {
+        let apps: BTreeSet<&str> = left_out.iter().filter_map(|f| app_of(f)).collect();
+        format!(
+            "{}: playwright-list leaves out {}",
+            inactive_label(),
+            apps.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    });
+    dev_run(
+        facts,
+        Gate {
+            args,
+            notice,
+            ..gate(
+                "playwright-list".into(),
+                "",
+                "",
+                &[],
+                0,
+                "a spec or a Playwright configuration does not load: the line above names the file and the message; run `npx playwright test --list` in that project's folder (NOT MEASURED means node_modules or ui/dist is missing: `./dev deps install`, `./dev deps ui`)".into(),
+            )
+        },
+    )
 }
 
 /// ADR 0123 §7: `./dev ci job-model check`, the member gate's copy of the plan job's step, so a layout change in ci.yml (a job without
