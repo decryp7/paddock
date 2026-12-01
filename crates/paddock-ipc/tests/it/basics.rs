@@ -792,9 +792,7 @@ fn a_held_owner_lock_is_refused_as_held_by_claim_owner() {
     let data = tempfile::tempdir().unwrap();
     let lock = data.path().join("helper.lock");
     let holder = child::hold(&lock);
-    let e = endpoint::claim_owner(&lock)
-        .err()
-        .expect("a held lock was claimed");
+    let e = endpoint::claim_owner(&lock).expect_err("a held lock was claimed");
     assert!(matches!(e, endpoint::OwnerError::Held { .. }), "{e:?}");
     drop(holder);
     assert!(endpoint::claim_owner(&lock).is_ok());
@@ -809,9 +807,7 @@ fn a_lock_file_that_is_a_link_is_refused_as_a_guard_not_as_held() {
     std::fs::write(&target, b"").unwrap();
     let lock = data.path().join("helper.lock");
     std::os::unix::fs::symlink(&target, &lock).unwrap();
-    let e = endpoint::claim_owner(&lock)
-        .err()
-        .expect("a linked lock file was claimed");
+    let e = endpoint::claim_owner(&lock).expect_err("a linked lock file was claimed");
     assert!(
         matches!(&e, endpoint::OwnerError::Refused(r) if r.guard == paddock_proc::Guard::FileLink),
         "{e:?}"
@@ -830,13 +826,13 @@ fn a_live_owner_without_a_lock_is_refused_by_the_probe_and_keeps_its_socket() {
     let sock = run.path().join("helper.sock");
     let old = std::os::unix::net::UnixListener::bind(&sock).unwrap();
     let inode = std::fs::symlink_metadata(&sock).unwrap().ino();
-    let e = Listener::bind_system(
+    let Err(e) = Listener::bind_system(
         &sock.to_string_lossy(),
         &Access::system_for_all_users(),
         owner,
-    )
-    .err()
-    .expect("a live owner's socket was taken");
+    ) else {
+        panic!("a live owner's socket was taken");
+    };
     assert!(
         matches!(e, paddock_ipc::Untrusted::AlreadyServed { .. }),
         "{e}"

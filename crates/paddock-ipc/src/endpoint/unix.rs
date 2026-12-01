@@ -685,7 +685,12 @@ mod tests {
     /// busy owner is not taken for dead on one look. The loop is driven by `answers_paced` above; this pins the count it is given.
     #[test]
     fn the_probe_looks_at_a_refused_socket_more_than_once() {
-        assert!(PROBES >= 3, "{PROBES}");
+        const {
+            assert!(
+                PROBES >= 3,
+                "the probe must look at a refused socket more than once"
+            )
+        };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock").to_string_lossy().into_owned();
         drop(UnixListener::bind(&path).unwrap()); // the file stays, nobody listens: ECONNREFUSED

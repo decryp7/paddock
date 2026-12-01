@@ -275,16 +275,6 @@ mod tests {
         }
     }
 
-    fn reason_of(started: Result<Host, Error>) -> String {
-        match started {
-            Err(e) => e.to_string(),
-            Ok(host) => {
-                host.stop();
-                panic!("the start was not refused")
-            }
-        }
-    }
-
     /// The guard that refuses a second service on a folder a first one runs on: the data folder's lock on Unix, the first pipe
     /// instance on Windows (which takes no file lock).
     const FIRST_GUARD: Guard = if cfg!(windows) { Guard::Pipe } else { Guard::DataFolderLock };

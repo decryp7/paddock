@@ -197,13 +197,13 @@ pub(crate) async fn bind(socket_dir: &std::path::Path) -> Result<Bound, BindErro
 }
 
 /// Binds and accepts connections until the runtime shuts down. Without the folder locks: tests only.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) async fn serve(tx: Sender<Msg>, socket_dir: std::path::PathBuf) -> Result<(), String> {
     serve_gated(tx, socket_dir, Gate::default()).await
 }
 
 /// [`serve`] with the act gate `gate`.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) async fn serve_gated(tx: Sender<Msg>, socket_dir: std::path::PathBuf, gate: Gate) -> Result<(), String> {
     run(bind(&socket_dir).await.map_err(|e| e.to_string())?, tx, gate).await
 }
