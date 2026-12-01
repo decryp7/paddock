@@ -44,6 +44,8 @@ pub struct CheckArgs {
     pub base: String,
     /// Who the heavy generator builds are for ([`crate::priority`]).
     pub priority: crate::priority::Priority,
+    /// A stale file is a warning and the exit is 0 ([`soften`]); not measured and check broken keep their codes (ER-33, ER-41).
+    pub report_only: bool,
 }
 
 /// Reads and validates the registry of the repository at `root`.
@@ -270,7 +272,7 @@ pub fn command(a: &CheckArgs) -> Result<Report, CliError> {
             reg.generators.iter().map(|g| g.id.clone()).collect()
         })
     };
-    check_with_due(
+    let report = check_with_due(
         &reg,
         &root,
         &changed,
@@ -279,7 +281,24 @@ pub fn command(a: &CheckArgs) -> Result<Report, CliError> {
         &a.only,
         &run::Real::new(&root).with_priority(a.priority),
         &|l| crate::log_text::eline(l),
-    )
+    )?;
+    Ok(if a.report_only { soften(report) } else { report })
+}
+
+/// `--report-only` (ER-41, a check's first phase): a stale generated file is reported as a `::warning::` and the exit is 0. Not measured (6) and
+/// check broken (7) are never softened: a check that did not look is not a pass (ER-33).
+pub fn soften(report: Report) -> Report {
+    if report.exit != Exit::Findings {
+        return report;
+    }
+    let text = report.text.replace("::error::", "::warning::");
+    Report {
+        text: format!(
+            "{text}\ngen check --report-only: the stale file above is a warning for now; it blocks once the row's first green use is recorded"
+        ),
+        exit: Exit::Ok,
+        ..report
+    }
 }
 
 /// The paths changed in the working tree since the merge base of `base` and HEAD (committed, staged, unstaged and new files).

@@ -245,7 +245,7 @@ enum MergeCommand {
     /// Before merging the train into a member branch: list the commands that re-apply the member's own work the train reverted
     /// (`git revert <sha>`, git's "revert a faulty merge"; run them after `git merge <train>`), and warn about reverts of other
     /// branches' merges the member holds. Run it before the merge of the train: it changes nothing. Run it again after the merge and it
-    /// also runs the fast static rows on the sync tip (`check --pre-push --priority train --only fmt,conformance,gates-register,clippy,clippy-windows
+    /// also runs the fast static rows on the sync tip (`check --pre-push --priority train --only fmt,conformance,gates-register,clippy,clippy-windows,goldens,overlap-tests,i18n-debrief
     /// --base <train>`, in the train lane of the queue); a failing row is exit 5 (6 not measured) with the rows and the next step, unless `--no-static` says why not. Once
     /// they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml
     /// --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not.
@@ -340,6 +340,9 @@ struct GenCheckArgs {
     /// `train` for an integrator's run: its heavy builds go before normal waiters in `throttle` (`throttle run --high`).
     #[arg(long, value_enum, default_value_t = crate::priority::Priority::Normal)]
     priority: crate::priority::Priority,
+    /// A stale file is a `::warning::` and the exit is 0 (a check's report-only phase, ER-41); not measured and broken keep their exit codes.
+    #[arg(long)]
+    report_only: bool,
 }
 
 #[derive(Args)]
@@ -1153,6 +1156,7 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             files: a.files,
             base: a.base,
             priority: a.priority,
+            report_only: a.report_only,
         }),
         Command::Plan(a) => plan_cmd::command(&a.args, a.root),
         Command::Hook { .. } => Ok(Report::new(serde_json::json!({}), String::new())),

@@ -4475,6 +4475,68 @@ fn the_rows_that_judge_approvals_carry_the_stage_of_the_run() {
     }
 }
 
+/// User decision 212: `merge sync-member` runs `gen check --only i18n-debrief` when the plan reaches Debrief's UI (the planner's `kinds`, not a
+/// path guess), report-only first, and a push or a plan without that reach skips it with the reason. Removing the row fails this test (ER-33).
+#[test]
+fn the_i18n_debrief_row_runs_in_sync_member_when_the_plan_reaches_debriefs_ui() {
+    let asked = with_overlap(overlap_of("crates", &["paddock-proc"]));
+    let reaching = json!({"packages": {"crates": ["paddock-proc"]}, "kinds": {"debrief": ["ui"], "dyno": ["rust"]}});
+    let row_of = |planned: &[Planned]| {
+        planned
+            .iter()
+            .find(|p| id_of(p) == "i18n-debrief")
+            .unwrap_or_else(|| panic!("an i18n-debrief row: {:?}", ids(planned)))
+            .clone()
+    };
+    let Planned::Run(g) = row_of(&plan_gates(&reaching, &change(&["ui/projects/paddock-ui/src/a.ts"]), &asked)) else {
+        panic!("the row runs when the plan reaches Debrief's ui")
+    };
+    assert_eq!(
+        g.args,
+        ["gen", "check", "--only", "i18n-debrief", "--report-only"],
+        "report-only until its first green use is recorded"
+    );
+    assert!(g.children_queue && !g.heavy, "the generator takes its own slot (ER-43)");
+    assert!(crate::pre_push::gates::I18N_DEBRIEF_BLOCKING_RECORD.is_empty());
+    // A train run passes its lane on to the child.
+    let train = Facts {
+        priority: crate::priority::Priority::Train,
+        ..asked.clone()
+    };
+    let Planned::Run(g) = row_of(&plan_gates(&reaching, &change(&["ui/projects/paddock-ui/src/a.ts"]), &train)) else {
+        panic!("runs")
+    };
+    assert!(g.args.ends_with(&["--priority".to_string(), "train".to_string()]), "{:?}", g.args);
+    // Rust only: the plan does not reach the UI.
+    let rust_only = json!({"packages": {}, "kinds": {"debrief": ["rust"]}});
+    assert!(
+        matches!(row_of(&plan_gates(&rust_only, &change(&["crates/a.rs"]), &asked)), Planned::Skip { reason, .. } if reason.contains("does not reach Debrief's UI"))
+    );
+    // A developer's push (no --overlap-since) skips it with the reason.
+    assert!(
+        matches!(row_of(&plan_gates(&reaching, &change(&["ui/a.ts"]), &facts())), Planned::Skip { reason, .. } if reason.contains("sync-member"))
+    );
+    // Debrief inactive: listed as inactive, never a pass.
+    let off = Facts {
+        inactive: Ok(BTreeSet::from(["debrief".to_string()])),
+        ..asked
+    };
+    assert!(
+        matches!(row_of(&plan_gates(&reaching, &change(&["ui/a.ts"]), &off)), Planned::Skip { reason, .. } if reason.starts_with("inactive"))
+    );
+}
+
+/// The `i18n-debrief` row's review date has not passed with the row still report-only and unrecorded (ER-41).
+#[test]
+fn the_i18n_debrief_row_past_its_review_date_is_blocking_or_recorded() {
+    use crate::pre_push::gates::{I18N_DEBRIEF_BLOCKING_RECORD, I18N_DEBRIEF_REVIEW_BY};
+    let today = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date().to_string();
+    assert!(
+        today.as_str() <= I18N_DEBRIEF_REVIEW_BY || !I18N_DEBRIEF_BLOCKING_RECORD.is_empty(),
+        "the i18n-debrief row is past its review date {I18N_DEBRIEF_REVIEW_BY}: make it blocking (record its first green use) or delete it (ER-41)"
+    );
+}
+
 // ---- the overlap-tests row of `merge sync-member` (ER-21: green alone, broken with main) ----
 
 fn with_overlap(o: super::overlap::Overlap) -> Facts {

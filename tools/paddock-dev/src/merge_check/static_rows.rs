@@ -25,6 +25,7 @@ pub const SELECTORS: &[&str] = &[
     "clippy-windows",
     "goldens",
     "overlap-tests",
+    "i18n-debrief",
 ];
 
 /// The arguments after `check --pre-push` for the rows: the train's lane of `throttle` (`--priority train`, so the rows go before
@@ -42,7 +43,7 @@ const REQUIRED: &[&str] = &["conformance", "gates-register"];
 /// Rows that are always in the answer, passed or skipped with a reason (the `goldens` row skips when no golden's inputs changed, the
 /// `overlap-tests` row when the member and main share no package): an answer without one is not measured (ER-33), as a tool that
 /// dropped the row would otherwise read as a pass.
-const PRESENT: &[&str] = &["goldens", "overlap-tests"];
+const PRESENT: &[&str] = &["goldens", "overlap-tests", "i18n-debrief"];
 
 /// Starts the static rows of a checkout against a base.
 pub trait StaticGates {
@@ -228,6 +229,7 @@ mod tests {
         ("clippy-windows crates", "passed"),
         ("goldens", "skipped"),
         ("overlap-tests", "skipped"),
+        ("i18n-debrief", "skipped"),
     ];
 
     /// The rows run the SYNC TIP's own `./dev`, not the train's: a member that adds a `./dev` command would otherwise fail its own
@@ -251,7 +253,8 @@ mod tests {
                 "clippy",
                 "clippy-windows",
                 "goldens",
-                "overlap-tests"
+                "overlap-tests",
+                "i18n-debrief"
             ]
         );
     }
@@ -276,9 +279,10 @@ mod tests {
         assert_eq!(interpret(Err(why), "abc").exit, Exit::NotMeasured);
     }
 
-    /// Positive control (ER-33): an answer that dropped the `goldens` or the `overlap-tests` row is not a pass, a skipped one is.
+    /// Positive control (ER-33): an answer that dropped the `goldens`, the `overlap-tests` or the `i18n-debrief` row is not a pass, a skipped
+    /// one is.
     #[test]
-    fn a_dropped_overlap_or_golden_row_is_not_a_pass_and_a_skipped_one_is() {
+    fn a_dropped_overlap_golden_or_i18n_row_is_not_a_pass_and_a_skipped_one_is() {
         let mut rows = GREEN[..4].to_vec();
         assert_eq!(
             interpret(run(Some(0), &rows), "b").exit,
@@ -286,8 +290,14 @@ mod tests {
             "no goldens, no overlap-tests row"
         );
         rows.extend([("goldens", "skipped"), ("overlap-tests", "skipped")]);
+        assert_eq!(
+            interpret(run(Some(0), &rows), "b").exit,
+            Exit::NotMeasured,
+            "no i18n-debrief row: a tool that dropped it would read as a pass"
+        );
+        rows.push(("i18n-debrief", "skipped"));
         assert_eq!(interpret(run(Some(0), &rows), "b").exit, Exit::Ok);
-        rows.pop();
+        rows.retain(|(id, _)| *id != "overlap-tests");
         rows.push(("overlap-tests crates", "passed"));
         assert_eq!(interpret(run(Some(0), &rows), "b").exit, Exit::Ok, "a per-workspace row counts");
         rows.pop();

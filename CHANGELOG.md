@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `./dev merge sync-member` runs the i18n-debrief check when the member reaches Debrief's UI (user decision 212, 2026-12-02)
+- New static row `i18n-debrief` of `sync-member` (`pre_push/gates.rs`): `./dev gen check --only i18n-debrief --report-only` when the member's plan reaches Debrief's
+  UI (the planner's `kinds`: `apps/debrief/app/src`, or the shared ui code Debrief imports), so a catalogue gone stale against main is found on the sync tip and not in the
+  member gate. Not measured, with `./dev deps ui` as the next step, when `ui/dist` is missing. `gen check` takes `--report-only`: a stale file is a warning and exit 0;
+  not measured and check broken keep their codes. Report-only until its first green use is recorded (`I18N_DEBRIEF_BLOCKING_RECORD`, review 2027-03-02, ER-41).
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;
