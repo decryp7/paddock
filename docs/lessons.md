@@ -4812,3 +4812,18 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class (ER-21).** A guard that cannot confirm itself must fail closed (ER-33): the second oversubscription of a host after runs 8335 and 8359, and the
   same shape as any "not held" warning left in a CI step. The Linux shell route (`conformance/ci/build-jobs.sh`, used when the tool cannot run:
   tag and release runs) still warns and leaves the cores unset; it has no layout without the tool.
+
+## C186 read a CI host's generated `.cargo/ci.toml`: the check walked the file system, not what git tracks (nightly 9555, 2026-12-01, fix/c186-tracked-files, ER-62, ER-22)
+
+- **What happened.** Nightly 9555 (main at 51f3f1bd4) is the first nightly with C186 (9523 predates it). On both host runners (macOS, Windows) its live test
+  failed with one finding: `tools/paddock-dev/.cargo/ci.toml` line 3. `ci build-folder` writes that file into a host job's kept checkout (git-ignored) with
+  `build.target-dir` set to the job's kept build folder, a path on that machine's disk. A Linux container writes only the path remap, which names no machine, so the
+  Linux legs were green.
+- **Cause.** `Tree::files()` is a file-system walk (it skips `node_modules`, `target` and the like, not what `.gitignore` names), so a check that judges the repository also
+  judged what a machine adds to its checkout. C173 already read git's list through a private `tracked()`.
+- **Fix.** The one reader is `Ctx::tracked_files` (C173's code moved there); C186 uses it, and a git that cannot list is a not-measured error. Test: an ignored and an
+  untracked file naming a machine are not found, the same text in a tracked file is.
+- **Class (ER-21).** A check that judges the repository reads the walk. The other checks that read `ctx.files()`: C39, C53 and its liveness, C120, C123, C131, C139,
+  C141, C145, C154, C174, C175, C176, C177, C178, C179, C180, C181, C182, C184. None is changed here; each is exposed only where a host checkout holds an ignored file
+  its patterns reach (a `.cargo/ci.toml`, a machine-written config).
+
