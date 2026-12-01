@@ -12,10 +12,10 @@ use std::sync::mpsc::Sender;
 pub struct NotifySource;
 
 impl NotifySource {
-    /// What one `notify` result means for the watch. An event flagged `Rescan` (notify 8.2 sets it for a Linux inotify
-    /// `IN_Q_OVERFLOW` and for an FSEvents `MustScanSubDirs` notice inside the watched folder) and any error (the watch
-    /// may have stopped seeing changes) both ask for a [`Change::Rescan`] with their cause; every other event is a
-    /// [`Change::Changed`].
+    /// What one `notify` result means for the watch. An event flagged `Rescan` (notify 9 sets it for a Linux inotify
+    /// `IN_Q_OVERFLOW` and for an FSEvents `MustScanSubDirs` notice, also one reported at a folder above the watched one)
+    /// and any error (the watch may have stopped seeing changes) both ask for a [`Change::Rescan`] with their cause;
+    /// every other event is a [`Change::Changed`].
     pub fn change_from(res: &notify::Result<notify::Event>) -> Change {
         match res {
             Ok(event) if event.need_rescan() => Change::Rescan(format!(

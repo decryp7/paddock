@@ -199,6 +199,9 @@ test.describe('UI basics review fixes (regressions)', () => {
   for (const sel of ['[data-testid="path-240"]', '.gal-path--narrow', '[data-testid="path-win-240"]']) {
     test(`path text has one ellipsis with no gap, the extension whole and nothing clipped, ${sel} (P1-7, screenshot review P2-3)`, async ({ page }) => {
       await open(page, 'dark', 'debrief');
+      // The value is fitted once the box has been measured (a ResizeObserver) and shows whole until then. Each sample is longer than its
+      // box, so wait for the fitted text (it holds the ellipsis): a one-shot read before the first measurement saw the whole path (nightly 9555).
+      await expect(page.locator(`${sel} pd-path-text .pd-shown`)).toContainText('…');
       const r = await page.locator(`${sel} pd-path-text`).evaluate((host) => {
         const text = host.querySelector('.pd-text') as HTMLElement;
         const shown = host.querySelector('.pd-shown') as HTMLElement;
