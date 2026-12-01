@@ -603,9 +603,8 @@ mod tests {
         let main = Lifecycle::begin_with(Some(data.path().to_path_buf()), false, InstanceScope::Main, 30, &table);
         assert_eq!(bundle_sweep_inputs(true, Some(main.keep_source())), (true, Vec::new()));
         let separate = Lifecycle::begin_with(Some(data.path().to_path_buf()), false, InstanceScope::Separate, 20, &table);
-        assert_eq!(
-            bundle_sweep_inputs(true, Some(separate.keep_source())).0,
-            false,
+        assert!(
+            !bundle_sweep_inputs(true, Some(separate.keep_source())).0,
             "a separate instance never sweeps"
         );
         // More instance folders than the limit: the keep set is not known, so nothing is swept.

@@ -1795,35 +1795,36 @@ mod tests {
                 "w-1",
                 &ProjectFile {
                     version: 1,
-                    store: Some("/stores/a".into()),
-                    sources: vec!["/b/one.log".into()],
+                    store: Some(d.join("stores-a").to_string_lossy().into_owned()),
+                    sources: vec![d.join("one.log").to_string_lossy().into_owned()],
                     ..Default::default()
                 },
             )
             .unwrap();
-        std::fs::write(sep.join(ADOPTED_STORES), "/stores/adopted\n\n").unwrap();
+        std::fs::write(sep.join(ADOPTED_STORES), format!("{}\n\n", d.join("stores-adopted").display())).unwrap();
         let main = life_of(&d, InstanceScope::Main, 30);
         let mut stores = main.keep_source().stores().unwrap();
         stores.sort();
-        assert_eq!(stores, [PathBuf::from("/stores/a"), PathBuf::from("/stores/adopted")]);
-        assert_eq!(main.keep_source().sources().unwrap(), [PathBuf::from("/b/one.log")]);
+        assert_eq!(stores, [d.join("stores-a"), d.join("stores-adopted")]);
+        assert_eq!(main.keep_source().sources().unwrap(), [d.join("one.log")]);
     }
 
     /// A separate instance lists only its own sessions (it cannot read main's), as before.
     #[test]
     fn a_separate_instance_lists_only_its_own_sessions() {
         let d = temp("keep-separate");
+        let (main_log, own_log) = (d.join("main.log"), d.join("own.log"));
         SessionStore::new(d.clone())
-            .save("main", &project_naming(&["/b/main.log"]))
+            .save("main", &project_naming(&[main_log.to_str().unwrap()]))
             .unwrap();
         let sep = life_of(&d, InstanceScope::Separate, 20);
         assert_eq!(sep.keep_source().sources(), Some(Vec::new()));
         sep.sessions
             .as_ref()
             .unwrap()
-            .save("main", &project_naming(&["/b/own.log"]))
+            .save("main", &project_naming(&[own_log.to_str().unwrap()]))
             .unwrap();
-        assert_eq!(sep.keep_source().sources().unwrap(), [PathBuf::from("/b/own.log")]);
+        assert_eq!(sep.keep_source().sources().unwrap(), [own_log]);
     }
 
     /// An instances folder that cannot be listed: not known, so every sweep stops.
