@@ -1,416 +1,296 @@
-# NEW. State that only its owner's clean exit removes: live-loss fixes with plain locks first, then one `Owned` record for disposable state
+# NEW. State that only its owner's clean exit removes: the reproduced losses first, the `Owned` module last and only on evidence
 
-- Status: **Proposed** 2026-11-30, revision 2. Every decision is **Proposed: coordinator**. User decision 190 (2026-11-30, in chat) set the
-  scope: the corrected full scope, with this ADR rewritten and independently reviewed again before any mechanism code. It approves no
-  design decision below. Revision 1 (`b1b56f31b`) was written for user decision 187; an independent review of it said NOT YET. The
-  answers to its findings are in [Review findings](#review-findings). The number is assigned when it lands.
-- Date: 2026-11-30
-- Related: ADR [0031](0031-patience-not-wall-clocks.md), [0033](0033-processes-by-identity-never-by-a-bare-pid.md),
-  [0092](0092-trust-bearing-files-are-created-owner-only-through-one-shared-type.md) (private folders), [0102](0102-a-landing-push-takes-the-heavy-slot-first-and-its-budget-counts-run-time.md)
-  (the throttle CI marker), [0112](0112-job-owns-its-processes.md),
-  [0119](0119-every-process-is-held-by-its-handle-and-ends-with-its-scope.md); docs/lessons.md "A lock that can be reclaimed races; take
-  an OS lock and act while holding it" (2026-10-28) and "A just-released lock can look held" (2026-10-31); rules 53, 55; ER-21, ER-33,
-  ER-37, ER-38, ER-41, ER-44, ER-51.
-- Evidence heads (ADR 0091), read 2026-11-30: `origin/main` = `51f3f1bd4`, read in a worktree whose tree is that commit plus revision 1 of
-  this file. Unlanded: `origin/fix/tool-hold-leak` = `22f601d03`; local branch `fix/socket-live-owner` = `51f3f1bd4` (no commit yet, its
-  worktree has edits; being built now, WP-1).
-- Built on main and relied on: `paddock_proc::InstanceLock` (also in `dyno-v1.0.0` and `dyno-v1.1.0`), `ProcessId`, `recorded_presence`,
-  `presence_near`, `paddock_env` `PrivateDir`, `paddock_testkit::lock`, C181. Held on a branch: the namespace-tagged tool holds of
-  `fix/tool-hold-leak`. Prerequisites this ADR adds: the work packages.
-- What was measured and what was read: everything about this repository is **read** at the heads above, and no failure below was
-  reproduced. Four facts about locks were **measured** on this Mac (macOS, APFS) and are marked so. Nothing was run on Linux or Windows.
+- Status: **Proposed** 2026-12-01, revision 3. Every decision is **Proposed: coordinator**. User decision 191 (2026-11-30, in chat) asks for this
+  third revision with the full scope kept; it sets scope only and approves no design decision. Revisions 1 (`b1b56f31b`) and 2 (`d1cc2c258`)
+  failed independent review because they were argued from code nobody ran and used shared primitives by name. The number is assigned at landing.
+- Related: ADR [0033](0033-processes-by-identity-never-by-a-bare-pid.md), [0092](0092-trust-bearing-files-are-created-owner-only-through-one-shared-type.md),
+  [0119](0119-every-process-is-held-by-its-handle-and-ends-with-its-scope.md); rules 53, 55; ER-11, ER-21, ER-33, ER-37, ER-38, ER-44, ER-51.
+- Evidence heads (ADR 0091), read 2026-12-01: `origin/main` = `51f3f1bd4` (every file:line without a branch name). Local `test/live-loss-repros` =
+  `51f3f1bd4` plus **uncommitted** tests (the repros, in progress). `fix/socket-live-owner` = `53548b3a8`. `fix/tool-hold-leak` = `c1bc4feed`.
+- Built on main: `InstanceLock`, `paddock_proc::presence`, `ProcessId`, `PrivateDir`, known-copies. On a branch: boot id in tool holds
+  (`fix/tool-hold-leak`), socket owner locks (`fix/socket-live-owner`). Prerequisites this ADR adds: its packages.
 
-## The class
+## Evidence
 
-A file, folder, link or lock that stands for a running owner and that only the owner's clean exit removes. A crash leaves it, and the next
-process must decide whether the owner is still there. Two failures follow: **live loss** (a live owner's state is removed or taken over) and
-**leaks** (a dead owner's state stays). Live loss costs data or a running service. A leak costs disk.
+**Reproduced** = a test of the named branch failed on unfixed code on macOS, output read for this revision (or, for sockets, the builder's report).
+**Not reproducible** = a test was written and passed. **Not measured** = nobody saw it fail. Only the first two are facts. A repro injects the pid table,
+the clock or the interleaving, so it shows that the code loses the state, not how often.
 
-Revision 1 treated one question, "is the owner alive?", as the whole problem and proposed one answer, "the lock is free, so remove it".
-That is wrong. **A free lock proves that the holder is gone. It does not prove that the state is disposable.** Debrief's scratch stores
-are reopened after their owner died, and a run marker tells the next start about a crash exactly because it survived. So there are five
-kinds of state, and only one of them needs a new mechanism:
-
-| Kind | What a dead owner means | Answer | New code |
+| # | Row | Standing | Package |
 |---|---|---|---|
-| **L** mutual exclusion | somebody else may take it | a plain kernel lock on a file with a stable name that is never unlinked (`InstanceLock`) | none |
-| **A** adoptable state | it stays and may be reopened | a plain kernel lock per state, at a stable name; opening it takes that lock first, deleting it also takes it first | none beyond L |
-| **M** liveness marker | "the last run died" is the information | read it and judge by `ProcessId`; never swept by anybody | none |
-| **I** identity record | it goes when its process is gone | pid, start time **and the kernel it means something on** (one-line identity fix) | none |
-| **O** disposable state | it can be removed | `Owned`: one record, one nonce, one sweep | the module |
+| E1 | Debrief: a safe-mode start after a crash sweeps the store the recovered session reopens | **reproduced** | P1 |
+| E2 | Debrief: `--new-instance` deletes a recovered store main has open | **reproduced** | P1 |
+| E3 | Debrief: `restart_app(safe_mode = true)` sweeps the store of the session it was started for | **reproduced** | P1 |
+| E4 | The same restart with `safe_mode = false` | **not reproducible** | none |
+| E5 | Debrief: `auto_clean_stores` (off by default) removes another instance's idle open store | **reproduced** | P1 |
+| E6 | Debrief: extracted bundle over 7 days, of a live separate instance | **reproduced** | P1 |
+| E7 | Debrief: browser profile over 24 h in use (logic only, no real browser) | **reproduced** | P2 |
+| E8 | debrief-agent lock: empty file taken over; two takers; 1 s start difference (injected; whether Linux gives it is not measured); drop removes another's file | **reproduced**, 4 of 4 | P3 |
+| E9 | throttle status row: a killed queued child hides the row from cap and stall watch | **reproduced**, both | P4 |
+| E10 | sccache `start.lock`: a running start over 2 minutes loses its lock, the launcher starts twice (effect small: the second server start fails on the port) | **reproduced** | P5 |
+| E11 | `./dev` toolchain lock: two takers, unsignallable owner, TZ | **not measured** (4 tests written, not yet run at this head) | P6 |
+| E12 | `recorded_presence` callers and record resolution: two pure tests (whole milliseconds never judged gone; whole seconds judged gone off Linux) | **not measured** (written, not yet run); reading found no shipped whole-second caller | none |
+| E13 | Debrief: a separate instance that reopens main's store and then opens something else deletes it (`retire`, engine/mod.rs:413, through the `Scratch` kind of workspace_commands.rs:826) | **not measured**, found by reading now | P1, its test first |
+| E14 | debrief-agent: a crashed run stays `Running` and is protected from retention for ever (a leak) | **not measured** | P7 |
+| E15 | `dev wait` lock: a slow taker's `.take` is removed after 5 s | **not measured** | P8 |
+| E16 | `prune_instances` under a Linux clock step | **not measured** | P9 |
+| E17 | `recorded_presence` under a Linux clock step | **not measured**; cannot be without stepping a runner's clock | P10, its pure test first |
+| E18 | Sockets: paddock-ipc and Pitcrew take a live owner's socket or folder | **reproduced** (builder's report), fixed on `fix/socket-live-owner` | **outside this ADR** |
+| E19 | Tool holds: one Linux pid-namespace inode on every kernel | fixed on `fix/tool-hold-leak` by boot id plus namespace | outside |
+| E20 | Pitcrew A17: adoption by pid and binary path | no loss found; see [A17](#not-changed) | none |
 
-**Where the module is not needed, said plainly:** every row that loses live state today (next section) is kind L, A, M or I. A plain lock
-or an identity fix removes it, and the module does nothing for it. The module is for leaks only.
+E1 to E3, E5 and E8 are in released code: `git tag --contains` of the commit that added `sweep_scratch` and the code at `debrief-v1.0.0`, `v1.0.1`
+and `v1.1.1` show it (`auto_clean_stores` too; the exclusive-create lock at v1.0.0 and v1.1.1). E6 and E7 are in **no** tag. What E1 to E5 cost: the store is
+imported again from its sources. Data is lost only when the sources are gone, or for what exists only in the store.
 
-### Rows that lose live state today
+## The rule
 
-| Row | How a live owner loses (read, not reproduced) | Fix | Needs the module? |
+**A free lock or a dead pid proves that the holder is gone. It does not prove that the state is disposable**, and the question belongs to whoever
+knows what else wants the state. So: (1) one process class sweeps, with a keep set that covers every instance; (2) mutual exclusion is a kernel
+lock on a file outside anything swept; (3) when a pid is alive, a sweep keeps, whatever the start time says; (4) adoption settles a held
+reading (`InstanceLock::claim`, five checks), a sweep takes one look or none; (5) an identity that crosses machines names the boot and the pid namespace,
+or it is judged by age only.
+
+## Contracts of the primitives, and what they meet here
+
+| Primitive | Contract, file:line | What it meets | Use |
 |---|---|---|---|
-| S7 | `crates/paddock-ipc/src/endpoint/unix.rs:100`: any socket at the path is unlinked before `bind`. Reached by Dyno's root helper through `bind_system` (`dyno-helper/src/serve.rs:178`) | plain private lock | no |
-| A16 | `apps/pitcrew/crates/pitcrew-service/src/ipc.rs:294`: same. It also starts too late: `host.rs:55` runs `Supervisor::new` before `ipc::serve`, so a second service rewrites the configuration, loads the state and adopts the live service's runners (`supervisor.rs:443-465`). On Windows the pipe then refuses it, and the `on_fatal` path sends `Msg::Shutdown` (`host.rs:74-78`), whose `shutdown` asks **the adopted runners of the live service** to stop (`supervisor.rs:1944`) | plain lock on `data_dir` before `Supervisor::new` | no |
-| A8 | `apps/debrief/app/src-tauri/src/engine/mod.rs:428` and `storage/stores.rs:115`: an adopted store keeps the dead owner's pid in its name, so the pid test says dead. Only the keep list guards it, and that list is the sweeper's **own** sessions (`lifecycle.rs`, `session_stores`; "the sessions of separate instances are not listed"). The sweep runs in every instance (`lib.rs:661`). Main reopens a recovered store, then a `--new-instance` start sweeps with an empty keep list and removes it while it is open. `auto_clean_stores` has the same gap | a plain lock per store (kind A) | no |
-| A5 | `apps/debrief/crates/debrief-agent/src/lock.rs`: (1) two starters both judge the lock stale, both remove it, and the second removes the first's new lock; (2) `create_new` then write: a reader in between sees an empty file, calls it unreadable and takes it over; (3) `now == then` compares whole seconds exactly, and on Linux a start time is derived from a boot time that moves when the clock is stepped, so a live holder can be judged another process; (4) `Drop` removes the file whoever owns it | a plain lock per schedule | no |
-| 9 | `dev:55-76`: two takers both `rm -rf` a dead lock and the second removes the first's. `proc_stamp` compares `ps -o lstart` text, which depends on TZ and locale, and calls a process it may not signal gone (`kill -0` fails with EPERM). `release` removes the lock whoever owns it | `flock` in the shell | no |
-| 10 | `local_sccache.rs:708`: a start that takes over 2 minutes loses its lock. The consequence is small: a second `--start-server` fails with "Address in use" (`local_sccache.rs:882`). A lock lost, no state lost | `flock` in the shim | no |
-| 6 | `wait_lock.rs:84`: a `.take` older than 5 s is removed although its maker may only be slow, and its maker then unlinks a lock it no longer guards; `presence()` compares the start exactly (the Linux clock step above) | a plain lock | no |
-| 4 | the reverse: a **dead** waiter counts as live for ever (`status.rs:139`, `exec.rs:1516`), so neither the cap nor the stall watch judges the row | judge the id by identity | no |
-| 1 | `fix/tool-hold-leak`: on Linux the namespace is the inode of `/proc/self/ns/pid`. The kernel's first pid namespace has the **same fixed inode on every kernel**, `PID_NS_INIT_INO = 0xEFFFFFFC` ([uapi nsfs.h](https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/nsfs.h)), so two Linux hosts or VMs that share the folder look like one namespace, and so do two boots. A live hold of the other host is removed when its pid is free here | one-line identity fix: add the boot id | no |
-| S14, A6, A7 | `prune_instances` removes `instances/<pid>` when the start differs by more than 1 s: a Linux clock step can prune a live instance's session | judge by `ProcessId` with its slack; keep when in doubt | no |
+| `InstanceLock::claim` | `crates/paddock-proc/src/instance.rs:71,96-112`: makes the parent folder, opens read+write+create with the **default mode, follows links**, never unlinks, no inode check. Held only after 5 checks 100 ms apart (`:24`). Only `ErrorKind::Unsupported` is `Unsupported` (`:132-139`); ENOLCK, EIO, EACCES are `Err` | debrief-agent `state_dir/locks` (default `<outputDir>/.debrief-agent/locks`, config.rs `state_dir`); owner SYSTEM, root or the user, or a share, as the administrator configured. `<git common dir>/paddock/waits` and the disk tool's own folder: the developer's, default mode | P3, P8. Not for Debrief stores |
+| `PrivateDir` | Unix: folder owned by this uid, parent owned by it or root and **not group-writable unless sticky** (`private/unix.rs:244`). Windows: owner exactly **this account** (`private/acl.rs`, `owner_check`). `dir.rs:178-183` runs both | `/var/run/dyno-helper` 0755 root, parent `/private/var/run` `drwxrwxr-x root daemon` (measured 2026-12-01): **refused**. `%ProgramData%\Pitcrew` as LocalSystem: refused when Administrators own it (ACL not read, no Windows here). `~/Library/Application Support`: expected to pass, not run. An elevated Windows process: refused when Administrators own the folder | in no P package; M1 only, where a refusal means "run without `Owned`" |
+| `presence_near` | `identity.rs:173`, slack `:242-244`: **1 s on Linux, 999 µs elsewhere**; a live pid with another start is `Gone` | whole-second records: Debrief and `paddock-startup` markers, debrief-agent `process_start`. 12:00:00.5 recorded as 12:00:00 differs by 500 ms: `Gone` | never with those. Allowed with µs records (profile names, wait-lock records) |
+| `recorded_presence` | `identity.rs:193,247`: `Gone` when the holder started after `written_ms` plus the same slack | file mtimes and ms stamps. Forward clock step on Linux moves the start of a live process: `Gone` | no new use; P10 |
+| `paddock_proc::presence` | `tree.rs:531`: `Gone` only when the OS says no such process, else `Running` or `Unknown` | any pid; a reused pid reads `Running` | P2, P4, P9, P10: errs towards keeping |
+| Keep list | `lifecycle.rs:375,387`: sessions of **this** scope only; `instances/*` are not listed | a separate instance's is empty after start; main's misses every separate one | P1 makes main's cover all and stops everybody else |
+| Single instance | `lib.rs:558-574`: plugin first, only when `single`; `SingleInstance(bool)` is the **wish** (`instance.rs:75,179`), true for a process that got past the plugin. `relaunch` releases it before the spawn (`lifecycle.rs`, `relaunch`) | two mains overlap for moments at a restart. The old one's own stores have a live pid; its adopted ones are named by its saved sessions | P1 relies on it. Whether the plugin can fail open is not measured |
+| known-copies | header of `docs/known-copies.toml`: `delete_by` is a **tag**, a reached one is a **warning**; for owner `paddock` it is `vX.Y.Z` | `run-lifecycle` and the Chromium copy: both `debrief-v1.2.0` already | P1, P2, P9 touch copies: rule 55 |
+| boot id | tool_cache.rs on `fix/tool-hold-leak`, `boot_id`, `compose_namespace`: Linux `boot_id`, macOS `kern.bootsessionuuid`, hex only, plus the namespace inode; either unreadable gives `0`, age only. Windows: none | unique per boot, so it names machine **and** boot. A VM resumed twice from one memory snapshot repeats it (not measured, accepted) | M1 uses this function, moved |
 
-A5, A8 and A16 are in released code: their files are in `debrief-v1.0.0` (lock), `debrief-v1.0.0` to `debrief-v1.1.1` (`sweep_scratch`) and
-`pitcrew-v1.0.0`/`v1.0.1` (the unlink); S7's is in `dyno-v1.0.0`/`v1.1.0`. Only their presence at the tags was checked, not each interleaving.
+## Common practice (ER-37)
 
-### Every row, classified
+systemd-tmpfiles ages folders from **one** place and skips what is locked
+([tmpfiles.d](https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html)); Nix has one collector and roots every client registers
+([gc.cc](https://raw.githubusercontent.com/NixOS/nix/master/src/libstore/gc.cc)); daemons hold a kernel lock for life
+([flock(2)](https://man7.org/linux/man-pages/man2/flock.2.html)); a Windows temporary file uses `FILE_FLAG_DELETE_ON_CLOSE`
+([CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)). All four were read for revision 2 and not fetched
+again. "One sweeper, everybody registers" is P1; Debrief already does it for bundles and profiles (`app_dirs.rs:159`).
 
-Correct today and unchanged: K1 to K8 (kernel locks: `InstanceLock`, CI slots, throttle slots, build-folder locks, dev-tool store, npm
-cache, owner map, `./dev` build lock), S1 (abandoned mutex), S3 (staging under the installer mutex), S4 and S9 (kernel locks), S12
-(guardian, pipe EOF). Their holder notes stay information only. **Caveat found now:** `InstanceLock::claim` opens with the default mode (0644 under the
-usual umask) and follows links; see [ER-38](#trust-model-er-38).
-
-| Row | Where | Kind | What happens to it |
-|---|---|---|---|
-| 1 | tool holds, `tool_cache.rs` on `fix/tool-hold-leak` | I | boot id added to the namespace (WP-7). Not moved to `Owned`: the hold is a hard link that old and new `./dev` share, and the branch already counts what it keeps |
-| 2 | `ProcessId` and kills | I | correct |
-| 3, 7 | worktree locks, kept folders | out | the owner is an agent or a worktree, not a process; unchanged (ER-2, docs/kept-folders.toml) |
-| 4 | throttle status file | I | WP-5 |
-| 5 | throttle tickets and markers | I | **no migration** (P1-6). Identity records stay; throttle's `procs.rs` is already built on `ProcessId` |
-| 6 | `wait_lock.rs` | L | WP-4 |
-| 8 | test-cache scratch bodies, `*.tmp<pid>` | out | in a scratch folder the caller owns; the pass records are content, not owner records |
-| 9, 10 | `toolchain_lock`, sccache `start.lock` | L | WP-6 |
-| 11 | `claim_run_logs`, `exec.rs:1059` | I | **correct today** (revision 1 called it a bare pid: it is judged with the file's mtime by `recorded_presence`); no work |
-| 12 | `pp-<pid>-<start>-<sha>` worktrees | I | correct today (`may_be_alive`, start 0 kept); no work |
-| 13 | `.download.<pid>` | I | correct today (`recorded_presence`); no work |
-| 14 | CI socket folders with an owner folder | out | lifetime tied to a parent; correct |
-| 15 | pid-named temp, `.part`, staging in paddock-dev | O | WP-13, only those with no other sweeper |
-| A2, S5, S8 | discovery files | I | hints, correct; never swept |
-| A3 | `run-*.marker` | M | judged read-only; **never `Owned`** |
-| A5 | debrief-agent schedule lock | L | WP-3 |
-| A6, A7, S14 | `running.marker`, `running.json` | M | WP-8; Debrief's copy deleted |
-| A7, S14 | `instances/<pid>/` (session state) | A | keeps today's prune, but by identity with slack and only when the folder's lock is free (WP-8) |
-| A8 | scratch stores | A | WP-2. The keep list stays: it says "somebody will want it", the lock says "somebody has it" |
-| A9 | ETW sessions | I | bare pid, errs towards keeping, so a leak only; the start time goes into the name (WP-9) |
-| A10, S6 | private socket folders | O | WP-11, WP-12 |
-| A11 | run manifest `Running` | M | "interrupted" when the schedule lock of WP-3 is free and the process recorded in it is gone. No sweep |
-| A12 | symbol `.part-<pid>-<n>` | O | WP-12 (age is an acceptable fallback today) |
-| A13, A14 | `export-<pid>`, `redacted-<pid>-<n>`, `.partial` | O | WP-12 |
-| A15 | debrief-ai and `paddock-pitwall` readers | I | use `startedAt` (WP-9); both err towards "live", so no live loss |
-| A16, S7 | sockets | L | WP-1 |
-| A17 | pitcrew's adopted runner | I | record the start time, adopt only on a match (WP-9). The runner outlives the service by design: adoptable, never swept |
-| A18 | shell-demo heartbeat | out | a demo's lease |
-| A19 | Spotter profiles | O, with children | WP-12 |
-| S10 | `paddock-chromium` profiles | I, with children | identity already; `s0` falls back to a bare pid but errs towards keeping: a leak, no work |
-| S13 | `scope-*` folders | O, with children | WP-11 |
-| S18 to S22 | archive staging, testkit and env temp | O or single file | WP-11, WP-13 |
-
-Throttle's `.info` and slots, CI's `.owner`: holder notes, information only, as above.
-
-## Common practice
-
-Read on 2026-11-30 unless marked.
-
-- **flock / LockFileEx.** A lock belongs to the open file description and goes with its last descriptor
-  ([flock(2)](https://man7.org/linux/man-pages/man2/flock.2.html)). On NFS it is emulated as a byte-range lock and needs a writable
-  open; on CIFS since Linux 5.5 it is emulated with SMB byte-range locks and is no longer advisory (same page). Windows: "Locking a region that goes
-  beyond the current end-of-file position is not an error", an exclusive region denies other processes reads and writes **of that
-  region**, an inheriting child "is not granted access to the locked region", and the OS unlocks when the process ends, at a time that
-  "depends upon available system resources"
-  ([LockFileEx](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)).
-- **Nix temporary roots**: a locked file per process; the collector that gets the lock knows the owner is dead, deletes, and the creator
-  re-checks that its file was not deleted between open and lock
-  ([gc.cc](https://raw.githubusercontent.com/NixOS/nix/master/src/libstore/gc.cc), read for revision 1).
-- **systemd-tmpfiles**: takes "an exclusive BSD file lock" on each item its ageing is about to remove, and skips an item that is already
-  locked "(and everything below it)"; programs lock their own directory to be left alone
-  ([tmpfiles.d](https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html)). The same rule as kind A and O: the deleter takes the lock first.
-- **Windows `FILE_FLAG_DELETE_ON_CLOSE`**: the file goes when its last handle closes, a crash included; every other open must use
-  `FILE_SHARE_DELETE`; opening a file that is pending deletion fails with `ERROR_ACCESS_DENIED`
-  ([CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)).
-- **Abandoned mutexes, `RuntimeDirectory=`, leases**: as in revision 1 (S1; row 14; leases only where no kernel sees both sides).
-- **machine-id**: "uniquely identifies the host" but an image used on several machines must ship it empty
-  ([machine-id(5)](https://man7.org/linux/man-pages/man5/machine-id.5.html)). A cloned disk therefore can repeat it, so a machine id alone
-  proves nothing about another kernel.
-
-Measured on this Mac today, with `perl`'s `flock` and the shell:
-
-1. `exec 9>>file` in a shell and `perl` locking descriptor 9: the lock stays after `perl` exits, for as long as the shell has descriptor 9.
-2. A child that inherits descriptor 9 keeps the lock after the shell is gone; a child started with `9>&-` does not.
-3. The lock is free once that child ends.
-4. **A process that can only read the file (mode 0444, opened for reading) can take `LOCK_EX`.** Anybody who can open a lock file can hold it.
-
-## Options
-
-| Option | What | Cost (agent-days) | Judgement |
-|---|---|---|---|
-| A | Fix instances as they are found | 0 now | Rejected (ER-21): seen more than ten times |
-| **B1** | **The live-loss fixes with plain locks and identity, plus the read-only markers, the check and the docs; no module** | **about 9.5 to 15.75** | **the cheaper common-practice option.** Every live loss is gone; leaks stay and are named |
-| **B2** | **B1 plus the `Owned` module and its adoption (kind O)** | **about 18 to 29.75** | the scope of decision 190. Removes the leaks too |
-| C | Revision 1's design: everything in one record type | 10.75 as priced in revision 1, which was too low | Rejected: wrong for kinds A and M, unsafe across kernels, no trust model |
-| D | Leases everywhere | more than B2 | Rejected: a clock for what the kernel knows |
-
-B1 is the first half of B2, so nothing is thrown away when B2 stops after it.
-
-## Design of the live-loss fixes (no module)
-
-**Kind L and A use `InstanceLock`, at a stable name that is never unlinked.** A lock file that is unlinked and recreated is the shape that
-races. Two additions, in WP-1:
-
-- `InstanceLock::claim_private(dir: &PrivateDir, name)`: 0600, `O_NOFOLLOW`, `O_CLOEXEC`, owner and mode checked from the handle (`PrivateDir` has the
-  checks). After `try_lock` it compares `fstat` (device and inode; Windows: volume and file id) of the handle with the path, and tries
-  again with the new file when they differ. `claim` stays for folders that are private anyway.
-- An error other than "held" or "unsupported" (ENOLCK, EIO, a share violation) is an error to the caller, never "free". Each caller says which way it
-  errs: a second server **does not start**; a sweep **keeps**.
-
-**Sockets (S7, A16; `fix/socket-live-owner`).** The lock is taken before the unlink and held for the server's life. For S7 the file is a 0600
-file made through a private folder, not a 0644 file beside a world-connectable socket: by measurement 4 any local user could hold such a lock and
-keep Dyno's root helper from starting. For Pitcrew the lock is `data_dir/service.lock`, taken in `start_gated` **before `Supervisor::new`**,
-on Windows too (the pipe refuses only after the supervisor has acted); the socket folder differs from `data_dir` on Linux, so a lock
-beside the socket would not protect the configuration and state. The service has not written to the log folder yet either, so a refused start
-changes nothing. An old service without the lock: for one release the new one also refuses when the socket answers a connect.
-
-**A8.** A store has a lock file beside it, `<root>/.locks/<store name>.lock`. `create`, `reopen` and every delete (`retire`, `sweep_scratch`,
-`auto_clean_stores`, the Storage page's clear) take it; a delete that does not get it keeps the store and says "in use". **Adopt takes the
-existing lock first, then opens**; a held lock means another window has it, and the project imports its files again (the code's existing
-fallback). One look, no settle: a false "held" only keeps. The keep list stays. A store of an old Debrief has no lock file: it is judged by the
-keep list and pid as today. Old Debrief processes do not take the lock, so a running old version is protected only by that pid test; the single
-instance and the updater's restart make that a short window.
-
-**A5, A11.** The lock file becomes `locks/<schedule>.kernel.lock` (a new name) with the holder written into a separate
-information file. An old `<schedule>.lock` that names a live process still refuses the run; the new agent writes none.
-
-**Row 4 (P1-7).** The status reader, not the writer, judges. The id is `<pid>-<name>` and the event has `at_ms`. A waiter for which
-`ProcessId::recorded_presence(pid, at_ms)` is `Gone` stops waiting, and its wait is **closed at the time the reader first saw it gone** (the watch
-keeps that time per id). The seconds up to then stay queue seconds, so the row cap does not suddenly count them as run time. `Unknown` is
-waiting. A later `admitted` or `done` line wins. "No live record" is not the test: an old throttle, or one whose record could not be locked, has
-no record and would be called dead while it waits.
-
-**Row 6 (P1-9).** The kernel lock has a new name (`<hex>.kernel`), because an old binary would treat the new file at the old name as empty and
-unlink it after 5 s. During the transition a new binary takes the kernel lock **and then the old record through the old code**; an old
-binary sees the record and refuses. The old half goes in a second, small change once no worktree builds an older `./dev` (a dated entry in
-known-copies.toml).
-
-**Rows 9 and 10 (P1-9, P2).** Row 9 opens descriptor 9 on `<lock>.flock` and lets `perl` lock that descriptor; the shell holds it, and `rustup`
-**inherits it on purpose**: while an orphaned `rustup` still writes, the lock is held (measurements 1 to 3). K8 does the opposite (it runs
-the work under `perl`, whose descriptors are close-on-exec, `$^F` = 2, measured) because its children include cargo and the sccache server. So:
-tools that start daemons never inherit; a tool that must not overlap with its own orphan does. The sccache probe in the same script is
-started with `9>&-`. The `mkdir` lock is still made inside the lock during the transition, so an old `./dev` waits. Missing `perl`: the old
-`mkdir` path alone, with one warning line; never "unlocked and silent". In row 10 the shim does the same with a non-blocking lock, without
-inheritance (`sccache env` starts a server); without `perl` it keeps today's `mkdir`. Whether Git for Windows' `perl` locks an
-inherited descriptor is not verified: WP-6 tests it before it relies on it.
-
-**Row 1.** `own_namespace` becomes boot id plus pid namespace (Linux `/proc/sys/kernel/random/boot_id`; macOS `kern.bootsessionuuid`, readable without rights,
-measured). It fits the branch before it lands.
-
-**Markers (M).** A marker is read, judged with `ProcessId::presence_near` (slack, `Unknown` is not "crashed") and replaced by its own process
-only. Nothing sweeps a marker. Debrief's copy of the logic is deleted in favour of `paddock_startup`'s.
-
-## Design of `Owned` (kind O only)
-
-`paddock_proc::owned`. Three types, and no function that turns one into another:
-
-- `OwnedRoot::open(PrivateDir, kind: &'static Kind)`: a folder with the checks of the trust model.
-- `OwnedRoot::create() -> Owned`: holds the lock, gives `state()`, the one path that belongs to it; `release() -> Result`; `Drop` is best effort.
-- `OwnedRoot::sweep(limit) -> SweepReport`.
-
-Markers have no type here (they are never swept). Adoptable state has none either: it is `InstanceLock` on a stable name. A kind is declared
-in one place with its name, `children` policy, optional `max_age` and whether state is a file or a folder. One record covers a **whole run
-folder**, not each file in it, so a process has one descriptor per root.
-
-**Names (P1-2, P1-3).** `<kind>-<machine>-<nonce>.own` and the state `<kind>-<machine>-<nonce>.d` (or `.f`). The nonce is 128 random bits. The state is
-named **from the file name of the record**, never from its content, so a planted or damaged record cannot point the sweep elsewhere (P1-4). `<machine>` is a
-short hash of the machine identity and is in the name, so another machine's record is recognised even when it is empty or cut short.
-
-**Create.** (1) open the record with `O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC`, 0600, at its final name (no temporary name and no rename, so
-Windows needs no rename of a locked file); (2) `try_lock`; (3) compare `fstat` with the path (a sweeper may have taken and removed the empty file between 1
-and 2): different, missing or held means start again with a new nonce, at most 8 times; (4) write the record, at most 1 KiB: format version, machine,
-boot, pid, start time, pid namespace, written time, kind, `locked: true|false`; (5) only then make the state. Nothing in the
-record is ever used as a path.
-
-**Release.** Remove the state, then unlink the record, then close. A state that cannot be removed leaves its record: the lock goes, and a sweep tries again.
-
-| Crash after | On disk | Sweep |
+| Option | Days | Judgement |
 |---|---|---|
-| create 1 or 2 | an empty record, lock free, no state | removes the record (identity from the name); the live creator notices in step 3 |
-| create 4, half written | unreadable record, no state (state comes after) | state absent: removes the record; state present: keeps both, `garbled` |
-| create 5 or running | record and state | removes the state, then the record |
-| release, state half removed | record and part of the state | goes on |
-| release, record unlinked | nothing | nothing |
+| A. The reproduced rows only (P1 to P5, reviews) | 4 to 6.75 | **cheapest complete answer to what is known to happen** |
+| B. A plus the unmeasured rows and the check (P6 to P12) | 8 to 14.5 | recommended; a package whose first test passes is dropped |
+| C. B plus the module (M1, M2) | 13.5 to 24 | the full scope; not recommended now |
+| D. A kernel lock per Debrief store (revision 2) | +1 to 1.5 over P1 | rejected: it needs a lock folder outside the swept root, settled adoption, the held lock passed to `retire`, a lock for `unpack_root` and an answer for old stores; P1 removes every reproduced row with none of it |
 
-`locked: false` is written when the lock could not be taken for any reason but "held": unsupported, ENOLCK, EIO, a permission. The owner goes on; a sweep
-never judges that record by its lock. A lock error met **by the sweep** is counted `lock_error` and keeps. A power cut may leave the
-record empty although the state exists (no fsync): kept as `garbled` until `max_age`.
+## Packages
 
-**Sweep (P1-8).** For each record of its kind, at most `limit` (the rest is reported, not silent):
+Each stands alone. "Test first" must be red before the fix. If a **not measured** row's test passes on unfixed code, stop, report "not reproducible", delete the
+package. The repro tests are cherry-picked from `test/live-loss-repros`. Days are agent-days with tests and hand-back; **(guess)** marks a wide guess.
 
-1. name from another machine: `foreign`, kept (removed only past a declared `max_age`);
-2. open with the create flags minus creation, check owner, type and mode: else `refused`;
-3. `try_lock` **once, no settle and no wait**: held is `live`. `InstanceLock::claim`'s five checks cost 400 ms per live record, 40 s for a
-   hundred. A false held (a spawn's copy of the descriptor) only delays a removal;
-4. compare `fstat` with the path: different means another sweeper was faster, `raced`, nothing is touched;
-5. read the bounded record through the handle that holds the lock;
-6. boot identity (next section) and, for `locked: false`, identity instead of the lock;
-7. the `children` policy;
-8. remove the state, then the record, while holding the lock.
+### P1. Debrief: only the main instance sweeps, and its keep set covers every instance (E1, E2, E3, E5, E6, E13)
+- **Files:** `apps/debrief/app/src-tauri/src/{lib.rs, lifecycle.rs, storage.rs, engine/mod.rs, workspace_commands.rs, share.rs}`.
+- **Do:** (1) `lib.rs:657-664` calls one new function `start_up_store_sweep(&life, &root, config)`. It returns at once, with a log line, unless the scope is
+  `Main`; else it runs `sweep_scratch` then `auto_clean_stores`. (2) `storage_stores_clear` (`storage.rs:298`) refuses in a separate instance in the
+  words of `storage/plan.rs:224`. (3) `Lifecycle` keeps the data root. In `Main` scope `session_stores` and `session_sources` return the union of main's
+  `sessions` and `recovered`, of `instances/*/sessions` and `instances/*/recovered`, and of `instances/*/adopted-stores`; a separate scope lists only its own, as today.
+  Correct the doc comments that say separate sessions are not listed. At most 256 instance folders are read; more than that, or an unreadable folder, and both answer `None`:
+  no store sweep runs, Storage clear refuses, and `init_bundles_root` (share.rs) passes `main_instance = false`, each with a log line. (4) `open_project_file_in_job`: in a separate instance, when the store is below the scratch root, append its path to
+  `<own instance folder>/adopted-stores` (one per line) **before** `reopen`; if that write fails, do not reopen, import instead. Open it as
+  `StoreKind::Project` unless the pid in its name is this process, so `retire` never deletes a store this instance did not make. (5) `sweep_scratch` and
+  `clear_unused_for` read the keep set again before each removal (pass a closure).
+- **Test first:** the four store repros and the bundle repro. The store tests call `start_up_store_sweep` instead of `sweep_scratch` or `clear_unused_for`;
+  nothing else in them changes. New: `a_separate_instance_never_deletes_a_store_it_reopened` (E13), `main_keeps_the_store_a_live_separate_instance_adopted_before_its_first_autosave`,
+  `an_unreadable_instances_folder_stops_every_sweep`, `storage_clear_is_refused_in_a_separate_instance`. Control: `restart_without_safe_mode_...` stays green.
+- **Old against new:** a sweep runs only at start, so no old code sweeps once the app is updated; an old process has swept already. No transition.
+- **Left:** a user who only ever starts separate instances keeps old stores. Between reading the keep set and removing one folder an instance can still adopt
+  it, if no session of main names it: accepted. Rule 55: the canonical `paddock-startup` has no stores, so its waiver line is "no such mechanism there".
+- **Size:** 1.25 to 2.
 
-`SweepReport` counts `removed`, `live`, `foreign`, `unknown`, `children`, `garbled`, `refused`, `lock_error`, `raced`, `failed` and `left` (over the
-limit). **Budget test:** a sweep over 500 live records calls the pace port 0 times and the lock port exactly 500 times, with the ports counted, not timed.
+### P2. Debrief: a browser profile carries its owner (E7)
+- **Files:** `apps/debrief/crates/chromium-driver/src/launch.rs:245`, `apps/debrief/app/src-tauri/src/browser/mod.rs:217-243`.
+- **Do:** name the folder `chromium-driver-<pid>-s<start µs, 0 when unknown>-<random>`, still made by `tempfile`. The sweep (main only, over 24 h) also skips a name with a pid
+  whose `paddock_proc::presence` is not `Gone`. Use `presence`, not the canonical's `presence_near` (`paddock-chromium/src/launch.rs:464`): on Linux that one
+  can call a live owner gone; the 24 h stay as the second condition. A name without a pid goes by age as today. `paddock-proc` is already a dependency.
+- **Test first:** the profile repro with the new name and this process's pid (its random name has no owner, so no fix could keep that one); plus
+  `a_profile_of_a_dead_owner_over_a_day_goes`, `an_unreadable_process_table_keeps_every_owned_profile`, `an_old_name_goes_by_age`.
+- **Children:** a browser that outlives its dead owner by a day can lose its profile. Nobody uses it then; `paddock_proc` ends it with its owner.
+- **Old against new:** profiles of a process from before the update keep the age rule. Entry: the Chromium copy in known-copies, `debrief-v1.2.0`, unchanged.
+- **Size:** 0.5 to 0.75.
 
-**Two kernels (P1-3).** `flock` on a folder that two kernels share succeeds on both, so it never reports "unsupported", and a free lock proves
-nothing about the other side. The lock is the authority only for a record of this kernel:
+### P3. debrief-agent: a kernel lock held for the run (E8)
+- **Files:** `apps/debrief/crates/debrief-agent/src/lock.rs`, its `Cargo.toml` (add `paddock-proc`) and lockfile.
+- **Do:** `acquire` first takes `InstanceLock::claim(<dir>/<safe schedule>.run)` and keeps it in `RunLock`. `Held`: read the record for the pid and time
+  (pid 0 when unreadable) and return `LockError::Held`. `Err`: `LockError::Io`, the run is skipped as today. `Unsupported`: log one warning and go on with today's code as it is
+  (a share that works today keeps working; E8 stays there). With the lock held, read `<safe schedule>.lock`: absent: write it. With `"kernel": true`: its
+  owner is gone, replace it. Without it (an old agent's): held when the pid is alive and the recorded start is missing or within **2 s**, or the look is `Unknown`;
+  **empty and younger than 10 s** is held (an old agent is writing it); anything else is replaced. The new record carries `"kernel": true`, which an old agent ignores when it reads the file and
+  refuses by pid. `Drop` removes the record only when its text is still ours, then lets the lock go.
+- **The folder and ER-38:** the lock is as trusted as the output folder, which the agent writes as SYSTEM or root already. Who can write there can stop a
+  schedule today by planting a record with a live pid, so nothing gets worse; `claim` writes nothing through a link. No owner check, because SYSTEM and
+  Administrators both start runs. This lock authorises nothing.
+- **Test first:** the four repros of `lock.rs`, unchanged. New: `an_old_agents_live_record_refuses_a_new_agent`, `an_old_agent_refuses_a_new_record` (keep the old
+  `is_alive` in the test), `a_share_that_cannot_lock_runs_as_before`, `a_lock_error_skips_the_run`, `garbage_is_taken_over`.
+- **Transition:** none to end: the record is the holder information and the fallback for good. `.run` files stay, one per configured schedule.
+- **Size:** 1 to 1.75.
 
-- **same boot id**: this kernel (Linux containers share the host's `boot_id`). The lock decides.
-- **same machine, another boot id, and the root is on a local disk file system** (macOS `MNT_LOCAL`; Linux an allow-list: ext4, xfs, btrfs, tmpfs, overlay;
-  Windows `DRIVE_FIXED`): an earlier boot, so the owner is gone and the free lock agrees. The local-disk condition is what a cloned machine id cannot satisfy:
-  two clones share a folder only through a network or VM share.
-- **anything else**, an unreadable identity included: `foreign`, kept.
+### P4. The status reader closes a dead child's wait (E9)
+- **Files:** `crates/paddock-throttle/src/status.rs:133-182`, `tools/paddock-dev/src/pre_push/exec.rs:1245-1262,1513-1520`.
+- **Do:** `Summary::close_gone(&mut self, gone: &dyn Fn(u32) -> bool, seen: &mut BTreeMap<String, u64>, now_ms)`: for each waiting id `<pid>-<agent>` (split at the first `-`; an id that does not parse keeps
+  waiting) with `gone(pid)`, remove it and add `seen.entry(id).or_insert(now_ms) - queued_at` to the closed seconds. `exec.rs` passes
+  `paddock_proc::presence(pid) == Gone`, with one `seen` map per row for both call sites. Not `recorded_presence` (E17). A reused pid keeps waiting, as today.
+- **Test first:** the two `exec.rs` repros. New in `status.rs`: `a_gone_waiter_stops_growing_at_first_sight`, `unknown_keeps_waiting`, `a_live_waiter_without_a_throttle_record_keeps_waiting`.
+- **Size:** 0.5 to 0.75.
 
-Identity is used only for `locked: false`, only for the same boot and the same pid namespace, through `recorded_presence`. Machine
-identity: `IOPlatformUUID`, `/etc/machine-id`, `MachineGuid`. A Linux container without a machine id has only its boot id, so after a reboot
-its records are foreign and go by `max_age`. Windows has no boot GUID that is safe to rely on here: it uses machine plus `DRIVE_FIXED`; WSL writes
-through another kernel and has another machine identity, so it is foreign.
+### P5. sccache shim: the start lock names its owner (E10)
+- **File:** `tools/paddock-dev/src/local_sccache.rs:706-712` (`shim_text`) and the start of `sccache env`.
+- **Do:** after `mkdir` write `$$` to `start.lock/pid`. A lock with a pid file is stale only when `kill -0` fails (same user by construction: the folder is in the user's
+  home); one without goes after 2 minutes as today. Release: remove the pid file, `rmdir`. `sccache env` started by hand removes a lock whose
+  pid is gone. An old shim cannot remove a lock with a file in it (`rmdir` fails), so it runs plain rustc. Two takers of a dead lock can still start the launcher twice: harmless
+  ("Address in use" is handled, `already_running`). A reused pid leaves compiles uncached until that process ends.
+- **Test first:** the repro. New: `a_dead_starters_lock_is_taken`, `an_old_lock_without_a_pid_goes_after_two_minutes`.
+- **Size:** 0.25 to 0.5.
 
-**A dead owner's children may live.** The lock does not follow children (`O_CLOEXEC`; on Windows a child gets no access to the region), so
-a free lock does not mean a browser has stopped using its profile. `children` is required in a `Kind`: `None`, or `Ended(fn(&Record) -> Presence)`,
-where only `Gone` removes. On Unix the guardian ends the children of a scope but a scope whose child was never registered has none;
-on Windows the kill-on-close job does. A kind that cannot say is not adopted (A19 and S13 must supply it). Passing the descriptor to a child on purpose,
-as row 9 does, is not used for browsers: whether Chromium keeps an inherited descriptor is not verified.
+### P6. `./dev` toolchain lock (E11)
+- **File:** `dev:47-75` and its release calls.
+- **Do:** (1) judging: a live owner is one `ps -p <pid>` lists, also when it may not be signalled; a record with a third line `flock` is dead when we hold
+  the kernel lock, whatever its pid; a record without it is dead only when its pid is gone (the stamp is no longer compared). (2) Before the `mkdir` loop, `exec 9>>"$_lk.flock"` and `perl -MFcntl=:flock` on
+  descriptor 9, `LOCK_EX|LOCK_NB` once a second up to `PADDOCK_DEV_TOOLCHAIN_TIMEOUT`, then today's `::error::`. Any other lock error, or no `perl`: one warning, then the `mkdir` path
+  alone. (3) `release` removes the folder only when line 1 is `$$`, then `exec 9>&-`; every failure return after the open also closes 9, so no build or
+  daemon started later inherits it. `rustup` inherits it on purpose: an orphaned install still holds it. (4) The stamp is still written, unchanged, for old scripts.
+- **Test first:** the two-takers, unsignallable-owner and live-owner-under-another-TZ repros. The stamp-equality repro is dropped: the stamp stops being an identity. New:
+  `an_orphaned_install_still_holds_the_lock`, `nothing_started_after_release_has_descriptor_9`, `without_perl_the_old_lock_works`.
+- **Windows:** whether Git for Windows' `perl` can lock an inherited descriptor is not measured. The package's first step is that test; if it fails, Windows keeps (1) and the `mkdir` lock.
+- **Transition:** none to end: the `mkdir` record is the fallback without `perl`.
+- **Size:** 1 to 1.75 (guess).
 
-**Windows (P2).** `std`'s `try_lock` locks the whole file (offset 0, length `u32::MAX:u32::MAX`, std 1.100 source), which is why K3 and K7 need a
-sidecar. `Owned` calls `LockFileEx` itself for **one byte far past the end** of the file, so the record stays readable and no sidecar exists. It opens with
-read, write and delete sharing. `FILE_FLAG_DELETE_ON_CLOSE` was compared: it removes a single temporary file on a crash with no sweep, so it is the
-better answer for single-file temporaries on Windows (S19, S22) and it is **not** used for records: it would remove the record and leave its
-state folder with nothing to judge it by. A file pending deletion opens with `ERROR_ACCESS_DENIED`: the sweep counts it `raced` when it is gone at
-the second look, else `refused`; it is never `garbled` and never retried in a loop. The OS may unlock late after a crash, so a dead owner can look held: kept until the next sweep.
+### P7. debrief-agent: a crashed run can be pruned (E14, after P3)
+- **Files:** `job.rs:39,128`, `retention.rs:66`. `apply` takes `sole_runner: Option<&str>`: `Some(schedule)` when this run holds P3's **kernel** lock. A `Running` manifest of that schedule
+  (`RunSummary.schedule`, run.rs:236) whose id is not `current` is then not protected: nobody else can be running it. No pid goes into the manifest, so nothing is compared. On a share without locks: `None`, as today.
+- **Test first:** `a_crashed_run_of_the_schedule_whose_lock_we_hold_can_be_pruned`; control `another_schedules_running_run_stays`.
+- **Size:** 0.25 to 0.5.
 
-**Degrade.** A root that fails the checks, or a create that fails 8 times, gives an error; the caller decides (usually: run without `Owned` in a fresh temporary
-folder and log it once).
+### P8. `dev wait` and the disk cleaner: a kernel lock around the takeover (E15)
+- **File:** `tools/paddock-dev/src/wait_lock.rs`. `acquire` holds `InstanceLock::claim(<dir>/acquire.kernel)` for its own steps only, one file per folder, never removed. The record
+  stays the lock and the source of `Held{pid}`; the `.take` file is still made for old binaries, and a new one removes a stale `.take` only while it holds the kernel lock.
+  `Held`, `Unsupported` or `Err` on the kernel lock: return `Held{pid: 0}` (the waiter reports and exits, nothing is removed). Callers pass
+  `presence_near` (µs records). Also used by `disk/self_clean.rs:162`.
+- **Test first:** two takers with the second run from the `presence` hook; `a_stale_take_is_not_removed_while_the_kernel_lock_is_held_elsewhere`. **Transition:** none to end.
+- **Size:** 0.5 to 1 (guess).
 
-## Trust model (ER-38)
+### P9. `prune_instances`: a live pid keeps the folder (E16)
+- **Files:** `crates/paddock-startup/src/lifecycle.rs:253` and Debrief's copy `lifecycle.rs:249` in one change (rule 55, `run-lifecycle`, `debrief-v1.2.0`).
+- **Kind:** `instances/<pid>/` is **disposable**: `lifecycle.rs:28` says it is never offered for recovery. No lock, in or beside it, is needed.
+- **Do:** remove only when the look at the pid in the **name** is `Gone` (or it is our own pid, as today). The start time is no longer read for this; a reused pid keeps a small folder until it is free. `previous_run` is unchanged: a marker
+  is information and nobody sweeps it.
+- **Test first:** `a_start_time_that_moved_keeps_a_live_instance` (both copies). The stale-folder test changes: the reused-pid case is now kept.
+- **Size:** 0.25 to 0.5.
 
-- **Who may write a root.** `OwnedRoot` takes a `PrivateDir`: owner is this user (root for a root process), no write for others, parent checked, links
-  refused, all from the handle. `/tmp` itself is never a root; `private_fallback_dir` makes the one allowed folder there. An existing
-  folder that is too open is refused, never tightened (ADR 0092).
-- **Files.** 0600, `O_EXCL`, `O_NOFOLLOW`; the sweep refuses another uid, a link, a non-file, and mode bits for group or others. Reads are
-  bounded at 1 KiB, parsed into a typed record, and an unknown version is `garbled` and kept.
-- **No path in the payload.** The state name comes from the record's name, `kind` is a constant of the program, and the removal is relative to the root's handle
-  and does not follow links. A same-user process can still delete its own user's files; `Owned` gives it nothing more.
-- **Privileged processes** (Dyno's root helper, Pitcrew's and debrief-agent's LocalSystem services): they never sweep a folder a standard user can
-  write, and their locks and roots are in folders only root or administrators can open. The reason is measurement 4: a file that others can **read**
-  is a file that others can lock, and that stops the service (denial of service). On Windows the folder's ACL must deny standard
-  users read on the lock file, since a handle with GENERIC_READ can lock. `%ProgramData%\Pitcrew` is documented as administrator-writable
-  (`paths.rs:4`); whether users can read it is not verified: WP-1 checks and tightens the lock file's own ACL.
-- **A lock authorises nothing.** Holding a lock or having a record never answers "may this caller do this?" (ER-38: the caller's identity read from the OS).
-- **Residual risk.** A same-user process can hold a lock and so keep a second instance from starting or keep garbage. That is the trust level
-  every app has today.
+### P10. Deleting callers of the recorded start (E17)
+- **Files:** `heavy_install.rs:229`, `pre_push/exec.rs:1040`, `tool_cache.rs` (after `fix/tool-hold-leak` lands); not `crates/`. Where a file is **deleted** on `recorded_presence == Gone`, on Linux only and while
+  `paddock_proc::presence(pid)` is not `Gone`, also require an age over 7 days (`FOREIGN_HOLD_MAX_AGE_MS`, moved to one place). Why not plain "keep": in a container
+  small pids are always alive and files would pile up. Kills stay exact.
+- **Test first:** one pure test per caller with an injected "running, started later": kept under a week, removed over it; the other systems unchanged.
+- **Size:** 0.5 to 0.75 (guess).
 
-## Decisions
+### P11. Identity leaks A9 and A15 (leak only, both keep when in doubt)
+- A9: the ETW session name gains `-s<µs>`; the sweeper (`debrief-etw/src/session.rs:174`) judges a name without it as today and one with it by `presence`, then by start with a 2 s window. A15:
+  the two Pitwall readers (`debrief-ai/.../discovery.rs:194`, `paddock-pitwall/src/discovery.rs:87`) keep their pid look; a comment says why. `startedAt` is **not** used: its resolution is not declared.
+- **Test first:** `a_reused_pid_does_not_keep_an_etw_session`, `an_old_name_is_kept_while_its_pid_lives`. **Size:** 0.5 to 0.75 (guess: Windows).
 
-All **Proposed: coordinator**.
+### P12. Rule, lessons, narrow check
+- Rule `NEW-owned-records` (the five lines of [The rule](#the-rule)), one lessons entry. The check is report-only with a review date: in Rust (`syn`), a `remove_dir_all`, `remove_file` or
+  `safe_remove` in a function that also judges a bare pid or a recorded start without `Gone`; `create_new(true)` on a name ending `.lock` or `.take`. Its blind spot (the judgement made in another function) is written with it.
+- **Test first:** a positive control per pattern; a run on unfixed `sweep_scratch` and `acquire` that flags both. It removes nothing; its justification is the ten reproduced instances. **Size:** 0.75 to 1.25.
 
-- **D1.** State is classified L, A, M, I or O; `Owned` is for O only. A row never moves between kinds without this ADR's table changing.
-  Proposed: coordinator.
-- **D2.** Live-loss fixes first (WP-1 to WP-9), each on its own branch, with plain locks and identity, independent of the module. Proposed: coordinator.
-- **D3.** Throttle's tickets and markers are not migrated (P1-6). Proposed: coordinator.
-- **D4.** Markers are judged read-only and never swept; adoptable state is adopted and deleted only under its existing lock. Proposed: coordinator.
-- **D5.** In `Owned` the lock decides only for this kernel's records; all others are kept or go by a declared maximum age. Proposed: coordinator.
-- **D6.** Trust model as above; privileged locks only in private folders. Proposed: coordinator.
-- **D7.** Each format change lives beside the old one until a dated end (WP-3, WP-4, WP-6). Proposed: coordinator.
-- **D8.** A stop point after WP-9: the module (WP-10 to WP-13) starts after the second review and only if the estimate below is accepted. Proposed: coordinator
-  (and the user, because the total is above the range the user approved).
+## Not changed
 
-## Work packages
+- **Pitcrew A17.** Today: pid **and** executable path (`supervisor.rs:446-447`, `probe.rs:170`). Revision 2's "only on a match of the start time" would have left a busy runner unmanaged after an upgrade, because `state.json` has no start
+  (`pitcrew-core/src/state.rs:49`). A second runner is also refused by `launch` (`supervisor.rs:764`, `running_runner`, which counts an unreadable command line as a runner). A reused pid that runs the same binary in the same
+  folder **is** a runner of that folder. No start time is added, so no upgrade and no clock step can launch a second one. A test guards it: `an_old_state_without_a_start_adopts_and_never_launches_a_second_runner`, on the socket branch or the next
+  Pitcrew change.
+- Markers (A3, A6, A11) are read, never swept. Sockets, Dyno's helper and Pitcrew's folder locks: `fix/socket-live-owner`, where the lock path, owner, mode, two-lock order and the connect probe for old owners are decided and reviewed.
+- Throttle tickets, worktree locks and kept folders: not touched.
 
-Days are agent-days with tests, hand-back and the reviews' fixes of that package. **(guess)** marks a wide-range guess; the others are estimated from the
-files read. Every fix starts with a failing test that shows the named interleaving (ER-11).
+## Stop point: is the module worth building?
 
-| WP | What | Failing test first | Size |
-|---|---|---|---|
-| WP-1 | Sockets S7 and A16 (`fix/socket-live-owner`, being built), `claim_private`, the `fstat` check, Pitcrew's lock before `Supervisor::new` on every OS | a second server leaves the live socket; a refused Pitcrew start leaves configuration, state and runners untouched; a lock readable by others is refused | 1.25 to 2 |
-| WP-2 | A8: lock per store; adopt, `retire`, both sweeps and the Storage clear | instance C sweeps while B has an adopted store of a dead A | 1 to 1.75 |
-| WP-3 | A5 on `InstanceLock`, A11 "interrupted", old-record refusal | two takers of one dead lock; a reader between create and write; a one-second start difference | 1.25 to 2 |
-| WP-4 | Row 6 with the two-format transition | an old-format taker against a new holder, and the reverse | 0.75 to 1.25 |
-| WP-5 | Row 4 | a child killed while queued: the wait closes at observation; `Unknown` stays waiting; a no-record live waiter stays waiting | 0.5 to 0.75 |
-| WP-6 | Rows 9 and 10, transition, missing `perl`, inheritance, Git for Windows | two takers; an orphaned install still holds; a daemon does not | 1 to 1.75 (guess: Windows) |
-| WP-7 | Row 1: boot id in `own_namespace`, in or right after `fix/tool-hold-leak` | the same pid namespace inode with another boot id is foreign | 0.25 |
-| WP-8 | S14, A6, A7: `ProcessId` with slack, lock on `instances/<pid>`, Debrief's copy deleted | a start shifted by a clock step keeps a live instance | 1.5 to 2.5 |
-| WP-9 | Identity one-liners: A9, A15 (two readers), A17 | a handed-on pid per reader | 0.75 to 1.25 |
-| WP-10 | The module | see the list below | 4 to 6.5 (guess) |
-| WP-11 | Shared crates: S6, S13, S18 to S22 as far as not single-file | per row | 1.5 to 2.5 (guess) |
-| WP-12 | Apps: A10, A12, A13, A14, A19 | per row | 1.5 to 2.5 (guess) |
-| WP-13 | paddock-dev row 15 | per row | 0.75 to 1.5 (guess) |
-| WP-14 | The narrow check | positive control | 0.75 to 1.25 |
-| WP-15 | Rule `NEW-owned-records`, lessons entry, known-copies entries with dates | n/a | 0.25 to 0.5 |
-| Reviews | one round per half; a second for the module and its trust model (ER-8) | n/a | 1 to 1.5 (guess) |
+`Owned` would give disposable folders (A12, A13, A14, S18, S20, S21, paddock-dev row 15) one lock-backed record and one sweep. **No reproduced row needs it**, and
+with E6 and E7 fixed by P1 and P2 no known live-loss row of any standing does.
 
-**WP-10's tests** (those missing from revision 1 are in bold): a killed owner is removed (SIGKILL, `TerminateProcess`); a live one is kept; a spawn's
-copy of the descriptor only delays; **two sweepers at once, on both orders of open, lock and unlink**; **a sweeper between each pair of create
-steps**; **a crash after every step of create and release**; **another machine, another boot, a cloned machine id on a network share, an unreadable identity**;
-**ENOLCK and EIO from the lock on both sides, `locked: false` with a live and a dead owner, in and out of the pid namespace**; **a link, a
-foreign uid, a wide mode, a 1 MiB record, a record whose content names a path**; **a live child of a dead owner**; **`ERROR_ACCESS_DENIED` while deleting; reading a
-record while it is locked**; **the budget test**; **an old program version's record is kept**; and a control that deletes the lock check and
-goes red (ER-33). Root-owned and other-uid cases run in CI's Linux container as uid 65534.
+- **For:** one implementation instead of several sweepers; leaks end on every OS; the next app does not invent another pid-in-a-name scheme; the class has been seen more than ten times (ER-21).
+- **Against:** it removes leaks only, and **nobody has measured how much disk they leak**; most rows have an age sweep; it adds locks, identities and a trust model to code that has none, and this ADR was wrong about exactly such code twice; browser
+  profiles (A19, S13) and sockets (A10, S6) cannot use it; on Windows it has no boot identity; the per-row alternative is a few lines each.
+- **Recommendation: do not build it now.** Reopen when a leak is measured in GB or the check of P12 finds a third hand-written sweeper. Going past this point needs the user's yes on the total.
 
-**WP-14, narrowed (P2).** Revision 1's check flagged every path built from a pid, hundreds of correct temporaries and log names. The check now
-flags three things outside `paddock_proc`: a call that **removes** (`remove_file`, `remove_dir_all`, `safe_remove`) in a function that also judges a
-bare pid (`paddock_proc::presence`, `sysinfo` `process(..)`); `create_new(true)` on a name ending in `.lock` or `.take`; and, in shell scripts,
-`mkdir` on a name ending in `.lock`. Rust through `syn` (ER-42). Report-only until its first green run, review date, shrink-only register. What it
-cannot see is recorded with it: a judgement made in another function.
+If it is built, these are fixed decisions, not options:
 
-**Order.** WP-1; then WP-2 and WP-3 (Debrief's release line); WP-5, WP-7, WP-4, WP-6 (tools); WP-8, WP-9; WP-14, WP-15. **Stop point and re-review.** Then
-WP-10, WP-11, WP-12, WP-13. No package of the first half waits for WP-10.
+### M1. `paddock_proc::owned`
+- **Record** `<kind>-<boot>-<nonce>.own`, state `<same>.d` beside it. `boot` = the first 16 hex digits of a hash of the boot id and pid namespace (the function of `fix/tool-hold-leak`, moved); nonce 128 bits. Nothing in the file is read for a decision. A root is an
+  `OwnedRoot` on a `PrivateDir` inside the app's own data or cache folder, never `/tmp`, `/var/run` or `%ProgramData%`; refused means the caller runs without `Owned` and logs once. Privileged processes do not use it.
+- **Create:** exclusive, 0600, no-follow; lock; compare handle with path; write; compare **again**; only then make the state. Different: retry, 8 times.
+  **The lock cannot be taken for any reason: `create` fails** and removes its empty record. There is no `locked:false`.
+- **Sweep:** bounded; another boot: kept until the kind's `max_age` (also after a reboot, and always on Windows); one look at the lock, no settle; compare; remove state, then record. A state without a record is reported (`orphan_state`) and kept. Counts per reason.
+- **Children:** a kind is allowed only when no child process uses the state after the owner is gone. No callback; A19 and S13 stay out. **Sockets:** A10 and S6 stay out: kind, boot and nonce leave too little of the 100 bytes of `sun_path` (`endpoint/unix.rs`, `MAX_SOCKET_PATH`), and
+  the fallback is `/tmp`.
+- **Test first:** `a_killed_owners_state_goes_and_a_live_ones_stays`; then two sweepers in both orders, a sweeper between every two create steps, a crash after every step of create and release, another boot, lock errors, a link, a foreign uid, a wide mode, a budget test (N lock calls, 0 waits), and a control without the lock check that goes red.
+- **Size:** 3.5 to 6 (guess).
+
+### M2. Adoption, one commit per row
+- A12 symbol `.part`, A13 exports, A14 redacted copies, S18, S20, S21, row 15. Each row names who else might reopen the state ("nobody", with the file:line that shows it), and its test is a killed owner. **Transition:** old names keep their sweep until `debrief-v1.3.0` (apps) or `v0.4.0` (tools), entries in
+  known-copies, whose reached tag only **warns**; the removal is the last commit of M2, so nothing depends on the warning. S19 and S22 are single files: `FILE_FLAG_DELETE_ON_CLOSE` on Windows, no record.
+- **Size:** 1.25 to 2.25 (guess).
 
 ## Estimate
 
 | Part | Low | High |
 |---|---|---|
-| Live loss: WP-1 to WP-7 | 6 | 9.75 |
-| Markers and identity: WP-8, WP-9 | 2.25 | 3.75 |
-| Check and docs: WP-14, WP-15 | 1 | 1.75 |
-| Reviews of this half | 0.25 | 0.5 |
-| **B1, up to the stop point** | **9.5** | **15.75** |
-| Module and adoption: WP-10 to WP-13 | 7.75 | 13 |
-| Reviews of the module | 0.75 | 1 |
-| **Total, full scope (B2)** | **18** | **29.75** |
+| Reproduced: P1 1.25-2, P2 0.5-0.75, P3 1-1.75, P4 0.5-0.75, P5 0.25-0.5 | 3.5 | 5.75 |
+| Review of it (one round; P3 runs as SYSTEM, so a second for P3) | 0.5 | 1 |
+| **A. after the reproduced rows** | **4** | **6.75** |
+| Unmeasured: P6 1-1.75, P7 0.25-0.5, P8 0.5-1, P9 0.25-0.5, P10 0.5-0.75, P11 0.5-0.75 | 3 | 5.25 |
+| P12 | 0.75 | 1.25 |
+| Review of it | 0.25 | 1.25 |
+| **B. at the stop point** | **8** | **14.5** |
+| M1 3.5-6, M2 1.25-2.25, two review rounds 0.75-1.25 | 5.5 | 9.5 |
+| **C. full scope** | **13.5** | **24** |
 
-The user approved **14 to 18** (the reviewer's wide-range guess). The full scope starts at the top of that range and its middle, about 24, is
-about 6 days above 18. The firm part is WP-1 to WP-5, WP-7 to WP-9, WP-14 and WP-15; WP-6, WP-10 to WP-13 and the reviews are guesses. B1 alone
-(9.5 to 15.75) is inside or under the approved range. Going on past the stop point needs the user's yes on the new total (ER-37).
-The larger parts of the difference from revision 1 (10.75 d): the transitions, the trust and two-kernel rules with their tests, and A8 and
-Debrief's lifecycle, which revision 1 priced as simple replacements.
+Approved: **14 to 18** (a guess, user). C starts just under it; its high end is 6 days over and needs the user's yes. B is under or inside it, A well under. Firm: P1 to P5, P7, P9, P12. Guesses: the rest and the reviews. Not counted: the
+socket branch and `fix/tool-hold-leak` (their own work), and release CI (rule 54: P1 to P3 and P7 change what Debrief ships).
 
-## Review findings
+## Decisions
 
-Checked against the code at the evidence heads. "Holds" means the finding is right and fixed above.
+All **Proposed: coordinator**. **D1** the five-line rule. **D2** only the main instance sweeps (P1), no lock per store. **D3** P1 to P5 first, in that order, each on its own branch. **D4** an unmeasured row whose test passes is dropped.
+**D5** debrief-agent's lock is as trusted as its output folder. **D6** A17 and the markers unchanged. **D7** no transition with an end outside M2. **D8** stop before M1; not built without the user's yes and a measured leak.
+**D9** which Debrief release carries P1 and P3 (1.2, or a 1.1.x fix): the released losses make this the user's question.
 
-| Finding | Verdict | Evidence and answer |
+## The 23 findings of the second review
+
+| # | Finding | Answer |
 |---|---|---|
-| P1-1 free lock is not disposable | Holds, and worse | `workspace_commands.rs:822` reopens a scratch store; the keep list is per instance, so A8 is a live loss today. Kinds L, A, M, I, O |
-| P1-2 two sweepers | Holds | `claim_once` has no identity check. Create step 3, sweep step 4, state named by the nonce |
-| P1-3 two kernels | Holds; also in the tool-hold branch | `judge` maps only `Unsupported`; `PID_NS_INIT_INO` is fixed. Machine in the name, boot in the record, local disk |
-| P1-4 trust model | Holds | revision 1 had none; `InstanceLock` opens with default mode and follows links. Measured: a read-only open can take `LOCK_EX` |
-| P1-5 Pitcrew | Holds, and worse on Windows | `host.rs:55` before `:75`; the refused service shuts down the adopted runners. Lock before `Supervisor::new` |
-| P1-6 throttle | Holds | `slotflow.rs:271`: the marker names the slot holder's pid and a short `throttle mark` writes it; `lock.rs:1055`: the ticket name is the queue order; one root for all versions. Dropped |
-| P1-7 row 4 | Holds | `status.rs` is pure and has no presence; "no record" would call old and unlockable waiters dead |
-| P1-8 settle | Holds | `claim` waits 4 x 100 ms per held lock |
-| P1-9 transition | Holds | old `wait_lock` unlinks an empty file after 5 s; old `toolchain_lock` sees only its folder |
-| P2 A5, A8 | Hold | four A5 interleavings above; A8 as P1-1 |
-| P2 row 9 | Holds | three ways above |
-| P2 row 10 | **Partly right** | the lock is lost, but the second start fails with "Address in use" and nothing else is lost. Fixed with row 9, lowest priority |
-| P2 crash windows, lock errors | Hold | tables above; `locked: true\|false` |
-| P2 perl, inherited descriptors | Hold | measured; missing `perl` keeps `mkdir` with a warning |
-| P2 Windows | Holds | std source and Microsoft's documentation above; no sidecar; no `DELETE_ON_CLOSE` for records |
-| P2 children | Holds | `children` is required in a kind |
-| P2 missing tests, WP-8 too wide | Hold | WP-10's list; WP-14 narrowed |
-| Revision 1's own errors, found now | fixed | row 11 was not a bare-pid judge; rows 12 and 13 were correct; "S7 and A16 are the only live losses" was wrong |
+| 1 | Lock folder inside the swept root | No store locks at all (P1, D2). `.run` and `acquire.kernel` are in folders nobody sweeps |
+| 2 | Per-instance keep list; safe mode sweeps | P1 (1) and (3); E1 to E3 are its tests |
+| 3 | `PrivateDir` refuses the real folders | Contract row; no P package uses it. Sockets: own branch |
+| 4 | Seconds against sub-second slack | `presence_near` barred from seconds records; P9 does not compare starts; P3 uses 2 s, for old records only |
+| 5 | `instances/<pid>` kind and lock | Disposable, no lock (P9) |
+| 6 | One lock, two resources (Pitcrew) | Outside: data then socket lock, endpoint bound before the supervisor, on `53548b3a8` (read) |
+| 7 | Agent folder and trust | P3: path, trust, owner rule, `Unsupported` and error outcome stated |
+| 8 | A17 could start a second runner | Unchanged; guard test; `running_runner` refuses (the reviewer's "launches a second copy" would be a refused start) |
+| 9 | Two missing rows | E6 in P1, E7 in P2 |
+| 10 | `recorded_presence` and the clock step | P2, P4 and P9 do not use it; P10 for the deleting callers; not measured (E17) |
+| 11 | Adoption without settle | No adoption lock; P3 and P8 use the settled claim; M1's sweep one look |
+| 12 | WP-2 buildability | Moot without locks; E13 covers `retire`; `unpack_root` stores carry the live pid and are swept only by main |
+| 13 | WP-3 details | P7 without a pid in the manifest; old agent refused by the record P3 keeps writing |
+| 14 | Undated transitions | Designed away (P3, P6, P8 keep the record for good); M2 alone has tags |
+| 15 | Descriptor 9, perl wait, ENOLCK | P6 (2) and (3). The shim needs none: no descriptor (P5) |
+| 16 | `children` cannot be answered | Kinds with children excluded; callback dropped (M1) |
+| 17 | Socket path length | A10 and S6 out of the module |
+| 18 | `locked:false` | Removed: create fails. Second `fstat` after the write; `orphan_state` |
+| 19 | Estimates, review rounds | Re-added above, totals before P1; second round for P3 and M1 |
+| 20 | WP-7 hex, half-unreadable, Windows | Done on `c1bc4feed`: hex only, `0` when half-unreadable, Windows age only |
+| 21 | S7 transition and uninstall | Outside: connect probe and removal of the lock file are on `53548b3a8` |
+| 22 | `Held{pid}` source | The record stays (P8) |
+| 23 | Unbounded lock files | One per schedule (P3), one per folder (P8), one per pin (P6), none per store |
 
 ## Risks
 
-- **A plain lock is held by whoever can open it.** Hence private folders for privileged services. A lock file made world-readable by an older version is refused, not tightened.
-- **Transitions can be forgotten.** Each has a dated known-copies entry.
-- **The estimate of WP-10 is a guess**; a third of it is Windows and other-uid tests.
-- **A kind declared O by mistake loses data.** The table is the only place; the reviewer of each adoption asks "does anybody reopen this?".
-- **Network home folders:** `foreign` records pile up until their `max_age`; the count makes that visible.
-
-## Consequences
-
-Good: every known live loss goes with mechanisms the repository already has, and leaks go with one module that says what it kept and why. Bad:
-one open descriptor per owned run folder, a lock file per store and per schedule that stays, two formats side by side for a while, and shell
-locks that need `perl`.
+- P1 relies on the single-instance plugin; if it ever lets two mains run, both sweep with keep sets that cover both, and own stores have live pids.
+- Repros inject state. E7 was not seen with a real browser, E8's third case not on Linux, nothing on Windows.
+- Debrief's copies go at `debrief-v1.2.0`; P2 and P9 patch code that the adoption deletes, and the adoption must keep the behaviour (its tests move with it).
