@@ -2,11 +2,25 @@
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Run from the tool cache, the tool holds its own binary until it ends, so its children start a path no prune removes. Unix
-    // only: Windows cannot remove a running program's link (the hold would stay for the week-long sweep) nor its cache entry.
+    // only: Windows cannot remove a running program's link (the hold would stay until the sweep of dead runs' holds) nor its cache entry.
     #[cfg(unix)]
     paddock_dev::tool_cache::hold_self(&paddock_dev::process_env::vars().collect());
+    // Ends the hold on a panic too (unwinding drops it); `exit` below runs no destructors, so the normal path drops it first.
+    #[cfg(unix)]
+    let hold = ReleaseOnDrop;
     let code = paddock_dev::run(&args, &mut std::io::stdout(), &mut std::io::stderr());
     #[cfg(unix)]
-    paddock_dev::tool_cache::release_self();
+    drop(hold);
     std::process::exit(code);
+}
+
+/// Ends this process's own hold of the tool cache's binary when dropped ([`paddock_dev::tool_cache::release_self`]).
+#[cfg(unix)]
+struct ReleaseOnDrop;
+
+#[cfg(unix)]
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        paddock_dev::tool_cache::release_self();
+    }
 }

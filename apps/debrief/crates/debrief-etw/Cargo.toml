@@ -19,6 +19,7 @@ serde.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+paddock-proc = { path = "../../../../crates/paddock-proc" }
 windows = { workspace = true, features = [
     "Win32_System_Diagnostics_Etw",
     "Win32_System_Performance",

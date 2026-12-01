@@ -1,0 +1,7 @@
+{
+ "code": 0,
+ "stdout": "true",
+ "outputs": "host_packages_macos=\nhost_filter_macos=\ninactive=false\npartial=false\n",
+ "summary": "### y\n\nBase: schedule refs/heads/main: everything\n\nAffected: every job runs.\n",
+ "error": null
+}

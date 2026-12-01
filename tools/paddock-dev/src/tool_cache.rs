@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The cache folder: `PADDOCK_DEV_HOME`, else `~/.paddock-dev` (what `./dev` uses).
 pub fn home(env: &HashMap<String, String>) -> Result<PathBuf, String> {
@@ -57,9 +57,6 @@ impl Drop for Held {
     }
 }
 
-/// How old a hold must be before a later [`hold`] removes it as left behind by a run that was killed: no run lasts a week.
-const STALE_HOLD: Duration = Duration::from_secs(7 * 24 * 3600);
-
 /// Holds the cached binary `bin` of `tool` for this run (see [`Held`]) and says so on stderr. `Err` is the whole explanation.
 pub fn hold(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, String> {
     let held = link(tool, bin, env)?;
@@ -72,9 +69,9 @@ pub fn hold(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Hel
 fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, String> {
     let dir = home(env)?.join("held");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot hold {tool}: cannot make {}: {e}. Next: make it writable", dir.display()))?;
-    sweep(&dir, SystemTime::now());
+    sweep_holds(&dir);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let path = dir.join(exe(&format!("{tool}-{}-{nanos:x}", std::process::id())));
+    let path = dir.join(exe(&format!("{tool}-{}-{nanos:x}.{}", std::process::id(), own_namespace())));
     // A hard link costs nothing and keeps the file alive whatever happens to the cache's name; a copy where links do not work.
     std::fs::hard_link(bin, &path)
         .or_else(|_| std::fs::copy(bin, &path).map(|_| ()))
@@ -88,26 +85,159 @@ fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, S
     Ok(Held { path })
 }
 
-/// When a hold was made, from its name (`<tool>-<pid>-<nanos, hex>[.exe]`). Never from the file's times: a hard link shares
-/// them with the cached binary, which may have been built weeks ago.
-fn made(name: &str) -> Option<SystemTime> {
-    let stem = name.strip_suffix(".exe").unwrap_or(name);
-    let nanos = u128::from_str_radix(stem.rsplit_once('-')?.1, 16).ok()?;
-    UNIX_EPOCH.checked_add(Duration::from_nanos(u64::try_from(nanos).ok()?))
+/// The namespace id from what was read (pure, so its edges are tested on every platform): the boot id's hex digits followed by the
+/// pid namespace's inode, as hex. `0` when either is missing: a hold that cannot say whose pid it names is judged by age only.
+fn compose_namespace(boot_id: Option<&str>, pid_ns: Option<u64>) -> String {
+    let boot: String = boot_id.unwrap_or_default().chars().filter(char::is_ascii_hexdigit).collect();
+    match (boot.is_empty(), pid_ns) {
+        (false, Some(ns)) => format!("{boot}{ns:x}"),
+        _ => "0".to_string(),
+    }
 }
 
-/// Removes holds made more than [`STALE_HOLD`] before `now` (a run that was killed before its hold was dropped). A name this
-/// module did not make is left alone.
-fn sweep(dir: &Path, now: SystemTime) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+/// This boot's id: Linux `/proc/sys/kernel/random/boot_id` (a random UUID per boot), macOS `kern.bootsessionuuid` (read by
+/// `sysctlbyname`, no process started). Not the boot time in seconds, which two machines can share. `None` elsewhere or when unreadable.
+#[cfg(target_os = "linux")]
+fn boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // one sysctlbyname call with a NUL-terminated name and a buffer of the length it is given
+fn boot_id() -> Option<String> {
+    let name = std::ffi::CString::new("kern.bootsessionuuid").ok()?;
+    let mut buf = [0u8; 64];
+    let mut len = buf.len();
+    // SAFETY: `name` is NUL-terminated and outlives the call; `buf` is valid for `len` bytes, which the call updates and never exceeds.
+    let rc = unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    (rc == 0 && len <= buf.len()).then(|| String::from_utf8_lossy(&buf[..len]).trim_end_matches('\0').to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn boot_id() -> Option<String> {
+    None
+}
+
+/// The pid namespace's inode (Linux `/proc/self/ns/pid`); `Some(0)` where there are no pid namespaces (macOS), `None` when
+/// unreadable. On Linux the first namespace has the same inode on every kernel (`PROC_PID_INIT_INO`, 0xEFFFFFFC,
+/// include/linux/proc_ns.h), so the inode only separates containers of one host: [`boot_id`] separates hosts.
+fn pid_namespace() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let link = std::fs::read_link("/proc/self/ns/pid").ok()?;
+        link.to_string_lossy()
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(target_os = "macos").then_some(0)
+    }
+}
+
+/// Who numbers pids here, as hex digits: a pid means the same process only among runs that share the machine's boot and its pid
+/// namespace (containers or hosts that share a tools folder differ). `0` when it cannot be read: such a hold is judged by age only,
+/// never by a pid that may mean another process.
+pub fn own_namespace() -> String {
+    compose_namespace(boot_id().as_deref(), pid_namespace())
+}
+
+/// What a hold's name says: `<tool>-<pid>-<nanos, hex>[.<namespace, hex>][.exe]`: the run's pid, when it made the hold (ms since
+/// the Unix epoch) and the pid namespace it ran in (`None` for a name without one, made before namespaces were named). Never from the
+/// file's times: a hard link shares them with the cached binary, which may have been built weeks ago.
+fn parse_hold(name: &str) -> Option<(u32, i64, Option<&str>)> {
+    let stem = name.strip_suffix(".exe").unwrap_or(name);
+    let (stem, namespace) = match stem.rsplit_once('.') {
+        Some((rest, ns)) if !ns.is_empty() && ns.bytes().all(|b| b.is_ascii_hexdigit()) => (rest, Some(ns)),
+        Some(_) => return None,
+        None => (stem, None),
+    };
+    let mut parts = stem.rsplitn(3, '-');
+    let nanos = u128::from_str_radix(parts.next()?, 16).ok()?;
+    let pid = parts.next()?.parse::<u32>().ok()?;
+    parts.next().filter(|tool| !tool.is_empty())?;
+    Some((pid, i64::try_from(nanos / 1_000_000).ok()?, namespace))
+}
+
+/// How old a hold of another namespace (or without one) must be before it is removed on its age alone: no run lasts a week.
+const FOREIGN_HOLD_MAX_AGE_MS: i64 = 7 * 24 * 3600 * 1000;
+
+/// What [`sweep_holds`] did to a folder of holds.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SweepReport {
+    /// Holds removed: the run that made them is confirmed gone (or its pid now names a later process), or a hold of another namespace over a week old.
+    pub removed: usize,
+    /// Holds kept because their run is still there.
+    pub live: usize,
+    /// Holds kept because they ran in another pid namespace (or name none) and are under a week old: their pid means nothing here.
+    pub foreign: usize,
+    /// Holds kept because they could not be checked (a name this module did not make, or a process table that cannot be read).
+    pub unverified: usize,
+}
+
+/// Removes the holds in `dir` whose run no longer exists, by identity: the hold's pid plus the time it was made name a process
+/// (`paddock_proc::ProcessId`, rule 53), and a pid that now belongs to a process that started after the hold was made is another
+/// process. Only a hold of this pid namespace is judged so: a hold of another namespace (a container that shares the folder) or
+/// one that names none says nothing about this process table, so it goes only when over a week old (ER-51: never evict another
+/// holder's copy). A hold that cannot be checked stays and is counted: a wrong removal takes the binary from a running tool (ER-33).
+pub fn sweep_holds(dir: &Path) -> SweepReport {
+    sweep_with(
+        dir,
+        &own_namespace(),
+        &paddock_proc::ProcessId::recorded_presence,
+        SystemTime::now(),
+    )
+}
+
+fn sweep_with(dir: &Path, own: &str, presence: &dyn Fn(u32, i64) -> paddock_proc::Presence, now: SystemTime) -> SweepReport {
+    let mut report = SweepReport::default();
+    let Ok(entries) = std::fs::read_dir(dir) else { return report };
+    let now_ms = now
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     for e in entries.flatten() {
-        let stale = made(&e.file_name().to_string_lossy())
-            .and_then(|t| now.duration_since(t).ok())
-            .is_some_and(|age| age > STALE_HOLD);
-        if stale {
-            let _ = std::fs::remove_file(e.path());
+        let file_name = e.file_name().to_string_lossy().into_owned();
+        let Some((pid, written_ms, namespace)) = parse_hold(&file_name) else {
+            report.unverified += 1;
+            continue;
+        };
+        let verdict = if namespace == Some(own) && own != "0" {
+            presence(pid, written_ms)
+        } else if now_ms.saturating_sub(written_ms) > FOREIGN_HOLD_MAX_AGE_MS {
+            paddock_proc::Presence::Gone
+        } else {
+            report.foreign += 1;
+            continue;
+        };
+        match verdict {
+            paddock_proc::Presence::Gone => {
+                // A name this module made for a run that is gone: nothing else is removed (ER-14).
+                if std::fs::remove_file(e.path()).is_ok() {
+                    report.removed += 1;
+                } else {
+                    report.unverified += 1;
+                }
+            }
+            paddock_proc::Presence::Running => report.live += 1,
+            paddock_proc::Presence::Unknown => report.unverified += 1,
         }
     }
+    report
+}
+
+/// `dev self sweep-holds`: [`sweep_holds`] over the tool cache's `held/` folder, for `./dev`'s prune (it runs before it decides what
+/// to evict). One line, `swept <removed> <unverified> <foreign>`, that the wrapper reads into its single summary.
+pub fn sweep_command() -> Result<paddock_cli::Report, paddock_cli::CliError> {
+    let env: HashMap<String, String> = crate::process_env::vars().collect();
+    let dir = home(&env).map_err(paddock_cli::CliError::failure)?.join("held");
+    let r = sweep_holds(&dir);
+    Ok(paddock_cli::Report::new(
+        serde_json::json!({"removed": r.removed, "live": r.live, "unverified": r.unverified, "foreign": r.foreign}),
+        format!("swept {} {} {}", r.removed, r.unverified, r.foreign),
+    ))
 }
 
 static SELF_HOLD: OnceLock<Option<Held>> = OnceLock::new();
@@ -117,7 +247,7 @@ static SELF_HOLD: OnceLock<Option<Held>> = OnceLock::new();
 /// a hold [`self_exe`] is the program's own path. Returns the hold's path; `main` calls [`release_self`] before it exits.
 ///
 /// Unix only. On Windows a hard link of a running program cannot be removed while it runs, so every run would leave its hold for
-/// the week-long sweep; and Windows cannot remove the running program's own cache entry either, so the prune or a republish
+/// the sweep of holds whose run is gone; and Windows cannot remove the running program's own cache entry either, so the prune or a republish
 /// fails on it and the entry stays for the run anyway.
 #[cfg(unix)]
 pub fn hold_self(env: &HashMap<String, String>) -> Option<&'static Path> {
@@ -180,6 +310,7 @@ pub fn self_exe_of(exe: &Path) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn fake_tool(home: &Path, entry: &str, name: &str) -> PathBuf {
         let dir = home.join("bin").join(entry);
@@ -258,24 +389,216 @@ mod tests {
         drop(first);
     }
 
-    #[test]
-    fn the_sweep_removes_only_holds_made_over_a_week_ago_and_names_it_did_not_make_stay() {
-        let dir = tempfile::tempdir().unwrap();
-        let now = SystemTime::now();
-        let name = |age: Duration| {
-            let t = (now - age).duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            exe(&format!("heavy-1-{t:x}"))
-        };
-        let old = name(Duration::from_secs(8 * 24 * 3600));
-        let young = name(Duration::from_secs(6 * 24 * 3600));
-        for n in [old.as_str(), young.as_str(), "notes.txt", "x-1-zz"] {
-            std::fs::write(dir.path().join(n), "").unwrap();
+    /// A hold named as `hold` names it (`<tool>-<pid>-<nanos, hex>.<namespace, hex>`, the namespace left out for the old name), made
+    /// `ago` before now.
+    fn hold_name(tool: &str, pid: u32, ago: Duration, namespace: Option<&str>) -> String {
+        let t = (SystemTime::now() - ago).duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let ns = namespace.map(|n| format!(".{n}")).unwrap_or_default();
+        exe(&format!("{tool}-{pid}-{t:x}{ns}"))
+    }
+
+    /// The namespace id the sweep tests run as: injected, so they test the rule on every OS (where no id can be read, the real one is
+    /// `0`, and every hold is foreign).
+    const OWN: &str = "a1b2c3d4e5f6";
+
+    fn sweep_as_own(dir: &Path) -> SweepReport {
+        sweep_with(dir, OWN, &paddock_proc::ProcessId::recorded_presence, SystemTime::now())
+    }
+
+    const DAY: Duration = Duration::from_secs(24 * 3600);
+
+    /// The pid of a process that has run and been reaped: nothing holds it now.
+    fn dead_pid() -> u32 {
+        let mut c = paddock_testkit::TestCommand::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let pid = c.id();
+        c.wait().unwrap();
+        pid
+    }
+
+    fn touch_all(dir: &Path, names: &[&String]) {
+        for n in names {
+            std::fs::write(dir.join(n), "").unwrap();
         }
-        sweep(dir.path(), now);
-        assert!(!dir.path().join(&old).exists(), "a hold of a run that died a week ago goes");
-        for n in [young.as_str(), "notes.txt", "x-1-zz"] {
+    }
+
+    /// A hold of this namespace whose run is gone is swept at once, whatever its age; a hold of a run that is there (this test's own
+    /// process) stays; names that cannot be read as a hold stay and are counted (ER-33).
+    #[test]
+    fn the_sweep_removes_a_hold_of_a_dead_run_keeps_a_live_one_and_counts_what_it_cannot_verify() {
+        let dir = tempfile::tempdir().unwrap();
+        let ns = Some(OWN);
+        let dead = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), ns);
+        // Made after this process started, as a hold is.
+        let live = hold_name("throttle", std::process::id(), Duration::ZERO, ns);
+        // The pid of this process, but a hold made before this process started: the pid was handed on, so that run is gone.
+        let handed_on = hold_name("throttle", std::process::id(), 40 * 365 * DAY, ns);
+        let garbled = [
+            "notes.txt",
+            "x-1-zz",
+            "paddock-dev-abc-1f",
+            "-1-1f",
+            "heavy-1",
+            "paddock-dev-1-1f.xyz",
+            exe("paddock-dev-x-y").as_str(),
+        ]
+        .map(String::from);
+        touch_all(dir.path(), &[&dead, &live, &handed_on]);
+        touch_all(dir.path(), &garbled.iter().collect::<Vec<_>>());
+        let r = sweep_as_own(dir.path());
+        assert_eq!(
+            r,
+            SweepReport {
+                removed: 2,
+                live: 1,
+                foreign: 0,
+                unverified: garbled.len()
+            },
+            "{r:?}"
+        );
+        assert!(!dir.path().join(&dead).exists(), "the hold of a dead run goes");
+        assert!(
+            !dir.path().join(&handed_on).exists(),
+            "a pid that now names a later process is not the run that held"
+        );
+        assert!(dir.path().join(&live).exists(), "the hold of a run that is there stays");
+        for n in &garbled {
             assert!(dir.path().join(n).exists(), "{n} stays");
         }
+    }
+
+    /// A hold of another pid namespace, or an old name without one, says nothing about this process table: a dead pid there is kept
+    /// while the hold is young and counted apart, and removed once it is over a week old (the old age rule).
+    #[test]
+    fn a_hold_of_another_namespace_or_without_one_goes_only_by_age_and_is_counted_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = format!("{OWN}f");
+        let pid = dead_pid();
+        let young = [
+            hold_name("paddock-dev", pid, 6 * DAY, Some(&other)),
+            hold_name("throttle", pid, 6 * DAY, None),
+        ];
+        let old = [
+            hold_name("paddock-dev", pid, 8 * DAY, Some(&other)),
+            hold_name("throttle", pid, 8 * DAY, None),
+        ];
+        touch_all(dir.path(), &young.iter().chain(old.iter()).collect::<Vec<_>>());
+        let r = sweep_as_own(dir.path());
+        assert_eq!(
+            r,
+            SweepReport {
+                removed: 2,
+                live: 0,
+                foreign: 2,
+                unverified: 0
+            },
+            "{r:?}"
+        );
+        for n in &young {
+            assert!(dir.path().join(n).exists(), "{n}: young, kept whatever its pid");
+        }
+        for n in &old {
+            assert!(!dir.path().join(n).exists(), "{n}: over a week old, removed");
+        }
+    }
+
+    /// A process table that cannot be read says `Unknown`: the hold stays and is counted, never removed.
+    #[test]
+    fn a_hold_whose_run_cannot_be_checked_stays_and_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), Some(OWN));
+        std::fs::write(dir.path().join(&name), "").unwrap();
+        let r = sweep_with(dir.path(), OWN, &|_, _| paddock_proc::Presence::Unknown, SystemTime::now());
+        assert_eq!(
+            r,
+            SweepReport {
+                removed: 0,
+                live: 0,
+                foreign: 0,
+                unverified: 1
+            }
+        );
+        assert!(dir.path().join(&name).exists());
+    }
+
+    /// The first pid namespace has the same inode on every Linux kernel (`PROC_PID_INIT_INO`, 0xEFFFFFFC), so two hosts or VMs that
+    /// share a tools folder have the same inode: only the boot id tells them apart. Same inode, other boot id, dead local pid: the
+    /// hold is another machine's, so it is kept while young.
+    #[test]
+    fn the_same_pid_namespace_inode_on_another_boot_is_another_namespace_and_its_young_hold_stays() {
+        const INIT_PID_NS: u64 = 0xEFFF_FFFC;
+        let here = compose_namespace(Some("11111111-1111-1111-1111-111111111111"), Some(INIT_PID_NS));
+        let there = compose_namespace(Some("22222222-2222-2222-2222-222222222222"), Some(INIT_PID_NS));
+        assert_ne!(here, there, "the boot id is part of the namespace");
+        assert_eq!(
+            here,
+            compose_namespace(Some("11111111111111111111111111111111"), Some(INIT_PID_NS)),
+            "dashes do not matter"
+        );
+        // A part that cannot be read: not an id at all (age only), never a value that could equal another machine's.
+        assert_eq!(compose_namespace(None, Some(INIT_PID_NS)), "0");
+        assert_eq!(compose_namespace(Some("11111111-1111-1111-1111-111111111111"), None), "0");
+        let dir = tempfile::tempdir().unwrap();
+        let name = hold_name("paddock-dev", dead_pid(), 2 * DAY, Some(&there));
+        std::fs::write(dir.path().join(&name), "").unwrap();
+        let r = sweep_with(dir.path(), &here, &|_, _| paddock_proc::Presence::Gone, SystemTime::now());
+        assert_eq!(
+            r,
+            SweepReport {
+                removed: 0,
+                live: 0,
+                foreign: 1,
+                unverified: 0
+            }
+        );
+        assert!(
+            dir.path().join(&name).exists(),
+            "another machine's young hold is kept though its pid is dead here"
+        );
+    }
+
+    /// On Linux and macOS the boot id and pid namespace can be read, so this machine's id is a real one (not the `0` of "cannot say"),
+    /// longer than a bare inode, and the same on every read.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn this_machines_namespace_is_read_with_its_boot_id() {
+        let ns = own_namespace();
+        assert!(ns.len() > 32 && ns.bytes().all(|b| b.is_ascii_hexdigit()), "{ns}");
+        assert_eq!(ns, own_namespace());
+    }
+
+    /// Where no id can be read (always on Windows) this machine's id is `0`, and a hold named `0` carries the same unreadable id: it
+    /// says nothing about this process table, so it is never judged by pid (the pid may be a live, unrelated process), only by age.
+    #[test]
+    fn an_unreadable_own_id_never_judges_a_hold_by_pid_even_when_the_hold_names_the_same_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let young = hold_name("paddock-dev", dead_pid(), 2 * DAY, Some("0"));
+        let old = hold_name("throttle", dead_pid(), 8 * DAY, Some("0"));
+        touch_all(dir.path(), &[&young, &old]);
+        // A presence that calls every pid gone: any judgement by pid would remove the young hold.
+        let r = sweep_with(dir.path(), "0", &|_, _| paddock_proc::Presence::Gone, SystemTime::now());
+        assert_eq!(
+            r,
+            SweepReport {
+                removed: 1,
+                live: 0,
+                foreign: 1,
+                unverified: 0
+            }
+        );
+        assert!(dir.path().join(&young).exists(), "a young hold stays: its pid was never checked");
+        assert!(!dir.path().join(&old).exists(), "over a week old, it goes by age");
+    }
+
+    /// `hold` writes the namespace the sweep reads, so a run's own hold is judged by identity, never by age alone.
+    #[test]
+    fn a_hold_names_its_own_namespace() {
+        let home = tempfile::tempdir().unwrap();
+        let cached = fake_tool(home.path(), "throttle-abc", "throttle");
+        let held = hold("throttle", &cached, &env_for(home.path())).unwrap();
+        let name = held.path().file_name().unwrap().to_string_lossy().into_owned();
+        let (pid, _, ns) = parse_hold(&name).unwrap();
+        let own = own_namespace();
+        assert_eq!((pid, ns), (std::process::id(), Some(own.as_str())), "{name}");
     }
 
     #[test]
