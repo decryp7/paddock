@@ -323,6 +323,30 @@ mod platform {
         }
     }
 
+    pub async fn bind(data_dir: &std::path::Path) -> Result<Bound, super::BindError> {
+        let name = super::pipe_name(data_dir);
+        let server = create(&name, true).map_err(|e| super::BindError::Pipe(pipe_refusal(&name, &e)))?;
+        Ok(Bound { name, server })
+    }
+
+    pub async fn run(bound: Bound, tx: Sender<Msg>, permits: Arc<Semaphore>, gate: Gate) -> Result<(), String> {
+        let Bound { name, mut server } = bound;
+        loop {
+            server.connect().await.map_err(|e| e.to_string())?;
+            let connected = server;
+            server = create(&name, false).map_err(|e| e.to_string())?;
+            let Ok(permit) = permits.clone().acquire_owned().await else {
+                return Ok(());
+            };
+            let (tx, gate) = (tx.clone(), gate.clone());
+            tokio::spawn(async move {
+                gate.hold(connected.as_raw_handle() as usize).await;
+                connection(connected, tx).await;
+                drop(permit);
+            });
+        }
+    }
+
     /// The texts of a refused first pipe instance, by the OS error: access denied (5, the usual answer to a second service) names both
     /// causes, busy (231) names the instance limit, anything else says it could not be created. Windows only; NEVER RUN on Windows
     /// in this change (the first run is a Windows trial). The pipe name here is invented.
@@ -347,30 +371,6 @@ mod platform {
                 other.contains("could not be created") && !other.contains("instance limit"),
                 "{other}"
             );
-        }
-    }
-
-    pub async fn bind(data_dir: &std::path::Path) -> Result<Bound, super::BindError> {
-        let name = super::pipe_name(data_dir);
-        let server = create(&name, true).map_err(|e| super::BindError::Pipe(pipe_refusal(&name, &e)))?;
-        Ok(Bound { name, server })
-    }
-
-    pub async fn run(bound: Bound, tx: Sender<Msg>, permits: Arc<Semaphore>, gate: Gate) -> Result<(), String> {
-        let Bound { name, mut server } = bound;
-        loop {
-            server.connect().await.map_err(|e| e.to_string())?;
-            let connected = server;
-            server = create(&name, false).map_err(|e| e.to_string())?;
-            let Ok(permit) = permits.clone().acquire_owned().await else {
-                return Ok(());
-            };
-            let (tx, gate) = (tx.clone(), gate.clone());
-            tokio::spawn(async move {
-                gate.hold(connected.as_raw_handle() as usize).await;
-                connection(connected, tx).await;
-                drop(permit);
-            });
         }
     }
 }

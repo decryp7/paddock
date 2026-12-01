@@ -11,7 +11,7 @@ use paddock_ipc::Untrusted;
 use paddock_ipc::endpoint::{self, Access, Guard, Listener, OwnerError};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// The account the tests stand a standard user in for (`nobody` on Linux; the number is only a uid here, never looked up).
 const USER_UID: u32 = 65534;
@@ -58,7 +58,7 @@ fn root_folder() -> tempfile::TempDir {
 /// folder and lock names in the environment; returns whether it exited 0. A machine without `setpriv` is `NOT MEASURED` (None) on
 /// a developer's machine and a failure in a Linux CI job, like the root check.
 fn as_standard_user(test: &str, script: &str, env: &[(&str, &Path)]) -> Option<bool> {
-    let has_setpriv = Command::new("setpriv")
+    let has_setpriv = paddock_proc::command("setpriv")
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -73,7 +73,7 @@ fn as_standard_user(test: &str, script: &str, env: &[(&str, &Path)]) -> Option<b
         eprintln!("NOT MEASURED {test}: needs setpriv (util-linux)");
         return None;
     }
-    let mut c = Command::new("setpriv");
+    let mut c = paddock_proc::command("setpriv");
     c.arg(format!("--reuid={USER_UID}"))
         .arg(format!("--regid={USER_UID}"))
         .args(["--clear-groups", "--no-new-privs", "--", "sh", "-c", script]);
