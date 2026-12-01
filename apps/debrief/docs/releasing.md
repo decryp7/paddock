@@ -129,6 +129,8 @@ from the releases page; revoke the old secrets.
   before tagging); 6 means not measured (the app did not start or logged no timings), which is never a pass. The same
   checkout can run the other half of the macOS smoke: `bash scripts/ci/macos-smoke.sh "$app"` (launch and quit within 10 s).
 
+- [ ] **Open the release candidate once by hand** (user decision 216, 2026-12-02). CI on macOS never launches the app (no window server, ADR 0120), so before the tag you open the release candidate build on a Mac with a login session and check that its window appears.
+
 Debrief builds its installers in `debrief.yml` (not through `app-release.yml`), so there is no verdict job there yet: read the `bundle` jobs of the run instead.
 
 ## Checking a release
