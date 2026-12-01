@@ -59,7 +59,14 @@ fn resolve_bundles_root(local: tauri::Result<PathBuf>) -> Option<PathBuf> {
 
 /// Starts the sweep of old extractions on its own thread, in the main instance only.
 fn start_bundle_sweep(root: PathBuf, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
-    crate::app_dirs::sweep_in_background(root, None, STALE_BUNDLE_AGE, "extracted bundles", main_instance)
+    crate::app_dirs::sweep_in_background(
+        root,
+        None,
+        STALE_BUNDLE_AGE,
+        "extracted bundles",
+        crate::app_dirs::keep_never,
+        main_instance,
+    )
 }
 
 /// Marks the extraction folder that holds `path` as in use now, so the start-up sweep counts age from the last use (an
@@ -498,7 +505,14 @@ mod tests {
             !touch_folder_under(root.path(), std::path::Path::new("/somewhere/else"), now),
             "outside: ignored"
         );
-        crate::app_dirs::sweep_old_at(root.path(), None, STALE_BUNDLE_AGE, now, "extracted bundles");
+        crate::app_dirs::sweep_old_at(
+            root.path(),
+            None,
+            STALE_BUNDLE_AGE,
+            now,
+            "extracted bundles",
+            &crate::app_dirs::keep_never,
+        );
         assert!(root.path().join("used").exists(), "used lately: kept");
         assert!(!root.path().join("idle").exists(), "idle for 10 days: removed");
     }
