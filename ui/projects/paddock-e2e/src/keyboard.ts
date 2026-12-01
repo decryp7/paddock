@@ -35,7 +35,7 @@ export interface NavigatorPlatform {
 
 /**
  * The key a binding's `Mod` presses in a page with this navigator: `Meta` (Cmd) on macOS and iOS, `Control` elsewhere. It
- * follows the page, as the app does (paddock-ui's `currentPlatform` in `shell/menu/src/keys.ts`, the same test), not the
+ * follows the page, as the app does (paddock-ui's `currentPlatform` in `shell/platform/src/platform.ts`, the same test), not the
  * machine the tests run on, which is what Playwright's `ControlOrMeta` follows: WebKit on a Linux runner emulates
  * `devices['Desktop Safari']`, a Mac, so the app wants Cmd there while `ControlOrMeta` presses Ctrl (CI run 7134). Pure.
  */
@@ -48,7 +48,7 @@ export function isMacNavigator(nav: NavigatorPlatform): boolean {
   return /Mac|iPhone|iPad/.test(`${nav.platform ?? ''} ${nav.userAgent ?? ''}`);
 }
 
-/** The page's own platform and user agent (this file and `keys.ts` of the shell menu are the only readers of `navigator.platform`). */
+/** The page's own platform and user agent (this file and `platform.ts` of the shell platform entry are the only readers of `navigator.platform`). */
 async function pageNavigator(page: Page): Promise<NavigatorPlatform> {
   return page.evaluate(() => ({ platform: navigator.platform, userAgent: navigator.userAgent }));
 }

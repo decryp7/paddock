@@ -1,5 +1,5 @@
 'use strict';
-// A direct read of `navigator.platform`. "Is this a Mac" has one definition: `currentPlatform` / `currentOs` (ui/projects/paddock-ui/shell/menu/src/keys.ts:
+// A direct read of `navigator.platform`. "Is this a Mac" has one definition: `currentPlatform` / `currentOs` (ui/projects/paddock-ui/shell/platform/src/platform.ts:
 // the shell's `data-platform`, else platform plus user agent) in the app, `isMacNavigator` / `pageModKey` (@decryp7/paddock-e2e keyboard.ts) in a spec.
 // A platform-only read says Linux in Playwright's WebKit on a Linux runner while the user agent says Macintosh (docs/lessons.md 2026-10-29 run 7134,
 // 2026-11-26 run 9103, 2026-11-30 run 9485: 201 failures). The two files above are the only readers (the preset's `ignores`).
@@ -22,7 +22,7 @@ module.exports = {
     type: 'problem',
     docs: { description: 'Read the platform through currentPlatform (app) or isMacNavigator / pageModKey (spec), not navigator.platform.' },
     schema: [],
-    messages: { platform: '`navigator.platform` alone misses a Mac user agent (WebKit on Linux). Use `currentPlatform()` from @decryp7/paddock-ui/shell/menu, or `isMacNavigator` / `pageIsMac` from @decryp7/paddock-e2e in a spec.' },
+    messages: { platform: '`navigator.platform` alone misses a Mac user agent (WebKit on Linux). Use `currentPlatform()` from @decryp7/paddock-ui/shell/platform, or `isMacNavigator` / `pageIsMac` from @decryp7/paddock-e2e in a spec.' },
   },
   create(context) {
     return {

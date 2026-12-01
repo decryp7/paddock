@@ -1,4 +1,4 @@
-import { currentPlatform } from '@decryp7/paddock-ui/shell/menu';
+import { currentPlatform } from '@decryp7/paddock-ui/shell/platform';
 
 /** Is this a macOS-like platform, where "Mod" means Cmd instead of Ctrl? The shared definition (`currentPlatform`), not a read of its own. */
 export function isMac(): boolean {

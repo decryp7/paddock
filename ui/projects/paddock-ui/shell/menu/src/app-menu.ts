@@ -12,7 +12,7 @@ import {
   type ShellMenu,
 } from '@decryp7/paddock-ui/shell';
 import { QUIT_COMMAND } from '../generated/menu';
-import { currentOs, currentPlatform, type MenuOs } from './keys';
+import { currentOs, currentPlatform, type MenuOs } from '@decryp7/paddock-ui/shell/platform';
 import { Keymap } from './keymap';
 import { buildMenu, buildMenus, foldAppMenu, type MenuNode, type MenuSource, type TopMenu } from './menu-model';
 import { SUBMENUS, type SubmenuDef } from './submenus';
