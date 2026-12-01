@@ -48,8 +48,10 @@ pub const SOCKET_FILE: &str = pitcrew_core::service_paths::SOCKET_FILE;
 /// Most connections at once.
 pub const MAX_CONNECTIONS: usize = 32;
 /// The pipe's security descriptor (SDDL): SYSTEM, Administrators and the owner full access; interactive users
-/// read and write.
-pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;IU)";
+/// read and write with the specific mask `0x12019b`, which has no `FILE_CREATE_PIPE_INSTANCE` (`GRGW` would: `GENERIC_WRITE`
+/// includes `FILE_APPEND_DATA`, the same bit on a pipe), so no interactive user can create a second instance of the pipe and
+/// squat it.
+pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;IU)";
 
 /// How long a client has to say hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
@@ -424,7 +426,17 @@ mod tests {
 
 #[cfg(test)]
 mod pipe_name_tests {
-    use super::{pipe_name_for, PIPE_NAME};
+    use super::{pipe_name_for, PIPE_NAME, PIPE_SDDL};
+
+    /// Interactive users may read and write the pipe but never create an instance of it (rule 53; the same rule as
+    /// paddock-ipc's access lists): `GRGW` would map to `GENERIC_WRITE`, which includes `FILE_CREATE_PIPE_INSTANCE`.
+    #[test]
+    fn interactive_users_are_never_granted_the_right_to_create_pipe_instances() {
+        assert!(!PIPE_SDDL.contains("GW") && !PIPE_SDDL.contains("GA;;;IU"), "{PIPE_SDDL}");
+        assert!(PIPE_SDDL.contains("(A;;0x12019b;;;IU)"), "{PIPE_SDDL}");
+        // 0x12019b has no FILE_APPEND_DATA (0x4) bit.
+        assert_eq!(0x0012_019bu32 & 0x4, 0);
+    }
     use std::path::Path;
 
     #[test]
