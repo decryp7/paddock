@@ -1360,11 +1360,11 @@ fn build_the_actions_cache_of_a_runner_is_reported_previewed_and_trimmed() {
 #[cfg(unix)]
 #[test]
 fn build_a_refused_start_never_touches_a_runner_the_live_service_left_running() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let h = Harness::build("refused", "mode=ok\n", true, "", None);
     let data = h.root.join("data");
     let runner = h.runner_dir.join("bin").join(format!("gitea-runner{EXE}"));
-    let mut live = Command::new(&runner)
+    let mut live = TestCommand::new(&runner)
         .args(["daemon", "--config"])
         .arg(h.runner_dir.join("config.yaml"))
         .current_dir(&h.runner_dir)

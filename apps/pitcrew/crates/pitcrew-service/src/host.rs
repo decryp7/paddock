@@ -299,14 +299,14 @@ mod tests {
     mod child {
         use std::io::{BufRead, BufReader, Read};
         use std::path::Path;
-        use std::process::{Child, Command, Stdio};
+        use std::process::{Child, Stdio};
 
         const HOLD: &str = "PADDOCK_TEST_HOLD_LOCK";
 
         pub struct Holder(Child);
 
         pub fn hold(lock: &Path) -> Holder {
-            let mut c = Command::new(std::env::current_exe().unwrap())
+            let mut c = crate::process::quiet_command(&std::env::current_exe().unwrap())
                 .args(["--exact", "host::tests::child::child_holds_lock", "--nocapture"])
                 .env(HOLD, lock)
                 .stdin(Stdio::piped())

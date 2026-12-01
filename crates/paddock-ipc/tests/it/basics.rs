@@ -639,13 +639,13 @@ fn a_folder_others_can_write_to_refuses_the_bind() {
 mod child {
     use std::io::{BufRead, BufReader, Read};
     use std::path::Path;
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
 
     const HOLD: &str = "PADDOCK_TEST_HOLD_LOCK";
     const TRY: &str = "PADDOCK_TEST_TRY_LOCK";
 
     fn start(test: &str, var: &str, lock: &Path) -> Child {
-        Command::new(std::env::current_exe().unwrap())
+        paddock_proc::command(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture"])
             .env(var, lock)
             .stdin(Stdio::piped())

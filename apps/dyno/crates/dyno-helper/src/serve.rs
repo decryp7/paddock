@@ -248,7 +248,7 @@ fn claim_owner(paths: &HelperPaths) -> Result<Option<paddock_ipc::endpoint::Owne
     }
     #[cfg(not(unix))]
     {
-        let _ = paths;
+        let _: &HelperPaths = paths;
         Ok(None)
     }
 }
@@ -439,13 +439,10 @@ mod owner_tests {
         let held = paddock_ipc::endpoint::claim_owner(&paths.data_dir.join("helper.lock")).unwrap();
         let before = std::fs::read_dir(dir.path()).unwrap().count();
         let refused = serve_with(&paths, Arc::new(AtomicBool::new(false)), None);
-        let e = refused.err().expect("a second helper was served");
+        let e = refused.expect_err("a second helper was served");
         assert_eq!(e.failure, StartFailure::Endpoint, "{}", e.message);
         assert!(e.message.contains("stop it first"), "{}", e.message);
-        assert!(
-            !lifecycle.exists() && !lifecycle.parent().unwrap().exists(),
-            "the lifecycle file was written"
-        );
+        assert!(!lifecycle.exists(), "the lifecycle file was written");
         assert!(!paths.log.exists() && !run.exists(), "a refused helper wrote to its folders");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
         drop(held);

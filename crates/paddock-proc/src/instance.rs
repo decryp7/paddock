@@ -664,8 +664,7 @@ mod tests {
             let made = unsafe { libc::mkfifo(c.as_ptr(), 0o600) };
             assert_eq!(made, 0, "mkfifo failed");
             let e = InstanceLock::claim_private(&p)
-                .err()
-                .expect("a named pipe was accepted as a lock file");
+                .expect_err("a named pipe was accepted as a lock file");
             assert_eq!(e.source.kind(), std::io::ErrorKind::PermissionDenied);
             assert!(e.source.to_string().contains("regular file"), "{e}");
         }
@@ -695,8 +694,7 @@ mod tests {
                 std::fs::write(&p, b"").unwrap();
             };
             let e = InstanceLock::claim_private_hooked(&p, &mut || replace())
-                .err()
-                .expect("a replaced lock file was accepted");
+                .expect_err("a replaced lock file was accepted");
             assert!(e.source.to_string().contains("replaced or removed"), "{e}");
             assert!(matches!(
                 InstanceLock::claim_private(&p).unwrap(),

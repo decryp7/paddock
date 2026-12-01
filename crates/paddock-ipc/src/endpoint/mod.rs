@@ -152,7 +152,7 @@ impl Listener {
         }
         #[cfg(not(unix))]
         {
-            let _ = owner;
+            let _: Option<OwnerLock> = owner;
             sys::Listener::bind_fixed(name, access)
                 .map(Listener)
                 .map_err(Untrusted::create_failed)
