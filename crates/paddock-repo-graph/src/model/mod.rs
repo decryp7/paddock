@@ -630,6 +630,31 @@ pub fn reach_graded(
                 }
             }
         }
+        // An edited job always runs itself: a seed that is a job reaches the projects the job runs for (its `runs` edges), which the
+        // walk cannot do (an edge is followed from what it points at to its referrer). The kind is the file's: plumbing for a
+        // declared plumbing file (the project's smoke set, its whole suite when it declares none), code for any other workflow.
+        for (id, why, alters) in &model_seeds {
+            if m.node(id).is_none_or(|n| n.kind != nodes::NodeKind::Job) {
+                continue;
+            }
+            let reach = if *alters == Some(Alters::No) {
+                Reach::Plumbing
+            } else {
+                Reach::Code
+            };
+            for p in m.targets(id, nodes::EdgeKind::Runs) {
+                if facts.projects.iter().any(|(project, _)| project == p) {
+                    out.mark_as(
+                        p,
+                        reach,
+                        true,
+                        true,
+                        format!("{id} runs it ({why})"),
+                        *alters,
+                    );
+                }
+            }
+        }
         // An unresolved reference (an import, a read, a script path no extractor could resolve) leaves the referrer's edges
         // incomplete, so its projects run in full in every plan: one rule for every extractor (ADR 0117 §4, §14).
         let unresolved: Vec<(String, Option<String>, String)> = m

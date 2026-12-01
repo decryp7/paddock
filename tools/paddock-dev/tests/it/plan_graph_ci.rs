@@ -2,8 +2,7 @@
 //! fixture (its inputs file has no `[planner]` table, so the graph decides), one commit per kind of change, and what the job logs
 //! (the planner line and the declared scope, ADR 0113 v2) and writes to `GITHUB_OUTPUT`, recorded in
 //! `tests/golden/expected/cli-graph.json`. The controls of the brief are its cases: a plumbing change plans the smoke set, a
-//! test-only change only the affected files, a docs change no app, an app's code that app in full, an unowned file everything, and
-//! the switch on `rules` plans exactly as the rule tables do (no `selection` or `partial` output).
+//! test-only change only the affected files, a docs change no app, an app's code that app in full, an unowned file everything.
 //!
 //! Bless with `PADDOCK_GOLDEN_BLESS=1 cargo nextest run -E 'test(plan_graph_ci::)'` (never in CI), review the diff, commit it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -16,7 +15,7 @@ fn golden() -> PathBuf {
 
 /// The fixture with the app's declarations committed: a smoke set and its test files.
 fn fixture() -> (tempfile::TempDir, PathBuf) {
-    let (keep, root) = crate::repo_graph_net::rules_fixture();
+    let (keep, root) = crate::repo_graph_net::graph_fixture();
     let path = root.join("apps/x/paddock.ci.json");
     let mut x: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     x["graph"] = json!({"tests": {"vitest": ["app/src/**/*.spec.ts"]}, "smoke": {"phases": ["checks"], "nextest": "package(=x-core)"}});
@@ -114,11 +113,6 @@ fn plan_job(edit: &[(&str, &str)]) -> Value {
 
 #[test]
 fn the_plan_job_log_and_outputs_under_the_graph_planner() {
-    let inputs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/rules/extra/docs/repo-graph.toml");
-    let with_switch = format!(
-        "{}\n[planner]\nmode = \"rules\"\nreason = \"a control\"\n",
-        std::fs::read_to_string(inputs).unwrap()
-    );
     let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
         (
             "plumbing-only-plans-the-smoke-set",
@@ -145,19 +139,10 @@ fn the_plan_job_log_and_outputs_under_the_graph_planner() {
             vec![("apps/x/app/src/main.ts", "export const changed = 1;\n")],
         ),
         ("unowned-plans-everything", vec![("Mystery", "an unowned file, edited\n")]),
-        (
-            "the-rules-switch-plans-as-before",
-            vec![("apps/x/app/src/main.spec.ts", "it('runs again', () => {});\n")],
-        ),
     ];
     let mut got = serde_json::Map::new();
     for (name, edit) in &cases {
-        let mut edit = edit.clone();
-        // The rules case keeps the inputs file and only adds the switch.
-        if *name == "the-rules-switch-plans-as-before" {
-            edit.push(("docs/repo-graph.toml", with_switch.as_str()));
-        }
-        got.insert(name.to_string(), plan_job(&edit));
+        got.insert(name.to_string(), plan_job(edit));
     }
     let got = Value::Object(got);
     // Checks that hold whatever is recorded (the golden cannot bless them away).
@@ -175,13 +160,8 @@ fn the_plan_job_log_and_outputs_under_the_graph_planner() {
     let out = |case: &str, k: &str| got[case]["outputs"][k].as_str().map(str::to_string);
     for (case, _) in &cases {
         assert_eq!(got[case]["code"], 0, "{case}: {}", got[case]);
-        let planner = if *case == "the-rules-switch-plans-as-before" {
-            "planner: rules (a control)"
-        } else {
-            "planner: graph"
-        };
         assert!(
-            got[case]["log"].as_array().unwrap().iter().any(|l| l == planner),
+            got[case]["log"].as_array().unwrap().iter().any(|l| l == "planner: graph"),
             "{case}: {}",
             got[case]["log"]
         );
@@ -214,11 +194,6 @@ fn the_plan_job_log_and_outputs_under_the_graph_planner() {
     );
     assert_eq!(out("app-code-plans-the-app-in-full", "partial").as_deref(), Some("false"));
     assert!(scope_of("unowned-plans-everything").ran.smoke.is_empty() && scope_of("unowned-plans-everything").ran.affected.is_empty());
-    assert_eq!(
-        out("the-rules-switch-plans-as-before", "selection"),
-        None,
-        "the rule tables add no output"
-    );
     if crate::golden::bless() {
         crate::golden::record(&golden(), &got);
         return;

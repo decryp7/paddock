@@ -9,7 +9,6 @@
  "icons": true,
  "ciImage": true,
  "paddockDev": true,
- "docs": false,
  "apps": [
   "x",
   "y",
@@ -31,44 +30,46 @@
  },
  "packages": {},
  "cargoOnly": [],
- "gradePackages": {},
  "why": {
   "app:x": [
-   "unknown root file Mystery"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ],
   "app:y": [
-   "unknown root file Mystery"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ],
   "app:z": [
-   "unknown root file Mystery"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ],
   "c99": [
-   "unknown root file Mystery"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ],
   "ci-image": [
-   "unknown root file Mystery"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ],
   "conformance": [
-   "unknown root file Mystery",
-   "conformance always runs"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ],
   "crates": [
-   "unknown root file Mystery"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ],
   "eslint": [
-   "unknown root file Mystery"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ],
   "icons": [
-   "unknown root file Mystery"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ],
   "paddock-dev": [
-   "unknown root file Mystery"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ],
   "tools": [
-   "unknown root file Mystery"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ],
   "ui": [
-   "unknown root file Mystery"
+   "unowned Mystery (text): the plan answers everything (fail closed; declare an owner or an input)"
   ]
- }
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
+ "gradePackages": {}
 }

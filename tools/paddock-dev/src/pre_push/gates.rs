@@ -304,6 +304,38 @@ pub fn workspaces(plan: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The plan with every Cargo workspace that holds a changed file and whose project the plan reaches named in `packages` (an empty
+/// list when the plan narrows no package). The graph planner names no package for a change to a crate's test files only (it narrows by
+/// test target, `graph.<project>`), so `packages` alone said "no Cargo workspace" and the format, Clippy and lockfile rows were skipped.
+/// The one place that turns "the project is reached and a file of it changed" into "this workspace is reached"; [`workspaces`] and
+/// everything below read the result. An empty list narrows nothing (`plan_ci::package_filter` then runs every test of it).
+pub fn with_changed_workspaces(mut plan: Value, graph: &crate::plan::RepoGraph, files: &[String]) -> Value {
+    let reached = |project: &str| match project {
+        "crates" => plan["crates"] == true,
+        "paddock-dev" => plan["paddockDev"] == true,
+        "tools" => plan["tools"] == true,
+        _ => project
+            .strip_prefix("app:")
+            .is_some_and(|a| plan["apps"].as_array().is_some_and(|l| l.iter().any(|x| x == a))),
+    };
+    let dirs: BTreeSet<&str> = graph.cargo.iter().map(|(_, n)| n.workspace.as_str()).collect();
+    let add: Vec<String> = dirs
+        .into_iter()
+        .filter(|ws| is_gate_workspace(ws) && files.iter().any(|f| f.starts_with(&format!("{ws}/"))))
+        .filter(|ws| crate::plan::project_of_dir(ws).is_some_and(|p| reached(&p)))
+        .map(str::to_string)
+        .collect();
+    for ws in add {
+        if !plan["packages"].is_object() {
+            plan["packages"] = serde_json::json!({});
+        }
+        if plan["packages"].get(&ws).is_none() {
+            plan["packages"][&ws] = serde_json::json!([]);
+        }
+    }
+    plan
+}
+
 /// The workspaces that hold a changed file themselves (the longest workspace folder that is a prefix of the file): the ones whose
 /// own Clippy and format the change can break. The others that the plan reaches are dependents, which CI lints.
 pub fn own_workspaces(plan: &Value, files: &[String]) -> std::collections::BTreeSet<String> {
