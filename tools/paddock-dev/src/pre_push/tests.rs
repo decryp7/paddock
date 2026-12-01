@@ -1738,7 +1738,14 @@ mod known_commit {
         git(&["config", "user.email", "t@t"]);
         git(&["config", "user.name", "t"]);
         std::fs::write(r.join("a.txt"), "1\n").unwrap();
-        git(&["add", "a.txt"]);
+        // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy.
+        std::fs::create_dir(r.join("docs")).unwrap();
+        std::fs::write(
+            r.join("docs/repo-graph.toml"),
+            include_str!("../../tests/golden/fixture/docs/repo-graph.toml"),
+        )
+        .unwrap();
+        git(&["add", "a.txt", "docs/repo-graph.toml"]);
         git(&["commit", "-q", "-m", "one"]);
         let one = git(&["rev-parse", "HEAD"]).trim().to_string();
         git(&["update-ref", "refs/remotes/origin/main", &one]);
@@ -4477,8 +4484,12 @@ fn with_overlap(o: super::overlap::Overlap) -> Facts {
 fn overlap_of(ws: &str, names: &[&str]) -> super::overlap::Overlap {
     super::overlap::Overlap::Packages(std::collections::BTreeMap::from([(
         ws.to_string(),
-        names.iter().map(|n| n.to_string()).collect(),
+        crate::plan::Members::Named(names.iter().map(|n| n.to_string()).collect()),
     )]))
+}
+
+fn named(n: &str) -> crate::plan::Members {
+    crate::plan::Members::Named([n.to_string()].into())
 }
 
 fn overlap_rows(planned: &[Planned]) -> Vec<&Planned> {
@@ -4567,8 +4578,8 @@ fn a_push_skips_the_overlap_tests_and_the_row_needs_no_member_gate() {
 #[test]
 fn a_fuzz_workspace_in_both_changes_is_never_an_overlap_target() {
     let by_ws = std::collections::BTreeMap::from([
-        ("crates/paddock-ipc/fuzz".to_string(), ["paddock-ipc-fuzz".to_string()].into()),
-        ("crates".to_string(), ["paddock-ipc".to_string()].into()),
+        ("crates/paddock-ipc/fuzz".to_string(), named("paddock-ipc-fuzz")),
+        ("crates".to_string(), named("paddock-ipc")),
     ]);
     let o = super::overlap::Overlap::Packages(by_ws);
     let planned = plan_gates(&plan(), &change(&["crates/paddock-ipc/src/lib.rs"]), &with_overlap(o));
@@ -4577,7 +4588,7 @@ fn a_fuzz_workspace_in_both_changes_is_never_an_overlap_target() {
     // Only a fuzz workspace in common: nothing the gate tests, so a skip with the reason, never a run.
     let only = super::overlap::Overlap::Packages(std::collections::BTreeMap::from([(
         "crates/paddock-ipc/fuzz".to_string(),
-        ["paddock-ipc-fuzz".to_string()].into(),
+        named("paddock-ipc-fuzz"),
     )]));
     let planned = plan_gates(&plan(), &change(&["crates/paddock-ipc/src/lib.rs"]), &with_overlap(only));
     assert!(
@@ -4585,4 +4596,27 @@ fn a_fuzz_workspace_in_both_changes_is_never_an_overlap_target() {
         "{:?}",
         ids
     );
+}
+
+/// The graph plans `"packages": {}` for a change to a crate's test files only (it narrows by test target), and the push gate used to
+/// read "no Cargo workspace" and skip the format, Clippy and lockfile rows (found in train ap). The plan now names the reached test
+/// targets' packages (`graph.<project>.targetPackages`) and `plan::reached_workspaces` reads them (ER-21). ER-33's control: a plan with
+/// neither still reaches no workspace.
+#[test]
+fn a_crates_test_file_only_change_plans_the_fmt_and_clippy_rows_of_its_workspace() {
+    let files = ["crates/paddock-git/tests/it/reader.rs"];
+    let bare = json!({"conformance": true, "crates": true, "apps": [], "packages": {},
+                      "graph": {"crates": {"narrow": {"phases": ["fmt"]}}}});
+    let blind = plan_gates(&bare, &change(&files), &facts());
+    assert!(
+        !ids(&blind).iter().any(|i| i == "fmt crates"),
+        "control: a plan that names no package reaches no workspace: {:?}",
+        ids(&blind)
+    );
+    let plan = json!({"conformance": true, "crates": true, "apps": [], "packages": {},
+                      "graph": {"crates": {"narrow": {"phases": ["fmt"]}, "targetPackages": {"crates": ["paddock-git"]}}}});
+    let got = ids(&plan_gates(&plan, &change(&files), &facts()));
+    for row in ["fmt crates", "clippy crates", "lockfile crates"] {
+        assert!(got.iter().any(|i| i == row), "{row} missing: {got:?}");
+    }
 }

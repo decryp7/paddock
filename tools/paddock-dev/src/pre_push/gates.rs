@@ -296,12 +296,14 @@ pub fn is_gate_workspace(ws: &str) -> bool {
     !OWN_JOB.iter().any(|s| ws.contains(s))
 }
 
-/// The affected Cargo workspaces, in the planner's order.
+/// The affected Cargo workspaces, in the planner's order: the ones [`crate::plan::reached_workspaces`] names (the one reader of the
+/// plan's package lists, which also names a workspace whose only reached tests are its own test files, ER-21).
 pub fn workspaces(plan: &Value) -> Vec<String> {
-    plan["packages"]
-        .as_object()
-        .map(|o| o.keys().filter(|k| is_gate_workspace(k)).cloned().collect())
-        .unwrap_or_default()
+    crate::plan::reached_workspaces(plan)
+        .names()
+        .filter(|k| is_gate_workspace(k))
+        .cloned()
+        .collect()
 }
 
 /// The workspaces that hold a changed file themselves (the longest workspace folder that is a prefix of the file): the ones whose
@@ -871,18 +873,20 @@ fn overlap_tests(facts: &Facts) -> Vec<Planned> {
                 if let Some(reason) = inactive_app(facts, ws).map(|_| inactive_reason(app_of_workspace(ws).unwrap_or(ws))) {
                     return Planned::Skip { id: format!("overlap-tests {ws}"), reason };
                 }
-                let list = names.iter().cloned().collect::<Vec<_>>();
+                // `All` (the other side reaches the whole workspace and so does this one): no filter, every test of it.
+                let list = names.names().map(|n| n.iter().cloned().collect::<Vec<_>>());
+                let (filter, what) = match &list {
+                    Some(l) => (crate::plan_ci::package_filterset(l), l.join(", ")),
+                    None => (String::new(), format!("the whole {ws} workspace")),
+                };
                 dev_run(
                     facts,
                     tests_gate(
                         format!("overlap-tests {ws}"),
                         ws,
                         facts,
-                        &crate::plan_ci::package_filterset(&list),
-                        format!(
-                            "a test of {} fails on the sync tip (the member merged with main): fix it on the member, then re-sync",
-                            list.join(", ")
-                        ),
+                        &filter,
+                        format!("a test of {what} fails on the sync tip (the member merged with main): fix it on the member, then re-sync"),
                     ),
                 )
             })
@@ -902,7 +906,7 @@ fn overlap_tests(facts: &Facts) -> Vec<Planned> {
 fn member_tests(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     // The reach cannot be read (the plan has no per-workspace package list): nothing is known about what to test, which is
     // "not measured" and never a pass or a skip (ER-33).
-    if !plan["packages"].is_object() {
+    if !crate::plan::reached_workspaces(plan).listed {
         return vec![Planned::NotMeasured {
             id: "tests".into(),
             reason: "the planner gave no per-workspace package list, so the packages the change reaches are unknown".into(),

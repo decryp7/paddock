@@ -1182,16 +1182,6 @@
    "hash": "5d81b8a92e9a785c"
   },
   {
-   "file": "crates/paddock-watch/tests/it/native.rs",
-   "line": 28,
-   "hash": "7da214ff96c1146d"
-  },
-  {
-   "file": "crates/paddock-watch/tests/it/native.rs",
-   "line": 35,
-   "hash": "7da214ff96c1146d"
-  },
-  {
    "file": "crates/paddock-window/src/tauri/tests.rs",
    "line": 1516,
    "hash": "7da214ff96c1146d"

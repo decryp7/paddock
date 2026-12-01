@@ -9,7 +9,6 @@
  "icons": true,
  "ciImage": true,
  "paddockDev": true,
- "docs": false,
  "apps": [
   "x",
   "y",
@@ -31,7 +30,6 @@
  },
  "packages": {},
  "cargoOnly": [],
- "gradePackages": {},
  "why": {
   "app:x": [
    "everything (no base)"
@@ -49,8 +47,7 @@
    "everything (no base)"
   ],
   "conformance": [
-   "everything (no base)",
-   "conformance always runs"
+   "everything (no base)"
   ],
   "crates": [
    "everything (no base)"
@@ -70,5 +67,9 @@
   "ui": [
    "everything (no base)"
   ]
- }
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
+ "gradePackages": {}
 }

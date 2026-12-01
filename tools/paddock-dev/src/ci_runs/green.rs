@@ -257,13 +257,13 @@ impl Touched {
         };
         // `gradePackages`: the changed packages without the crates whose only change is manifest metadata (cargo ignores it); a plan
         // without it (an older recording) is read as `packages`.
-        let packages = plan
-            .get("gradePackages")
-            .filter(|v| v.is_object())
-            .unwrap_or(&plan["packages"])
-            .as_object()
-            .map(|o| o.iter().map(|(w, l)| (w.clone(), strings(l))).collect())
-            .unwrap_or_default();
+        let packages = match plan.get("gradePackages").filter(|v| v.is_object()) {
+            Some(grade) => grade
+                .as_object()
+                .map(|o| o.iter().map(|(w, l)| (w.clone(), strings(l))).collect())
+                .unwrap_or_default(),
+            None => crate::plan::recorded_packages(plan).unwrap_or_default(),
+        };
         Touched {
             flags,
             apps: strings(&plan["apps"]),
@@ -1010,7 +1010,7 @@ pub fn diff_covers(root: &std::path::Path, from: &str, base: &str, head: &str) -
 /// What the commits `base..head` touched: the plan of that range. `None` when it cannot be planned (a commit that is not in this
 /// clone), which makes a FLAKY test not measured, never untouched.
 pub fn plan_touched_range(root: &std::path::Path, base: &str, head: &str) -> Option<Touched> {
-    use crate::plan::{Request, plan_with_graph};
+    use crate::plan::{Request, planned_with_graph};
     let history = paddock_repo_graph::GitHistory::new(root, std::time::Duration::from_secs(120));
     let req = Request {
         files: Vec::new(),
@@ -1020,7 +1020,7 @@ pub fn plan_touched_range(root: &std::path::Path, base: &str, head: &str) -> Opt
         base: Some(base.to_string()),
         head: head.to_string(),
     };
-    plan_with_graph(root, &history, &req)
+    planned_with_graph(root, &history, &req)
         .ok()
         .map(|(graph, plan)| Touched::from_plan(&plan).with_graph(&graph))
 }

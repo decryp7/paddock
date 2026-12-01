@@ -11,7 +11,6 @@
   "icons": false,
   "ciImage": false,
   "paddockDev": false,
-  "docs": true,
   "apps": [
    "x",
    "y",
@@ -26,7 +25,6 @@
     "ui"
    ],
    "z": [
-    "rust",
     "ui"
    ]
   },
@@ -40,21 +38,16 @@
    ]
   },
   "cargoOnly": [
+   "app:x",
+   "app:y",
+   "app:z",
    "crates"
   ],
-  "gradePackages": {
-   "apps/x/app/src-tauri": [
-    "x"
-   ],
-   "crates": [
-    "fx-a",
-    "fx-b"
-   ]
-  },
   "why": {
    "app:x": [
-    "cargo apps/x/app/src-tauri reaches crates/a",
-    "lock apps/x/app"
+    "cargo apps/x/app/src-tauri",
+    "input npm-lock (package-lock.json): the packages of apps/x/app changed",
+    "nextest:x::bin/x (depends crate:apps/x/app/src-tauri)"
    ],
    "app:y": [
     "npm apps/y/app"
@@ -63,21 +56,35 @@
     "npm apps/z/app/src-tauri"
    ],
    "c99": [
-    "C99 reads crates/a/src/lib.rs",
-    "C99 reads crates/a/src/removed.rs"
-   ],
-   "conformance": [
-    "conformance always runs"
+    "input c99-reads (crates/a/src/lib.rs)",
+    "input c99-reads (crates/a/src/removed.rs)"
    ],
    "crates": [
-    "cargo crates/b reaches crates/a",
+    "cargo crates/b",
     "crates/a/src/lib.rs",
-    "crates/a/src/removed.rs"
+    "crates/a/src/removed.rs",
+    "nextest:fx-a (depends crate:crates/a)",
+    "nextest:fx-b (depends crate:crates/b)"
+   ],
+   "docs": [
+    "docs/readme.md"
    ],
    "ui": [
-    "lock ui",
-    "ui cause-codes.spec.ts scans crates/a/src/lib.rs",
-    "ui cause-codes.spec.ts scans crates/a/src/removed.rs"
+    "input cause-code-scan (crates/a/src/lib.rs)",
+    "input cause-code-scan (crates/a/src/removed.rs)",
+    "input npm-lock (package-lock.json): the packages of ui changed"
+   ]
+  },
+  "graph": {},
+  "planner": "graph",
+  "docs": true,
+  "gradePackages": {
+   "apps/x/app/src-tauri": [
+    "x"
+   ],
+   "crates": [
+    "fx-a",
+    "fx-b"
    ]
   }
  },

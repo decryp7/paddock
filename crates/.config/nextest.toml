@@ -9,6 +9,12 @@
 # judged on the browser's run state (ADR 0031); the group keeps them from competing with each other.
 [test-groups]
 real-browser = { max-threads = 1 }
+# paddock-watch's real-OS smoke tests (tests/it/native.rs, ADR 0127): the class `os_watch_` by the test function's name. They wait on
+# the OS's own event delivery (FSEvents on macOS), which one saturated daemon delays for every client, so they take turns instead of
+# competing with each other and with a loaded host's other jobs. A push or member run reaches them only when its plan reaches
+# paddock-watch's test target (a change to the adapter, to a package it depends on or to the `notify` lock entry); a full run and the
+# nightly (every OS) run them.
+os-watch = { max-threads = 1 }
 
 # Class build (crates/paddock-testkit/src/build_cost.rs): a test that starts a compiler or a `cargo build` has the name prefix `build_`.
 # `paddock_testkit::build_cost::charge` fails a test of another name under nextest, and tools/paddock-dev/tests/it/build_cost.rs checks the
@@ -30,6 +36,12 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = 'package(paddock-chromium) & binary(it) & test(/^real_browser::/)'
 test-group = 'real-browser'
 slow-timeout = { period = "30s", terminate-after = 6 }
+
+# The class `os_watch_`: one at a time (the group above). No `slow-timeout` of its own: the hang guard of the tests is 30 s per test
+# (`GUARD` in the test), under the profile's stop, so nothing is raised (ER-12).
+[[profile.default.overrides]]
+filter = "test(/(^|::)os_watch_[^:]*$/)"
+test-group = "os-watch"
 
 [profile.default]
 # One test per core but one (rules.md 13), so a full run leaves the machine usable.

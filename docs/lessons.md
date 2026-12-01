@@ -4766,6 +4766,35 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class.** A test that asserts what a child produced inside a short run timeout. `a_hung_program_and_its_grandchild_are_ended_at_the_timeout` (1.5 s,
   needs the child's pid line) has the same shape and has not failed yet.
 
+## File-watcher tests assert the product promise on one real-OS smoke test, not one event within a time (2026-11-30, feat/watcher-tests-c, ER-12, ER-21, ER-28, ER-33)
+- **What happened.** The class of the 2026-11-21 lesson came back three more times (run 9011 on 2026-11-25, run 9539 and train ap's member gate on 2026-11-30) **after** the probe of
+  `4dd73bcd6` had proven the stream live: a later change was still not reported for 30 s, so the fix that waited out a slow start did not cover a change lost on a live stream.
+  Five instances in all (docs/adr/0127-a-file-watcher-test-asserts-what-the-watch-promises-the-logic-on-the-fake-source-the-os-watch-in-one-smoke-test-per-os-in-a-quiet-lane.md); the retry kept each run red under flaky-as-failure.
+- **Cause (not told apart, ER-28).** fseventsd delayed the event past 30 s, or FSEvents dropped it and notify 8.2 discarded the ancestor-path drop notice (notify issue 1018). Neither can be
+  made on purpose without loading the user's Mac (ER-14); the fix does not need them told apart: a test that does not depend on one event passes under both while the stream stays alive.
+- **Fix (user, 2026-11-30, in chat; D1 option C, D2, D3).** The packs real-folder test is deleted (its logic stays covered by `reload::the_watcher_thread_applies_a_change_a_break_and_a_delete_without_a_restart`
+  on `FakeSource`). The paddock-watch test is split into two `os_watch_` smoke tests that rewrite the path under test every 250 ms until the action sees it and fail only after 30 s
+  with nothing reported, naming fseventsd's CPU, memory and uptime; the recursive one pre-creates the sub-folder and rewrites only the file inside it, so a root event cannot pass it. The
+  group `os-watch` (one thread) is in `crates/.config/nextest.toml`; the planner already reaches the test target through the graph (a change to `native.rs`, a dependency of the package or the
+  `notify` lock entry), and a full run and the nightly run it on every OS. The rule is rule 103 in docs/rules.md.
+- **Controls (ER-33).** A source that never reports fails the wait at its guard and names what it waited for; the daemon-state reader says "not measured" when fseventsd is not in the listing.
+- **Class (ER-21).** "A test of an OS notification assumes it is prompt and lossless" (2026-11-21), five instances; the redesign is the ADR's, this is its first half (notify 9 for the drop notice
+  is a separate branch, the fseventsd research a separate note).
+
+## Two readers of one question: what a change reaches was answered by the rule tables and by the graph (2026-11-30, refactor/delete-rule-planner, ER-21, ER-22, decisions 161, 173, 178)
+- **What happened.** `plan.rs` held rule tables (`affected()`, `GLOBAL`, `OWNERS`, `DOC_INPUTS`, the `.gitea` readers) and the repository graph (ADR 0117) answered the same
+  question. Readers of a plan went to one or the other until decision 178 made `plan::planned` the one entry; `--compare` and `--replay` and a `[planner] mode` switch kept
+  the tables alive beside it.
+- **Instances of the class (ER-21).** Decision 161 (the plain `./dev plan --files` answered `ui: false` from the tables for a declared input the plan job marked); decision 173
+  (a workflow, action or CI script edit was graded "alters every test" by one reader and "alters none" by the other, so train al's two paddock-proc flakes blocked a landing);
+  decision 178 (the grade fields `docs`, `gradePackages` and `packageGraded` existed only in the tables until the graph learned them); and the edited-job fail-open of the same class (named in decision 178's brief). Each fix made one reader agree with the other for one more reason.
+- **Fix (user decision 178, 2026-11-30, step c).** One planner. `plan::planned` is the one entry; the rule tables, `plan_for`, `PlannerMode::Rules` and `[planner] mode`,
+  `plan --compare` and `--replay`, `repo_model::compare_targets` and `repo_model/replay.rs`, the rules fallback of `plan --ci` and the parity goldens are deleted. The shared
+  rules both readers called (a manifest edited in its metadata tables only, a lockfile's changed packages, `repo_model/grade.rs`) stay with their own tests. When the model
+  cannot be built, `--ci` plans everything (`plan_graph::whole`) and says why in a `::notice::` line. The D12 gate (five clean nightlies before the tables go) is retired with them.
+- **Rule.** A question the planner answers has one reader. A second answer to it (a table, a script, a "compare" mode kept for safety) is not kept beside the first: it is
+  deleted when the first is proven, and the proof is a golden of the one answer, not a comparison of two.
+
 ## The fleet layout file was not in the host runners' sparse checkout: every Windows and macOS job ran on every core (2026-11-30, fix/fleet-layout-host-root, ER-33, ER-48, ER-27)
 
 - **What happened.** Train ao made `docs/ci-fleet.toml` the one source of the runner layout (decision 175). The `build-jobs` step on the Windows and
@@ -4783,6 +4812,35 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class (ER-21).** A guard that cannot confirm itself must fail closed (ER-33): the second oversubscription of a host after runs 8335 and 8359, and the
   same shape as any "not held" warning left in a CI step. The Linux shell route (`conformance/ci/build-jobs.sh`, used when the tool cannot run:
   tag and release runs) still warns and leaves the cores unset; it has no layout without the tool.
+
+## C186 read a CI host's generated `.cargo/ci.toml`: the check walked the file system, not what git tracks (nightly 9555, 2026-12-01, fix/c186-tracked-files, ER-62, ER-22)
+
+- **What happened.** Nightly 9555 (main at 51f3f1bd4) is the first nightly with C186 (9523 predates it). On both host runners (macOS, Windows) its live test
+  failed with one finding: `tools/paddock-dev/.cargo/ci.toml` line 3. `ci build-folder` writes that file into a host job's kept checkout (git-ignored) with
+  `build.target-dir` set to the job's kept build folder, a path on that machine's disk. A Linux container writes only the path remap, which names no machine, so the
+  Linux legs were green.
+- **Cause.** `Tree::files()` is a file-system walk (it skips `node_modules`, `target` and the like, not what `.gitignore` names), so a check that judges the repository also
+  judged what a machine adds to its checkout. C173 already read git's list through a private `tracked()`.
+- **Fix.** The one reader is `Ctx::tracked_files` (C173's code moved there); C186 uses it, and a git that cannot list is a not-measured error. Test: an ignored and an
+  untracked file naming a machine are not found, the same text in a tracked file is.
+- **Class (ER-21).** A check that judges the repository reads the walk. The other checks that read `ctx.files()`: C39, C53 and its liveness, C120, C123, C131, C139,
+  C141, C145, C154, C174, C175, C176, C177, C178, C179, C180, C181, C182, C184. None is changed here; each is exposed only where a host checkout holds an ignored file
+  its patterns reach (a `.cargo/ci.toml`, a machine-written config).
+
+## Readers took the graph plan's empty `packages` for "no Cargo workspace": the push gate's rows, then the overlap row (2026-11-30, fix/one-workspace-accessor, ER-21, ER-33, ER-44)
+
+- **What happened.** For a change to a crate's test files only, the graph plan says `crates: true` and narrows by test target (`graph.crates`), and its
+  `packages` is `{}`. Instance 1 (6909d89ac): `pre_push::gates::workspaces()` read `{}` as "no workspace" and skipped the fmt, Clippy and lockfile rows;
+  `gates::with_changed_workspaces` patched the one place the push gate plans. Instance 2: `pre_push/overlap.rs` read `plan["packages"]` as it stood, so a
+  member that edited only a crate's tests while main changed that crate's code got an empty overlap and the `overlap-tests` row skipped those packages.
+  Applying the first patch there would not have helped: its `[]` means "narrows nothing", and `of_plans` intersected it to empty.
+- **Cause.** One field meant two things (the packages whose code changed, and the workspaces the plan reaches), and every reader re-derived the second.
+- **Fix.** `plan::reached_workspaces(plan)` is the one reader of the plan's package lists: per workspace `Members::All` or `Members::Named(set)` (an
+  enum, so "all" and "none" cannot be confused), from `packages`, `all`, `packageGraded`/`gradePackages` and the new `graph.<project>.targetPackages` (the
+  packages of the reached test targets, written by `plan_graph::plan`). The push gate (`gates::workspaces`, `Facts::reached`), `plan_ci::package_filter`,
+  `plan_cmd`, the overlap (`Members::intersect`) and `green.rs` (older recordings, `recorded_packages`) use it; `with_changed_workspaces` is deleted.
+  `plan::tests::no_source_file_reads_the_plans_packages_outside_the_accessor` (a member audit) fails on a `plan["packages"]` read anywhere else, with a positive control.
+- **Rule.** The reach of a plan has one reader; a new reader of the plan's package lists calls it.
 
 ## Tool-cache holds of killed runs piled up: a hold ends by its run's identity, not by age (ER-51, 2026-11-30)
 `~/.paddock-dev/held` had 588 hard links back to 2026-11-25 (511 `paddock-dev-*`, 42 `throttle-*`, 35 of the retired `heavy-*` name), so

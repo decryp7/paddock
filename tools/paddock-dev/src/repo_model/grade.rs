@@ -1,7 +1,6 @@
 //! The Cargo readers of the FLAKY grade (user decisions 95 and 173; ER-12): what a changed manifest or lockfile can alter, read from
 //! its two texts with the TOML parser (ER-42) and handed to the model as [`Grade`] (`paddock_repo_graph::model::reach_graded`), so the
-//! graph says which reasons alter a test and for which packages. One definition for the readers (ER-22): the rule tables' own
-//! `lock_changed_crates` and manifest rule call these.
+//! graph says which reasons alter a test and for which packages.
 
 use crate::plan::RepoGraph;
 use paddock_repo_graph::model::inputs::Inputs;
@@ -70,160 +69,106 @@ pub fn grade_reader<'a>(graph: &'a RepoGraph, inputs: &'a Inputs, text: &'a dyn 
     }
 }
 
-/// How the graph's answer for one grade field stands against the rule tables' (decision 178 (a)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Relation {
-    /// The same answer.
-    Same,
-    /// The graph grades at least as much: more packages touched, fewer projects narrowed to packages, docs run when the rule tables
-    /// ran none. The safe direction (ER-33: unknown means touched).
-    Wider,
-    /// The graph grades less than the rule tables did: a FLAKY test they blocked on would not block. A defect until it is analysed.
-    Narrower,
-}
-
-impl Relation {
-    /// The word in the golden.
-    pub fn name(self) -> &'static str {
-        match self {
-            Relation::Same => "same",
-            Relation::Wider => "wider",
-            Relation::Narrower => "narrower",
-        }
-    }
-}
-
-/// The relation of each grade field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Parity {
-    /// `gradePackages`.
-    pub grade_packages: Relation,
-    /// `packageGraded`.
-    pub package_graded: Relation,
-    /// `docs`.
-    pub docs: Relation,
-}
-
-impl Parity {
-    /// Every field has the same answer.
-    pub fn same(&self) -> bool {
-        self.worst() == Relation::Same && self.docs == Relation::Same
-    }
-
-    /// The most worrying relation of the two grade fields. `docs` is a presentation flag (the summary's "Docs only" line), not part
-    /// of the grade: it has its own relation and never counts here.
-    pub fn worst(&self) -> Relation {
-        self.grade_packages.max(self.package_graded)
-    }
-}
-
-fn pairs(v: &serde_json::Value) -> BTreeSet<(String, String)> {
-    v.as_object()
-        .into_iter()
-        .flatten()
-        .flat_map(|(ws, names)| {
-            names
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(serde_json::Value::as_str)
-                .map(|n| (ws.clone(), n.to_string()))
-        })
-        .collect()
-}
-
-fn ids(v: &serde_json::Value) -> BTreeSet<String> {
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-        .map(str::to_string)
-        .collect()
-}
-
-/// The projects the graph grades by package that the rule tables reached for a reason that alters tests and did not narrow: the
-/// graph reads fewer tests there. One the rule tables did not reach at all is the graph reaching more (wider: it was untouched
-/// before), and one they narrowed by Cargo reasons alone (`cargoOnly`) is graded by package there too.
-pub fn narrower_graded(rules: &serde_json::Value, graph: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
-    let null = serde_json::Value::Null;
-    let (r, g) = (ids(&rules["packageGraded"]), ids(graph.get("packageGraded").unwrap_or(&null)));
-    let cargo_only = ids(&rules["cargoOnly"]);
-    g.difference(&r)
-        .filter(|p| rules["why"].as_object().is_none_or(|w| w.contains_key(*p)) && !cargo_only.contains(*p))
-        .cloned()
-        .collect()
-}
-
-/// The graph's `gradePackages`, `packageGraded` and `docs` ([`crate::plan_graph::grade_fields`]) against the rule tables' plan.
-pub fn parity(rules: &serde_json::Value, graph: &serde_json::Map<String, serde_json::Value>) -> Parity {
-    let null = serde_json::Value::Null;
-    let (r, g) = (pairs(&rules["gradePackages"]), pairs(graph.get("gradePackages").unwrap_or(&null)));
-    let grade_packages = match (r == g, g.is_superset(&r)) {
-        (true, _) => Relation::Same,
-        (_, true) => Relation::Wider,
-        _ => Relation::Narrower,
-    };
-    let package_graded = if ids(&rules["packageGraded"]) == ids(graph.get("packageGraded").unwrap_or(&null)) {
-        Relation::Same
-    } else if !narrower_graded(rules, graph).is_empty() {
-        Relation::Narrower
-    } else {
-        Relation::Wider
-    };
-    let docs = match (
-        rules["docs"].as_bool().unwrap_or(false),
-        graph.get("docs").and_then(|d| d.as_bool()).unwrap_or(false),
-    ) {
-        (a, b) if a == b => Relation::Same,
-        (false, true) => Relation::Wider,
-        _ => Relation::Narrower,
-    };
-    Parity {
-        grade_packages,
-        package_graded,
-        docs,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use paddock_repo_graph::{Graph, Node};
+    use std::collections::BTreeMap;
 
-    fn graph(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
-        v.as_object().cloned().unwrap()
+    fn node(name: &str, deps: &[&str]) -> Node {
+        Node {
+            name: name.into(),
+            workspace: "crates".into(),
+            deps: deps.iter().map(|d| d.to_string()).collect(),
+        }
+    }
+
+    /// Three crates in the workspace `crates`: `paddock-kit` and `paddock-k` use `paddock-core`.
+    fn sample() -> RepoGraph {
+        let mut cargo = Graph::new();
+        cargo.insert("crates/core", node("paddock-core", &[]));
+        cargo.insert("crates/ui-kit", node("paddock-kit", &["crates/core"]));
+        cargo.insert("crates/kit", node("paddock-k", &["crates/core"]));
+        RepoGraph {
+            cargo,
+            configs: BTreeMap::new(),
+            ..Default::default()
+        }
+    }
+
+    /// A `crates/Cargo.lock` of the sample graph: paddock-core uses `serde`; paddock-kit and paddock-k use paddock-core and `log`.
+    fn sample_lock(serde: &str, log: &str) -> String {
+        format!(
+            "version = 4\n\
+             [[package]]\nname = \"paddock-core\"\nversion = \"0.1.0\"\ndependencies = [\"serde\"]\n\
+             [[package]]\nname = \"paddock-kit\"\nversion = \"0.1.0\"\ndependencies = [\"log\", \"paddock-core\"]\n\
+             [[package]]\nname = \"paddock-k\"\nversion = \"0.1.0\"\ndependencies = [\"paddock-core\"]\n\
+             [[package]]\nname = \"serde\"\nversion = \"{serde}\"\nsource = \"s\"\nchecksum = \"s{serde}\"\n\
+             [[package]]\nname = \"log\"\nversion = \"{log}\"\nsource = \"s\"\nchecksum = \"l{log}\"\n"
+        )
+    }
+
+    fn lock(before: Option<String>, after: Option<String>) -> Option<Vec<String>> {
+        lock_packages("crates/Cargo.lock", before.as_deref(), after.as_deref(), &sample()).map(|s| s.into_iter().collect())
     }
 
     #[test]
-    fn parity_names_each_field_and_the_narrower_direction_is_the_worst() {
-        let rules = json!({"gradePackages": {"crates": ["a", "b"]}, "packageGraded": ["crates", "conformance"], "docs": false});
-        let same = graph(json!({"gradePackages": {"crates": ["b", "a"]}, "packageGraded": ["conformance", "crates"], "docs": false}));
-        assert!(parity(&rules, &same).same());
-        // The graph touches more packages, grades fewer projects, runs docs the rule tables did not: all wider.
-        let wider = graph(json!({"gradePackages": {"crates": ["a", "b", "c"]}, "packageGraded": ["crates"], "docs": true}));
-        let p = parity(&rules, &wider);
+    fn a_lockfile_names_the_crates_whose_resolved_dependencies_changed() {
+        // log moves: paddock-kit uses it, paddock-core and paddock-k do not.
         assert_eq!(
-            (p.grade_packages, p.package_graded, p.docs),
-            (Relation::Wider, Relation::Wider, Relation::Wider)
+            lock(Some(sample_lock("1", "1")), Some(sample_lock("1", "2"))),
+            Some(vec!["crates/ui-kit".to_string()])
         );
-        assert_eq!(p.worst(), Relation::Wider);
-        // Narrower: fewer packages, a project graded that the rule tables reached and did not grade, docs missed.
-        let narrower = graph(json!({"gradePackages": {"crates": ["a"]}, "packageGraded": ["crates", "ui"], "docs": false}));
-        let reached = json!({"gradePackages": {"crates": ["a", "b"]}, "packageGraded": ["crates"], "docs": false, "why": {"crates": ["x"], "ui": ["y"]}});
-        let p = parity(&reached, &narrower);
-        assert_eq!((p.grade_packages, p.package_graded), (Relation::Narrower, Relation::Narrower));
-        // Control: the same extra project is wider when the rule tables never reached it (it was untouched, so the graph reads more).
-        let unreached = json!({"gradePackages": {"crates": ["a"]}, "packageGraded": ["crates"], "docs": false, "why": {"crates": ["x"]}});
-        assert_eq!(parity(&unreached, &narrower).package_graded, Relation::Wider);
-        let missed = parity(&json!({"docs": true}), &graph(json!({"docs": false})));
-        assert_eq!(missed.docs, Relation::Narrower);
-        // An absent `packageGraded` is the empty set on both sides.
-        assert!(
-            parity(
-                &json!({"gradePackages": {}, "docs": false}),
-                &graph(json!({"gradePackages": {}, "docs": false}))
-            )
-            .same()
+        // serde moves: paddock-core uses it, and paddock-k and paddock-kit use paddock-core.
+        assert_eq!(
+            lock(Some(sample_lock("1", "1")), Some(sample_lock("2", "1"))),
+            Some(vec![
+                "crates/core".to_string(),
+                "crates/kit".to_string(),
+                "crates/ui-kit".to_string()
+            ])
         );
+        // Only a registry entry nobody uses moved: no package.
+        let extra = format!(
+            "{}[[package]]\nname = \"unused\"\nversion = \"1\"\nsource = \"s\"\nchecksum = \"u\"\n",
+            sample_lock("1", "1")
+        );
+        assert_eq!(lock(Some(sample_lock("1", "1")), Some(extra)), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_lockfile_that_cannot_be_read_names_no_packages_and_so_alters_everything() {
+        // Fail closed (ER-33): no text on one side, an unreadable text, or a changed package that is no crate of the graph.
+        for (b, a) in [
+            (None, Some(sample_lock("1", "1"))),
+            (Some(sample_lock("1", "1")), Some("not toml [".to_string())),
+            (
+                Some(sample_lock("1", "1")),
+                Some(sample_lock("1", "1") + "[[package]]\nname = \"ghost\"\nversion = \"1\"\n"),
+            ),
+        ] {
+            assert_eq!(lock(b, a), None);
+        }
+    }
+
+    const MANIFEST: &str = "[package]\nname = \"paddock-core\"\n[dependencies]\na = \"1\"\n";
+
+    #[test]
+    fn a_manifest_edit_that_changes_only_metadata_alters_no_test() {
+        // Train aa's `test-reads = []` declarations (ER-12, ER-21).
+        let with_meta = format!("{MANIFEST}[package.metadata.paddock]\ntest-reads = []\n");
+        assert!(manifest_metadata_only((Some(MANIFEST.to_string()), Some(with_meta))));
+        // Controls (ER-33): a dependency edit, a metadata edit next to one, an unparsable side and a missing side all alter.
+        let bumped = MANIFEST.replace("\"1\"", "\"2\"");
+        assert!(!manifest_metadata_only((Some(MANIFEST.to_string()), Some(bumped.clone()))));
+        assert!(!manifest_metadata_only((
+            Some(MANIFEST.to_string()),
+            Some(format!("{bumped}[package.metadata.x]\ny = 1\n"))
+        )));
+        assert!(!manifest_metadata_only((
+            Some(MANIFEST.to_string()),
+            Some("[package\nname =".to_string())
+        )));
+        assert!(!manifest_metadata_only((Some(MANIFEST.to_string()), None)));
     }
 }

@@ -25,15 +25,11 @@
 #            release_gate_phases (the contract phases a check of a release job runs beside the smoke set), plumbing_files (the CI
 #            files whose change cannot alter a test: the FLAKY grade reads packages for them), and the sub-table
 #            [ci.jobs] (per ci.yml job, the projects it runs for by choice; see its own comment below)
-# [planner]  mode (graph | rules; no table: graph), reason (required for rules), lint_phases (the contract phases a test-only change
-#            keeps): which planner decides `./dev plan --ci`. The
-#            graph decides from the landing of ADR 0117's wiring (the user, 2026-11-23); `rules` is the emergency switch back to the
-#            rule tables, a commit that states its reason here. `--compare` and `--replay` read both whatever this says.
+# [planner]  lint_phases (the contract phases a test-only change keeps). There is one planner, the repository graph (user decision 178,
+#            2026-11-30): the rule tables and the `mode` switch are deleted.
 version = 1
 
 [planner]
-mode = "graph"
-reason = "ADR 0117: the repository graph decides CI plans from landing (the user's decision of 2026-11-23)"
 # The contract phases that lint and format a project: a test-only change keeps them beside its affected tests.
 lint_phases = ["fmt", "lint"]
 
