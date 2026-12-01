@@ -1,22 +1,24 @@
 //! Real-time (and file) ETW sessions, Windows 8+, as Debrief's profilers start them.
 //!
-//! A [`Session`] is one system-logger session (kernel events allowed) named `<prefix><debrief pid>-<target>-<n>`, with
+//! A [`Session`] is one system-logger session (kernel events allowed) named `<prefix><debrief pid>-s<its start, µs>-<target>-<n>`, with
 //! the kernel flags of a [`KernelSpec`] (stack walks on the classic events it lists) and providers enabled for one
 //! process ([`Provider`]). [`consume`] reads its events on the calling thread until it stops. Sessions are always
 //! stopped (stop, drop, unwinding); sessions left by a crashed Debrief are found by their prefix and stopped
 //! ([`stop_orphans`]).
 
 use crate::kernel::{guids, opcodes};
-use crate::orphan::{is_orphan, owner_after_open_failed, Owner};
+use crate::orphan::{is_orphan, owner_after_open_failed, session_name_for, Owner};
 use crate::sys::{self, wide, Source};
 use crate::{win32_error, EtwError, RawEvent};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use windows::core::{GUID, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, WAIT_OBJECT_0};
 use windows::Win32::System::Diagnostics::Etw::*;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
 
 /// Room for the logger and file names after the properties.
 const NAME_CHARS: usize = 1024;
@@ -201,7 +203,7 @@ pub fn stop_orphans(prefix: &str) {
     }
     for b in bufs.iter().take(count as usize) {
         let name = b.logger_name();
-        if is_orphan(prefix, &name, owner_of) {
+        if is_orphan(prefix, &name, owner_of, process_start_micros) {
             stop_by_name(&name);
         }
     }
@@ -209,12 +211,28 @@ pub fn stop_orphans(prefix: &str) {
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// A unique session name: `<prefix><debrief pid>-<target>-<n>`.
+/// When process `pid` started, in microseconds (its creation time as the OS keeps it: the same value on every read), or `None`
+/// when the process cannot be looked at.
+pub fn process_start_micros(pid: u32) -> Option<u64> {
+    // SAFETY: the handle is closed below; the FILETIMEs are plain out values.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut created, mut a, mut b, mut c) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let got = GetProcessTimes(h, &mut created, &mut a, &mut b, &mut c).is_ok();
+        let _ = CloseHandle(h);
+        got.then(|| ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)) / 10)
+    }
+}
+
+/// A unique session name: `<prefix><debrief pid>-s<its start, µs>-<target>-<n>` (no `-s` part when the start cannot be read).
 pub fn session_name(prefix: &str, target: u32) -> String {
-    format!(
-        "{prefix}{}-{target}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
+    let pid = std::process::id();
+    session_name_for(
+        prefix,
+        pid,
+        process_start_micros(pid),
+        target,
+        COUNTER.fetch_add(1, Ordering::Relaxed),
     )
 }
 
@@ -410,20 +428,24 @@ mod tests {
     #[test]
     fn orphans_are_sessions_of_debriefs_seen_gone_only() {
         let me = std::process::id();
-        assert!(is_orphan(PREFIX, "Debrief-test-999999-5-1", |_| Owner::Gone));
-        assert!(!is_orphan(PREFIX, "Debrief-test-999999-5-1", |_| Owner::Running));
+        assert!(is_orphan(PREFIX, "Debrief-test-999999-5-1", |_| Owner::Gone, |_| None));
+        assert!(!is_orphan(PREFIX, "Debrief-test-999999-5-1", |_| Owner::Running, |_| None));
         assert!(
-            !is_orphan(PREFIX, "Debrief-test-999999-5-1", |_| Owner::Unknown),
+            !is_orphan(PREFIX, "Debrief-test-999999-5-1", |_| Owner::Unknown, |_| None),
             "a refused look keeps the session"
         );
         assert!(
-            !is_orphan(PREFIX, &format!("Debrief-test-{me}-5-1"), |_| Owner::Gone),
+            !is_orphan(PREFIX, &format!("Debrief-test-{me}-5-1"), |_| Owner::Gone, |_| None),
             "our own sessions"
         );
-        assert!(!is_orphan(PREFIX, "NT Kernel Logger", |_| Owner::Gone));
-        assert!(!is_orphan(PREFIX, "Debrief-test-x-5-1", |_| Owner::Gone));
+        assert!(!is_orphan(PREFIX, "NT Kernel Logger", |_| Owner::Gone, |_| None));
+        assert!(!is_orphan(PREFIX, "Debrief-test-x-5-1", |_| Owner::Gone, |_| None));
         let a = session_name(PREFIX, 7);
-        assert!(a.starts_with(&format!("{PREFIX}{me}-7-")) && a != session_name(PREFIX, 7));
+        assert!(a.starts_with(&format!("{PREFIX}{me}-s")) && a.contains("-7-") && a != session_name(PREFIX, 7));
+        let own_start = process_start_micros(me).expect("this process can be looked at");
+        assert_eq!(process_start_micros(me), Some(own_start), "the start reads the same every time");
+        assert!(a.contains(&format!("-s{own_start}-7-")));
+        assert_eq!(process_start_micros(u32::MAX - 1), None);
     }
 
     /// Windows controls for the look at a session's owner: this process runs, a pid nobody holds is gone, and the System
