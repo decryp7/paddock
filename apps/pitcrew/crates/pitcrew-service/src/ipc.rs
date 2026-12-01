@@ -166,13 +166,103 @@ async fn subscribed<S: AsyncRead + AsyncWrite + Unpin + Send>(stream: S, tx: Sen
 
 /// Accepts connections until the runtime shuts down.
 pub async fn serve(tx: Sender<Msg>, socket_dir: std::path::PathBuf) -> Result<(), String> {
-    serve_gated(tx, socket_dir, Gate::default()).await
+    serve_gated(tx, socket_dir, Gate::default(), SpareSlot::default()).await
 }
 
-/// [`serve`] with the act gate `gate` (test only; none in a shipped build).
-pub(crate) async fn serve_gated(tx: Sender<Msg>, socket_dir: std::path::PathBuf, gate: Gate) -> Result<(), String> {
+/// [`serve`] with the act gate `gate` (test only; none in a shipped build) and the slot `spare` that receives the listening pipe
+/// instance when the server ends on an error.
+pub(crate) async fn serve_gated(tx: Sender<Msg>, socket_dir: std::path::PathBuf, gate: Gate, spare: SpareSlot) -> Result<(), String> {
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    platform::serve(tx, socket_dir, permits, gate).await
+    platform::serve(tx, socket_dir, permits, gate, spare).await
+}
+
+/// Where the server leaves its listening pipe instance when it ends on an error, so the owner of the server keeps it until the
+/// supervisor has finished (on Windows the pipe is the only lock: an instance dropped while a job drains frees the name to another
+/// service). The owner (`Host`) holds the slot and empties it after the supervisor has joined. Unix keeps its lock in a file, so
+/// nothing is put here.
+#[derive(Clone, Default)]
+pub(crate) struct SpareSlot(Arc<std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>>);
+
+impl SpareSlot {
+    /// Keeps `spare` until [`SpareSlot::release`].
+    #[cfg(any(windows, test))]
+    pub(crate) fn keep(&self, spare: Box<dyn std::any::Any + Send>) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(spare);
+    }
+
+    /// Whether something is kept.
+    #[cfg(test)]
+    pub(crate) fn is_kept(&self) -> bool {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
+    }
+
+    /// Lets go of what is kept.
+    pub(crate) fn release(&self) {
+        drop(self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+    }
+}
+
+/// One listening instance of a pipe as the accept loop sees it (the real pipe's on Windows, a test's elsewhere).
+#[cfg(any(windows, test))]
+pub(crate) trait Instance: Send + Sized + 'static {
+    /// Waits until a client has connected to this instance.
+    fn connect(&mut self) -> impl std::future::Future<Output = std::io::Result<()>> + Send;
+}
+
+/// How the accept loop ended: on an error (`error`) or because the permits were closed (`None`), with the instance it still held.
+#[cfg(any(windows, test))]
+pub(crate) struct Ended<I> {
+    /// What stopped the loop; `None` when the permits were closed.
+    pub error: Option<String>,
+    /// The instance the loop held when it ended: dropping it frees the pipe name.
+    pub spare: Option<I>,
+}
+
+/// The accept loop of a pipe, apart from the OS: `first` listens; each connected instance goes to `handle` with a permit.
+///
+/// A pipe allows `MAX_CONNECTIONS + 1` instances (every connection holds one and one listens). The 33rd client connects to the
+/// listening instance while 32 connections are in flight, so the permit is taken BEFORE the next instance is made: with no permit
+/// free no instance is asked for, and the pending client waits for a permit. Creating first asked for a 34th instance, which failed
+/// (`ERROR_PIPE_BUSY`) and ended the loop, and with it the whole service (`Msg::Shutdown`), for any account that could open 33
+/// handles.
+///
+/// A next instance that cannot be made is retryable, never fatal: it is reported to `report` and tried again after `retry`
+/// (clients meanwhile get `ERROR_PIPE_BUSY` and try again, as pipe clients do). Only a failed `connect` ends the loop, and the
+/// instance it held is handed back so the owner keeps the name until the supervisor has joined.
+#[cfg(any(windows, test))]
+pub(crate) async fn accept_instances<I: Instance>(
+    first: I,
+    mut create_next: impl FnMut() -> std::io::Result<I> + Send,
+    permits: Arc<Semaphore>,
+    retry: Duration,
+    mut handle: impl FnMut(I, tokio::sync::OwnedSemaphorePermit) + Send,
+    mut report: impl FnMut(&std::io::Error) + Send,
+) -> Ended<I> {
+    let mut server = first;
+    loop {
+        if let Err(e) = server.connect().await {
+            return Ended {
+                error: Some(e.to_string()),
+                spare: Some(server),
+            };
+        }
+        let Ok(permit) = permits.clone().acquire_owned().await else {
+            return Ended {
+                error: None,
+                spare: Some(server),
+            };
+        };
+        handle(server, permit);
+        server = loop {
+            match create_next() {
+                Ok(next) => break next,
+                Err(e) => {
+                    report(&e);
+                    tokio::time::sleep(retry).await;
+                }
+            }
+        };
+    }
 }
 
 /// The OS handle of an accepted connection as the act gate sees it: its file descriptor on Unix, its pipe handle (as an
@@ -255,24 +345,46 @@ mod platform {
         result
     }
 
-    pub async fn serve(tx: Sender<Msg>, data_dir: std::path::PathBuf, permits: Arc<Semaphore>, gate: Gate) -> Result<(), String> {
-        let name = super::pipe_name(&data_dir);
-        let mut server =
-            create(&name, true).map_err(|e| format!("the pipe {name} could not be created ({e}); is another Pitcrew service running?"))?;
-        loop {
-            server.connect().await.map_err(|e| e.to_string())?;
-            let connected = server;
-            server = create(&name, false).map_err(|e| e.to_string())?;
-            let Ok(permit) = permits.clone().acquire_owned().await else {
-                return Ok(());
-            };
-            let (tx, gate) = (tx.clone(), gate.clone());
-            tokio::spawn(async move {
-                gate.hold(connected.as_raw_handle() as usize).await;
-                connection(connected, tx).await;
-                drop(permit);
-            });
+    impl super::Instance for NamedPipeServer {
+        async fn connect(&mut self) -> std::io::Result<()> {
+            NamedPipeServer::connect(self).await
         }
+    }
+
+    /// How long to wait before asking for the next pipe instance again after it could not be made.
+    const RETRY: std::time::Duration = std::time::Duration::from_millis(250);
+
+    pub async fn serve(
+        tx: Sender<Msg>,
+        data_dir: std::path::PathBuf,
+        permits: Arc<Semaphore>,
+        gate: Gate,
+        spare: super::SpareSlot,
+    ) -> Result<(), String> {
+        let name = super::pipe_name(&data_dir);
+        let first =
+            create(&name, true).map_err(|e| format!("the pipe {name} could not be created ({e}); is another Pitcrew service running?"))?;
+        let ended = super::accept_instances(
+            first,
+            || create(&name, false),
+            permits,
+            RETRY,
+            |connected, permit| {
+                let (tx, gate) = (tx.clone(), gate.clone());
+                tokio::spawn(async move {
+                    gate.hold(connected.as_raw_handle() as usize).await;
+                    connection(connected, tx).await;
+                    drop(permit);
+                });
+            },
+            // The IPC side has no log channel of its own: a console `run` shows the line, a service's standard error is not seen.
+            |e| eprintln!("pitcrew: the next pipe instance could not be made ({e}); trying again"),
+        )
+        .await;
+        if let Some(instance) = ended.spare {
+            spare.keep(Box::new(instance));
+        }
+        ended.error.map_or(Ok(()), Err)
     }
 }
 
@@ -286,7 +398,13 @@ mod platform {
     use tokio::net::UnixListener;
     use tokio::sync::Semaphore;
 
-    pub async fn serve(tx: Sender<Msg>, socket_dir: std::path::PathBuf, permits: Arc<Semaphore>, gate: Gate) -> Result<(), String> {
+    pub async fn serve(
+        tx: Sender<Msg>,
+        socket_dir: std::path::PathBuf,
+        permits: Arc<Semaphore>,
+        gate: Gate,
+        _: super::SpareSlot,
+    ) -> Result<(), String> {
         std::fs::create_dir_all(&socket_dir).map_err(|e| format!("{}: {e}", socket_dir.display()))?;
         let _ = std::fs::set_permissions(&socket_dir, std::fs::Permissions::from_mode(0o700));
         let path = socket_dir.join(SOCKET_FILE);
@@ -316,6 +434,7 @@ mod platform {
         _: std::path::PathBuf,
         _: std::sync::Arc<tokio::sync::Semaphore>,
         _: super::Gate,
+        _: super::SpareSlot,
     ) -> Result<(), String> {
         Err("no local transport on this platform".into())
     }
@@ -448,5 +567,194 @@ mod pipe_name_tests {
             PIPE_NAME,
             "no ProgramData: never the installed pipe"
         );
+    }
+}
+
+/// The accept loop of the pipe, driven by fake instances with INVENTED names and counts: nothing here opens a real pipe, and nothing
+/// touches an installed Pitcrew (its service is the parent of the CI runner on the Windows machine).
+#[cfg(test)]
+mod accept_tests {
+    use super::{accept_instances, Ended, Instance, SpareSlot, MAX_CONNECTIONS};
+    use std::io::{Error, ErrorKind, Result};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+
+    /// The most instances a pipe of the service allows at once (`max_instances` of the real pipe): every connection and one listening.
+    const LIMIT: usize = MAX_CONNECTIONS + 1;
+    /// `ERROR_PIPE_BUSY`, what the OS answers for an instance beyond the limit.
+    const PIPE_BUSY: i32 = 231;
+
+    /// The shared state of a fake pipe: its live instances, the asks that went over the limit and the clients still to arrive.
+    #[derive(Default)]
+    struct Pipe {
+        live: AtomicUsize,
+        over_limit: AtomicUsize,
+        /// Instances to refuse before one is made (a machine out of resources).
+        refuse: AtomicUsize,
+    }
+
+    /// One instance: counts itself while it lives, and `connect` completes at once while clients are left, then never.
+    struct Fake {
+        pipe: Arc<Pipe>,
+        clients: Arc<AtomicUsize>,
+        fail_connect: bool,
+    }
+
+    impl Fake {
+        fn make(pipe: &Arc<Pipe>, clients: &Arc<AtomicUsize>) -> Result<Fake> {
+            if pipe.refuse.load(Ordering::SeqCst) > 0 {
+                pipe.refuse.fetch_sub(1, Ordering::SeqCst);
+                return Err(Error::new(ErrorKind::OutOfMemory, "out of resources"));
+            }
+            if pipe.live.load(Ordering::SeqCst) >= LIMIT {
+                pipe.over_limit.fetch_add(1, Ordering::SeqCst);
+                return Err(Error::from_raw_os_error(PIPE_BUSY));
+            }
+            pipe.live.fetch_add(1, Ordering::SeqCst);
+            Ok(Fake {
+                pipe: pipe.clone(),
+                clients: clients.clone(),
+                fail_connect: false,
+            })
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            self.pipe.live.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    impl Instance for Fake {
+        async fn connect(&mut self) -> Result<()> {
+            if self.fail_connect {
+                return Err(Error::new(ErrorKind::BrokenPipe, "the pipe broke"));
+            }
+            // Every client the test has is already waiting: a connect takes the next one, and with none left it waits for good.
+            if self.clients.load(Ordering::SeqCst) > 0 {
+                self.clients.fetch_sub(1, Ordering::SeqCst);
+                return Ok(());
+            }
+            std::future::pending().await
+        }
+    }
+
+    type Held = (Fake, OwnedSemaphorePermit);
+
+    /// Starts the loop with `clients` clients waiting; returns what it handed over (the test holds those, as a client does), the
+    /// reports of refused instances and the loop itself.
+    fn start(
+        pipe: &Arc<Pipe>,
+        clients: usize,
+        retry: Duration,
+    ) -> (
+        mpsc::UnboundedReceiver<Held>,
+        Arc<AtomicUsize>,
+        tokio::task::JoinHandle<Ended<Fake>>,
+        Arc<Semaphore>,
+    ) {
+        let (clients, reported) = (Arc::new(AtomicUsize::new(clients)), Arc::new(AtomicUsize::new(0)));
+        let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let first = Fake::make(pipe, &clients).unwrap();
+        let (p, c, r) = (pipe.clone(), clients.clone(), reported.clone());
+        let join = tokio::spawn(accept_instances(
+            first,
+            move || Fake::make(&p, &c),
+            permits.clone(),
+            retry,
+            move |instance, permit| {
+                let _ = tx.send((instance, permit));
+            },
+            move |_| {
+                r.fetch_add(1, Ordering::SeqCst);
+            },
+        ));
+        (rx, reported, join, permits)
+    }
+
+    /// The next connection the loop hands over, or its end.
+    async fn next(rx: &mut mpsc::UnboundedReceiver<Held>, join: &mut tokio::task::JoinHandle<Ended<Fake>>) -> Held {
+        tokio::select! {
+            held = rx.recv() => held.expect("the loop dropped its hand-over"),
+            ended = &mut *join => {
+                let ended = ended.unwrap();
+                panic!("the accept loop ended ({:?}) instead of waiting for a free connection", ended.error)
+            }
+        }
+    }
+
+    /// Regression (review 2, finding 4a): 33 clients connect and none leaves. The 33rd used to make the loop ask for a 34th instance,
+    /// which the OS refuses; that ended the loop and, through `Host`, stopped every runner. It must wait for a permit instead, ask
+    /// for no instance beyond the limit, and serve the 33rd as soon as a connection ends.
+    #[tokio::test]
+    async fn the_33rd_client_waits_for_a_permit_and_never_ends_the_loop() {
+        let pipe = Arc::new(Pipe::default());
+        let (mut rx, reported, mut join, _permits) = start(&pipe, MAX_CONNECTIONS + 1, Duration::from_millis(1));
+        let mut held = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            held.push(next(&mut rx, &mut join).await);
+        }
+        // The 33rd client is connected now and waits: the next handed-over connection is only there once one ends.
+        let one_ended = held.pop().unwrap();
+        drop(one_ended);
+        let _33rd = next(&mut rx, &mut join).await;
+        assert!(!join.is_finished(), "the accept loop ended");
+        assert_eq!(
+            pipe.over_limit.load(Ordering::SeqCst),
+            0,
+            "an instance beyond the limit was asked for"
+        );
+        assert_eq!(reported.load(Ordering::SeqCst), 0, "no instance was refused, so none is reported");
+        join.abort();
+    }
+
+    /// A next instance that cannot be made is retryable: it is reported, tried again, and the connection after it is served. It
+    /// never ends the loop (which would shut the service down).
+    #[tokio::test]
+    async fn a_next_instance_that_cannot_be_made_is_reported_and_retried_never_fatal() {
+        let pipe = Arc::new(Pipe::default());
+        let (mut rx, reported, mut join, _permits) = start(&pipe, 2, Duration::from_millis(1));
+        // Set before the loop first runs (a current-thread runtime does not poll it before the first await): the next instance
+        // asked for after the first hand-over is refused three times.
+        pipe.refuse.store(3, Ordering::SeqCst);
+        let first = next(&mut rx, &mut join).await;
+        let second = next(&mut rx, &mut join).await;
+        assert!(!join.is_finished(), "a refused instance ended the loop");
+        assert_eq!(pipe.refuse.load(Ordering::SeqCst), 0, "the refusals were not used up");
+        assert_eq!(reported.load(Ordering::SeqCst), 3, "each refusal is reported once");
+        drop((first, second));
+        join.abort();
+    }
+
+    /// A loop that ends on an error hands back the listening instance (the owner keeps the pipe name until the supervisor has
+    /// joined), and `SpareSlot` keeps it until it is released.
+    #[tokio::test]
+    async fn the_listening_instance_outlives_the_loop_until_it_is_released() {
+        let pipe = Arc::new(Pipe::default());
+        let clients = Arc::new(AtomicUsize::new(0));
+        let mut first = Fake::make(&pipe, &clients).unwrap();
+        first.fail_connect = true;
+        let (p, c) = (pipe.clone(), clients.clone());
+        let ended = accept_instances(
+            first,
+            move || Fake::make(&p, &c),
+            Arc::new(Semaphore::new(1)),
+            Duration::ZERO,
+            |_, _| {},
+            |_| {},
+        )
+        .await;
+        assert!(ended.error.is_some_and(|e| e.contains("broke")));
+        let spare = ended.spare.expect("the loop dropped its listening instance");
+        assert_eq!(pipe.live.load(Ordering::SeqCst), 1, "the instance is alive after the loop");
+        let slot = SpareSlot::default();
+        slot.keep(Box::new(spare));
+        assert!(slot.is_kept());
+        assert_eq!(pipe.live.load(Ordering::SeqCst), 1, "the slot dropped the instance");
+        slot.release();
+        assert_eq!(pipe.live.load(Ordering::SeqCst), 0, "release kept the instance");
     }
 }

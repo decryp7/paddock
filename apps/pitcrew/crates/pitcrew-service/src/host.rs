@@ -14,6 +14,9 @@ pub struct Host {
     tx: Sender<Msg>,
     supervisor: Option<JoinHandle<()>>,
     runtime: Option<tokio::runtime::Runtime>,
+    /// The listening pipe instance the IPC server leaves when it ends on an error (Windows): kept until the supervisor has joined,
+    /// because the pipe is the only lock there and a name freed while a job drains lets a second service in.
+    spare: ipc::SpareSlot,
 }
 
 impl Host {
@@ -71,8 +74,10 @@ impl Host {
             })?;
         let ipc_tx = tx.clone();
         let stop_tx = tx.clone();
+        let spare = ipc::SpareSlot::default();
+        let kept = spare.clone();
         runtime.spawn(async move {
-            if let Err(e) = ipc::serve_gated(ipc_tx, socket_dir, gate).await {
+            if let Err(e) = ipc::serve_gated(ipc_tx, socket_dir, gate, kept).await {
                 on_fatal(e);
                 let _ = stop_tx.send(Msg::Shutdown);
             }
@@ -81,6 +86,7 @@ impl Host {
             tx,
             supervisor: Some(handle),
             runtime: Some(runtime),
+            spare,
         })
     }
 
@@ -103,6 +109,8 @@ impl Host {
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_timeout(Duration::from_secs(2));
         }
+        // Only now, with the supervisor joined, may the pipe name go.
+        self.spare.release();
     }
 }
 
