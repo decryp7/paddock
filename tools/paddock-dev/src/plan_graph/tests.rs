@@ -524,3 +524,37 @@ fn the_whole_plan_runs_every_project_and_app_in_full_and_gives_the_matrix_what_e
     // Control: a plan that is not whole differs (the check can see a difference).
     assert_ne!(plan(&Reached::default(), &world(), &g, &root(), &lint())["all"], whole["all"]);
 }
+
+/// The plan a change to one crate's test files only gets (it narrows by test target): `crates` reached, `packages` empty.
+fn crates_test_only_plan(binary: &str) -> Value {
+    let mut r = Reached::default();
+    r.nodes.insert("crates".into(), hit(Reach::Test, true, false));
+    r.targets.insert("crates".into(), [format!("nextest:{binary}")].into());
+    let (g, w) = (cargo_graph(), world());
+    plan(&r, &w, &g, &root(), &lint())
+}
+
+/// ER-21, instance 2: the graph plans `"packages": {}` for a change to a crate's test files only, while it says `crates: true`. The
+/// plan names the reached package in the narrowed record too, and the one accessor reads it from there.
+#[test]
+fn a_test_only_change_names_its_package_in_the_graph_record() {
+    let p = crates_test_only_plan("paddock-a::it");
+    assert_eq!((p["crates"].clone(), p["packages"].clone()), (json!(true), json!({})), "{p}");
+    assert_eq!(p["graph"]["crates"]["targetPackages"], json!({"crates": ["paddock-a"]}), "{p}");
+}
+
+/// The member edits only paddock-a's tests while main changes paddock-a's code: the overlap names the crate, and the `overlap-tests` row
+/// runs it. Positive control: main changing another crate overlaps nothing.
+#[test]
+fn a_member_that_edits_only_a_crates_tests_overlaps_main_changing_that_crates_code() {
+    use crate::pre_push::overlap::{Overlap, of_plans};
+    let member = crates_test_only_plan("paddock-a::it");
+    let main = json!({"all": false, "crates": true, "apps": [], "packages": {"crates": ["paddock-a", "paddock-b"]}});
+    let Overlap::Packages(got) = of_plans(&member, &main) else {
+        panic!("not measured")
+    };
+    let named = crate::plan::Members::Named(["paddock-a".to_string()].into());
+    assert_eq!(got, BTreeMap::from([("crates".to_string(), named)]), "{got:?}");
+    let other = json!({"all": false, "crates": true, "apps": [], "packages": {"crates": ["paddock-b"]}});
+    assert_eq!(of_plans(&member, &other), Overlap::Packages(BTreeMap::new()));
+}

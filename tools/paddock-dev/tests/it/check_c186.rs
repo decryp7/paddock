@@ -145,3 +145,36 @@ fn live_c186_no_code_names_a_development_machine() {
         .collect();
     assert!(rest.is_empty(), "a machine or an unlisted server in code: {rest:?}");
 }
+
+fn git(root: &Path, args: &[&str]) {
+    let out = paddock_dev::git_env::git().args(args).current_dir(root).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Nightly 9555: a CI host's checkout holds `tools/paddock-dev/.cargo/ci.toml`, which `ci build-folder` writes (git-ignored) and which names that
+/// machine's disk. The check judges what git tracks, not what the file system holds: an ignored and an untracked file naming a machine are not read,
+/// and the same text in a tracked file is (the positive control: without it a check that read nothing would pass).
+#[test]
+fn c186_reads_the_files_git_tracks_and_not_an_ignored_or_untracked_one() {
+    let tree = tree_of(&[
+        ("conformance/c186-allow.json", "{\"allow\":[]}"),
+        (".gitignore", "/ignored/\n"),
+        ("tracked/bad.toml", "[build]\ntarget-dir = '/Volumes/vault-dev/ci/target'\n"),
+        ("ignored/ci.toml", "[build]\ntarget-dir = '/Volumes/vault-dev/ci/target'\n"),
+        ("untracked/ci.toml", "[build]\ntarget-dir = '/Volumes/vault-dev/ci/target'\n"),
+    ]);
+    git(tree.path(), &["init", "-q"]);
+    git(
+        tree.path(),
+        &["add", ".gitignore", "conformance/c186-allow.json", "tracked/bad.toml"],
+    );
+    let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
+    // (a repository with no commit has no merge base, so the allow list's growth guard says so about its own file: not this test's question)
+    let got: Vec<(&str, usize)> = r
+        .findings
+        .iter()
+        .filter(|f| f.file != "conformance/c186-allow.json")
+        .map(|f| (f.file.as_str(), f.line))
+        .collect();
+    assert_eq!(got, vec![("tracked/bad.toml", 2)], "{:?}", r.findings);
+}
