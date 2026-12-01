@@ -101,8 +101,9 @@ pub struct Needs<'a> {
     pub root: &'a Path,
     /// Store folders windows have open.
     pub open: &'a [PathBuf],
-    /// Store folders autosaved sessions reopen.
-    pub kept: &'a [PathBuf],
+    /// Store folders autosaved sessions reopen (and stores separate instances adopted), read when called; `None` is "not
+    /// known": no folder is then called orphaned, and none is removed.
+    pub kept: &'a dyn Fn() -> Option<Vec<PathBuf>>,
     /// Whether a Debrief process with this id is running.
     pub alive: &'a dyn Fn(u32) -> bool,
 }
@@ -111,12 +112,13 @@ fn canonical(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-fn state_of(needs: &Needs, dir: &Path) -> StoreState {
+fn state_of(needs: &Needs, kept: &Option<Vec<PathBuf>>, dir: &Path) -> StoreState {
     let dir = canonical(dir);
     let same = |list: &[PathBuf]| list.iter().any(|p| canonical(p) == dir);
     if same(needs.open) {
         StoreState::Open
-    } else if same(needs.kept) {
+    } else if kept.as_ref().is_none_or(|k| same(k)) {
+        // A keep set that is not known keeps every folder: "a session may reopen it" is the only safe answer.
         StoreState::Session
     } else if crate::engine::scratch_pid(&dir).is_some_and(|pid| (needs.alive)(pid)) {
         StoreState::Running
@@ -146,6 +148,7 @@ pub fn list(needs: &Needs, budget: &mut Budget) -> StoreFolders {
     let Ok(entries) = std::fs::read_dir(needs.root) else {
         return out;
     };
+    let kept = (needs.kept)();
     for e in entries.flatten() {
         let path = e.path();
         let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
@@ -161,7 +164,7 @@ pub fn list(needs: &Needs, budget: &mut Budget) -> StoreFolders {
             bytes: size.bytes,
             files: size.files,
             last_used_ms: last_used(&path),
-            state: state_of(needs, &path),
+            state: state_of(needs, &kept, &path),
         };
         out.capped |= size.capped;
         out.total_bytes += folder.bytes;
@@ -226,7 +229,8 @@ fn clear_if(needs: &Needs, ids: &[String], cancel: &AtomicBool, wanted: impl Fn(
                 continue;
             }
         }
-        let state = state_of(needs, &dir);
+        // Read again for each folder: a session saved since the last one counts.
+        let state = state_of(needs, &(needs.kept)(), &dir);
         if state != StoreState::Orphaned {
             skip(&mut result, id, why(state).into());
             continue;
@@ -282,13 +286,73 @@ mod tests {
     }
 
     fn needs<'a>(root: &'a Path, open: &'a [PathBuf], kept: &'a [PathBuf], alive: &'a dyn Fn(u32) -> bool) -> Needs<'a> {
-        Needs { root, open, kept, alive }
+        // A leaked closure per call: tests only, a few bytes.
+        let kept_now: &'a dyn Fn() -> Option<Vec<PathBuf>> = Box::leak(Box::new({
+            let kept = kept.to_vec();
+            move || Some(kept.clone())
+        }));
+        Needs {
+            root,
+            open,
+            kept: kept_now,
+            alive,
+        }
+    }
+
+    /// A keep set that is not known.
+    fn unknown() -> Option<Vec<PathBuf>> {
+        None
     }
 
     fn make(root: &Path, name: &str, bytes: usize) -> PathBuf {
         let dir = root.join(name);
         write(&dir.join("data.duckdb"), bytes);
         dir
+    }
+
+    /// A keep set that is not known: no folder is called orphaned (so none is offered or removed), and a clear removes nothing.
+    #[test]
+    fn a_keep_set_that_is_not_known_says_orphaned_for_no_folder() {
+        let d = TempDir::new("stores-unknown-keep");
+        make(&d.0, "w-3-1", 10);
+        let unknown_now = || unknown();
+        let n = Needs {
+            root: &d.0,
+            open: &[],
+            kept: &unknown_now,
+            alive: &no_one,
+        };
+        let l = list(&n, &mut Budget::standard());
+        assert!(l.folders.iter().all(|f| f.state != StoreState::Orphaned), "{l:?}");
+        assert_eq!(l.orphaned_bytes, 0);
+        let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false));
+        assert!(r.removed.is_empty() && d.0.join("w-3-1").is_dir());
+        let ten_days = 10 * 86_400_000i64;
+        let auto = clear_unused_for(&n, 1, last_used(&d.0.join("w-3-1")).unwrap() + ten_days, &AtomicBool::new(false));
+        assert!(auto.removed.is_empty() && d.0.join("w-3-1").is_dir());
+    }
+
+    /// The state is decided again at each removal: a session saved after the first folder went keeps the second.
+    #[test]
+    fn a_session_saved_during_the_clean_keeps_its_store() {
+        let d = TempDir::new("stores-saved-during");
+        let (a, b) = (make(&d.0, "w-3-1", 10), make(&d.0, "w-3-2", 10));
+        let both = || {
+            let left: Vec<PathBuf> = [&a, &b].into_iter().filter(|p| p.is_dir()).cloned().collect();
+            Some(if left.len() == 1 { left } else { Vec::new() })
+        };
+        let n = Needs {
+            root: &d.0,
+            open: &[],
+            kept: &both,
+            alive: &no_one,
+        };
+        clear(&n, &["w-3-1".into(), "w-3-2".into()], &AtomicBool::new(false));
+        assert_eq!(
+            [&a, &b].into_iter().filter(|p| p.is_dir()).count(),
+            1,
+            "the keep set was read once for both"
+        );
     }
 
     #[test]

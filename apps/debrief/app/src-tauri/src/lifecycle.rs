@@ -25,6 +25,11 @@
 //! sessions or reports a crash of it; the folder is removed on a clean exit,
 //! and every start prunes the folders of processes that are no longer alive.
 //! A crashed separate instance is therefore not offered for recovery.
+//!
+//! Only the main instance sweeps stores, extracted bundles and its keep set covers every instance ([`KeepSource`]): its own
+//! sessions and those in `instances/*`, plus the stores a separate instance adopted (`adopted-stores`). A separate instance
+//! that ends cleanly removes its folder and its scratch stores, unless it started a successor with a session
+//! ([`Lifecycle::hand_over`]): the successor reads that session and reopens its store later.
 
 use crate::windows::{CurrentWindow, Windows, MAIN};
 use crate::{err, CmdResult, State};
@@ -286,6 +291,10 @@ pub struct Lifecycle {
     sessions: Option<SessionStore>,
     /// `restore_windows` ran in this run.
     restored: AtomicBool,
+    /// The data folder (the parent of `instances/`), kept for [`Lifecycle::keep_source`].
+    data: Option<PathBuf>,
+    /// This process started its successor with a session to reopen ([`Lifecycle::hand_over`]): its state outlives it.
+    handed_over: AtomicBool,
 }
 
 impl Lifecycle {
@@ -307,6 +316,7 @@ impl Lifecycle {
             pid: own_pid,
             started_at: probe(own_pid).started(),
         };
+        let data_root = data.clone();
         if let Some(d) = &data {
             let pruned = prune_instances(d, own_pid, probe);
             if pruned > 0 {
@@ -345,6 +355,8 @@ impl Lifecycle {
             own,
             sessions,
             restored: AtomicBool::new(false),
+            data: data_root,
+            handed_over: AtomicBool::new(false),
         }
     }
 
@@ -355,7 +367,11 @@ impl Lifecycle {
         let Some(d) = &self.dir else { return };
         match self.scope {
             InstanceScope::Separate => {
-                let _ = std::fs::remove_dir_all(d);
+                // The successor of a restart reads the session file in this folder, maybe after this process ended
+                // (it opens it when its window is up). The folder stays; the next start prunes it (this pid is gone).
+                if !self.handed_over.load(Ordering::SeqCst) {
+                    let _ = std::fs::remove_dir_all(d);
+                }
             }
             InstanceScope::Main => {
                 if MarkerFile::read(&d.join(MARKER)) == MarkerFile::Found(self.own) {
@@ -371,32 +387,38 @@ impl Lifecycle {
         self.sessions.as_ref().and_then(|s| s.last_session(label))
     }
 
-    /// The store folders the autosaved sessions (this run's and the recovered ones) reopen.
-    pub fn session_stores(&self) -> Vec<PathBuf> {
-        let Some(s) = &self.sessions else { return Vec::new() };
-        s.all_files()
-            .into_iter()
-            .filter_map(|f| ProjectFile::load(&f).ok())
-            .filter_map(|p| p.store.map(PathBuf::from))
-            .collect()
+    /// What the sweeps and Settings ▸ Storage ask for the stores and the sources saved sessions name. It reads the disk
+    /// each time it is asked, and clones to the sweep's thread.
+    pub fn keep_source(&self) -> KeepSource {
+        KeepSource {
+            data: self.data.clone(),
+            scope: self.scope,
+            own: self.sessions.as_ref().map(|s| SessionStore::new(s.dir.clone())),
+        }
     }
 
-    /// The opened files and folders the autosaved sessions (this run's and the recovered ones) name. A session file that
-    /// cannot be read is skipped. The sessions of separate instances (`instances/<pid>/`) are not listed: they are not
-    /// swept by (and not visible to) the main instance, and a project they open marks its own bundle folders as used.
+    /// This process is about to start its successor with a session to reopen, and ends: its folder stays for the
+    /// successor to read ([`Lifecycle::end`]) and its stores stay for the session to reopen ([`Lifecycle::retires_own_stores`]).
+    pub fn hand_over(&self) {
+        self.handed_over.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a clean exit removes the scratch stores this process made: a separate instance that did not hand a session
+    /// over. Nothing reads its sessions after it, and only the main instance sweeps, so they would stay for good.
+    pub fn retires_own_stores(&self) -> bool {
+        self.scope == InstanceScope::Separate && !self.handed_over.load(Ordering::SeqCst)
+    }
+
+    /// The store folders the saved sessions of this scope reopen (tests: an unknown keep set reads as none).
+    #[cfg(test)]
+    pub fn session_stores(&self) -> Vec<PathBuf> {
+        self.keep_source().stores().unwrap_or_default()
+    }
+
+    /// The sources the saved sessions of this scope name (tests: an unknown keep set reads as none).
+    #[cfg(test)]
     pub fn session_sources(&self) -> Vec<PathBuf> {
-        let Some(s) = &self.sessions else { return Vec::new() };
-        let mut sources: Vec<PathBuf> = s
-            .all_files()
-            .into_iter()
-            .filter_map(|f| ProjectFile::load(&f).ok())
-            .flat_map(|p| p.sources)
-            .map(PathBuf::from)
-            .collect();
-        // A session file stays in `sessions/` after it is copied to `recovered/`: each source once.
-        sources.sort();
-        sources.dedup();
-        sources
+        self.keep_source().sources().unwrap_or_default()
     }
 
     /// A window was closed by the user: it is not restored after a crash.
@@ -407,7 +429,125 @@ impl Lifecycle {
     }
 }
 
+/// File in an instance folder that lists, one path a line, the stores of another process this instance reopened.
+const ADOPTED_STORES: &str = "adopted-stores";
+
+/// The stores and sources the saved sessions name, read from the disk when asked. In the main instance it covers every
+/// instance: its own `sessions` and `recovered`, and those of `instances/*` and their `adopted-stores`. A separate
+/// instance lists only its own. `None` is "not known" (more than [`MAX_INSTANCE_DIRS`] instance folders, an unreadable
+/// folder or file): whoever deletes keeps everything then.
+#[derive(Debug, Clone)]
+pub struct KeepSource {
+    data: Option<PathBuf>,
+    scope: InstanceScope,
+    own: Option<SessionStore>,
+}
+
+impl KeepSource {
+    /// Whether the asking process is the main instance, the only one that sweeps.
+    pub fn is_main(&self) -> bool {
+        self.scope == InstanceScope::Main
+    }
+
+    /// Records that this separate instance reopens the store `dir` of another process (main's recovered one): the main
+    /// instance's keep set then holds it while this instance lives. Written before the store is opened; an `Err` means do
+    /// not open it.
+    pub fn adopt_store(&self, dir: &Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let Some(own) = &self.own else {
+            return Err(std::io::Error::other("this instance has no state folder to record the store in"));
+        };
+        std::fs::create_dir_all(&own.dir)?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(own.dir.join(ADOPTED_STORES))?;
+        writeln!(f, "{}", dir.display())?;
+        f.sync_all()
+    }
+
+    /// The store folders saved sessions reopen, and the stores separate instances adopted.
+    pub fn stores(&self) -> Option<Vec<PathBuf>> {
+        self.read(true, |p| p.store.into_iter().map(PathBuf::from).collect())
+    }
+
+    /// The opened files and folders saved sessions name.
+    pub fn sources(&self) -> Option<Vec<PathBuf>> {
+        let mut all = self.read(false, |p| p.sources.into_iter().map(PathBuf::from).collect())?;
+        // A session file stays in `sessions/` after it is copied to `recovered/`: each source once.
+        all.sort();
+        all.dedup();
+        Some(all)
+    }
+
+    fn read(&self, adopted: bool, pick: impl Fn(ProjectFile) -> Vec<PathBuf>) -> Option<Vec<PathBuf>> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        if let Some(own) = &self.own {
+            for f in own.all_files() {
+                if let Ok(p) = ProjectFile::load(&f) {
+                    out.extend(pick(p));
+                }
+            }
+        }
+        if self.scope == InstanceScope::Main {
+            let Some(data) = &self.data else { return Some(out) };
+            for dir in instance_folders(data)? {
+                for f in SessionStore::new(dir.clone()).all_files() {
+                    match ProjectFile::load(&f) {
+                        Ok(p) => out.extend(pick(p)),
+                        // The instance ended and took its folder with it between the listing and the read.
+                        Err(_) if !f.exists() => {}
+                        Err(e) => {
+                            log::warn!("a session of another instance cannot be read ({e:#}); nothing is swept");
+                            return None;
+                        }
+                    }
+                }
+                if adopted {
+                    match std::fs::read_to_string(dir.join(ADOPTED_STORES)) {
+                        Ok(text) => out.extend(text.lines().filter(|l| !l.is_empty()).map(PathBuf::from)),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => {
+                            log::warn!("the stores another instance adopted cannot be read ({e}); nothing is swept");
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+/// The folders `instances/<pid>/` below `data`. A missing `instances` folder is no instance (the normal first start);
+/// names that are not a pid, and files, are ignored. `None` when the folder cannot be read or holds more than
+/// [`MAX_INSTANCE_DIRS`] instance folders.
+fn instance_folders(data: &Path) -> Option<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(data.join(INSTANCES_DIR)) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(e) => {
+            log::warn!("the instances folder cannot be read ({e}); nothing is swept");
+            return None;
+        }
+    };
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else { return None };
+        if entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()).is_none() || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        dirs.push(entry.path());
+        if dirs.len() > MAX_INSTANCE_DIRS {
+            log::warn!("more than {MAX_INSTANCE_DIRS} instance folders; nothing is swept");
+            return None;
+        }
+    }
+    Some(dirs)
+}
+
 /// The session folders (see the module docs). Plain files; testable without Tauri.
+#[derive(Debug, Clone)]
 pub struct SessionStore {
     dir: PathBuf,
 }
@@ -653,6 +793,13 @@ pub fn exit_teardown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         }
     });
     if let Some(life) = app.try_state::<Lifecycle>() {
+        // Before the folder goes: a separate instance's own scratch stores (nothing reopens or sweeps them later).
+        if life.retires_own_stores() {
+            if let Some(s) = app.try_state::<crate::AppState>() {
+                let n = crate::engine::retire_own_stores(&s.store_root, std::process::id());
+                log::info!(Stores = n as u64; "Teardown: scratch stores of this separate instance removed");
+            }
+        }
         life.end();
         log::info!("Teardown: instance marker removed");
     }
@@ -806,6 +953,12 @@ pub async fn restart_app<R: tauri::Runtime>(
 pub(crate) fn relaunch<R: tauri::Runtime>(app: &tauri::AppHandle<R>, safe_mode: bool, session: Option<&Path>) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     let args = relaunch_args(safe_mode, session);
+    // The successor reads the session this process saved, and reopens the stores it names, after this process has ended.
+    if args.iter().any(|a| a == crate::instance::END_OF_FLAGS) {
+        if let Some(life) = tauri::Manager::try_state::<Lifecycle>(app) {
+            life.hand_over();
+        }
+    }
     let mut cmd = debrief_core::process::quiet_command(exe);
     // The new process must become the running instance, not hand over to this one.
     crate::instance::release(app);
@@ -1594,6 +1747,133 @@ mod tests {
             .collect();
         assert_eq!(got, want);
         assert!(Lifecycle::begin_in(None, false, InstanceScope::Main).session_sources().is_empty());
+    }
+
+    /// A lifecycle of `scope` for process `pid` in `data`, where every pid below 100 runs.
+    fn life_of(data: &Path, scope: InstanceScope, pid: u32) -> Lifecycle {
+        Lifecycle::begin_with(Some(data.to_path_buf()), false, scope, pid, &|p| {
+            if p < 100 {
+                Look::Started(1_000)
+            } else {
+                Look::Gone
+            }
+        })
+    }
+
+    /// The first start has no `instances` folder: nothing is kept for it, which is not "not known".
+    #[test]
+    fn a_missing_instances_folder_is_an_empty_keep_set() {
+        let d = temp("keep-first-start");
+        let main = life_of(&d, InstanceScope::Main, 30);
+        assert!(!d.join(INSTANCES_DIR).exists());
+        assert_eq!(main.keep_source().stores(), Some(Vec::new()));
+        assert_eq!(main.keep_source().sources(), Some(Vec::new()));
+    }
+
+    /// Names that are not a pid and files in `instances` are not instances.
+    #[test]
+    fn names_that_are_not_a_pid_and_files_in_instances_are_ignored() {
+        let d = temp("keep-ignored-names");
+        std::fs::create_dir_all(d.join(INSTANCES_DIR).join("not-a-pid")).unwrap();
+        std::fs::write(d.join(INSTANCES_DIR).join("55"), b"a file").unwrap();
+        // Enough of them that counting them would pass the limit.
+        for n in 0..300 {
+            std::fs::create_dir_all(d.join(INSTANCES_DIR).join(format!("x{n}"))).unwrap();
+        }
+        let main = life_of(&d, InstanceScope::Main, 30);
+        assert_eq!(main.keep_source().stores(), Some(Vec::new()));
+    }
+
+    /// Main's keep set holds what a separate instance's saved or recovered session names, and what it adopted.
+    #[test]
+    fn main_keeps_what_separate_instances_name_adopted_or_saved() {
+        let d = temp("keep-union");
+        let sep = d.join(INSTANCES_DIR).join("20");
+        let store = SessionStore::new(sep.clone());
+        store
+            .save(
+                "w-1",
+                &ProjectFile {
+                    version: 1,
+                    store: Some("/stores/a".into()),
+                    sources: vec!["/b/one.log".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        std::fs::write(sep.join(ADOPTED_STORES), "/stores/adopted\n\n").unwrap();
+        let main = life_of(&d, InstanceScope::Main, 30);
+        let mut stores = main.keep_source().stores().unwrap();
+        stores.sort();
+        assert_eq!(stores, [PathBuf::from("/stores/a"), PathBuf::from("/stores/adopted")]);
+        assert_eq!(main.keep_source().sources().unwrap(), [PathBuf::from("/b/one.log")]);
+    }
+
+    /// A separate instance lists only its own sessions (it cannot read main's), as before.
+    #[test]
+    fn a_separate_instance_lists_only_its_own_sessions() {
+        let d = temp("keep-separate");
+        SessionStore::new(d.clone())
+            .save("main", &project_naming(&["/b/main.log"]))
+            .unwrap();
+        let sep = life_of(&d, InstanceScope::Separate, 20);
+        assert_eq!(sep.keep_source().sources(), Some(Vec::new()));
+        sep.sessions
+            .as_ref()
+            .unwrap()
+            .save("main", &project_naming(&["/b/own.log"]))
+            .unwrap();
+        assert_eq!(sep.keep_source().sources().unwrap(), [PathBuf::from("/b/own.log")]);
+    }
+
+    /// An instances folder that cannot be listed: not known, so every sweep stops.
+    #[test]
+    fn an_unreadable_instances_folder_stops_every_sweep() {
+        let d = temp("keep-unreadable-folder");
+        // `instances` is a file: listing it fails with something other than "not found".
+        std::fs::write(d.join(INSTANCES_DIR), b"not a folder").unwrap();
+        let main = life_of(&d, InstanceScope::Main, 30);
+        assert_eq!(main.keep_source().stores(), None);
+        assert_eq!(main.keep_source().sources(), None);
+    }
+
+    /// A session file of an instance that cannot be read: not known (it may name a store), so every sweep stops.
+    #[test]
+    fn an_unreadable_session_inside_an_instance_stops_every_sweep() {
+        let d = temp("keep-unreadable-session");
+        let bad = d.join(INSTANCES_DIR).join("20").join(SESSIONS_DIR).join("w-1");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join(SESSION_FILE), "{ not json").unwrap();
+        let main = life_of(&d, InstanceScope::Main, 30);
+        assert_eq!(main.keep_source().stores(), None);
+    }
+
+    /// The list of stores an instance adopted that cannot be read: not known (it may name a store), so every sweep stops.
+    #[test]
+    fn an_unreadable_adopted_list_stops_every_sweep() {
+        let d = temp("keep-unreadable-adopted");
+        // A folder where the file belongs: reading it fails with something other than "not found".
+        std::fs::create_dir_all(d.join(INSTANCES_DIR).join("20").join(ADOPTED_STORES)).unwrap();
+        let main = life_of(&d, InstanceScope::Main, 30);
+        assert_eq!(main.keep_source().stores(), None);
+    }
+
+    /// More instance folders than the limit: not known, so every sweep stops.
+    #[test]
+    fn more_instances_than_the_limit_stop_every_sweep() {
+        let d = temp("keep-too-many");
+        for pid in 1000..(1000 + MAX_INSTANCE_DIRS as u32 + 1) {
+            std::fs::create_dir_all(d.join(INSTANCES_DIR).join(pid.to_string())).unwrap();
+        }
+        let main = life_of(&d, InstanceScope::Main, 30);
+        // (The start pruned none: the table says only pids below 100 run, so they were removed; make them again.)
+        for pid in 1000..(1000 + MAX_INSTANCE_DIRS as u32 + 1) {
+            std::fs::create_dir_all(d.join(INSTANCES_DIR).join(pid.to_string())).unwrap();
+        }
+        assert_eq!(main.keep_source().stores(), None);
+        // Exactly at the limit it is known.
+        std::fs::remove_dir_all(d.join(INSTANCES_DIR).join("1000")).unwrap();
+        assert_eq!(main.keep_source().stores(), Some(Vec::new()));
     }
 
     fn name_of(path: &Path) -> String {

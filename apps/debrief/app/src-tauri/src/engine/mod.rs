@@ -423,36 +423,99 @@ fn retire(c: Current) {
     }
 }
 
-/// Removes scratch store folders that no window uses (left by a crash or a busy folder), except `keep` (the
-/// stores autosaved sessions reopen) and those of Debrief processes still running (another instance).
-pub(crate) fn sweep_scratch(root: &Path, keep: &[PathBuf]) {
+/// The stores (and sources) saved sessions name, read again whenever it is called; `None` is "not known".
+pub(crate) type Keep<'a> = &'a dyn Fn() -> Option<Vec<PathBuf>>;
+
+/// Removes scratch store folders that no window uses (left by a crash or a busy folder), except those the saved
+/// sessions of every instance reopen (`keep`, read again before each removal: a session saved meanwhile counts), those of
+/// `own_pid` and those of Debrief processes `alive` (another instance). A keep set that is not known (`None`) stops the
+/// sweep: nothing is removed on a guess.
+///
+/// Only the main instance runs it ([`start_up_store_sweep`]). An older Debrief that is started later, without this
+/// change, still sweeps with the keep set of its own scope, and nothing here can stop it: its loss is the old one.
+pub(crate) fn sweep_scratch(root: &Path, keep: Keep<'_>, own_pid: u32, alive: &dyn Fn(u32) -> bool) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
-    let keep: Vec<PathBuf> = keep
-        .iter()
-        .map(|k| std::fs::canonicalize(k).unwrap_or_else(|_| k.clone()))
-        .collect();
-    let Ok(mut sys) = sysinfo::System::new()
-        .inspect_err(|why| log::warn!("the OS process table is unavailable (sysinfo): {why}; scratch stores are kept"))
-    else {
-        return;
-    };
     for e in entries.flatten() {
         let path = e.path();
-        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if !path.is_dir() || keep.iter().any(|k| k == &canonical) {
+        if !path.is_dir() {
             continue;
         }
-        if let Some(pid) = scratch_pid(&path) {
-            let p = sysinfo::Pid::from_u32(pid);
-            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[p]), true);
-            if pid == std::process::id() || sys.process(p).is_some() {
-                continue;
-            }
+        if scratch_pid(&path).is_some_and(|pid| pid == own_pid || alive(pid)) {
+            continue;
+        }
+        let Some(kept) = keep() else {
+            log::warn!("the stores saved sessions reopen are not known; no scratch store is removed");
+            return;
+        };
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if kept
+            .iter()
+            .any(|k| std::fs::canonicalize(k).unwrap_or_else(|_| k.clone()) == canonical)
+        {
+            continue;
         }
         if let Err(e) = std::fs::remove_dir_all(&path) {
             log::debug!("a scratch store is still in use ({e})");
         }
     }
+}
+
+/// The start-up work on the stores folder, on the sweep's own thread: the main instance removes the scratch stores nothing
+/// needs ([`sweep_scratch`]), then the ones the automatic clean-up policy ages out. Any other instance returns at once:
+/// its keep set is its own sessions, so it would remove stores the main instance and its recovered sessions still need.
+pub(crate) fn start_up_store_sweep(keep: &crate::lifecycle::KeepSource, root: &Path, config: Option<PathBuf>) {
+    if !keep.is_main() {
+        log::info!("Start-up sweep of the stores skipped: this is not the main instance");
+        return;
+    }
+    sweep_scratch(root, &|| keep.stores(), std::process::id(), &crate::storage::process_alive);
+    crate::storage::auto_clean_stores(config, root, keep);
+}
+
+/// Removes the scratch stores this process made (`own_pid` in the name): the clean exit of a separate instance, which no
+/// session reopens and no sweep reaches. A folder a busy file system keeps stays for the main instance's next sweep.
+pub(crate) fn retire_own_stores(root: &Path, own_pid: u32) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+    let mut removed = 0;
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.is_dir() && scratch_pid(&path) == Some(own_pid) {
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => removed += 1,
+                Err(e) => log::debug!("an own scratch store is not removed yet ({e}); the main instance sweeps it later"),
+            }
+        }
+    }
+    removed
+}
+
+/// Opens the store `dir` of a restored or opened session as the window's store. A store below the scratch folder belongs to
+/// a scratch folder of this process only when this process made it, or when this is the main instance (which sweeps and
+/// answers for every one of them). A separate instance that reopens another process's store (main's recovered one) must
+/// never delete it, so it opens it as a project, and first records it in its `adopted-stores` so the main instance's
+/// sweep keeps it while this instance lives. When the record cannot be written the store is not opened (`Err`): the
+/// caller imports the session's files instead.
+pub(crate) fn reopen_session_store(
+    engine: &Engine,
+    keep: Option<&crate::lifecycle::KeepSource>,
+    dir: &Path,
+    own_pid: u32,
+) -> CmdResult<SharedStore> {
+    let below = dir.starts_with(engine.scratch_root());
+    let separate = keep.is_some_and(|k| !k.is_main());
+    let made_here = scratch_pid(dir) == Some(own_pid);
+    let kind = if below && (!separate || made_here) {
+        StoreKind::Scratch
+    } else {
+        StoreKind::Project
+    };
+    if below && separate && !made_here {
+        if let Some(keep) = keep {
+            keep.adopt_store(dir)
+                .map_err(|e| CmdError::new(ErrorCode::Io, format!("the store could not be recorded as in use ({e})")))?;
+        }
+    }
+    engine.reopen(dir, kind)
 }
 
 /// The process id in a scratch folder's name (`<window>-<pid>-<n>`).
@@ -743,7 +806,8 @@ mod tests {
         let mine = root.join(format!("main-{}-9", std::process::id()));
         std::fs::create_dir_all(&dead).unwrap();
         std::fs::create_dir_all(&mine).unwrap();
-        sweep_scratch(&root, std::slice::from_ref(&kept));
+        let kept_one = vec![kept.clone()];
+        sweep_scratch(&root, &|| Some(kept_one.clone()), std::process::id(), &|_| false);
         assert!(!root.join("stale").exists() && !dead.exists());
         assert!(kept.exists() && mine.exists());
         assert_eq!(scratch_pid(Path::new("main-123-4")), Some(123));

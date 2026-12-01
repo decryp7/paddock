@@ -26,6 +26,8 @@ pub struct Folders {
     pub main_instance: bool,
     /// The previous run crashed: its sessions are kept so they can be restored.
     pub previous_crash: bool,
+    /// The opened files and folders the saved sessions of every instance name (main instance only); `None` when not known.
+    pub kept_sources: Option<Vec<PathBuf>>,
 }
 
 /// One top-level thing in a category.
@@ -150,17 +152,33 @@ pub fn categories(f: &Folders) -> Vec<Category> {
     out
 }
 
+/// Why a separate instance clears nothing that other instances may use.
+pub const SEPARATE_REFUSAL: &str = "another Debrief instance owns these; start Debrief normally and clear there";
+
 fn bundle_extracts(f: &Folders) -> Category {
     let mut c = Category::new(CategoryId::BundleExtracts, f.bundles.clone(), f.bundles.clone());
     if let Some(root) = &f.bundles {
+        // Only the main instance knows every instance's sessions: a separate one cannot tell which extraction another
+        // instance's window reopens, and "this run" is only its own.
+        if !f.main_instance {
+            c.clearable = Err(SEPARATE_REFUSAL.into());
+        } else if f.kept_sources.is_none() {
+            c.clearable = Err("the sessions of the other Debrief instances cannot be read; try again after they end".into());
+        }
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let kept: Vec<PathBuf> = f.kept_sources.as_deref().unwrap_or_default().iter().map(|s| canon(s)).collect();
         c.items = entries(root)
             .into_iter()
             .map(|p| {
+                let named = kept
+                    .iter()
+                    .any(|s| s.starts_with(canon(&p)))
+                    .then(|| "a saved session reopens it".to_string());
                 let keep = from_this_run(&p, f.session_start, "opened");
-                Item::path(p).protected(keep)
+                Item::path(p).protected(named).protected(keep)
             })
             .collect();
-        c.note = Some("Bundles opened in this session are kept.".into());
+        c.note = Some("Bundles opened in this session, or named by a saved session, are kept.".into());
     }
     c
 }

@@ -822,13 +822,9 @@ pub(crate) fn open_project_file_in_job<R: Runtime>(
     let reopened = match project.store.as_deref().map(PathBuf::from).filter(|d| d.is_dir()) {
         Some(dir) => {
             let win = state.arc().clone();
-            let kind = if dir.starts_with(win.engine.scratch_root()) {
-                StoreKind::Scratch
-            } else {
-                StoreKind::Project
-            };
+            let keep = tauri::Manager::try_state::<crate::lifecycle::Lifecycle>(app).map(|l| l.keep_source());
             let reopen = move || -> Result<_, CmdError> {
-                let store = win.engine.reopen(&dir, kind)?;
+                let store = crate::engine::reopen_session_store(&win.engine, keep.as_ref(), &dir, std::process::id())?;
                 crate::engine::annotate::run(&win, store.as_ref(), &|_| {});
                 Ok(store)
             };

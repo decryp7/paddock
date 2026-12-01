@@ -50,6 +50,7 @@ fn folders<R: Runtime>(app: &AppHandle<R>) -> Folders {
         log,
         session_start: session_start(),
         main_instance: app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0),
+        kept_sources: keep_source(app).filter(|k| k.is_main()).and_then(|k| k.sources()),
         // Without the lifecycle (tests) assume the worst: keep the previous run's sessions.
         previous_crash: app.try_state::<crate::lifecycle::Lifecycle>().is_none_or(|l| l.previous_crash),
     }
@@ -235,7 +236,7 @@ const POLICY_FILE: &str = "storage-policy.json";
 const POLICY_VERSION: u32 = 1;
 
 /// Whether a Debrief process with this id runs (the owner of a scratch store folder).
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }
@@ -263,11 +264,10 @@ fn open_stores<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// Store folders autosaved sessions reopen.
-fn kept_stores<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
-    app.try_state::<crate::lifecycle::Lifecycle>()
-        .map(|l| l.session_stores())
-        .unwrap_or_default()
+/// What the saved sessions of every instance reopen and adopted (see [`crate::lifecycle::KeepSource`]); the main instance only
+/// (a separate instance does not know the main one's sessions, so it never answers "orphaned").
+fn keep_source<R: Runtime>(app: &AppHandle<R>) -> Option<crate::lifecycle::KeepSource> {
+    app.try_state::<crate::lifecycle::Lifecycle>().map(|l| l.keep_source())
 }
 
 fn store_root_of<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
@@ -280,8 +280,10 @@ pub async fn storage_stores<R: Runtime>(app: AppHandle<R>) -> CmdResult<stores::
     let Some(root) = store_root_of(&app) else {
         return Ok(stores::StoreFolders::default());
     };
-    let (open, kept) = (open_stores(&app), kept_stores(&app));
+    let (open, keep) = (open_stores(&app), keep_source(&app));
     crate::sync::blocking("listing the stores", move || {
+        // A separate instance does not know the main one's sessions: nothing is called orphaned there.
+        let kept = || keep.as_ref().filter(|k| k.is_main()).and_then(|k| k.stores());
         let needs = stores::Needs {
             root: &root,
             open: &open,
@@ -293,6 +295,15 @@ pub async fn storage_stores<R: Runtime>(app: AppHandle<R>) -> CmdResult<stores::
     .await
 }
 
+/// Why Settings ▸ Storage may not remove store folders here, or `None`. Only the main instance may: a separate instance
+/// does not read the main one's sessions, so it cannot tell which stores they reopen.
+fn stores_clear_refusal(keep: Option<&crate::lifecycle::KeepSource>) -> Option<&'static str> {
+    match keep {
+        Some(k) if k.is_main() => None,
+        _ => Some(plan::SEPARATE_REFUSAL),
+    }
+}
+
 /// Removes the orphaned store folders `ids` (folder names from `storage_stores`); anything still needed stays, with why.
 #[tauri::command]
 pub async fn storage_stores_clear<R: Runtime>(app: AppHandle<R>, op: OpId, ids: Vec<String>) -> CmdResult<stores::StoreClearResult> {
@@ -300,8 +311,12 @@ pub async fn storage_stores_clear<R: Runtime>(app: AppHandle<R>, op: OpId, ids: 
     let Some(root) = store_root_of(&app) else {
         return Ok(stores::StoreClearResult::default());
     };
-    let (open, kept) = (open_stores(&app), kept_stores(&app));
+    let (open, keep) = (open_stores(&app), keep_source(&app));
+    if let Some(refusal) = stores_clear_refusal(keep.as_ref()) {
+        return Err(refusal.into());
+    }
     let result = crate::sync::blocking("removing the stores", move || {
+        let kept = || keep.as_ref().and_then(|k| k.stores());
         let needs = stores::Needs {
             root: &root,
             open: &open,
@@ -344,17 +359,22 @@ pub async fn storage_set_policy<R: Runtime>(app: AppHandle<R>, policy: stores::S
     Ok(policy)
 }
 
-/// At start-up, after the sweep: removes orphaned store folders unused for the policy's number of days.
-pub(crate) fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &[PathBuf]) {
+/// At start-up, after the sweep: removes orphaned store folders unused for the policy's number of days. Main instance only
+/// (a separate one cannot tell which stores another instance's sessions reopen); a keep set that is not known cleans nothing.
+pub(crate) fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, keep: &crate::lifecycle::KeepSource) {
+    if !keep.is_main() {
+        return;
+    }
     let policy: stores::StoragePolicy = crate::config_store::ConfigStore::new(config).load(POLICY_FILE, POLICY_VERSION);
     if policy.auto_clean_days == 0 {
         return;
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let kept = || keep.stores();
     let needs = stores::Needs {
         root,
         open: &[],
-        kept,
+        kept: &kept,
         alive: &process_alive,
     };
     let r = stores::clear_unused_for(&needs, policy.auto_clean_days, now, &AtomicBool::new(false));

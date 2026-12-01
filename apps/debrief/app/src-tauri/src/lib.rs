@@ -54,6 +54,8 @@ mod jobs;
 mod legal;
 mod lifecycle;
 mod live;
+#[cfg(test)]
+mod live_loss_repros;
 mod logging;
 mod menu;
 mod names;
@@ -654,13 +656,11 @@ fn setup(app: &mut tauri::App, launch: &instance::LaunchArgs, safe_mode: bool, s
     }
     app.manage(after_paint);
     after_first_paint::arm_fallback(app.handle());
-    // Scratch stores no window or session will use again (left by a crash) are removed in the background.
+    // Scratch stores no window or session will use again (left by a crash) are removed in the background, by the main
+    // instance only. `life` moves into the app state below, so the thread gets a copy of what it asks.
     {
-        let (root, keep, config) = (shared.store_root.clone(), life.session_stores(), ctx.config.clone());
-        std::thread::spawn(move || {
-            engine::sweep_scratch(&root, &keep);
-            storage::auto_clean_stores(config, &root, &keep);
-        });
+        let (root, keep, config) = (shared.store_root.clone(), life.keep_source(), ctx.config.clone());
+        std::thread::spawn(move || engine::start_up_store_sweep(&keep, &root, config));
     }
     step("plugins warm-up and sweep");
     app_context::install(app.handle(), ctx);

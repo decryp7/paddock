@@ -42,6 +42,7 @@ fn folders(d: &Path, start: Option<SystemTime>) -> Folders {
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: start,
         main_instance: true,
+        kept_sources: Some(Vec::new()),
         previous_crash: false,
     }
 }
@@ -88,6 +89,7 @@ fn unresolved_folders_are_listed_but_not_clearable() {
         active_log: None,
         session_start: None,
         main_instance: true,
+        kept_sources: Some(Vec::new()),
         previous_crash: false,
     };
     let cats = categories(&f);

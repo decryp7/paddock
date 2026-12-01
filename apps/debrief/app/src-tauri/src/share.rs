@@ -94,6 +94,20 @@ fn prepare_bundles(root: &Path, sources: &[PathBuf], main_instance: bool) -> Opt
     start_bundle_sweep(root.to_path_buf(), main_instance)
 }
 
+/// Whether the sweep of old extractions runs, and the sources saved sessions name: the main instance sweeps with the sources
+/// of every instance's sessions; when they are not known (an unreadable folder, too many instances) no sweep runs, so an
+/// extraction a live separate instance reopens is never removed on a guess.
+fn bundle_sweep_inputs(single: bool, keep: Option<crate::lifecycle::KeepSource>) -> (bool, Vec<PathBuf>) {
+    let Some(keep) = keep else { return (single, Vec::new()) };
+    match keep.sources() {
+        Some(sources) => (single && keep.is_main(), sources),
+        None => {
+            log::warn!("the sources saved sessions name are not known; the sweep of extracted bundles is skipped");
+            (false, Vec::new())
+        }
+    }
+}
+
 /// Fixes the folder of extracted bundles under the app's local data folder (call from `setup`, in its own step) and
 /// prepares it ([`prepare_bundles`]).
 pub(crate) fn init_bundles_root<R: Runtime>(app: &AppHandle<R>) {
@@ -101,11 +115,10 @@ pub(crate) fn init_bundles_root<R: Runtime>(app: &AppHandle<R>) {
     use tauri::Manager as _;
     #[cfg(not(test))]
     if let Some(root) = resolve_bundles_root(crate::app_dirs::webview_data(app)) {
-        let main_instance = app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0);
-        let sources = app
-            .try_state::<crate::lifecycle::Lifecycle>()
-            .map(|life| life.session_sources())
-            .unwrap_or_default();
+        let (main_instance, sources) = bundle_sweep_inputs(
+            app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0),
+            app.try_state::<crate::lifecycle::Lifecycle>().map(|life| life.keep_source()),
+        );
         prepare_bundles(&root, &sources, main_instance);
         let _ = BUNDLES_ROOT.set(root);
     }
@@ -546,6 +559,60 @@ mod tests {
         assert_eq!(handle.join().unwrap(), 1);
         assert!(root.path().join("named").exists(), "named by a saved session: kept");
         assert!(!root.path().join("unnamed").exists(), "named by nobody: removed");
+    }
+
+    /// Live-loss repro (case 2b, reviewed ADR NEW-owned-records rev. 2): a window of a `--new-instance` or safe-mode process runs
+    /// for more than 7 days from an extraction. Its session lives in `instances/<pid>/`, which `Lifecycle::session_sources` does
+    /// not list (its own doc says so), and nothing touches the folder while the window runs, so the main instance's next start
+    /// sweeps the extraction by age. The owner is a live process: its pid is in the process table of the run.
+    #[test]
+    fn start_up_keeps_the_extraction_a_live_separate_instances_session_names() {
+        use crate::lifecycle::{InstanceScope, Lifecycle, Look, SessionStore};
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
+        std::fs::create_dir_all(root.path().join("held").join("logs")).unwrap();
+        crate::app_dirs::set_folder_mtime(&root.path().join("held"), old).unwrap();
+        let project = debrief_core::project::ProjectFile {
+            version: 1,
+            name: "separate".into(),
+            sources: vec![root.path().join("held").join("logs").to_string_lossy().into_owned()],
+            profile: "name = 'x'".into(),
+            ..Default::default()
+        };
+        // The separate instance (pid 20, alive) autosaved its session in its own folder.
+        SessionStore::new(data.path().join("instances").join("20"))
+            .save("main", &project)
+            .unwrap();
+        let table = |pid: u32| if pid == 20 || pid == 30 { Look::Started(2_000) } else { Look::Gone };
+        let main = Lifecycle::begin_with(Some(data.path().to_path_buf()), false, InstanceScope::Main, 30, &table);
+        let handle = prepare_bundles(root.path(), &main.session_sources(), true).expect("main instance sweeps");
+        handle.join().unwrap();
+        assert!(
+            root.path().join("held").exists(),
+            "the sweep removed an extraction the live separate instance's session names"
+        );
+    }
+
+    /// Which extractions the sweep may remove: only the main instance, and only with a keep set it knows.
+    #[test]
+    fn the_bundle_sweep_needs_the_main_instance_and_a_known_keep_set() {
+        use crate::lifecycle::{InstanceScope, Lifecycle, Look};
+        let data = tempfile::tempdir().unwrap();
+        let table = |_: u32| Look::Started(2_000);
+        let main = Lifecycle::begin_with(Some(data.path().to_path_buf()), false, InstanceScope::Main, 30, &table);
+        assert_eq!(bundle_sweep_inputs(true, Some(main.keep_source())), (true, Vec::new()));
+        let separate = Lifecycle::begin_with(Some(data.path().to_path_buf()), false, InstanceScope::Separate, 20, &table);
+        assert_eq!(
+            bundle_sweep_inputs(true, Some(separate.keep_source())).0,
+            false,
+            "a separate instance never sweeps"
+        );
+        // More instance folders than the limit: the keep set is not known, so nothing is swept.
+        for pid in 1000..1300u32 {
+            std::fs::create_dir_all(data.path().join("instances").join(pid.to_string())).unwrap();
+        }
+        assert_eq!(bundle_sweep_inputs(true, Some(main.keep_source())), (false, Vec::new()));
     }
 
     #[test]
