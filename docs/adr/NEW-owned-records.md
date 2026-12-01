@@ -28,7 +28,7 @@ the clock or the interleaving, so it shows that the code loses the state, not ho
 | E8 | debrief-agent lock: empty file taken over; two takers; 1 s start difference (injected; whether Linux gives it is not measured); drop removes another's file | **reproduced**, 4 of 4 | P3 |
 | E9 | throttle status row: a killed queued child hides the row from cap and stall watch | **reproduced**, both | P4 |
 | E10 | sccache `start.lock`: a running start over 2 minutes loses its lock, the launcher starts twice (effect small: the second server start fails on the port) | **reproduced** | P5 |
-| E11 | `./dev` toolchain lock: two takers, unsignallable owner, TZ | **not measured** (4 tests written, not yet run at this head) | P6 |
+| E11 | `./dev` toolchain lock: two takers, unsignallable owner, TZ | **reproduced**, 4 of 4 (run 2026-12-01, the stamp test included) | P6 |
 | E12 | `recorded_presence` callers and record resolution: two pure tests (whole milliseconds never judged gone; whole seconds judged gone off Linux) | **not measured** (written, not yet run); reading found no shipped whole-second caller | none |
 | E13 | Debrief: a separate instance that reopens main's store and then opens something else deletes it (`retire`, engine/mod.rs:413, through the `Scratch` kind of workspace_commands.rs:826) | **not measured**, found by reading now | P1, its test first |
 | E14 | debrief-agent: a crashed run stays `Running` and is protected from retention for ever (a leak) | **not measured** | P7 |
@@ -89,8 +89,8 @@ again. "One sweeper, everybody registers" is P1; Debrief already does it for bun
 
 | Option | Days | Judgement |
 |---|---|---|
-| A. The reproduced rows only (P1 to P5, reviews) | 4.5 to 7.5 | **cheapest complete answer to what is known to happen** |
-| B. A plus the unmeasured rows and the check (P6 to P12) | 8.5 to 15.25 | recommended; a package whose first test passes is dropped |
+| A. The reproduced rows only (P1 to P6, reviews) | 5.5 to 9.25 | **cheapest complete answer to what is known to happen** |
+| B. A plus the unmeasured rows and the check (P7 to P12) | 8.5 to 15.25 | recommended; a package whose first test passes is dropped |
 | C. B plus the module (M1, M2) | 14 to 24.75 | the full scope; not recommended now |
 | D. A kernel lock per Debrief store (revision 2) | +1 to 1.5 over P1 | rejected: it needs a lock folder outside the swept root, settled adoption, the held lock passed to `retire`, a lock for `unpack_root` and an answer for old stores; P1 removes every reproduced row with none of it |
 
@@ -214,7 +214,7 @@ package. The repro tests are cherry-picked from `test/live-loss-repros`. Days ar
 ### P12. Rule, lessons, narrow check
 - Rule `NEW-owned-records` (the five lines of [The rule](#the-rule)), one lessons entry. The check is report-only with a review date: in Rust (`syn`), a `remove_dir_all`, `remove_file` or
   `safe_remove` in a function that also judges a bare pid or a recorded start without `Gone`; `create_new(true)` on a name ending `.lock` or `.take`. Its blind spot (the judgement made in another function) is written with it.
-- **Test first:** a positive control per pattern; a run on unfixed `sweep_scratch` and `acquire` that flags both. It removes nothing; its justification is the ten reproduced instances. **Size:** 0.75 to 1.25.
+- **Test first:** a positive control per pattern; a run on unfixed `sweep_scratch` and `acquire` that flags both. It removes nothing; its justification is the reproduced rows above. **Size:** 0.75 to 1.25.
 
 ## Guards
 
@@ -284,10 +284,10 @@ If it is built, these are fixed decisions, not options:
 
 | Part | Low | High |
 |---|---|---|
-| Reproduced: P1 1.5-2.25, P2 0.5-0.75, P3 1.25-2.25, P4 0.5-0.75, P5 0.25-0.5 | 4 | 6.5 |
+| Reproduced: P1 1.5-2.25, P2 0.5-0.75, P3 1.25-2.25, P4 0.5-0.75, P5 0.25-0.5, P6 1-1.75 (guess) | 5 | 8.25 |
 | Review of it (one round; P3 runs as SYSTEM, so a second for P3) | 0.5 | 1 |
-| **A. after the reproduced rows** | **4.5** | **7.5** |
-| Unmeasured: P6 1-1.75, P7 0.25-0.5, P8 0.5-1, P9 0.25-0.5, P10 0.5-0.75, P11 0.5-0.75 | 3 | 5.25 |
+| **A. after the reproduced rows** | **5.5** | **9.25** |
+| Unmeasured: P7 0.25-0.5, P8 0.5-1, P9 0.25-0.5, P10 0.5-0.75, P11 0.5-0.75 | 2 | 3.5 |
 | P12 | 0.75 | 1.25 |
 | Review of it | 0.25 | 1.25 |
 | **B. at the stop point** | **8.5** | **15.25** |
@@ -299,7 +299,7 @@ socket branch and `fix/tool-hold-leak` (their own work), and release CI (rule 54
 
 ## Decisions
 
-All **Proposed: coordinator**. **D1** the five-line rule. **D2** only the main instance sweeps (P1), no lock per store. **D3** P1 to P5 first, in that order, each on its own branch; P4 and P5 may pass P3 while it waits for the private claim. **D4** an unmeasured row whose test passes is dropped.
+All **Proposed: coordinator**. **D1** the five-line rule. **D2** only the main instance sweeps (P1), no lock per store. **D3** P1 to P6 first, in that order, each on its own branch; P4 to P6 may pass P3 while it waits for the private claim. **D4** an unmeasured row whose test passes is dropped.
 **D5** debrief-agent's kernel lock is private or not used; a refused folder keeps today's record. **D6** A17 and the markers unchanged. **D7** no transition with an end outside M2. **D10** one test per guard, shown red alone. **D8** stop before M1; not built without the user's yes and a measured leak.
 **D9** which Debrief release carries P1 and P3 (1.2, or a 1.1.x fix): the released losses make this the user's question.
 
