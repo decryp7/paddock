@@ -215,15 +215,26 @@ fn the_act_gate_sees_a_client_that_wrote_nothing_and_one_that_wrote_its_hello() 
         let gate = Arc::new(QueueGate::new(Duration::from_millis(200)));
         let host = Host::start_with_act_gate(data.clone(), act_gate(&gate), |e| panic!("the IPC server failed: {e}")).unwrap();
         gate.arm(0);
+        let armed = std::time::Instant::now();
         let mut c = connect(&data);
+        let connected = armed.elapsed();
         if writes_first {
             c.write_all(&hello(PROTOCOL_VERSION)).unwrap();
         }
+        let written = armed.elapsed();
         let evidence = gate.evidence(GUARD);
         drop(c);
         host.stop();
         if writes_first {
-            assert!(evidence.is_held(), "{evidence}");
+            // ER-27: nightlies 9523 and 9555 (Windows) read "os_queue=0 after 200 ms" here, on every try. Two causes fit that line and
+            // only the client's own times tell them apart: the hello was written after the gate's 200 ms bound ran out (a slow
+            // connect or write: the gate's bound is the cause), or it was written well inside the bound and the probe still read 0
+            // (the endpoint's handle does not show the queued hello: the probe is the cause). Both times are in the failure text.
+            assert!(
+                evidence.is_held(),
+                "{evidence}; client side: connect returned {connected:?} and the hello was written {written:?} after the gate was armed \
+                 (the gate waits 200 ms from the endpoint's accept)"
+            );
             continue;
         }
         assert!(matches!(evidence, Evidence::Missed(_)), "{evidence}");
