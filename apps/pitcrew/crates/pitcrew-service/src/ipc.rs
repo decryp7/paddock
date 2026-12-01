@@ -429,70 +429,120 @@ mod tests {
 mod pipe_name_tests {
     use super::{pipe_name_for, PIPE_NAME, PIPE_SDDL};
 
-    /// The rights each SID is allowed by the `A` entries of an SDDL, generic rights mapped to the pipe's specific ones (`GENERIC_ALL`
-    /// to `FILE_ALL_ACCESS` and so on, as the pipe file system maps them), so a mask is judged by what it grants and not by its
-    /// text. Only allow entries are understood; anything else fails the test (a denial would change the arithmetic).
-    fn allowed_rights(sddl: &str) -> std::collections::BTreeMap<String, u32> {
-        let dacl = sddl.strip_prefix("D:P").or_else(|| sddl.strip_prefix("D:")).expect("a DACL");
-        let mut rights = std::collections::BTreeMap::new();
-        for ace in dacl.split('(').filter(|a| !a.is_empty()) {
-            let fields: Vec<&str> = ace.strip_suffix(')').expect("an entry in parentheses").split(';').collect();
-            assert_eq!(fields.len(), 6, "{ace}");
-            assert_eq!(fields[0], "A", "only allow entries are understood: {ace}");
-            let mask = match fields[2].strip_prefix("0x") {
-                Some(hex) => u32::from_str_radix(hex, 16).expect("a hexadecimal mask"),
-                None => fields[2].as_bytes().chunks(2).fold(0, |m, token| {
-                    m | match token {
-                        b"GA" => 0x001f_01ff,
-                        b"GR" => 0x0012_0089,
-                        b"GW" => 0x0012_0116,
-                        b"GX" => 0x0012_00a0,
-                        other => panic!("a right this test does not know: {other:?}"),
-                    }
-                }),
-            };
-            *rights.entry(fields[5].to_string()).or_insert(0) |= mask;
-        }
-        rights
+    /// `FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_EA | FILE_WRITE_EA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES |
+    /// READ_CONTROL | SYNCHRONIZE`: `FILE_GENERIC_READ` plus the three write bits that are not `FILE_APPEND_DATA`, the bit that
+    /// is `FILE_CREATE_PIPE_INSTANCE` on a pipe. The one mask interactive users may have, so that no other right (a generic
+    /// right the pipe maps to the instance bit, `WRITE_DAC`, `WRITE_OWNER`, `DELETE`) can come in with an edit of the text.
+    const INTERACTIVE_USERS_MASK: u32 = 0x0012_019b;
+
+    /// Each allow entry of `sddl` as (SID alias, mask text), after the `D:P` prefix: a descriptor without `P` inherits entries
+    /// from the folder, so the prefix is part of what the text promises.
+    fn entries(sddl: &str) -> Vec<(&str, &str)> {
+        let dacl = sddl.strip_prefix("D:P").expect("a protected DACL: the text starts with D:P");
+        dacl.split('(')
+            .skip(1)
+            .map(|ace| {
+                let fields: Vec<&str> = ace.strip_suffix(')').expect("an entry in parentheses").split(';').collect();
+                assert_eq!(fields.len(), 6, "{ace}");
+                assert_eq!(fields[0], "A", "only allow entries are expected: {ace}");
+                (fields[5], fields[2])
+            })
+            .collect()
     }
 
-    /// `FILE_CREATE_PIPE_INSTANCE`, the bit that lets an account make another instance of a pipe (the same bit as `FILE_APPEND_DATA`).
-    const CREATE_PIPE_INSTANCE: u32 = 0x4;
-    /// `FILE_READ_DATA` and `FILE_WRITE_DATA`.
-    const READ_WRITE: u32 = 0x1 | 0x2;
-
-    /// Interactive users may read and write the pipe but never create an instance of the live one: the effective mask per SID is
-    /// read from the descriptor and judged by its bits. Only SYSTEM, Administrators, the owner and interactive users are named; a
-    /// second entry for another SID, or one that grants `GENERIC_WRITE` in any form, fails here. The positive control shows the
-    /// reader sees the bit in the old descriptor. The Windows API's own parse of the string was never run here.
+    /// Interactive users get exactly [`INTERACTIVE_USERS_MASK`] (a hexadecimal mask is taken raw by Windows, generic bits and
+    /// all), the descriptor starts `D:P`, and no other account is named. The control shows the reader sees a mask that differs.
     #[test]
-    fn interactive_users_are_never_granted_the_right_to_create_pipe_instances() {
-        let old = allowed_rights("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;IU)");
+    fn interactive_users_get_exactly_the_mask_that_cannot_create_pipe_instances() {
+        let mask_of = |sddl: &str| {
+            let (_, mask) = *entries(sddl).iter().find(|(sid, _)| *sid == "IU").expect("an entry for IU");
+            u32::from_str_radix(mask.strip_prefix("0x").expect("a hexadecimal mask"), 16).expect("hexadecimal digits")
+        };
         assert_ne!(
-            old["IU"] & CREATE_PIPE_INSTANCE,
-            0,
-            "the reader does not see the bit the old descriptor grants"
+            mask_of("D:P(A;;0x4012019b;;;IU)"),
+            INTERACTIVE_USERS_MASK,
+            "the reader does not see a mask that differs"
         );
-        let now = allowed_rights(PIPE_SDDL);
-        assert_eq!(
-            now.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["BA", "IU", "OW", "SY"],
-            "{PIPE_SDDL}"
-        );
-        assert_eq!(
-            now["IU"] & CREATE_PIPE_INSTANCE,
-            0,
-            "interactive users may create pipe instances: {PIPE_SDDL}"
-        );
-        assert_eq!(
-            now["IU"] & READ_WRITE,
-            READ_WRITE,
-            "interactive users must read and write: {PIPE_SDDL}"
-        );
-        for owner in ["SY", "BA", "OW"] {
-            assert_ne!(now[owner] & CREATE_PIPE_INSTANCE, 0, "{owner} must keep full access");
-        }
+        assert_eq!(mask_of(PIPE_SDDL), INTERACTIVE_USERS_MASK, "{PIPE_SDDL}");
+        let mut sids: Vec<&str> = entries(PIPE_SDDL).iter().map(|(sid, _)| *sid).collect();
+        sids.sort_unstable();
+        assert_eq!(sids, ["BA", "IU", "OW", "SY"], "{PIPE_SDDL}");
     }
+
+    /// The pipe's descriptor is the one paddock-ipc gives a service for interactive users, apart from its `O:SY` owner (the
+    /// service's own pipe is owned by its creator): two copies of the string must not drift (rules 22, 42).
+    #[test]
+    fn the_dacl_equals_paddock_ipcs() {
+        let shared = paddock_ipc::Access::service_for_interactive_users().sddl;
+        assert_eq!(shared.strip_prefix("O:SY"), Some(PIPE_SDDL), "{shared}");
+    }
+
+    /// Windows' own parse of [`PIPE_SDDL`], the call `create` makes (no pipe is opened and no service is touched): the
+    /// descriptor is protected, and its allow entries are exactly SYSTEM, Administrators and Owner Rights with `GENERIC_ALL`
+    /// and interactive users with [`INTERACTIVE_USERS_MASK`].
+    #[cfg(windows)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn windows_reads_the_descriptor_as_the_text_says() {
+        use windows::core::{PCWSTR, PWSTR};
+        use windows::Win32::Foundation::{LocalFree, HLOCAL};
+        use windows::Win32::Security::Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::{
+            GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, ACCESS_ALLOWED_ACE, ACL, PSECURITY_DESCRIPTOR, PSID,
+            SE_DACL_PROTECTED,
+        };
+
+        let wide: Vec<u16> = PIPE_SDDL.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `wide` is NUL-terminated and outlives the call; the descriptor is freed at the end of this test.
+        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(wide.as_ptr()), SDDL_REVISION_1, &mut descriptor, None) }
+            .expect("Windows parses the descriptor");
+
+        let mut control = 0u16;
+        let mut revision = 0u32;
+        // SAFETY: `descriptor` was made above; both out pointers are valid.
+        unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) }.expect("the control flags");
+        assert_ne!(control & SE_DACL_PROTECTED.0, 0, "the DACL is not protected (control {control:#x})");
+
+        let (mut present, mut defaulted) = (false.into(), false.into());
+        let mut acl: *mut ACL = std::ptr::null_mut();
+        // SAFETY: as above; `acl` points into `descriptor`, which lives until the free below.
+        unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted) }.expect("the DACL");
+        assert!(present.as_bool() && !acl.is_null(), "a DACL is present");
+
+        let mut found = std::collections::BTreeMap::new();
+        // SAFETY: `acl` is a valid ACL of `AceCount` entries; each entry is read only after its type is checked, and the SID
+        // starts at `SidStart` inside it.
+        unsafe {
+            for index in 0..u32::from((*acl).AceCount) {
+                let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+                GetAce(acl, index, &mut ace).expect("an entry");
+                let ace = &*(ace as *const ACCESS_ALLOWED_ACE);
+                assert_eq!(ace.Header.AceType, 0, "only allow entries (ACCESS_ALLOWED_ACE_TYPE)");
+                let mut text = PWSTR::null();
+                ConvertSidToStringSidW(PSID(std::ptr::addr_of!(ace.SidStart) as *mut _), &mut text).expect("a SID text");
+                let sid = text.to_string().expect("UTF-16");
+                let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+                found.insert(sid, ace.Mask);
+            }
+            let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+        }
+
+        let generic_all = 0x1000_0000;
+        let expected: std::collections::BTreeMap<String, u32> = [
+            ("S-1-5-18", generic_all),           // SY
+            ("S-1-5-32-544", generic_all),       // BA
+            ("S-1-3-4", generic_all),            // OW, Owner Rights
+            ("S-1-5-4", INTERACTIVE_USERS_MASK), // IU, interactive
+        ]
+        .into_iter()
+        .map(|(sid, mask)| (sid.to_string(), mask))
+        .collect();
+        assert_eq!(found, expected, "Windows reads {PIPE_SDDL} differently");
+    }
+
     use std::path::Path;
 
     #[test]
