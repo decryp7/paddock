@@ -8,7 +8,7 @@
 - Evidence heads (ADR 0091), read 2026-12-01: `origin/main` = `51f3f1bd4` (every file:line without a branch name). Local `test/live-loss-repros` =
   `51f3f1bd4` plus **uncommitted** tests (the repros, in progress). `fix/socket-live-owner` = `53548b3a8`. `fix/tool-hold-leak` = `c1bc4feed`.
 - Built on main: `InstanceLock`, `paddock_proc::presence`, `ProcessId`, `PrivateDir`, known-copies. On a branch: boot id in tool holds
-  (`fix/tool-hold-leak`), socket owner locks (`fix/socket-live-owner`). Prerequisites this ADR adds: its packages.
+  (`fix/tool-hold-leak`), socket owner locks (`fix/socket-live-owner`). **Announced for that branch, not in it at `53548b3a8`:** the shared private claim in `paddock_proc` (P3, P8 and M1 wait for it). Prerequisites this ADR adds: its packages.
 
 ## Evidence
 
@@ -47,8 +47,8 @@ imported again from its sources. Data is lost only when the sources are gone, or
 
 **A free lock or a dead pid proves that the holder is gone. It does not prove that the state is disposable**, and the question belongs to whoever
 knows what else wants the state. So: (1) one process class sweeps, with a keep set that covers every instance; (2) mutual exclusion is a kernel
-lock on a file outside anything swept; (3) when a pid is alive, a sweep keeps, whatever the start time says; (4) adoption settles a held
-reading (`InstanceLock::claim`, five checks), a sweep takes one look or none; (5) an identity that crosses machines names the boot and the pid namespace,
+lock on a file outside anything swept; (3) when a pid is alive, a sweep keeps, whatever the start time says; (4) a lock is taken settled (five checks, as `InstanceLock::claim`),
+a sweep takes one look or none, and a lock file is private to its account or not used; (5) an identity that crosses machines names the boot and the pid namespace,
 or it is judged by age only.
 
 ## Contracts of the primitives, and what they meet here
@@ -56,6 +56,7 @@ or it is judged by age only.
 | Primitive | Contract, file:line | What it meets | Use |
 |---|---|---|---|
 | `InstanceLock::claim` | `crates/paddock-proc/src/instance.rs:71,96-112`: makes the parent folder, opens read+write+create with the **default mode, follows links**, never unlinks, no inode check. Held only after 5 checks 100 ms apart (`:24`). Only `ErrorKind::Unsupported` is `Unsupported` (`:132-139`); ENOLCK, EIO, EACCES are `Err` | debrief-agent `state_dir/locks` (default `<outputDir>/.debrief-agent/locks`, config.rs `state_dir`); owner SYSTEM, root or the user, or a share, as the administrator configured. `<git common dir>/paddock/waits` and the disk tool's own folder: the developer's, default mode | P3, P8. Not for Debrief stores |
+| **Shared private claim** (coordinator, 2026-12-01: being added to `paddock_proc` on `fix/socket-live-owner`; no code there yet, so **no file:line and its contract is not read**) | announced: folder check, `O_NOFOLLOW`, `fstat`, then the lock on **that same descriptor**. This ADR designs no second one. A package may start only when the landed code shows: the checked descriptor is the locked one; the held inode is compared with its path; "refused" is told apart from "held", "unsupported" and "error"; on Windows others cannot **read** the file | as the row above | P3, P8, M1 |
 | `PrivateDir` | Unix: folder owned by this uid, parent owned by it or root and **not group-writable unless sticky** (`private/unix.rs:244`). Windows: owner exactly **this account** (`private/acl.rs`, `owner_check`). `dir.rs:178-183` runs both | `/var/run/dyno-helper` 0755 root, parent `/private/var/run` `drwxrwxr-x root daemon` (measured 2026-12-01): **refused**. `%ProgramData%\Pitcrew` as LocalSystem: refused when Administrators own it (ACL not read, no Windows here). `~/Library/Application Support`: expected to pass, not run. An elevated Windows process: refused when Administrators own the folder | in no P package; M1 only, where a refusal means "run without `Owned`" |
 | `presence_near` | `identity.rs:173`, slack `:242-244`: **1 s on Linux, 999 µs elsewhere**; a live pid with another start is `Gone` | whole-second records: Debrief and `paddock-startup` markers, debrief-agent `process_start`. 12:00:00.5 recorded as 12:00:00 differs by 500 ms: `Gone` | never with those. Allowed with µs records (profile names, wait-lock records) |
 | `recorded_presence` | `identity.rs:193,247`: `Gone` when the holder started after `written_ms` plus the same slack | file mtimes and ms stamps. Forward clock step on Linux moves the start of a live process: `Gone` | no new use; P10 |
@@ -64,6 +65,18 @@ or it is judged by age only.
 | Single instance | `lib.rs:558-574`: plugin first, only when `single`; `SingleInstance(bool)` is the **wish** (`instance.rs:75,179`), true for a process that got past the plugin. `relaunch` releases it before the spawn (`lifecycle.rs`, `relaunch`) | two mains overlap for moments at a restart. The old one's own stores have a live pid; its adopted ones are named by its saved sessions | P1 relies on it. Whether the plugin can fail open is not measured |
 | known-copies | header of `docs/known-copies.toml`: `delete_by` is a **tag**, a reached one is a **warning**; for owner `paddock` it is `vX.Y.Z` | `run-lifecycle` and the Chromium copy: both `debrief-v1.2.0` already | P1, P2, P9 touch copies: rule 55 |
 | boot id | tool_cache.rs on `fix/tool-hold-leak`, `boot_id`, `compose_namespace`: Linux `boot_id`, macOS `kern.bootsessionuuid`, hex only, plus the namespace inode; either unreadable gives `0`, age only. Windows: none | unique per boot, so it names machine **and** boot. A VM resumed twice from one memory snapshot repeats it (not measured, accepted) | M1 uses this function, moved |
+
+### Facts about the platform (from the socket security review)
+
+Found **by reading vendor sources**, relayed by the coordinator on 2026-12-01; not run and not fetched again for this revision.
+
+| Fact | What follows here |
+|---|---|
+| systemd removes a `RuntimeDirectory` when the service stops, also after a refused start | no lock of this ADR is in a runtime folder: P3 is in the agent's persistent `state_dir`, P6 in `RUSTUP_HOME`, P8 in the git common folder. The held inode is compared with its path |
+| `LockFileEx` needs only **read** access | a lock others can read is a denial of service for a SYSTEM or root process. P3 locks only through the private claim; a folder it refuses gets **no** kernel lock (D5) |
+| macOS: a full `AF_UNIX` backlog answers `ECONNREFUSED` | "refused" is not "dead". No package here judges by a connect. `answers()` at `53548b3a8` reads it as nobody; that is the socket branch's to settle |
+| Windows may release a lock some time after a crash | a dead owner can look held. P3: that run is skipped and the next one runs. P6: waits inside its bound. P8: reports held. M1: keeps. Nothing is deleted or taken on it |
+| A test that asserts only the outcome stays green when one of two guards is deleted | [Guards](#guards): one test per guard, each shown red with **only that guard** removed |
 
 ## Common practice (ER-37)
 
@@ -76,9 +89,9 @@ again. "One sweeper, everybody registers" is P1; Debrief already does it for bun
 
 | Option | Days | Judgement |
 |---|---|---|
-| A. The reproduced rows only (P1 to P5, reviews) | 4 to 6.75 | **cheapest complete answer to what is known to happen** |
-| B. A plus the unmeasured rows and the check (P6 to P12) | 8 to 14.5 | recommended; a package whose first test passes is dropped |
-| C. B plus the module (M1, M2) | 13.5 to 24 | the full scope; not recommended now |
+| A. The reproduced rows only (P1 to P5, reviews) | 4.5 to 7.5 | **cheapest complete answer to what is known to happen** |
+| B. A plus the unmeasured rows and the check (P6 to P12) | 8.5 to 15.25 | recommended; a package whose first test passes is dropped |
+| C. B plus the module (M1, M2) | 14 to 24.75 | the full scope; not recommended now |
 | D. A kernel lock per Debrief store (revision 2) | +1 to 1.5 over P1 | rejected: it needs a lock folder outside the swept root, settled adoption, the held lock passed to `retire`, a lock for `unpack_root` and an answer for old stores; P1 removes every reproduced row with none of it |
 
 ## Packages
@@ -103,7 +116,7 @@ package. The repro tests are cherry-picked from `test/live-loss-repros`. Days ar
 - **Old against new:** a sweep runs only at start, so no old code sweeps once the app is updated; an old process has swept already. No transition.
 - **Left:** a user who only ever starts separate instances keeps old stores. Between reading the keep set and removing one folder an instance can still adopt
   it, if no session of main names it: accepted. Rule 55: the canonical `paddock-startup` has no stores, so its waiver line is "no such mechanism there".
-- **Size:** 1.25 to 2.
+- **Size:** 1.5 to 2.25.
 
 ### P2. Debrief: a browser profile carries its owner (E7)
 - **Files:** `apps/debrief/crates/chromium-driver/src/launch.rs:245`, `apps/debrief/app/src-tauri/src/browser/mod.rs:217-243`.
@@ -118,19 +131,21 @@ package. The repro tests are cherry-picked from `test/live-loss-repros`. Days ar
 
 ### P3. debrief-agent: a kernel lock held for the run (E8)
 - **Files:** `apps/debrief/crates/debrief-agent/src/lock.rs`, its `Cargo.toml` (add `paddock-proc`) and lockfile.
-- **Do:** `acquire` first takes `InstanceLock::claim(<dir>/<safe schedule>.run)` and keeps it in `RunLock`. `Held`: read the record for the pid and time
-  (pid 0 when unreadable) and return `LockError::Held`. `Err`: `LockError::Io`, the run is skipped as today. `Unsupported`: log one warning and go on with today's code as it is
-  (a share that works today keeps working; E8 stays there). With the lock held, read `<safe schedule>.lock`: absent: write it. With `"kernel": true`: its
-  owner is gone, replace it. Without it (an old agent's): held when the pid is alive and the recorded start is missing or within **2 s**, or the look is `Unknown`;
-  **empty and younger than 10 s** is held (an old agent is writing it); anything else is replaced. The new record carries `"kernel": true`, which an old agent ignores when it reads the file and
-  refuses by pid. `Drop` removes the record only when its text is still ours, then lets the lock go.
-- **The folder and ER-38:** the lock is as trusted as the output folder, which the agent writes as SYSTEM or root already. Who can write there can stop a
-  schedule today by planting a record with a live pid, so nothing gets worse; `claim` writes nothing through a link. No owner check, because SYSTEM and
-  Administrators both start runs. This lock authorises nothing.
+- **Prerequisite:** the shared private claim, landed, with the four properties of its contract row. Until then P3 does not start.
+- **Do:** `acquire` makes `<dir>` 0700 on Unix when it is missing (an existing one is not changed), then takes the private claim on `<dir>/<safe schedule>.run` and keeps it in `RunLock`. *Held*: read the
+  record for the pid and time (pid 0 when unreadable), return `LockError::Held`. *Error*: `LockError::Io`, the run is skipped as today. *Refused* (folder or file not
+  private to this account) or *unsupported* (share): one warning with the reason, then today's code as it is, without a kernel lock and without `"kernel": true`: what works today keeps working, and E8
+  stays there. With the lock held, read `<safe schedule>.lock`: absent: write it. With `"kernel": true`: its owner is gone, replace it. Without it
+  (an old agent's, or one that had no kernel lock): held when the pid is alive and the recorded start is missing or within **2 s**, or the look is `Unknown`; **empty and younger than 10 s** is held (somebody is
+  writing it); anything else is replaced. The new record carries `"kernel": true`, which an old agent ignores when it reads the file and refuses by pid. `Drop` removes the record only when its
+  text is still ours, then lets the lock go.
+- **Accounts mix safely:** SYSTEM with the kernel lock and an administrator's `once` that is refused it both read the record and judge it by pid, in both orders.
+- **The folder and ER-38:** where an account can only **read** the folder, a kernel lock on a readable file would let it stop every run, which it cannot do today. Hence the private claim or none. Where it can write, it can
+  stop a schedule today by planting a record with a live pid; unchanged. The lock authorises nothing.
 - **Test first:** the four repros of `lock.rs`, unchanged. New: `an_old_agents_live_record_refuses_a_new_agent`, `an_old_agent_refuses_a_new_record` (keep the old
-  `is_alive` in the test), `a_share_that_cannot_lock_runs_as_before`, `a_lock_error_skips_the_run`, `garbage_is_taken_over`.
+  `is_alive` in the test), `a_share_that_cannot_lock_runs_as_before`, `a_refused_folder_runs_as_before_without_a_kernel_lock`, `a_lock_error_skips_the_run`, `garbage_is_taken_over`.
 - **Transition:** none to end: the record is the holder information and the fallback for good. `.run` files stay, one per configured schedule.
-- **Size:** 1 to 1.75.
+- **Size:** 1.25 to 2.25.
 
 ### P4. The status reader closes a dead child's wait (E9)
 - **Files:** `crates/paddock-throttle/src/status.rs:133-182`, `tools/paddock-dev/src/pre_push/exec.rs:1245-1262,1513-1520`.
@@ -152,7 +167,7 @@ package. The repro tests are cherry-picked from `test/live-loss-repros`. Days ar
 ### P6. `./dev` toolchain lock (E11)
 - **File:** `dev:47-75` and its release calls.
 - **Do:** (1) judging: a live owner is one `ps -p <pid>` lists, also when it may not be signalled; a record with a third line `flock` is dead when we hold
-  the kernel lock, whatever its pid; a record without it is dead only when its pid is gone (the stamp is no longer compared). (2) Before the `mkdir` loop, `exec 9>>"$_lk.flock"` and `perl -MFcntl=:flock` on
+  the kernel lock, whatever its pid; a record without it is dead only when its pid is gone (the stamp is no longer compared). (2) Before the `mkdir` loop, `exec 9>>"$_lk.flock"` (made under `umask 077`, so another account can neither read nor lock it) and `perl -MFcntl=:flock` on
   descriptor 9, `LOCK_EX|LOCK_NB` once a second up to `PADDOCK_DEV_TOOLCHAIN_TIMEOUT`, then today's `::error::`. Any other lock error, or no `perl`: one warning, then the `mkdir` path
   alone. (3) `release` removes the folder only when line 1 is `$$`, then `exec 9>&-`; every failure return after the open also closes 9, so no build or
   daemon started later inherits it. `rustup` inherits it on purpose: an orphaned install still holds it. (4) The stamp is still written, unchanged, for old scripts.
@@ -169,9 +184,9 @@ package. The repro tests are cherry-picked from `test/live-loss-repros`. Days ar
 - **Size:** 0.25 to 0.5.
 
 ### P8. `dev wait` and the disk cleaner: a kernel lock around the takeover (E15)
-- **File:** `tools/paddock-dev/src/wait_lock.rs`. `acquire` holds `InstanceLock::claim(<dir>/acquire.kernel)` for its own steps only, one file per folder, never removed. The record
+- **File:** `tools/paddock-dev/src/wait_lock.rs`. `acquire` holds the shared private claim (prerequisite, as P3) on `<dir>/acquire.kernel` for its own steps only, one file per folder, never removed. The record
   stays the lock and the source of `Held{pid}`; the `.take` file is still made for old binaries, and a new one removes a stale `.take` only while it holds the kernel lock.
-  `Held`, `Unsupported` or `Err` on the kernel lock: return `Held{pid: 0}` (the waiter reports and exits, nothing is removed). Callers pass
+  Refused or unsupported: today's code, one warning. Held or an error: return `Held{pid: 0}` (the waiter reports and exits, nothing is removed). Callers pass
   `presence_near` (µs records). Also used by `disk/self_clean.rs:162`.
 - **Test first:** two takers with the second run from the `presence` hook; `a_stale_take_is_not_removed_while_the_kernel_lock_is_held_elsewhere`. **Transition:** none to end.
 - **Size:** 0.5 to 1 (guess).
@@ -201,6 +216,32 @@ package. The repro tests are cherry-picked from `test/live-loss-repros`. Days ar
   `safe_remove` in a function that also judges a bare pid or a recorded start without `Gone`; `create_new(true)` on a name ending `.lock` or `.take`. Its blind spot (the judgement made in another function) is written with it.
 - **Test first:** a positive control per pattern; a run on unfixed `sweep_scratch` and `acquire` that flags both. It removes nothing; its justification is the ten reproduced instances. **Size:** 0.75 to 1.25.
 
+## Guards
+
+Every guard has its own test. The builder deletes the guard alone, sees **that** test red, restores it, and puts the red output in the hand-back. An outcome test does not count. Tests not named in the package are new.
+
+| P | Guard deleted | Test that goes red |
+|---|---|---|
+| P1 | scope check before `sweep_scratch` | `a_safe_mode_start_...` (E1), with `auto_clean_days` 0 |
+| P1 | scope check before `auto_clean_stores` | `auto_clean_is_not_reached_in_a_separate_instance` (calls the clean step with the scope; the store name has a dead pid) |
+| P1 | Storage clear refusal | `storage_clear_is_refused_in_a_separate_instance` |
+| P1 | union for stores; for sources; `adopted-stores` in it | `main_keeps_a_store_only_a_separate_session_names`; the bundle repro; `main_keeps_the_store_a_live_separate_instance_adopted_...` |
+| P1 | refusal above the limit; on an unreadable folder | `more_instances_than_the_limit_stop_every_sweep`; `an_unreadable_instances_folder_stops_every_sweep` |
+| P1 | adoption written first; failed write means import; kind `Project` | `the_adoption_is_on_disk_when_reopen_is_called` (hook in the host); `a_failed_adoption_write_imports`; `a_separate_instance_never_deletes_a_store_it_reopened` |
+| P1 | keep set read again before each removal, scratch and clean | `a_session_saved_during_the_sweep_keeps_its_store`, one per function |
+| P2 | pid in the name; presence check; age check; `Unknown` keeps | `a_new_profile_names_this_process`; the repro; `a_dead_owners_young_profile_stays`; `an_unreadable_process_table_keeps_every_owned_profile` |
+| P3 | kernel lock | `with_the_record_removed_a_second_run_is_still_refused` |
+| P3 | record: live pid; 2 s; `Unknown`; empty and young | `an_old_agents_live_record_refuses_a_new_agent`; the one-second repro; `an_unreadable_table_holds_an_old_record`; the created-not-written repro, each with the `.run` lock free |
+| P3 | `kernel: true` read; drop compares the text; refused and unsupported take no lock | `a_dead_kernel_record_with_a_reused_pid_is_replaced`; the drop repro; the two `..._as_before` tests |
+| P4 | `Gone` only; parse refusal; `seen` map; each of the two call sites | `unknown_keeps_waiting`; `an_id_without_a_pid_keeps_waiting`; `a_gone_waiter_stops_growing_at_first_sight`; the cap repro and `the_reported_run_time_excludes_only_the_wait_up_to_first_sight` |
+| P5 | pid file keeps a live lock; a dead pid frees it; old lock by age | the repro; `a_dead_starters_lock_is_taken`; `an_old_lock_without_a_pid_goes_after_two_minutes` |
+| P6 | `flock`; `ps -p`; the `flock` line; release ownership; `9>&-`; `umask` | `with_the_folder_removed_a_second_install_still_waits`; unsignallable owner; `a_dead_flock_record_with_a_reused_pid_is_taken`; `release_leaves_another_owners_folder`; `nothing_started_after_release_has_descriptor_9`; `the_flock_file_is_0600` |
+| P7 | same schedule; not the current run; only with the kernel lock | `another_schedules_running_run_stays`; `the_current_run_stays`; `without_the_kernel_lock_a_running_run_stays` |
+| P8 | kernel lock; `.take` removal only under it; near comparison | two takers; `a_stale_take_is_not_removed_while_...`; `a_start_a_few_microseconds_off_is_the_same_waiter` |
+| P9 | `Gone` only, in each copy | `a_start_time_that_moved_keeps_a_live_instance` and `pruning_keeps_every_folder_when_the_process_table_cannot_be_read` (exists), per copy |
+| P10 | alive check; age; Linux only | per caller, three pure tests |
+| M1 | each compare, each refusal, the boot check, the one look | one test per line of its list, the second compare apart from the first |
+
 ## Not changed
 
 - **Pitcrew A17.** Today: pid **and** executable path (`supervisor.rs:446-447`, `probe.rs:170`). Revision 2's "only on a match of the start time" would have left a busy runner unmanaged after an upgrade, because `state.json` has no start
@@ -225,7 +266,8 @@ If it is built, these are fixed decisions, not options:
 ### M1. `paddock_proc::owned`
 - **Record** `<kind>-<boot>-<nonce>.own`, state `<same>.d` beside it. `boot` = the first 16 hex digits of a hash of the boot id and pid namespace (the function of `fix/tool-hold-leak`, moved); nonce 128 bits. Nothing in the file is read for a decision. A root is an
   `OwnedRoot` on a `PrivateDir` inside the app's own data or cache folder, never `/tmp`, `/var/run` or `%ProgramData%`; refused means the caller runs without `Owned` and logs once. Privileged processes do not use it.
-- **Create:** exclusive, 0600, no-follow; lock; compare handle with path; write; compare **again**; only then make the state. Different: retry, 8 times.
+- The checks and the lock are the shared private claim's, not a second implementation.
+- **Create:** a new name, private claim (it compares handle and path); write; compare **again**; only then make the state. Different: retry, 8 times.
   **The lock cannot be taken for any reason: `create` fails** and removes its empty record. There is no `locked:false`.
 - **Sweep:** bounded; another boot: kept until the kind's `max_age` (also after a reboot, and always on Windows); one look at the lock, no settle; compare; remove state, then record. A state without a record is reported (`orphan_state`) and kept. Counts per reason.
 - **Children:** a kind is allowed only when no child process uses the state after the owner is gone. No callback; A19 and S13 stay out. **Sockets:** A10 and S6 stay out: kind, boot and nonce leave too little of the 100 bytes of `sun_path` (`endpoint/unix.rs`, `MAX_SOCKET_PATH`), and
@@ -242,23 +284,23 @@ If it is built, these are fixed decisions, not options:
 
 | Part | Low | High |
 |---|---|---|
-| Reproduced: P1 1.25-2, P2 0.5-0.75, P3 1-1.75, P4 0.5-0.75, P5 0.25-0.5 | 3.5 | 5.75 |
+| Reproduced: P1 1.5-2.25, P2 0.5-0.75, P3 1.25-2.25, P4 0.5-0.75, P5 0.25-0.5 | 4 | 6.5 |
 | Review of it (one round; P3 runs as SYSTEM, so a second for P3) | 0.5 | 1 |
-| **A. after the reproduced rows** | **4** | **6.75** |
+| **A. after the reproduced rows** | **4.5** | **7.5** |
 | Unmeasured: P6 1-1.75, P7 0.25-0.5, P8 0.5-1, P9 0.25-0.5, P10 0.5-0.75, P11 0.5-0.75 | 3 | 5.25 |
 | P12 | 0.75 | 1.25 |
 | Review of it | 0.25 | 1.25 |
-| **B. at the stop point** | **8** | **14.5** |
+| **B. at the stop point** | **8.5** | **15.25** |
 | M1 3.5-6, M2 1.25-2.25, two review rounds 0.75-1.25 | 5.5 | 9.5 |
-| **C. full scope** | **13.5** | **24** |
+| **C. full scope** | **14** | **24.75** |
 
-Approved: **14 to 18** (a guess, user). C starts just under it; its high end is 6 days over and needs the user's yes. B is under or inside it, A well under. Firm: P1 to P5, P7, P9, P12. Guesses: the rest and the reviews. Not counted: the
+Approved: **14 to 18** (a guess, user). C starts at its bottom; its high end is 6.75 days over and needs the user's yes. B is under or inside it, A well under. Firm: P1, P2, P4, P5, P7, P9, P12. Guesses: the rest (P3 and P8 depend on a claim nobody has read yet) and the reviews. Not counted: the
 socket branch and `fix/tool-hold-leak` (their own work), and release CI (rule 54: P1 to P3 and P7 change what Debrief ships).
 
 ## Decisions
 
-All **Proposed: coordinator**. **D1** the five-line rule. **D2** only the main instance sweeps (P1), no lock per store. **D3** P1 to P5 first, in that order, each on its own branch. **D4** an unmeasured row whose test passes is dropped.
-**D5** debrief-agent's lock is as trusted as its output folder. **D6** A17 and the markers unchanged. **D7** no transition with an end outside M2. **D8** stop before M1; not built without the user's yes and a measured leak.
+All **Proposed: coordinator**. **D1** the five-line rule. **D2** only the main instance sweeps (P1), no lock per store. **D3** P1 to P5 first, in that order, each on its own branch; P4 and P5 may pass P3 while it waits for the private claim. **D4** an unmeasured row whose test passes is dropped.
+**D5** debrief-agent's kernel lock is private or not used; a refused folder keeps today's record. **D6** A17 and the markers unchanged. **D7** no transition with an end outside M2. **D10** one test per guard, shown red alone. **D8** stop before M1; not built without the user's yes and a measured leak.
 **D9** which Debrief release carries P1 and P3 (1.2, or a 1.1.x fix): the released losses make this the user's question.
 
 ## The 23 findings of the second review
@@ -267,11 +309,11 @@ All **Proposed: coordinator**. **D1** the five-line rule. **D2** only the main i
 |---|---|---|
 | 1 | Lock folder inside the swept root | No store locks at all (P1, D2). `.run` and `acquire.kernel` are in folders nobody sweeps |
 | 2 | Per-instance keep list; safe mode sweeps | P1 (1) and (3); E1 to E3 are its tests |
-| 3 | `PrivateDir` refuses the real folders | Contract row; no P package uses it. Sockets: own branch |
+| 3 | `PrivateDir` refuses the real folders | Contract row; no P package uses it. Sockets: own branch, which also has to leave the systemd `RuntimeDirectory` |
 | 4 | Seconds against sub-second slack | `presence_near` barred from seconds records; P9 does not compare starts; P3 uses 2 s, for old records only |
 | 5 | `instances/<pid>` kind and lock | Disposable, no lock (P9) |
-| 6 | One lock, two resources (Pitcrew) | Outside: data then socket lock, endpoint bound before the supervisor, on `53548b3a8` (read) |
-| 7 | Agent folder and trust | P3: path, trust, owner rule, `Unsupported` and error outcome stated |
+| 6 | One lock, two resources (Pitcrew) | Outside: data then socket lock, endpoint bound before the supervisor, on `53548b3a8` (read); its security review is open |
+| 7 | Agent folder and trust | P3: private claim, or none and today's record; held, refused, unsupported, error and two accounts each decided |
 | 8 | A17 could start a second runner | Unchanged; guard test; `running_runner` refuses (the reviewer's "launches a second copy" would be a refused start) |
 | 9 | Two missing rows | E6 in P1, E7 in P2 |
 | 10 | `recorded_presence` and the clock step | P2, P4 and P9 do not use it; P10 for the deleting callers; not measured (E17) |
@@ -285,7 +327,7 @@ All **Proposed: coordinator**. **D1** the five-line rule. **D2** only the main i
 | 18 | `locked:false` | Removed: create fails. Second `fstat` after the write; `orphan_state` |
 | 19 | Estimates, review rounds | Re-added above, totals before P1; second round for P3 and M1 |
 | 20 | WP-7 hex, half-unreadable, Windows | Done on `c1bc4feed`: hex only, `0` when half-unreadable, Windows age only |
-| 21 | S7 transition and uninstall | Outside: connect probe and removal of the lock file are on `53548b3a8` |
+| 21 | S7 transition and uninstall | Outside: a connect probe and the lock file's removal are on `53548b3a8`; the probe reads macOS `ECONNREFUSED` as dead, which the review says is wrong: open there |
 | 22 | `Held{pid}` source | The record stays (P8) |
 | 23 | Unbounded lock files | One per schedule (P3), one per folder (P8), one per pin (P6), none per store |
 
