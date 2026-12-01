@@ -29,8 +29,12 @@ on:
     tags: ["debrief-v*"]
   # Nightly on the default branch (main), with the installers. Scheduled runs start at night local time (UTC+8). The
   # Windows legs start after the Proxmox backup window (00:00 to 04:00 local) and are staggered; see docs/ci-schedules.md.
+  # Weekly, Sunday 08:03 UTC+8 (user decision 193, 2026-11-30, ER-33): the one scheduled FULL run of Debrief, whatever docs/ci-active-apps.toml
+  # says (a schedule event plans every app, active_apps::every_app). It starts after the Proxmox window and its 05:00 Windows margin, and
+  # after the nightly's longest run (05:03 + 123 min = 07:06); it still yields to a train. There is no daily run that ends with only its plan
+  # job green (runs 9525 and 9548 did, and hid 201 broken WebKit tests since 2026-11-26).
   schedule:
-    - cron: "3 22 * * *" # 06:03 UTC+8, Windows leg
+    - cron: "3 0 * * 0" # Sunday 08:03 UTC+8, Windows leg
   workflow_dispatch:
     inputs:
       bundles:
@@ -126,13 +130,14 @@ jobs:
           matched: ${{ steps.green.outputs.cache-matched-key }}
           saved: n/a
 
-      # A scheduled run ends early while a train's dispatch run is queued or running (ADR 0093 amendment 2026-11-12), and while Debrief
-      # is not in docs/ci-active-apps.toml's `active` (user, 2026-11-25): making it active again needs no edit here.
+      # A scheduled run ends early while a train's dispatch run is queued or running (ADR 0093 amendment 2026-11-12), and then runs on the
+      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (a weekly workflow). It does not end for an
+      # inactive Debrief (user decision 193): the weekly run is what measures an inactive app.
       - id: train
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief.yml
-          app: debrief
+          max-gap-hours: "192"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # ER-49, test a commit once: a push to main of a commit that a complete green run of this workflow already tested (the train's
