@@ -646,6 +646,7 @@ version = "0.1.0"
 dependencies = [
  "debrief-plugin-profiling",
  "debrief-profile",
+ "paddock-proc",
  "serde",
  "thiserror 2.0.21",
  "windows",
