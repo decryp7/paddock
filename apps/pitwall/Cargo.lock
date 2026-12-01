@@ -3936,7 +3936,6 @@ dependencies = [
  "uuid",
  "windows",
  "windows-core",
- "windows-sys 0.60.2",
  "windows-sys 0.61.2",
  "winnow 1.0.4",
  "zlib-rs",
