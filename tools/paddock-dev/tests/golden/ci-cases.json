@@ -252,6 +252,21 @@
   }
  },
  {
+  "name": "ci-an-inactive-apps-own-workflow-runs-in-full-on-its-weekly-schedule",
+  "args": [
+   "--ci",
+   "--app",
+   "y"
+  ],
+  "env": {
+   "GITHUB_EVENT_NAME": "schedule",
+   "GITHUB_REF": "refs/heads/main"
+  },
+  "edit": {
+   "docs/ci-active-apps.toml": "# The fixture's active apps (tools/paddock-dev/src/active_apps.rs): every app, so the recorded plans keep every leg; the cases with an\n# inactive app edit this file.\ndecided = \"2026-11-24\"\nby = \"user\"\nreason = \"the fixture plans every app\"\nactive = []\nnext = []\n"
+  }
+ },
+ {
   "name": "ci-an-inactive-apps-own-workflow-runs-on-its-tag",
   "args": [
    "--ci",

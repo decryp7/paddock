@@ -52,3 +52,5 @@ time (`expectBackendCalls` of `@decryp7/paddock-ui/ipc/testing`, `paddock_proc::
 first green run on the real tree, which is recorded in src/bulk.cjs; read the findings with `PADDOCK_BULK_LINT=warn npx eslint src`
 (the ui: `projects`). `test/wiring.test.cjs` checks for every app and the ui that a planted loop gets the rule when it is on and not when
 it is off.
+
+`paddock/no-navigator-platform` (in the preset; report-only like `no-backend-call-in-loop`: `PADDOCK_BULK_LINT=warn`, the lint:report step) refuses a direct `navigator.platform` read (also `window.`/`globalThis.` and a destructured `platform`) outside `shell/menu/src/keys.ts` and `paddock-e2e/src/keyboard.ts`: "is this a Mac" has one definition, `currentPlatform` in the app and `isMacNavigator`/`pageIsMac` in a spec (docs/lessons.md 2026-11-30).
