@@ -4841,3 +4841,19 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   `plan_cmd`, the overlap (`Members::intersect`) and `green.rs` (older recordings, `recorded_packages`) use it; `with_changed_workspaces` is deleted.
   `plan::tests::no_source_file_reads_the_plans_packages_outside_the_accessor` (a member audit) fails on a `plan["packages"]` read anywhere else, with a positive control.
 - **Rule.** The reach of a plan has one reader; a new reader of the plan's package lists calls it.
+
+## `./dev`'s toolchain lock lost a live owner: an `ps` that lists nothing, a start stamp in local time, two takers of one dead record (2026-12-02, fix/toolchain-lock-owner, ER-33, ER-44, decision 194)
+
+- **What happened.** The `mkdir` lock of a toolchain install (`toolchain_lock`) judged its owner by `kill -0` and the `ps -o lstart` text. Reproduced four times (case E11 of the reviewed ADR
+  NEW-owned-records): a live owner of another account (`kill -0` fails with EPERM) was judged gone; the same live owner read under another `TZ` was judged gone; two takers of one
+  dead record both ended with the lock (the second's `rm -rf` removed the first's folder). Each of the three lets two installs of one pin run in one `RUSTUP_HOME` and corrupt it.
+- **Fix.** A kernel lock (`perl` flock on descriptor 9 of `<lock>.flock`, 0600) in front of the `mkdir` lock; "live" is `kill -0` or `ps -p`, and a `ps` that cannot list this shell is
+  unknown, never gone; new records carry a line 3 (`flock` or `mkdir`) and a line 4 (the stamp under `TZ=UTC LC_ALL=C`); the record is read again just before the `rm`;
+  `release` removes only its own record and closes descriptor 9 (so does every failed return). Tests: `tools/paddock-dev/tests/it/dev_toolchain_lock.rs`, each guard red when only it is deleted.
+- **Cause of the review findings (the primitive used without its contract).** In POSIX sh a failed redirection on `exec` ends a non-interactive shell (dash; macOS `sh` does not), so
+  the fallback is `command exec` inside an `if`, and its test runs under dash. A `ps` that exits 0 and lists nothing is not proof that a process is gone.
+- **Costs, accepted.** An `./dev` of an older commit ignores the kernel lock and judges by its local-time stamp: against it the exclusion is narrowed (re-read before the `rm`), not closed.
+  A leftover record of an older `./dev` (no line 4) whose pid was reused blocks up to `PADDOCK_DEV_TOOLCHAIN_TIMEOUT` (900 s) and then reports; its stamp is local time of an
+  unknown zone, so it is never judged on the stamp (the reading that never takes a live owner's lock). Without `perl` the lock is the `mkdir` lock alone, as before. Whether Git for
+  Windows' perl can lock an inherited descriptor is measured only in the CI trial; if not, Windows keeps the warning and the `mkdir` lock.
+- **Rule.** A lock's judge of "gone" needs a probe that has shown it can see (ER-33), and a shell fallback is tested under the shell that exits (dash).
