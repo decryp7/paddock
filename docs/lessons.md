@@ -4845,7 +4845,7 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   its patterns reach (a `.cargo/ci.toml`, a machine-written config).
 - **Closed for the class (user decision 196, 2026-12-01, fix/checks-tracked-files).** `Ctx::files` and `Ctx::tree_files` (and the JavaScript host's `tree.files()`) now
   return the files git tracks; `Ctx::tracked_files` and the guard at C173 and C186 are deleted. A check whose input is an ignored or untracked file asks for
-  `Ctx::files_on_disk` (`tree.filesOnDisk()`) by that name; none does today. A `--files` run also reads the files it names, tracked or not, so a new file is judged when its
+  `Ctx::files_on_disk` (`tree.filesOnDisk()`) by that name; none does today (audit 2026-12-02: the walk already skipped `node_modules`, `dist`, `target`, `.angular`, `coverage` and test output; the only other ignored files it reaches in a built checkout are `ui/projects/paddock-ui/css/*.css`, `.cargo/ci.toml`, `.DS_Store` and the owner note, and no Rust or JS check names them). A `--files` run also reads the files it names, tracked or not, so a new file is judged when its
   author names it; a git that cannot list a work tree is one `FILES` not-measured error. Test: `the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_name`.
 
 ## Readers took the graph plan's empty `packages` for "no Cargo workspace": the push gate's rows, then the overlap row (2026-11-30, fix/one-workspace-accessor, ER-21, ER-33, ER-44)
