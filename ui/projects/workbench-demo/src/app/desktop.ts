@@ -1,4 +1,4 @@
-import { currentOs } from '@decryp7/paddock-ui/shell/menu';
+import { currentOs } from '@decryp7/paddock-ui/shell/platform';
 import { shellInvoke } from '@decryp7/paddock-ui/shell';
 import type { TauriBridge } from '@decryp7/paddock-ui/shell/dialogs';
 import { workbenchInvoke } from '@decryp7/paddock-ui/workbench';

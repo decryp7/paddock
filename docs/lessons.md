@@ -4819,12 +4819,15 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   runner while the user agent says Macintosh. The shell (`currentPlatform`) and the e2e helpers (`isMacNavigator`) take the Mac from either, so the page drew
   Ctrl hints and bound Ctrl where the specs pressed Cmd: 201 failures in run 9485. `windowing.e2e.ts` and `workbench-demo`'s `onMac()` carried the same
   platform-only read.
-- **Fix.** `isMac()` is `currentPlatform() === 'mac'`; the spec and `ShellPage.isMac()` use the new `pageIsMac(page)` of `@decryp7/paddock-e2e`; `onMac()` is
+- **Fix.** The platform question has its own light entry, `@decryp7/paddock-ui/shell/platform` (`currentOs`, `currentPlatform`, moved out of `shell/menu/src/keys.ts`; pure, no
+  import at all; `shell/menu` re-exports them). First version imported `currentPlatform` from `shell/menu`, which pulled the menu and startup code and 16
+  `pd.menu.*`/`pd.startup.*` messages into Debrief's bundle: `./dev gen check` reported i18n-debrief STALE (train as pulled the branch). `light-entries.test.mjs`
+  now declares `shell/platform` import-free. `isMac()` is `currentPlatform() === 'mac'`; the spec and `ShellPage.isMac()` use the new `pageIsMac(page)` of `@decryp7/paddock-e2e`; `onMac()` is
   `currentOs() === 'mac'`. For real users nothing changes on the three webviews: Rust sets `data-platform` before the page boots (`macos`, `windows`, `linux`), which
   `currentOs` reads first, and the navigator fallback gives the same answer as before on WKWebView (MacIntel), WebView2 (Win32, no "Mac" in its user agent) and
   WebKitGTK (Linux, no "Macintosh"). What changes is a browser or a test page whose platform and user agent disagree.
 - **Class (ER-21).** One question ("is this a Mac") answered in several places: 2026-10-29 (run 7134), 2026-11-26 (nightly 9103), now. The check:
-  `paddock/no-navigator-platform` refuses a direct `navigator.platform` read outside `shell/menu/src/keys.ts` and `paddock-e2e/src/keyboard.ts`. Report-only
+  `paddock/no-navigator-platform` refuses a direct `navigator.platform` read outside `shell/platform/src/platform.ts` and `paddock-e2e/src/keyboard.ts`. Report-only
   (ER-41; `PADDOCK_BULK_LINT=warn`, the lint:report step), zero findings on the tree when it landed; it blocks after its first green run.
 
 ## C186 read a CI host's generated `.cargo/ci.toml`: the check walked the file system, not what git tracks (nightly 9555, 2026-12-01, fix/c186-tracked-files, ER-62, ER-22)

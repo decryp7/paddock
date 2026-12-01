@@ -57,7 +57,7 @@ test('the preset reports a direct navigator.platform read only when the report-o
 });
 
 test('the two shared files that decide the platform may read it', async () => {
-  assert.deepEqual(await lintPlanted('projects/paddock-ui/shell/menu/src/keys.ts', READ, 'warn'), []);
+  assert.deepEqual(await lintPlanted('projects/paddock-ui/shell/platform/src/platform.ts', READ, 'warn'), []);
   assert.deepEqual(await lintPlanted('projects/paddock-e2e/src/keyboard.ts', READ, 'warn'), []);
   assert.deepEqual(await lintPlanted('projects/paddock-e2e/src/shell.ts', READ, 'warn'), [1]);
 });

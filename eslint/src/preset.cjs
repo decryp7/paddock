@@ -71,7 +71,7 @@ function preset(options) {
       // ER-21: one definition of "is this a Mac" (`currentPlatform`, `isMacNavigator`); these two files are its only readers of `navigator.platform`.
       // Report-only (ER-41): the severity comes from PADDOCK_BULK_LINT (see src/bulk.cjs and bin/lint-report.cjs); rule file: src/rules/no-navigator-platform.cjs.
       files: ['**/*.ts'],
-      ignores: ['**/paddock-ui/shell/menu/src/keys.ts', '**/paddock-e2e/src/keyboard.ts'],
+      ignores: ['**/paddock-ui/shell/platform/src/platform.ts', '**/paddock-e2e/src/keyboard.ts'],
       plugins: { paddock: plugin },
       rules: { 'paddock/no-navigator-platform': bulkFromEnv() },
     },
