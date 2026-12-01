@@ -1354,10 +1354,12 @@ fn build_the_actions_cache_of_a_runner_is_reported_previewed_and_trimmed() {
 }
 
 /// A start that is refused because the endpoint is taken ends before the supervisor exists: the runner it left running is neither
-/// adopted nor stopped, and `state.json` stays as it was. This fails when the endpoint is made after the supervisor starts (the
-/// supervisor adopts the runner, and a refused start then stops it). Unix: an older service that holds no folder lock still answers
-/// on the socket (refused by the probe). Windows: the first instance of the hashed pipe name is held (refused by the pipe guard);
-/// that half was NEVER RUN on Windows in this change (review 2, finding 9), and the name is the hash of an invented folder.
+/// adopted nor stopped, and `state.json` stays as it was. The ORDER (endpoint first) is a type, not this test: the supervisor is
+/// started by a function that takes the bound endpoint (`host::spawn_supervisor`), so the wrong order does not compile (review 3,
+/// finding 9: the test could not see it, the refused start returning before the detached supervisor thread did anything). This test
+/// shows the end state. Unix: an older service that holds no folder lock still answers on the socket (refused by the probe).
+/// Windows: the first instance of the hashed pipe name is held (refused by the pipe guard); that half was NEVER RUN on Windows in this
+/// change, and the name is the hash of an invented folder.
 #[test]
 fn build_a_refused_start_never_touches_a_runner_the_live_service_left_running() {
     use std::process::Stdio;
@@ -1382,8 +1384,11 @@ fn build_a_refused_start_never_touches_a_runner_the_live_service_left_running() 
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let pipe = rt
             .block_on(async {
+                // The service's own instance limit: a different one is refused with the same ERROR_ACCESS_DENIED as the first-instance
+                // flag, which would hide a deleted flag.
                 tokio::net::windows::named_pipe::ServerOptions::new()
                     .first_pipe_instance(true)
+                    .max_instances(pitcrew_service::ipc::MAX_CONNECTIONS + 1)
                     .create(&name)
             })
             .unwrap();

@@ -105,14 +105,15 @@ fn connect_nonblocking(path: &str) -> io::Result<std::os::fd::OwnedFd> {
     }
 }
 
-/// Whether something listens on the socket at `path`: [`PROBES`] non-blocking connects [`PROBE_TICK`] apart, so a stuck owner
-/// cannot hold us. Only a socket that is missing, or refused on every try, says nobody does; any other answer (connected, would
-/// block, an error) counts as listening: the probe only ever refuses.
-fn answers(path: &str) -> bool {
-    answers_paced(path, PROBES, &mut |_| std::thread::sleep(PROBE_TICK))
+/// Whether something listens on the socket at `path`: [`PROBES`] non-blocking connects, `between` run after each refused one (the
+/// product waits [`PROBE_TICK`] there; a test counts the waits), so a stuck owner cannot hold us. Only a socket that is missing, or
+/// refused on every try, says nobody does; any other answer (connected, would block, an error) counts as listening: the probe only
+/// ever refuses.
+fn answers(path: &str, between: &mut dyn FnMut(u32)) -> bool {
+    answers_paced(path, PROBES, between)
 }
 
-/// [`answers`] with the number of tries and the wait between two tries given (a test drains a full queue in the wait).
+/// [`answers`] with the number of tries given (a test drains a full queue in the wait).
 fn answers_paced(path: &str, probes: u32, between: &mut dyn FnMut(u32)) -> bool {
     for attempt in 0..probes {
         match connect_nonblocking(path) {
@@ -129,19 +130,12 @@ fn answers_paced(path: &str, probes: u32, between: &mut dyn FnMut(u32)) -> bool 
     false
 }
 
-/// Takes the owner lock at `lock` (the shared claim of `paddock_proc`): a held lock is [`OwnerError::Held`], a file system that
-/// cannot lock fails closed, every refusal says what to do and names its guard. `tighten`: a service's own data folder may be
-/// tightened when it is ours and loose; the folder beside a socket somebody else chose is refused as it is.
-pub(super) fn claim_owner(
-    lock: &Path,
-    tighten: bool,
-) -> Result<paddock_proc::InstanceLock, super::OwnerError> {
-    let claim = if tighten {
-        paddock_proc::InstanceLock::claim_private(lock)
-    } else {
-        paddock_proc::InstanceLock::claim_private_strict(lock)
-    };
-    owner_from(claim, lock)
+/// Takes the owner lock at `lock` (the shared claim of `paddock_proc`, the STRICT one: it never changes a folder): a held lock is
+/// [`OwnerError::Held`], a file system that cannot lock fails closed, every refusal says what to do and names its guard. A loose folder
+/// is refused, not repaired: the folder's mode is evidence a root service judges (what was planted in a loose folder is not trusted),
+/// and a repair first would make that check pass on what it exists to catch.
+pub(super) fn claim_owner(lock: &Path) -> Result<paddock_proc::InstanceLock, super::OwnerError> {
+    owner_from(paddock_proc::InstanceLock::claim_private_strict(lock), lock)
 }
 
 /// What a claim means for an endpoint's owner: the lock, or the refusal that names why.
@@ -251,13 +245,13 @@ impl Listener {
         // Held for the listener's life: only the holder may replace a socket file, so a live owner's endpoint is never taken.
         let owner = match owner {
             Some(held) => held,
-            None => claim_owner(Path::new(&format!("{path}.lock")), false)?,
+            None => claim_owner(Path::new(&format!("{path}.lock")))?,
         };
         match std::fs::symlink_metadata(path) {
             Ok(m) if m.file_type().is_socket() => {
                 // An owner that holds no lock (an older version) and still answers keeps its endpoint; the probe only ever
                 // refuses, and a socket refused on every try is stale (see `PROBES`).
-                if answers(path) {
+                if answers(path, &mut |_| std::thread::sleep(PROBE_TICK)) {
                     return Err(io::Error::new(
                         io::ErrorKind::AddrInUse,
                         Answering {
@@ -681,22 +675,56 @@ mod tests {
         );
     }
 
-    /// The probe looks more than once at a refused socket (a busy owner on macOS answers `ECONNREFUSED` while its queue is full), so a
-    /// busy owner is not taken for dead on one look. The loop is driven by `answers_paced` above; this pins the count it is given.
+    /// The probe looks FIVE times at a refused socket (a busy owner on macOS answers `ECONNREFUSED` while its queue is full), so a busy
+    /// owner is not taken for dead on one look. It runs the product's own entry, `answers`, and counts the waits it makes: four waits
+    /// between five looks. The count is a literal on purpose: a test that compared with `PROBES` would pass for any value of it.
     #[test]
-    fn the_probe_looks_at_a_refused_socket_more_than_once() {
-        const {
-            assert!(
-                PROBES >= 3,
-                "the probe must look at a refused socket more than once"
-            )
-        };
+    fn the_probe_looks_five_times_at_a_refused_socket() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock").to_string_lossy().into_owned();
         drop(UnixListener::bind(&path).unwrap()); // the file stays, nobody listens: ECONNREFUSED
         let mut waits = 0;
-        assert!(!answers_paced(&path, PROBES, &mut |_| waits += 1));
-        assert_eq!(waits, PROBES - 1, "the probe gave up before its last try");
+        assert!(!answers(&path, &mut |_| waits += 1));
+        assert_eq!(waits, 4, "the probe did not look five times");
+    }
+
+    /// An error that is neither "missing" nor "refused" reads as a live owner, at once: the probe only ever refuses. A missing socket
+    /// is dead at once. (A path below a file gives `ENOTDIR` on every Unix.)
+    #[test]
+    fn any_other_connect_error_reads_as_a_live_owner_and_a_missing_socket_as_dead() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plain");
+        std::fs::write(&file, b"x").unwrap();
+        let mut waits = 0;
+        assert!(answers(&file.join("s.sock").to_string_lossy(), &mut |_| {
+            waits += 1
+        }));
+        assert_eq!(
+            waits, 0,
+            "an error that is not a refusal was looked at again"
+        );
+        assert!(!answers(
+            &dir.path().join("none.sock").to_string_lossy(),
+            &mut |_| waits += 1
+        ));
+        assert_eq!(waits, 0);
+    }
+
+    /// The probe's socket is non-blocking: a connect to an owner whose queue is full must come back, never hang the start (Linux
+    /// blocks a full queue on a blocking socket). Read from the descriptor the connect returns, so it holds on every OS.
+    #[test]
+    #[allow(unsafe_code)]
+    fn the_probe_connects_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+        let _listener = UnixListener::bind(&path).unwrap();
+        let fd = connect_nonblocking(&path).unwrap();
+        // SAFETY: `fd` is an open descriptor owned by this test; F_GETFL only reads its flags.
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        assert!(
+            flags >= 0 && flags & libc::O_NONBLOCK != 0,
+            "the probe's socket is blocking"
+        );
     }
 
     /// A busy owner with a full listen queue: macOS answers `ECONNREFUSED` for it (XNU `unp_connect`), Linux would block, so the

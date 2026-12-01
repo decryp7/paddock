@@ -368,19 +368,16 @@ mod platform {
 
     /// Whether something listens on the socket at `path`. Only a missing file or a connection refused on every try says nobody does;
     /// a timeout or any other error counts as listening (the probe only ever refuses; the folder lock decides between two current
-    /// services).
-    async fn answers(path: &std::path::Path) -> bool {
-        answers_with(path, PROBES, PROBE_TICK, &mut |_| {}).await
+    /// services). `tick` is the wait between two tries and `refused` runs after each refused try (the product waits [`PROBE_TICK`] and
+    /// counts nothing; a test gives no wait and counts the tries): the number of tries is always [`PROBES`], so a test through here
+    /// shows the number the product uses.
+    pub(super) async fn answers(path: &std::path::Path, tick: std::time::Duration, refused: &mut (dyn FnMut(u32) + Send)) -> bool {
+        answers_with(path, PROBES, tick, refused).await
     }
 
     /// [`answers`] with the number of tries and the pace given; `refused` runs after each refused try, before the wait (a test counts
     /// the tries there, and starts a listener between two of them).
-    pub(super) async fn answers_with(
-        path: &std::path::Path,
-        probes: u32,
-        tick: std::time::Duration,
-        refused: &mut (dyn FnMut(u32) + Send),
-    ) -> bool {
+    async fn answers_with(path: &std::path::Path, probes: u32, tick: std::time::Duration, refused: &mut (dyn FnMut(u32) + Send)) -> bool {
         for attempt in 0..probes {
             match tokio::time::timeout(PROBE, tokio::net::UnixStream::connect(path)).await {
                 Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return false,
@@ -406,7 +403,7 @@ mod platform {
         // A socket left by a previous run is replaced; one that still answers (an older service that holds no folder lock) is
         // not (rule 53). Two current services never get here together: `Host` holds the folder lock first.
         if std::fs::symlink_metadata(&path).is_ok() {
-            if answers(&path).await {
+            if answers(&path, PROBE_TICK, &mut |_| {}).await {
                 return Err(super::BindError::Probe(format!(
                     "{} is already in use by a running service that holds no folder lock (an older Pitcrew); stop it first",
                     path.display()
@@ -620,23 +617,24 @@ mod socket_owner_tests {
         first.abort();
     }
 
-    /// The probe's loop: a socket refused on every try is tried exactly `probes` times and reads dead, and one whose owner starts
-    /// answering between two tries reads alive (a busy owner on macOS answers `ECONNREFUSED` while its queue is full). Setting the
-    /// number of tries to 1 fails both halves. The pace is zero here: the count of tries is what is checked, never the time.
+    /// The probe's loop through the product's own entry (`answers`, which gives the number of tries): a socket refused on every try
+    /// is tried FIVE times and reads dead, and one whose owner starts answering between two tries reads alive (a busy owner on macOS
+    /// answers `ECONNREFUSED` while its queue is full). Five is a literal on purpose: a test that compared with `PROBES` would pass
+    /// for any value. The pace is zero here: the count of tries is what is checked, never the time.
     #[tokio::test]
-    async fn a_refused_socket_is_tried_the_full_number_of_times_and_one_that_starts_answering_reads_alive() {
-        use super::platform::answers_with;
+    async fn a_refused_socket_is_tried_five_times_and_one_that_starts_answering_reads_alive() {
+        use super::platform::answers;
         let dir = paddock_testkit::canonical_tempdir();
         let path = dir.join(SOCKET_FILE);
         drop(std::os::unix::net::UnixListener::bind(&path).unwrap()); // the file stays, nobody listens: ECONNREFUSED
         let mut tries = 0;
         assert!(
-            !answers_with(&path, 5, Duration::ZERO, &mut |_| tries += 1).await,
+            !answers(&path, Duration::ZERO, &mut |_| tries += 1).await,
             "a stale socket read as alive"
         );
-        assert_eq!(tries, 5, "the probe gave up before its last try");
+        assert_eq!(tries, 5, "the probe did not try five times");
         let mut revived = None;
-        let alive = answers_with(&path, 5, Duration::ZERO, &mut |attempt| {
+        let alive = answers(&path, Duration::ZERO, &mut |attempt| {
             if attempt == 1 {
                 std::fs::remove_file(&path).unwrap();
                 revived = Some(std::os::unix::net::UnixListener::bind(&path).unwrap());
@@ -645,5 +643,31 @@ mod socket_owner_tests {
         .await;
         assert!(alive, "an owner that started answering between two tries read as dead");
         drop(revived);
+    }
+
+    /// Any answer that is neither "missing" nor "refused" reads as a live owner at once (the probe only ever refuses): a path below a
+    /// file gives `ENOTDIR`, which is not looked at again. A missing socket reads dead at once.
+    #[tokio::test]
+    async fn any_other_connect_error_reads_as_a_live_owner_and_a_missing_socket_as_dead() {
+        use super::platform::answers;
+        let dir = paddock_testkit::canonical_tempdir();
+        let file = dir.join("plain");
+        std::fs::write(&file, b"x").unwrap();
+        let mut tries = 0;
+        assert!(answers(&file.join(SOCKET_FILE), Duration::ZERO, &mut |_| tries += 1).await);
+        assert_eq!(tries, 0, "an error that is not a refusal was tried again");
+        assert!(!answers(&dir.join("none.sock"), Duration::ZERO, &mut |_| tries += 1).await);
+        assert_eq!(tries, 0);
+    }
+
+    /// The socket is made 0600 (only the user who runs the agent): the bind leaves the umask's mode, so the explicit chmod is what
+    /// makes it so.
+    #[tokio::test]
+    async fn the_bound_socket_is_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = paddock_testkit::canonical_tempdir();
+        let _bound = super::bind(&dir).await.unwrap();
+        let mode = std::fs::symlink_metadata(dir.join(SOCKET_FILE)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

@@ -364,6 +364,8 @@ fn package_file(name: &str) -> String {
 /// is over and the mount is gone (probe: folder removed). It
 /// - uses `rmdir --ignore-fail-on-non-empty`, so a normal stop (log and tools left) is not a failed unit every time;
 /// - has `DefaultDependencies=no`, so it does not conflict with `shutdown.target` when the stop is part of a shutdown;
+/// - takes the runtime folder too (`/run/dyno-helper`, kept after a stop by `RuntimeDirectoryPreserve=yes`; review 3, finding 2): the
+///   sandbox cannot remove it, and a live owner's socket in it keeps it;
 /// - first asks `systemctl is-active`, so after a `systemctl restart` (it is ordered after the restart job) it leaves the
 ///   folder of the service that is running again alone.
 #[test]
@@ -377,7 +379,7 @@ fn the_unit_has_the_empty_state_folder_removed_by_a_unit_that_runs_after_the_sto
         line,
         "ExecStopPost=-+/usr/bin/systemd-run --quiet --no-block --collect --property=DefaultDependencies=no \
          --property=After=dyno-helper.service /bin/sh -c '/usr/bin/systemctl is-active --quiet dyno-helper.service || \
-         exec /usr/bin/rmdir --ignore-fail-on-non-empty /var/lib/dyno-helper /var/log/dyno-helper'",
+         exec /usr/bin/rmdir --ignore-fail-on-non-empty /var/lib/dyno-helper /var/log/dyno-helper /run/dyno-helper'",
         "{unit}"
     );
 }

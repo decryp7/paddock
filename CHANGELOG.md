@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-ipc`, `paddock-proc`: the owner lock of a system endpoint (socket review 3, fix/socket-live-owner)
+- BREAKING (before v1, no shim): `endpoint::Listener::bind_system(path, access, owner)` takes the `endpoint::OwnerLock` that
+  `endpoint::claim_owner(lock_file)` returned (it was `Option<InstanceLock>`); the claim is the STRICT one and never changes a folder:
+  a loose data folder is refused (`Guard::FolderMode`), so a root service's "is it protected?" check still sees what it exists to see.
+- `paddock_proc::InstanceLock::claim_private`/`claim_private_strict` refuse a lock file with a second name (`Guard::FileLinks`) before
+  any chmod, name another account's unreadable file as `Guard::FileOwner`, and give ENOLCK, EROFS, EISDIR and ENXIO a next step.
+
 ### throttle: train priority by name (user decision 91, 2026-11-26)
 - `./dev check --pre-push` and `./dev gen check` take `--priority train` (`tools/paddock-dev/src/priority.rs`): the heavy steps run as
   `throttle run --high`, so they take the next free slot before every normal waiter. `./dev merge check --gates` passes it to its member

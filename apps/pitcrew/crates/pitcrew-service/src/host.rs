@@ -67,6 +67,18 @@ fn judge_claim(
     }
 }
 
+/// The folders a start claimed and the locks on them. The RESOLVED paths are what the start binds, supervises and writes in, so the
+/// lock and the socket and state can never be in different folders when a link is retargeted between the claim and the use (review
+/// 3, finding 6): `start_claimed` takes this and no other path.
+struct Claimed {
+    /// The data folder, resolved (Unix; as given on Windows, where the pipe name is hashed from the text).
+    data: PathBuf,
+    /// The socket folder, resolved (Unix; as given on Windows).
+    socket: PathBuf,
+    /// The folder locks, held until the service stops (rule 53): the one authority for "a service runs here".
+    locks: Vec<paddock_proc::InstanceLock>,
+}
+
 /// The folder locks of a service on `data_dir` and `socket_dir`, in this order (on Linux they come from different variables), each
 /// the shared private claim of `paddock_proc` (a folder of this account that others cannot write, tightened when it is ours and
 /// loose; `service.lock` created 0600 without following a link, taken on that descriptor, never removed while the service runs). A
@@ -76,7 +88,11 @@ fn judge_claim(
 ///
 /// Windows takes no file lock: `LockFileEx` needs only read access, so any account that can read the folder could hold it and keep
 /// a LocalSystem service from starting. The first instance of the pipe, made before the supervisor ([`ipc::bind`]), is the lock.
-fn claim_folders(data_dir: &std::path::Path, socket_dir: &std::path::Path) -> Result<Vec<paddock_proc::InstanceLock>, Error> {
+///
+/// Limit (review 3, finding 7; recorded, not closed): a released Pitcrew that holds no lock, started with `XDG_RUNTIME_DIR`, and a new
+/// one started without it (or the reverse) have different socket folders, and the new one's data lock is free, so the probe looks at
+/// the wrong folder and the runners are adopted twice until the old service stops. Only while an old service runs beside a new one.
+fn claim_folders(data_dir: &std::path::Path, socket_dir: &std::path::Path) -> Result<Claimed, Error> {
     #[cfg(unix)]
     {
         let (data, socket) = (make_private(data_dir)?, make_private(socket_dir)?);
@@ -90,17 +106,39 @@ fn claim_folders(data_dir: &std::path::Path, socket_dir: &std::path::Path) -> Re
                 held,
             )?);
         }
-        Ok(locks)
+        Ok(Claimed { data, socket, locks })
     }
     #[cfg(not(unix))]
     {
-        let _ = socket_dir;
         std::fs::create_dir_all(data_dir).map_err(|source| Error::Io {
             path: data_dir.display().to_string(),
             source,
         })?;
-        Ok(Vec::new())
+        Ok(Claimed {
+            data: data_dir.to_path_buf(),
+            socket: socket_dir.to_path_buf(),
+            locks: Vec::new(),
+        })
     }
+}
+
+/// Starts the supervisor thread. It takes the bound endpoint by reference (it uses nothing of it), so the supervisor cannot be
+/// started before the endpoint exists: a [`ipc::Bound`] only comes from [`ipc::bind`], and a start that is refused there ends
+/// before a runner is adopted (review 3, finding 9: this order is a type, not a test of a race).
+fn spawn_supervisor(
+    _bound: &ipc::Bound,
+    data_dir: PathBuf,
+    tx: Sender<Msg>,
+    rx: std::sync::mpsc::Receiver<Msg>,
+) -> Result<JoinHandle<()>, Error> {
+    let supervisor = Supervisor::new(os_env(data_dir), tx);
+    std::thread::Builder::new()
+        .name("supervisor".into())
+        .spawn(move || supervisor.run(rx))
+        .map_err(|e| Error::Os {
+            what: "Starting the supervisor",
+            reason: e.to_string(),
+        })
 }
 
 impl Host {
@@ -136,7 +174,12 @@ impl Host {
     ) -> Result<Host, Error> {
         // First, before anything runs: the supervisor adopts live runners (rule 53). Data folder, then socket folder, always in
         // this order (on Linux they come from different variables).
-        let locks = claim_folders(&data_dir, &socket_dir)?;
+        Host::start_claimed(claim_folders(&data_dir, &socket_dir)?, gate, on_fatal)
+    }
+
+    /// The rest of a start, on the folders [`claim_folders`] claimed (their resolved paths, never the ones asked for).
+    fn start_claimed(claimed: Claimed, gate: ipc::Gate, on_fatal: impl FnOnce(String) + Send + 'static) -> Result<Host, Error> {
+        let Claimed { data, socket, locks } = claimed;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -148,7 +191,7 @@ impl Host {
             })?;
         // The endpoint is made before the supervisor starts: an endpoint that is in use (an older service without a lock, on
         // any OS) refuses the start here, before a runner is adopted, never by stopping runners afterwards.
-        let bound = runtime.block_on(ipc::bind(&socket_dir)).map_err(|e| match e {
+        let bound = runtime.block_on(ipc::bind(&socket)).map_err(|e| match e {
             ipc::BindError::Probe(reason) => Error::Refused {
                 guard: Guard::Probe,
                 reason,
@@ -163,14 +206,7 @@ impl Host {
             },
         })?;
         let (tx, rx) = std::sync::mpsc::channel();
-        let supervisor = Supervisor::new(os_env(data_dir.clone()), tx.clone());
-        let handle = std::thread::Builder::new()
-            .name("supervisor".into())
-            .spawn(move || supervisor.run(rx))
-            .map_err(|e| Error::Os {
-                what: "Starting the supervisor",
-                reason: e.to_string(),
-            })?;
+        let handle = spawn_supervisor(&bound, data, tx.clone(), rx)?;
         let ipc_tx = tx.clone();
         let stop_tx = tx.clone();
         runtime.spawn(async move {
@@ -296,6 +332,45 @@ mod tests {
         again.stop();
     }
 
+    /// Review 3, finding 6: a start uses the folders it LOCKED. A link that is retargeted between the claim and the use must not put the
+    /// lock in one folder and the socket and state in another: the socket is made in the folder the lock is in.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_uses_the_folders_it_locked_when_a_link_is_retargeted_after_the_claim() {
+        let (real, other, root) = (
+            paddock_testkit::canonical_tempdir(),
+            paddock_testkit::canonical_tempdir(),
+            paddock_testkit::canonical_tempdir(),
+        );
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&*real, &link).unwrap();
+        let claimed = claim_folders(&link, &link).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&*other, &link).unwrap();
+        let host = Host::start_claimed(claimed, ipc::Gate::default(), |_| {}).unwrap();
+        assert!(
+            real.join(crate::ipc::SOCKET_FILE).exists(),
+            "the socket is not in the folder that was locked"
+        );
+        assert!(
+            !other.join(crate::ipc::SOCKET_FILE).exists(),
+            "the socket was made through the retargeted link"
+        );
+        host.stop();
+    }
+
+    /// The data folder's lock is taken BEFORE the socket folder's, as the contract says: with both held by other processes the start is
+    /// refused by the data folder's lock (swapped, it would name the socket folder's).
+    #[cfg(unix)]
+    #[test]
+    fn the_data_folder_lock_is_claimed_before_the_socket_folder_lock() {
+        let (data, sock) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
+        let (first, second) = (child::hold(&data.join(LOCK_FILE)), child::hold(&sock.join(LOCK_FILE)));
+        let refused = Host::start_at(data.to_path_buf(), sock.to_path_buf(), |_| {});
+        assert_eq!(guard_of(refused), Guard::DataFolderLock);
+        drop((first, second));
+    }
+
     /// Two data folders that share one socket folder (Linux's runtime folder): the second is refused by the SOCKET folder's lock,
     /// the data folder's own lock being free.
     #[cfg(unix)]
@@ -346,8 +421,15 @@ mod tests {
         let data = paddock_testkit::canonical_tempdir();
         let name = crate::ipc::pipe_name(&data);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // The same instance limit as the service asks for: a different one is refused with the same ERROR_ACCESS_DENIED as the first-
+        // instance flag, which would hide a deleted flag (review 3, finding 10).
         let _held = rt
-            .block_on(async { ServerOptions::new().first_pipe_instance(true).create(&name) })
+            .block_on(async {
+                ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .max_instances(crate::ipc::MAX_CONNECTIONS + 1)
+                    .create(&name)
+            })
             .unwrap();
         let fatal = Arc::new(AtomicBool::new(false));
         let flag = fatal.clone();
@@ -453,10 +535,10 @@ mod tests {
             // SAFETY: `umask` only sets this process's file creation mask; this test child runs nothing else.
             unsafe { libc::umask(0o002) };
             let (data, socket) = (root.join("data"), root.join("run").join("pitcrew"));
-            let locks = super::super::claim_folders(&data, &socket).unwrap();
+            let claimed = super::super::claim_folders(&data, &socket).unwrap();
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
             println!("CHILD MODES {:o} {:o}", mode(&data), mode(&socket));
-            drop(locks);
+            drop(claimed);
         }
     }
 
