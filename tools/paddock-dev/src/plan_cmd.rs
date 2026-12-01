@@ -358,8 +358,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         let runs_it = plan["apps"].as_array().is_some_and(|a| a.iter().any(|x| x == app));
         let off = inactive.contains(app);
         if off {
+            // User decision 193 (2026-11-30, ER-33): Gitea marks this run green because its plan job passed; it measured nothing.
             log(&format!(
-                "{app}: inactive ({} `active` does not name it): this run runs none of its jobs; the nightly runs them",
+                "::notice::{app}: NOT MEASURED: inactive ({} `active` does not name it), so this run runs none of its jobs and its green mark is the plan job only; the weekly scheduled run and the nightly run them",
                 crate::active_apps::FILE
             ));
         }
@@ -374,7 +375,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         });
         if let Some(path) = env("GITHUB_STEP_SUMMARY") {
             let verdict = if off {
-                "Inactive: nothing runs (docs/ci-active-apps.toml `active` does not name this app; the nightly runs it). Not green."
+                "NOT MEASURED: nothing ran, the green mark of this run is its plan job only (docs/ci-active-apps.toml `active` does not name this app; its weekly scheduled run and the nightly run it)."
             } else if runs_it {
                 "Affected: every job runs."
             } else {

@@ -378,6 +378,32 @@ const SHAPES: &[Shape] = &[
         trial: None,
         why: "train am, run 9510: `crate (ubuntu-latest, 2/3)` was marked success but the Linux runner cut its log at test 659 of 2691 (no nextest summary). The reuse reader already said not measured while the verdict and landing-held counted it complete (ER-49: one definition); both now read `job_record::finished`: a cut log is complete only when the job's own record shows it finished, so the landing is not held",
     },
+    Shape {
+        name: "inactive-app-push-plan-only",
+        workflow: "debrief.yml",
+        run: 9548,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "only partial: 9548"),
+        on_line: V::Red(None, "only partial: 9548"),
+        on_landing: V::Red(None, "only partial: 9548"),
+        reuse: None,
+        trial: None,
+        why: "debrief.yml on main while Debrief was inactive (docs/ci-active-apps.toml `active = []`, decision 193): Gitea marks the run success, but only its plan job ran and its scope line declares `ran` as nothing, so no reader counts it: not a full run, not a base, never green for Debrief (the push's reuse is not asked). The green mark is Gitea's alone",
+    },
+    Shape {
+        name: "inactive-app-schedule-plan-only",
+        workflow: "debrief.yml",
+        run: 9525,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "only partial: 9525"),
+        on_line: V::Red(None, "only partial: 9525"),
+        on_landing: V::Red(None, "only partial: 9525"),
+        reuse: None,
+        trial: None,
+        why: "the daily scheduled debrief.yml while Debrief was inactive: schedule-skip ended it, only the plan job ran and Gitea showed success (the run the weekly schedule replaces); no reader counts it, as for the push run",
+    },
 ];
 
 /// A recorded artifact reader shape: what the real server answered for a run's artifacts (the list, the redirect of the download, the
@@ -595,6 +621,24 @@ fn a_recorded_plan_record_artifact_is_read_back_through_the_store() {
         }
         // Control: a commit the server has no run for is Missing, never a record.
         assert_eq!(store.get(&"0".repeat(40)), Load::Missing, "{}", a.name);
+    }
+}
+
+/// Positive control for the inactive-app shapes (decision 193, ER-33): the recordings really are the hidden case, a run Gitea marks success
+/// whose only job that ran is `plan`, so the readers' `only partial` answers above are a refusal of a green mark, not of a red run. A
+/// recording that lost this (a job ran, or the run was red) would make those rows prove nothing.
+#[test]
+fn the_inactive_app_recordings_are_green_marked_runs_in_which_only_the_plan_job_ran() {
+    for (name, run) in [("inactive-app-push-plan-only", 9548_u64), ("inactive-app-schedule-plan-only", 9525)] {
+        assert_eq!(run_json(name, run)["conclusion"], "success", "{name}: the run Gitea shows is green");
+        let text = std::fs::read_to_string(dir_of(name).join(format!("jobs-{run}.json"))).unwrap();
+        let jobs: Value = serde_json::from_str(&text).unwrap();
+        let jobs = jobs["jobs"].as_array().unwrap();
+        assert!(!jobs.is_empty(), "{name}: jobs recorded");
+        for j in jobs {
+            let want = if j["name"] == "plan" { "success" } else { "skipped" };
+            assert_eq!(j["conclusion"], want, "{name}: job {}", j["name"]);
+        }
     }
 }
 
