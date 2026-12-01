@@ -101,9 +101,7 @@ fn a_lock_file_or_folder_of_another_account_is_refused_by_the_real_uid_checks() 
     let lock = d.path().join("helper.lock");
     drop(endpoint::claim_owner(&lock).unwrap());
     chown(&lock, USER_UID);
-    let e = endpoint::claim_owner(&lock)
-        .err()
-        .expect("another account's lock file was claimed");
+    let e = endpoint::claim_owner(&lock).expect_err("another account's lock file was claimed");
     assert!(
         matches!(&e, OwnerError::Refused(r) if r.guard == Guard::FileOwner),
         "{e:?}"
@@ -114,8 +112,7 @@ fn a_lock_file_or_folder_of_another_account_is_refused_by_the_real_uid_checks() 
     chown(other.path(), USER_UID);
     let before = std::fs::metadata(other.path()).unwrap();
     let e = endpoint::claim_owner(&other.path().join("helper.lock"))
-        .err()
-        .expect("another account's folder was claimed");
+        .expect_err("another account's folder was claimed");
     assert!(
         matches!(&e, OwnerError::Refused(r) if r.guard == Guard::FolderOwner),
         "{e:?}"
@@ -152,15 +149,13 @@ fn a_second_root_owner_is_refused_and_the_live_owners_socket_is_never_replaced()
     .unwrap();
     let inode = std::fs::symlink_metadata(&sock).unwrap().ino();
     // Same lock: refused as held.
-    let e = endpoint::claim_owner(&lock)
-        .err()
-        .expect("a second owner took the held lock");
+    let e = endpoint::claim_owner(&lock).expect_err("a second owner took the held lock");
     assert!(matches!(e, OwnerError::Held { .. }), "{e:?}");
     // Its own lock (so the lock cannot be what refuses): the probe refuses.
     let own = endpoint::claim_owner(&data.path().join("second.lock")).unwrap();
-    let e = Listener::bind_system(&name, &Access::system_for_all_users(), own)
-        .err()
-        .expect("a second owner took a live socket");
+    let Err(e) = Listener::bind_system(&name, &Access::system_for_all_users(), own) else {
+        panic!("a second owner took a live socket");
+    };
     assert!(matches!(e, Untrusted::AlreadyServed { .. }), "{e}");
     assert_eq!(
         std::fs::symlink_metadata(&sock).unwrap().ino(),
@@ -240,9 +235,7 @@ fn a_standard_user_can_neither_hold_nor_replace_a_root_owners_lock_or_socket() {
         std::os::unix::net::UnixStream::connect(&sock).is_ok(),
         "the root owner's socket stopped answering"
     );
-    let e = endpoint::claim_owner(&lock)
-        .err()
-        .expect("the lock was free while the root owner ran");
+    let e = endpoint::claim_owner(&lock).expect_err("the lock was free while the root owner ran");
     assert!(matches!(e, OwnerError::Held { .. }), "{e:?}");
     assert!(
         !run.path().join("helper.sock.lock").exists() && !data.path().join("other.lock").exists()
