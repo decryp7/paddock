@@ -23,11 +23,9 @@
 //! Review date: 2026-12-26. If it caught no new file by then it is deleted, not extended (ER-41).
 
 use super::allow_list::{self, Admit};
-use super::baseline;
 use super::finding::Finding;
 use super::outcome::Outcome;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
-use std::collections::HashSet;
 
 /// The allow file: permanent entries and the shrink-only baseline.
 pub const ALLOW: &str = "conformance/tooling-files.json";
@@ -80,18 +78,10 @@ pub fn is_tooling_file(path: &str) -> bool {
     EXTENSIONS.contains(&ext) && in_tooling_path(path) && !is_data_or_suite(path)
 }
 
-/// The files the run looks at that git tracks: git's list in a work tree, else the tree's own listing (a control, a fixture folder).
+/// The files the run looks at that git tracks ([`Ctx::tracked_files`]); a git that cannot list is not measured.
 fn tracked(ctx: &Ctx) -> Result<Vec<String>, Box<Finding>> {
-    let listed = ctx.files();
-    if ctx.is_in_memory() || !baseline::is_work_tree(ctx.root()) {
-        return Ok(listed.iter().cloned().collect());
-    }
-    match baseline::git(ctx.root(), &["ls-files", "-z"]) {
-        Ok(out) => {
-            let on_disk: HashSet<&str> = listed.iter().map(String::as_str).collect();
-            Ok(out.split('\0').filter(|p| on_disk.contains(p)).map(str::to_string).collect())
-        }
-        Err((cmd, why)) => Err(Box::new(
+    ctx.tracked_files().map_err(|(cmd, why)| {
+        Box::new(
             Finding::error(
                 "C173",
                 RULE,
@@ -105,8 +95,8 @@ fn tracked(ctx: &Ctx) -> Result<Vec<String>, Box<Finding>> {
             )
             .unwaivable()
             .with_outcome(Outcome::NotMeasured),
-        )),
-    }
+        )
+    })
 }
 
 /// The check.
