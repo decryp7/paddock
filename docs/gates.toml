@@ -346,7 +346,7 @@ tests = ["a_lock_file_or_folder_of_another_account_is_refused_by_the_real_uid_ch
 gate = "not-gated"
 reason = "needs root and setpriv (ER-14, ER-33): ignored so a machine without them shows SKIPPED and never a pass; the Linux crate leg (crate (ubuntu-latest), a root container) runs them with --run-ignored only and --no-tests=fail, and inside each a missing precondition panics"
 owner = "Paddock"
-since = 2026-12-02
+since = 2026-12-01
 review_by = 2027-01-15
 approved = "coordinator"
 
