@@ -831,6 +831,118 @@ fn a_flaky_test_on_train_als_real_plan_is_a_fix_item_and_a_change_to_its_package
     assert!(matches!(&r, GradedResult::Red(why) if why.contains("cannot place")), "{r:?}");
 }
 
+/// The failed job of a recorded run with the log of its first failure, and the run's `expected` map (its scope line).
+fn recorded_failed_job(shape: &str, run: u64) -> (super::green::FailedJob, crate::run_scope::ExpectedMap) {
+    let dir = dir_of(shape);
+    let jobs: Value = serde_json::from_slice(&std::fs::read(dir.join(format!("jobs-{run}.json"))).unwrap()).unwrap();
+    let job = jobs["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["conclusion"] == "failure")
+        .unwrap();
+    let id = job["id"].as_u64().unwrap();
+    let failed = super::green::FailedJob {
+        name: job["name"].as_str().unwrap().to_string(),
+        id,
+        url: job["html_url"].as_str().unwrap().to_string(),
+        failed_steps: job["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["conclusion"] == "failure")
+            .map(|s| s["name"].as_str().unwrap().to_string())
+            .collect(),
+        log: Some(std::fs::read_to_string(dir.join(format!("log-{id}.txt"))).unwrap()),
+    };
+    let plan_log = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| std::fs::read_to_string(e.unwrap().path()).ok())
+        .find(|t| t.contains("plan scope: "))
+        .unwrap();
+    (failed, crate::run_scope::read(&plan_log).unwrap().unwrap().expected)
+}
+
+/// SYNTHETIC plan, REAL log. No recorded run has a plan for a change to one crate's test files only (the commits that touch a crate's
+/// tests also touch its code), so the plan is the one the planner emits for such a change (`plan_graph::tests::
+/// a_test_only_change_names_its_package_in_the_graph_record` asserts that shape: `crates: true`, `packages: {}`, `cargoOnly: []`, the
+/// crate in `gradePackages` and in `graph.crates.targetPackages`), and the log is run 9503's real one with its two FLAKY paddock-proc
+/// tests. A FLAKY test of the crate whose tests changed must block (ER-12), and `plan::reached_workspaces` names the same crate.
+#[test]
+fn a_flaky_test_in_the_crate_whose_tests_changed_blocks_on_a_test_only_plan_synthetic() {
+    use super::green::{GradedResult, grade_failures};
+    let (failed, expected) = recorded_failed_job("flaky-ci-header-reach", 9503);
+    let members: std::collections::BTreeSet<String> = ["paddock-ci-config", "paddock-proc"].map(String::from).into();
+    let test_only = json!({"all": false, "crates": true, "ui": false, "apps": [], "packages": {}, "cargoOnly": [],
+                           "gradePackages": {"crates": ["paddock-proc"]},
+                           "graph": {"crates": {"targetPackages": {"crates": ["paddock-proc"]}}}});
+    let grade = |plan: &Value| {
+        let mut t = Touched::from_plan(plan);
+        t.members = [("crates".to_string(), members.clone())].into();
+        t.expected = expected.clone();
+        grade_failures("ci.yml", std::slice::from_ref(&failed), &expected, &mut || Some(t.clone()))
+    };
+    // The accessor and the grade agree on the crate.
+    let reach = crate::plan::reached_workspaces(&test_only);
+    assert_eq!(
+        reach.narrowed_names("crates"),
+        Some(["paddock-proc".to_string()].into()),
+        "{reach:?}"
+    );
+    // The FLAKY paddock-proc test blocks, as the plan came and as an older recording of it (no `gradePackages`, empty `packages`).
+    let r = grade(&test_only);
+    assert!(matches!(&r, GradedResult::Red(why) if why.contains("a FLAKY test")), "{r:?}");
+    let mut older = test_only.clone();
+    older.as_object_mut().unwrap().remove("gradePackages");
+    let r = grade(&older);
+    assert!(matches!(&r, GradedResult::Red(why) if why.contains("a FLAKY test")), "{r:?}");
+    // Control: the grade can pass. The same crate reached through Cargo alone, with the change in another crate, is a fix item; so the
+    // red above is the plan's doing and not a grade that blocks everything.
+    let elsewhere = json!({"all": false, "crates": true, "apps": [], "packages": {"crates": ["paddock-ci-config"]},
+                           "cargoOnly": ["crates"], "gradePackages": {"crates": ["paddock-ci-config"]}});
+    assert!(matches!(grade(&elsewhere), GradedResult::GreenWithFixItems(_)));
+}
+
+/// `Touched::from_plan` reads the package lists of an older recording through `plan::recorded_packages` (the one reader of the plan's
+/// `packages`, ER-21): for every recorded plan it holds what the direct read held before.
+#[test]
+fn the_grade_reads_every_recorded_plans_packages_as_it_did_before_the_accessor() {
+    let mut seen = 0;
+    for shape in ["flaky-ci-header-reach", "flaky-noncargo-reach"] {
+        for e in std::fs::read_dir(dir_of(shape)).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !(name.starts_with("plan-") && name.ends_with(".json")) {
+                continue;
+            }
+            let rec: Value = serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap();
+            let strings = |v: &Value| -> std::collections::BTreeSet<String> {
+                v.as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .unwrap_or_default()
+            };
+            // The oracle: the expression `from_plan` held before the accessor, spelled out (`rec`, not `plan`: the source audit that keeps
+            // `plan["packages"]` out of readers does not apply to the test that pins the old reading).
+            let before: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = rec
+                .get("gradePackages")
+                .filter(|v| v.is_object())
+                .unwrap_or(&rec["packages"])
+                .as_object()
+                .map(|o| o.iter().map(|(w, l)| (w.clone(), strings(l))).collect())
+                .unwrap_or_default();
+            assert_eq!(Touched::from_plan(&rec).packages, before, "{name}");
+            let mut old = rec.clone();
+            old.as_object_mut().unwrap().remove("gradePackages");
+            let before_old: std::collections::BTreeMap<_, _> = old["packages"]
+                .as_object()
+                .map(|o| o.iter().map(|(w, l)| (w.clone(), strings(l))).collect())
+                .unwrap_or_default();
+            assert_eq!(Touched::from_plan(&old).packages, before_old, "{name} without gradePackages");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 2, "both recorded plans were read");
+}
+
 #[test]
 fn controls_a_push_without_a_base_runs_and_another_members_trial_is_no_run() {
     // The same recordings with the signal hidden go the other way (ER-33): with the log of the landing run's plan job unreadable the
