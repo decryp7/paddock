@@ -99,6 +99,10 @@ pub fn serve(paths: &HelperPaths, stop: Arc<AtomicBool>) -> Result<(), StartErro
 /// # Errors
 /// Why the helper will not start, with the kind of refusal (`service_main` writes it, once, to the OS log).
 pub fn serve_with(paths: &HelperPaths, stop: Arc<AtomicBool>, early: Option<EarlySink>) -> Result<(), StartError> {
+    // First of all, before the log, the lifecycle file or any folder is touched: the owner lock in the helper's own persistent private
+    // data folder (never beside the socket: systemd removes the runtime folder when a refused start exits, which would free a live
+    // owner's lock). A second helper stops here and changes nothing the live one uses (rule 53). Windows: the first pipe instance.
+    let owner = claim_owner(paths)?;
     // Until the data folder is verified the log goes to standard error and no file in the folder is touched.
     let mut log = HelperLog::new(paths.log.clone()).deferred();
     if let Some(sink) = early.clone() {
@@ -111,7 +115,7 @@ pub fn serve_with(paths: &HelperPaths, stop: Arc<AtomicBool>, early: Option<Earl
     log::info!(build = dyno_platform::build_id::own_build_id().as_str(); "Helper: build");
     note(paths, None);
     note(paths, Some("starting"));
-    let result = start(paths, stop, &log_gate, early);
+    let result = start(paths, stop, &log_gate, early, owner);
     match &result {
         Ok(()) => note(paths, Some("stopped")),
         Err(e) => note(paths, Some(&format!("refused:{:?}", e.failure))),
@@ -125,6 +129,7 @@ fn start(
     stop: Arc<AtomicBool>,
     log_gate: &crate::logfile::LogGate,
     os_log: Option<EarlySink>,
+    owner: Option<paddock_ipc::endpoint::OwnerLock>,
 ) -> Result<(), StartError> {
     let mut files = RealFiles;
     let trust = Arc::new(crate::protect::TrustGuard::system(paths.host, &paths.data_dir));
@@ -175,7 +180,7 @@ fn start(
         create_endpoint_dir(dir)
             .map_err(|e| StartError::new(StartFailure::Endpoint, format!("The helper cannot create {}: {e}", dir.display())))?;
     }
-    let listener = Listener::bind_system(&paths.endpoint, &Access::system_for_all_users()).map_err(|e| {
+    let listener = Listener::bind_system(&paths.endpoint, &Access::system_for_all_users(), owner).map_err(|e| {
         StartError::new(
             StartFailure::Endpoint,
             format!("The helper cannot open its endpoint {}: {e}", paths.endpoint),
@@ -222,6 +227,30 @@ fn start(
     }
     .run()
     .map_err(|m| StartError::new(StartFailure::Other, m))
+}
+
+/// The owner lock of this helper (Unix): `helper.lock` in its data folder. `None` on Windows, where the first instance of the pipe
+/// is the lock.
+fn claim_owner(paths: &HelperPaths) -> Result<Option<paddock_ipc::endpoint::OwnerLock>, StartError> {
+    #[cfg(unix)]
+    {
+        let lock = paths.data_dir.join("helper.lock");
+        paddock_ipc::endpoint::claim_owner(&lock).map(Some).map_err(|e| {
+            StartError::new(
+                StartFailure::Endpoint,
+                format!(
+                    "The helper will not start: {e}. If another Dyno helper runs, stop it first (`launchctl bootout system/<label>` or `systemctl stop dyno-helper`); \
+                     otherwise fix the folder {} (root's, not writable by others)",
+                    paths.data_dir.display()
+                ),
+            )
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = paths;
+        Ok(None)
+    }
 }
 
 /// Windows: the data root (which holds `config.json`) must be protected before it is read, or the helper does not start (a
@@ -373,5 +402,52 @@ mod lifecycle_tests {
         // The self-uninstall removed the file; the `stopped` note that follows serve's return must not bring it back.
         note_to(&file, Some("stopped"), true);
         assert!(!file.exists(), "the removed lifecycle file was recreated by the stop note");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod owner_tests {
+    use super::*;
+    use dyno_core::helper::HelperHost;
+    use dyno_core::helper_paths::{HelperPaths, WindowsRoots};
+    use std::path::PathBuf;
+
+    /// A second helper on a data folder whose owner lock is held stops before it writes anything: no lifecycle file, no log, no
+    /// folder, no socket (rule 53). The lock is the helper's own file in its data folder, so a removed runtime folder cannot free it.
+    #[test]
+    fn a_second_helper_is_refused_before_it_writes_anything() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let mut paths = HelperPaths::for_host(
+            HelperHost::Linux,
+            &WindowsRoots {
+                program_files: PathBuf::new(),
+                program_data: PathBuf::new(),
+                system_root: PathBuf::new(),
+            },
+        );
+        paths.data_dir = dir.path().join("data");
+        paths.config = paths.data_dir.join("config.json");
+        paths.log = paths.data_dir.join("helper.log");
+        let lifecycle = dir.path().join("life").join("lifecycle.log");
+        paths.lifecycle = Some(lifecycle.clone());
+        let run = dir.path().join("run");
+        paths.endpoint = run.join("helper.sock").to_string_lossy().into_owned();
+        paths.endpoint_dir = Some(run.clone());
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        // The lifecycle folder exists, so a write of the lifecycle file would show.
+        std::fs::create_dir_all(lifecycle.parent().unwrap()).unwrap();
+        let held = paddock_ipc::endpoint::claim_owner(&paths.data_dir.join("helper.lock")).unwrap();
+        let before = std::fs::read_dir(dir.path()).unwrap().count();
+        let refused = serve_with(&paths, Arc::new(AtomicBool::new(false)), None);
+        let e = refused.err().expect("a second helper was served");
+        assert_eq!(e.failure, StartFailure::Endpoint, "{}", e.message);
+        assert!(e.message.contains("stop it first"), "{}", e.message);
+        assert!(
+            !lifecycle.exists() && !lifecycle.parent().unwrap().exists(),
+            "the lifecycle file was written"
+        );
+        assert!(!paths.log.exists() && !run.exists(), "a refused helper wrote to its folders");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
+        drop(held);
     }
 }

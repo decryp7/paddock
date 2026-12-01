@@ -120,6 +120,136 @@ impl InstanceLock {
     }
 }
 
+#[cfg(unix)]
+impl InstanceLock {
+    /// [`InstanceLock::claim`] for a lock that decides who may own an endpoint or a service folder (rule 53): the one shared claim
+    /// of the socket owners, so no caller keeps a second copy of its checks.
+    ///
+    /// - The lock file's folder must be a folder of this account that group and others cannot write to (the folder only, never
+    ///   its parent): in a folder others can write, another account could create, replace or hold the file.
+    /// - The file is created 0600 and opened without following a link; it must be a regular file of this account. A loose mode
+    ///   on our own file is set to 0600 and the claim goes on (a file system that cannot set modes is guarded by the folder check).
+    /// - The lock is taken on THAT descriptor, then the path is compared with it: a lock file replaced or removed meanwhile
+    ///   refuses the claim.
+    /// - A held lock is [`Claim::Held`] after [`HELD_CHECKS`] looks, as in [`InstanceLock::claim`]. Every refusal says what to do.
+    pub fn claim_private(path: &Path) -> Result<Claim, InstanceError> {
+        Self::claim_private_hooked(path, &mut || {})
+    }
+
+    /// [`InstanceLock::claim_private`] with a step run between taking the lock and comparing the path (a test replaces the file there).
+    fn claim_private_hooked(
+        path: &Path,
+        after_lock: &mut dyn FnMut(),
+    ) -> Result<Claim, InstanceError> {
+        let fail = |source| InstanceError {
+            path: path.to_path_buf(),
+            source,
+        };
+        let file = open_private(path).map_err(fail)?;
+        let mut seen = 0;
+        loop {
+            match judge(file.try_lock()).map_err(fail)? {
+                Verdict::Free => {
+                    after_lock();
+                    same_file(path, &file).map_err(fail)?;
+                    return Ok(Claim::Acquired(InstanceLock { _file: file }));
+                }
+                Verdict::Held => {
+                    seen += 1;
+                    if seen >= HELD_CHECKS {
+                        return Ok(Claim::Held);
+                    }
+                    ThreadPace.wait(HELD_TICK);
+                }
+                Verdict::Unsupported => return Ok(Claim::Unsupported),
+            }
+        }
+    }
+}
+
+/// The account this process runs as.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn effective_uid() -> u32 {
+    // SAFETY: `geteuid` has no arguments and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// Opens (creating it 0600) the lock file after the checks of [`InstanceLock::claim_private`].
+#[cfg(unix)]
+fn open_private(path: &Path) -> std::io::Result<File> {
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let me = effective_uid();
+    let folder = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fm = std::fs::symlink_metadata(folder)?;
+    if !fm.is_dir() || fm.uid() != me || fm.mode() & 0o022 != 0 {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            format!(
+                "{} must be a folder of the account that runs this program, not writable by group or others; \
+                 fix its owner and mode (for example `chmod go-w`), or choose another folder",
+                folder.display()
+            ),
+        ));
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                Error::new(
+                    ErrorKind::InvalidInput,
+                    format!(
+                        "{} is a symbolic link; remove it and start again",
+                        path.display()
+                    ),
+                )
+            } else {
+                e
+            }
+        })?;
+    let m = file.metadata()?;
+    if !m.is_file() || m.uid() != me {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            format!(
+                "{} must be a regular file of the account that runs this program; remove it and start again",
+                path.display()
+            ),
+        ));
+    }
+    if m.mode() & 0o077 != 0 {
+        // Our own file with a loose mode: made private, then used. A file system that cannot set modes is guarded by the folder.
+        if let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+            log::warn!(path:% = path.display(), error:% = e; "InstanceLock: the lock file's mode could not be set to 0600; the folder check stands in");
+        }
+    }
+    Ok(file)
+}
+
+/// The path still names the file we hold (the lock file was not replaced or removed while it was taken).
+#[cfg(unix)]
+fn same_file(path: &Path, held: &File) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let (h, p) = (held.metadata()?, std::fs::symlink_metadata(path));
+    match p {
+        Ok(p) if (p.dev(), p.ino()) == (h.dev(), h.ino()) => Ok(()),
+        _ => Err(std::io::Error::other(format!(
+            "{} was replaced or removed while it was locked; start again (and find what removes it)",
+            path.display()
+        ))),
+    }
+}
+
 /// What `try_lock` said, apart from the file.
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
@@ -456,5 +586,122 @@ mod tests {
             panic!("the test takes the lock")
         };
         assert_eq!(held_state(&lock), HeldState::Held);
+    }
+
+    /// The checks of the private claim, each from an open file system object (rule 53).
+    #[cfg(unix)]
+    mod private {
+        use super::*;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        fn folder() -> tempfile::TempDir {
+            tempfile::tempdir().unwrap()
+        }
+
+        fn kind(r: Result<Claim, InstanceError>) -> Option<std::io::ErrorKind> {
+            r.err().map(|e| e.source.kind())
+        }
+
+        #[test]
+        fn a_private_claim_makes_a_0600_file_holds_it_and_frees_it_with_the_holder() {
+            let d = folder();
+            let p = d.path().join("l");
+            let Claim::Acquired(held) = InstanceLock::claim_private(&p).unwrap() else {
+                panic!("not acquired")
+            };
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert!(matches!(
+                InstanceLock::claim_private(&p).unwrap(),
+                Claim::Held
+            ));
+            drop(held);
+            assert!(matches!(
+                InstanceLock::claim_private(&p).unwrap(),
+                Claim::Acquired(_)
+            ));
+        }
+
+        #[test]
+        fn a_link_a_directory_and_a_folder_others_can_write_refuse_and_say_what_to_do() {
+            let d = folder();
+            let p = d.path().join("l");
+            let target = d.path().join("t");
+            std::fs::write(&target, b"").unwrap();
+            symlink(&target, &p).unwrap();
+            assert_eq!(
+                kind(InstanceLock::claim_private(&p)),
+                Some(std::io::ErrorKind::InvalidInput)
+            );
+            std::fs::remove_file(&p).unwrap();
+            std::fs::create_dir(&p).unwrap();
+            assert!(InstanceLock::claim_private(&p).is_err());
+            std::fs::remove_dir(&p).unwrap();
+            for mode in [0o777, 0o770, 0o707] {
+                std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+                let e = InstanceLock::claim_private(&p).err().unwrap();
+                assert_eq!(
+                    e.source.kind(),
+                    std::io::ErrorKind::PermissionDenied,
+                    "{mode:o}"
+                );
+                assert!(e.source.to_string().contains("chmod go-w"), "{e}");
+                assert!(!p.exists());
+            }
+        }
+
+        /// A named pipe (not a regular file) in the lock's place is refused: opened read-write it would otherwise be "locked".
+        #[test]
+        fn a_file_that_is_not_regular_refuses_the_claim() {
+            use std::os::unix::ffi::OsStrExt;
+            let d = folder();
+            let p = d.path().join("l");
+            let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+            // SAFETY: `c` is a valid NUL-terminated path that outlives the call.
+            #[allow(unsafe_code)]
+            let made = unsafe { libc::mkfifo(c.as_ptr(), 0o600) };
+            assert_eq!(made, 0, "mkfifo failed");
+            let e = InstanceLock::claim_private(&p)
+                .err()
+                .expect("a named pipe was accepted as a lock file");
+            assert_eq!(e.source.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(e.source.to_string().contains("regular file"), "{e}");
+        }
+
+        #[test]
+        fn our_own_file_with_a_loose_mode_is_made_private_and_used() {
+            let d = folder();
+            let p = d.path().join("l");
+            std::fs::write(&p, b"").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o666)).unwrap();
+            assert!(matches!(
+                InstanceLock::claim_private(&p).unwrap(),
+                Claim::Acquired(_)
+            ));
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        #[test]
+        fn a_lock_file_replaced_while_it_is_taken_refuses_the_claim() {
+            let d = folder();
+            let p = d.path().join("l");
+            let replace = || {
+                std::fs::remove_file(&p).unwrap();
+                std::fs::write(&p, b"").unwrap();
+            };
+            let e = InstanceLock::claim_private_hooked(&p, &mut || replace())
+                .err()
+                .expect("a replaced lock file was accepted");
+            assert!(e.source.to_string().contains("replaced or removed"), "{e}");
+            assert!(matches!(
+                InstanceLock::claim_private(&p).unwrap(),
+                Claim::Acquired(_)
+            ));
+        }
     }
 }

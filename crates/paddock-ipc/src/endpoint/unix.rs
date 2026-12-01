@@ -58,108 +58,93 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
         .map(|m| (m.dev(), m.ino()))
 }
 
-/// Whether something listens on the socket at `path`: a non-blocking connect, so a stuck owner with a full queue cannot hold us
-/// (that counts as listening). Only `ECONNREFUSED` and `ENOENT` say nobody does; any other error is treated as listening
-/// (the safe direction: it only refuses).
+/// How many times a refused connect is tried before the socket is taken for dead, and the pace between tries. On macOS a full
+/// listen queue also answers `ECONNREFUSED` (XNU `unp_connect`: queue length at its limit), so a busy owner that holds no lock reads
+/// as dead on one look; a queue that drains within the tries reads as alive. A queue that stays full for all the tries still reads
+/// as dead: that owner (an older version without a lock) is only caught by the install order (the old service is stopped first).
+const PROBES: u32 = 5;
+const PROBE_TICK: Duration = Duration::from_millis(100);
+
+/// One non-blocking connect to the socket at `path`: the connected descriptor, or what the OS answered.
 #[allow(unsafe_code)]
-fn answers(path: &str) -> bool {
-    // SAFETY: plain libc calls on a descriptor created here and closed on every path; `addr` is zeroed, then its path is
-    // copied in with the length checked (`bind_fixed` refused paths over `MAX_SOCKET_PATH`) and a terminating NUL left.
+fn connect_nonblocking(path: &str) -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: plain libc calls; the descriptor is owned by the `OwnedFd` from the moment it exists (closed on every path), and
+    // `addr` is zeroed, then its path is copied in with the length checked and a terminating NUL left.
     unsafe {
         let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
         if fd < 0 {
-            return true;
+            return Err(io::Error::last_os_error());
         }
-        let nonblocking = libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) == 0;
+        let fd = std::os::fd::OwnedFd::from_raw_fd(fd);
+        if libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) != 0 {
+            return Err(io::Error::last_os_error());
+        }
         let mut addr: libc::sockaddr_un = std::mem::zeroed();
         addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
         let bytes = path.as_bytes();
-        if !nonblocking || bytes.len() >= addr.sun_path.len() {
-            libc::close(fd);
-            return true;
+        if bytes.len() >= addr.sun_path.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the socket path is too long",
+            ));
         }
         for (d, b) in addr.sun_path.iter_mut().zip(bytes) {
             *d = *b as libc::c_char;
         }
         let rc = libc::connect(
-            fd,
+            fd.as_raw_fd(),
             (&raw const addr).cast::<libc::sockaddr>(),
             std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
         );
-        let errno = if rc == 0 {
-            0
+        if rc == 0 {
+            Ok(fd)
         } else {
-            io::Error::last_os_error().raw_os_error().unwrap_or(0)
-        };
-        libc::close(fd);
-        !matches!(errno, libc::ECONNREFUSED | libc::ENOENT)
+            Err(io::Error::last_os_error())
+        }
     }
 }
 
-/// Takes the owner lock of the fixed endpoint at `path`: the file `<path>.lock`, created 0600 and never followed through a
-/// symlink; an existing one must be a regular file of this account that nobody else can open (a lock any user could hold would
-/// let that user keep the service from starting). A held lock is `AddrInUse`; a file system that cannot lock fails closed.
-fn claim_owner_lock(path: &str) -> io::Result<paddock_proc::InstanceLock> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let lock = PathBuf::from(format!("{path}.lock"));
-    // SAFETY: `geteuid` has no arguments and cannot fail.
-    #[allow(unsafe_code)]
-    let me = unsafe { libc::geteuid() };
-    // The folder itself (not its parent) must be ours and closed to group and others: in a folder others can write, another
-    // account could create or replace the lock file, or hold it, and keep the service from starting. Fails closed.
-    let folder = Path::new(path)
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let fm = std::fs::symlink_metadata(folder)?;
-    if !fm.is_dir() || fm.uid() != me || fm.mode() & 0o022 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "{} must be a folder of this account that others cannot write to",
-                folder.display()
-            ),
-        ));
-    }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&lock)
-        .map_err(|e| {
-            if e.raw_os_error() == Some(libc::ELOOP) {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("{} is a symbolic link", lock.display()),
-                )
-            } else {
-                e
+/// Whether something listens on the socket at `path`: [`PROBES`] non-blocking connects [`PROBE_TICK`] apart, so a stuck owner
+/// cannot hold us. Only a socket that is missing, or refused on every try, says nobody does; any other answer (connected, would
+/// block, an error) counts as listening: the probe only ever refuses.
+fn answers(path: &str) -> bool {
+    answers_paced(path, PROBES, &mut |_| std::thread::sleep(PROBE_TICK))
+}
+
+/// [`answers`] with the number of tries and the wait between two tries given (a test drains a full queue in the wait).
+fn answers_paced(path: &str, probes: u32, between: &mut dyn FnMut(u32)) -> bool {
+    for attempt in 0..probes {
+        match connect_nonblocking(path) {
+            Ok(_) => return true,
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return false,
+            Err(e) if e.raw_os_error() == Some(libc::ECONNREFUSED) => {
+                if attempt + 1 < probes {
+                    between(attempt);
+                }
             }
-        })?;
-    let m = file.metadata()?;
-    if !m.is_file() || m.uid() != me || m.mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "{} is not a private regular file of this account",
-                lock.display()
-            ),
-        ));
+            Err(_) => return true,
+        }
     }
-    drop(file);
-    match paddock_proc::InstanceLock::claim(&lock).map_err(|e| e.source)? {
+    false
+}
+
+/// Takes the owner lock at `lock` (the shared claim of `paddock_proc`): a held lock is `AddrInUse`, a file system that cannot lock
+/// fails closed, every refusal says what to do.
+pub(super) fn claim_owner(lock: &Path) -> io::Result<paddock_proc::InstanceLock> {
+    match paddock_proc::InstanceLock::claim_private(lock).map_err(|e| e.source)? {
         paddock_proc::Claim::Acquired(l) => Ok(l),
         paddock_proc::Claim::Held => Err(io::Error::new(
             io::ErrorKind::AddrInUse,
-            format!("{path} is already in use by a running service"),
+            format!(
+                "{} is held: the endpoint is already in use by a running service; stop it first",
+                lock.display()
+            ),
         )),
         paddock_proc::Claim::Unsupported => Err(io::Error::new(
             io::ErrorKind::Unsupported,
             format!(
-                "{} cannot be locked on this file system, so the endpoint cannot be claimed safely",
+                "{} cannot be locked on this file system, so the endpoint cannot be claimed safely; use a local folder",
                 lock.display()
             ),
         )),
@@ -212,6 +197,16 @@ impl Listener {
     /// A socket at the fixed `path` with the file mode `access.mode` (a service's endpoint). The
     /// parent folder must exist. A stale socket file from a crashed run is replaced; anything else at the path is an error.
     pub(super) fn bind_fixed(path: &str, access: &super::Access) -> io::Result<Listener> {
+        Listener::bind_fixed_owned(path, access, None)
+    }
+
+    /// [`Listener::bind_fixed`] under the owner lock `owner` the caller already holds (a system service claims it before it
+    /// writes anything), else under `<path>.lock`.
+    pub(super) fn bind_fixed_owned(
+        path: &str,
+        access: &super::Access,
+        owner: Option<paddock_proc::InstanceLock>,
+    ) -> io::Result<Listener> {
         use std::os::unix::fs::FileTypeExt;
         if path.len() > MAX_SOCKET_PATH {
             return Err(io::Error::new(
@@ -220,11 +215,14 @@ impl Listener {
             ));
         }
         // Held for the listener's life: only the holder may replace a socket file, so a live owner's endpoint is never taken.
-        let owner = claim_owner_lock(path)?;
+        let owner = match owner {
+            Some(held) => held,
+            None => claim_owner(Path::new(&format!("{path}.lock")))?,
+        };
         match std::fs::symlink_metadata(path) {
             Ok(m) if m.file_type().is_socket() => {
                 // An owner that holds no lock (an older version) and still answers keeps its endpoint; the probe only ever
-                // refuses (a full queue counts as an answer), and a socket nobody answers on is stale.
+                // refuses, and a socket refused on every try is stale (see `PROBES`).
                 if answers(path) {
                     return Err(io::Error::new(
                         io::ErrorKind::AddrInUse,
@@ -621,6 +619,40 @@ fn peer_uid(_: &UnixStream) -> Option<u32> {
 mod tests {
     #[allow(unused_imports)]
     use super::*;
+
+    /// A busy owner with a full listen queue: macOS answers `ECONNREFUSED` for it (XNU `unp_connect`), Linux would block, so the
+    /// probe looks again; a queue that drains within the tries reads as alive, one that never does reads as dead (the hole the
+    /// install order closes, `PROBES`).
+    #[test]
+    fn a_full_listen_queue_that_drains_reads_as_a_live_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        // Fill the queue with connections nobody accepts, until the OS turns one away.
+        let mut queued = Vec::new();
+        let refused = loop {
+            match connect_nonblocking(&path) {
+                Ok(fd) => queued.push(fd),
+                Err(e) => break e,
+            }
+            assert!(queued.len() < 100_000, "the queue never filled");
+        };
+        assert!(
+            matches!(
+                refused.raw_os_error(),
+                Some(libc::ECONNREFUSED | libc::EAGAIN)
+            ),
+            "{refused}"
+        );
+        // Never drained: refused on every try reads as dead (when the OS says ECONNREFUSED; elsewhere as alive).
+        let mut waits = 0;
+        let never = answers_paced(&path, 3, &mut |_| waits += 1);
+        assert_eq!(never, refused.raw_os_error() != Some(libc::ECONNREFUSED));
+        // Drained between two tries (the owner accepts again): alive.
+        let alive = answers_paced(&path, 3, &mut |_| while listener.accept().is_ok() {});
+        assert!(alive, "a busy owner that drained its queue read as dead");
+    }
 
     /// The client's checks of a system server, with this account standing in for root (a test cannot be root).
     #[test]

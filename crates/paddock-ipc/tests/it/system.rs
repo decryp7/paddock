@@ -30,6 +30,18 @@ fn served_pair() -> (Stream, Stream) {
     (server, client)
 }
 
+/// The owner lock a system service takes in its own private data folder before it binds (the folder is returned to keep it).
+#[cfg(unix)]
+fn system_owner() -> (tempfile::TempDir, Option<paddock_proc::InstanceLock>) {
+    let data = tempfile::tempdir().unwrap();
+    let paddock_proc::Claim::Acquired(owner) =
+        paddock_proc::InstanceLock::claim_private(&data.path().join("helper.lock")).unwrap()
+    else {
+        panic!("the owner lock of a fresh folder was not free");
+    };
+    (data, Some(owner))
+}
+
 #[cfg(unix)]
 #[test]
 fn the_peer_facts_come_from_the_kernel_not_from_a_pid() {
@@ -143,12 +155,15 @@ fn a_socket_in_a_folder_the_service_does_not_own_is_not_trusted() {
         .into_owned();
     // A folder open to others cannot hold a system socket.
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
-    let e = Listener::bind_system(&name, &Access::system_for_all_users())
+    let (_data, owner) = system_owner();
+    let e = Listener::bind_system(&name, &Access::system_for_all_users(), owner)
         .err()
         .unwrap();
     assert!(matches!(e, Untrusted::FolderWritable { .. }), "{e}");
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut listener = Listener::bind_system(&name, &Access::system_for_all_users()).unwrap();
+    let (_data, owner) = system_owner();
+    let mut listener =
+        Listener::bind_system(&name, &Access::system_for_all_users(), owner).unwrap();
     // The folder is this account's, not root's: a client that expects root refuses before it connects (unless root runs this).
     if me != 0 {
         let e = Stream::connect_system(&name, T).err().unwrap();
@@ -173,7 +188,8 @@ fn a_system_endpoint_in_a_missing_or_linked_folder_is_refused_with_the_cause() {
         .join("no/such/helper.sock")
         .to_string_lossy()
         .into_owned();
-    let e = Listener::bind_system(&missing, &Access::system_for_all_users())
+    let (_data, owner) = system_owner();
+    let e = Listener::bind_system(&missing, &Access::system_for_all_users(), owner)
         .err()
         .unwrap();
     assert!(matches!(e, Untrusted::Unreadable { .. }), "{e}");
@@ -264,7 +280,7 @@ fn a_pipe_not_owned_by_system_is_refused_before_anything_is_sent() {
 #[test]
 fn only_system_can_create_a_system_owned_pipe_and_the_first_instance_wins() {
     let name = format!(r"\\.\pipe\paddock-test-{}", std::process::id());
-    match Listener::bind_system(&name, &Access::system_for_all_users()) {
+    match Listener::bind_system(&name, &Access::system_for_all_users(), None) {
         // Not SYSTEM: a user cannot name SYSTEM as owner (ERROR_INVALID_OWNER, 1307).
         Err(e) => assert!(e.to_string().contains("1307"), "{e}"),
         // SYSTEM (the local VM runs this test as LocalSystem): the pipe is owned by SYSTEM, so a client trusts it.
@@ -278,7 +294,7 @@ fn only_system_can_create_a_system_owned_pipe_and_the_first_instance_wins() {
     // The first instance wins: a second pipe with the same name fails, it never shares.
     let name = format!(r"\\.\pipe\paddock-test-first-{}", std::process::id());
     let _first = Listener::bind_fixed(&name, &Access::owner_only()).unwrap();
-    assert!(Listener::bind_system(&name, &Access::owner_only()).is_err());
+    assert!(Listener::bind_system(&name, &Access::owner_only(), None).is_err());
 }
 
 #[test]

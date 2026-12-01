@@ -1352,3 +1352,42 @@ fn build_the_actions_cache_of_a_runner_is_reported_previewed_and_trimmed() {
     assert!(matches!(other, Response::Error(ref e) if e.code == ErrorCode::UnknownRunner));
     h.finish();
 }
+
+/// A start that is refused because the endpoint is taken (an older service that holds no folder lock still answers there) ends
+/// before the supervisor exists: the runner it left running is neither adopted nor stopped, and `state.json` stays as it was.
+/// This fails when the endpoint is made after the supervisor starts (the supervisor adopts the runner, and a refused start then
+/// stops it).
+#[cfg(unix)]
+#[test]
+fn build_a_refused_start_never_touches_a_runner_the_live_service_left_running() {
+    use std::process::{Command, Stdio};
+    let h = Harness::build("refused", "mode=ok\n", true, "", None);
+    let data = h.root.join("data");
+    let runner = h.runner_dir.join("bin").join(format!("gitea-runner{EXE}"));
+    let mut live = Command::new(&runner)
+        .args(["daemon", "--config"])
+        .arg(h.runner_dir.join("config.yaml"))
+        .current_dir(&h.runner_dir)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let state = format!(r#"{{"version":1,"runners":{{"refused":{{"wanted":true,"pid":{}}}}}}}"#, live.id());
+    std::fs::write(data.join("state.json"), &state).unwrap();
+    // The older service: listens on the socket, holds no lock.
+    let old = std::os::unix::net::UnixListener::bind(data.join(pitcrew_service::ipc::SOCKET_FILE)).unwrap();
+    let fatal = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = fatal.clone();
+    let refused = pitcrew_service::host::Host::start_at(data.clone(), data.clone(), move |_| {
+        flag.store(true, Ordering::SeqCst);
+    });
+    let reason = refused.err().map(|e| e.to_string());
+    let still_running = live.try_wait().unwrap().is_none();
+    let saved = std::fs::read_to_string(data.join("state.json")).unwrap();
+    let _ = live.kill();
+    let _ = live.wait();
+    drop(old);
+    assert!(reason.as_deref().is_some_and(|r| r.contains("already in use")), "{reason:?}");
+    assert!(!fatal.load(Ordering::SeqCst));
+    assert!(still_running, "a refused start stopped the runner the live service left");
+    assert_eq!(saved, state, "a refused start rewrote state.json");
+}

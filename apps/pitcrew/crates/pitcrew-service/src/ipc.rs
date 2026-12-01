@@ -279,10 +279,24 @@ mod platform {
         server: NamedPipeServer,
     }
 
+    /// Why the first instance of the pipe could not be made, the two causes kept apart: busy (`ERROR_PIPE_BUSY`, 231: every instance
+    /// of the name is in use, another service owns it) and access denied (`ERROR_ACCESS_DENIED`, 5: the name exists and this
+    /// account may not create an instance, or another account holds it).
+    fn pipe_refusal(name: &str, e: &std::io::Error) -> String {
+        match e.raw_os_error() {
+            Some(231) => {
+                format!("the pipe {name} is already in use ({e}): every instance of it is taken by another Pitcrew service; stop it first")
+            }
+            Some(5) => format!(
+                "the pipe {name} refused this account ({e}): it exists and is owned by another account or service; find and stop its owner"
+            ),
+            _ => format!("the pipe {name} could not be created ({e}); check that no other Pitcrew service runs"),
+        }
+    }
+
     pub async fn bind(data_dir: &std::path::Path) -> Result<Bound, String> {
         let name = super::pipe_name(data_dir);
-        let server = create(&name, true)
-            .map_err(|e| format!("the pipe {name} is already in use or could not be created ({e}); is another Pitcrew service running?"))?;
+        let server = create(&name, true).map_err(|e| pipe_refusal(&name, &e))?;
         Ok(Bound { name, server })
     }
 
@@ -315,16 +329,30 @@ mod platform {
     use tokio::net::UnixListener;
     use tokio::sync::Semaphore;
 
-    /// How long a probe waits for an old service to take a connection: a queue so full that it does not is still an owner.
+    /// How long one probe waits for an old service to take a connection: a queue so full that it does not is still an owner.
     const PROBE: std::time::Duration = std::time::Duration::from_secs(2);
+    /// How many refused connects, [`PROBE_TICK`] apart, it takes to call a socket dead. On macOS a full listen queue also answers
+    /// `ECONNREFUSED` (XNU `unp_connect`), so a busy old service reads as dead on one look; one that drains within the tries reads
+    /// as alive. One that stays full for all of them (an older service without a folder lock) is only caught by the install order.
+    const PROBES: u32 = 5;
+    const PROBE_TICK: std::time::Duration = std::time::Duration::from_millis(100);
 
-    /// Whether something listens on the socket at `path`. Only a refused connection or a missing file says nobody does; a timeout or
-    /// any other error counts as listening (the probe only ever refuses; the folder lock decides between two current services).
+    /// Whether something listens on the socket at `path`. Only a missing file or a connection refused on every try says nobody does;
+    /// a timeout or any other error counts as listening (the probe only ever refuses; the folder lock decides between two current
+    /// services).
     async fn answers(path: &std::path::Path) -> bool {
-        match tokio::time::timeout(PROBE, tokio::net::UnixStream::connect(path)).await {
-            Ok(Err(e)) => !matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound),
-            Ok(Ok(_)) | Err(_) => true,
+        for attempt in 0..PROBES {
+            match tokio::time::timeout(PROBE, tokio::net::UnixStream::connect(path)).await {
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return false,
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    if attempt + 1 < PROBES {
+                        tokio::time::sleep(PROBE_TICK).await;
+                    }
+                }
+                Ok(Err(_)) | Ok(Ok(_)) | Err(_) => return true,
+            }
         }
+        false
     }
 
     pub struct Bound(UnixListener);

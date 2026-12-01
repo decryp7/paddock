@@ -19,56 +19,64 @@ pub struct Host {
 }
 
 /// The lock file of a service folder.
+#[cfg(unix)]
 const LOCK_FILE: &str = "service.lock";
 
-/// Takes the lock of `folder` (made if missing): `<folder>/service.lock`, 0600 and never followed through a link on Unix, never
-/// removed while the service runs. A second service on a folder is refused here, before anything starts: the supervisor adopts the
-/// live service's runners, and a refused one would stop what it adopted.
-fn claim_folder(folder: &std::path::Path) -> Result<paddock_proc::InstanceLock, Error> {
-    let io = |source| Error::Io {
-        path: folder.display().to_string(),
-        source,
-    };
-    std::fs::create_dir_all(folder).map_err(io)?;
-    let lock = folder.join(LOCK_FILE);
+/// The folder locks of a service on `data_dir` and `socket_dir`, in this order (on Linux they come from different variables), each
+/// the shared private claim of `paddock_proc` (a folder of this account that others cannot write, `service.lock` created 0600
+/// without following a link, taken on that descriptor, never removed while the service runs). A second service on a folder is
+/// refused here, before anything starts: the supervisor adopts the live service's runners, and a refused one would stop what it
+/// adopted.
+///
+/// Windows takes no file lock: `LockFileEx` needs only read access, so any account that can read the folder could hold it and keep
+/// a LocalSystem service from starting. The first instance of the pipe, made before the supervisor ([`ipc::bind`]), is the lock.
+fn claim_folders(data_dir: &std::path::Path, socket_dir: &std::path::Path) -> Result<Vec<paddock_proc::InstanceLock>, Error> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(nix::libc::O_NOFOLLOW)
-            .open(&lock)
-            .map_err(io)?;
-        let m = file.metadata().map_err(io)?;
-        let me = nix::unistd::Uid::effective().as_raw();
-        if !m.is_file() || m.uid() != me || m.mode() & 0o077 != 0 {
-            return Err(Error::Os {
-                what: "Starting the service",
-                reason: format!("{} is not a private regular file of this account", lock.display()),
-            });
+        let mut locks = Vec::new();
+        for folder in std::iter::once(data_dir).chain((socket_dir != data_dir).then_some(socket_dir)) {
+            std::fs::create_dir_all(folder).map_err(|source| Error::Io {
+                path: folder.display().to_string(),
+                source,
+            })?;
+            match paddock_proc::InstanceLock::claim_private(&folder.join(LOCK_FILE)) {
+                Ok(paddock_proc::Claim::Acquired(l)) => locks.push(l),
+                Ok(paddock_proc::Claim::Held) => {
+                    return Err(Error::Os {
+                        what: "Starting the service",
+                        reason: format!(
+                            "{} is already in use: another Pitcrew service runs on this folder; stop it first",
+                            folder.display()
+                        ),
+                    })
+                }
+                Ok(paddock_proc::Claim::Unsupported) => {
+                    return Err(Error::Os {
+                        what: "Starting the service",
+                        reason: format!(
+                            "{} cannot be locked on this file system, so a second service could not be refused; use a local folder",
+                            folder.display()
+                        ),
+                    })
+                }
+                Err(e) => {
+                    return Err(Error::Io {
+                        path: e.path.display().to_string(),
+                        source: e.source,
+                    })
+                }
+            }
         }
+        Ok(locks)
     }
-    match paddock_proc::InstanceLock::claim(&lock) {
-        Ok(paddock_proc::Claim::Acquired(l)) => Ok(l),
-        Ok(paddock_proc::Claim::Held) => Err(Error::Os {
-            what: "Starting the service",
-            reason: format!(
-                "{} is already in use: another Pitcrew service runs on this folder",
-                folder.display()
-            ),
-        }),
-        Ok(paddock_proc::Claim::Unsupported) => Err(Error::Os {
-            what: "Starting the service",
-            reason: format!(
-                "{} cannot be locked on this file system, so a second service could not be refused",
-                lock.display()
-            ),
-        }),
-        Err(e) => Err(io(e.source)),
+    #[cfg(not(unix))]
+    {
+        let _ = (data_dir, socket_dir);
+        std::fs::create_dir_all(data_dir).map_err(|source| Error::Io {
+            path: data_dir.display().to_string(),
+            source,
+        })?;
+        Ok(Vec::new())
     }
 }
 
@@ -105,10 +113,7 @@ impl Host {
     ) -> Result<Host, Error> {
         // First, before anything runs: the supervisor adopts live runners (rule 53). Data folder, then socket folder, always in
         // this order (on Linux they come from different variables).
-        let mut locks = vec![claim_folder(&data_dir)?];
-        if socket_dir != data_dir {
-            locks.push(claim_folder(&socket_dir)?);
-        }
+        let locks = claim_folders(&data_dir, &socket_dir)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -236,7 +241,7 @@ mod tests {
         let second = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
         let reason = second.err().map(|e| e.to_string());
         assert!(
-            reason.as_deref().is_some_and(|r| r.contains("already in use")),
+            reason.is_some() && (cfg!(windows) || reason.as_deref().is_some_and(|r| r.contains("already in use"))),
             "a live service's folder was taken: {reason:?}"
         );
         assert!(!fatal.load(Ordering::SeqCst), "the refused host started its server");
@@ -285,5 +290,90 @@ mod tests {
         drop(old);
         let again = Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {}).unwrap();
         again.stop();
+    }
+
+    /// A lock holder in a CHILD process (a lock held by this process proves nothing: `flock` conflicts per open file, so only
+    /// another process shows what a real second service sees). The child is this test binary started again on `child_holds_lock`,
+    /// told the lock file by the environment; run by itself it does nothing.
+    #[cfg(unix)]
+    mod child {
+        use std::io::{BufRead, BufReader, Read};
+        use std::path::Path;
+        use std::process::{Child, Command, Stdio};
+
+        const HOLD: &str = "PADDOCK_TEST_HOLD_LOCK";
+
+        pub struct Holder(Child);
+
+        pub fn hold(lock: &Path) -> Holder {
+            let mut c = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "host::tests::child::child_holds_lock", "--nocapture"])
+                .env(HOLD, lock)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut r = BufReader::new(c.stdout.take().unwrap());
+            let mut line = String::new();
+            let ok = loop {
+                line.clear();
+                if r.read_line(&mut line).unwrap() == 0 {
+                    break false;
+                }
+                if line.trim() == "CHILD HOLDING" {
+                    break true;
+                }
+            };
+            assert!(ok, "the child could not take the lock");
+            Holder(c)
+        }
+
+        impl Drop for Holder {
+            fn drop(&mut self) {
+                drop(self.0.stdin.take());
+                let _ = self.0.wait();
+            }
+        }
+
+        #[test]
+        fn child_holds_lock() {
+            let Some(path) = std::env::var_os(HOLD) else { return };
+            let paddock_proc::Claim::Acquired(held) = paddock_proc::InstanceLock::claim_private(Path::new(&path)).unwrap() else {
+                return;
+            };
+            println!("CHILD HOLDING");
+            let _ = std::io::stdin().read(&mut [0u8; 1]);
+            drop(held);
+        }
+    }
+
+    /// The data folder lock alone refuses a start (no listener, no socket anywhere): the guard the connect probe would hide.
+    #[cfg(unix)]
+    #[test]
+    fn a_data_folder_lock_held_by_another_process_refuses_the_start() {
+        let data = paddock_testkit::canonical_tempdir();
+        let holder = child::hold(&data.join(LOCK_FILE));
+        let fatal = Arc::new(AtomicBool::new(false));
+        let flag = fatal.clone();
+        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
+        let reason = refused.err().map(|e| e.to_string());
+        assert!(reason.as_deref().is_some_and(|r| r.contains("already in use")), "{reason:?}");
+        assert!(!fatal.load(Ordering::SeqCst));
+        assert!(!data.join(crate::ipc::SOCKET_FILE).exists(), "a refused start made the socket");
+        drop(holder);
+        Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {}).unwrap().stop();
+    }
+
+    /// The socket folder lock alone refuses a start when the folders differ (Linux): the second guard, in its fixed order.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_folder_lock_held_by_another_process_refuses_the_start() {
+        let (data, sock) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
+        let holder = child::hold(&sock.join(LOCK_FILE));
+        let refused = Host::start_at(data.to_path_buf(), sock.to_path_buf(), |_| {});
+        let reason = refused.err().map(|e| e.to_string());
+        assert!(reason.as_deref().is_some_and(|r| r.contains("already in use")), "{reason:?}");
+        assert!(!sock.join(crate::ipc::SOCKET_FILE).exists(), "a refused start made the socket");
+        drop(holder);
     }
 }

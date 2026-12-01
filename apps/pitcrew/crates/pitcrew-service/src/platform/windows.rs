@@ -51,8 +51,29 @@ pub fn dispatch() -> Result<(), Error> {
 }
 
 fn service_main(_arguments: Vec<OsString>) {
-    // Nobody sees a service's standard error; problems go to the service log (<data>/logs/service.log).
-    let _ = run_service();
+    // Nobody sees a service's standard error, and a refused start (the pipe is taken) has no service log yet: the reason goes to
+    // the Windows Event Log, where the Services snap-in's exit code 1 leads.
+    if let Err(e) = run_service() {
+        report_refusal(&e.to_string());
+    }
+}
+
+/// Writes `reason` to the Windows Event Log (Application, source `Pitcrew`, an error) so a refused start says why: the first pipe
+/// instance is busy (another service owns it) or access was denied (another account owns the name), kept apart by the text of
+/// [`crate::ipc::bind`]. Best effort: an event source that cannot be opened is skipped.
+fn report_refusal(reason: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::EventLog::{DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE};
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (source, text) = (wide("Pitcrew"), wide(reason));
+    // SAFETY: both buffers are NUL-terminated and outlive the calls; the handle is closed before returning.
+    unsafe {
+        if let Ok(handle) = RegisterEventSourceW(PCWSTR::null(), PCWSTR(source.as_ptr())) {
+            let strings = [PCWSTR(text.as_ptr())];
+            let _ = ReportEventW(handle, EVENTLOG_ERROR_TYPE, 0, 1, None, 0, Some(&strings), None);
+            let _ = DeregisterEventSource(handle);
+        }
+    }
 }
 
 fn status(state: ServiceState) -> ServiceStatus {
