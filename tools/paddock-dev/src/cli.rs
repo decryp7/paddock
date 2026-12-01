@@ -391,6 +391,9 @@ struct MergeCheckArgs {
 enum SelfCommand {
     /// Print the input hash this binary's sources, dependencies and compiler give, and the hash it was built from.
     Hash,
+    /// Remove the holds under `<cache>/held` whose run no longer exists (pid plus start time, never by name), and print
+    /// `swept <removed> <unverified>`; `./dev`'s prune runs it before it decides what to evict.
+    SweepHolds,
 }
 
 #[derive(Args)]
@@ -864,6 +867,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::SelfCmd {
             command: SelfCommand::Hash,
         } => input_hash::command(),
+        Command::SelfCmd {
+            command: SelfCommand::SweepHolds,
+        } => crate::tool_cache::sweep_command(),
         Command::Ci {
             command: CiCommand::Slot { command },
         } => match command {
