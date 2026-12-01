@@ -397,6 +397,14 @@ mod tests {
         exe(&format!("{tool}-{pid}-{t:x}{ns}"))
     }
 
+    /// The namespace id the sweep tests run as: injected, so they test the rule on every OS (where no id can be read, the real one is
+    /// `0`, and every hold is foreign).
+    const OWN: &str = "a1b2c3d4e5f6";
+
+    fn sweep_as_own(dir: &Path) -> SweepReport {
+        sweep_with(dir, OWN, &paddock_proc::ProcessId::recorded_presence, SystemTime::now())
+    }
+
     const DAY: Duration = Duration::from_secs(24 * 3600);
 
     /// The pid of a process that has run and been reaped: nothing holds it now.
@@ -418,8 +426,7 @@ mod tests {
     #[test]
     fn the_sweep_removes_a_hold_of_a_dead_run_keeps_a_live_one_and_counts_what_it_cannot_verify() {
         let dir = tempfile::tempdir().unwrap();
-        let ns = own_namespace();
-        let ns = Some(ns.as_str());
+        let ns = Some(OWN);
         let dead = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), ns);
         // Made after this process started, as a hold is.
         let live = hold_name("throttle", std::process::id(), Duration::ZERO, ns);
@@ -437,7 +444,7 @@ mod tests {
         .map(String::from);
         touch_all(dir.path(), &[&dead, &live, &handed_on]);
         touch_all(dir.path(), &garbled.iter().collect::<Vec<_>>());
-        let r = sweep_holds(dir.path());
+        let r = sweep_as_own(dir.path());
         assert_eq!(
             r,
             SweepReport {
@@ -464,7 +471,7 @@ mod tests {
     #[test]
     fn a_hold_of_another_namespace_or_without_one_goes_only_by_age_and_is_counted_apart() {
         let dir = tempfile::tempdir().unwrap();
-        let other = own_namespace() + "f";
+        let other = format!("{OWN}f");
         let pid = dead_pid();
         let young = [
             hold_name("paddock-dev", pid, 6 * DAY, Some(&other)),
@@ -475,7 +482,7 @@ mod tests {
             hold_name("throttle", pid, 8 * DAY, None),
         ];
         touch_all(dir.path(), &young.iter().chain(old.iter()).collect::<Vec<_>>());
-        let r = sweep_holds(dir.path());
+        let r = sweep_as_own(dir.path());
         assert_eq!(
             r,
             SweepReport {
@@ -498,10 +505,9 @@ mod tests {
     #[test]
     fn a_hold_whose_run_cannot_be_checked_stays_and_is_counted() {
         let dir = tempfile::tempdir().unwrap();
-        let ns = own_namespace();
-        let name = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), Some(&ns));
+        let name = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), Some(OWN));
         std::fs::write(dir.path().join(&name), "").unwrap();
-        let r = sweep_with(dir.path(), &ns, &|_, _| paddock_proc::Presence::Unknown, SystemTime::now());
+        let r = sweep_with(dir.path(), OWN, &|_, _| paddock_proc::Presence::Unknown, SystemTime::now());
         assert_eq!(
             r,
             SweepReport {
@@ -558,6 +564,29 @@ mod tests {
         let ns = own_namespace();
         assert!(ns.len() > 32 && ns.bytes().all(|b| b.is_ascii_hexdigit()), "{ns}");
         assert_eq!(ns, own_namespace());
+    }
+
+    /// Where no id can be read (always on Windows) this machine's id is `0`, and a hold named `0` carries the same unreadable id: it
+    /// says nothing about this process table, so it is never judged by pid (the pid may be a live, unrelated process), only by age.
+    #[test]
+    fn an_unreadable_own_id_never_judges_a_hold_by_pid_even_when_the_hold_names_the_same_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let young = hold_name("paddock-dev", dead_pid(), 2 * DAY, Some("0"));
+        let old = hold_name("throttle", dead_pid(), 8 * DAY, Some("0"));
+        touch_all(dir.path(), &[&young, &old]);
+        // A presence that calls every pid gone: any judgement by pid would remove the young hold.
+        let r = sweep_with(dir.path(), "0", &|_, _| paddock_proc::Presence::Gone, SystemTime::now());
+        assert_eq!(
+            r,
+            SweepReport {
+                removed: 1,
+                live: 0,
+                foreign: 1,
+                unverified: 0
+            }
+        );
+        assert!(dir.path().join(&young).exists(), "a young hold stays: its pid was never checked");
+        assert!(!dir.path().join(&old).exists(), "over a week old, it goes by age");
     }
 
     /// `hold` writes the namespace the sweep reads, so a run's own hold is judged by identity, never by age alone.

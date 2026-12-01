@@ -179,12 +179,20 @@ fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in
     cmd.args(["self", "sweep-holds"]).env("PADDOCK_DEV_HOME", home.path());
     let out = cmd.output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // Where the machine's id cannot be read (always on Windows) it is `0`: every hold is foreign and none is judged by pid, which is the
+    // rule too. Where it can be read, the dead run's hold goes and the other namespace's young hold stays.
+    let readable = ns != "0";
+    let (line, gone) = if readable {
+        ("swept 1 1 1\n", true)
+    } else {
+        ("swept 0 1 3\n", false)
+    };
+    assert_eq!(String::from_utf8_lossy(&out.stdout), line, "one line: removed, unverified, foreign");
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "swept 1 1 1\n",
-        "one line: removed 1, unverified 1, foreign 1"
+        !stale.exists(),
+        gone,
+        "the dead run's hold goes only when its namespace is this machine's"
     );
-    assert!(!stale.exists(), "the dead run's hold is gone");
     assert!(foreign.exists(), "a young hold of another namespace stays");
     assert!(own.exists(), "a live run's hold stays (the test's own process)");
     assert!(held.join("notes.txt").exists(), "an unreadable name stays");
