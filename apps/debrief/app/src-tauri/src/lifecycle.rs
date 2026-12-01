@@ -236,18 +236,6 @@ pub fn os_probe(pid: u32) -> Look {
     })
 }
 
-/// [`os_probe`] over what sysinfo listed (start time, status) and the confirmation asked when it listed nothing.
-fn look_from(seen: Option<(u64, sysinfo::ProcessStatus)>, confirm_absent: impl FnOnce() -> paddock_proc::Presence) -> Look {
-    match seen {
-        Some((0, _) | (_, sysinfo::ProcessStatus::Unknown(_))) => Look::Unknown,
-        Some((started, _)) => Look::Started(started),
-        None => match confirm_absent() {
-            paddock_proc::Presence::Gone => Look::Gone,
-            paddock_proc::Presence::Running | paddock_proc::Presence::Unknown => Look::Unknown,
-        },
-    }
-}
-
 /// File in a separate instance's folder, written before it starts its successor with a session to reopen: the epoch
 /// milliseconds of the hand-over. The folder (session and adopted stores) stays whatever the pid says, for
 /// [`HAND_OVER_MAX_AGE`].
@@ -272,9 +260,22 @@ fn kept_by_hand_over(dir: &Path, now: std::time::SystemTime) -> bool {
     epoch_ms(now).abs_diff(stamp) < HAND_OVER_MAX_AGE.as_millis() as u64
 }
 
+/// [`os_probe`] over what sysinfo listed (start time, status) and the confirmation asked when it listed nothing.
+fn look_from(seen: Option<(u64, sysinfo::ProcessStatus)>, confirm_absent: impl FnOnce() -> paddock_proc::Presence) -> Look {
+    match seen {
+        Some((0, _) | (_, sysinfo::ProcessStatus::Unknown(_))) => Look::Unknown,
+        Some((started, _)) => Look::Started(started),
+        None => match confirm_absent() {
+            paddock_proc::Presence::Gone => Look::Gone,
+            paddock_proc::Presence::Running | paddock_proc::Presence::Unknown => Look::Unknown,
+        },
+    }
+}
+
 /// Removes the folders of separate instances seen to be gone, and any left with
 /// this process's PID, which can only be stale. An unreadable process table
 /// keeps every folder. Folders whose name is not a PID are left alone. Returns how many were removed. Never fails.
+/// A folder handed over to a successor ([`HANDED_OVER`]) stays for [`HAND_OVER_MAX_AGE`] whatever its pid says; `now` is passed in.
 pub fn prune_instances_at(data: &Path, own_pid: u32, probe: Probe<'_>, now: std::time::SystemTime) -> usize {
     let Ok(entries) = std::fs::read_dir(data.join(INSTANCES_DIR)) else {
         return 0;
