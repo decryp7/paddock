@@ -1332,6 +1332,7 @@ fn read_queue(path: &Path, seen_gone: &Mutex<BTreeMap<String, u64>>) -> Option<p
     let mut s = paddock_throttle::status::read(path)?;
     if let Ok(mut seen) = seen_gone.lock() {
         s.close_gone(
+            // conformance: pid-liveness — only `Gone` closes a wait, so a reused pid (or an unreadable table) keeps the row waiting, the safe side
             &|pid| paddock_proc::presence(pid) == paddock_proc::Presence::Gone,
             &mut seen,
             unix_ms(),
