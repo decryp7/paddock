@@ -243,8 +243,8 @@ fn look_from(seen: Option<(u64, sysinfo::ProcessStatus)>, confirm_absent: impl F
     }
 }
 
-/// Removes the folders of separate instances seen to be gone, and any left with
-/// this process's PID, which can only be stale. An unreadable process table
+/// Removes the folders of separate instances whose PID is seen gone, and any left with
+/// this process's PID, which can only be stale. A live PID keeps its folder whatever its start time says. An unreadable process table
 /// keeps every folder. Folders whose name is not a PID are left alone. Returns how many were removed. Never fails.
 pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
     let Ok(entries) = std::fs::read_dir(data.join(INSTANCES_DIR)) else {
@@ -259,13 +259,10 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
             continue;
         }
         let path = entry.path();
-        let live = pid != own_pid
-            && match MarkerFile::read(&path.join(MARKER)) {
-                // Only a process seen gone loses its folder: an unreadable table keeps it (rule 53).
-                MarkerFile::Found(m) if m.pid == pid => alive(&m, probe) != Liveness::Dead,
-                // Being created right now, or damaged: decide by the PID alone.
-                _ => probe(pid) != Look::Gone,
-            };
+        // The pid in the folder's name decides, and only a pid seen gone loses its folder (rule 53; ADR NEW-owned-records P9):
+        // the folder is disposable, but a marker's start time that moved (a stepped clock) must not read a live process as a
+        // reused pid. A reused pid keeps a small folder until it is free.
+        let live = pid != own_pid && probe(pid) != Look::Gone;
         if !live && std::fs::remove_dir_all(&path).is_ok() {
             removed += 1;
         }
@@ -1340,6 +1337,34 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// ADR NEW-owned-records P9 (E16): a live pid keeps its folder, whatever its start time says.
+    #[test]
+    fn a_start_time_that_moved_keeps_a_live_instance() {
+        let d = temp("prune-moved");
+        let instances = d.join(INSTANCES_DIR);
+        std::fs::create_dir_all(instances.join("101")).unwrap();
+        write_marker(
+            &instances.join("101"),
+            &Marker {
+                pid: 101,
+                started_at: Some(1_000),
+            },
+        )
+        .unwrap();
+        // The same process, read 1 hour later on a clock that stepped: far outside START_TOLERANCE_SECS.
+        let moved = table(&[(101, 1_000 + 3_600)]);
+        assert_eq!(prune_instances(&d, 300, &moved), 0);
+        assert!(
+            instances.join("101").exists(),
+            "a live pid keeps the folder, whatever its start time says"
+        );
+        // The pid itself gone: the folder goes.
+        let gone = table(&[]);
+        assert_eq!(prune_instances(&d, 300, &gone), 1);
+        assert!(!instances.join("101").exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn only_a_confirmed_absence_is_gone_and_an_unreadable_listing_is_unknown() {
         use paddock_proc::Presence;
@@ -1458,7 +1483,7 @@ mod tests {
                 pid: 20,
                 started_at: Some(1_500),
             }),
-        ); // PID reused
+        ); // PID runs with another start time: kept (ADR NEW-owned-records P9)
         with_marker(
             40,
             Some(Marker {
@@ -1478,14 +1503,14 @@ mod tests {
         std::fs::create_dir_all(instances.join("notes")).unwrap(); // not ours to judge
         std::fs::write(instances.join("60"), "a file").unwrap(); // not a folder
 
-        assert_eq!(prune_instances(&d, 99, &probe), 4);
+        assert_eq!(prune_instances(&d, 99, &probe), 3);
         let mut left: Vec<String> = std::fs::read_dir(&instances)
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, ["10", "30", "60", "notes"]);
+        assert_eq!(left, ["10", "20", "30", "60", "notes"]);
         // Every start prunes, and a new separate instance never inherits a stale folder.
         with_marker(
             40,
