@@ -30,8 +30,9 @@ function stubApp(root, { main, extra = {} }) {
   return app;
 }
 
+// SMOKE_LAUNCH is set per case: the CI job's own SMOKE_LAUNCH=0 (debrief.yml) must not leak in from process.env.
 function run(app, env = {}) {
-  return spawnSync('bash', [SCRIPT, app], { encoding: 'utf8', env: { ...process.env, SMOKE_QUIT: 'term', SETTLE: '1', QUIT_LIMIT: '2', ...env } });
+  return spawnSync('bash', [SCRIPT, app], { encoding: 'utf8', env: { ...process.env, SMOKE_LAUNCH: '1', SMOKE_QUIT: 'term', SETTLE: '1', QUIT_LIMIT: '2', ...env } });
 }
 
 const withApp = (opts, fn, env = {}) => {
@@ -46,6 +47,7 @@ const withApp = (opts, fn, env = {}) => {
 test('an app that stays up and quits on request passes', { skip: !mac }, () => {
   withApp({ main: "trap 'exit 0' TERM; while true; do sleep 0.1; done" }, (r) => {
     assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /quit after \d+s/);
     assert.match(r.stdout, /macOS smoke OK/);
   });
 });

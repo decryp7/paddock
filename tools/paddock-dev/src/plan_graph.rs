@@ -284,10 +284,39 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
     out.insert("cargoOnly".into(), json!(cargo_only));
     let why: Map<String, Value> = reached.nodes.iter().map(|(id, n)| (id.clone(), json!(n.why))).collect();
     out.insert("why".into(), Value::Object(why));
+    // The packages of the reached test targets, by workspace: a change to a crate's test files only names no package in `packages` (it
+    // narrows by test target), and `plan::reached_workspaces` reads the reach from here (ER-21).
+    for d in detail.values_mut() {
+        let packages = target_packages(d, graph);
+        if !packages.is_empty() {
+            d["targetPackages"] = json!(packages);
+        }
+    }
     out.insert("graph".into(), Value::Object(detail));
     out.insert("planner".into(), json!("graph"));
     out.extend(grade_fields(reached, graph));
     Value::Object(out)
+}
+
+/// The packages of the nextest targets in a narrowed record (`targets`: `nextest:<package>::<target>`), by Cargo workspace.
+fn target_packages(d: &Value, graph: &RepoGraph) -> BTreeMap<String, Vec<String>> {
+    let named: BTreeSet<&str> = d["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|t| t.strip_prefix("nextest:"))
+        .map(|b| b.split("::").next().unwrap_or(b))
+        .collect();
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (_, n) in graph.cargo.iter().filter(|(_, n)| named.contains(n.name.as_str())) {
+        out.entry(n.workspace.clone()).or_default().push(n.name.clone());
+    }
+    out.values_mut().for_each(|v| {
+        v.sort();
+        v.dedup();
+    });
+    out
 }
 
 /// The plan that runs everything, made from the graph of the repository alone: what `--ci` answers when the repository model cannot be
