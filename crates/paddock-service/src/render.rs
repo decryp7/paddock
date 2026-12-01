@@ -286,7 +286,13 @@ fn systemd_sandbox(o: &mut String, s: &Sandbox, unit: &str) {
         );
     }
     if let Some(d) = s.runtime_directory() {
-        let _ = writeln!(o, "RuntimeDirectory={d}\nRuntimeDirectoryMode=0755");
+        // `RuntimeDirectoryPreserve=yes`: systemd.exec's default (`no`) removes the folder whenever the service stops, and a start that
+        // is refused (a helper started by hand still owns the socket) stops it again at once, so the default would delete the live
+        // owner's socket with it. The folder stays after a stop; Turn off removes the socket and the folder itself.
+        let _ = writeln!(
+            o,
+            "RuntimeDirectory={d}\nRuntimeDirectoryMode=0755\nRuntimeDirectoryPreserve=yes"
+        );
     }
     if let Some(d) = s.logs_directory() {
         let _ = writeln!(o, "LogsDirectory={d}\nLogsDirectoryMode=0755");

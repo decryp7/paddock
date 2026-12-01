@@ -32,14 +32,10 @@ fn served_pair() -> (Stream, Stream) {
 
 /// The owner lock a system service takes in its own private data folder before it binds (the folder is returned to keep it).
 #[cfg(unix)]
-fn system_owner() -> (tempfile::TempDir, Option<paddock_proc::InstanceLock>) {
+fn system_owner() -> (tempfile::TempDir, endpoint::OwnerLock) {
     let data = tempfile::tempdir().unwrap();
-    let paddock_proc::Claim::Acquired(owner) =
-        paddock_proc::InstanceLock::claim_private(&data.path().join("helper.lock")).unwrap()
-    else {
-        panic!("the owner lock of a fresh folder was not free");
-    };
-    (data, Some(owner))
+    let owner = endpoint::claim_owner(&data.path().join("helper.lock")).unwrap();
+    (data, owner)
 }
 
 #[cfg(unix)]
@@ -280,7 +276,11 @@ fn a_pipe_not_owned_by_system_is_refused_before_anything_is_sent() {
 #[test]
 fn only_system_can_create_a_system_owned_pipe_and_the_first_instance_wins() {
     let name = format!(r"\\.\pipe\paddock-test-{}", std::process::id());
-    match Listener::bind_system(&name, &Access::system_for_all_users(), None) {
+    match Listener::bind_system(
+        &name,
+        &Access::system_for_all_users(),
+        endpoint::claim_owner(std::path::Path::new("unused")).unwrap(),
+    ) {
         // Not SYSTEM: a user cannot name SYSTEM as owner (ERROR_INVALID_OWNER, 1307).
         Err(e) => assert!(e.to_string().contains("1307"), "{e}"),
         // SYSTEM (the local VM runs this test as LocalSystem): the pipe is owned by SYSTEM, so a client trusts it.
@@ -294,7 +294,14 @@ fn only_system_can_create_a_system_owned_pipe_and_the_first_instance_wins() {
     // The first instance wins: a second pipe with the same name fails, it never shares.
     let name = format!(r"\\.\pipe\paddock-test-first-{}", std::process::id());
     let _first = Listener::bind_fixed(&name, &Access::owner_only()).unwrap();
-    assert!(Listener::bind_system(&name, &Access::owner_only(), None).is_err());
+    assert!(
+        Listener::bind_system(
+            &name,
+            &Access::owner_only(),
+            endpoint::claim_owner(std::path::Path::new("unused")).unwrap()
+        )
+        .is_err()
+    );
 }
 
 #[test]

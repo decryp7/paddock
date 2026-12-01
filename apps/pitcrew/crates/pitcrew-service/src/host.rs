@@ -1,7 +1,7 @@
 //! Running the service: the supervisor on its own thread and the IPC server on a small async runtime. Used by
 //! `run` (console, macOS launch agent) and by the Windows service entry point.
 
-use crate::error::Error;
+use crate::error::{Error, Guard};
 use crate::ipc;
 use crate::supervisor::{os_env, Msg, Supervisor};
 use std::path::PathBuf;
@@ -22,56 +22,79 @@ pub struct Host {
 #[cfg(unix)]
 const LOCK_FILE: &str = "service.lock";
 
+/// Makes `folder` (and the parents it needs) private: mode 0700 whatever the umask says (a umask of 0002 would make a plain
+/// `create_dir_all` give 0775), and returns its resolved path. A folder that exists is left as it is; the claim tightens a loose
+/// one of ours.
+#[cfg(unix)]
+fn make_private(folder: &std::path::Path) -> Result<PathBuf, Error> {
+    use std::os::unix::fs::DirBuilderExt;
+    let io = |source| Error::Io {
+        path: folder.display().to_string(),
+        source,
+    };
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(io)?;
+    // The per-user service resolves a folder first (a data folder moved to another disk and linked is an ordinary setup), and
+    // compares the resolved paths, never the text: `Pitcrew` and `pitcrew`, a link and its target, are one folder.
+    std::fs::canonicalize(folder).map_err(io)
+}
+
+/// What a claim of the lock in `folder` means for the start: the lock itself, or the refusal with its own guard. `held` is the guard of
+/// the folder this is (the data folder's lock or the socket folder's).
+#[cfg(unix)]
+fn judge_claim(
+    claim: Result<paddock_proc::Claim, paddock_proc::InstanceError>,
+    folder: &std::path::Path,
+    held: Guard,
+) -> Result<paddock_proc::InstanceLock, Error> {
+    let refuse = |guard, reason| Error::Refused { guard, reason };
+    match claim {
+        Ok(paddock_proc::Claim::Acquired(l)) => Ok(l),
+        Ok(paddock_proc::Claim::Held) => Err(refuse(
+            held,
+            format!(
+                "{} is already in use: another Pitcrew service runs on this folder; stop it first",
+                folder.display()
+            ),
+        )),
+        Ok(paddock_proc::Claim::Unsupported) => Err(refuse(
+            Guard::LockUnsupported,
+            format!(
+                "{} cannot be locked on this file system, so a second service could not be refused; use a local folder",
+                folder.display()
+            ),
+        )),
+        Err(e) => Err(refuse(Guard::Folder(e.guard), e.to_string())),
+    }
+}
+
 /// The folder locks of a service on `data_dir` and `socket_dir`, in this order (on Linux they come from different variables), each
-/// the shared private claim of `paddock_proc` (a folder of this account that others cannot write, `service.lock` created 0600
-/// without following a link, taken on that descriptor, never removed while the service runs). A second service on a folder is
-/// refused here, before anything starts: the supervisor adopts the live service's runners, and a refused one would stop what it
-/// adopted.
+/// the shared private claim of `paddock_proc` (a folder of this account that others cannot write, tightened when it is ours and
+/// loose; `service.lock` created 0600 without following a link, taken on that descriptor, never removed while the service runs). A
+/// second service on a folder is refused here, before anything starts: the supervisor adopts the live service's runners, and a
+/// refused one would stop what it adopted. Each guard refuses with its own [`Guard`]: the data folder's lock, the socket folder's
+/// lock, a lock that cannot be taken on this file system, and each check of the claim.
 ///
 /// Windows takes no file lock: `LockFileEx` needs only read access, so any account that can read the folder could hold it and keep
 /// a LocalSystem service from starting. The first instance of the pipe, made before the supervisor ([`ipc::bind`]), is the lock.
 fn claim_folders(data_dir: &std::path::Path, socket_dir: &std::path::Path) -> Result<Vec<paddock_proc::InstanceLock>, Error> {
     #[cfg(unix)]
     {
+        let (data, socket) = (make_private(data_dir)?, make_private(socket_dir)?);
         let mut locks = Vec::new();
-        for folder in std::iter::once(data_dir).chain((socket_dir != data_dir).then_some(socket_dir)) {
-            std::fs::create_dir_all(folder).map_err(|source| Error::Io {
-                path: folder.display().to_string(),
-                source,
-            })?;
-            match paddock_proc::InstanceLock::claim_private(&folder.join(LOCK_FILE)) {
-                Ok(paddock_proc::Claim::Acquired(l)) => locks.push(l),
-                Ok(paddock_proc::Claim::Held) => {
-                    return Err(Error::Os {
-                        what: "Starting the service",
-                        reason: format!(
-                            "{} is already in use: another Pitcrew service runs on this folder; stop it first",
-                            folder.display()
-                        ),
-                    })
-                }
-                Ok(paddock_proc::Claim::Unsupported) => {
-                    return Err(Error::Os {
-                        what: "Starting the service",
-                        reason: format!(
-                            "{} cannot be locked on this file system, so a second service could not be refused; use a local folder",
-                            folder.display()
-                        ),
-                    })
-                }
-                Err(e) => {
-                    return Err(Error::Io {
-                        path: e.path.display().to_string(),
-                        source: e.source,
-                    })
-                }
-            }
+        for (folder, held) in
+            std::iter::once((&data, Guard::DataFolderLock)).chain((socket != data).then_some((&socket, Guard::SocketFolderLock)))
+        {
+            locks.push(judge_claim(
+                paddock_proc::InstanceLock::claim_private(&folder.join(LOCK_FILE)),
+                folder,
+                held,
+            )?);
         }
         Ok(locks)
     }
     #[cfg(not(unix))]
     {
-        let _ = (data_dir, socket_dir);
+        let _ = socket_dir;
         std::fs::create_dir_all(data_dir).map_err(|source| Error::Io {
             path: data_dir.display().to_string(),
             source,
@@ -125,9 +148,19 @@ impl Host {
             })?;
         // The endpoint is made before the supervisor starts: an endpoint that is in use (an older service without a lock, on
         // any OS) refuses the start here, before a runner is adopted, never by stopping runners afterwards.
-        let bound = runtime.block_on(ipc::bind(&socket_dir)).map_err(|reason| Error::Os {
-            what: "Opening the service endpoint",
-            reason,
+        let bound = runtime.block_on(ipc::bind(&socket_dir)).map_err(|e| match e {
+            ipc::BindError::Probe(reason) => Error::Refused {
+                guard: Guard::Probe,
+                reason,
+            },
+            ipc::BindError::Pipe(reason) => Error::Refused {
+                guard: Guard::Pipe,
+                reason,
+            },
+            ipc::BindError::Io(reason) => Error::Os {
+                what: "Opening the service endpoint",
+                reason,
+            },
         })?;
         let (tx, rx) = std::sync::mpsc::channel();
         let supervisor = Supervisor::new(os_env(data_dir.clone()), tx.clone());
@@ -230,20 +263,42 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
+    /// The guard that refused a start (panics when the start was not refused or was refused another way).
+    fn guard_of(started: Result<Host, Error>) -> Guard {
+        match started {
+            Err(Error::Refused { guard, .. }) => guard,
+            Err(other) => panic!("refused, but not by a guard: {other}"),
+            Ok(host) => {
+                host.stop();
+                panic!("the start was not refused")
+            }
+        }
+    }
+
+    fn reason_of(started: Result<Host, Error>) -> String {
+        match started {
+            Err(e) => e.to_string(),
+            Ok(host) => {
+                host.stop();
+                panic!("the start was not refused")
+            }
+        }
+    }
+
+    /// The guard that refuses a second service on a folder a first one runs on: the data folder's lock on Unix, the first pipe
+    /// instance on Windows (which takes no file lock).
+    const FIRST_GUARD: Guard = if cfg!(windows) { Guard::Pipe } else { Guard::DataFolderLock };
+
     /// A second service on a folder is refused before it builds a supervisor, so it adopts nothing and shuts nothing down; the
-    /// first stays up and a stopped one frees the folder (rule 53).
+    /// first stays up and a stopped one frees the folder (rule 53). Refused by the DATA folder's lock (the pipe on Windows).
     #[test]
-    fn a_second_host_on_a_live_folder_is_refused_before_it_runs_anything() {
+    fn a_second_host_on_a_live_folder_is_refused_by_the_first_guard_before_it_runs_anything() {
         let data = paddock_testkit::canonical_tempdir();
         let first = Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {}).unwrap();
         let fatal = Arc::new(AtomicBool::new(false));
         let flag = fatal.clone();
         let second = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
-        let reason = second.err().map(|e| e.to_string());
-        assert!(
-            reason.is_some() && (cfg!(windows) || reason.as_deref().is_some_and(|r| r.contains("already in use"))),
-            "a live service's folder was taken: {reason:?}"
-        );
+        assert_eq!(guard_of(second), FIRST_GUARD);
         assert!(!fatal.load(Ordering::SeqCst), "the refused host started its server");
         assert!(!first.finished(), "the first host was stopped");
         first.stop();
@@ -251,7 +306,8 @@ mod tests {
         again.stop();
     }
 
-    /// Two data folders that share one socket folder (Linux's runtime folder): the second is refused too.
+    /// Two data folders that share one socket folder (Linux's runtime folder): the second is refused by the SOCKET folder's lock,
+    /// the data folder's own lock being free.
     #[cfg(unix)]
     #[test]
     fn two_hosts_never_share_a_socket_folder() {
@@ -261,27 +317,25 @@ mod tests {
             paddock_testkit::canonical_tempdir(),
         );
         let first = Host::start_at(a.to_path_buf(), sock.to_path_buf(), |_| {}).unwrap();
-        let second = Host::start_at(b.to_path_buf(), sock.to_path_buf(), |_| {});
-        assert!(second.err().is_some_and(|e| e.to_string().contains("already in use")));
+        assert_eq!(
+            guard_of(Host::start_at(b.to_path_buf(), sock.to_path_buf(), |_| {})),
+            Guard::SocketFolderLock
+        );
         first.stop();
     }
 
-    /// An older service that holds no lock but still answers on the socket refuses the start before a supervisor exists: nothing is
-    /// adopted and nothing is stopped; a socket nobody answers on is replaced.
+    /// An older service that holds no lock but still answers on the socket refuses the start (by the probe, the locks being free)
+    /// before a supervisor exists: nothing is adopted and nothing is stopped; a socket nobody answers on is replaced.
     #[cfg(unix)]
     #[test]
-    fn an_old_service_that_still_answers_refuses_the_start_before_any_runner_is_touched() {
+    fn an_old_service_that_still_answers_is_refused_by_the_probe_before_any_runner_is_touched() {
         let data = paddock_testkit::canonical_tempdir();
         let path = data.join(crate::ipc::SOCKET_FILE);
         let old = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let fatal = Arc::new(AtomicBool::new(false));
         let flag = fatal.clone();
         let refused = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
-        let reason = refused.err().map(|e| e.to_string());
-        assert!(
-            reason.as_deref().is_some_and(|r| r.contains("already in use")),
-            "an answering owner's socket was taken: {reason:?}"
-        );
+        assert_eq!(guard_of(refused), Guard::Probe);
         assert!(!fatal.load(Ordering::SeqCst));
         assert!(
             std::os::unix::net::UnixStream::connect(&path).is_ok(),
@@ -292,9 +346,29 @@ mod tests {
         again.stop();
     }
 
-    /// A lock holder in a CHILD process (a lock held by this process proves nothing: `flock` conflicts per open file, so only
-    /// another process shows what a real second service sees). The child is this test binary started again on `child_holds_lock`,
-    /// told the lock file by the environment; run by itself it does nothing.
+    /// Windows: the pipe is the only guard, and a held first instance of the hashed pipe name refuses the start by it before the
+    /// supervisor exists. NEVER RUN on Windows in this change (no Windows machine; a Windows trial is the first run). The name is
+    /// the hash of an invented temporary folder, never the installed service's pipe.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_first_pipe_instance_refuses_the_start_by_the_pipe_guard() {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let data = paddock_testkit::canonical_tempdir();
+        let name = crate::ipc::pipe_name(&data);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _held = rt
+            .block_on(async { ServerOptions::new().first_pipe_instance(true).create(&name) })
+            .unwrap();
+        let fatal = Arc::new(AtomicBool::new(false));
+        let flag = fatal.clone();
+        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
+        assert_eq!(guard_of(refused), Guard::Pipe);
+        assert!(!fatal.load(Ordering::SeqCst));
+    }
+
+    /// Child processes of this test binary, started again on one of their own tests and told what to do by the environment (run by
+    /// themselves they do nothing). A lock held by this process proves nothing: `flock` conflicts per open file, so only another
+    /// process shows what a real second service sees.
     #[cfg(unix)]
     mod child {
         use std::io::{BufRead, BufReader, Read};
@@ -302,29 +376,38 @@ mod tests {
         use std::process::{Child, Stdio};
 
         const HOLD: &str = "PADDOCK_TEST_HOLD_LOCK";
+        const TRY: &str = "PADDOCK_TEST_TRY_LOCK";
+        const UMASK: &str = "PADDOCK_TEST_UMASK_FOLDERS";
+
+        fn start(test: &str, var: &str, arg: &Path) -> Child {
+            crate::process::quiet_command(&std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(var, arg)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        }
+
+        fn line_with(c: &mut Child, prefix: &str) -> Option<String> {
+            let mut r = BufReader::new(c.stdout.take().unwrap());
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if r.read_line(&mut line).unwrap() == 0 {
+                    return None;
+                }
+                if line.starts_with(prefix) {
+                    return Some(line.trim().to_string());
+                }
+            }
+        }
 
         pub struct Holder(Child);
 
         pub fn hold(lock: &Path) -> Holder {
-            let mut c = crate::process::quiet_command(&std::env::current_exe().unwrap())
-                .args(["--exact", "host::tests::child::child_holds_lock", "--nocapture"])
-                .env(HOLD, lock)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut r = BufReader::new(c.stdout.take().unwrap());
-            let mut line = String::new();
-            let ok = loop {
-                line.clear();
-                if r.read_line(&mut line).unwrap() == 0 {
-                    break false;
-                }
-                if line.trim() == "CHILD HOLDING" {
-                    break true;
-                }
-            };
-            assert!(ok, "the child could not take the lock");
+            let mut c = start("host::tests::child::child_holds_lock", HOLD, lock);
+            assert!(line_with(&mut c, "CHILD HOLDING").is_some(), "the child could not take the lock");
             Holder(c)
         }
 
@@ -333,6 +416,22 @@ mod tests {
                 drop(self.0.stdin.take());
                 let _ = self.0.wait();
             }
+        }
+
+        /// What a child that tries to take the lock at `lock` finds: `HELD` or `ACQUIRED`.
+        pub fn try_claim(lock: &Path) -> String {
+            let mut c = start("host::tests::child::child_tries_lock", TRY, lock);
+            let line = line_with(&mut c, "CHILD ").expect("the child said nothing");
+            let _ = c.wait();
+            line.trim_start_matches("CHILD ").to_string()
+        }
+
+        /// The modes (octal) the data and socket folders get when a service creates them under umask 0002, as `data socket`.
+        pub fn folder_modes_under_umask_0002(root: &Path) -> String {
+            let mut c = start("host::tests::child::child_creates_folders_under_umask", UMASK, root);
+            let line = line_with(&mut c, "CHILD MODES").expect("the child said nothing");
+            let _ = c.wait();
+            line.trim_start_matches("CHILD MODES ").to_string()
         }
 
         #[test]
@@ -345,35 +444,202 @@ mod tests {
             let _ = std::io::stdin().read(&mut [0u8; 1]);
             drop(held);
         }
+
+        #[test]
+        fn child_tries_lock() {
+            let Some(path) = std::env::var_os(TRY) else { return };
+            match paddock_proc::InstanceLock::claim_private(Path::new(&path)).unwrap() {
+                paddock_proc::Claim::Held => println!("CHILD HELD"),
+                _ => println!("CHILD ACQUIRED"),
+            }
+        }
+
+        #[test]
+        #[allow(unsafe_code)]
+        fn child_creates_folders_under_umask() {
+            use std::os::unix::fs::PermissionsExt;
+            let Some(root) = std::env::var_os(UMASK) else { return };
+            let root = Path::new(&root);
+            // SAFETY: `umask` only sets this process's file creation mask; this test child runs nothing else.
+            unsafe { libc::umask(0o002) };
+            let (data, socket) = (root.join("data"), root.join("run").join("pitcrew"));
+            let locks = super::super::claim_folders(&data, &socket).unwrap();
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            println!("CHILD MODES {:o} {:o}", mode(&data), mode(&socket));
+            drop(locks);
+        }
     }
 
-    /// The data folder lock alone refuses a start (no listener, no socket anywhere): the guard the connect probe would hide.
+    /// The data folder lock alone refuses a start (no listener, no socket anywhere): the guard the connect probe would hide. Refused
+    /// by the data folder's lock, not the probe, not the socket folder's lock.
     #[cfg(unix)]
     #[test]
-    fn a_data_folder_lock_held_by_another_process_refuses_the_start() {
+    fn a_data_folder_lock_held_by_another_process_refuses_the_start_by_that_lock() {
         let data = paddock_testkit::canonical_tempdir();
         let holder = child::hold(&data.join(LOCK_FILE));
         let fatal = Arc::new(AtomicBool::new(false));
         let flag = fatal.clone();
         let refused = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
-        let reason = refused.err().map(|e| e.to_string());
-        assert!(reason.as_deref().is_some_and(|r| r.contains("already in use")), "{reason:?}");
+        assert_eq!(guard_of(refused), Guard::DataFolderLock);
         assert!(!fatal.load(Ordering::SeqCst));
         assert!(!data.join(crate::ipc::SOCKET_FILE).exists(), "a refused start made the socket");
         drop(holder);
         Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {}).unwrap().stop();
     }
 
-    /// The socket folder lock alone refuses a start when the folders differ (Linux): the second guard, in its fixed order.
+    /// A lock file that is a link is refused by the claim's file-link check, which the start reports as that guard (not as a held
+    /// lock, not as the probe), and nothing is made behind the link.
     #[cfg(unix)]
     #[test]
-    fn a_socket_folder_lock_held_by_another_process_refuses_the_start() {
+    fn a_lock_file_that_is_a_link_refuses_the_start_by_the_file_link_guard() {
+        let data = paddock_testkit::canonical_tempdir();
+        let target = data.join("elsewhere");
+        std::os::unix::fs::symlink(&target, data.join(LOCK_FILE)).unwrap();
+        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {});
+        assert_eq!(guard_of(refused), Guard::Folder(paddock_proc::Guard::FileLink));
+        assert!(!target.exists(), "a lock was made behind the link");
+    }
+
+    /// The socket folder lock alone refuses a start when the folders differ (Linux): the second guard, in its fixed order, with the
+    /// data folder's lock free (and released again: a refused start keeps no lock).
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_folder_lock_held_by_another_process_refuses_the_start_by_that_lock() {
         let (data, sock) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
         let holder = child::hold(&sock.join(LOCK_FILE));
         let refused = Host::start_at(data.to_path_buf(), sock.to_path_buf(), |_| {});
-        let reason = refused.err().map(|e| e.to_string());
-        assert!(reason.as_deref().is_some_and(|r| r.contains("already in use")), "{reason:?}");
+        assert_eq!(guard_of(refused), Guard::SocketFolderLock);
         assert!(!sock.join(crate::ipc::SOCKET_FILE).exists(), "a refused start made the socket");
+        assert_eq!(
+            child::try_claim(&data.join(LOCK_FILE)),
+            "ACQUIRED",
+            "a refused start kept the data folder lock"
+        );
         drop(holder);
+    }
+
+    /// Review 2, finding 5: the lock LIFETIME. A running host keeps both locks (another process cannot take either) and a stopped
+    /// one frees both. The probe and the sockets cannot show this: only a child that tries the lock files does.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_host_keeps_both_folder_locks_and_a_stopped_one_frees_them() {
+        let (data, sock) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
+        let host = Host::start_at(data.to_path_buf(), sock.to_path_buf(), |_| {}).unwrap();
+        assert_eq!(
+            child::try_claim(&data.join(LOCK_FILE)),
+            "HELD",
+            "a running host does not keep the data folder lock"
+        );
+        assert_eq!(
+            child::try_claim(&sock.join(LOCK_FILE)),
+            "HELD",
+            "a running host does not keep the socket folder lock"
+        );
+        host.stop();
+        assert_eq!(
+            child::try_claim(&data.join(LOCK_FILE)),
+            "ACQUIRED",
+            "a stopped host kept the data folder lock"
+        );
+        assert_eq!(
+            child::try_claim(&sock.join(LOCK_FILE)),
+            "ACQUIRED",
+            "a stopped host kept the socket folder lock"
+        );
+    }
+
+    /// Review 2, finding 5: two services on one data folder with DIFFERENT socket folders (one started without `XDG_RUNTIME_DIR`)
+    /// share no socket, so the data folder's lock is the only guard against adopting the same runners twice.
+    #[cfg(unix)]
+    #[test]
+    fn two_hosts_on_one_data_folder_with_different_socket_folders_are_refused_by_the_data_lock() {
+        let (data, sock_a, sock_b) = (
+            paddock_testkit::canonical_tempdir(),
+            paddock_testkit::canonical_tempdir(),
+            paddock_testkit::canonical_tempdir(),
+        );
+        let first = Host::start_at(data.to_path_buf(), sock_a.to_path_buf(), |_| {}).unwrap();
+        assert_eq!(
+            guard_of(Host::start_at(data.to_path_buf(), sock_b.to_path_buf(), |_| {})),
+            Guard::DataFolderLock
+        );
+        assert!(!sock_b.join(crate::ipc::SOCKET_FILE).exists(), "a refused start made its socket");
+        first.stop();
+    }
+
+    /// Review 2, finding 1: a folder that already exists with mode 0775 (a 1.0.x install under umask 0002) is made private and the
+    /// service starts; it was a permanent refusal that stopped the runners for good. The folders keep no group or other write bit.
+    #[cfg(unix)]
+    #[test]
+    fn folders_that_exist_with_mode_0775_are_made_private_and_the_service_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let (data, sock) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
+        for f in [&data, &sock] {
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o775)).unwrap();
+        }
+        let host = Host::start_at(data.to_path_buf(), sock.to_path_buf(), |_| {}).expect("a 0775 folder of ours stopped the service");
+        for f in [&data, &sock] {
+            assert_eq!(std::fs::metadata(f).unwrap().permissions().mode() & 0o022, 0, "{}", f.display());
+        }
+        host.stop();
+    }
+
+    /// Review 2, finding 1, the creation half: under umask 0002 the folders the service creates are 0700, not 0775 (a child sets the
+    /// umask; it is process-wide and must not touch this test binary's other tests).
+    #[cfg(unix)]
+    #[test]
+    fn folders_the_service_creates_under_umask_0002_are_0700() {
+        let root = paddock_testkit::canonical_tempdir();
+        assert_eq!(child::folder_modes_under_umask_0002(&root), "700 700");
+    }
+
+    /// Review 2, finding 10: a data folder moved to another disk and linked is an ordinary setup. The service resolves it, takes its
+    /// lock in the real folder, and the link, its target and the text of either are one folder: no self-deadlock when the socket
+    /// folder is the same one under another name, and a second service started by the real path is refused by the lock.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_data_folder_is_resolved_and_is_one_folder_with_its_target() {
+        let (real, base) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
+        let link = base.join("Pitcrew");
+        std::os::unix::fs::symlink(&*real, &link).unwrap();
+        let first = Host::start_at(link.clone(), real.to_path_buf(), |_| {}).expect("a linked data folder was refused");
+        assert_eq!(child::try_claim(&real.join(LOCK_FILE)), "HELD");
+        assert_eq!(
+            guard_of(Host::start_at(real.to_path_buf(), real.to_path_buf(), |_| {})),
+            Guard::DataFolderLock
+        );
+        first.stop();
+    }
+
+    /// The mapping of a claim to the start's refusal, guard by guard: a file system that cannot lock is its own guard (never "in use"
+    /// and never accepted), and a held lock takes the guard of the folder it is on. A real file system that cannot lock is not
+    /// available to a test, so the answers are given.
+    #[cfg(unix)]
+    #[test]
+    fn each_answer_of_a_claim_maps_to_its_own_guard() {
+        let folder = std::path::Path::new("an-invented-folder");
+        let guard = |claim, held| match judge_claim(claim, folder, held) {
+            Err(Error::Refused { guard, .. }) => guard,
+            Err(other) => panic!("not a guard: {other}"),
+            Ok(_) => panic!("accepted"),
+        };
+        assert_eq!(
+            guard(Ok(paddock_proc::Claim::Unsupported), Guard::DataFolderLock),
+            Guard::LockUnsupported
+        );
+        assert_eq!(guard(Ok(paddock_proc::Claim::Held), Guard::DataFolderLock), Guard::DataFolderLock);
+        assert_eq!(
+            guard(Ok(paddock_proc::Claim::Held), Guard::SocketFolderLock),
+            Guard::SocketFolderLock
+        );
+        let refused = paddock_proc::InstanceError {
+            path: folder.join(LOCK_FILE),
+            source: std::io::Error::other("x"),
+            guard: paddock_proc::Guard::FileOwner,
+        };
+        assert_eq!(
+            guard(Err(refused), Guard::DataFolderLock),
+            Guard::Folder(paddock_proc::Guard::FileOwner)
+        );
     }
 }

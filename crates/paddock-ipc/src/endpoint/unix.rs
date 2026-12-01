@@ -129,25 +129,59 @@ fn answers_paced(path: &str, probes: u32, between: &mut dyn FnMut(u32)) -> bool 
     false
 }
 
-/// Takes the owner lock at `lock` (the shared claim of `paddock_proc`): a held lock is `AddrInUse`, a file system that cannot lock
-/// fails closed, every refusal says what to do.
-pub(super) fn claim_owner(lock: &Path) -> io::Result<paddock_proc::InstanceLock> {
-    match paddock_proc::InstanceLock::claim_private(lock).map_err(|e| e.source)? {
+/// Takes the owner lock at `lock` (the shared claim of `paddock_proc`): a held lock is [`OwnerError::Held`], a file system that
+/// cannot lock fails closed, every refusal says what to do and names its guard. `tighten`: a service's own data folder may be
+/// tightened when it is ours and loose; the folder beside a socket somebody else chose is refused as it is.
+pub(super) fn claim_owner(
+    lock: &Path,
+    tighten: bool,
+) -> Result<paddock_proc::InstanceLock, super::OwnerError> {
+    let claim = if tighten {
+        paddock_proc::InstanceLock::claim_private(lock)
+    } else {
+        paddock_proc::InstanceLock::claim_private_strict(lock)
+    };
+    owner_from(claim, lock)
+}
+
+/// What a claim means for an endpoint's owner: the lock, or the refusal that names why.
+fn owner_from(
+    claim: Result<paddock_proc::Claim, paddock_proc::InstanceError>,
+    lock: &Path,
+) -> Result<paddock_proc::InstanceLock, super::OwnerError> {
+    match claim? {
         paddock_proc::Claim::Acquired(l) => Ok(l),
-        paddock_proc::Claim::Held => Err(io::Error::new(
-            io::ErrorKind::AddrInUse,
-            format!(
-                "{} is held: the endpoint is already in use by a running service; stop it first",
-                lock.display()
-            ),
-        )),
-        paddock_proc::Claim::Unsupported => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "{} cannot be locked on this file system, so the endpoint cannot be claimed safely; use a local folder",
-                lock.display()
-            ),
-        )),
+        paddock_proc::Claim::Held => Err(super::OwnerError::Held {
+            lock: lock.to_path_buf(),
+        }),
+        paddock_proc::Claim::Unsupported => Err(super::OwnerError::Unsupported {
+            lock: lock.to_path_buf(),
+        }),
+    }
+}
+
+/// What the connect probe refuses with: a live service answers on `path`. A payload of the `io::Error`, so [`untrusted_bind`] can
+/// tell this guard from every other `AddrInUse`.
+#[derive(Debug)]
+struct Answering {
+    path: String,
+}
+
+impl std::fmt::Display for Answering {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is already in use by a running service", self.path)
+    }
+}
+
+impl std::error::Error for Answering {}
+
+/// A bind error of a system endpoint as the caller sees it: the probe's refusal is its own [`Untrusted::AlreadyServed`].
+pub(super) fn untrusted_bind(e: io::Error) -> crate::trust::Untrusted {
+    match e.get_ref().and_then(|i| i.downcast_ref::<Answering>()) {
+        Some(a) => crate::trust::Untrusted::AlreadyServed {
+            path: a.path.clone(),
+        },
+        None => crate::trust::Untrusted::create_failed(e),
     }
 }
 
@@ -217,7 +251,7 @@ impl Listener {
         // Held for the listener's life: only the holder may replace a socket file, so a live owner's endpoint is never taken.
         let owner = match owner {
             Some(held) => held,
-            None => claim_owner(Path::new(&format!("{path}.lock")))?,
+            None => claim_owner(Path::new(&format!("{path}.lock")), false)?,
         };
         match std::fs::symlink_metadata(path) {
             Ok(m) if m.file_type().is_socket() => {
@@ -226,7 +260,9 @@ impl Listener {
                 if answers(path) {
                     return Err(io::Error::new(
                         io::ErrorKind::AddrInUse,
-                        format!("{path} is already in use by a running service"),
+                        Answering {
+                            path: path.to_string(),
+                        },
                     ));
                 }
                 std::fs::remove_file(path)?;
@@ -619,6 +655,44 @@ fn peer_uid(_: &UnixStream) -> Option<u32> {
 mod tests {
     #[allow(unused_imports)]
     use super::*;
+
+    /// Each answer of a claim is its own `OwnerError`: a file system that cannot lock must not read as "held" or as success (the
+    /// service would run unguarded), and a refusal of a check keeps the check's own guard. A file system that cannot lock is not
+    /// available to a test, so the answers are given.
+    #[test]
+    fn each_answer_of_a_claim_is_its_own_owner_error() {
+        use crate::endpoint::OwnerError;
+        let lock = Path::new("an-invented-lock");
+        assert!(matches!(
+            owner_from(Ok(paddock_proc::Claim::Unsupported), lock),
+            Err(OwnerError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            owner_from(Ok(paddock_proc::Claim::Held), lock),
+            Err(OwnerError::Held { .. })
+        ));
+        let refused = paddock_proc::InstanceError {
+            path: lock.to_path_buf(),
+            source: io::Error::other("x"),
+            guard: paddock_proc::Guard::FolderOwner,
+        };
+        assert!(
+            matches!(owner_from(Err(refused), lock), Err(OwnerError::Refused(r)) if r.guard == paddock_proc::Guard::FolderOwner)
+        );
+    }
+
+    /// The probe looks more than once at a refused socket (a busy owner on macOS answers `ECONNREFUSED` while its queue is full), so a
+    /// busy owner is not taken for dead on one look. The loop is driven by `answers_paced` above; this pins the count it is given.
+    #[test]
+    fn the_probe_looks_at_a_refused_socket_more_than_once() {
+        assert!(PROBES >= 3, "{PROBES}");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+        drop(UnixListener::bind(&path).unwrap()); // the file stays, nobody listens: ECONNREFUSED
+        let mut waits = 0;
+        assert!(!answers_paced(&path, PROBES, &mut |_| waits += 1));
+        assert_eq!(waits, PROBES - 1, "the probe gave up before its last try");
+    }
 
     /// A busy owner with a full listen queue: macOS answers `ECONNREFUSED` for it (XNU `unp_connect`), Linux would block, so the
     /// probe looks again; a queue that drains within the tries reads as alive, one that never does reads as dead (the hole the

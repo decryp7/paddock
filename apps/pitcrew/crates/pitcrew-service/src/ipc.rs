@@ -168,23 +168,44 @@ async fn subscribed<S: AsyncRead + AsyncWrite + Unpin + Send>(stream: S, tx: Sen
 /// in use) ends there and never reaches the runners.
 pub struct Bound(platform::Bound);
 
-/// Makes the endpoint: refuses with an error saying it is "already in use" when another service owns it, and replaces only a
-/// socket nobody answers on. On Windows the folder names the pipe and the call needs a tokio runtime context.
+/// Why the endpoint could not be made: each guard is its own variant, so the start's refusal names the guard that fired.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BindError {
+    /// Something answers on the socket (an older service that holds no lock; Unix).
+    Probe(String),
+    /// The first instance of the pipe is taken or refused (Windows).
+    Pipe(String),
+    /// Anything else (a folder or socket that cannot be made).
+    Io(String),
+}
+
+impl std::fmt::Display for BindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (BindError::Probe(s) | BindError::Pipe(s) | BindError::Io(s)) = self;
+        f.write_str(s)
+    }
+}
+
+/// Makes the endpoint: refuses with [`BindError::Probe`] when another service still answers on the socket, and replaces only a
+/// socket nobody answers on. On Windows the folder names the pipe and the call needs a tokio runtime context. The caller holds
+/// the folder locks first (`Host` does), so this is the guard for an older service without a lock only.
 ///
 /// # Errors
-/// Why the endpoint could not be made, in words.
-pub async fn bind(socket_dir: &std::path::Path) -> Result<Bound, String> {
+/// Why the endpoint could not be made, in words and by guard.
+pub(crate) async fn bind(socket_dir: &std::path::Path) -> Result<Bound, BindError> {
     platform::bind(socket_dir).await.map(Bound)
 }
 
-/// Accepts connections until the runtime shuts down.
-pub async fn serve(tx: Sender<Msg>, socket_dir: std::path::PathBuf) -> Result<(), String> {
+/// Binds and accepts connections until the runtime shuts down. Without the folder locks: tests only.
+#[cfg(test)]
+pub(crate) async fn serve(tx: Sender<Msg>, socket_dir: std::path::PathBuf) -> Result<(), String> {
     serve_gated(tx, socket_dir, Gate::default()).await
 }
 
-/// [`serve`] with the act gate `gate` (test only; none in a shipped build).
+/// [`serve`] with the act gate `gate`.
+#[cfg(test)]
 pub(crate) async fn serve_gated(tx: Sender<Msg>, socket_dir: std::path::PathBuf, gate: Gate) -> Result<(), String> {
-    run(bind(&socket_dir).await?, tx, gate).await
+    run(bind(&socket_dir).await.map_err(|e| e.to_string())?, tx, gate).await
 }
 
 /// Accepts connections on `bound` until the runtime shuts down.
@@ -273,7 +294,9 @@ mod platform {
         result
     }
 
-    /// The first instance of the pipe: nobody can have squatted the name, and a second service gets an error here.
+    /// The first instance of the pipe: a second service gets an error here, and no account can create an instance of a live pipe
+    /// (the access list gives interactive users no create right). A user can still create the NAME before the service starts
+    /// (review 2, finding 4c); that is open.
     pub struct Bound {
         name: String,
         server: NamedPipeServer,
@@ -282,21 +305,27 @@ mod platform {
     /// Why the first instance of the pipe could not be made, the two causes kept apart: busy (`ERROR_PIPE_BUSY`, 231: every instance
     /// of the name is in use, another service owns it) and access denied (`ERROR_ACCESS_DENIED`, 5: the name exists and this
     /// account may not create an instance, or another account holds it).
+    /// Microsoft documents `FILE_FLAG_FIRST_PIPE_INSTANCE` as failing with `ERROR_ACCESS_DENIED` (5) while an instance of the name
+    /// exists, so the ordinary second service gets 5, not 231 (`CreateNamedPipeW`, Win32 docs); 231 should only come when the instance
+    /// limit is reached. Both texts therefore name both causes, in the order of likelihood. Neither code was observed on a real
+    /// Windows machine in this change (review 2, W6 records the code).
     fn pipe_refusal(name: &str, e: &std::io::Error) -> String {
         match e.raw_os_error() {
-            Some(231) => {
-                format!("the pipe {name} is already in use ({e}): every instance of it is taken by another Pitcrew service; stop it first")
-            }
             Some(5) => format!(
-                "the pipe {name} refused this account ({e}): it exists and is owned by another account or service; find and stop its owner"
+                "the pipe {name} refused this account ({e}): another Pitcrew service already owns it (the usual cause: a second service was \
+                 started while one runs), or another account created the name first; stop the other service, or find the account that owns the name"
+            ),
+            Some(231) => format!(
+                "the pipe {name} is busy ({e}): its instance limit is reached, so another Pitcrew service or its clients hold every instance; \
+                 stop the other service and close its clients"
             ),
             _ => format!("the pipe {name} could not be created ({e}); check that no other Pitcrew service runs"),
         }
     }
 
-    pub async fn bind(data_dir: &std::path::Path) -> Result<Bound, String> {
+    pub async fn bind(data_dir: &std::path::Path) -> Result<Bound, super::BindError> {
         let name = super::pipe_name(data_dir);
-        let server = create(&name, true).map_err(|e| pipe_refusal(&name, &e))?;
+        let server = create(&name, true).map_err(|e| super::BindError::Pipe(pipe_refusal(&name, &e)))?;
         Ok(Bound { name, server })
     }
 
@@ -341,12 +370,24 @@ mod platform {
     /// a timeout or any other error counts as listening (the probe only ever refuses; the folder lock decides between two current
     /// services).
     async fn answers(path: &std::path::Path) -> bool {
-        for attempt in 0..PROBES {
+        answers_with(path, PROBES, PROBE_TICK, &mut |_| {}).await
+    }
+
+    /// [`answers`] with the number of tries and the pace given; `refused` runs after each refused try, before the wait (a test counts
+    /// the tries there, and starts a listener between two of them).
+    pub(super) async fn answers_with(
+        path: &std::path::Path,
+        probes: u32,
+        tick: std::time::Duration,
+        refused: &mut (dyn FnMut(u32) + Send),
+    ) -> bool {
+        for attempt in 0..probes {
             match tokio::time::timeout(PROBE, tokio::net::UnixStream::connect(path)).await {
                 Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return false,
                 Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-                    if attempt + 1 < PROBES {
-                        tokio::time::sleep(PROBE_TICK).await;
+                    refused(attempt);
+                    if attempt + 1 < probes {
+                        tokio::time::sleep(tick).await;
                     }
                 }
                 Ok(Err(_)) | Ok(Ok(_)) | Err(_) => return true,
@@ -357,20 +398,24 @@ mod platform {
 
     pub struct Bound(UnixListener);
 
-    pub async fn bind(socket_dir: &std::path::Path) -> Result<Bound, String> {
-        std::fs::create_dir_all(socket_dir).map_err(|e| format!("{}: {e}", socket_dir.display()))?;
+    pub async fn bind(socket_dir: &std::path::Path) -> Result<Bound, super::BindError> {
+        let io = |p: &std::path::Path, e: std::io::Error| super::BindError::Io(format!("{}: {e}", p.display()));
+        std::fs::create_dir_all(socket_dir).map_err(|e| io(socket_dir, e))?;
         let _ = std::fs::set_permissions(socket_dir, std::fs::Permissions::from_mode(0o700));
         let path = socket_dir.join(SOCKET_FILE);
         // A socket left by a previous run is replaced; one that still answers (an older service that holds no folder lock) is
         // not (rule 53). Two current services never get here together: `Host` holds the folder lock first.
         if std::fs::symlink_metadata(&path).is_ok() {
             if answers(&path).await {
-                return Err(format!("{} is already in use by a running service", path.display()));
+                return Err(super::BindError::Probe(format!(
+                    "{} is already in use by a running service that holds no folder lock (an older Pitcrew); stop it first",
+                    path.display()
+                )));
             }
             let _ = std::fs::remove_file(&path);
         }
-        let listener = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", path.display()))?;
+        let listener = UnixListener::bind(&path).map_err(|e| io(&path, e))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| io(&path, e))?;
         Ok(Bound(listener))
     }
 
@@ -395,8 +440,8 @@ mod platform {
 mod platform {
     pub struct Bound;
 
-    pub async fn bind(_: &std::path::Path) -> Result<Bound, String> {
-        Err("no local transport on this platform".into())
+    pub async fn bind(_: &std::path::Path) -> Result<Bound, super::BindError> {
+        Err(super::BindError::Io("no local transport on this platform".into()))
     }
 
     pub async fn run(
@@ -573,5 +618,32 @@ mod socket_owner_tests {
             "the second serve took a live service's socket: {second:?}"
         );
         first.abort();
+    }
+
+    /// The probe's loop: a socket refused on every try is tried exactly `probes` times and reads dead, and one whose owner starts
+    /// answering between two tries reads alive (a busy owner on macOS answers `ECONNREFUSED` while its queue is full). Setting the
+    /// number of tries to 1 fails both halves. The pace is zero here: the count of tries is what is checked, never the time.
+    #[tokio::test]
+    async fn a_refused_socket_is_tried_the_full_number_of_times_and_one_that_starts_answering_reads_alive() {
+        use super::platform::answers_with;
+        let dir = paddock_testkit::canonical_tempdir();
+        let path = dir.join(SOCKET_FILE);
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap()); // the file stays, nobody listens: ECONNREFUSED
+        let mut tries = 0;
+        assert!(
+            !answers_with(&path, 5, Duration::ZERO, &mut |_| tries += 1).await,
+            "a stale socket read as alive"
+        );
+        assert_eq!(tries, 5, "the probe gave up before its last try");
+        let mut revived = None;
+        let alive = answers_with(&path, 5, Duration::ZERO, &mut |attempt| {
+            if attempt == 1 {
+                std::fs::remove_file(&path).unwrap();
+                revived = Some(std::os::unix::net::UnixListener::bind(&path).unwrap());
+            }
+        })
+        .await;
+        assert!(alive, "an owner that started answering between two tries read as dead");
+        drop(revived);
     }
 }

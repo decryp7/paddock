@@ -100,9 +100,22 @@ pub fn serve(paths: &HelperPaths, stop: Arc<AtomicBool>) -> Result<(), StartErro
 /// Why the helper will not start, with the kind of refusal (`service_main` writes it, once, to the OS log).
 pub fn serve_with(paths: &HelperPaths, stop: Arc<AtomicBool>, early: Option<EarlySink>) -> Result<(), StartError> {
     // First of all, before the log, the lifecycle file or any folder is touched: the owner lock in the helper's own persistent private
-    // data folder (never beside the socket: systemd removes the runtime folder when a refused start exits, which would free a live
-    // owner's lock). A second helper stops here and changes nothing the live one uses (rule 53). Windows: the first pipe instance.
-    let owner = claim_owner(paths)?;
+    // data folder (never beside the socket, so no removal of the runtime folder frees a live owner's lock). A second helper stops
+    // here and changes nothing the live one uses (rule 53), on Unix. Windows takes no lock here: the first pipe instance made in
+    // `start` is the lock, and `start` writes before it (the data root, the log, the policy watcher) as it always did, so on
+    // Windows a second helper is not refused before it writes (review 2, finding 8; an administrator or SYSTEM only, and the
+    // SCM serialises the service; not changed, because it cannot be run here).
+    let owner = match claim_owner(paths) {
+        Ok(owner) => owner,
+        Err(e) => {
+            let refusal = owner_refusal(&e, paths);
+            if refusal.record {
+                // No live owner is proven: the lifecycle file says why the helper is down, as for any other refusal.
+                note(paths, Some(&format!("refused:{:?}", refusal.failure)));
+            }
+            return Err(StartError::new(refusal.failure, refusal.message));
+        }
+    };
     // Until the data folder is verified the log goes to standard error and no file in the folder is touched.
     let mut log = HelperLog::new(paths.log.clone()).deferred();
     if let Some(sink) = early.clone() {
@@ -129,7 +142,7 @@ fn start(
     stop: Arc<AtomicBool>,
     log_gate: &crate::logfile::LogGate,
     os_log: Option<EarlySink>,
-    owner: Option<paddock_ipc::endpoint::OwnerLock>,
+    owner: paddock_ipc::endpoint::OwnerLock,
 ) -> Result<(), StartError> {
     let mut files = RealFiles;
     let trust = Arc::new(crate::protect::TrustGuard::system(paths.host, &paths.data_dir));
@@ -229,27 +242,43 @@ fn start(
     .map_err(|m| StartError::new(StartFailure::Other, m))
 }
 
-/// The owner lock of this helper (Unix): `helper.lock` in its data folder. `None` on Windows, where the first instance of the pipe
-/// is the lock.
-fn claim_owner(paths: &HelperPaths) -> Result<Option<paddock_ipc::endpoint::OwnerLock>, StartError> {
-    #[cfg(unix)]
-    {
-        let lock = paths.data_dir.join("helper.lock");
-        paddock_ipc::endpoint::claim_owner(&lock).map(Some).map_err(|e| {
-            StartError::new(
-                StartFailure::Endpoint,
-                format!(
-                    "The helper will not start: {e}. If another Dyno helper runs, stop it first (`launchctl bootout system/<label>` or `systemctl stop dyno-helper`); \
-                     otherwise fix the folder {} (root's, not writable by others)",
-                    paths.data_dir.display()
-                ),
-            )
-        })
-    }
-    #[cfg(not(unix))]
-    {
-        let _: &HelperPaths = paths;
-        Ok(None)
+/// The owner lock of this helper: `helper.lock` in its data folder (Unix). On Windows nothing is taken (the first instance of the
+/// pipe is the lock).
+fn claim_owner(paths: &HelperPaths) -> Result<paddock_ipc::endpoint::OwnerLock, paddock_ipc::endpoint::OwnerError> {
+    paddock_ipc::endpoint::claim_owner(paths.owner_lock.as_deref().unwrap_or(Path::new("")))
+}
+
+/// How a refused claim ends the start.
+#[derive(Debug, PartialEq, Eq)]
+struct OwnerRefusal {
+    /// The kind of refusal (the service's exit code).
+    failure: StartFailure,
+    /// Whether the lifecycle file records it. Not for a held lock: a live helper owns that file and its last line must stay its own.
+    record: bool,
+    message: String,
+}
+
+/// Maps a refused claim: a held lock is a live owner (`Endpoint`, nothing written); every other refusal proves no live owner and is
+/// a folder or file that is not protected (`NotProtected`, "Repair puts it right"), recorded like any other refusal.
+fn owner_refusal(e: &paddock_ipc::endpoint::OwnerError, paths: &HelperPaths) -> OwnerRefusal {
+    use paddock_ipc::endpoint::OwnerError;
+    match e {
+        OwnerError::Held { lock } => OwnerRefusal {
+            failure: StartFailure::Endpoint,
+            record: false,
+            message: format!(
+                "A Dyno helper is already running (it holds {}) and was not touched. To replace it, stop it first (`launchctl bootout system/<label>` or `systemctl stop dyno-helper`)",
+                lock.display()
+            ),
+        },
+        OwnerError::Unsupported { .. } | OwnerError::Refused(_) => OwnerRefusal {
+            failure: StartFailure::NotProtected,
+            record: true,
+            message: format!(
+                "The helper will not start: {e}. Repair puts it right; otherwise fix the folder {} (root's, not writable by others)",
+                paths.data_dir.display()
+            ),
+        },
     }
 }
 
@@ -410,13 +439,12 @@ mod owner_tests {
     use super::*;
     use dyno_core::helper::HelperHost;
     use dyno_core::helper_paths::{HelperPaths, WindowsRoots};
+    use paddock_ipc::endpoint::{Guard, OwnerError};
     use std::path::PathBuf;
 
-    /// A second helper on a data folder whose owner lock is held stops before it writes anything: no lifecycle file, no log, no
-    /// folder, no socket (rule 53). The lock is the helper's own file in its data folder, so a removed runtime folder cannot free it.
-    #[test]
-    fn a_second_helper_is_refused_before_it_writes_anything() {
-        let dir = paddock_testkit::private_tempdir().unwrap();
+    /// Paths of a helper that lives entirely in `dir` (never the machine's real folders, ER-14): the data folder `data` (not yet
+    /// made), the lifecycle file in `life` (made, so a write of it would show) and the socket in `run` (not made).
+    fn paths_in(dir: &Path) -> HelperPaths {
         let mut paths = HelperPaths::for_host(
             HelperHost::Linux,
             &WindowsRoots {
@@ -425,26 +453,125 @@ mod owner_tests {
                 system_root: PathBuf::new(),
             },
         );
-        paths.data_dir = dir.path().join("data");
+        paths.data_dir = dir.join("data");
         paths.config = paths.data_dir.join("config.json");
         paths.log = paths.data_dir.join("helper.log");
-        let lifecycle = dir.path().join("life").join("lifecycle.log");
-        paths.lifecycle = Some(lifecycle.clone());
-        let run = dir.path().join("run");
-        paths.endpoint = run.join("helper.sock").to_string_lossy().into_owned();
-        paths.endpoint_dir = Some(run.clone());
-        std::fs::create_dir_all(&paths.data_dir).unwrap();
-        // The lifecycle folder exists, so a write of the lifecycle file would show.
+        paths.owner_lock = Some(paths.data_dir.join("helper.lock"));
+        let lifecycle = dir.join("life").join("lifecycle.log");
         std::fs::create_dir_all(lifecycle.parent().unwrap()).unwrap();
-        let held = paddock_ipc::endpoint::claim_owner(&paths.data_dir.join("helper.lock")).unwrap();
+        paths.lifecycle = Some(lifecycle);
+        let run = dir.join("run");
+        paths.endpoint = run.join("helper.sock").to_string_lossy().into_owned();
+        paths.endpoint_dir = Some(run);
+        paths
+    }
+
+    fn serve_once(paths: &HelperPaths) -> StartError {
+        serve_with(paths, Arc::new(AtomicBool::new(false)), None).expect_err("the helper was served")
+    }
+
+    /// A second helper on a data folder whose owner lock is held stops before it writes anything: no lifecycle file, no log, no
+    /// socket (rule 53). The live owner's socket is still there, the same file, and still answers (review 2, finding 3: a refused
+    /// start must not take the live owner's endpoint away). It is refused by the lock alone: no probe runs, because the socket is
+    /// the live one's own and the lock is checked first.
+    #[test]
+    fn a_second_helper_is_refused_by_the_lock_and_the_live_owners_socket_is_untouched() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let run = paths.endpoint_dir.clone().unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        let held = claim_owner(&paths).unwrap();
+        let live = std::os::unix::net::UnixListener::bind(&paths.endpoint).unwrap();
+        let inode = std::fs::symlink_metadata(&paths.endpoint).unwrap().ino();
         let before = std::fs::read_dir(dir.path()).unwrap().count();
-        let refused = serve_with(&paths, Arc::new(AtomicBool::new(false)), None);
-        let e = refused.expect_err("a second helper was served");
+        let e = serve_once(&paths);
         assert_eq!(e.failure, StartFailure::Endpoint, "{}", e.message);
-        assert!(e.message.contains("stop it first"), "{}", e.message);
-        assert!(!lifecycle.exists(), "the lifecycle file was written");
-        assert!(!paths.log.exists() && !run.exists(), "a refused helper wrote to its folders");
+        assert!(
+            e.message.contains("already running") && e.message.contains("stop it first"),
+            "{}",
+            e.message
+        );
+        let lifecycle = paths.lifecycle.clone().unwrap();
+        assert!(
+            !lifecycle.exists(),
+            "the lifecycle file was written: a live owner's last line must stay its own"
+        );
+        assert!(!paths.log.exists(), "a refused helper wrote its log");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
+        assert_eq!(
+            std::fs::symlink_metadata(&paths.endpoint).unwrap().ino(),
+            inode,
+            "the live owner's socket was replaced"
+        );
+        assert!(
+            std::os::unix::net::UnixStream::connect(&paths.endpoint).is_ok(),
+            "the live owner's socket is gone or dead"
+        );
+        drop(live);
         drop(held);
+    }
+
+    /// The typed answer is `Held` (nothing else), and the mapping gives the endpoint kind without a record.
+    #[test]
+    fn a_held_lock_is_held_and_only_held() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let _held = claim_owner(&paths).unwrap();
+        let e = claim_owner(&paths).expect_err("a held lock was claimed twice");
+        assert!(matches!(e, OwnerError::Held { .. }), "{e:?}");
+        let r = owner_refusal(&e, &paths);
+        assert_eq!((r.failure, r.record), (StartFailure::Endpoint, false));
+    }
+
+    /// Review 2, finding 7: a missing data folder and a link used to be `NotProtected` ("Repair puts it right") and the lifecycle
+    /// file said why; they must not read as a live owner (`Endpoint`) nor lose the note. Each refusal is its own guard.
+    #[test]
+    fn a_missing_or_linked_data_folder_is_not_protected_recorded_and_never_a_live_owner() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        // Missing folder: the folder guard.
+        let e = claim_owner(&paths).expect_err("a missing folder was claimed");
+        assert!(matches!(&e, OwnerError::Refused(r) if r.guard == Guard::FolderMissing), "{e:?}");
+        let lifecycle = paths.lifecycle.clone().unwrap();
+        let refused = serve_once(&paths);
+        assert_eq!(refused.failure, StartFailure::NotProtected, "{}", refused.message);
+        assert!(
+            std::fs::read_to_string(&lifecycle).unwrap().contains("refused:NotProtected"),
+            "the refusal was not recorded"
+        );
+        assert!(
+            !paths.data_dir.exists() && !paths.log.exists(),
+            "a refused helper made its data folder"
+        );
+        // A link as the data folder: the folder-link guard, not the same words.
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &paths.data_dir).unwrap();
+        let e = claim_owner(&paths).expect_err("a linked folder was claimed");
+        assert!(matches!(&e, OwnerError::Refused(r) if r.guard == Guard::FolderLink), "{e:?}");
+        assert!(!real.join("helper.lock").exists(), "a lock was made through the link");
+        assert_eq!(serve_once(&paths).failure, StartFailure::NotProtected);
+        // A lock file that is a link: the file-link guard.
+        std::fs::remove_file(&paths.data_dir).unwrap();
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::os::unix::fs::symlink(real.join("elsewhere"), paths.owner_lock.as_ref().unwrap()).unwrap();
+        let e = claim_owner(&paths).expect_err("a linked lock file was claimed");
+        assert!(matches!(&e, OwnerError::Refused(r) if r.guard == Guard::FileLink), "{e:?}");
+        assert_eq!(owner_refusal(&e, &paths).failure, StartFailure::NotProtected);
+    }
+
+    /// A data folder that others can write to (a hand-made one) is made private and the claim goes on; it was a permanent refusal.
+    #[test]
+    fn a_loose_data_folder_of_ours_is_made_private_by_the_claim() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::set_permissions(&paths.data_dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let _held = claim_owner(&paths).expect("a loose folder of ours was refused");
+        assert_eq!(std::fs::metadata(&paths.data_dir).unwrap().permissions().mode() & 0o022, 0);
     }
 }

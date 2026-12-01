@@ -33,7 +33,7 @@ fn the_spec_is_valid_and_carries_the_adrs_hardening() {
         "NoNewPrivileges=yes",
         "RestrictAddressFamilies=AF_UNIX AF_NETLINK",
         "StateDirectory=dyno-helper",
-        "RuntimeDirectory=dyno-helper",
+        "RuntimeDirectory=dyno-helper\nRuntimeDirectoryMode=0755\nRuntimeDirectoryPreserve=yes",
         "LogsDirectory=dyno-helper\nLogsDirectoryMode=0755",
         "ExecStart=\"/usr/bin/dyno-helper\" \"serve\"",
         "Restart=on-failure",

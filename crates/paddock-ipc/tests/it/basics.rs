@@ -760,48 +760,95 @@ fn a_listener_holds_its_lock_for_its_life() {
     assert_eq!(child::try_claim(&lock), "ACQUIRED");
 }
 
-/// A system endpoint binds under the lock its service took in its own data folder, not one beside the socket: the runtime folder
-/// can be removed (systemd does that when a refused start exits) without freeing the lock of the live owner.
+/// A system endpoint binds under the lock its service took in its own data folder, not one beside the socket: the lock file is in a
+/// folder the runtime folder's removal cannot touch. (Removing the runtime folder here only shows where the lock lives; it is
+/// not a claim that the live socket survives that on a real host: that is the unit's `RuntimeDirectoryPreserve=yes`.)
 #[cfg(unix)]
 #[test]
 fn a_system_endpoints_lock_lives_in_the_data_folder_and_survives_the_runtime_folder() {
     let (data, run) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let lock = data.path().join("helper.lock");
-    let paddock_proc::Claim::Acquired(owner) =
-        paddock_proc::InstanceLock::claim_private(&lock).unwrap()
-    else {
-        panic!("not free")
-    };
+    let owner = endpoint::claim_owner(&lock).unwrap();
     let sock = run
         .path()
         .join("helper.sock")
         .to_string_lossy()
         .into_owned();
-    let l = Listener::bind_system(&sock, &Access::system_for_all_users(), Some(owner)).unwrap();
+    let l = Listener::bind_system(&sock, &Access::system_for_all_users(), owner).unwrap();
     assert!(
         !std::path::Path::new(&format!("{sock}.lock")).exists(),
         "a lock was put beside the socket"
     );
-    // The runtime folder goes (as systemd removes it): the live owner's lock is still held, so a second start is refused.
     std::fs::remove_dir_all(run.path()).unwrap();
     assert_eq!(child::try_claim(&lock), "HELD");
     drop(l);
     assert_eq!(child::try_claim(&lock), "ACQUIRED");
 }
 
-/// A system endpoint without the owner lock is refused (Unix): the caller must claim it first.
+/// The owner lock held by another process is `OwnerError::Held`, and only that: not the probe, not a folder or file guard.
 #[cfg(unix)]
 #[test]
-fn a_system_endpoint_without_an_owner_lock_is_refused() {
-    let run = tempfile::tempdir().unwrap();
-    let sock = run
-        .path()
-        .join("helper.sock")
-        .to_string_lossy()
-        .into_owned();
-    let e = Listener::bind_system(&sock, &Access::system_for_all_users(), None)
+fn a_held_owner_lock_is_refused_as_held_by_claim_owner() {
+    let data = tempfile::tempdir().unwrap();
+    let lock = data.path().join("helper.lock");
+    let holder = child::hold(&lock);
+    let e = endpoint::claim_owner(&lock)
         .err()
-        .unwrap();
-    assert!(e.to_string().contains("owner lock"), "{e}");
-    assert!(!std::path::Path::new(&sock).exists());
+        .expect("a held lock was claimed");
+    assert!(matches!(e, endpoint::OwnerError::Held { .. }), "{e:?}");
+    drop(holder);
+    assert!(endpoint::claim_owner(&lock).is_ok());
+}
+
+/// A lock file that is a link is refused by the file-link guard of the private claim, and `claim_owner` says so.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_that_is_a_link_is_refused_as_a_guard_not_as_held() {
+    let data = tempfile::tempdir().unwrap();
+    let target = data.path().join("target");
+    std::fs::write(&target, b"").unwrap();
+    let lock = data.path().join("helper.lock");
+    std::os::unix::fs::symlink(&target, &lock).unwrap();
+    let e = endpoint::claim_owner(&lock)
+        .err()
+        .expect("a linked lock file was claimed");
+    assert!(
+        matches!(&e, endpoint::OwnerError::Refused(r) if r.guard == paddock_proc::Guard::FileLink),
+        "{e:?}"
+    );
+}
+
+/// The connect probe alone refuses a system bind when a live owner without a lock answers on the socket (an older version): its own
+/// `Untrusted::AlreadyServed`, with the owner lock free and the folder fine, so no other guard can be what refused. The old
+/// owner's socket is neither replaced nor unlinked.
+#[cfg(unix)]
+#[test]
+fn a_live_owner_without_a_lock_is_refused_by_the_probe_and_keeps_its_socket() {
+    use std::os::unix::fs::MetadataExt;
+    let (data, run) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let owner = endpoint::claim_owner(&data.path().join("helper.lock")).unwrap();
+    let sock = run.path().join("helper.sock");
+    let old = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let inode = std::fs::symlink_metadata(&sock).unwrap().ino();
+    let e = Listener::bind_system(
+        &sock.to_string_lossy(),
+        &Access::system_for_all_users(),
+        owner,
+    )
+    .err()
+    .expect("a live owner's socket was taken");
+    assert!(
+        matches!(e, paddock_ipc::Untrusted::AlreadyServed { .. }),
+        "{e}"
+    );
+    assert_eq!(
+        std::fs::symlink_metadata(&sock).unwrap().ino(),
+        inode,
+        "the socket was replaced"
+    );
+    assert!(
+        std::os::unix::net::UnixStream::connect(&sock).is_ok(),
+        "the old owner stopped answering"
+    );
+    drop(old);
 }
