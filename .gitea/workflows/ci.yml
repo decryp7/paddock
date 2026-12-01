@@ -1216,6 +1216,15 @@ jobs:
           fi
           cargo nextest run "${sel[@]}" --all-features --profile ci ${filter[@]+"${filter[@]}"} 2>&1 | tee "$RUNNER_TEMP/nextest-crates.log"
 
+      # The root tests of paddock-ipc (a root owner's lock and socket against a standard account made with setpriv, ER-14): ignored in
+      # the run above, so a machine without root or setpriv shows them SKIPPED and never passed. This container runs as root and has
+      # setpriv (util-linux); here they run with --run-ignored only and --no-tests=fail, and a missing precondition panics inside each.
+      # Once per run (the first partition only); not in a rerun of failed tests, which has its own filter.
+      - name: Root tests (paddock-ipc, Linux container)
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter && matrix.part_extra != 'false' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
+        run: cargo nextest run -p paddock-ipc --all-features --run-ignored only -E 'test(/root::/)' --no-tests=fail --profile ci
+
       # ADR 0116 amendment (ER-33): the positive control of the record step below. One put, get, list and delete of a scratch object in the
       # shared store, from this runner, on every OS and every ref (it writes only its own scratch key and removes it). A store that cannot
       # answer here prints its cause and ends this step red (never the job: continue-on-error); the record step then holds every record
