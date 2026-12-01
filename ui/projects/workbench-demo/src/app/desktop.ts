@@ -1,3 +1,4 @@
+import { currentOs } from '@decryp7/paddock-ui/shell/menu';
 import { shellInvoke } from '@decryp7/paddock-ui/shell';
 import type { TauriBridge } from '@decryp7/paddock-ui/shell/dialogs';
 import { workbenchInvoke } from '@decryp7/paddock-ui/workbench';
@@ -116,5 +117,5 @@ export function windowBridge(): TauriWindowBridge | null {
 
 /** Whether the desktop app runs on macOS (the pop-out keeps the native traffic lights there). */
 export function onMac(): boolean {
-  return typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
+  return currentOs() === 'mac';
 }

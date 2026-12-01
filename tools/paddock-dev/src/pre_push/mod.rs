@@ -539,7 +539,6 @@ fn command_in(
         };
         CliError::failure(format!("The planner could not plan this change: {e}")).with_hint(hint)
     })?;
-    let plan = gates::with_changed_workspaces(plan, &graph, &change.files);
     let mut facts = read_facts(&work, &plan, &env, given.unwrap_or(&real));
     facts.inactive = inactive_apps(&work, &graph.apps, args.all_apps);
     notes.extend(inactive_note(&facts.inactive, args.all_apps));
@@ -564,17 +563,12 @@ fn command_in(
             Some((ws.clone(), crate::plan_ci::package_filter(&plan, &graph, &ws, &project, true)))
         })
         .collect();
+    let reach = crate::plan::reached_workspaces(&plan);
     facts.reached = facts
         .test_filters
         .iter()
         .filter(|(_, f)| !f.trim().is_empty())
-        .map(|(ws, _)| {
-            let hit = plan["packages"][ws.as_str()]
-                .as_array()
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                .unwrap_or_default();
-            (ws.clone(), hit)
-        })
+        .map(|(ws, _)| (ws.clone(), reach.narrowed_names(ws).unwrap_or_default()))
         .collect();
     facts.goldens = crate::generators::golden_due_in(&work, &history, &graph, &change.files);
     facts.overlap = match (&args.overlap_since, &change.base) {
