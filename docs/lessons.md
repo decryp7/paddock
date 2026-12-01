@@ -4813,6 +4813,21 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   same shape as any "not held" warning left in a CI step. The Linux shell route (`conformance/ci/build-jobs.sh`, used when the tool cannot run:
   tag and release runs) still warns and leaves the cores unset; it has no layout without the tool.
 
+## Readers took the graph plan's empty `packages` for "no Cargo workspace": the push gate's rows, then the overlap row (2026-11-30, fix/one-workspace-accessor, ER-21, ER-33, ER-44)
+
+- **What happened.** For a change to a crate's test files only, the graph plan says `crates: true` and narrows by test target (`graph.crates`), and its
+  `packages` is `{}`. Instance 1 (6909d89ac): `pre_push::gates::workspaces()` read `{}` as "no workspace" and skipped the fmt, Clippy and lockfile rows;
+  `gates::with_changed_workspaces` patched the one place the push gate plans. Instance 2: `pre_push/overlap.rs` read `plan["packages"]` as it stood, so a
+  member that edited only a crate's tests while main changed that crate's code got an empty overlap and the `overlap-tests` row skipped those packages.
+  Applying the first patch there would not have helped: its `[]` means "narrows nothing", and `of_plans` intersected it to empty.
+- **Cause.** One field meant two things (the packages whose code changed, and the workspaces the plan reaches), and every reader re-derived the second.
+- **Fix.** `plan::reached_workspaces(plan)` is the one reader of the plan's package lists: per workspace `Members::All` or `Members::Named(set)` (an
+  enum, so "all" and "none" cannot be confused), from `packages`, `all`, `packageGraded`/`gradePackages` and the new `graph.<project>.targetPackages` (the
+  packages of the reached test targets, written by `plan_graph::plan`). The push gate (`gates::workspaces`, `Facts::reached`), `plan_ci::package_filter`,
+  `plan_cmd`, the overlap (`Members::intersect`) and `green.rs` (older recordings, `recorded_packages`) use it; `with_changed_workspaces` is deleted.
+  `plan::tests::no_source_file_reads_the_plans_packages_outside_the_accessor` (a member audit) fails on a `plan["packages"]` read anywhere else, with a positive control.
+- **Rule.** The reach of a plan has one reader; a new reader of the plan's package lists calls it.
+
 ## Tool-cache holds of killed runs piled up: a hold ends by its run's identity, not by age (ER-51, 2026-11-30)
 `~/.paddock-dev/held` had 588 hard links back to 2026-11-25 (511 `paddock-dev-*`, 42 `throttle-*`, 35 of the retired `heavy-*` name), so
 `./dev`'s prune kept every tool past the five newest (1.7 GB) and printed one line per kept tool (176 on one `./dev setup`). Cause: a hold

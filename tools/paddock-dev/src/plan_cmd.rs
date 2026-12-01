@@ -460,9 +460,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         os_scoped |= host.is_some();
         // The packages a member run reaches in this workspace (the plan's list, when the run is narrowed to it: the member filter is set).
         let reached: Option<Vec<String>> = (!plan["filters"][key].as_str().unwrap_or("").is_empty()).then(|| {
-            plan["packages"][workspace_dir]
-                .as_array()
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            crate::plan::reached_workspaces(&plan)
+                .narrowed_names(workspace_dir)
+                .map(|n| n.into_iter().collect())
                 .unwrap_or_default()
         });
         let member = plan["filters"][key].as_str().unwrap_or("");
