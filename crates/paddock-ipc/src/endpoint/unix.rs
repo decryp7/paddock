@@ -728,6 +728,56 @@ mod tests {
         assert!(alive, "a busy owner that drained its queue read as dead");
     }
 
+    /// The same full queue as above, now in front of a real bind: a lock-less owner (an older version) whose listen queue is full.
+    /// Where the OS makes a full queue block the connect (Linux) the owner reads alive and `bind_fixed` refuses, by the probe, and
+    /// the owner's socket stays the same file. Where it answers `ECONNREFUSED` (macOS, XNU `unp_connect`) the owner reads dead and
+    /// `bind_fixed` replaces the socket: the documented hole that only the install order closes, asserted here so a change in
+    /// either direction shows. The owner holds no lock and nothing here is root's, so it runs everywhere.
+    #[test]
+    fn bind_fixed_against_a_lock_less_owner_with_a_full_queue_is_decided_by_the_probe() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+        let owner = UnixListener::bind(&path).unwrap();
+        owner.set_nonblocking(true).unwrap();
+        let mut queued = Vec::new();
+        let refused = loop {
+            match connect_nonblocking(&path) {
+                Ok(fd) => queued.push(fd),
+                Err(e) => break e,
+            }
+            assert!(queued.len() < 100_000, "the queue never filled");
+        };
+        let inode = std::fs::symlink_metadata(&path).unwrap().ino();
+        let got = Listener::bind_fixed(&path, &crate::endpoint::Access::owner_only());
+        if refused.raw_os_error() == Some(libc::ECONNREFUSED) {
+            assert!(
+                got.is_ok(),
+                "the documented hole closed or moved: a refused full queue now reads alive"
+            );
+            assert_ne!(
+                std::fs::symlink_metadata(&path).unwrap().ino(),
+                inode,
+                "the socket was not replaced"
+            );
+        } else {
+            let e = got
+                .err()
+                .expect("a lock-less owner with a full queue lost its socket");
+            assert_eq!(e.kind(), io::ErrorKind::AddrInUse, "{e}");
+            assert!(
+                e.get_ref().is_some_and(|i| i.is::<Answering>()),
+                "refused, but not by the probe: {e}"
+            );
+            assert_eq!(
+                std::fs::symlink_metadata(&path).unwrap().ino(),
+                inode,
+                "the owner's socket was replaced"
+            );
+        }
+        drop((owner, queued));
+    }
+
     /// The client's checks of a system server, with this account standing in for root (a test cannot be root).
     #[test]
     fn a_server_run_by_the_expected_account_in_its_closed_folder_is_trusted() {

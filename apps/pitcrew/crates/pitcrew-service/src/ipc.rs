@@ -323,6 +323,33 @@ mod platform {
         }
     }
 
+    /// The texts of a refused first pipe instance, by the OS error: access denied (5, the usual answer to a second service) names both
+    /// causes, busy (231) names the instance limit, anything else says it could not be created. Windows only; NEVER RUN on Windows
+    /// in this change (the first run is a Windows trial). The pipe name here is invented.
+    #[cfg(test)]
+    mod refusal_text_tests {
+        use super::pipe_refusal;
+
+        fn text(code: i32) -> String {
+            pipe_refusal(r"\\.\pipe\pitcrew-invented-test-name", &std::io::Error::from_raw_os_error(code))
+        }
+
+        #[test]
+        fn access_denied_names_both_causes_and_busy_names_the_instance_limit() {
+            let denied = text(5);
+            assert!(denied.contains("another Pitcrew service already owns it"), "{denied}");
+            assert!(denied.contains("another account created the name first"), "{denied}");
+            let busy = text(231);
+            assert!(busy.contains("instance limit"), "{busy}");
+            assert!(!busy.contains("another account created the name"), "{busy}");
+            let other = text(2);
+            assert!(
+                other.contains("could not be created") && !other.contains("instance limit"),
+                "{other}"
+            );
+        }
+    }
+
     pub async fn bind(data_dir: &std::path::Path) -> Result<Bound, super::BindError> {
         let name = super::pipe_name(data_dir);
         let server = create(&name, true).map_err(|e| super::BindError::Pipe(pipe_refusal(&name, &e)))?;

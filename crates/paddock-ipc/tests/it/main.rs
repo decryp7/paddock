@@ -11,6 +11,8 @@ mod edges;
 mod frame;
 mod link;
 mod peer;
+#[cfg(unix)]
+mod root;
 mod system;
 
 // The ending harness and the endings of this crate's endpoints (ADR 0072) need the `testing` feature, so they are compiled and
