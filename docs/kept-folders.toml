@@ -96,7 +96,7 @@ key = "the hash of the tool's inputs (and, for the build folder, the compiler): 
 lock = "one kernel file lock per hash for the whole build (`./dev`, locks/build-<hash>.lock), an atomic rename to publish, and a hard link held by each run that starts a cached tool (tool_cache::hold)"
 owner = "./dev (the wrapper) and tool_cache.rs"
 cap = "the newest-used entries (prune_cache keeps a fixed count); an entry used within a day is never pruned"
-eviction = "prune_cache in ./dev on every build, after `self sweep-holds` removed the holds whose run is gone (pid plus start time, tool_cache::sweep_holds; also swept by every new hold), judged only for holds of this machine's boot and pid namespace (named in the hold's name); a hold of another namespace, an old name without one, or an id that cannot be read goes only after a week; a hold that cannot be verified stays and is counted"
+eviction = "prune_cache in ./dev on every build; a hold older than a week is removed by the next hold"
 sites = ["tools/paddock-dev/src/heavy_tool.rs", "dev"]
 
 [[entry]]
