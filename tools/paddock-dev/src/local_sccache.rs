@@ -698,7 +698,8 @@ fn shim_text(bin: &Path) -> String {
 # Written by `./dev sccache env` (tools/paddock-dev/src/local_sccache.rs, shim_text): sccache for everything but a Windows (MSVC) C compile.\n\
 # A rustc compile goes to sccache only when OUR server listens (never sccache's own auto-start, which would run with the caller's\n\
 # environment). With none up, the launcher recorded by `./dev sccache env` starts ours (one start at a time), and when it is still\n\
-# down the compile runs plain rustc, so a build never fails because of the cache.\n\
+# down the compile runs plain rustc, so a build never fails because of the cache. The start lock holds its starter's pid: a lock whose\n\
+# starter is gone is taken at once, a live starter keeps it whatever its age, and one without a pid goes after two minutes.\n\
 case \"$(basename -- \"$1\")\" in\n\
   rustc | rustc.exe)\n\
     port=${{SCCACHE_SERVER_PORT:-4226}}\n\
@@ -706,10 +707,16 @@ case \"$(basename -- \"$1\")\" in\n\
     if ! up; then\n\
       run=\"$(dirname -- \"$0\")/../../../../sccache-run\"\n\
       dev=$(cat \"$run/launcher\" 2>/dev/null)\n\
-      find \"$run/start.lock\" -maxdepth 0 -mmin +2 -exec rmdir {{}} \\; 2>/dev/null\n\
-      if [ -x \"$dev\" ] && mkdir \"$run/start.lock\" 2>/dev/null; then\n\
+      lock=\"$run/start.lock\"\n\
+      if [ -f \"$lock/pid\" ]; then\n\
+        kill -0 \"$(cat \"$lock/pid\" 2>/dev/null)\" 2>/dev/null || {{ rm -f \"$lock/pid\"; rmdir \"$lock\" 2>/dev/null; }}\n\
+      else\n\
+        find \"$lock\" -maxdepth 0 -mmin +2 -exec rmdir {{}} \\; 2>/dev/null\n\
+      fi\n\
+      if [ -x \"$dev\" ] && mkdir \"$lock\" 2>/dev/null; then\n\
+        echo \"$$\" >\"$lock/pid.$$\" && mv \"$lock/pid.$$\" \"$lock/pid\"\n\
         \"$dev\" sccache env >/dev/null 2>&1 </dev/null\n\
-        rmdir \"$run/start.lock\" 2>/dev/null\n\
+        rm -f \"$lock/pid\" \"$lock/pid.$$\"; rmdir \"$lock\" 2>/dev/null\n\
       fi\n\
     fi\n\
     if up; then {key_env}exec '{real}' \"$@\"; fi\n\
@@ -1982,7 +1989,7 @@ mod tests {
     #[cfg(unix)]
     mod shim {
         use super::super::*;
-        use paddock_testkit::{Actions, Installed, StandIn};
+        use paddock_testkit::{Actions, Case, Installed, StandIn};
 
         struct Rig {
             _d: tempfile::TempDir,
@@ -2128,6 +2135,11 @@ mod tests {
         }
 
         fn fresh() -> Fresh {
+            fresh_with_dev(|dev| dev)
+        }
+
+        /// [`fresh`] with the stand-in launcher shaped by `shape` (a test that needs it to hold or to answer in a special way).
+        fn fresh_with_dev(shape: impl FnOnce(StandIn) -> StandIn) -> Fresh {
             let d = tempfile::tempdir().unwrap();
             // The tool cache's layout: <home>/tools/sccache/<version>/{sccache,shim/sccache} and <home>/sccache-run.
             let home = d.path().join("home");
@@ -2142,7 +2154,7 @@ mod tests {
             };
             let sccache = StandIn::new(&bin_dir, "sccache").records_args().install().unwrap();
             let rustc = StandIn::new(&other("r"), "rustc").records_args().install().unwrap();
-            let dev = StandIn::new(&other("d"), "paddock-dev").records_args().install().unwrap();
+            let dev = shape(StandIn::new(&other("d"), "paddock-dev").records_args()).install().unwrap();
             write_shim(sccache.program()).unwrap();
             let shim = rustc_wrapper_for(sccache.program());
             Fresh {
@@ -2198,6 +2210,52 @@ mod tests {
             assert!(!f.run.join("start.lock").exists(), "the start lock is released");
         }
 
+        /// Live-loss repro (case 6, reviewed ADR NEW-owned-records rev. 2): the shim removes a `start.lock` older than two minutes
+        /// whatever holds it (`find -mmin +2 ... rmdir`). A start of the server that takes longer (the launcher installs the pinned
+        /// sccache on demand) loses its lock to the next compile, which starts the launcher a second time. The holder here is a real
+        /// shim run whose launcher stand-in is up and waits for a file; the age is injected by backdating the lock's mtime, so
+        /// nothing waits for two real minutes (ER-12). The consequence in the ADR is small (a second start fails on the port); this
+        /// test pins only that a live holder keeps its lock.
+        #[test]
+        fn a_start_that_is_still_running_keeps_its_lock_whatever_its_age() {
+            let d_release = tempfile::tempdir().unwrap();
+            let (started, release) = (d_release.path().join("started"), d_release.path().join("release"));
+            let f = fresh_with_dev(|dev| {
+                dev.when(
+                    &Case::new().file_missing(&started),
+                    Actions::new().writes(&started, "up").waits_for_file(&release.to_string_lossy()),
+                )
+            });
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let down = super::free_port();
+            // Compile 1 starts the launcher and holds `start.lock` while the launcher runs.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a test runs the shim under test as a child it waits for by its handle"
+            )]
+            let mut first = std::process::Command::new(&f.shim)
+                .args([f.rustc.program().to_string_lossy().as_ref(), "--crate-name", "x"])
+                .env("PATH", "/usr/bin:/bin")
+                .env("SCCACHE_SERVER_PORT", down.to_string())
+                .spawn()
+                .unwrap();
+            paddock_testkit::wait_for("the first start to be running", || started.exists().then_some(()));
+            let lock = f.run.join("start.lock");
+            assert!(lock.is_dir(), "premise: the running start holds the lock");
+            // Three minutes pass (injected): the start is still running.
+            let three_min_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(180);
+            std::fs::File::open(&lock).unwrap().set_modified(three_min_ago).unwrap();
+            // Compile 2 arrives.
+            assert!(f.compile(down));
+            let starts = f.dev.calls().unwrap().len();
+            std::fs::write(&release, "go").unwrap();
+            assert!(first.wait().unwrap().success());
+            assert_eq!(
+                starts, 1,
+                "a second compile took the lock of a start that was still running and started the launcher again"
+            );
+        }
+
         #[test]
         fn with_no_server_and_no_launcher_the_compile_runs_plain_rustc() {
             let f = fresh();
@@ -2220,6 +2278,38 @@ mod tests {
                 "the holder starts it; this compile runs plain rustc"
             );
             assert_eq!(f.rustc.calls().unwrap().len(), 1);
+        }
+
+        /// A lock whose recorded starter is gone (killed mid-start) is taken at once, not after two minutes; the compile that finds it
+        /// starts the launcher. The pid is one no process can have (above the pid range of every supported OS).
+        #[test]
+        fn a_dead_starters_lock_is_taken() {
+            let f = fresh();
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let lock = f.run.join("start.lock");
+            std::fs::create_dir(&lock).unwrap();
+            std::fs::write(lock.join("pid"), "4294967294\n").unwrap();
+            let down = super::free_port();
+            assert!(f.compile(down));
+            assert_eq!(f.dev.calls().unwrap().len(), 1, "the dead starter's lock was not taken");
+            assert!(!lock.exists(), "the taker releases the lock");
+        }
+
+        /// A lock without a pid file (an old shim's, or a start between `mkdir` and the pid) still goes by age, as before: two minutes.
+        /// The age is injected by backdating the folder (ER-12).
+        #[test]
+        fn an_old_lock_without_a_pid_goes_after_two_minutes() {
+            let f = fresh();
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let lock = f.run.join("start.lock");
+            std::fs::create_dir(&lock).unwrap();
+            let down = super::free_port();
+            assert!(f.compile(down));
+            assert_eq!(f.dev.calls().unwrap().len(), 0, "a young lock without a pid is held");
+            let three_min_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(180);
+            std::fs::File::open(&lock).unwrap().set_modified(three_min_ago).unwrap();
+            assert!(f.compile(down));
+            assert_eq!(f.dev.calls().unwrap().len(), 1, "an old lock without a pid was not taken");
         }
 
         /// Positive control: the stand-in sccache itself fails for `clang-cl`, so the test above can see the failure it guards.
