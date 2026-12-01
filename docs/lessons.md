@@ -4826,4 +4826,3 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class (ER-21).** A check that judges the repository reads the walk. The other checks that read `ctx.files()`: C39, C53 and its liveness, C120, C123, C131, C139,
   C141, C145, C154, C174, C175, C176, C177, C178, C179, C180, C181, C182, C184. None is changed here; each is exposed only where a host checkout holds an ignored file
   its patterns reach (a `.cargo/ci.toml`, a machine-written config).
-
