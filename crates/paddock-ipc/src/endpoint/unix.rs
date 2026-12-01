@@ -753,6 +753,15 @@ mod tests {
             }
             assert!(queued.len() < 100_000, "the queue never filled");
         };
+        // Why the fill stopped (as the sibling test asserts): a full queue answers ECONNREFUSED (macOS) or EAGAIN (Linux); EMFILE
+        // (a low `ulimit -n`: every queued client costs a descriptor) would send the probe down the wrong branch with a wrong cause.
+        assert!(
+            matches!(
+                refused.raw_os_error(),
+                Some(libc::ECONNREFUSED | libc::EAGAIN)
+            ),
+            "the fill stopped for another reason than a full queue: {refused}"
+        );
         let inode = std::fs::symlink_metadata(&path).unwrap().ino();
         let got = Listener::bind_fixed(&path, &crate::endpoint::Access::owner_only());
         if refused.raw_os_error() == Some(libc::ECONNREFUSED) {

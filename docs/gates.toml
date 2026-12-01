@@ -341,6 +341,16 @@ review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
+path = "crates/paddock-ipc/tests/it/root.rs"
+tests = ["a_lock_file_or_folder_of_another_account_is_refused_by_the_real_uid_checks", "a_second_root_owner_is_refused_and_the_live_owners_socket_is_never_replaced", "a_standard_user_can_neither_hold_nor_replace_a_root_owners_lock_or_socket"]
+gate = "not-gated"
+reason = "needs root and setpriv (ER-14, ER-33): ignored so a machine without them shows SKIPPED and never a pass; the Linux crate leg (crate (ubuntu-latest), a root container) runs them with --run-ignored only and --no-tests=fail, and inside each a missing precondition panics"
+owner = "Paddock"
+since = 2026-12-02
+review_by = 2027-01-15
+approved = "coordinator"
+
+[[ignored]]
 path = "crates/paddock-env/src/winpath/tests.rs"
 tests = ["a_subst_drive_resolves_to_its_folder"]
 gate = "not-gated"
