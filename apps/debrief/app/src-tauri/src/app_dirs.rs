@@ -281,6 +281,24 @@ mod tests {
         assert!(!root.path().join("a").exists());
     }
 
+    /// The keep predicate reaches the removal through the background sweep (review finding 14, M6): an entry it names stays.
+    #[test]
+    fn the_background_sweep_hands_its_keep_to_the_removal() {
+        let root = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
+        for name in ["kept", "gone"] {
+            let p = root.path().join(name);
+            std::fs::create_dir(&p).unwrap();
+            set_folder_mtime(&p, old).unwrap();
+        }
+        let day = std::time::Duration::from_secs(24 * 3600);
+        let handle =
+            sweep_in_background(root.path().to_path_buf(), None, 7 * day, "test entries", |n| n == "kept", true).expect("main instance");
+        assert_eq!(handle.join().unwrap(), 1);
+        assert!(root.path().join("kept").exists(), "the keep predicate was ignored");
+        assert!(!root.path().join("gone").exists());
+    }
+
     #[test]
     fn the_start_up_sweep_removes_old_entries_with_the_prefix_and_keeps_the_rest() {
         let root = tempfile::tempdir().unwrap();

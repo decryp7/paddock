@@ -214,10 +214,6 @@ impl ActionLog for ActivityLog {
     }
 }
 
-/// A throwaway browser profile older than this was left by a run that ended badly: removed at start-up, unless the process
-/// named in its folder name may still run (`profile_sweep`).
-const STALE_PROFILE_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
-
 /// Manages the hub and the approvals and registers Settings ▸ Web browser. Call from `setup` after
 /// `settings::init`.
 pub fn init<R: Runtime>(app: &AppHandle<R>) {
@@ -236,14 +232,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
         Ok(local) => {
             let base = local.join("browser-profiles");
             let main_instance = app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0);
-            crate::app_dirs::sweep_in_background(
-                base.clone(),
-                Some("chromium-driver-"),
-                STALE_PROFILE_AGE,
-                "stale browser profiles",
-                profile_sweep::owner_may_be_alive_now,
-                main_instance,
-            );
+            profile_sweep::start(base.clone(), main_instance);
             renderers.set_throwaway_base(Some(base));
         }
         Err(e) => log::error!("{}", crate::app_dirs::data_missing_message("The research browser", &e)),

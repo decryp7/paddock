@@ -1,4 +1,4 @@
-//! Which throttle browser profiles the start-up sweep must keep (ADR NEW-owned-records, P2). A profile folder's name carries the
+//! Which throwaway browser profiles the start-up sweep must keep (ADR NEW-owned-records, P2). A profile folder's name carries the
 //! process that made it (`chromium_driver::launch::profile_owner`); a profile whose owner may still run stays whatever its age,
 //! because the folder's own change time does not move while a browser writes below it. A name without an owner (an older
 //! folder, or any other name) goes by age alone, as before. Only the main instance sweeps (`app_dirs::sweep_in_background`).
@@ -6,7 +6,7 @@
 //! A browser that outlives its dead owner by a day can lose its profile: nobody uses it then, and `paddock_proc` ends it with
 //! its owner.
 
-use chromium_driver::launch::profile_owner;
+use chromium_driver::launch::{profile_owner, PROFILE_PREFIX};
 use paddock_proc::Presence;
 
 /// Whether the profile folder `name` has an owner whose process may still run. `presence` looks at one pid (injected); an
@@ -18,6 +18,22 @@ pub(super) fn owner_may_be_alive(name: &str, presence: &dyn Fn(u32) -> Presence)
 /// [`owner_may_be_alive`] over the OS process table: the keep predicate of the start-up sweep.
 pub(super) fn owner_may_be_alive_now(name: &str) -> bool {
     owner_may_be_alive(name, &paddock_proc::presence)
+}
+
+/// A throwaway profile older than this was left by a run that ended badly (unless its owner may still run).
+const STALE_PROFILE_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// The start-up sweep of the throwaway profiles in `base`, on its own thread: the one place that wires the prefix, the age and
+/// the owner check together (`init` calls only this). `None` when this is not the main instance.
+pub(super) fn start(base: std::path::PathBuf, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
+    crate::app_dirs::sweep_in_background(
+        base,
+        Some(PROFILE_PREFIX),
+        STALE_PROFILE_AGE,
+        "stale browser profiles",
+        owner_may_be_alive_now,
+        main_instance,
+    )
 }
 
 #[cfg(test)]
@@ -39,14 +55,7 @@ mod tests {
 
     fn sweep(base: &std::path::Path, presence: &'static dyn Fn(u32) -> Presence) {
         let keep = move |n: &str| owner_may_be_alive(n, presence);
-        crate::app_dirs::sweep_old_at(
-            base,
-            Some("chromium-driver-"),
-            DAY,
-            SystemTime::now(),
-            "stale browser profiles",
-            &keep,
-        );
+        crate::app_dirs::sweep_old_at(base, Some(PROFILE_PREFIX), DAY, SystemTime::now(), "stale browser profiles", &keep);
     }
 
     /// E7 (the repro of `test/live-loss-repros`, 789cc4a53, with the owner in the name): a throwaway profile whose own last change
@@ -63,7 +72,7 @@ mod tests {
         let keep = |n: &str| owner_may_be_alive_now(n);
         crate::app_dirs::sweep_old_at(
             &base.0,
-            Some("chromium-driver-"),
+            Some(PROFILE_PREFIX),
             DAY,
             SystemTime::now(),
             "stale browser profiles",
@@ -72,6 +81,21 @@ mod tests {
 
         drop(held);
         assert!(profile.is_dir(), "the sweep removed a profile a live browser has a file open in");
+    }
+
+    /// The wiring (review finding 14): the sweep `init` starts keeps a profile of this live process whatever its age, and does
+    /// not run at all in a separate instance.
+    #[test]
+    fn the_started_sweep_keeps_a_live_owners_profile_and_skips_a_separate_instance() {
+        let base = TempDir::new("profile-start");
+        let live = old_profile(&base.0, &format!("{PROFILE_PREFIX}{}-s0-AbC123", std::process::id()));
+        let aged_no_owner = old_profile(&base.0, &format!("{PROFILE_PREFIX}AbC123"));
+        assert!(start(base.0.clone(), false).is_none(), "a separate instance must not sweep");
+        assert!(live.is_dir() && aged_no_owner.is_dir());
+        let removed = start(base.0.clone(), true).expect("main instance").join().unwrap();
+        assert_eq!(removed, 1, "only the profile without an owner goes");
+        assert!(live.is_dir(), "the started sweep removed a live owner's profile");
+        assert!(!aged_no_owner.exists());
     }
 
     #[test]
