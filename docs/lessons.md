@@ -4812,3 +4812,32 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class (ER-21).** A guard that cannot confirm itself must fail closed (ER-33): the second oversubscription of a host after runs 8335 and 8359, and the
   same shape as any "not held" warning left in a CI step. The Linux shell route (`conformance/ci/build-jobs.sh`, used when the tool cannot run:
   tag and release runs) still warns and leaves the cores unset; it has no layout without the tool.
+
+## C186 read a CI host's generated `.cargo/ci.toml`: the check walked the file system, not what git tracks (nightly 9555, 2026-12-01, fix/c186-tracked-files, ER-62, ER-22)
+
+- **What happened.** Nightly 9555 (main at 51f3f1bd4) is the first nightly with C186 (9523 predates it). On both host runners (macOS, Windows) its live test
+  failed with one finding: `tools/paddock-dev/.cargo/ci.toml` line 3. `ci build-folder` writes that file into a host job's kept checkout (git-ignored) with
+  `build.target-dir` set to the job's kept build folder, a path on that machine's disk. A Linux container writes only the path remap, which names no machine, so the
+  Linux legs were green.
+- **Cause.** `Tree::files()` is a file-system walk (it skips `node_modules`, `target` and the like, not what `.gitignore` names), so a check that judges the repository also
+  judged what a machine adds to its checkout. C173 already read git's list through a private `tracked()`.
+- **Fix.** The one reader is `Ctx::tracked_files` (C173's code moved there); C186 uses it, and a git that cannot list is a not-measured error. Test: an ignored and an
+  untracked file naming a machine are not found, the same text in a tracked file is.
+- **Class (ER-21).** A check that judges the repository reads the walk. The other checks that read `ctx.files()`: C39, C53 and its liveness, C120, C123, C131, C139,
+  C141, C145, C154, C174, C175, C176, C177, C178, C179, C180, C181, C182, C184. None is changed here; each is exposed only where a host checkout holds an ignored file
+  its patterns reach (a `.cargo/ci.toml`, a machine-written config).
+
+## Readers took the graph plan's empty `packages` for "no Cargo workspace": the push gate's rows, then the overlap row (2026-11-30, fix/one-workspace-accessor, ER-21, ER-33, ER-44)
+
+- **What happened.** For a change to a crate's test files only, the graph plan says `crates: true` and narrows by test target (`graph.crates`), and its
+  `packages` is `{}`. Instance 1 (6909d89ac): `pre_push::gates::workspaces()` read `{}` as "no workspace" and skipped the fmt, Clippy and lockfile rows;
+  `gates::with_changed_workspaces` patched the one place the push gate plans. Instance 2: `pre_push/overlap.rs` read `plan["packages"]` as it stood, so a
+  member that edited only a crate's tests while main changed that crate's code got an empty overlap and the `overlap-tests` row skipped those packages.
+  Applying the first patch there would not have helped: its `[]` means "narrows nothing", and `of_plans` intersected it to empty.
+- **Cause.** One field meant two things (the packages whose code changed, and the workspaces the plan reaches), and every reader re-derived the second.
+- **Fix.** `plan::reached_workspaces(plan)` is the one reader of the plan's package lists: per workspace `Members::All` or `Members::Named(set)` (an
+  enum, so "all" and "none" cannot be confused), from `packages`, `all`, `packageGraded`/`gradePackages` and the new `graph.<project>.targetPackages` (the
+  packages of the reached test targets, written by `plan_graph::plan`). The push gate (`gates::workspaces`, `Facts::reached`), `plan_ci::package_filter`,
+  `plan_cmd`, the overlap (`Members::intersect`) and `green.rs` (older recordings, `recorded_packages`) use it; `with_changed_workspaces` is deleted.
+  `plan::tests::no_source_file_reads_the_plans_packages_outside_the_accessor` (a member audit) fails on a `plan["packages"]` read anywhere else, with a positive control.
+- **Rule.** The reach of a plan has one reader; a new reader of the plan's package lists calls it.

@@ -83,9 +83,9 @@ pub fn member_run(event: &str, input_base: &str, since_run: &str, plan_app: Opti
 /// plan says everything, when it names no package, when it names them all, or when the project has a reason beyond Cargo.
 pub fn package_filter(plan: &Value, graph: &RepoGraph, cargo_dir: &str, project: &str, narrow: bool) -> String {
     let members = graph.cargo.iter().filter(|(_, n)| n.workspace == cargo_dir).count();
-    let hit: Vec<String> = plan["packages"][cargo_dir]
-        .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+    let hit: Vec<String> = crate::plan::reached_workspaces(plan)
+        .narrowed_names(cargo_dir)
+        .map(|n| n.into_iter().collect())
         .unwrap_or_default();
     let all = plan["all"].as_bool().unwrap_or(false);
     // Only when every reason the plan gave for the project is a Cargo reach (`cargoOnly`): a UI file, an installer file, a lockfile

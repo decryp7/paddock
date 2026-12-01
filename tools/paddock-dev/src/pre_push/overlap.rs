@@ -5,13 +5,14 @@
 //! breaks on the combined tree, and only the train's run or a compile of the sync tip showed it. What both sides changed is where
 //! that happens, so the tests of exactly those packages run on the sync tip.
 //!
-//! The overlap is the planner's own reach (ER-22): the packages the member's change reaches (`plan["packages"]`, the plan of
+//! The overlap is the planner's own reach (ER-22): the packages the member's change reaches (`plan::reached_workspaces`, the plan of
 //! `--base`..HEAD) that the change main made since the member forked (`--overlap-since`..`--base`, planned the same way) reaches too. A
 //! plan that says `all` reaches every package, so the other side's list is the overlap, unless every project it reaches is in
 //! `packageGraded` (no reason can alter a test): then `gradePackages` (the changed crates' dependents) is its reach. Both saying `all`
-//! without that cannot be narrowed and is not measured, never a pass (ER-33).
+//! without that cannot be narrowed and is not measured, never a pass (ER-33). A side that changed only a crate's tests reaches that
+//! crate (`graph.<project>.targetPackages`), never "no package" (ER-21: the empty `packages` of such a plan was read as nothing).
 
-use crate::plan::{Request, project_of_dir};
+use crate::plan::{Members, Request, reached_workspaces};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,70 +38,34 @@ pub enum Overlap {
     /// `--overlap-since` was not given (a developer's push): the row skips with that reason.
     #[default]
     NotAsked,
-    /// The packages of each Cargo workspace that both sides reach; empty: the sides touched disjoint packages.
-    Packages(BTreeMap<String, BTreeSet<String>>),
+    /// What of each Cargo workspace both sides reach; no entry: the sides touched disjoint packages.
+    Packages(BTreeMap<String, Members>),
     /// The overlap could not be computed: the row is not measured, never a pass.
     Unknown(String),
 }
 
-/// Whether a plan that reaches everything does so only by reasons that cannot alter a test: every project owning a workspace in its
-/// package list is in `packageGraded` (a project reached by a reason that can alter tests is not). Then `gradePackages`, the
-/// dependents of the changed crates' code, is the test-relevant reach; anything else stays the full list (never a skip, ER-33).
-fn graded_everywhere(plan: &Value) -> bool {
-    let graded: BTreeSet<&str> = plan["packageGraded"]
-        .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    plan["packages"]
-        .as_object()
-        .is_some_and(|o| !o.is_empty() && o.keys().all(|ws| project_of_dir(ws).is_some_and(|p| graded.contains(p.as_str()))))
-}
-
-/// The packages `plan` reaches in each workspace (`plan["packages"]`), and whether it reaches everything.
-fn reached(plan: &Value) -> (BTreeMap<String, BTreeSet<String>>, bool) {
-    let all = plan["all"].as_bool().unwrap_or(false);
-    let key = if all && graded_everywhere(plan) {
-        "gradePackages"
-    } else {
-        "packages"
-    };
-    let narrowed = key == "gradePackages";
-    let by_ws = plan[key]
-        .as_object()
-        .map(|o| {
-            o.iter()
-                .map(|(ws, names)| {
-                    let set = names
-                        .as_array()
-                        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
-                    (ws.clone(), set.unwrap_or_default())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    (by_ws, all && !narrowed)
-}
-
-/// The overlap of the member's plan and main's plan.
+/// The overlap of the member's plan and main's plan, over [`reached_workspaces`] (the one reader of a plan's package lists): per
+/// workspace the intersection of what both reach (`All` with `All` is `All`), and a side that reaches everything overlaps with the
+/// other's reach. Both reaching everything cannot be narrowed and is not measured (ER-33).
 pub fn of_plans(member: &Value, main: &Value) -> Overlap {
-    let ((m, m_all), (t, t_all)) = (reached(member), reached(main));
-    let both = match (m_all, t_all) {
+    let (m, t) = (reached_workspaces(member), reached_workspaces(main));
+    let candidates: BTreeSet<&String> = match (m.everything, t.everything) {
         (true, true) => {
             return Overlap::Unknown(
                 "the member and main each change something that reaches every package, so no package list narrows it".into(),
             );
         }
-        (true, false) => t,
-        (false, true) => m,
-        (false, false) => m
-            .into_iter()
-            .map(|(ws, names)| {
-                let common: BTreeSet<String> = t.get(&ws).map(|o| names.intersection(o).cloned().collect()).unwrap_or_default();
-                (ws, common)
-            })
-            .collect(),
+        (true, false) => t.names().collect(),
+        (false, true) => m.names().collect(),
+        (false, false) => m.names().filter(|ws| t.members(ws).is_some()).collect(),
     };
-    Overlap::Packages(both.into_iter().filter(|(_, names)| !names.is_empty()).collect())
+    Overlap::Packages(
+        candidates
+            .into_iter()
+            .filter_map(|ws| Some((ws.clone(), m.members(ws)?.intersect(&t.members(ws)?))))
+            .filter(|(_, members)| !members.is_none())
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -156,7 +121,11 @@ mod tests {
 
     fn names(o: &Overlap, ws: &str) -> Vec<String> {
         match o {
-            Overlap::Packages(m) => m.get(ws).map(|s| s.iter().cloned().collect()).unwrap_or_default(),
+            Overlap::Packages(m) => m
+                .get(ws)
+                .and_then(Members::names)
+                .map(|s| s.iter().cloned().collect())
+                .unwrap_or_default(),
             other => panic!("not a package overlap: {other:?}"),
         }
     }
