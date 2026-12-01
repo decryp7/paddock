@@ -610,6 +610,25 @@ fn an_owner_without_a_lock_that_still_answers_keeps_its_endpoint() {
     assert!(Listener::bind_fixed(&path, &Access::owner_only()).is_ok());
 }
 
+/// The public probe says what a bind would see: a listener answers, a socket nobody listens on and a missing one do not.
+#[cfg(unix)]
+#[test]
+fn the_public_probe_sees_a_listener_and_not_a_dead_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock");
+    assert!(
+        !endpoint::endpoint_answers(&path),
+        "a missing socket answered"
+    );
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    assert!(
+        endpoint::endpoint_answers(&path),
+        "a listener did not answer"
+    );
+    drop(listener);
+    assert!(!endpoint::endpoint_answers(&path), "a dead socket answered");
+}
+
 /// The endpoint's folder must be ours and closed to group and others, or no lock is taken and nothing is bound.
 #[cfg(unix)]
 #[test]

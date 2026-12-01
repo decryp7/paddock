@@ -415,7 +415,7 @@ fn open_private(path: &Path, seams: &Seams) -> Result<File, Refused> {
     }
     // Before any chmod: a second name means the file may be someone else's file (a planted hard link), and the chmod below would change
     // its mode through ours. A lock file made by this claim has one name.
-    if m.nlink() != 1 {
+    if has_other_names(m.nlink()) {
         return Err(refuse(
             Guard::FileLinks,
             ErrorKind::PermissionDenied,
@@ -433,6 +433,12 @@ fn open_private(path: &Path, seams: &Seams) -> Result<File, Refused> {
         }
     }
     Ok(file)
+}
+
+/// Whether a lock file with `links` names has one that is not ours. Only MORE than one does: a file unlinked between the open and the
+/// look has none (it is judged by the path comparison after the lock), and a file system that reports 0 must not be refused for ever.
+fn has_other_names(links: u64) -> bool {
+    links > 1
 }
 
 /// What to do about an OS error that no guard judged, added to its words so a refusal always says what to do: a lock service that is
@@ -1081,6 +1087,18 @@ mod tests {
                     lock,
                 },
             )
+        }
+
+        /// Review 4, N5: only MORE than one name is a hard link. None (a file unlinked between the open and the look, or a file system
+        /// that reports 0) is not refused; one name is the file this claim made.
+        #[test]
+        fn only_more_than_one_name_is_a_hard_link() {
+            assert!(
+                !has_other_names(0),
+                "a file with no name was refused as a hard link"
+            );
+            assert!(!has_other_names(1));
+            assert!(has_other_names(2));
         }
 
         /// Review 3, finding 1: a lock file with a second name may be another file (a planted hard link), and the chmod after the open

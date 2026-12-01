@@ -130,6 +130,17 @@ fn answers_paced(path: &str, probes: u32, between: &mut dyn FnMut(u32)) -> bool 
     false
 }
 
+/// The product's look at an endpoint: [`answers`], really waiting [`PROBE_TICK`] after each refused try. The one entry the bind and
+/// the elevated uninstall (`endpoint::endpoint_answers`) both use, so the number of tries and the pace are one definition.
+pub(super) fn endpoint_answers(path: &str) -> bool {
+    endpoint_answers_with(path, &mut std::thread::sleep)
+}
+
+/// [`endpoint_answers`] with the wait given (a test records what is asked of it and does not sleep).
+fn endpoint_answers_with(path: &str, sleep: &mut dyn FnMut(Duration)) -> bool {
+    answers(path, &mut |_| sleep(PROBE_TICK))
+}
+
 /// Takes the owner lock at `lock` (the shared claim of `paddock_proc`, the STRICT one: it never changes a folder): a held lock is
 /// [`OwnerError::Held`], a file system that cannot lock fails closed, every refusal says what to do and names its guard. A loose folder
 /// is refused, not repaired: the folder's mode is evidence a root service judges (what was planted in a loose folder is not trusted),
@@ -235,6 +246,17 @@ impl Listener {
         access: &super::Access,
         owner: Option<paddock_proc::InstanceLock>,
     ) -> io::Result<Listener> {
+        Listener::bind_fixed_owned_with(path, access, owner, &mut std::thread::sleep)
+    }
+
+    /// [`Listener::bind_fixed_owned`] with the wait of the connect probe given (a test records what the bind asks of it, so the
+    /// number of looks is shown through the bind itself, never by the time it takes).
+    fn bind_fixed_owned_with(
+        path: &str,
+        access: &super::Access,
+        owner: Option<paddock_proc::InstanceLock>,
+        sleep: &mut dyn FnMut(Duration),
+    ) -> io::Result<Listener> {
         use std::os::unix::fs::FileTypeExt;
         if path.len() > MAX_SOCKET_PATH {
             return Err(io::Error::new(
@@ -251,7 +273,7 @@ impl Listener {
             Ok(m) if m.file_type().is_socket() => {
                 // An owner that holds no lock (an older version) and still answers keeps its endpoint; the probe only ever
                 // refuses, and a socket refused on every try is stale (see `PROBES`).
-                if answers(path, &mut |_| std::thread::sleep(PROBE_TICK)) {
+                if endpoint_answers_with(path, sleep) {
                     return Err(io::Error::new(
                         io::ErrorKind::AddrInUse,
                         Answering {
@@ -686,6 +708,58 @@ mod tests {
         let mut waits = 0;
         assert!(!answers(&path, &mut |_| waits += 1));
         assert_eq!(waits, 4, "the probe did not look five times");
+    }
+
+    /// The product's entry (the one the bind and the uninstall call) looks five times and asks for four waits of 100 ms, a literal on
+    /// purpose; a missing socket is dead at once, a listener alive at once, with no wait.
+    #[test]
+    fn the_products_entry_looks_five_times_with_four_waits_of_a_tick() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+        let mut asked = Vec::new();
+        assert!(
+            !endpoint_answers_with(&path, &mut |d| asked.push(d)),
+            "a missing socket answered"
+        );
+        assert!(asked.is_empty());
+        let listener = UnixListener::bind(&path).unwrap();
+        assert!(endpoint_answers_with(&path, &mut |d| asked.push(d)));
+        assert!(asked.is_empty());
+        drop(listener); // the file stays, nobody listens: refused on every look
+        assert!(!endpoint_answers_with(&path, &mut |d| asked.push(d)));
+        assert_eq!(
+            asked,
+            vec![Duration::from_millis(100); 4],
+            "the product's pace is not four ticks of 100 ms"
+        );
+    }
+
+    /// The same count through the BIND (the product's call site of the probe): a socket file nobody listens on is looked at five times,
+    /// with four waits of a tick, and replaced; one a listener answers on is looked at once and keeps its owner.
+    #[test]
+    fn the_bind_looks_five_times_at_a_dead_socket_and_once_at_a_live_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+        drop(UnixListener::bind(&path).unwrap());
+        let mut asked = Vec::new();
+        let access = super::super::Access::owner_only();
+        let bound = Listener::bind_fixed_owned_with(&path, &access, None, &mut |d| asked.push(d))
+            .expect("a dead socket was not replaced");
+        assert_eq!(
+            asked,
+            vec![Duration::from_millis(100); 4],
+            "the bind did not look five times, a tick apart"
+        );
+        drop(bound);
+        let _ = std::fs::remove_file(&path);
+        let live = UnixListener::bind(&path).unwrap();
+        let mut again = Vec::new();
+        let refused = Listener::bind_fixed_owned_with(&path, &access, None, &mut |d| again.push(d))
+            .err()
+            .expect("a live socket was replaced");
+        assert_eq!(refused.kind(), io::ErrorKind::AddrInUse);
+        assert!(again.is_empty(), "a live socket was looked at again");
+        drop(live);
     }
 
     /// An error that is neither "missing" nor "refused" reads as a live owner, at once: the probe only ever refuses. A missing socket
