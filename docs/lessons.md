@@ -4848,7 +4848,7 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   NEW-owned-records): a live owner of another account (`kill -0` fails with EPERM) was judged gone; the same live owner read under another `TZ` was judged gone; two takers of one
   dead record both ended with the lock (the second's `rm -rf` removed the first's folder). Each of the three lets two installs of one pin run in one `RUSTUP_HOME` and corrupt it.
 - **Fix.** A kernel lock (`perl` flock on descriptor 9 of `<lock>.flock`, 0600) in front of the `mkdir` lock; "live" is `kill -0` or `ps -p`, and a `ps` that cannot list this shell is
-  unknown, never gone; new records carry a line 3 (`flock` or `mkdir`) and a line 4 (the stamp under `TZ=UTC LC_ALL=C`); the record is read again just before the `rm`;
+  unknown, never gone; new records carry a line 3 (`flock` or `mkdir`) and a line 4 (where `/proc/<pid>/stat` is readable the boot id and the start ticks, field 22 counted after the last `)`, because procps lstart adds the ticks to btime and can move by a second for one live process; elsewhere the `ps` stamp under `TZ=UTC LC_ALL=C`; a line 4 of the other form is unknown and keeps the lock); the record is read again just before the `rm`;
   `release` removes only its own record and closes descriptor 9 (so does every failed return). Tests: `tools/paddock-dev/tests/it/dev_toolchain_lock.rs`, each guard red when only it is deleted.
 - **Cause of the review findings (the primitive used without its contract).** In POSIX sh a failed redirection on `exec` ends a non-interactive shell (dash; macOS `sh` does not), so
   the fallback is `command exec` inside an `if`, and its test runs under dash. A `ps` that exits 0 and lists nothing is not proof that a process is gone.

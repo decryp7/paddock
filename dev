@@ -48,6 +48,16 @@ run_bounded() {
 proc_stamp() {
   kill -0 "$1" 2>/dev/null || return 0
   if [ "${2:-}" = utc ]; then
+    # Where /proc/<pid>/stat is readable the stamp is exact: the boot id and the start ticks (field 22, counted after the last `)`, since
+    # comm may hold spaces and parentheses). `ps -o lstart` adds the ticks to btime, which can move by a second for one live process.
+    _pr=${PADDOCK_DEV_PROC_ROOT:-/proc}
+    _tk=$(sed 's/.*) //' "$_pr/$1/stat" 2>/dev/null | cut -d' ' -f20)
+    _bt=$(cat "$_pr/sys/kernel/random/boot_id" 2>/dev/null) || _bt=
+    case $_tk in *[!0-9]*) _tk= ;; esac
+    if [ -n "$_tk" ] && [ -n "$_bt" ]; then
+      printf 'proc:%s:%s\n' "$_bt" "$_tk"
+      return 0
+    fi
     _st=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//') || _st=
   else
     _st=$(ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//') || _st=
@@ -76,7 +86,7 @@ proc_alive() {
 # "<lock>.flock" (made 0600, so another account can neither read nor lock it), which the kernel frees when its holder dies and which an
 # orphaned `rustup` keeps holding through the inherited descriptor; then the `mkdir` lock "<lock>" in RUSTUP_HOME, a record of
 #   line 1 pid | line 2 start stamp, local time (kept for an older ./dev) | line 3 `flock` (its owner holds the kernel lock) or `mkdir` |
-#   line 4 start stamp read under TZ=UTC (proc_stamp utc). A record of an older ./dev has lines 1 and 2 only.
+#   line 4 start stamp read by `proc_stamp utc` (boot id and start ticks from /proc, else `ps` under TZ=UTC; of another form: unknown, keep). A record of an older ./dev has lines 1 and 2 only.
 # Without perl, or when the kernel lock cannot be opened or taken: one warning, the mkdir lock alone. The record is judged gone when
 #   its pid is gone (proc_alive); or when it says `flock` and we hold the kernel lock (whatever its pid: the owner would hold it);
 #   or when it has line 4 and the live pid's UTC stamp differs (a reused pid). A `flock` record read by a run that does not hold the kernel
@@ -133,7 +143,10 @@ toolchain_lock() {
           _gone=1
         elif [ "$_al" -eq 0 ] && [ -n "$_ou" ]; then
           _cu=$(proc_stamp "$_op" utc)
-          if [ -n "$_cu" ] && [ "$_cu" != - ] && [ "$_ou" != - ] && [ "$_cu" != "$_ou" ]; then _gone=1; fi
+          # Another form of line 4 (written by a host without /proc, or read where /proc cannot be read) is unknown: keep.
+          case $_cu in proc:*) _cf=proc ;; *) _cf=ps ;; esac
+          case $_ou in proc:*) _of=proc ;; *) _of=ps ;; esac
+          if [ -n "$_cu" ] && [ "$_cu" != - ] && [ "$_ou" != - ] && [ "$_cf" = "$_of" ] && [ "$_cu" != "$_ou" ]; then _gone=1; fi
         fi
       fi
       if [ "$_gone" = 1 ]; then

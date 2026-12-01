@@ -126,6 +126,7 @@ impl Rig {
         let mut cmd = Command::new(shell);
         cmd.arg(&file)
             .env("RUSTUP_HOME", self.dir.path())
+            .env("PADDOCK_DEV_PROC_ROOT", self.dir.path().join("no-proc"))
             .env("PADDOCK_DEV_TOOLCHAIN_TIMEOUT", "2")
             .env("LK", self.lock())
             .env("LIVE", self.live_pid().to_string())
@@ -186,7 +187,7 @@ impl Rig {
     fn tools(&self, extra: &[&str]) -> String {
         let bin = self.dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for t in ["sed", "date", "sleep", "mkdir", "rm", "tr", "cat", "uname", "head"]
+        for t in ["sed", "date", "sleep", "mkdir", "rm", "tr", "cat", "uname", "head", "cut"]
             .iter()
             .chain(extra)
         {
@@ -601,6 +602,113 @@ kill "$_orphan"
     assert!(
         o.out.contains("second=1"),
         "a second install started while the orphaned one still ran: {}",
+        o.all()
+    );
+}
+
+/// A stand-in proc root: `<pid>/stat` with `comm` as given and start ticks `ticks` (field 22), and a boot id.
+fn proc_root(rig: &Rig, name: &str, pid: u32, comm: &str, ticks: u64, boot: &str) -> String {
+    let root = rig.dir.path().join(name);
+    std::fs::create_dir_all(root.join(pid.to_string())).unwrap();
+    std::fs::create_dir_all(root.join("sys/kernel/random")).unwrap();
+    // fields 3 to 21 are 19 words (the state and 18 numbers); field 22 follows
+    let ones = vec!["1"; 18].join(" ");
+    std::fs::write(
+        root.join(pid.to_string()).join("stat"),
+        format!("{pid} ({comm}) S {ones} {ticks} 99 99\n"),
+    )
+    .unwrap();
+    std::fs::write(root.join("sys/kernel/random/boot_id"), format!("{boot}\n")).unwrap();
+    root.display().to_string()
+}
+
+fn stamp_under(rig: &Rig, root: &str) -> String {
+    let o = rig.run(
+        &find_tool("sh").unwrap(),
+        &[("PADDOCK_DEV_PROC_ROOT", root.to_string())],
+        "proc_stamp \"$LIVE\" utc\n",
+    );
+    o.out.trim().to_string()
+}
+
+/// On a system with /proc the line-4 stamp is exact: the boot id and the start ticks (field 22 of `/proc/<pid>/stat`, read after the
+/// last `)` because `comm` may hold spaces and parentheses), not `ps -o lstart`, whose text can move by a second with btime.
+#[test]
+fn the_proc_stamp_is_the_boot_id_and_the_start_ticks_read_after_the_last_parenthesis() {
+    let rig = Rig::new();
+    let root = proc_root(&rig, "proc-a", rig.live_pid(), "a) b (c", 777, "BOOT-A");
+    assert_eq!(stamp_under(&rig, &root), "proc:BOOT-A:777");
+}
+
+/// The same live pid under another boot id (a record from before a reboot, or from another host sharing the folder) is not the owner.
+#[test]
+fn a_record_from_another_boot_is_taken() {
+    let rig = Rig::new();
+    let old = proc_root(&rig, "proc-a", rig.live_pid(), "sleep", 777, "BOOT-A");
+    let now = proc_root(&rig, "proc-b", rig.live_pid(), "sleep", 777, "BOOT-B");
+    rig.write_record(&[&rig.live_pid().to_string(), "x", "mkdir", &stamp_under(&rig, &old)]);
+    let o = rig.run(
+        &find_tool("sh").unwrap(),
+        &[("PADDOCK_DEV_PROC_ROOT", now)],
+        &format!("toolchain_lock acquire {PIN}\necho \"rc=$? pid=$$\"\n"),
+    );
+    let pid = o.out.split("pid=").nth(1).unwrap_or("").trim().to_string();
+    assert_eq!(rig.owner_pid(), pid, "a record of another boot kept the lock: {}", o.all());
+}
+
+/// Same boot, other start ticks: the pid was reused, the lock is taken. Same ticks: the live owner keeps it.
+#[test]
+fn start_ticks_tell_a_reused_pid_from_the_owner() {
+    let rig = Rig::new();
+    let a = proc_root(&rig, "proc-a", rig.live_pid(), "sleep", 777, "BOOT-A");
+    let moved = proc_root(&rig, "proc-b", rig.live_pid(), "sleep", 778, "BOOT-A");
+    rig.write_record(&[&rig.live_pid().to_string(), "x", "mkdir", &stamp_under(&rig, &a)]);
+    let same = rig.run(
+        &find_tool("sh").unwrap(),
+        &[("PADDOCK_DEV_PROC_ROOT", a)],
+        &format!("toolchain_lock acquire {PIN}\n"),
+    );
+    assert_eq!(
+        rig.owner_pid(),
+        rig.live_pid().to_string(),
+        "the live owner lost its lock: {}",
+        same.all()
+    );
+    let o = rig.run(
+        &find_tool("sh").unwrap(),
+        &[("PADDOCK_DEV_PROC_ROOT", moved)],
+        &format!("toolchain_lock acquire {PIN}\necho \"pid=$$\"\n"),
+    );
+    let pid = o.out.split("pid=").nth(1).unwrap_or("").trim().to_string();
+    assert_eq!(rig.owner_pid(), pid, "other start ticks did not free the lock: {}", o.all());
+}
+
+/// A line 4 of the other form (a `ps` text written by a host without /proc, or a proc form read where /proc cannot be read) is
+/// unknown, not different: the lock stays while the pid is alive.
+#[test]
+fn a_line_4_of_the_other_form_keeps_the_lock_of_a_live_pid() {
+    let rig = Rig::new();
+    let root = proc_root(&rig, "proc-a", rig.live_pid(), "sleep", 777, "BOOT-A");
+    // ps form on file, proc form now
+    rig.write_record(&[&rig.live_pid().to_string(), "x", "mkdir", "Thu Jan  1 00:00:00 1970"]);
+    let o = rig.run(
+        &find_tool("sh").unwrap(),
+        &[("PADDOCK_DEV_PROC_ROOT", root.clone())],
+        &format!("toolchain_lock acquire {PIN}\n"),
+    );
+    assert_eq!(
+        rig.owner_pid(),
+        rig.live_pid().to_string(),
+        "a ps-form record was judged against a proc stamp: {}",
+        o.all()
+    );
+    // proc form on file, no readable /proc now
+    rig.write_record(&[&rig.live_pid().to_string(), "x", "mkdir", "proc:BOOT-B:1"]);
+    let o = rig.sh(&format!("toolchain_lock acquire {PIN}\n"));
+    assert_eq!(
+        rig.owner_pid(),
+        rig.live_pid().to_string(),
+        "a proc-form record was judged against a ps stamp: {}",
         o.all()
     );
 }
