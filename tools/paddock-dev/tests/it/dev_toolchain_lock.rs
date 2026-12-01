@@ -11,6 +11,7 @@
 //! `./dev`), line 3 `flock` (the owner holds the kernel lock) or `mkdir` (it does not), line 4 the start stamp read under
 //! `TZ=UTC LC_ALL=C`. A record of an older `./dev` has lines 1 and 2 only.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+// windows-twin: none: it runs `./dev` (a POSIX shell script) with sh and dash, flock and fifos, which Windows has only through Git for Windows (measured in the CI trial)
 #![cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
