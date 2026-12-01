@@ -379,23 +379,54 @@ mod platform {
     /// the tries there, and starts a listener between two of them).
     async fn answers_with(path: &std::path::Path, probes: u32, tick: std::time::Duration, refused: &mut (dyn FnMut(u32) + Send)) -> bool {
         for attempt in 0..probes {
-            match tokio::time::timeout(PROBE, tokio::net::UnixStream::connect(path)).await {
-                Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return false,
-                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            let connect = tokio::time::timeout(PROBE, tokio::net::UnixStream::connect(path)).await;
+            match look(connect.ok().map(|r| r.map(drop).map_err(|e| e.kind()))) {
+                Look::Gone => return false,
+                Look::Refused => {
                     refused(attempt);
                     if attempt + 1 < probes {
                         tokio::time::sleep(tick).await;
                     }
                 }
-                Ok(Err(_)) | Ok(Ok(_)) | Err(_) => return true,
+                Look::Alive => return true,
             }
         }
         false
     }
 
+    /// What one connect says about the socket.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Look {
+        /// The file is missing: nobody listens.
+        Gone,
+        /// Refused: nobody listens, or (macOS) a full queue; looked at again.
+        Refused,
+        /// Connected, timed out or any other error: an owner (the probe only ever refuses).
+        Alive,
+    }
+
+    /// Reads one connect: `None` is the timeout, `Some` the OS's answer. Only a missing file and a refusal are "nobody"; a timeout is
+    /// a busy owner, never a dead one.
+    pub(super) fn look(connect: Option<Result<(), std::io::ErrorKind>>) -> Look {
+        match connect {
+            Some(Err(std::io::ErrorKind::NotFound)) => Look::Gone,
+            Some(Err(std::io::ErrorKind::ConnectionRefused)) => Look::Refused,
+            _ => Look::Alive,
+        }
+    }
+
     pub struct Bound(UnixListener);
 
     pub async fn bind(socket_dir: &std::path::Path) -> Result<Bound, super::BindError> {
+        bind_with(socket_dir, PROBE_TICK, &mut |_| {}).await
+    }
+
+    /// [`bind`] with the pace of the probe and its per-refusal hook given (a test counts the tries through the bind itself).
+    pub(super) async fn bind_with(
+        socket_dir: &std::path::Path,
+        tick: std::time::Duration,
+        refused: &mut (dyn FnMut(u32) + Send),
+    ) -> Result<Bound, super::BindError> {
         let io = |p: &std::path::Path, e: std::io::Error| super::BindError::Io(format!("{}: {e}", p.display()));
         std::fs::create_dir_all(socket_dir).map_err(|e| io(socket_dir, e))?;
         let _ = std::fs::set_permissions(socket_dir, std::fs::Permissions::from_mode(0o700));
@@ -403,7 +434,7 @@ mod platform {
         // A socket left by a previous run is replaced; one that still answers (an older service that holds no folder lock) is
         // not (rule 53). Two current services never get here together: `Host` holds the folder lock first.
         if std::fs::symlink_metadata(&path).is_ok() {
-            if answers(&path, PROBE_TICK, &mut |_| {}).await {
+            if answers(&path, tick, refused).await {
                 return Err(super::BindError::Probe(format!(
                     "{} is already in use by a running service that holds no folder lock (an older Pitcrew); stop it first",
                     path.display()
@@ -643,6 +674,38 @@ mod socket_owner_tests {
         .await;
         assert!(alive, "an owner that started answering between two tries read as dead");
         drop(revived);
+    }
+
+    /// Review 4, N4: the same count through the BIND (the product's call site of the probe): a socket file nobody listens on is looked
+    /// at five times by `bind` and then replaced; a socket something listens on refuses the bind after one look, and stays.
+    #[tokio::test]
+    async fn the_bind_looks_five_times_at_a_dead_socket_and_replaces_it_and_refuses_a_live_one() {
+        use super::platform::bind_with;
+        let dir = paddock_testkit::canonical_tempdir();
+        let path = dir.join(SOCKET_FILE);
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let mut tries = 0;
+        let bound = bind_with(&dir, Duration::ZERO, &mut |_| tries += 1)
+            .await
+            .expect("a dead socket was not replaced");
+        assert_eq!(tries, 5, "the bind did not look five times");
+        let second = bind_with(&dir, Duration::ZERO, &mut |_| tries += 1).await;
+        assert!(matches!(second, Err(super::BindError::Probe(_))), "a live socket was replaced");
+        assert_eq!(tries, 5, "a live socket was looked at again");
+        drop(bound);
+    }
+
+    /// A timeout is a busy owner, never a dead one; only a missing file and a refusal say nobody (read through the product's own
+    /// reading of one connect).
+    #[test]
+    fn a_timeout_reads_as_an_owner_and_only_missing_or_refused_as_nobody() {
+        use super::platform::{look, Look};
+        use std::io::ErrorKind::{ConnectionRefused, NotFound, PermissionDenied};
+        assert_eq!(look(None), Look::Alive, "a timeout read as dead");
+        assert_eq!(look(Some(Ok(()))), Look::Alive);
+        assert_eq!(look(Some(Err(PermissionDenied))), Look::Alive);
+        assert_eq!(look(Some(Err(NotFound))), Look::Gone);
+        assert_eq!(look(Some(Err(ConnectionRefused))), Look::Refused);
     }
 
     /// Any answer that is neither "missing" nor "refused" reads as a live owner at once (the probe only ever refuses): a path below a

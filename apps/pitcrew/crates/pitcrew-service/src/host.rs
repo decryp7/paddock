@@ -38,6 +38,47 @@ fn make_private(folder: &std::path::Path) -> Result<PathBuf, Error> {
     std::fs::canonicalize(folder).map_err(io)
 }
 
+/// The longest Unix socket path, in bytes, with the terminating NUL left out (`sun_path` is 104 bytes on macOS and the BSDs, 108 on
+/// Linux; man 7 unix and the XNU `sockaddr_un`).
+#[cfg(unix)]
+const SOCKET_PATH_MAX: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+    107
+} else {
+    103
+};
+
+/// Whether a socket in `folder` has a path a Unix socket can take.
+#[cfg(unix)]
+fn socket_fits(folder: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    folder.join(crate::ipc::SOCKET_FILE).as_os_str().as_bytes().len() <= SOCKET_PATH_MAX
+}
+
+/// The folder the socket is bound in. The RESOLVED folder the lock is in, always, unless its socket path is too long for a Unix
+/// socket (a data folder moved to another disk and linked, with a long real path; the app connects through the short given path):
+/// then the given path, but only when it names the very folder that was locked (same device and inode, read now, just before the
+/// bind), and refused with [`Guard::SocketFolderMoved`] when it does not (a link retargeted after the claim). A path that is too long
+/// either way is returned resolved, and the bind says so.
+#[cfg(unix)]
+fn socket_bind_dir(given: &std::path::Path, resolved: &std::path::Path) -> Result<PathBuf, Error> {
+    use std::os::unix::fs::MetadataExt;
+    if socket_fits(resolved) || !socket_fits(given) {
+        return Ok(resolved.to_path_buf());
+    }
+    let id = |folder: &std::path::Path| std::fs::metadata(folder).map(|m| (m.dev(), m.ino()));
+    match (id(given), id(resolved)) {
+        (Ok(a), Ok(b)) if a == b => Ok(given.to_path_buf()),
+        _ => Err(Error::Refused {
+            guard: Guard::SocketFolderMoved,
+            reason: format!(
+                "{} is not the folder that was locked ({}) any more: a link was changed while the service started; start it again",
+                given.display(),
+                resolved.display()
+            ),
+        }),
+    }
+}
+
 /// What a claim of the lock in `folder` means for the start: the lock itself, or the refusal with its own guard. `held` is the guard of
 /// the folder this is (the data folder's lock or the socket folder's).
 #[cfg(unix)]
@@ -75,6 +116,9 @@ struct Claimed {
     data: PathBuf,
     /// The socket folder, resolved (Unix; as given on Windows).
     socket: PathBuf,
+    /// The socket folder as it was given: bound through only when the resolved socket path is too long for a Unix socket (review 4,
+    /// finding N2), and then only after [`socket_bind_dir`] compared it with the locked folder.
+    socket_given: PathBuf,
     /// The folder locks, held until the service stops (rule 53): the one authority for "a service runs here".
     locks: Vec<paddock_proc::InstanceLock>,
 }
@@ -106,7 +150,12 @@ fn claim_folders(data_dir: &std::path::Path, socket_dir: &std::path::Path) -> Re
                 held,
             )?);
         }
-        Ok(Claimed { data, socket, locks })
+        Ok(Claimed {
+            data,
+            socket,
+            socket_given: socket_dir.to_path_buf(),
+            locks,
+        })
     }
     #[cfg(not(unix))]
     {
@@ -117,6 +166,7 @@ fn claim_folders(data_dir: &std::path::Path, socket_dir: &std::path::Path) -> Re
         Ok(Claimed {
             data: data_dir.to_path_buf(),
             socket: socket_dir.to_path_buf(),
+            socket_given: socket_dir.to_path_buf(),
             locks: Vec::new(),
         })
     }
@@ -179,7 +229,16 @@ impl Host {
 
     /// The rest of a start, on the folders [`claim_folders`] claimed (their resolved paths, never the ones asked for).
     fn start_claimed(claimed: Claimed, gate: ipc::Gate, on_fatal: impl FnOnce(String) + Send + 'static) -> Result<Host, Error> {
-        let Claimed { data, socket, locks } = claimed;
+        let Claimed {
+            data,
+            socket,
+            socket_given,
+            locks,
+        } = claimed;
+        #[cfg(unix)]
+        let socket = socket_bind_dir(&socket_given, &socket)?;
+        #[cfg(not(unix))]
+        let _ = socket_given;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -357,6 +416,68 @@ mod tests {
             "the socket was made through the retargeted link"
         );
         host.stop();
+    }
+
+    /// A real folder whose socket path is too long for a Unix socket, and a short link to it whose socket path fits (the precondition of
+    /// both tests below, asserted: a test on paths that do not differ would pass for nothing). Returns (real, link, root).
+    #[cfg(unix)]
+    fn long_real_folder_with_short_link() -> (PathBuf, PathBuf, paddock_testkit::CanonicalTempDir) {
+        let root = paddock_testkit::canonical_tempdir();
+        let real = root
+            .join("a-folder-name-of-thirty-characters")
+            .join("and-another-of-thirty-characters");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(!socket_fits(&real), "the real path is not too long: {}", real.display());
+        assert!(socket_fits(&link), "the link path is too long: {}", link.display());
+        (real, link, root)
+    }
+
+    /// Review 4, finding N2: a linked data folder whose resolved socket path is too long for a Unix socket still starts. The socket is
+    /// bound through the given short path, which is the folder that was locked, so the app connects through it as before.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_with_a_long_real_path_starts_and_answers_on_the_given_path() {
+        let (real, link, _root) = long_real_folder_with_short_link();
+        let host = Host::start_at(link.clone(), link.clone(), |_| {}).unwrap();
+        assert!(
+            std::os::unix::net::UnixStream::connect(link.join(crate::ipc::SOCKET_FILE)).is_ok(),
+            "nothing answers on the given path"
+        );
+        assert!(real.join(LOCK_FILE).exists(), "the lock is not in the real folder");
+        host.stop();
+    }
+
+    /// The comparison with the locked folder: a link retargeted to another folder after the claim is refused by its own guard, and no
+    /// socket is made in the other folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_path_link_retargeted_after_the_claim_is_refused_not_bound() {
+        let (_real, link, root) = long_real_folder_with_short_link();
+        let claimed = claim_folders(&link, &link).unwrap();
+        let other = root.join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        assert_eq!(
+            guard_of(Host::start_claimed(claimed, ipc::Gate::default(), |_| {})),
+            Guard::SocketFolderMoved
+        );
+        assert!(!other.join(crate::ipc::SOCKET_FILE).exists());
+    }
+
+    /// What a claim holds is the RESOLVED data folder, not the one asked for (the supervisor writes there; a link retargeted later
+    /// must not move it away from the lock).
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_holds_the_resolved_data_folder_not_the_linked_one() {
+        let (real, root) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&*real, &link).unwrap();
+        let claimed = claim_folders(&link, &link).unwrap();
+        assert_eq!(claimed.data, real.to_path_buf(), "the claim kept the linked path");
+        assert_eq!(claimed.socket, real.to_path_buf());
     }
 
     /// The data folder's lock is taken BEFORE the socket folder's, as the contract says: with both held by other processes the start is
