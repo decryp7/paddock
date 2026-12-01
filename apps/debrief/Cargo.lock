@@ -1824,6 +1824,7 @@ version = "0.1.0"
 dependencies = [
  "debrief-plugin-profiling",
  "debrief-profile",
+ "paddock-proc",
  "proptest",
  "serde",
  "tempfile",
