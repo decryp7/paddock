@@ -247,8 +247,8 @@ fn read_marker(file: &VersionedFile<MarkerBody>) -> (MarkerState, bool) {
     )
 }
 
-/// Removes the folders of separate instances seen to be gone, and any left with this process's PID, which can only be
-/// stale. An unreadable process table keeps every folder. Folders whose name is not a PID are left alone. Returns how many were removed. Never fails.
+/// Removes the folders of separate instances whose PID is seen gone, and any left with this process's PID, which can only be
+/// stale. A live PID keeps its folder whatever its start time says. An unreadable process table keeps every folder. Folders whose name is not a PID are left alone. Returns how many were removed. Never fails.
 #[must_use = "the count of removed folders: a caller that expects stale ones can notice when none went"]
 pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
     let Ok(entries) = std::fs::read_dir(data.join(INSTANCES_DIR)) else {
@@ -267,13 +267,10 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
             continue;
         }
         let path = entry.path();
-        let live = pid != own_pid
-            && match read_marker(&marker_file(&path)).0 {
-                // Only a process seen gone loses its folder: an unreadable table keeps it (rule 53).
-                MarkerState::Found(m) if m.pid == pid => alive(&m, probe) != Liveness::Dead,
-                // Being created right now, or damaged: decide by the PID alone.
-                _ => probe(pid) != Look::Gone,
-            };
+        // The pid in the folder's name decides, and only a pid seen gone loses its folder (rule 53; ADR NEW-owned-records P9):
+        // the folder is disposable, but a marker's start time that moved (a stepped clock) must not read a live process as a
+        // reused pid. A reused pid keeps a small folder until it is free.
+        let live = pid != own_pid && probe(pid) != Look::Gone;
         if !live && std::fs::remove_dir_all(&path).is_ok() {
             removed += 1;
         }
