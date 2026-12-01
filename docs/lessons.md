@@ -4812,3 +4812,64 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class (ER-21).** A guard that cannot confirm itself must fail closed (ER-33): the second oversubscription of a host after runs 8335 and 8359, and the
   same shape as any "not held" warning left in a CI step. The Linux shell route (`conformance/ci/build-jobs.sh`, used when the tool cannot run:
   tag and release runs) still warns and leaves the cores unset; it has no layout without the tool.
+
+## Debrief's `isMac()` read `navigator.platform` alone: 201 WebKit failures in run 9485, the third "Mac" definition (2026-11-30, fix/debrief-one-mac-definition, ER-21, ER-22)
+
+- **What happened.** Debrief's `isMac()` (`extensions/keybinding.ts`) tested `navigator.platform`, which is `Linux x86_64` in Playwright's WebKit on a Linux
+  runner while the user agent says Macintosh. The shell (`currentPlatform`) and the e2e helpers (`isMacNavigator`) take the Mac from either, so the page drew
+  Ctrl hints and bound Ctrl where the specs pressed Cmd: 201 failures in run 9485. `windowing.e2e.ts` and `workbench-demo`'s `onMac()` carried the same
+  platform-only read.
+- **Fix.** `isMac()` is `currentPlatform() === 'mac'`; the spec and `ShellPage.isMac()` use the new `pageIsMac(page)` of `@decryp7/paddock-e2e`; `onMac()` is
+  `currentOs() === 'mac'`. For real users nothing changes on the three webviews: Rust sets `data-platform` before the page boots (`macos`, `windows`, `linux`), which
+  `currentOs` reads first, and the navigator fallback gives the same answer as before on WKWebView (MacIntel), WebView2 (Win32, no "Mac" in its user agent) and
+  WebKitGTK (Linux, no "Macintosh"). What changes is a browser or a test page whose platform and user agent disagree.
+- **Class (ER-21).** One question ("is this a Mac") answered in several places: 2026-10-29 (run 7134), 2026-11-26 (nightly 9103), now. The check:
+  `paddock/no-navigator-platform` refuses a direct `navigator.platform` read outside `shell/menu/src/keys.ts` and `paddock-e2e/src/keyboard.ts`. Report-only
+  (ER-41; `PADDOCK_BULK_LINT=warn`, the lint:report step), zero findings on the tree when it landed; it blocks after its first green run.
+
+## C186 read a CI host's generated `.cargo/ci.toml`: the check walked the file system, not what git tracks (nightly 9555, 2026-12-01, fix/c186-tracked-files, ER-62, ER-22)
+
+- **What happened.** Nightly 9555 (main at 51f3f1bd4) is the first nightly with C186 (9523 predates it). On both host runners (macOS, Windows) its live test
+  failed with one finding: `tools/paddock-dev/.cargo/ci.toml` line 3. `ci build-folder` writes that file into a host job's kept checkout (git-ignored) with
+  `build.target-dir` set to the job's kept build folder, a path on that machine's disk. A Linux container writes only the path remap, which names no machine, so the
+  Linux legs were green.
+- **Cause.** `Tree::files()` is a file-system walk (it skips `node_modules`, `target` and the like, not what `.gitignore` names), so a check that judges the repository also
+  judged what a machine adds to its checkout. C173 already read git's list through a private `tracked()`.
+- **Fix.** The one reader is `Ctx::tracked_files` (C173's code moved there); C186 uses it, and a git that cannot list is a not-measured error. Test: an ignored and an
+  untracked file naming a machine are not found, the same text in a tracked file is.
+- **Class (ER-21).** A check that judges the repository reads the walk. The other checks that read `ctx.files()`: C39, C53 and its liveness, C120, C123, C131, C139,
+  C141, C145, C154, C174, C175, C176, C177, C178, C179, C180, C181, C182, C184. None is changed here; each is exposed only where a host checkout holds an ignored file
+  its patterns reach (a `.cargo/ci.toml`, a machine-written config).
+
+## Readers took the graph plan's empty `packages` for "no Cargo workspace": the push gate's rows, then the overlap row (2026-11-30, fix/one-workspace-accessor, ER-21, ER-33, ER-44)
+
+- **What happened.** For a change to a crate's test files only, the graph plan says `crates: true` and narrows by test target (`graph.crates`), and its
+  `packages` is `{}`. Instance 1 (6909d89ac): `pre_push::gates::workspaces()` read `{}` as "no workspace" and skipped the fmt, Clippy and lockfile rows;
+  `gates::with_changed_workspaces` patched the one place the push gate plans. Instance 2: `pre_push/overlap.rs` read `plan["packages"]` as it stood, so a
+  member that edited only a crate's tests while main changed that crate's code got an empty overlap and the `overlap-tests` row skipped those packages.
+  Applying the first patch there would not have helped: its `[]` means "narrows nothing", and `of_plans` intersected it to empty.
+- **Cause.** One field meant two things (the packages whose code changed, and the workspaces the plan reaches), and every reader re-derived the second.
+- **Fix.** `plan::reached_workspaces(plan)` is the one reader of the plan's package lists: per workspace `Members::All` or `Members::Named(set)` (an
+  enum, so "all" and "none" cannot be confused), from `packages`, `all`, `packageGraded`/`gradePackages` and the new `graph.<project>.targetPackages` (the
+  packages of the reached test targets, written by `plan_graph::plan`). The push gate (`gates::workspaces`, `Facts::reached`), `plan_ci::package_filter`,
+  `plan_cmd`, the overlap (`Members::intersect`) and `green.rs` (older recordings, `recorded_packages`) use it; `with_changed_workspaces` is deleted.
+  `plan::tests::no_source_file_reads_the_plans_packages_outside_the_accessor` (a member audit) fails on a `plan["packages"]` read anywhere else, with a positive control.
+- **Rule.** The reach of a plan has one reader; a new reader of the plan's package lists calls it.
+
+## Tool-cache holds of killed runs piled up: a hold ends by its run's identity, not by age (ER-51, 2026-11-30)
+`~/.paddock-dev/held` had 588 hard links back to 2026-11-25 (511 `paddock-dev-*`, 42 `throttle-*`, 35 of the retired `heavy-*` name), so
+`./dev`'s prune kept every tool past the five newest (1.7 GB) and printed one line per kept tool (176 on one `./dev setup`). Cause: a hold
+ends by `Drop` or `release_self` on a normal exit only; a run ended by SIGKILL, SIGTERM or Ctrl+C on a command without the stop handler
+(and a panic, which skipped `release_self`) never removes it, and the only sweep removed a hold after a week by its name's time, which no
+hold of those five days had reached. Fix: `tool_cache::sweep_holds` removes a hold whose pid plus start time
+(`ProcessId::recorded_presence`, never the name) is gone, keeps one it cannot verify and counts it; `./dev` runs it (`self sweep-holds`)
+before the prune and prints one summary line; `main` releases its hold on a panic too.
+A pid means something only on the machine and pid namespace that made it, so a hold names both
+(`<tool>-<pid>-<nanos>.<boot id hex><pid-ns inode hex>`): Linux `/proc/sys/kernel/random/boot_id` and `/proc/self/ns/pid`, macOS
+`kern.bootsessionuuid`. The inode alone is not enough: the first pid namespace has the same inode on every Linux kernel
+(`PROC_PID_INIT_INO` = 0xEFFFFFFC, include/linux/proc_ns.h), so two hosts or VMs sharing one folder would judge each other's live holds by
+a local pid. Only a hold with this machine's id is judged by pid; another id, an older name format (no id, or the inode-only or
+boot-seconds id of the first two commits of this branch), or an id that cannot be read goes only after a week, and is counted apart.
+CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
+machines; the rule covers a folder a person shares by mount or network.
+**Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**

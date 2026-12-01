@@ -48,9 +48,19 @@ export function isMacNavigator(nav: NavigatorPlatform): boolean {
   return /Mac|iPhone|iPad/.test(`${nav.platform ?? ''} ${nav.userAgent ?? ''}`);
 }
 
+/** The page's own platform and user agent (this file and `keys.ts` of the shell menu are the only readers of `navigator.platform`). */
+async function pageNavigator(page: Page): Promise<NavigatorPlatform> {
+  return page.evaluate(() => ({ platform: navigator.platform, userAgent: navigator.userAgent }));
+}
+
+/** {@link isMacNavigator} for the page's own navigator: whether its keys read ⌘. */
+export async function pageIsMac(page: Page): Promise<boolean> {
+  return isMacNavigator(await pageNavigator(page));
+}
+
 /** {@link modKey} for the page's own navigator. */
 export async function pageModKey(page: Page): Promise<'Meta' | 'Control'> {
-  return modKey(await page.evaluate(() => ({ platform: navigator.platform, userAgent: navigator.userAgent })));
+  return modKey(await pageNavigator(page));
 }
 
 /**
