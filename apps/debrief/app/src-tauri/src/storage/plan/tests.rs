@@ -42,7 +42,7 @@ fn folders(d: &Path, start: Option<SystemTime>) -> Folders {
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: start,
         main_instance: true,
-        kept_sources: Some(Vec::new()),
+        kept_sources: Some(known(Vec::new())),
         previous_crash: false,
     }
 }
@@ -89,7 +89,7 @@ fn unresolved_folders_are_listed_but_not_clearable() {
         active_log: None,
         session_start: None,
         main_instance: true,
-        kept_sources: Some(Vec::new()),
+        kept_sources: Some(known(Vec::new())),
         previous_crash: false,
     };
     let cats = categories(&f);
@@ -196,6 +196,8 @@ fn bundles_opened_in_this_run_are_kept() {
     let t = clock();
     let root = d.0.join("tmp").join("debrief-bundles");
     file_at(&root.join("old-1").join("project.debriefproj"), 50, t.old);
+    // The extraction's own change time, which the sweep and the clear read, is days old (one touched within a day stays).
+    crate::app_dirs::set_folder_mtime(&root.join("old-1"), t.start - Duration::from_secs(3 * 86_400)).unwrap();
     file_at(&root.join("open-now").join("project.debriefproj"), 70, t.new);
     let f = folders(&d.0, Some(t.start));
     let cats = categories(&f);
@@ -266,6 +268,7 @@ fn clearing_refuses_anything_outside_the_category_root() {
         ],
         clearable: Ok(()),
         note: None,
+        recheck: None,
     };
     let r = clear(&c, &AtomicBool::new(false), &mut || {});
     assert!(victim.is_file());

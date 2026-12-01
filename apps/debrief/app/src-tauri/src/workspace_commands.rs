@@ -824,7 +824,7 @@ pub(crate) fn open_project_file_in_job<R: Runtime>(
             let win = state.arc().clone();
             let keep = tauri::Manager::try_state::<crate::lifecycle::Lifecycle>(app).map(|l| l.keep_source());
             let reopen = move || -> Result<_, CmdError> {
-                let store = crate::engine::reopen_session_store(&win.engine, keep.as_ref(), &dir, std::process::id())?;
+                let store = crate::engine::reopen_session_store(&win.engine, keep.as_ref(), &dir)?;
                 crate::engine::annotate::run(&win, store.as_ref(), &|_| {});
                 Ok(store)
             };
@@ -1457,6 +1457,39 @@ mod tests {
         gone.save(&file).unwrap();
         let opened = reopen(&app, "w-3", file);
         assert_eq!(opened.summary.total, total);
+    }
+
+    /// E13 in the product (review finding 9, M10): a separate instance opens the session file of main's recovered store through
+    /// `open_project_file_in_job`. The store is not its own, so it opens as a project: closing the window or opening something
+    /// else does not delete it.
+    #[test]
+    fn a_separate_instance_that_reopens_mains_store_never_deletes_it() {
+        use crate::lifecycle::{InstanceScope, Lifecycle, Look};
+        let (app, _session, file, data, _total) = a_saved_session();
+        // Main's recovered store: a folder of the stores folder with a dead owner's pid, closed.
+        let root = app.state::<crate::AppState>().store_root.clone();
+        let recovered = root.join("main-4294967294-1");
+        let profile = debrief_core::Profile::default_profile();
+        drop(crate::engine::local::host().create(&recovered, &profile).unwrap());
+        let mut project = debrief_core::project::ProjectFile::load(&file).unwrap();
+        project.store = Some(recovered.to_string_lossy().into_owned());
+        project.save(&file).unwrap();
+        let table = |p: u32| if p == 20 { Look::Started(1_000) } else { Look::Gone };
+        app.manage(Lifecycle::begin_with(
+            Some(data.0.clone()),
+            false,
+            InstanceScope::Separate,
+            20,
+            &table,
+        ));
+
+        reopen(&app, "w-2", file);
+        let win = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
+        win.arc().engine.shutdown(false);
+        assert!(
+            recovered.is_dir(),
+            "closing the window deleted the store the separate instance reopened"
+        );
     }
 
     #[test]

@@ -115,13 +115,16 @@ fn canonical(p: &Path) -> PathBuf {
 fn state_of(needs: &Needs, kept: &Option<Vec<PathBuf>>, dir: &Path) -> StoreState {
     let dir = canonical(dir);
     let same = |list: &[PathBuf]| list.iter().any(|p| canonical(p) == dir);
+    let running = || crate::engine::scratch_pid(&dir).is_some_and(|pid| (needs.alive)(pid));
     if same(needs.open) {
         StoreState::Open
-    } else if kept.as_ref().is_none_or(|k| same(k)) {
+    } else if kept.as_ref().is_some_and(|k| same(k)) {
+        StoreState::Session
+    } else if running() {
+        StoreState::Running
+    } else if kept.is_none() {
         // A keep set that is not known keeps every folder: "a session may reopen it" is the only safe answer.
         StoreState::Session
-    } else if crate::engine::scratch_pid(&dir).is_some_and(|pid| (needs.alive)(pid)) {
-        StoreState::Running
     } else {
         StoreState::Orphaned
     }
@@ -187,9 +190,11 @@ fn folder_of(root: &Path, id: &str) -> Option<PathBuf> {
     }
 }
 
-fn why(state: StoreState) -> &'static str {
+fn why(state: StoreState, kept_known: bool) -> &'static str {
     match state {
         StoreState::Open => "a window has this store open",
+        // Not known here: the window cannot tell, and the way out is the main Debrief.
+        StoreState::Session if !kept_known => super::plan::SEPARATE_REFUSAL,
         StoreState::Session => "a saved session reopens this store; restore or discard the session first",
         StoreState::Running => "another Debrief process is using this store",
         StoreState::Orphaned => "",
@@ -230,9 +235,10 @@ fn clear_if(needs: &Needs, ids: &[String], cancel: &AtomicBool, wanted: impl Fn(
             }
         }
         // Read again for each folder: a session saved since the last one counts.
-        let state = state_of(needs, &(needs.kept)(), &dir);
+        let kept = (needs.kept)();
+        let state = state_of(needs, &kept, &dir);
         if state != StoreState::Orphaned {
-            skip(&mut result, id, why(state).into());
+            skip(&mut result, id, why(state, kept.is_some()).into());
             continue;
         }
         if !wanted(&dir) {

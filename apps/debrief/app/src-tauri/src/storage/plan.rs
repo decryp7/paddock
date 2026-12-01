@@ -26,8 +26,18 @@ pub struct Folders {
     pub main_instance: bool,
     /// The previous run crashed: its sessions are kept so they can be restored.
     pub previous_crash: bool,
-    /// The opened files and folders the saved sessions of every instance name (main instance only); `None` when not known.
-    pub kept_sources: Option<Vec<PathBuf>>,
+    /// Reads the opened files and folders the saved sessions of every instance name, from the disk each time it is called
+    /// (main instance only: `None` here is a separate instance); its answer `None` is "not known".
+    pub kept_sources: Option<KeptSources>,
+}
+
+/// See [`Folders::kept_sources`].
+pub type KeptSources = std::sync::Arc<dyn Fn() -> Option<Vec<PathBuf>> + Send + Sync>;
+
+/// A [`KeptSources`] that always answers `sources` (tests).
+#[cfg(test)]
+pub fn known(sources: Vec<PathBuf>) -> KeptSources {
+    std::sync::Arc::new(move || Some(sources.clone()))
 }
 
 /// One top-level thing in a category.
@@ -52,7 +62,7 @@ impl Item {
 }
 
 /// A category with what it holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Category {
     pub id: CategoryId,
     /// The folder shown to the user (and opened by "Show in folder").
@@ -64,6 +74,22 @@ pub struct Category {
     pub clearable: Result<(), String>,
     /// What clearing keeps (shown under the row).
     pub note: Option<String>,
+    /// Asked again right before each item is removed: a reason it must stay now, which the list made earlier could not know
+    /// (a session saved, a bundle opened, while a long clear runs).
+    pub recheck: Option<Recheck>,
+}
+
+/// The question [`Category::recheck`] asks about one path.
+pub type Recheck = std::sync::Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
+impl std::fmt::Debug for Category {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Category")
+            .field("id", &self.id)
+            .field("items", &self.items)
+            .field("clearable", &self.clearable)
+            .finish()
+    }
 }
 
 impl Category {
@@ -79,6 +105,7 @@ impl Category {
             items: Vec::new(),
             clearable,
             note: None,
+            recheck: None,
         }
     }
 }
@@ -152,33 +179,59 @@ pub fn categories(f: &Folders) -> Vec<Category> {
     out
 }
 
-/// Why a separate instance clears nothing that other instances may use.
-pub const SEPARATE_REFUSAL: &str = "another Debrief instance owns these; start Debrief normally and clear there";
+/// The one sentence for every place that cannot clear here: a separate instance (or a main one that cannot read the others'
+/// sessions) does not know what other instances still need. It is also the way out: the main Debrief clears.
+pub const SEPARATE_REFUSAL: &str = "Only the main Debrief can clear these. Close this window, start Debrief normally (not in safe mode, not with --new-instance, and with DEBRIEF_SAFE_MODE unset) and clear them there";
+
+/// An extraction touched within this long is kept: its owner may have opened it without saving a session yet (the first
+/// autosave comes after ten seconds, later while a crash offer holds it).
+const BUNDLE_RECENT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// Why the extraction `p` must stay given the sources saved sessions name (`None` there is "not known"), or `None`.
+fn bundle_guard(kept: Option<&[PathBuf]>, p: &Path, now: SystemTime) -> Option<String> {
+    let Some(kept) = kept else {
+        return Some("the sessions of the other Debrief instances cannot be read".into());
+    };
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let me = canon(p);
+    if kept.iter().any(|s| canon(s).starts_with(&me)) {
+        return Some("a saved session reopens it".into());
+    }
+    let touched = std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok();
+    // A touch that cannot be read, or lies in the future, keeps it too.
+    match touched.map(|t| now.duration_since(t)) {
+        Some(Ok(age)) if age >= BUNDLE_RECENT => None,
+        _ => Some("opened within the last day".into()),
+    }
+}
 
 fn bundle_extracts(f: &Folders) -> Category {
     let mut c = Category::new(CategoryId::BundleExtracts, f.bundles.clone(), f.bundles.clone());
     if let Some(root) = &f.bundles {
         // Only the main instance knows every instance's sessions: a separate one cannot tell which extraction another
         // instance's window reopens, and "this run" is only its own.
+        let kept_now = f.kept_sources.clone();
+        let snapshot = kept_now.as_ref().and_then(|k| k());
         if !f.main_instance {
             c.clearable = Err(SEPARATE_REFUSAL.into());
-        } else if f.kept_sources.is_none() {
+        } else if snapshot.is_none() {
             c.clearable = Err("the sessions of the other Debrief instances cannot be read; try again after they end".into());
         }
-        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let kept: Vec<PathBuf> = f.kept_sources.as_deref().unwrap_or_default().iter().map(|s| canon(s)).collect();
+        let now = SystemTime::now();
         c.items = entries(root)
             .into_iter()
             .map(|p| {
-                let named = kept
-                    .iter()
-                    .any(|s| s.starts_with(canon(&p)))
-                    .then(|| "a saved session reopens it".to_string());
+                let named = bundle_guard(snapshot.as_deref(), &p, now);
                 let keep = from_this_run(&p, f.session_start, "opened");
-                Item::path(p).protected(named).protected(keep)
+                Item::path(p).protected(keep).protected(named)
             })
             .collect();
-        c.note = Some("Bundles opened in this session, or named by a saved session, are kept.".into());
+        // Read again at each removal, with the clock of that moment: a clear of many GB takes a while.
+        c.recheck = Some(std::sync::Arc::new(move |p: &Path| {
+            let kept = kept_now.as_ref().and_then(|k| k());
+            bundle_guard(kept.as_deref(), p, SystemTime::now())
+        }));
+        c.note = Some("Bundles opened in this session, within the last day, or named by a saved session, are kept.".into());
     }
     c
 }
@@ -240,7 +293,7 @@ fn sessions(f: &Folders) -> Category {
     let mut c = Category::new(CategoryId::Sessions, shown, f.data.clone());
     let Some(data) = &f.data else { return c };
     if !f.main_instance {
-        c.clearable = Err("another Debrief instance owns these sessions; clear them from that window".into());
+        c.clearable = Err(SEPARATE_REFUSAL.into());
     }
     let mut items: Vec<Item> = Vec::new();
     for folder in ["sessions", "recovered"] {
@@ -317,8 +370,8 @@ pub fn clear(c: &Category, cancel: &AtomicBool, step: &mut dyn FnMut()) -> Categ
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        if let Some(reason) = &item.protect {
-            out.skip(&item.path, reason.clone());
+        if let Some(reason) = item.protect.clone().or_else(|| c.recheck.as_ref().and_then(|r| r(&item.path))) {
+            out.skip(&item.path, reason);
         } else {
             match confined(&root, &item.path) {
                 Err(e) => out.skip(&item.path, e),

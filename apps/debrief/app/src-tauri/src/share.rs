@@ -98,7 +98,8 @@ fn prepare_bundles(root: &Path, sources: &[PathBuf], main_instance: bool) -> Opt
 /// of every instance's sessions; when they are not known (an unreadable folder, too many instances) no sweep runs, so an
 /// extraction a live separate instance reopens is never removed on a guess.
 fn bundle_sweep_inputs(single: bool, keep: Option<crate::lifecycle::KeepSource>) -> (bool, Vec<PathBuf>) {
-    let Some(keep) = keep else { return (single, Vec::new()) };
+    // No lifecycle managed: nothing is known about other instances, so nothing is swept (fail closed).
+    let Some(keep) = keep else { return (false, Vec::new()) };
     match keep.sources() {
         Some(sources) => (single && keep.is_main(), sources),
         None => {
@@ -612,6 +613,8 @@ mod tests {
             std::fs::create_dir_all(data.path().join("instances").join(pid.to_string())).unwrap();
         }
         assert_eq!(bundle_sweep_inputs(true, Some(main.keep_source())), (false, Vec::new()));
+        // No lifecycle managed: nothing is known about the other instances, so nothing is swept.
+        assert_eq!(bundle_sweep_inputs(true, None), (false, Vec::new()));
     }
 
     #[test]

@@ -248,10 +248,34 @@ fn look_from(seen: Option<(u64, sysinfo::ProcessStatus)>, confirm_absent: impl F
     }
 }
 
+/// File in a separate instance's folder, written before it starts its successor with a session to reopen: the epoch
+/// milliseconds of the hand-over. The folder (session and adopted stores) stays whatever the pid says, for
+/// [`HAND_OVER_MAX_AGE`].
+const HANDED_OVER: &str = "handed-over";
+
+/// How long a handed-over folder is kept for its successor to read (it opens the session once its window is up).
+const HAND_OVER_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+fn epoch_ms(t: std::time::SystemTime) -> u64 {
+    t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Whether the instance folder `dir` was handed over to a successor less than [`HAND_OVER_MAX_AGE`] before `now`. A missing,
+/// unreadable or garbled file is no hand-over; a stamp more than the bound in the future (a stepped clock) counts as old.
+fn kept_by_hand_over(dir: &Path, now: std::time::SystemTime) -> bool {
+    let Some(stamp) = std::fs::read_to_string(dir.join(HANDED_OVER))
+        .ok()
+        .and_then(|t| t.trim().parse::<u64>().ok())
+    else {
+        return false;
+    };
+    epoch_ms(now).abs_diff(stamp) < HAND_OVER_MAX_AGE.as_millis() as u64
+}
+
 /// Removes the folders of separate instances seen to be gone, and any left with
 /// this process's PID, which can only be stale. An unreadable process table
 /// keeps every folder. Folders whose name is not a PID are left alone. Returns how many were removed. Never fails.
-pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
+pub fn prune_instances_at(data: &Path, own_pid: u32, probe: Probe<'_>, now: std::time::SystemTime) -> usize {
     let Ok(entries) = std::fs::read_dir(data.join(INSTANCES_DIR)) else {
         return 0;
     };
@@ -261,6 +285,10 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
             continue;
         };
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        // Handed over to a successor that has not read it yet (ADR NEW-owned-records P1): kept whatever the pid says.
+        if kept_by_hand_over(&entry.path(), now) {
             continue;
         }
         let path = entry.path();
@@ -276,6 +304,11 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
         }
     }
     removed
+}
+
+/// [`prune_instances_at`] with the clock of this machine.
+pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
+    prune_instances_at(data, own_pid, probe, std::time::SystemTime::now())
 }
 
 /// How this run started; managed as Tauri state.
@@ -398,9 +431,29 @@ impl Lifecycle {
     }
 
     /// This process is about to start its successor with a session to reopen, and ends: its folder stays for the
-    /// successor to read ([`Lifecycle::end`]) and its stores stay for the session to reopen ([`Lifecycle::retires_own_stores`]).
-    pub fn hand_over(&self) {
+    /// successor to read ([`Lifecycle::end`], [`prune_instances_at`]) and its stores stay for the session to reopen
+    /// ([`Lifecycle::retires_own_stores`]). The `handed-over` file is written first; when it cannot be, this is an `Err` and the
+    /// caller does not restart. The main instance's folder is the data folder, which nothing prunes: no file.
+    pub fn hand_over(&self) -> std::io::Result<()> {
+        if let (InstanceScope::Separate, Some(d)) = (self.scope, &self.dir) {
+            let stamp = epoch_ms(std::time::SystemTime::now()).to_string();
+            paddock_env::write_atomic(&d.join(HANDED_OVER), stamp.as_bytes(), false).map_err(std::io::Error::other)?;
+        }
         self.handed_over.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// The restart did not happen (the spawn failed, the administrator prompt was declined): this process goes on, and a
+    /// later quit removes its folder and stores as usual. A file that cannot be removed only holds the folder for the bound.
+    pub fn cancel_hand_over(&self) {
+        self.handed_over.store(false, Ordering::SeqCst);
+        if let Some(d) = &self.dir {
+            if let Err(e) = std::fs::remove_file(d.join(HANDED_OVER)) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("could not remove the hand-over note ({e}); the folder is kept for a day");
+                }
+            }
+        }
     }
 
     /// Whether a clean exit removes the scratch stores this process made: a separate instance that did not hand a session
@@ -473,7 +526,7 @@ impl KeepSource {
 
     /// The opened files and folders saved sessions name.
     pub fn sources(&self) -> Option<Vec<PathBuf>> {
-        let mut all = self.read(false, |p| p.sources.into_iter().map(PathBuf::from).collect())?;
+        let mut all = self.read(false, named_sources)?;
         // A session file stays in `sessions/` after it is copied to `recovered/`: each source once.
         all.sort();
         all.dedup();
@@ -482,27 +535,34 @@ impl KeepSource {
 
     fn read(&self, adopted: bool, pick: impl Fn(ProjectFile) -> Vec<PathBuf>) -> Option<Vec<PathBuf>> {
         let mut out: Vec<PathBuf> = Vec::new();
-        if let Some(own) = &self.own {
-            for f in own.all_files() {
-                if let Ok(p) = ProjectFile::load(&f) {
-                    out.extend(pick(p));
+        // Own sessions and the sessions of every instance are read the same way: a file that cannot be read says nothing about
+        // what it names, so nothing is swept (a half-written file after a crash, a newer format, a sharing violation).
+        let sessions_of = |store: &SessionStore, whose: &str| -> Option<Vec<PathBuf>> {
+            let mut found = Vec::new();
+            for f in store
+                .all_files()
+                .inspect_err(|e| log::warn!("the sessions of {whose} cannot be listed ({e}); nothing is swept"))
+                .ok()?
+            {
+                match ProjectFile::load(&f) {
+                    Ok(p) => found.extend(pick(p)),
+                    // The session ended and took its file with it between the listing and the read.
+                    Err(_) if f.try_exists().is_ok_and(|there| !there) => {}
+                    Err(e) => {
+                        log::warn!("a session of {whose} cannot be read ({e:#}); nothing is swept");
+                        return None;
+                    }
                 }
             }
+            Some(found)
+        };
+        if let Some(own) = &self.own {
+            out.extend(sessions_of(own, "this instance")?);
         }
         if self.scope == InstanceScope::Main {
             let Some(data) = &self.data else { return Some(out) };
             for dir in instance_folders(data)? {
-                for f in SessionStore::new(dir.clone()).all_files() {
-                    match ProjectFile::load(&f) {
-                        Ok(p) => out.extend(pick(p)),
-                        // The instance ended and took its folder with it between the listing and the read.
-                        Err(_) if !f.exists() => {}
-                        Err(e) => {
-                            log::warn!("a session of another instance cannot be read ({e:#}); nothing is swept");
-                            return None;
-                        }
-                    }
-                }
+                out.extend(sessions_of(&SessionStore::new(dir.clone()), "another instance")?);
                 if adopted {
                     match std::fs::read_to_string(dir.join(ADOPTED_STORES)) {
                         Ok(text) => out.extend(text.lines().filter(|l| !l.is_empty()).map(PathBuf::from)),
@@ -517,6 +577,21 @@ impl KeepSource {
         }
         Some(out)
     }
+}
+
+/// The files and folders a session names: its sources, and the performance captures its profiling state has open (a capture is
+/// opened by path, like a source: `ui.profiling.captures`, `profile`, `heap` and `baseline`).
+fn named_sources(p: ProjectFile) -> Vec<PathBuf> {
+    let profiling = p.ui.get("profiling").cloned().unwrap_or(Value::Null);
+    let paths = |key: &str| -> Vec<PathBuf> {
+        match profiling.get(key) {
+            Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).map(PathBuf::from).collect(),
+            Some(Value::String(one)) => vec![PathBuf::from(one)],
+            _ => Vec::new(),
+        }
+    };
+    let captures: Vec<PathBuf> = ["captures", "profile", "heap", "baseline"].into_iter().flat_map(paths).collect();
+    p.sources.into_iter().map(PathBuf::from).chain(captures).collect()
 }
 
 /// The folders `instances/<pid>/` below `data`. A missing `instances` folder is no instance (the normal first start);
@@ -664,21 +739,32 @@ impl SessionStore {
         }
     }
 
-    /// Every session file there is (this run's and the recovered ones).
-    pub fn all_files(&self) -> Vec<PathBuf> {
-        [SESSIONS_DIR, RECOVERED_DIR]
-            .iter()
-            .flat_map(|folder| {
-                std::fs::read_dir(self.dir.join(folder))
-                    .map(|r| {
-                        r.flatten()
-                            .map(|e| e.path().join(SESSION_FILE))
-                            .filter(|f| f.is_file())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            })
-            .collect()
+    /// Every session file there is (this run's and the recovered ones). A folder that is not there has none; one that
+    /// cannot be listed is an error, never an empty list (the keep set of a sweep is built from it).
+    pub fn all_files(&self) -> std::io::Result<Vec<PathBuf>> {
+        let mut files = Vec::new();
+        for folder in [SESSIONS_DIR, RECOVERED_DIR] {
+            let entries = match std::fs::read_dir(self.dir.join(folder)) {
+                Ok(r) => r,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            for entry in entries {
+                let entry = entry?;
+                // The manifest and anything else that is not a window's folder holds no session.
+                if !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                let file = entry.path().join(SESSION_FILE);
+                match std::fs::metadata(&file) {
+                    Ok(m) if m.is_file() => files.push(file),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(files)
     }
 
     /// The previous run's sessions, `main` first.
@@ -793,12 +879,14 @@ pub fn exit_teardown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         }
     });
     if let Some(life) = app.try_state::<Lifecycle>() {
-        // Before the folder goes: a separate instance's own scratch stores (nothing reopens or sweeps them later).
+        // Before the folder goes: a separate instance's own scratch stores (nothing reopens or sweeps them later). Bounded
+        // like every step, and `end` runs whatever happened: a store left by a cut-off removal names no session once the
+        // folder is gone, and the main instance's next sweep removes it.
         if life.retires_own_stores() {
-            if let Some(s) = app.try_state::<crate::AppState>() {
-                let n = crate::engine::retire_own_stores(&s.store_root, std::process::id());
+            teardown_step("own stores", TEARDOWN_STEP_LIMIT, || {
+                let n = crate::engine::retire_made_stores();
                 log::info!(Stores = n as u64; "Teardown: scratch stores of this separate instance removed");
-            }
+            });
         }
         life.end();
         log::info!("Teardown: instance marker removed");
@@ -913,8 +1001,9 @@ pub async fn app_status(state: CurrentWindow, lifecycle: State<'_, Lifecycle>) -
 
 /// The relaunched process's command line, built here only (the webview sends no arguments): the flags,
 /// then `--` and the session file to reopen. The session must be an existing file (canonicalised, so
-/// absolute); anything else is left out, so no path can turn into a flag of the new process.
-pub(crate) fn relaunch_args(safe_mode: bool, session: Option<&Path>) -> Vec<std::ffi::OsString> {
+/// absolute); anything else is left out, so no path can turn into a flag of the new process. Private: every restart goes
+/// through [`restart_with`], which also hands the session over.
+fn relaunch_args(safe_mode: bool, session: Option<&Path>) -> Vec<std::ffi::OsString> {
     let mut args = Vec::new();
     if safe_mode {
         args.push(SAFE_MODE_FLAG.into());
@@ -951,20 +1040,53 @@ pub async fn restart_app<R: tauri::Runtime>(
 /// Starts a new Debrief process (optionally in safe mode, reopening `session`) and quits this one. Also used by
 /// the start-up watchdog's "Restart in Safe Mode" (`startup_watchdog`).
 pub(crate) fn relaunch<R: tauri::Runtime>(app: &tauri::AppHandle<R>, safe_mode: bool, session: Option<&Path>) -> anyhow::Result<()> {
+    restart_with(app, safe_mode, session, |exe, args| {
+        debrief_core::process::quiet_command(exe).args(args).spawn()?;
+        Ok(())
+    })
+}
+
+/// The one restart: builds the new process's arguments, hands the session over (a separate instance's folder and stores stay
+/// for the successor, written before the start), releases the single-instance lock, runs `launch` with the program and
+/// arguments, then quits this process. When the hand-over cannot be written nothing starts; when `launch` fails (the spawn,
+/// a declined administrator prompt) the hand-over is undone and this process goes on. `restart_app`, the start-up
+/// watchdog and `restart_elevated` all come through here: only this function can build the arguments ([`relaunch_args`]).
+pub(crate) fn restart_with<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    safe_mode: bool,
+    session: Option<&Path>,
+    launch: impl FnOnce(&Path, &[std::ffi::OsString]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    start_successor(app, safe_mode, session, launch)?;
+    crate::window_manager::quit(app);
+    Ok(())
+}
+
+/// [`restart_with`] up to the quit: the arguments, the hand-over, the lock, `launch`; undone when it cannot be done.
+pub(crate) fn start_successor<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    safe_mode: bool,
+    session: Option<&Path>,
+    launch: impl FnOnce(&Path, &[std::ffi::OsString]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     let args = relaunch_args(safe_mode, session);
     // The successor reads the session this process saved, and reopens the stores it names, after this process has ended.
-    if args.iter().any(|a| a == crate::instance::END_OF_FLAGS) {
-        if let Some(life) = tauri::Manager::try_state::<Lifecycle>(app) {
-            life.hand_over();
-        }
+    let life = tauri::Manager::try_state::<Lifecycle>(app);
+    let handing_over = args.iter().any(|a| a == crate::instance::END_OF_FLAGS);
+    if let (true, Some(life)) = (handing_over, &life) {
+        life.hand_over()
+            .map_err(|e| anyhow::anyhow!("the session could not be handed to the new process, so Debrief was not restarted ({e})"))?;
     }
-    let mut cmd = debrief_core::process::quiet_command(exe);
     // The new process must become the running instance, not hand over to this one.
     crate::instance::release(app);
-    cmd.args(&args).spawn()?;
-    log::info!(SafeMode = safe_mode, Reopen = args.len() > usize::from(safe_mode); "Restarting");
-    crate::window_manager::quit(app);
+    if let Err(e) = launch(&exe, &args) {
+        if let (true, Some(life)) = (handing_over, &life) {
+            life.cancel_hand_over();
+        }
+        return Err(e);
+    }
+    log::info!(SafeMode = safe_mode, Reopen = handing_over; "Restarting");
     Ok(())
 }
 
@@ -1722,7 +1844,7 @@ mod tests {
 
     /// The sources saved sessions name: this run's, the recovered ones, and nothing from a session file that is corrupt.
     #[test]
-    fn session_sources_come_from_saved_and_recovered_sessions_and_skip_a_corrupt_one() {
+    fn session_sources_come_from_saved_and_recovered_sessions_and_a_corrupt_one_stops_the_sweep() {
         let d = temp("session-sources");
         {
             let store = SessionStore::new(d.clone());
@@ -1739,6 +1861,10 @@ mod tests {
         let corrupt = d.join(SESSIONS_DIR).join("w-bad");
         std::fs::create_dir_all(&corrupt).unwrap();
         std::fs::write(corrupt.join(SESSION_FILE), "{ not json").unwrap();
+        // A session that cannot be read says nothing about what it names: the sources are not known (nothing is swept), and the
+        // way out for a file that stays corrupt is Settings ▸ Storage ▸ Sessions ▸ Clear.
+        assert_eq!(life.keep_source().sources(), None);
+        std::fs::remove_dir_all(&corrupt).unwrap();
         let mut got = life.session_sources();
         got.sort();
         let want: Vec<PathBuf> = ["/bundles/a/old.log", "/bundles/b/more.log", "/bundles/b/new.log"]
@@ -2044,5 +2170,183 @@ mod tests {
         );
         app2.state::<Lifecycle>().forget_session(MAIN);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    use tauri::Manager as _;
+
+    /// A separate instance of pid 20 in `d`, with a saved session for window `main`; the app has it managed.
+    fn separate_with_a_session(d: &Path) -> (tauri::App<tauri::test::MockRuntime>, PathBuf, PathBuf) {
+        let app = crate::test_support::test_app(None);
+        let life = Lifecycle::begin_with(Some(d.to_path_buf()), false, InstanceScope::Separate, 20, &|p| {
+            if p == 20 {
+                Look::Started(1_000)
+            } else {
+                Look::Gone
+            }
+        });
+        let session = life
+            .sessions
+            .as_ref()
+            .unwrap()
+            .save(
+                MAIN,
+                &ProjectFile {
+                    version: 1,
+                    name: "x".into(),
+                    profile: "name = 'x'".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let folder = d.join(INSTANCES_DIR).join("20");
+        app.manage(life);
+        (app, session, folder)
+    }
+
+    /// Finding 3: every restart (`restart_app`, the watchdog's, `restart_elevated`) goes through `start_successor`: the
+    /// hand-over is written before `launch`, kept when it starts, undone when it fails (the spawn, a declined prompt), and a
+    /// hand-over that cannot be written stops the restart before anything starts.
+    #[test]
+    fn a_restart_hands_the_session_over_before_the_launch_and_undoes_it_when_the_launch_fails() {
+        let d = temp("restart-hand-over");
+        let (app, session, folder) = separate_with_a_session(&d);
+        let life = app.state::<Lifecycle>();
+
+        let err = start_successor(app.handle(), false, Some(&session), |_, _| {
+            assert!(folder.join(HANDED_OVER).is_file(), "the hand-over is written before the start");
+            Err(anyhow::anyhow!("the administrator prompt was declined"))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("declined"), "{err}");
+        assert!(
+            !folder.join(HANDED_OVER).exists() && life.retires_own_stores(),
+            "a failed launch is undone"
+        );
+
+        let mut got = Vec::new();
+        start_successor(app.handle(), true, Some(&session), |_, args| {
+            got = args.to_vec();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(
+            folder.join(HANDED_OVER).is_file() && !life.retires_own_stores(),
+            "a started launch keeps the hand-over"
+        );
+
+        // No session to reopen: nothing is handed over.
+        life.cancel_hand_over();
+        start_successor(app.handle(), false, None, |_, args| {
+            assert!(args.is_empty());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!folder.join(HANDED_OVER).exists() && life.retires_own_stores());
+
+        // A hand-over that cannot be written: the launch never runs.
+        let outside = d.join("outside.debriefproj");
+        std::fs::copy(&session, &outside).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, b"in the way").unwrap();
+        let mut launched = false;
+        let r = start_successor(app.handle(), false, Some(&outside), |_, _| {
+            launched = true;
+            Ok(())
+        });
+        assert!(r.is_err() && !launched, "nothing starts when the session cannot be handed over");
+        std::fs::remove_file(&folder).ok();
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    /// Finding 3, the caller `restart_elevated` (the UAC prompt is declined off Windows by construction): it ends in an error
+    /// and the instance is as before, so its quit still removes the folder and the stores.
+    #[cfg(not(windows))]
+    #[test]
+    fn restart_as_administrator_that_does_not_start_leaves_no_hand_over() {
+        let d = temp("restart-elevated");
+        let app = crate::test_support::test_app_with_commands(None);
+        let life = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Separate, 21, &|_| Look::Gone);
+        life.sessions
+            .as_ref()
+            .unwrap()
+            .save(
+                MAIN,
+                &ProjectFile {
+                    version: 1,
+                    name: "x".into(),
+                    profile: "name = 'x'".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        app.manage(life);
+        let own = d.join(INSTANCES_DIR).join("21");
+        let err = crate::tools::tests::ipc(
+            &crate::test_support::window(&app, "main"),
+            "restart_elevated",
+            serde_json::json!({"reopenSession": true}),
+        )
+        .unwrap_err();
+        assert!(err["message"].as_str().unwrap().contains("only available on Windows"), "{err}");
+        assert!(!own.join(HANDED_OVER).exists(), "a restart that did not start left a hand-over");
+        assert!(app.state::<Lifecycle>().retires_own_stores());
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    /// Finding 3, the caller `restart_elevated`: a started elevated process gets the session handed over exactly as `restart_app`'s
+    /// successor does, so the multi-GB store is not retired under it.
+    #[test]
+    fn restart_as_administrator_hands_the_session_over_like_every_restart() {
+        let d = temp("restart-elevated-ok");
+        let (app, session, folder) = separate_with_a_session(&d);
+        let mut quit = false;
+        crate::system::restart_elevated_with(
+            app.handle(),
+            Some(&session),
+            |_, args| {
+                assert!(args.iter().any(|a| a == crate::instance::END_OF_FLAGS), "{args:?}");
+                assert!(
+                    folder.join(HANDED_OVER).is_file(),
+                    "the elevated process starts before the hand-over is written"
+                );
+                Ok(())
+            },
+            || quit = true,
+        )
+        .unwrap();
+        assert!(quit);
+        assert!(
+            !app.state::<Lifecycle>().retires_own_stores(),
+            "the exit would remove the store the elevated process reopens"
+        );
+        // A declined prompt: undone, and no quit.
+        app.state::<Lifecycle>().cancel_hand_over();
+        let mut quit = false;
+        let r = crate::system::restart_elevated_with(
+            app.handle(),
+            Some(&session),
+            |_, _| Err("the administrator prompt was declined".into()),
+            || quit = true,
+        );
+        assert!(r.is_err() && !quit && !folder.join(HANDED_OVER).exists());
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    /// Finding 7, M3: the exit of a separate instance removes the stores it made inside a bounded step, and ends its folder;
+    /// one that handed a session over keeps both.
+    #[test]
+    fn the_exit_of_a_separate_instance_removes_its_stores_and_its_folder() {
+        let d = temp("exit-retire");
+        let (app, _session, folder) = separate_with_a_session(&d);
+        let window = crate::test_support::main_window(&app);
+        let engine = &window.arc().engine;
+        let store = engine.store().unwrap().store_dir();
+        assert!(store.is_dir() && crate::engine::made_here(&store));
+        engine.shutdown(true);
+        exit_teardown(app.handle());
+        assert!(!store.exists(), "the exit left the store this instance made");
+        assert!(!folder.exists(), "the exit left the instance folder");
+        std::fs::remove_dir_all(d).ok();
     }
 }

@@ -6,7 +6,7 @@ const folder = (id: string, state: StoreFolder['state']): StoreFolder => ({ id, 
 describe('stores format', () => {
   it('labels every state in words', () => {
     expect(stateLabel('open')).toBe('Open');
-    expect(stateLabel('session')).toBe('Kept for session restore');
+    expect(stateLabel('session')).toBe('Kept: a session may reopen it');
     expect(stateLabel('running')).toBe('In use by another Debrief');
     expect(stateLabel('orphaned')).toBe('Orphaned');
   });

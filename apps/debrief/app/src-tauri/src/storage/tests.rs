@@ -13,7 +13,7 @@ fn log_folders(d: &std::path::Path) -> Folders {
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: None,
         main_instance: true,
-        kept_sources: Some(Vec::new()),
+        kept_sources: Some(plan::known(Vec::new())),
         previous_crash: false,
     }
 }
@@ -194,7 +194,7 @@ fn storage_clear_is_refused_in_a_separate_instance() {
     let d = TempDir::new("storage-clear-refusal");
     let separate = keep_of(&d.0, InstanceScope::Separate, 20);
     let refusal = stores_clear_refusal(Some(&separate)).expect("refused in a separate instance");
-    assert!(refusal.contains("start Debrief normally and clear there"), "{refusal}");
+    assert!(refusal.contains("start Debrief normally"), "{refusal}");
     assert!(stores_clear_refusal(None).is_some(), "no lifecycle: refused");
     assert!(stores_clear_refusal(Some(&keep_of(&d.0, InstanceScope::Main, 30))).is_none());
 }
@@ -202,7 +202,7 @@ fn storage_clear_is_refused_in_a_separate_instance() {
 fn bundle_folders(d: &std::path::Path, main_instance: bool, kept: Option<Vec<PathBuf>>) -> Folders {
     Folders {
         main_instance,
-        kept_sources: kept,
+        kept_sources: kept.map(plan::known),
         session_start: Some(SystemTime::now()),
         ..log_folders(d)
     }
@@ -216,7 +216,7 @@ fn clearing_bundles_is_refused_in_a_separate_instance() {
     let cats = plan::categories(&bundle_folders(&d.0, false, Some(Vec::new())));
     let c = cats.iter().find(|c| c.id == CategoryId::BundleExtracts).unwrap();
     let e = c.clearable.clone().unwrap_err();
-    assert!(e.contains("start Debrief normally and clear there"), "{e}");
+    assert!(e.contains("start Debrief normally"), "{e}");
 }
 
 /// In the main instance the extractions that any instance's saved session names stay, and an unknown keep set refuses.
@@ -245,4 +245,252 @@ fn clearing_bundles_in_main_keeps_what_any_instances_session_names() {
         .unwrap()
         .clearable
         .is_err());
+}
+
+// ---- the store folders' commands, through the IPC the UI uses (review findings 9 and 10: guard the call sites) ----
+
+/// An app with a lifecycle of `scope` managed; `data` first gets a main session naming the store folder `name` of the app's
+/// stores folder (a dead owner's), which exists with a file in it. Returns the app and the store folder.
+fn app_with_a_session_store(
+    data: &std::path::Path,
+    scope: crate::lifecycle::InstanceScope,
+    pid: u32,
+) -> (tauri::App<tauri::test::MockRuntime>, PathBuf) {
+    use crate::lifecycle::{Lifecycle, Look, SessionStore};
+    let app = test_app_with_commands(None);
+    let root = app.state::<crate::AppState>().store_root.clone();
+    let store = root.join("main-4294967294-1");
+    write(&store.join("data.duckdb"), 10);
+    let project = debrief_core::project::ProjectFile {
+        version: 1,
+        name: "x".into(),
+        profile: "name = 'x'".into(),
+        store: Some(store.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let table = |p: u32| if p == pid { Look::Started(1_000) } else { Look::Gone };
+    SessionStore::new(data.to_path_buf()).save("main", &project).unwrap();
+    // A separate instance reads only its own folder, so the session is saved there too when it is the asker.
+    if scope == crate::lifecycle::InstanceScope::Main {
+        app.manage(Lifecycle::begin_with(Some(data.to_path_buf()), false, scope, pid, &table));
+    } else {
+        let sep = Lifecycle::begin_with(Some(data.to_path_buf()), false, scope, pid, &table);
+        SessionStore::new(data.join("instances").join(pid.to_string()))
+            .save("main", &project)
+            .unwrap();
+        app.manage(sep);
+    }
+    (app, store)
+}
+
+fn state_of_store(listed: &serde_json::Value, store: &std::path::Path) -> String {
+    let name = store.file_name().unwrap().to_string_lossy().into_owned();
+    listed["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == name.as_str())
+        .map(|f| f["state"].as_str().unwrap().to_string())
+        .unwrap_or_default()
+}
+
+/// A store folder no session names, in a separate instance's stores list, is never called orphaned (it cannot read main's
+/// sessions): `storage_stores` asks the keep set of the main instance only (M4).
+#[test]
+fn a_separate_instance_calls_no_store_orphaned() {
+    use crate::lifecycle::InstanceScope;
+    let data = TempDir::new("storage-list-separate");
+    let (app, store) = app_with_a_session_store(&data.0, InstanceScope::Separate, 20);
+    // The separate instance's own session names a different store, so the dead owner's one names nothing it can read.
+    std::fs::remove_dir_all(data.0.join("instances").join("20").join("sessions")).unwrap();
+    let listed = ipc(&window(&app, "main"), "storage_stores", json!({})).unwrap();
+    assert_ne!(state_of_store(&listed, &store), "orphaned", "{listed}");
+}
+
+/// Control: the main instance names the same folder orphaned when no session names it, and keeps it when one does.
+#[test]
+fn the_main_instance_lists_a_store_a_session_names_as_kept_and_one_nobody_names_as_orphaned() {
+    use crate::lifecycle::InstanceScope;
+    let data = TempDir::new("storage-list-main");
+    let (app, store) = app_with_a_session_store(&data.0, InstanceScope::Main, 30);
+    let main = window(&app, "main");
+    assert_eq!(state_of_store(&ipc(&main, "storage_stores", json!({})).unwrap(), &store), "session");
+    let other = store.with_file_name("w-4294967294-2");
+    write(&other.join("data.duckdb"), 10);
+    assert_eq!(
+        state_of_store(&ipc(&main, "storage_stores", json!({})).unwrap(), &other),
+        "orphaned"
+    );
+}
+
+/// M8: a separate instance's clear is refused whole, with the way out; nothing is removed.
+#[test]
+fn a_separate_instance_cannot_clear_stores() {
+    use crate::lifecycle::InstanceScope;
+    let data = TempDir::new("storage-clear-separate");
+    let (app, store) = app_with_a_session_store(&data.0, InstanceScope::Separate, 20);
+    std::fs::remove_dir_all(data.0.join("instances").join("20").join("sessions")).unwrap();
+    let err = ipc(
+        &window(&app, "main"),
+        "storage_stores_clear",
+        json!({"ids": [store.file_name().unwrap().to_string_lossy()]}),
+    )
+    .unwrap_err();
+    assert!(err["message"].as_str().unwrap().contains("start Debrief normally"), "{err}");
+    assert!(store.is_dir(), "a separate instance's clear removed a store");
+}
+
+/// M9: the main instance's clear keeps the store a saved session names, and says why.
+#[test]
+fn the_main_instances_clear_keeps_the_store_a_session_names() {
+    use crate::lifecycle::InstanceScope;
+    let data = TempDir::new("storage-clear-main");
+    let (app, store) = app_with_a_session_store(&data.0, InstanceScope::Main, 30);
+    let id = store.file_name().unwrap().to_string_lossy().into_owned();
+    let done = ipc(&window(&app, "main"), "storage_stores_clear", json!({"ids": [id]})).unwrap();
+    assert!(store.is_dir(), "the clear removed a store a saved session names: {done}");
+    assert!(done["skipped"][0]["reason"].as_str().unwrap().contains("saved session"), "{done}");
+}
+
+/// M7: Settings ▸ Storage reads the sources of every instance's sessions, from the disk, in the main instance only.
+#[test]
+fn the_storage_folders_carry_the_sources_every_instances_sessions_name() {
+    use crate::lifecycle::{InstanceScope, Lifecycle, Look, SessionStore};
+    let data = TempDir::new("storage-folders-sources");
+    let app = test_app_with_commands(None);
+    let named = data.0.join("bundles").join("held").join("logs");
+    let project = debrief_core::project::ProjectFile {
+        version: 1,
+        name: "x".into(),
+        profile: "name = 'x'".into(),
+        sources: vec![named.to_string_lossy().into_owned()],
+        ..Default::default()
+    };
+    // A live separate instance's session, in its own folder.
+    SessionStore::new(data.0.join("instances").join("20"))
+        .save("main", &project)
+        .unwrap();
+    let table = |p: u32| if p == 20 || p == 30 { Look::Started(1_000) } else { Look::Gone };
+    app.manage(Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Main, 30, &table));
+    let read = folders(app.handle()).kept_sources.expect("the main instance reads them");
+    assert_eq!(read().unwrap(), vec![named]);
+}
+
+/// E5 and finding 10: the main instance's automatic clean-up keeps an aged store a live separate instance adopted, and one a
+/// session of the main instance names; an aged orphan goes (the control above).
+#[test]
+fn main_auto_clean_keeps_an_aged_store_a_live_separate_instance_adopted() {
+    use crate::lifecycle::InstanceScope;
+    let d = TempDir::new("storage-auto-adopted");
+    let (store, config) = old_store_and_policy(&d.0);
+    // A separate instance (pid 20, alive) adopted it; the dead owner's pid is in the name.
+    let separate = keep_of(&d.0, InstanceScope::Separate, 20);
+    separate.adopt_store(&store).unwrap();
+    let main = keep_of(&d.0, InstanceScope::Main, 30);
+    auto_clean_stores(Some(config), &d.0.join("stores"), &main);
+    assert!(store.is_dir(), "the automatic clean-up removed a store a live instance adopted");
+}
+
+/// A bundle extraction folder `name` with a file in it, last touched `age` ago.
+fn extraction(d: &std::path::Path, name: &str, age: Duration) -> PathBuf {
+    let dir = d.join("bundles").join(name);
+    write(&dir.join("logs").join("a.log"), 5);
+    let when = SystemTime::now() - age;
+    for p in [dir.join("logs").join("a.log"), dir.join("logs"), dir.clone()] {
+        crate::app_dirs::set_folder_mtime(&p, when).ok();
+    }
+    dir
+}
+
+fn bundle_category(f: &Folders) -> plan::Category {
+    plan::categories(f)
+        .into_iter()
+        .find(|c| c.id == CategoryId::BundleExtracts)
+        .unwrap()
+}
+
+/// Review finding 5, scenario A: an extraction a separate instance opened a moment ago, named by no session yet (the first
+/// autosave has not run), stays; an old one goes.
+#[test]
+fn an_extraction_touched_within_the_last_day_is_kept_though_no_session_names_it() {
+    let d = TempDir::new("storage-bundles-recent");
+    let (fresh, old) = (
+        extraction(&d.0, "fresh", Duration::from_secs(60)),
+        extraction(&d.0, "old", Duration::from_secs(3 * 86_400)),
+    );
+    let c = bundle_category(&Folders {
+        session_start: Some(SystemTime::now()),
+        ..bundle_folders(&d.0, true, Some(Vec::new()))
+    });
+    let r = plan::clear(&c, &AtomicBool::new(false), &mut || {});
+    assert!(fresh.is_dir(), "the clear removed an extraction opened a minute ago: {r:?}");
+    assert!(!old.exists());
+}
+
+/// Scenario B: the keep set is read again before each removal, so an extraction a session starts naming while a long clear
+/// runs stays; one that cannot be read at that moment stays too.
+#[test]
+fn a_session_saved_while_the_bundle_clear_runs_keeps_its_extraction() {
+    let d = TempDir::new("storage-bundles-during");
+    let held = extraction(&d.0, "held", Duration::from_secs(3 * 86_400));
+    let late = std::sync::Arc::new(AtomicBool::new(false));
+    let (flag, named) = (late.clone(), held.join("logs"));
+    let read: plan::KeptSources = std::sync::Arc::new(move || {
+        Some(if flag.load(Ordering::SeqCst) {
+            vec![named.clone()]
+        } else {
+            Vec::new()
+        })
+    });
+    let f = Folders {
+        session_start: Some(SystemTime::now()),
+        kept_sources: Some(read),
+        ..log_folders(&d.0)
+    };
+    let c = bundle_category(&f);
+    assert!(
+        c.items.iter().all(|i| i.protect.is_none()),
+        "premise: nothing names it when the list is made"
+    );
+    late.store(true, Ordering::SeqCst);
+    let r = plan::clear(&c, &AtomicBool::new(false), &mut || {});
+    assert!(held.is_dir(), "the clear used the keep set read before it started: {r:?}");
+
+    // Not known at the moment of the removal (the second read): kept.
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = reads.clone();
+    let once: plan::KeptSources = std::sync::Arc::new(move || (counter.fetch_add(1, Ordering::SeqCst) == 0).then(Vec::new));
+    let c = bundle_category(&Folders {
+        session_start: Some(SystemTime::now()),
+        kept_sources: Some(once),
+        ..log_folders(&d.0)
+    });
+    plan::clear(&c, &AtomicBool::new(false), &mut || {});
+    assert!(
+        held.is_dir(),
+        "a keep set that could not be read at the removal did not keep the extraction"
+    );
+}
+
+/// Finding 6 (without a wire change): a separate instance, whose keep set is not known, still tells a store another process
+/// is using from one it cannot judge, and its reasons name the way out.
+#[test]
+fn an_unknown_keep_set_still_reports_a_running_owner_and_names_the_way_out() {
+    let d = TempDir::new("stores-unknown-running");
+    write(&d.0.join("main-20-1").join("f"), 1);
+    write(&d.0.join("main-21-1").join("f"), 1);
+    let alive = |pid: u32| pid == 20;
+    let unknown = || None;
+    let n = stores::Needs {
+        root: &d.0,
+        open: &[],
+        kept: &unknown,
+        alive: &alive,
+    };
+    let l = stores::list(&n, &mut Budget::standard());
+    let of = |id: &str| l.folders.iter().find(|f| f.id == id).unwrap().state;
+    assert_eq!(of("main-20-1"), stores::StoreState::Running);
+    assert_eq!(of("main-21-1"), stores::StoreState::Session);
+    let r = stores::clear(&n, &["main-21-1".into()], &AtomicBool::new(false));
+    assert!(r.skipped[0].reason.contains("start Debrief normally"), "{r:?}");
 }

@@ -1,12 +1,12 @@
 //! Reproductions of live losses in Debrief's start-up and restart paths (ADR NEW-owned-records, revision 3, package P1; the
 //! first four are the tests of `test/live-loss-repros`, 789cc4a53, with the sweep call changed to the start-up function). Each test states what a live owner needs and fails today when the loss is real; a test that passes says the
-//! suspicion does not hold. Tests only: no product code is changed here. Time, ages and process tables are injected, nothing waits
+//! suspicion does not hold. The tests of the fixes that ADR work package made. Time, ages and process tables are injected, nothing waits
 //! (ER-12), every folder is a temp folder with invented data (ER-14).
 //!
 //! The process ids in a store's name are checked against the real process table by `sweep_scratch`, so the "dead" owner is a pid
 //! no OS hands out ([`DEAD`], the same one `engine::tests` uses).
 
-use crate::engine::{reopen_session_store, retire_own_stores, start_up_store_sweep, sweep_scratch, Engine, StoreKind};
+use crate::engine::{made_here, reopen_session_store, retire_made_stores, start_up_store_sweep, sweep_scratch, Engine, StoreKind};
 use crate::lifecycle::{InstanceScope, Lifecycle, Look, SessionStore};
 use crate::test_support::TempDir;
 use debrief_core::project::ProjectFile;
@@ -101,10 +101,14 @@ fn restart_in_safe_mode_with_a_session_keeps_the_store_that_session_reopens() {
     let store = crashed_store(&root); // the old process's store; it quit, so its pid is dead now
     let session = SessionStore::new(data.0.clone()).save("main", &session_naming(&store)).unwrap();
 
-    let args: Vec<String> = crate::lifecycle::relaunch_args(true, Some(&session))
-        .into_iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
+    // The arguments the one restart gives the new process (`start_successor`, which `restart_app` and `restart_elevated` use).
+    let app = crate::test_support::test_app(None);
+    let mut args: Vec<String> = Vec::new();
+    crate::lifecycle::start_successor(app.handle(), true, Some(&session), |_, a| {
+        args = a.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        Ok(())
+    })
+    .unwrap();
     let launch = crate::instance::parse_args(args, None);
     assert!(launch.safe_mode && launch.paths.len() == 1, "premise: {launch:?}");
     let reopened = ProjectFile::load(&launch.paths[0]).unwrap().store.map(PathBuf::from).unwrap();
@@ -151,7 +155,7 @@ fn a_separate_instance_never_deletes_a_store_it_reopened() {
     let keep = separate.keep_source();
     let engine = Engine::new(crate::engine::local::host(), root.clone(), "main", profile.clone());
 
-    reopen_session_store(&engine, Some(&keep), &dir, 20).expect("reopens main's store");
+    reopen_session_store(&engine, Some(&keep), &dir).expect("reopens main's store");
     let other = crate::engine::local::host().create(&data.0.join("project"), &profile).unwrap();
     engine.replace(other, StoreKind::Project);
     assert!(
@@ -159,7 +163,7 @@ fn a_separate_instance_never_deletes_a_store_it_reopened() {
         "opening another project deleted the store the separate instance reopened"
     );
 
-    reopen_session_store(&engine, Some(&keep), &dir, 20).expect("reopens it again");
+    reopen_session_store(&engine, Some(&keep), &dir).expect("reopens it again");
     engine.shutdown(false);
     assert!(dir.is_dir(), "closing the window deleted the store the separate instance reopened");
 }
@@ -175,15 +179,68 @@ fn the_main_instance_and_the_owner_still_delete_their_scratch_store() {
     drop(crate::engine::local::host().create(&recovered, &profile).unwrap());
     let main = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Main, 30, &only(30, 3_000));
     let engine = Engine::new(crate::engine::local::host(), root.clone(), "main", profile.clone());
-    reopen_session_store(&engine, Some(&main.keep_source()), &recovered, 30).unwrap();
+    reopen_session_store(&engine, Some(&main.keep_source()), &recovered).unwrap();
     assert_eq!(engine.kind(), Some(StoreKind::Scratch));
 
-    let own = root.join("main-20-1");
-    drop(crate::engine::local::host().create(&own, &profile).unwrap());
+    // A separate instance's own store: made by its engine, so it is scratch for it.
     let separate = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Separate, 20, &only(20, 2_000));
     let engine = Engine::new(crate::engine::local::host(), root, "main", profile);
-    reopen_session_store(&engine, Some(&separate.keep_source()), &own, 20).unwrap();
+    let own = engine.store().unwrap().store_dir();
+    engine.shutdown(true);
+    assert!(made_here(&own));
+    reopen_session_store(&engine, Some(&separate.keep_source()), &own).unwrap();
     assert_eq!(engine.kind(), Some(StoreKind::Scratch), "made by this process");
+}
+
+/// Finding 2 (review of the sweep branch): a pid in a folder's name is not ownership. The crashed main instance's store carries
+/// the pid this separate instance got (a reused pid): it is not this process's, so it is opened as a project, adopted, and
+/// neither `retire` nor the clean exit deletes it.
+#[test]
+fn a_store_with_this_processs_pid_in_its_name_that_it_did_not_make_is_not_its_own() {
+    let data = TempDir::new("loss-reused-pid");
+    let root = data.0.join("stores");
+    let profile = debrief_core::Profile::default_profile();
+    let crashed = root.join(format!("main-{}-1", std::process::id()));
+    drop(crate::engine::local::host().create(&crashed, &profile).unwrap());
+    let separate = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Separate, 20, &only(20, 2_000));
+    let engine = Engine::new(crate::engine::local::host(), root.clone(), "main", profile.clone());
+    assert!(!made_here(&crashed));
+
+    reopen_session_store(&engine, Some(&separate.keep_source()), &crashed).unwrap();
+    assert_eq!(engine.kind(), Some(StoreKind::Project), "not made here: never scratch");
+    let other = crate::engine::local::host().create(&data.0.join("project"), &profile).unwrap();
+    engine.replace(other, StoreKind::Project);
+    assert!(crashed.is_dir(), "replacing the store deleted a folder this process did not make");
+
+    // A new store never takes the name of a folder that exists, and the clean exit removes only what was made here.
+    let fresh = Engine::new(crate::engine::local::host(), root, "main", profile);
+    let made = fresh.store().unwrap().store_dir();
+    assert_ne!(made, crashed);
+    assert!(made_here(&made));
+    fresh.shutdown(true);
+    assert_eq!(retire_made_stores(), 1);
+    assert!(!made.exists() && crashed.is_dir(), "the exit removed {}", crashed.display());
+}
+
+/// Finding 8: another spelling of the stores folder (a link) is the same place: a separate instance that reopens a store through
+/// it adopts it just the same.
+#[cfg(unix)]
+#[test]
+fn a_store_reached_through_a_link_is_adopted_all_the_same() {
+    let data = TempDir::new("loss-linked-root");
+    let root = data.0.join("stores");
+    let profile = debrief_core::Profile::default_profile();
+    let dir = root.join(format!("main-{DEAD}-1"));
+    drop(crate::engine::local::host().create(&dir, &profile).unwrap());
+    let link = data.0.join("linked");
+    std::os::unix::fs::symlink(&data.0, &link).unwrap();
+    let separate = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Separate, 20, &only(20, 2_000));
+    let engine = Engine::new(crate::engine::local::host(), root, "main", profile);
+    let through = link.join("stores").join(format!("main-{DEAD}-1"));
+    reopen_session_store(&engine, Some(&separate.keep_source()), &through).unwrap();
+    let adopted = std::fs::read_to_string(data.0.join("instances").join("20").join("adopted-stores")).unwrap();
+    assert!(adopted.contains(&*through.to_string_lossy()), "{adopted}");
+    assert_eq!(engine.kind(), Some(StoreKind::Project));
 }
 
 /// A store host that checks, when the store is opened, that the adoption is already on disk.
@@ -229,7 +286,7 @@ fn the_adoption_is_on_disk_when_reopen_is_called() {
         on_disk_at_open: false.into(),
     });
     let engine = Engine::new(host.clone(), root, "main", profile);
-    reopen_session_store(&engine, Some(&separate.keep_source()), &dir, 20).unwrap();
+    reopen_session_store(&engine, Some(&separate.keep_source()), &dir).unwrap();
     assert!(
         host.on_disk_at_open.load(std::sync::atomic::Ordering::SeqCst),
         "the store was opened before its adoption was written"
@@ -249,7 +306,7 @@ fn a_failed_adoption_write_imports() {
     std::fs::remove_dir_all(data.0.join("instances").join("20")).unwrap();
     std::fs::write(data.0.join("instances").join("20"), b"in the way").unwrap();
     let engine = Engine::new(crate::engine::local::host(), root, "main", profile);
-    let r = reopen_session_store(&engine, Some(&separate.keep_source()), &dir, 20);
+    let r = reopen_session_store(&engine, Some(&separate.keep_source()), &dir);
     assert!(
         r.is_err() && engine.opened().is_none(),
         "the store was opened without its adoption on disk"
@@ -339,16 +396,18 @@ fn a_store_of_this_process_stays_whatever_the_process_table_says() {
 fn a_clean_exit_of_a_separate_instance_retires_its_own_scratch_stores_unless_it_handed_a_session_over() {
     let data = TempDir::new("loss-retire-own");
     let root = data.0.join("stores");
-    let (own, other) = (root.join("main-20-1"), root.join("main-21-1"));
-    for d in [&own, &other] {
-        std::fs::create_dir_all(d).unwrap();
-    }
+    let other = root.join("main-21-1");
+    std::fs::create_dir_all(&other).unwrap();
+    let profile = debrief_core::Profile::default_profile();
+    let engine = Engine::new(crate::engine::local::host(), root, "main", profile);
+    let own = engine.store().unwrap().store_dir();
+    engine.shutdown(true);
     let separate = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Separate, 20, &only(20, 2_000));
     assert!(separate.retires_own_stores());
-    assert_eq!(retire_own_stores(&root, 20), 1);
-    assert!(!own.exists() && other.is_dir(), "only the stores of the exiting process go");
+    assert_eq!(retire_made_stores(), 1);
+    assert!(!own.exists() && other.is_dir(), "only the stores this process made go");
 
-    separate.hand_over();
+    separate.hand_over().unwrap();
     assert!(
         !separate.retires_own_stores(),
         "a restart with a session keeps the stores it reopens"
@@ -370,7 +429,7 @@ fn a_restart_with_a_session_from_a_separate_instance_leaves_the_session_for_the_
     let session = SessionStore::new(data.0.join("instances").join("20"))
         .save("main", &session_naming(&store))
         .unwrap();
-    old.hand_over();
+    old.hand_over().unwrap();
     old.end();
     assert!(
         session.is_file(),
@@ -383,4 +442,151 @@ fn a_restart_with_a_session_from_a_separate_instance_leaves_the_session_for_the_
     assert!(own.is_dir());
     plain.end();
     assert!(!own.exists());
+}
+
+/// Finding 1 (review of the sweep branch): the successor of a restart starts after the old process ended, so the old process's
+/// pid is gone at its `begin` (which prunes) and, as main, at its sweep. The session, and the store it names, stay, whichever
+/// scope the successor has and whichever start comes between.
+#[test]
+fn the_successor_of_a_restart_keeps_the_handed_over_session_and_its_store_in_both_scopes() {
+    for (scope, pid) in [(InstanceScope::Main, 30), (InstanceScope::Separate, 31)] {
+        let data = TempDir::new("loss-successor");
+        let root = data.0.join("stores");
+        let store = crashed_store(&root);
+        let old = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Separate, 20, &only(20, 2_000));
+        let session = SessionStore::new(data.0.join("instances").join("20"))
+            .save("main", &session_naming(&store))
+            .unwrap();
+        old.hand_over().unwrap();
+        old.end();
+
+        // Pid 20 is gone now. A third start comes in between, then the successor.
+        let third = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Main, 40, &only(40, 2_500));
+        start_up_store_sweep(&third.keep_source(), &root, None);
+        let successor = Lifecycle::begin_with(Some(data.0.clone()), false, scope, pid, &only(pid, 3_000));
+        start_up_store_sweep(&successor.keep_source(), &root, None);
+        assert!(
+            session.is_file(),
+            "{scope:?}: a start removed the session the successor was started to open"
+        );
+        assert!(store.is_dir(), "{scope:?}: a sweep removed the store that session names");
+    }
+}
+
+/// The hand-over is bounded: the clock is passed in, a folder handed over more than a day before goes, a younger one stays,
+/// a stamp that is garbled or far in the future holds nothing.
+#[test]
+fn a_hand_over_holds_the_folder_for_a_day_only() {
+    use std::time::{Duration, SystemTime};
+    let data = TempDir::new("loss-hand-over-age");
+    let old = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Separate, 20, &only(20, 2_000));
+    old.hand_over().unwrap();
+    old.end();
+    let folder = data.0.join("instances").join("20");
+    let gone = |_: u32| Look::Gone;
+    let now = SystemTime::now();
+    assert_eq!(
+        crate::lifecycle::prune_instances_at(&data.0, 99, &gone, now + Duration::from_secs(23 * 3600)),
+        0
+    );
+    assert!(folder.is_dir(), "kept inside the bound");
+    assert_eq!(
+        crate::lifecycle::prune_instances_at(&data.0, 99, &gone, now + Duration::from_secs(25 * 3600)),
+        1
+    );
+    assert!(!folder.exists(), "pruned after the bound");
+
+    for stamp in ["not a number", "99999999999999999"] {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("handed-over"), stamp).unwrap();
+        assert_eq!(crate::lifecycle::prune_instances_at(&data.0, 99, &gone, now), 1, "{stamp}");
+    }
+}
+
+/// A failed hand-over write stops the restart (`Err`), and cancelling one puts the instance back as it was.
+#[test]
+fn a_hand_over_that_cannot_be_written_is_an_error_and_a_cancelled_one_is_undone() {
+    let data = TempDir::new("loss-hand-over-write");
+    let separate = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Separate, 20, &only(20, 2_000));
+    let folder = data.0.join("instances").join("20");
+    separate.hand_over().unwrap();
+    assert!(folder.join("handed-over").is_file() && !separate.retires_own_stores());
+    separate.cancel_hand_over();
+    assert!(
+        !folder.join("handed-over").exists() && separate.retires_own_stores(),
+        "cancel restores the exit"
+    );
+    separate.end();
+    assert!(!folder.exists(), "after a cancel the quit removes the folder as usual");
+
+    let blocked = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Separate, 21, &only(21, 2_100));
+    std::fs::remove_dir_all(data.0.join("instances").join("21")).unwrap();
+    std::fs::write(data.0.join("instances").join("21"), b"in the way").unwrap();
+    assert!(blocked.hand_over().is_err());
+    assert!(blocked.retires_own_stores(), "a failed hand-over leaves the flag unset");
+}
+
+/// The sweep's alive check: a store of a live other instance stays, one of a dead owner goes.
+#[test]
+fn the_sweep_keeps_the_stores_of_a_live_other_instance() {
+    let data = TempDir::new("loss-sweep-alive");
+    let root = data.0.join("stores");
+    let (live, dead) = (root.join("main-20-1"), root.join("main-21-1"));
+    for d in [&live, &dead] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    sweep_scratch(&root, &|| Some(Vec::new()), 99, &|pid| pid == 20);
+    assert!(live.is_dir(), "the sweep removed the store of a live instance");
+    assert!(!dead.exists());
+}
+
+/// Finding 4: a half-written session of the main instance's own (a crash during an autosave) is not "names nothing": the keep
+/// set is not known, and the sweep removes nothing. The same for a sessions folder that cannot be listed.
+#[test]
+fn an_own_session_that_cannot_be_read_stops_the_sweep() {
+    let data = TempDir::new("loss-own-unreadable");
+    let root = data.0.join("stores");
+    let store = crashed_store(&root);
+    let session = SessionStore::new(data.0.clone()).save("main", &session_naming(&store)).unwrap();
+    std::fs::write(&session, b"{ \"version\": 1, \"na").unwrap();
+    let main = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Main, 30, &only(30, 3_000));
+    assert_eq!(main.keep_source().stores(), None);
+    start_up_store_sweep(&main.keep_source(), &root, None);
+    assert!(store.is_dir(), "main swept the store after exactly the crash recovery is for");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_own_sessions_folder_that_cannot_be_listed_is_not_known() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = TempDir::new("loss-own-unlistable");
+    let main = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Main, 30, &only(30, 3_000));
+    let sessions = data.0.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let listable = std::fs::read_dir(&sessions).is_ok(); // true when running as root
+    let stores = main.keep_source().stores();
+    std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !listable {
+        assert_eq!(stores, None, "an unlistable sessions folder read as an empty keep set");
+    }
+}
+
+/// A session without its `session.json` folder entry or a missing folder is empty, not an error.
+#[test]
+fn missing_session_folders_are_an_empty_listing() {
+    let data = TempDir::new("loss-no-sessions");
+    assert!(SessionStore::new(data.0.join("nothing")).all_files().unwrap().is_empty());
+}
+
+/// Review finding 5: a performance capture a session has open is named by it like a source.
+#[test]
+fn a_session_names_the_captures_its_profiling_state_has_open() {
+    let data = TempDir::new("loss-captures");
+    let capture = data.0.join("bundles").join("held").join("trace.json");
+    let mut project = session_naming(&data.0.join("stores").join("x"));
+    project.ui = serde_json::json!({"profiling": {"captures": [capture], "profile": capture}});
+    SessionStore::new(data.0.clone()).save("main", &project).unwrap();
+    let main = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Main, 30, &only(30, 3_000));
+    assert_eq!(main.keep_source().sources().unwrap(), vec![capture]);
 }

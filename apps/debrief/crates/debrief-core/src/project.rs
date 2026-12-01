@@ -60,7 +60,9 @@ impl ProjectFile {
         stored.removed = self.removed.iter().map(|p| relativize(&base, p)).collect();
         stored.clock = self.clock.map_keys(|p| relativize(&base, p));
         let json = serde_json::to_string_pretty(&stored)?;
-        std::fs::write(path, json).with_context(|| format!("cannot write {}", path.display()))
+        // Atomic (the shared writer): a crash during an autosave leaves the old file, never half of the new one, so a session
+        // that names a store is never unreadable for it.
+        paddock_env::write_atomic(path, json.as_bytes(), false).with_context(|| format!("cannot write {}", path.display()))
     }
 
     /// Reads a project and resolves its paths against the project's folder.
@@ -143,6 +145,36 @@ fn normalize(p: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A save replaces the file whole or not at all (review finding 4): in a folder where no new file can be made, a save that
+    /// wrote in place would succeed and could be cut off half way; the atomic one fails and the old session stays readable.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_that_cannot_replace_the_file_leaves_the_old_one_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.debriefproj");
+        ProjectFile {
+            version: 1,
+            name: "old".into(),
+            ..Default::default()
+        }
+        .save(&file)
+        .unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let can_make_files = std::fs::File::create(dir.path().join("probe")).is_ok(); // true as root
+        let saved = ProjectFile {
+            version: 1,
+            name: "new".into(),
+            ..Default::default()
+        }
+        .save(&file);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !can_make_files {
+            assert!(saved.is_err(), "the save wrote in place");
+            assert_eq!(ProjectFile::load(&file).unwrap().name, "old");
+        }
+    }
 
     #[test]
     fn round_trips_with_relative_paths() {

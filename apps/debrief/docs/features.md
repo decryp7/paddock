@@ -732,7 +732,11 @@ their pure logic but have not been checked on every desktop environment.
 - **Project stores.** Under the categories, Settings ▸ Storage lists the store folders on disk with size, last use
   and state (open, kept for session restore, in use by another Debrief, orphaned). Only orphaned stores can be cleaned up,
   after a confirmation, and an open store never; an optional automatic clean-up removes orphaned stores unused for N
-  days (off by default).
+  days (off by default). Only the main Debrief (not a `--new-instance` or safe-mode window) sweeps, cleans up and clears:
+  it keeps every store and extracted bundle that a saved session of any instance names, and whatever a separate instance
+  reopened (its `adopted-stores`). A separate window lists stores as kept, because it cannot read the main one's sessions;
+  to clear them, close it, start Debrief normally (unset `DEBRIEF_SAFE_MODE`) and clear there. When a session file cannot
+  be read (a half-written one after a crash) nothing is swept; Settings ▸ Storage ▸ Sessions ▸ Clear is the way out.
 - **Language.** All UI text is marked for translation and extracted to an XLF file; a generated
   pseudo-locale checks for hard-coded text and overflow. Settings ▸ General ▸ Language offers system
   default, English and the pseudo-locale (used after a restart); only English ships today. Log text and
@@ -792,8 +796,10 @@ sub-tracks below the lane's markers, so none hides another; the lane grows by on
 - **Crash detection that is not fooled.** A running marker records the process id and its start
   time; a marker left behind is reported as a crash only when that process is gone (a reused PID is
   recognised by its different start time). Separate instances (`--new-instance`, safe mode) keep
-  their marker and sessions in `<data>/instances/<pid>/`, removed on a clean exit; folders of dead
-  processes are pruned at the next start.
+  their marker and sessions in `<data>/instances/<pid>/`, removed on a clean exit together with the scratch stores
+  that process made (a set kept in memory, never read from a folder's name); folders of dead processes are pruned at the
+  next start. A restart that reopens a session from a separate instance writes `handed-over` in its folder first, so
+  the successor finds the session and its store whichever start comes first; the folder is pruned after a day.
 - **Plugin containment.** Plugin code runs inside guarded adapters: panics become errors attributed
   to the plugin, and repeat offenders are quarantined. Every call has a time budget; a watchdog marks
   a plugin that overruns it as *hung* and its further calls fail fast. A plugin whose required

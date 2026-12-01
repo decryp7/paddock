@@ -228,6 +228,16 @@ pub(crate) struct Engine {
 /// Scratch folders made by this process (unique per window and store).
 static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(1);
 
+/// The scratch folders this process made ([`Engine::scratch_dir`], the one place that makes them). What a process may delete
+/// as its own is decided by this set, never by the pid in a folder's name: a pid is reused, so a crashed process's folder can
+/// carry the name of a live one.
+static MADE: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether this process made the scratch folder `dir`.
+pub(crate) fn made_here(dir: &Path) -> bool {
+    crate::sync::lock(&MADE).contains(dir)
+}
+
 impl Engine {
     pub(crate) fn new(host: Arc<dyn StoreHost>, root: PathBuf, label: &str, profile: Profile) -> Engine {
         Engine {
@@ -332,9 +342,18 @@ impl Engine {
         crate::sync::read(&self.current).as_ref().map(|c| c.kind.clone())
     }
 
+    /// A new folder name under the stores folder, recorded as made by this process ([`made_here`]). A name that exists is
+    /// skipped: it may be the crashed main instance's store (a reused pid), which nothing here may replace.
     fn scratch_dir(&self) -> PathBuf {
-        let n = NEXT_SCRATCH.fetch_add(1, Ordering::SeqCst);
-        self.root.join(format!("{}-{}-{n}", self.label, std::process::id()))
+        loop {
+            let n = NEXT_SCRATCH.fetch_add(1, Ordering::SeqCst);
+            let dir = self.root.join(format!("{}-{}-{n}", self.label, std::process::id()));
+            if dir.try_exists().unwrap_or(true) {
+                continue;
+            }
+            crate::sync::lock(&MADE).insert(dir.clone());
+            return dir;
+        }
     }
 
     /// Where an opened `.debriefz` project is extracted (a new folder under the stores folder).
@@ -472,44 +491,44 @@ pub(crate) fn start_up_store_sweep(keep: &crate::lifecycle::KeepSource, root: &P
     crate::storage::auto_clean_stores(config, root, keep);
 }
 
-/// Removes the scratch stores this process made (`own_pid` in the name): the clean exit of a separate instance, which no
-/// session reopens and no sweep reaches. A folder a busy file system keeps stays for the main instance's next sweep.
-pub(crate) fn retire_own_stores(root: &Path, own_pid: u32) -> usize {
-    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+/// Removes the scratch stores this process made ([`made_here`]): the clean exit of a separate instance, which no session
+/// reopens and no sweep reaches. A folder a busy file system keeps (or a cut-off removal leaves) names no session once the
+/// instance folder is gone, so the main instance's next sweep removes it. Called inside a bounded teardown step.
+pub(crate) fn retire_made_stores() -> usize {
+    let made: Vec<PathBuf> = crate::sync::lock(&MADE).iter().cloned().collect();
     let mut removed = 0;
-    for e in entries.flatten() {
-        let path = e.path();
-        if path.is_dir() && scratch_pid(&path) == Some(own_pid) {
-            match std::fs::remove_dir_all(&path) {
-                Ok(()) => removed += 1,
-                Err(e) => log::debug!("an own scratch store is not removed yet ({e}); the main instance sweeps it later"),
-            }
+    for path in made {
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log::debug!("an own scratch store is not removed yet ({e}); the main instance sweeps it later"),
         }
     }
     removed
 }
 
-/// Opens the store `dir` of a restored or opened session as the window's store. A store below the scratch folder belongs to
-/// a scratch folder of this process only when this process made it, or when this is the main instance (which sweeps and
-/// answers for every one of them). A separate instance that reopens another process's store (main's recovered one) must
-/// never delete it, so it opens it as a project, and first records it in its `adopted-stores` so the main instance's
-/// sweep keeps it while this instance lives. When the record cannot be written the store is not opened (`Err`): the
-/// caller imports the session's files instead.
-pub(crate) fn reopen_session_store(
-    engine: &Engine,
-    keep: Option<&crate::lifecycle::KeepSource>,
-    dir: &Path,
-    own_pid: u32,
-) -> CmdResult<SharedStore> {
-    let below = dir.starts_with(engine.scratch_root());
+/// Whether `dir` is below `root`, by canonical paths (a link or another spelling of the data folder is the same place);
+/// `None` when either cannot be resolved.
+fn is_below(dir: &Path, root: &Path) -> Option<bool> {
+    Some(std::fs::canonicalize(dir).ok()?.starts_with(std::fs::canonicalize(root).ok()?))
+}
+
+/// Opens the store `dir` of a restored or opened session as the window's store. A store below the scratch folder is a
+/// scratch folder of this process only when this process made it ([`made_here`]), or when this is the main instance (which
+/// sweeps and answers for every one of them). A separate instance that reopens another process's store (main's recovered
+/// one) must never delete it, so it opens it as a project, and first records it in its `adopted-stores` so the main
+/// instance's sweep keeps it while this instance lives; when the place cannot be told (`is_below` is `None`) it is recorded
+/// too. When the record cannot be written the store is not opened (`Err`): the caller imports the session's files instead.
+pub(crate) fn reopen_session_store(engine: &Engine, keep: Option<&crate::lifecycle::KeepSource>, dir: &Path) -> CmdResult<SharedStore> {
+    let below = is_below(dir, engine.scratch_root());
     let separate = keep.is_some_and(|k| !k.is_main());
-    let made_here = scratch_pid(dir) == Some(own_pid);
-    let kind = if below && (!separate || made_here) {
+    let mine = made_here(dir);
+    let kind = if mine || (!separate && below == Some(true)) {
         StoreKind::Scratch
     } else {
         StoreKind::Project
     };
-    if below && separate && !made_here {
+    if separate && !mine && below != Some(false) {
         if let Some(keep) = keep {
             keep.adopt_store(dir)
                 .map_err(|e| CmdError::new(ErrorCode::Io, format!("the store could not be recorded as in use ({e})")))?;

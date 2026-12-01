@@ -6,7 +6,7 @@ export function stateLabel(state: StoreFolderState): string {
     case 'open':
       return $localize`:Store state@@settings.storage.stores.state.open:Open`;
     case 'session':
-      return $localize`:Store state@@settings.storage.stores.state.session:Kept for session restore`;
+      return $localize`:Store state@@settings.storage.stores.state.session:Kept: a session may reopen it`;
     case 'running':
       return $localize`:Store state@@settings.storage.stores.state.running:In use by another Debrief`;
     case 'orphaned':
@@ -20,7 +20,7 @@ export function notSelectableReason(state: StoreFolderState): string | null {
     case 'open':
       return $localize`:@@settings.storage.stores.why.open:A window has this store open.`;
     case 'session':
-      return $localize`:@@settings.storage.stores.why.session:An autosaved session reopens this store; it is kept so the session can be restored.`;
+      return $localize`:@@settings.storage.stores.why.session:A saved session reopens this store (restore or discard it first), or this window cannot tell which stores sessions reopen. Only the main Debrief can clear stores: close this window, start Debrief normally (not in safe mode, not with --new-instance) and clear them there.`;
     case 'running':
       return $localize`:@@settings.storage.stores.why.running:Another Debrief is using this store.`;
     case 'orphaned':

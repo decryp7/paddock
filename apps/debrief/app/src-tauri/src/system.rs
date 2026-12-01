@@ -120,7 +120,7 @@ pub(crate) fn process_elevated() -> bool {
 
 /// Relaunches Debrief as administrator (Windows UAC prompt), reopening the calling window's autosaved session
 /// when `reopen_session`, and exits this instance. Elsewhere: an error. The command line is built in Rust
-/// ([`crate::lifecycle::relaunch_args`]): nothing the webview sends reaches the elevated process.
+/// ([`crate::lifecycle::start_successor`]): nothing the webview sends reaches the elevated process.
 #[tauri::command]
 pub async fn restart_elevated<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -128,14 +128,24 @@ pub async fn restart_elevated<R: tauri::Runtime>(
     lifecycle: State<'_, crate::lifecycle::Lifecycle>,
     reopen_session: bool,
 ) -> CmdResult<()> {
-    let exe = std::env::current_exe().map_err(err)?;
     let session = crate::lifecycle::session_to_reopen(&state, &lifecycle, reopen_session);
-    let args = crate::lifecycle::relaunch_args(false, session.as_deref());
-    // The elevated process must become the running instance, not hand over to this one.
-    crate::instance::release(&app);
-    relaunch_elevated(&exe, &args)?;
-    log::info!(Reopen = !args.is_empty(); "Restarting as administrator");
-    crate::window_manager::quit(&app);
+    restart_elevated_with(&app, session.as_deref(), relaunch_elevated, || crate::window_manager::quit(&app))
+}
+
+/// The body of [`restart_elevated`] with the launch and the quit passed in: the one restart ([`crate::lifecycle::start_successor`]:
+/// arguments, hand-over, the lock), where a declined prompt undoes the hand-over and this instance goes on.
+pub(crate) fn restart_elevated_with<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    session: Option<&Path>,
+    launch: impl FnOnce(&Path, &[std::ffi::OsString]) -> CmdResult<()>,
+    quit: impl FnOnce(),
+) -> CmdResult<()> {
+    crate::lifecycle::start_successor(app, false, session, |exe, args| {
+        launch(exe, args).map_err(|e| anyhow::anyhow!("{e}"))
+    })
+    .map_err(err)?;
+    log::info!("Restarting as administrator");
+    quit();
     Ok(())
 }
 
