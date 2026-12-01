@@ -139,7 +139,7 @@ mod windows {
         SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     };
     use windows_sys::Win32::System::Pipes::{
-        CreateNamedPipeW, GetNamedPipeHandleState, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+        CreateNamedPipeW, GetNamedPipeHandleStateW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
         PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
 
@@ -209,7 +209,7 @@ mod windows {
         let mut current = 0u32;
         // SAFETY: a valid pipe server handle; only the current-instances out parameter is asked for.
         let ok = unsafe {
-            GetNamedPipeHandleState(
+            GetNamedPipeHandleStateW(
                 h.as_raw_handle(),
                 null_mut(),
                 &mut current,

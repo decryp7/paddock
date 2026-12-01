@@ -48,7 +48,7 @@ pub struct PipeName {
     name: String,
     access: Access,
     /// The first instance, disconnected: it takes no client and keeps the name.
-    anchor: OwnedHandle,
+    _anchor: OwnedHandle,
 }
 
 impl PipeName {
@@ -61,7 +61,7 @@ impl PipeName {
         Ok(PipeName {
             name: name.to_string(),
             access: access.clone(),
-            anchor,
+            _anchor: anchor,
         })
     }
 
