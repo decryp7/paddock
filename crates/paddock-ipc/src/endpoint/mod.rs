@@ -30,11 +30,15 @@ mod unix_peer;
 #[cfg(unix)]
 use unix as sys;
 #[cfg(windows)]
+mod pipe_name;
+#[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 mod windows_peer;
 #[cfg(windows)]
 use self::windows as sys;
+#[cfg(windows)]
+pub use pipe_name::PipeName;
 
 /// Who may open an endpoint: the file mode of a Unix socket, the access list (SDDL) of a Windows pipe. Each OS reads its
 /// own half.

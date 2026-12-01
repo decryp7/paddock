@@ -46,7 +46,7 @@ consumers = "the Unix socket under every paddock-ipc Listener"
 
 [[endpoint]]
 id = "ipc-host"
-file = "crates/paddock-ipc/src/endpoint/windows.rs"
+file = "crates/paddock-ipc/src/endpoint/pipe_name.rs"
 calls = ["CreateNamedPipeW"]
 sites = 1
 ending_test = "crates/paddock-ipc/tests/it/endings.rs::ipc_host_ends_every_connection_right_or_is_in_the_ratchet"
