@@ -38,6 +38,19 @@ use std::io::{Read, Write};
 /// 5: `StopProcess.started_at` is required (a stop names the process by pid and start time, never by pid alone), and the
 /// start times of the process list are the exact milliseconds the service read, not whole seconds.
 pub const PROTOCOL_VERSION: u32 = 5;
+/// The security quality of service a Windows client opens the service pipe with: `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`
+/// (`dwFlagsAndAttributes` of `CreateFileW`, set through `OpenOptionsExt::security_qos_flags`). Without it a server impersonates
+/// the client at `SecurityImpersonation` ("By default, a server impersonates at the SecurityImpersonation impersonation level"),
+/// so whoever squats the pipe's name before the service starts could act as the user; at identification level it can read
+/// the user's token (the service needs only that) and nothing more. Microsoft, "Impersonating a Named Pipe Client" and
+/// "Impersonation Levels" (learn.microsoft.com/windows/win32/ipc/impersonating-a-named-pipe-client,
+/// learn.microsoft.com/windows/win32/secauthz/impersonation-levels), read 2026-12-02. The numbers are winbase.h's; the type is a
+/// plain `u32` so this pure crate needs no Windows crate, and a test reads the two fields back.
+pub const PIPE_CLIENT_QOS_FLAGS: u32 = SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
+/// `SECURITY_SQOS_PRESENT` (winbase.h): the QoS fields of the flags are used.
+const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
+/// `SECURITY_IDENTIFICATION` (winbase.h): `SecurityIdentification << 16`.
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 /// Largest frame either side sends or accepts.
 pub const MAX_FRAME: usize = 1024 * 1024;
 /// Longest secret (registration token) accepted.
@@ -838,6 +851,21 @@ pub fn answer_hello(app_protocol: u32, service_version: &str) -> Response {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    /// The pipe client's flags say "the QoS fields count" and name the identification level (bits 16 and 17 are the
+    /// impersonation level: 0 anonymous, 1 identification, 2 impersonation, 3 delegation), whatever the OS this runs on.
+    #[test]
+    fn the_pipe_client_opens_at_identification_level_with_the_qos_fields_present() {
+        const SQOS_PRESENT: u32 = 0x0010_0000;
+        const LEVEL_MASK: u32 = 0x0003_0000;
+        const IDENTIFICATION: u32 = 0x0001_0000;
+        assert_ne!(
+            PIPE_CLIENT_QOS_FLAGS & SQOS_PRESENT,
+            0,
+            "SECURITY_SQOS_PRESENT is missing: the level is ignored"
+        );
+        assert_eq!(PIPE_CLIENT_QOS_FLAGS & LEVEL_MASK, IDENTIFICATION, "not SECURITY_IDENTIFICATION");
+    }
 
     fn name(s: &str) -> RunnerName {
         RunnerName::parse(s).unwrap()
