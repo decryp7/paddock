@@ -700,6 +700,11 @@ fn shim_text(bin: &Path) -> String {
 # environment). With none up, the launcher recorded by `./dev sccache env` starts ours (one start at a time), and when it is still\n\
 # down the compile runs plain rustc, so a build never fails because of the cache. The start lock holds its starter's pid: a lock whose\n\
 # starter is gone is taken at once, a live starter keeps it whatever its age, and one without a pid goes after two minutes.\n\
+# Known limits (all small, none worth more machinery): `kill -0` fails also for a live process of another account, which reads as dead,\n\
+# right here because the folder is in the user's home and its starter is this user's; a pid that another process reused after its\n\
+# starter died keeps the lock until that process ends, and every compile meanwhile runs plain rustc, so the first compile that finds\n\
+# the lock over two minutes old says once, naming the pid; two takers of a dead lock (one can remove the lock the other just made)\n\
+# may start the launcher twice, which is harmless (\"Address in use\" is handled).\n\
 case \"$(basename -- \"$1\")\" in\n\
   rustc | rustc.exe)\n\
     port=${{SCCACHE_SERVER_PORT:-4226}}\n\
@@ -709,14 +714,16 @@ case \"$(basename -- \"$1\")\" in\n\
       dev=$(cat \"$run/launcher\" 2>/dev/null)\n\
       lock=\"$run/start.lock\"\n\
       if [ -f \"$lock/pid\" ]; then\n\
-        kill -0 \"$(cat \"$lock/pid\" 2>/dev/null)\" 2>/dev/null || {{ rm -f \"$lock/pid\"; rmdir \"$lock\" 2>/dev/null; }}\n\
+        kill -0 \"$(cat \"$lock/pid\" 2>/dev/null)\" 2>/dev/null || {{ rm -f \"$lock/pid\" \"$lock/said\"; rmdir \"$lock\" 2>/dev/null; }}\n\
       else\n\
         find \"$lock\" -maxdepth 0 -mmin +2 -exec rmdir {{}} \\; 2>/dev/null\n\
       fi\n\
       if [ -x \"$dev\" ] && mkdir \"$lock\" 2>/dev/null; then\n\
         echo \"$$\" >\"$lock/pid.$$\" && mv \"$lock/pid.$$\" \"$lock/pid\"\n\
         \"$dev\" sccache env >/dev/null 2>&1 </dev/null\n\
-        rm -f \"$lock/pid\" \"$lock/pid.$$\"; rmdir \"$lock\" 2>/dev/null\n\
+        rm -f \"$lock/pid\" \"$lock/pid.$$\" \"$lock/said\"; rmdir \"$lock\" 2>/dev/null\n\
+      elif [ -f \"$lock/pid\" ] && [ ! -e \"$lock/said\" ] && [ -n \"$(find \"$lock\" -maxdepth 0 -mmin +2 2>/dev/null)\" ]; then\n\
+        : >\"$lock/said\" && echo \"sccache shim: the cache server start lock has been held for over 2 minutes by pid $(cat \"$lock/pid\" 2>/dev/null); compiles run uncached until it ends\" >&2\n\
       fi\n\
     fi\n\
     if up; then {key_env}exec '{real}' \"$@\"; fi\n\
@@ -2170,13 +2177,17 @@ mod tests {
         impl Fresh {
             /// One `rustc` compile the way cargo calls the wrapper, in a shell with no variable but PATH and the port.
             fn compile(&self, port: u16) -> bool {
+                self.compile_output(port).success
+            }
+
+            /// [`Fresh::compile`] with the whole result (the shim's own words are on its stderr).
+            fn compile_output(&self, port: u16) -> crate::ci_tool::Ran {
                 ToolCall::new(self.shim.to_string_lossy())
                     .args([self.rustc.program().to_string_lossy().as_ref(), "--crate-name", "x"])
                     .env("PATH", "/usr/bin:/bin")
                     .env("SCCACHE_SERVER_PORT", port.to_string())
                     .run(&HashMap::new(), &mut std::io::sink())
                     .unwrap()
-                    .success
             }
         }
 
@@ -2310,6 +2321,37 @@ mod tests {
             std::fs::File::open(&lock).unwrap().set_modified(three_min_ago).unwrap();
             assert!(f.compile(down));
             assert_eq!(f.dev.calls().unwrap().len(), 1, "an old lock without a pid was not taken");
+        }
+
+        /// A live holder that keeps the lock for over two minutes (a long start, or a pid that another process reused after the
+        /// starter died) makes every compile run plain rustc: the shim says so once, naming the holder, so the missed cache is not
+        /// silent. The holder here is this test process; the age is injected by backdating the lock (ER-12).
+        #[test]
+        fn a_lock_held_over_two_minutes_by_a_live_process_is_said_once_with_its_pid() {
+            let f = fresh();
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let lock = f.run.join("start.lock");
+            std::fs::create_dir(&lock).unwrap();
+            let me = std::process::id();
+            std::fs::write(lock.join("pid"), format!("{me}\n")).unwrap();
+            let down = super::free_port();
+            let young = f.compile_output(down);
+            assert!(
+                young.success && !young.stderr.contains("start lock"),
+                "a young lock is silent: {}",
+                young.stderr
+            );
+            let three_min_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(180);
+            std::fs::File::open(&lock).unwrap().set_modified(three_min_ago).unwrap();
+            let first = f.compile_output(down);
+            assert!(first.success, "the compile still runs, uncached");
+            assert!(
+                first.stderr.contains("start lock") && first.stderr.contains(&format!("pid {me}")),
+                "an old lock held by a live process says who holds it: {}",
+                first.stderr
+            );
+            assert!(!f.compile_output(down).stderr.contains("start lock"), "said once");
+            assert_eq!(f.dev.calls().unwrap().len(), 0, "the live holder keeps its lock");
         }
 
         /// Positive control: the stand-in sccache itself fails for `clang-cl`, so the test above can see the failure it guards.
