@@ -767,7 +767,10 @@ restart_or_fail() {
 #    runs it again at its end, when its temp folder is already gone and a rebuild cannot work (run 7773, job-isolation release),
 #    and every hit touches its entry;
 #  - an entry a run holds is never removed: a hold is a hard link under `$home/held/` (tool_cache::hold), so a file with more
-#    than one link is in use (2026-11-14: the throttle vanished in the middle of a train-10 `gen check`).
+#    than one link is in use (2026-11-14: the throttle vanished in the middle of a train-10 `gen check`). A hold of a run that is gone
+#    (killed, or its pid handed on) is removed first by `self sweep-holds` (pid plus start time, never by name, and only for holds of this pid namespace: others go by age, a week; 2026-11-30: 588 holds
+#    since 11-25 kept 1.7 GB of tools), and ONE summary line says what was kept and removed (prune_cache prints `kept` once per kept entry
+#    on stdout, for the caller to count).
 # Only paddock-dev's own entries take their legacy build folders (`target-<hash>`) with them.
 # cache_tool <entry>: the tool an entry holds (the first file whose name does not start with a dot; a temp copy sorts after it).
 # shellcheck disable=SC2012 # entry and tool names are hashes and tool names, never with spaces or newlines
@@ -784,7 +787,7 @@ prune_cache() {
     _d=$_root/$_old
     [ -n "$(find "$_d" -maxdepth 0 -mmin +1440 2>/dev/null)" ] || continue
     if [ -n "$(find "$_d" -type f -links +1 2>/dev/null | head -n 1)" ]; then
-      echo "dev: kept the cached tool $_d although it is past the five newest: a run holds it (a hard link under $home/held)." >&2
+      echo kept
       continue
     fi
     rm -rf "${_d:?}" || true
@@ -901,7 +904,23 @@ if [ -n "$stale" ] || [ ! -x "$cache/$name" ]; then
     fi
     echo "dev: built paddock-dev $hash in $(($(date +%s) - _b0)) s (not downloaded)." >&2
   fi
-  prune_cache "$home/$binroot"
+  # Holds of runs that are gone first, so the prune below sees only holds of live runs. A tool without the command (an older cached
+  # binary) answers something else: the sweep is then not measured, and the summary says so (never "removed 0").
+  _swept=$("$cache/$name" self sweep-holds 2>/dev/null) || _swept=
+  case $_swept in
+    "swept "[0-9]*" "[0-9]*" "[0-9]*)
+      _removed=${_swept#swept }; _foreign=${_removed##* }; _removed=${_removed% *}; _unverified=${_removed#* }; _removed=${_removed% *} ;;
+    *) _removed=; _unverified=; _foreign= ;;
+  esac
+  _kept=$(prune_cache "$home/$binroot" | wc -l | tr -d ' ')
+  if [ -z "$_removed" ]; then
+    [ "$_kept" -eq 0 ] || echo "dev: kept $_kept cached tools held by live runs; stale holds not swept (this cached tool has no sweep-holds)." >&2
+  elif [ "$_kept" -ne 0 ] || [ "$_removed" -ne 0 ] || [ "$_unverified" -ne 0 ] || [ "$_foreign" -ne 0 ]; then
+    _more=
+    [ "$_unverified" -eq 0 ] || _more="; $_unverified holds could not be verified and stay"
+    [ "$_foreign" -eq 0 ] || _more="$_more; $_foreign holds from other runs' namespaces kept"
+    echo "dev: kept $_kept cached tools held by live runs; removed $_removed stale holds$_more." >&2
+  fi
   # Build folders of compilers no longer installed go a week after their last build (each build touches its own folder). A build
   # is never judged by the age of a folder: the folder of the compiler in use is never removed, and nothing else is built in a
   # `rustc-*` folder of another compiler by this wrapper. Legacy per-hash folders (`target-<hash>.*`, an earlier wrapper) go

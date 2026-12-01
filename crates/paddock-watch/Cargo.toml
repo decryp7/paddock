@@ -22,7 +22,7 @@ notify = ["dep:notify"]
 log = "0.4"
 paddock-jobs = { workspace = true }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
-notify = { version = "8", optional = true, default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9", optional = true, default-features = false, features = ["macos_fsevent"] }
 
 [dev-dependencies]
 # The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).

@@ -150,3 +150,50 @@ fn a_trial_with_bad_arguments_is_refused_before_anything_is_cloned_or_pushed() {
         "a clone was made before the arguments were checked"
     );
 }
+
+/// `self sweep-holds` removes the holds of runs that are gone and answers in one line (the line `./dev`'s prune reads).
+#[test]
+fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in_one_line() {
+    let home = tempfile::tempdir().unwrap();
+    let held = home.path().join("held");
+    std::fs::create_dir_all(&held).unwrap();
+    let dead = {
+        let mut child = paddock_testkit::TestCommand::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let ns = paddock_dev::tool_cache::own_namespace();
+    let stale = held.join(format!("paddock-dev-{dead}-{nanos:x}.{ns}"));
+    let own = held.join(format!("throttle-{}-{nanos:x}.{ns}", std::process::id()));
+    // A dead pid of another namespace, young: kept, counted apart.
+    let foreign = held.join(format!("paddock-dev-{dead}-{nanos:x}.{ns}f"));
+    for f in [&stale, &own, &foreign, &held.join("notes.txt")] {
+        std::fs::write(f, "").unwrap();
+    }
+    let mut cmd = crate::dev_bin::command();
+    cmd.args(["self", "sweep-holds"]).env("PADDOCK_DEV_HOME", home.path());
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // Where the machine's id cannot be read (always on Windows) it is `0`: every hold is foreign and none is judged by pid, which is the
+    // rule too. Where it can be read, the dead run's hold goes and the other namespace's young hold stays.
+    let readable = ns != "0";
+    let (line, gone) = if readable {
+        ("swept 1 1 1\n", true)
+    } else {
+        ("swept 0 1 3\n", false)
+    };
+    assert_eq!(String::from_utf8_lossy(&out.stdout), line, "one line: removed, unverified, foreign");
+    assert_eq!(
+        !stale.exists(),
+        gone,
+        "the dead run's hold goes only when its namespace is this machine's"
+    );
+    assert!(foreign.exists(), "a young hold of another namespace stays");
+    assert!(own.exists(), "a live run's hold stays (the test's own process)");
+    assert!(held.join("notes.txt").exists(), "an unreadable name stays");
+}

@@ -1954,12 +1954,50 @@ fn a_cached_tool_that_a_run_holds_is_never_pruned() {
     let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
     assert_eq!(code, 0, "{err}");
     assert!(home.join("bin/old-0").exists(), "a held tool is kept, whatever its age: {err}");
-    assert!(err.contains("a run holds it"), "the kept entry is said (ER-27): {err}");
+    assert!(
+        err.contains("kept 1 cached tools held by live runs; stale holds not swept"),
+        "the kept entry is said once, and a tool without the sweep says it was not measured (ER-27, ER-33): {err}"
+    );
     assert_eq!(
         std::fs::read_dir(home.join("bin")).unwrap().count(),
         6,
         "the five newest and the held one"
     );
+}
+
+/// Five held tools past the five newest make ONE summary line, not one line each, and the number the tool's `self sweep-holds` reports
+/// is the one printed (2026-11-30: 176 lines on one `./dev setup`).
+#[cfg(unix)]
+#[test]
+fn many_held_tools_make_one_summary_line_with_the_sweep_counts() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let names: Vec<String> = (0..10).map(|i| format!("old-{i}")).collect();
+    old_entries(&home, &names, "paddock-dev-test-host");
+    std::fs::create_dir_all(home.join("held")).unwrap();
+    for (i, n) in names.iter().take(5).enumerate() {
+        std::fs::hard_link(
+            home.join("bin").join(n).join("paddock-dev-test-host"),
+            home.join(format!("held/paddock-dev-1-{i}")),
+        )
+        .unwrap();
+    }
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let tool = built_tool("built", "{env:PADDOCK_DEV_HASH}").when_args(&["self", "sweep-holds"], Actions::new().stdout("swept 7 2 3"));
+    let (code, _, err) = run_wrapper_with_cargo(&f, &home, &[("RUSTC", rustc)], |c| {
+        building(c, cargo_builds(BUILD_FOLDER, Actions::new(), &tool))
+    });
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = err.lines().filter(|l| l.contains("cached tools held by live runs")).collect();
+    assert_eq!(
+        lines,
+        [
+            "dev: kept 5 cached tools held by live runs; removed 7 stale holds; 2 holds could not be verified and stay; 3 holds from other runs' namespaces kept."
+        ],
+        "{err}"
+    );
+    assert!(!err.contains("a run holds it"), "no line per kept tool: {err}");
 }
 
 #[cfg(unix)]
