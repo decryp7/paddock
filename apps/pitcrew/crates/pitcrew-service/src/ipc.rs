@@ -49,8 +49,9 @@ pub const SOCKET_FILE: &str = pitcrew_core::service_paths::SOCKET_FILE;
 pub const MAX_CONNECTIONS: usize = 32;
 /// The pipe's security descriptor (SDDL): SYSTEM, Administrators and the owner full access; interactive users
 /// read and write with the specific mask `0x12019b`, which has no `FILE_CREATE_PIPE_INSTANCE` (`GRGW` would: `GENERIC_WRITE`
-/// includes `FILE_APPEND_DATA`, the same bit on a pipe), so no interactive user can create a second instance of the pipe and
-/// squat it.
+/// includes `FILE_APPEND_DATA`, the same bit on a pipe), so no interactive user can create a second instance of the LIVE pipe.
+/// That is all it closes: an account can still create the pipe's NAME before the service starts (the service then refuses to start
+/// and says so), and a client handle kept open across a restart may keep an old instance alive (not measured).
 pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;IU)";
 
 /// How long a client has to say hello.
@@ -428,14 +429,69 @@ mod tests {
 mod pipe_name_tests {
     use super::{pipe_name_for, PIPE_NAME, PIPE_SDDL};
 
-    /// Interactive users may read and write the pipe but never create an instance of it (rule 53; the same rule as
-    /// paddock-ipc's access lists): `GRGW` would map to `GENERIC_WRITE`, which includes `FILE_CREATE_PIPE_INSTANCE`.
+    /// The rights each SID is allowed by the `A` entries of an SDDL, generic rights mapped to the pipe's specific ones (`GENERIC_ALL`
+    /// to `FILE_ALL_ACCESS` and so on, as the pipe file system maps them), so a mask is judged by what it grants and not by its
+    /// text. Only allow entries are understood; anything else fails the test (a denial would change the arithmetic).
+    fn allowed_rights(sddl: &str) -> std::collections::BTreeMap<String, u32> {
+        let dacl = sddl.strip_prefix("D:P").or_else(|| sddl.strip_prefix("D:")).expect("a DACL");
+        let mut rights = std::collections::BTreeMap::new();
+        for ace in dacl.split('(').filter(|a| !a.is_empty()) {
+            let fields: Vec<&str> = ace.strip_suffix(')').expect("an entry in parentheses").split(';').collect();
+            assert_eq!(fields.len(), 6, "{ace}");
+            assert_eq!(fields[0], "A", "only allow entries are understood: {ace}");
+            let mask = match fields[2].strip_prefix("0x") {
+                Some(hex) => u32::from_str_radix(hex, 16).expect("a hexadecimal mask"),
+                None => fields[2].as_bytes().chunks(2).fold(0, |m, token| {
+                    m | match token {
+                        b"GA" => 0x001f_01ff,
+                        b"GR" => 0x0012_0089,
+                        b"GW" => 0x0012_0116,
+                        b"GX" => 0x0012_00a0,
+                        other => panic!("a right this test does not know: {other:?}"),
+                    }
+                }),
+            };
+            *rights.entry(fields[5].to_string()).or_insert(0) |= mask;
+        }
+        rights
+    }
+
+    /// `FILE_CREATE_PIPE_INSTANCE`, the bit that lets an account make another instance of a pipe (the same bit as `FILE_APPEND_DATA`).
+    const CREATE_PIPE_INSTANCE: u32 = 0x4;
+    /// `FILE_READ_DATA` and `FILE_WRITE_DATA`.
+    const READ_WRITE: u32 = 0x1 | 0x2;
+
+    /// Interactive users may read and write the pipe but never create an instance of the live one: the effective mask per SID is
+    /// read from the descriptor and judged by its bits. Only SYSTEM, Administrators, the owner and interactive users are named; a
+    /// second entry for another SID, or one that grants `GENERIC_WRITE` in any form, fails here. The positive control shows the
+    /// reader sees the bit in the old descriptor. The Windows API's own parse of the string was never run here.
     #[test]
     fn interactive_users_are_never_granted_the_right_to_create_pipe_instances() {
-        assert!(!PIPE_SDDL.contains("GW") && !PIPE_SDDL.contains("GA;;;IU"), "{PIPE_SDDL}");
-        assert!(PIPE_SDDL.contains("(A;;0x12019b;;;IU)"), "{PIPE_SDDL}");
-        // 0x12019b has no FILE_APPEND_DATA (0x4) bit.
-        assert_eq!(0x0012_019bu32 & 0x4, 0);
+        let old = allowed_rights("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;IU)");
+        assert_ne!(
+            old["IU"] & CREATE_PIPE_INSTANCE,
+            0,
+            "the reader does not see the bit the old descriptor grants"
+        );
+        let now = allowed_rights(PIPE_SDDL);
+        assert_eq!(
+            now.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["BA", "IU", "OW", "SY"],
+            "{PIPE_SDDL}"
+        );
+        assert_eq!(
+            now["IU"] & CREATE_PIPE_INSTANCE,
+            0,
+            "interactive users may create pipe instances: {PIPE_SDDL}"
+        );
+        assert_eq!(
+            now["IU"] & READ_WRITE,
+            READ_WRITE,
+            "interactive users must read and write: {PIPE_SDDL}"
+        );
+        for owner in ["SY", "BA", "OW"] {
+            assert_ne!(now[owner] & CREATE_PIPE_INSTANCE, 0, "{owner} must keep full access");
+        }
     }
     use std::path::Path;
 
