@@ -46,7 +46,9 @@ fn function_of(first: &str) -> Option<String> {
 
 /// The first existing file `name` on the search path of this process.
 fn find_tool(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
 }
 
 /// A scratch place: the lock folder's home, the scripts, and a child that stays alive until the test ends.
@@ -60,7 +62,13 @@ struct Rig {
     reason = "a test starts a child to stand for a live process; it is ended by its handle in Drop"
 )]
 fn spawn_sleeper() -> Child {
-    Command::new("sleep").arg("600").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    Command::new("sleep")
+        .arg("600")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
 }
 
 /// What a script printed and how it ended.
@@ -78,7 +86,10 @@ impl Out {
 
 impl Rig {
     fn new() -> Rig {
-        let rig = Rig { dir: tempfile::tempdir().unwrap(), live: spawn_sleeper() };
+        let rig = Rig {
+            dir: tempfile::tempdir().unwrap(),
+            live: spawn_sleeper(),
+        };
         let lib: String = FUNCS.iter().filter_map(|f| function_of(f)).collect::<Vec<_>>().join("\n");
         std::fs::write(rig.dir.path().join("lib.sh"), lib).unwrap();
         rig
@@ -104,7 +115,10 @@ impl Rig {
     }
 
     /// Runs `body` with `./dev`'s lock functions defined, under `shell`, with the lock in this rig's `RUSTUP_HOME`.
-    #[expect(clippy::disallowed_methods, reason = "a test runs the shell script under test; nothing here ends a process by pid")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test runs the shell script under test; nothing here ends a process by pid"
+    )]
     fn run(&self, shell: &Path, env: &[(&str, String)], body: &str) -> Out {
         let file = self.dir.path().join("under-test.sh");
         std::fs::write(&file, format!(". \"$WORK/lib.sh\"\n{body}\n")).unwrap();
@@ -138,7 +152,11 @@ impl Rig {
 
     /// The owner file, line by line.
     fn record(&self) -> Vec<String> {
-        std::fs::read_to_string(self.lock().join("owner")).unwrap_or_default().lines().map(str::to_string).collect()
+        std::fs::read_to_string(self.lock().join("owner"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     /// The pid on line 1 of the record, empty when there is none.
@@ -149,9 +167,17 @@ impl Rig {
     /// The start stamp of the live child, local time (`utc` false) or as new records carry it.
     fn stamp_of_live(&self, utc: bool, tz: &str) -> String {
         let arg = if utc { " utc" } else { "" };
-        let o = self.run(&find_tool("sh").unwrap(), &[("TZ", tz.to_string())], &format!("proc_stamp \"$LIVE\"{arg}\n"));
+        let o = self.run(
+            &find_tool("sh").unwrap(),
+            &[("TZ", tz.to_string())],
+            &format!("proc_stamp \"$LIVE\"{arg}\n"),
+        );
         let s = o.out.trim().to_string();
-        assert!(!s.is_empty() && s != "-", "premise: this platform's ps reads a start time: {}", o.all());
+        assert!(
+            !s.is_empty() && s != "-",
+            "premise: this platform's ps reads a start time: {}",
+            o.all()
+        );
         s
     }
 
@@ -159,7 +185,10 @@ impl Rig {
     fn tools(&self, extra: &[&str]) -> String {
         let bin = self.dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for t in ["sed", "date", "sleep", "mkdir", "rm", "tr", "cat", "uname", "head"].iter().chain(extra) {
+        for t in ["sed", "date", "sleep", "mkdir", "rm", "tr", "cat", "uname", "head"]
+            .iter()
+            .chain(extra)
+        {
             let from = find_tool(t).unwrap_or_else(|| panic!("premise: the test host has `{t}`"));
             let to = bin.join(t);
             if !to.exists() {
@@ -178,7 +207,10 @@ impl Drop for Rig {
 }
 
 /// A pid that no process has now: a child that was started and reaped.
-#[expect(clippy::disallowed_methods, reason = "a test starts a child that ends at once to get a pid that is free")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test starts a child that ends at once to get a pid that is free"
+)]
 fn dead_pid() -> u32 {
     let mut c = Command::new("true").spawn().unwrap();
     let pid = c.id();
@@ -191,7 +223,9 @@ fn dead_pid() -> u32 {
 fn dash() -> PathBuf {
     find_tool("dash")
         .or_else(|| Some(PathBuf::from("/bin/dash")).filter(|p| p.is_file()))
-        .expect("not measured: `dash` is not installed here; install it (apt-get install dash) so the test of a failed `exec` redirection runs")
+        .expect(
+            "not measured: `dash` is not installed here; install it (apt-get install dash) so the test of a failed `exec` redirection runs",
+        )
 }
 
 /// Both takers run the real lock. The first is a real `sh` started while the second judges a dead owner; it takes the lock over and
@@ -229,7 +263,11 @@ wait
         "both takers got the lock of a dead owner (first: {a:?}, second exit {b:?}); {}",
         o.all()
     );
-    assert!(a.trim() == "got" || b.trim() == "0", "neither taker got the lock (first {a:?}, second exit {b:?}); {}", o.all());
+    assert!(
+        a.trim() == "got" || b.trim() == "0",
+        "neither taker got the lock (first {a:?}, second exit {b:?}); {}",
+        o.all()
+    );
 }
 
 /// An older `./dev` ignores the kernel lock, so it can replace the record while we judge it. The lock is not removed when the owner
@@ -272,7 +310,13 @@ fn a_lock_whose_owner_cannot_be_signalled_is_not_taken_over() {
     let o = rig.sh(&format!(
         "kill() {{ if [ \"$1\" = -0 ] && [ \"$2\" = \"$LIVE\" ]; then return 1; fi; command kill \"$@\"; }}\ntoolchain_lock acquire {PIN}\necho \"rc=$?\"\n"
     ));
-    assert_eq!(rig.owner_pid(), rig.live_pid().to_string(), "pid {} is running, but its lock was taken over: {}", rig.live_pid(), o.all());
+    assert_eq!(
+        rig.owner_pid(),
+        rig.live_pid().to_string(),
+        "pid {} is running, but its lock was taken over: {}",
+        rig.live_pid(),
+        o.all()
+    );
 }
 
 /// With no `ps` (a minimal image), a pid that cannot be signalled is neither live nor gone: unknown, and the lock stays.
@@ -286,7 +330,12 @@ fn without_ps_an_owner_that_cannot_be_signalled_keeps_the_lock() {
         &[("PATH", path)],
         &format!("kill() {{ if [ \"$1\" = -0 ] && [ \"$2\" = \"$LIVE\" ]; then return 1; fi; command kill \"$@\"; }}\ntoolchain_lock acquire {PIN}\n"),
     );
-    assert_eq!(rig.owner_pid(), rig.live_pid().to_string(), "no ps: the lock of an unsignallable owner was taken: {}", o.all());
+    assert_eq!(
+        rig.owner_pid(),
+        rig.live_pid().to_string(),
+        "no ps: the lock of an unsignallable owner was taken: {}",
+        o.all()
+    );
 }
 
 /// A `ps` that exits 0 and lists nothing (an image whose `ps` lacks `-p`) is not a statement that the owner is gone: `ps` must list
@@ -304,7 +353,12 @@ fn a_ps_that_lists_nothing_keeps_the_lock_of_an_owner_that_cannot_be_signalled()
         &[("PATH", path)],
         &format!("kill() {{ if [ \"$1\" = -0 ] && [ \"$2\" = \"$LIVE\" ]; then return 1; fi; command kill \"$@\"; }}\ntoolchain_lock acquire {PIN}\n"),
     );
-    assert_eq!(rig.owner_pid(), rig.live_pid().to_string(), "a ps that lists nothing made the owner gone: {}", o.all());
+    assert_eq!(
+        rig.owner_pid(),
+        rig.live_pid().to_string(),
+        "a ps that lists nothing made the owner gone: {}",
+        o.all()
+    );
 }
 
 /// POSIX sh leaves a non-interactive shell when a redirection of the special builtin `exec` fails (dash does, macOS's `sh` does not).
@@ -316,10 +370,23 @@ fn an_unopenable_flock_file_falls_back_to_mkdir() {
     std::fs::create_dir(format!("{}.flock", rig.lock().display())).unwrap();
     let o = rig.run(&dash(), &[], &format!("toolchain_lock acquire {PIN}\necho \"rc=$? pid=$$\"\n"));
     let pid = o.out.split("pid=").nth(1).unwrap_or("").trim().to_string();
-    assert!(o.out.contains("rc=0") && !pid.is_empty(), "the script ended at the failed redirection: {}", o.all());
+    assert!(
+        o.out.contains("rc=0") && !pid.is_empty(),
+        "the script ended at the failed redirection: {}",
+        o.all()
+    );
     assert_eq!(rig.owner_pid(), pid, "the mkdir lock was not taken: {}", o.all());
-    assert!(o.err.contains("without the kernel lock"), "no warning that the lock is the mkdir lock only: {}", o.all());
-    assert_eq!(rig.record().get(2).map(String::as_str), Some("mkdir"), "the record claims a kernel lock that is not held: {}", o.all());
+    assert!(
+        o.err.contains("without the kernel lock"),
+        "no warning that the lock is the mkdir lock only: {}",
+        o.all()
+    );
+    assert_eq!(
+        rig.record().get(2).map(String::as_str),
+        Some("mkdir"),
+        "the record claims a kernel lock that is not held: {}",
+        o.all()
+    );
 }
 
 /// The flock file is private to this account, whatever the caller's umask: another account can neither read it nor lock it.
@@ -328,10 +395,19 @@ fn the_flock_file_is_0600_and_the_callers_umask_is_restored() {
     let rig = Rig::new();
     let o = rig.sh(&format!("umask 022\ntoolchain_lock acquire {PIN}\necho \"umask=$(umask)\"\n"));
     let file = format!("{}.flock", rig.lock().display());
-    let mode = std::fs::metadata(&file).unwrap_or_else(|e| panic!("no flock file {file}: {e}; {}", o.all())).permissions().mode() & 0o777;
+    let mode = std::fs::metadata(&file)
+        .unwrap_or_else(|e| panic!("no flock file {file}: {e}; {}", o.all()))
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(mode, 0o600, "mode of {file}: {}", o.all());
     assert!(o.out.contains("umask=0022"), "the umask was left changed: {}", o.all());
-    assert_eq!(rig.record().get(2).map(String::as_str), Some("flock"), "the record does not say that the kernel lock is held: {}", o.all());
+    assert_eq!(
+        rig.record().get(2).map(String::as_str),
+        Some("flock"),
+        "the record does not say that the kernel lock is held: {}",
+        o.all()
+    );
 }
 
 /// No `perl`: one warning and the `mkdir` lock alone, as before; the record says it holds no kernel lock.
@@ -339,7 +415,11 @@ fn the_flock_file_is_0600_and_the_callers_umask_is_restored() {
 fn without_perl_the_mkdir_lock_still_works() {
     let rig = Rig::new();
     let path = rig.tools(&["ps"]);
-    let o = rig.run(&find_tool("sh").unwrap(), &[("PATH", path)], &format!("toolchain_lock acquire {PIN}\necho \"rc=$? pid=$$\"\n"));
+    let o = rig.run(
+        &find_tool("sh").unwrap(),
+        &[("PATH", path)],
+        &format!("toolchain_lock acquire {PIN}\necho \"rc=$? pid=$$\"\n"),
+    );
     let pid = o.out.split("pid=").nth(1).unwrap_or("").trim().to_string();
     assert!(o.out.contains("rc=0"), "{}", o.all());
     assert_eq!(rig.owner_pid(), pid, "{}", o.all());
@@ -355,8 +435,17 @@ fn a_flock_record_read_without_the_kernel_lock_is_judged_by_its_pid() {
     let utc = rig.stamp_of_live(true, "UTC");
     rig.write_record(&[&rig.live_pid().to_string(), &stamp, "flock", &utc]);
     let path = rig.tools(&["ps"]);
-    let o = rig.run(&find_tool("sh").unwrap(), &[("PATH", path)], &format!("toolchain_lock acquire {PIN}\n"));
-    assert_eq!(rig.owner_pid(), rig.live_pid().to_string(), "a live owner lost its lock to a run without the kernel lock: {}", o.all());
+    let o = rig.run(
+        &find_tool("sh").unwrap(),
+        &[("PATH", path)],
+        &format!("toolchain_lock acquire {PIN}\n"),
+    );
+    assert_eq!(
+        rig.owner_pid(),
+        rig.live_pid().to_string(),
+        "a live owner lost its lock to a run without the kernel lock: {}",
+        o.all()
+    );
 }
 
 /// A record that claims a kernel lock is dead when we hold that lock, whatever its pid: the pid is a live process that is not the
@@ -369,7 +458,11 @@ fn a_flock_record_is_dead_when_we_hold_the_kernel_lock() {
     rig.write_record(&[&rig.live_pid().to_string(), &stamp, "flock", &utc]);
     let o = rig.sh(&format!("toolchain_lock acquire {PIN}\necho \"rc=$? pid=$$\"\n"));
     let pid = o.out.split("pid=").nth(1).unwrap_or("").trim().to_string();
-    assert!(o.out.contains("rc=0"), "a reused pid blocked a lock whose kernel lock is free: {}", o.all());
+    assert!(
+        o.out.contains("rc=0"),
+        "a reused pid blocked a lock whose kernel lock is free: {}",
+        o.all()
+    );
     assert_eq!(rig.owner_pid(), pid, "{}", o.all());
 }
 
@@ -378,7 +471,12 @@ fn a_flock_record_is_dead_when_we_hold_the_kernel_lock() {
 #[test]
 fn a_new_record_whose_stamp_does_not_match_the_live_pid_is_taken() {
     let rig = Rig::new();
-    rig.write_record(&[&rig.live_pid().to_string(), "Thu Jan  1 00:00:00 1970", "mkdir", "Thu Jan  1 00:00:00 1970"]);
+    rig.write_record(&[
+        &rig.live_pid().to_string(),
+        "Thu Jan  1 00:00:00 1970",
+        "mkdir",
+        "Thu Jan  1 00:00:00 1970",
+    ]);
     let o = rig.sh(&format!("toolchain_lock acquire {PIN}\necho \"rc=$? pid=$$\"\n"));
     let pid = o.out.split("pid=").nth(1).unwrap_or("").trim().to_string();
     assert!(o.out.contains("rc=0"), "a reused pid blocked the lock: {}", o.all());
@@ -399,8 +497,17 @@ fn a_live_owners_lock_is_not_taken_over_by_a_start_under_another_time_zone() {
     let rig = Rig::new();
     let (local_utc, utc) = (rig.stamp_of_live(false, "UTC"), rig.stamp_of_live(true, "UTC"));
     rig.write_record(&[&rig.live_pid().to_string(), &local_utc, "mkdir", &utc]);
-    let o = rig.run(&find_tool("sh").unwrap(), &[("TZ", "Asia/Tokyo".into())], &format!("toolchain_lock acquire {PIN}\n"));
-    assert_eq!(rig.owner_pid(), rig.live_pid().to_string(), "the live owner lost its lock to a start under another TZ: {}", o.all());
+    let o = rig.run(
+        &find_tool("sh").unwrap(),
+        &[("TZ", "Asia/Tokyo".into())],
+        &format!("toolchain_lock acquire {PIN}\n"),
+    );
+    assert_eq!(
+        rig.owner_pid(),
+        rig.live_pid().to_string(),
+        "the live owner lost its lock to a start under another TZ: {}",
+        o.all()
+    );
 }
 
 /// A record of an older `./dev` (two lines): its stamp is local time of an unknown zone, so a different stamp proves nothing. While
@@ -410,7 +517,12 @@ fn an_old_record_with_a_live_pid_is_kept_whatever_its_stamp() {
     let rig = Rig::new();
     rig.write_record(&[&rig.live_pid().to_string(), "Thu Jan  1 09:00:00 1970"]);
     let o = rig.sh(&format!("toolchain_lock acquire {PIN}\n"));
-    assert_eq!(rig.owner_pid(), rig.live_pid().to_string(), "a live pid's old-format lock was taken on its stamp alone: {}", o.all());
+    assert_eq!(
+        rig.owner_pid(),
+        rig.live_pid().to_string(),
+        "a live pid's old-format lock was taken on its stamp alone: {}",
+        o.all()
+    );
 }
 
 /// Control: an old-format record whose pid is gone is taken, as before.
@@ -430,7 +542,12 @@ fn release_leaves_another_owners_folder() {
     let rig = Rig::new();
     rig.write_record(&[&rig.live_pid().to_string(), "Thu Jan  1 09:00:00 1970"]);
     let o = rig.sh(&format!("toolchain_lock release {PIN}\n"));
-    assert_eq!(rig.owner_pid(), rig.live_pid().to_string(), "release removed another owner's lock: {}", o.all());
+    assert_eq!(
+        rig.owner_pid(),
+        rig.live_pid().to_string(),
+        "release removed another owner's lock: {}",
+        o.all()
+    );
 }
 
 /// Nothing started after `release` inherits the kernel lock's descriptor 9.
@@ -452,8 +569,16 @@ fn a_timed_out_acquire_closes_descriptor_9() {
     let o = rig.sh(&format!(
         "toolchain_lock acquire {PIN} || echo timed-out\nif {{ true >&9; }} 2>/dev/null; then echo open; else echo closed; fi\n"
     ));
-    assert!(o.out.contains("timed-out"), "premise: the live owner held the lock until the bound: {}", o.all());
-    assert!(o.out.contains("closed"), "descriptor 9 is still open after the failed acquire: {}", o.all());
+    assert!(
+        o.out.contains("timed-out"),
+        "premise: the live owner held the lock until the bound: {}",
+        o.all()
+    );
+    assert!(
+        o.out.contains("closed"),
+        "descriptor 9 is still open after the failed acquire: {}",
+        o.all()
+    );
 }
 
 /// An install that outlives its script (rustup orphaned by a kill) still holds the kernel lock through the inherited descriptor: the
@@ -472,5 +597,9 @@ kill "$_orphan"
 "#
     );
     let o = rig.sh(&body);
-    assert!(o.out.contains("second=1"), "a second install started while the orphaned one still ran: {}", o.all());
+    assert!(
+        o.out.contains("second=1"),
+        "a second install started while the orphaned one still ran: {}",
+        o.all()
+    );
 }
