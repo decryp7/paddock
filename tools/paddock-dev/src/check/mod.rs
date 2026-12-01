@@ -117,6 +117,19 @@ impl<'a> Ctx<'a> {
         self.scoped.clone()
     }
 
+    /// The files this run looks at that git tracks: git's list in a work tree, else the tree's own listing (a control, a fixture folder).
+    /// A check that judges what the repository holds reads this, not [`Ctx::files`]: the walk also sees what a machine adds to its checkout
+    /// and git ignores (a CI host's `.cargo/ci.toml` names that machine's disk, nightly 9555). `Err((command, why))` when git cannot list.
+    pub fn tracked_files(&self) -> Result<Vec<String>, (String, String)> {
+        let listed = self.files();
+        if self.is_in_memory() || !baseline::is_work_tree(self.root()) {
+            return Ok(listed.iter().cloned().collect());
+        }
+        let out = baseline::git(self.root(), &["ls-files", "-z"])?;
+        let on_disk: std::collections::HashSet<&str> = listed.iter().map(String::as_str).collect();
+        Ok(out.split('\0').filter(|p| on_disk.contains(p)).map(str::to_string).collect())
+    }
+
     /// The ref a baseline's growth is measured against: the run's own, else `PADDOCK_BASE_REF`, else `origin/main`.
     pub fn base_ref(&self) -> String {
         baseline::target_ref(self.base_ref.as_deref())
