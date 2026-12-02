@@ -46,6 +46,10 @@ impl StartTime {
     /// Whether two readings of a start time may name the same start: they differ by no more than the reading's rounding
     /// (a millisecond elsewhere; none on Linux, where the tick is read raw). For decisions that err towards "still there"
     /// (keeping a folder); a kill compares exactly ([`holder`]).
+    #[allow(
+        clippy::absurd_extreme_comparisons,
+        reason = "the slack is a per-platform constant: 0 on Linux, where only an equal reading is near"
+    )]
     pub const fn is_near(self, other: StartTime) -> bool {
         self.0.abs_diff(other.0) <= NEAR_SLACK_MICROS
     }
