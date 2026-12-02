@@ -214,6 +214,25 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
 /// Removes the `.download.<pid>` folders of runs that are gone (killed before they cleaned up) and the binaries a Windows replace moved
 /// aside; a folder of a running process stays. Best effort.
 fn sweep(dir: &Path) {
+    sweep_with(
+        dir,
+        &paddock_proc::ProcessId::recorded_presence,
+        &|pid| paddock_proc::presence(pid),
+        cfg!(target_os = "linux"),
+        std::time::SystemTime::now(),
+    );
+}
+
+fn sweep_with(
+    dir: &Path,
+    recorded: &dyn Fn(u32, i64) -> paddock_proc::Presence,
+    alive: &dyn Fn(u32) -> paddock_proc::Presence,
+    linux: bool,
+    now: std::time::SystemTime,
+) {
+    let now_ms = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     let Ok(read) = std::fs::read_dir(dir) else { return };
     for e in read.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -226,7 +245,11 @@ fn sweep(dir: &Path) {
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-        if pid != std::process::id() && paddock_proc::ProcessId::recorded_presence(pid, written_ms) == paddock_proc::Presence::Gone {
+        // NEW-owned-records P10: on Linux a recorded start that says gone while the pid runs may be a clock step: kept for a week.
+        let clock_step_suspect = linux
+            && alive(pid) != paddock_proc::Presence::Gone
+            && now_ms.saturating_sub(written_ms) <= crate::tool_cache::FOREIGN_HOLD_MAX_AGE_MS;
+        if pid != std::process::id() && recorded(pid, written_ms) == paddock_proc::Presence::Gone && !clock_step_suspect {
             let _ = crate::safe_remove::remove_under(dir, &e.path(), None);
         }
     }
@@ -435,6 +458,33 @@ mod tests {
     }
 
     use super::*;
+
+    /// P10 (NEW-owned-records, E17): a `.download.<pid>` folder whose recorded start says gone while the pid runs is kept for a week
+    /// and removed over it, on Linux only. Injected: recorded says gone, the plain look says running.
+    #[test]
+    fn a_download_folder_whose_recorded_start_says_gone_while_the_pid_runs_goes_only_over_a_week_on_linux() {
+        let gone = |_: u32, _: i64| paddock_proc::Presence::Gone;
+        let running = |_: u32| paddock_proc::Presence::Running;
+        let day = Duration::from_secs(24 * 3600);
+        let run = |age: Duration, linux: bool, alive: &dyn Fn(u32) -> paddock_proc::Presence| {
+            let d = tempfile::tempdir().unwrap();
+            let work = d.path().join(".download.4242");
+            std::fs::create_dir(&work).unwrap();
+            std::fs::File::open(&work)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+            sweep_with(d.path(), &gone, alive, linux, std::time::SystemTime::now());
+            work.exists()
+        };
+        assert!(run(6 * day, true, &running), "Linux, under a week: kept");
+        assert!(!run(8 * day, true, &running), "Linux, over a week: removed");
+        assert!(!run(6 * day, false, &running), "off Linux: the recorded start judges as before");
+        assert!(
+            !run(day, true, &|_| paddock_proc::Presence::Gone),
+            "a pid really gone: removed at once"
+        );
+    }
 
     /// Positive control: the real server default is refused in a test run, the one a test names is used.
     #[test]

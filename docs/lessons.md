@@ -4876,3 +4876,14 @@ boot-seconds id of the first two commits of this branch), or an id that cannot b
 CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
+
+## 2026-12-02: a recorded start that says gone is not proof on Linux (NEW-owned-records P10, E17)
+
+`ProcessId::recorded_presence` says `Gone` when the pid's holder started after the record's time. A forward clock step on Linux moves the
+start of a live process past an older record, and in a container small pids are always alive, so a caller that DELETED on that verdict could
+remove the state of a running process (`tool_cache::sweep_with`, `heavy_install::sweep`, `pre_push::exec::prune_run_logs`; the others,
+`paddock-ipc` discovery and the `crates/` tests, only judge and delete nothing). Fix at each deleting call: on Linux, while
+`paddock_proc::presence(pid)` is not `Gone`, a record younger than `tool_cache::FOREIGN_HOLD_MAX_AGE_MS` (7 days, one place) is kept; older is
+removed, so files do not pile up. Kills stay exact; off Linux the recorded start judges as before. Each caller's look and the OS are injected,
+one pure test each ("running, started later": kept under a week, removed over it, unchanged off Linux).
+**Class: a delete judged by a clock-derived identity (ER-51): require the alive check or an age before removing.**
