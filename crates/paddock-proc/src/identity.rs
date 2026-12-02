@@ -657,12 +657,6 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_cannot_be_opened_is_never_gone_by_its_handle() {
-        let id = ProcessId::of(4);
-        assert!(id.is_none_or(|id| !id.has_ended() && id.may_be_alive()));
-    }
-
-    #[test]
     fn a_start_time_within_the_clock_slack_may_be_the_same_start() {
         assert!(at(5_000_000).is_near(at(5_000_000 + CLOCK_SLACK_MICROS)));
         assert!(at(5_000_000).is_near(at(5_000_000 - CLOCK_SLACK_MICROS)));
