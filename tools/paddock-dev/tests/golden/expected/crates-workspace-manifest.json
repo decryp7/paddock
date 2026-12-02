@@ -21,7 +21,10 @@
   "apps/x/app/src-tauri": [
    "x"
   ],
-  "crates": []
+  "crates": [
+   "fx-a",
+   "fx-b"
+  ]
  },
  "cargoOnly": [
   "app:x"

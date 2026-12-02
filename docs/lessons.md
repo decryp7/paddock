@@ -4893,10 +4893,12 @@ machines; the rule covers a folder a person shares by mount or network.
   `generated-bindings`, `shared-crate-features`, `icon-tools`, `e2e-guards`, `notices`, `templates`, `conformance-parity`, `ci-files-planner`); the first four
   left out every workspace the plan reaches (crates, paddock-dev and nine apps). `plan_graph::whole` (the unowned-file answer, `all: true`) wrote `packages: {}` too.
 - **Fix.** The planner names the Cargo workspace of every project it runs in full (`plan_graph::primary_workspaces`: `crates`, `tools/paddock-dev` and each app's
-  contract workspace; a fixture, fuzz or research workspace has a job of its own or none) with an empty list, the accessor's "in full"; a project reached through
-  Cargo alone keeps its package list (`cargoOnly`). `whole()` names them all. After the fix the same probe leaves only pacenotes and sighter out, which have no
-  Cargo workspace. Two readers follow: `gates::touched_workspaces` also tests a workspace the plan reaches in full (`Members::All`), as `.cargo/` already did for
-  `crates`, because its tests read the file that changed (a register under `docs/`, `dev`); and, guard at the call, the push gate's "reaches no Cargo workspace" row
+  contract workspace; a fixture, fuzz or research workspace has a job of its own or none) with an empty list, the accessor's "in full", when the plan names none of it (a workspace
+  that names packages keeps them). `whole()` names them all. After the fix the same probe leaves only pacenotes and sighter out, which have no
+  Cargo workspace. Three more changes follow: the input `paddock-dev-reads` (docs/repo-graph.toml) names the repository files paddock-dev's tests read that no input reached
+  paddock-dev with (`conformance/paddock.ci.json`, the parity corpus, the IPC endings corpus), found by `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev`
+  which derives the list from the tests' `repo_root().join(..)` reads; the root file `dev` already had its input (`dev-wrapper`). Two readers: `gates::touched_workspaces` also tests a workspace the plan reaches in full
+  (`Members::All`), as `.cargo/` already did for `crates`, because its tests read the file that changed (a register under `docs/`, `dev`); and, guard at the call, the push gate's "reaches no Cargo workspace" row
   is `not measured` (never a skip) when `plan::whole_reach_without_workspace` finds a project reached in full and no workspace named.
   Tests: `plan_reach::graph_*` (the exact shape, an apps shape, a control that reaches nothing), `a_whole_reach_with_no_named_workspace_is_not_measured_and_never_a_skip`
   and `a_workspace_reached_in_full_is_tested_whole_though_no_file_of_its_own_changed`; the recorded plans of the fixture changed because the planner's answer was wrong.

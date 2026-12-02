@@ -1,7 +1,7 @@
 //! A project the plan reaches in full names its Cargo workspaces in `packages` (ER-33, ER-21 third instance): a root file that
 //! reaches a project and no crate (`dev`, a register under `docs/`) once planned `packages: {}`, which `plan::reached_workspaces`
 //! read as "no workspace", so `./dev check --pre-push` skipped fmt, Clippy, lockfiles and tests and said "Safe to push".
-#![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::plan::{Members, Request, planned_on_graph, reached_workspaces, read_graph};
 use paddock_repo_graph::GitHistory;
 use std::time::Duration;
@@ -67,4 +67,56 @@ fn graph_a_root_file_that_reaches_nothing_reaches_no_workspace() {
     for ws in workspaces {
         assert_eq!(reach.members(&ws), None, "{ws}: {plan}");
     }
+}
+
+/// The files outside `tools/paddock-dev` that a test reads from the real repository through `repo_root().join("<literal>")`, derived from
+/// the test sources (a hand list would drift, ER-42).
+fn files_the_tests_read() -> Vec<String> {
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let re = regex::Regex::new(r#"repo_root\(\)\s*\.join\("([^"]+)"\)"#).unwrap();
+    let mut out = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for c in re.captures_iter(&text) {
+            let rel = c[1].to_string();
+            if root.join(&rel).is_file() && !rel.starts_with("tools/paddock-dev/") {
+                out.insert(rel);
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// A change to `dev` (the launcher `wrapper.rs` copies) or to any other repository file a paddock-dev test reads reaches paddock-dev: the
+/// planner answers `paddockDev` for it. Positive control: the derived list is not empty and holds `dev`.
+#[test]
+fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
+    let files = files_the_tests_read();
+    assert!(
+        files.iter().any(|f| f == "dev"),
+        "positive control: the derivation sees the `dev` the wrapper tests copy: {files:?}"
+    );
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let graph = read_graph(&root, &history).unwrap();
+    let mut missed = Vec::new();
+    for f in files.iter().filter(|f| !f.starts_with(".gitea/")) {
+        let req = Request {
+            files: vec![f.clone()],
+            all: false,
+            explain: true,
+            root: None,
+            base: None,
+            head: "HEAD".into(),
+        };
+        let plan = planned_on_graph(&root, &history, &req, &graph).unwrap();
+        if plan["paddockDev"] != true || reached_workspaces(&plan).members("tools/paddock-dev").is_none() {
+            missed.push(f.clone());
+        }
+    }
+    assert!(missed.is_empty(), "a change to these files plans no paddock-dev tests: {missed:?}");
 }

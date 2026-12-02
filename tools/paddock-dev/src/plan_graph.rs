@@ -207,23 +207,22 @@ pub fn grade_fields(reached: &Reached, graph: &RepoGraph) -> Map<String, Value> 
     out
 }
 
-/// The Cargo workspace each project's CI runs as its own, with the project's id: `crates`, `tools/paddock-dev` and each app's contract
-/// workspace (`cargo` of its `paddock.ci.json`); only one the graph holds (a nested fixture, a fuzz or a research workspace has a job
-/// of its own or none). The one place that says which workspaces a project reached in full stands for.
-fn primary_workspaces(graph: &RepoGraph) -> Vec<(String, String)> {
+/// The Cargo workspace each project's CI runs as its own, with the project's id: a project whose declared folder (`[[project]]` of
+/// `docs/repo-graph.toml`) is a workspace the graph holds, and each app's contract workspace (`cargo` of its `paddock.ci.json`). A nested
+/// fixture, a fuzz or a research workspace has a job of its own or none. The one place that says which workspaces a project reached in
+/// full stands for (no path is written here).
+fn primary_workspaces(graph: &RepoGraph, projects: &[paddock_repo_graph::model::inputs::ProjectDecl]) -> Vec<(String, String)> {
     let held: BTreeSet<&str> = graph.cargo.iter().map(|(_, n)| n.workspace.as_str()).collect();
     let apps = graph
         .configs
         .iter()
         .map(|(a, c)| (format!("app:{a}"), crate::plan_ci::app_cargo_dir(c)));
-    [
-        ("crates".to_string(), "crates".to_string()),
-        ("paddock-dev".into(), "tools/paddock-dev".into()),
-    ]
-    .into_iter()
-    .chain(apps)
-    .filter(|(_, ws)| held.contains(ws.as_str()))
-    .collect()
+    projects
+        .iter()
+        .map(|p| (p.id.clone(), p.folder.clone()))
+        .chain(apps)
+        .filter(|(_, ws)| held.contains(ws.as_str()))
+        .collect()
 }
 
 /// The graph's plan in the rule tables' JSON shape (`plan.rs` `affected`): the project flags, the apps and their halves, the reached
@@ -301,13 +300,10 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
         .collect();
     // A project that runs in full names each of its workspaces (ER-33): one reached by a root file, a register or a workflow has no
     // reached crate, and an absent workspace is read as "nothing reached" (`dev` once planned `packages: {}` and the push gate skipped
-    // fmt, Clippy and the tests). An empty list is "the workspace in full"; a project reached through Cargo alone keeps its packages.
-    for (id, ws) in primary_workspaces(graph) {
+    // fmt, Clippy and the tests). An empty list is "the workspace in full"; a workspace that names packages keeps them.
+    for (id, ws) in primary_workspaces(graph, &world.inputs.projects) {
         if runs(&id) && !detail.contains_key(&id) {
-            let named = packages.entry(ws).or_default();
-            if !cargo_only.iter().any(|c| **c == id) {
-                named.clear();
-            }
+            packages.entry(ws).or_default();
         }
     }
     out.insert("packages".into(), json!(packages));
@@ -373,7 +369,7 @@ pub fn whole(graph: &RepoGraph, reason: &str) -> Value {
     let kinds: Map<String, Value> = apps.iter().map(|a| (a.to_string(), json!(["rust", "ui"]))).collect();
     out.insert("kinds".into(), Value::Object(kinds));
     // Everything is reached: every workspace is named, in full (an empty list), never left out (ER-33).
-    let workspaces: BTreeMap<String, Vec<String>> = primary_workspaces(graph).into_iter().map(|(_, ws)| (ws, Vec::new())).collect();
+    let workspaces: BTreeMap<&str, Vec<String>> = graph.cargo.iter().map(|(_, n)| (n.workspace.as_str(), Vec::new())).collect();
     out.insert("packages".into(), json!(workspaces));
     out.insert("cargoOnly".into(), json!([]));
     out.insert("gradePackages".into(), json!({}));
