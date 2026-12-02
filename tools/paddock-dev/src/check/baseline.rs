@@ -240,7 +240,8 @@ pub fn unmeasured_finding(ci: bool, id: &str, rule: u32, file: &str, what: &str,
             format!("{FETCH_FIX} A gate that cannot see its target does not pass (ADR 0089)."),
         )
         .unwaivable()
-        .with_outcome(super::outcome::Outcome::NotMeasured);
+        .with_outcome(super::outcome::Outcome::NotMeasured)
+        .as_base_note();
     }
     let fix = if matches!(why, Unmeasured::BaselineUnparsed(_)) {
         PARSE_FIX
@@ -255,6 +256,7 @@ pub fn unmeasured_finding(ci: bool, id: &str, rule: u32, file: &str, what: &str,
         format!("{what}'s shrink-only rule is not enforced here: {}", why.reason()),
         fix,
     )
+    .as_base_note()
 }
 
 /// Whether `root` is a git work tree git itself accepts (a folder with a stray `.git` file, as a fixture has, is not).
@@ -433,7 +435,10 @@ mod tests {
         let no_base = Unmeasured::NoBase("no merge base (x)".into());
         let local = unmeasured_finding(false, "CX", 21, "f.json", "the baseline", &no_base);
         assert_eq!((local.severity, local.unwaivable), (super::super::finding::Severity::Warn, false));
+        // Typed, never the text (ER-42): both the warning and the CI error say they are about the base, not about the code.
+        assert!(local.base_note);
         let ci = unmeasured_finding(true, "CX", 21, "f.json", "the baseline", &no_base);
+        assert!(ci.base_note);
         assert_eq!(
             (ci.severity, ci.unwaivable, ci.outcome),
             (
