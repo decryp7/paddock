@@ -40,6 +40,111 @@ use self::windows as sys;
 #[cfg(windows)]
 pub use pipe_name::PipeName;
 
+/// Which check of the private claim refused (see [`OwnerError::Refused`]).
+pub use paddock_proc::Guard;
+
+/// The held owner lock of a system endpoint (see [`Listener::bind_system`]): dropping it, or the process ending, frees the endpoint.
+/// Only [`claim_owner`] makes one, so `bind_system` can never be given a lock taken without the checks (a lock made by
+/// `InstanceLock::claim` at any path, say). Windows holds no file lock (the first pipe instance is the lock), so there it is a
+/// token that holds nothing.
+#[derive(Debug)]
+pub struct OwnerLock {
+    #[cfg(unix)]
+    _lock: paddock_proc::InstanceLock,
+}
+
+/// Why [`claim_owner`] refused: each cause is its own variant, so a caller (and a test) can tell which check refused.
+#[derive(Debug)]
+pub enum OwnerError {
+    /// Another process holds the lock: a service is running here.
+    Held {
+        /// The lock file.
+        lock: std::path::PathBuf,
+    },
+    /// The file system cannot lock, so a second owner could not be refused.
+    Unsupported {
+        /// The lock file.
+        lock: std::path::PathBuf,
+    },
+    /// A check of the private claim refused (the folder or the file); [`paddock_proc::InstanceError::guard`] says which.
+    Refused(paddock_proc::InstanceError),
+}
+
+impl fmt::Display for OwnerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OwnerError::Held { lock } => write!(
+                f,
+                "{} is held: the endpoint is already in use by a running service; stop it first",
+                lock.display()
+            ),
+            OwnerError::Unsupported { lock } => write!(
+                f,
+                "{} cannot be locked on this file system, so the endpoint cannot be claimed safely; use a local folder",
+                lock.display()
+            ),
+            OwnerError::Refused(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for OwnerError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            OwnerError::Refused(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<paddock_proc::InstanceError> for OwnerError {
+    fn from(e: paddock_proc::InstanceError) -> OwnerError {
+        OwnerError::Refused(e)
+    }
+}
+
+impl From<OwnerError> for io::Error {
+    fn from(e: OwnerError) -> io::Error {
+        match e {
+            OwnerError::Held { .. } => io::Error::new(io::ErrorKind::AddrInUse, e.to_string()),
+            OwnerError::Unsupported { .. } => {
+                io::Error::new(io::ErrorKind::Unsupported, e.to_string())
+            }
+            OwnerError::Refused(r) => r.source,
+        }
+    }
+}
+
+/// Takes the owner lock at `lock`, a file in the service's own persistent private data folder: on Unix the shared strict claim of
+/// `paddock_proc::InstanceLock::claim_private_strict` (a loose folder is refused, never repaired; a held lock is [`OwnerError::Held`], a file system that cannot lock fails closed,
+/// and a folder or file that fails a check is refused by that check's own [`paddock_proc::Guard`]). On Windows nothing is taken
+/// (`LockFileEx` needs only read access, so any account that can read the folder could hold the lock and keep a LocalSystem
+/// service from starting); the first pipe instance made by [`Listener::bind_system`] is the lock there, and that call is where a
+/// second service is refused. Call it first, before anything else is written, and pass the result to [`Listener::bind_system`].
+///
+/// # Errors
+/// Why the lock could not be taken.
+pub fn claim_owner(lock: &Path) -> Result<OwnerLock, OwnerError> {
+    #[cfg(unix)]
+    {
+        sys::claim_owner(lock).map(|_lock| OwnerLock { _lock })
+    }
+    #[cfg(not(unix))]
+    {
+        let _: &Path = lock;
+        Ok(OwnerLock {})
+    }
+}
+
+/// Whether a live owner answers on the Unix socket at `path`: the connect probe the bind makes, for a caller that must not remove
+/// what a live owner needs (the elevated uninstall, when the owner lock could not settle it). Only a missing socket, or one refused
+/// on every look, says nobody does; anything else, an error included, counts as an owner (the probe only ever refuses). Unix only: a
+/// Windows pipe goes with its process and the first instance of it is the lock.
+#[cfg(unix)]
+pub fn endpoint_answers(path: &Path) -> bool {
+    sys::endpoint_answers(&path.to_string_lossy())
+}
+
 /// Who may open an endpoint: the file mode of a Unix socket, the access list (SDDL) of a Windows pipe. Each OS reads its
 /// own half.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,12 +221,30 @@ impl Listener {
     /// this process and have no group or world write bit (a client checks the same before it trusts the socket), so nobody
     /// else can replace the socket. On Windows the pipe is created as the first instance, which makes a squatter's earlier
     /// pipe an error (`ERROR_PIPE_BUSY`, 231) and not an answer.
-    pub fn bind_system(name: &str, access: &Access) -> Result<Listener, Untrusted> {
+    ///
+    /// `owner` is the lock [`claim_owner`] took, in the service's own persistent private data folder and before it wrote anything:
+    /// not beside the socket, because a runtime folder can be removed (systemd removes `RuntimeDirectory` unless it says
+    /// `RuntimeDirectoryPreserve=yes`). The listener holds it until the socket is gone. Windows ignores it (the first pipe instance
+    /// is the lock; that statement was never run on Windows in this change).
+    pub fn bind_system(
+        name: &str,
+        access: &Access,
+        owner: OwnerLock,
+    ) -> Result<Listener, Untrusted> {
         #[cfg(unix)]
-        sys::check_own_folder(name)?;
-        sys::Listener::bind_fixed(name, access)
-            .map(Listener)
-            .map_err(Untrusted::create_failed)
+        {
+            sys::check_own_folder(name)?;
+            sys::Listener::bind_fixed_owned(name, access, Some(owner._lock))
+                .map(Listener)
+                .map_err(sys::untrusted_bind)
+        }
+        #[cfg(not(unix))]
+        {
+            let _: OwnerLock = owner;
+            sys::Listener::bind_fixed(name, access)
+                .map(Listener)
+                .map_err(Untrusted::create_failed)
+        }
     }
 
     /// Waits up to `timeout` for a client. Returns the stream and the client's process id when the OS reports it. A

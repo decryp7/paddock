@@ -344,7 +344,7 @@ fn audit_run(verb: &str, what: &str) {
 /// The elevated removal (the daemon could not be asked).
 ///
 /// # Errors
-/// What went wrong.
+/// What went wrong, in words that say what was removed and what was not.
 pub fn uninstall() -> Result<Report, String> {
     #[cfg(unix)]
     if !crate::sys::is_elevated() {
@@ -354,38 +354,124 @@ pub fn uninstall() -> Result<Report, String> {
         );
     }
     audit_run("uninstall", "");
-    let report = uninstall_in_place(
-        os_of(this_host()),
-        &install_roots(&OsKnownFolders).map_err(|e| e.to_string())?,
-        &mut RealFiles,
-        &system,
+    let roots = install_roots(&OsKnownFolders).map_err(|e| e.to_string())?;
+    uninstall_with(
+        &|| uninstall_in_place(os_of(this_host()), &roots, &mut RealFiles, &system).map_err(|e| e.to_string()),
+        &helper_paths(),
+        &crate::logfile::quiesce_installed,
     )
-    .map_err(|e| e.to_string())?;
-    // The program and the registration are gone: what the helper wrote next to them goes too (its log of the removal is the
-    // installer's own phase list above, printed by the command).
-    match remove_data_folder(&helper_paths()) {
-        Ok(note) => log::info!(note = note.as_str(); "uninstall: the data folder"),
-        Err(why) => log::warn!(why = why.as_str(); "uninstall: the data folder was kept"),
-    }
-    if let Err(why) = remove_endpoint(&helper_paths()) {
-        log::warn!(why = why.as_str(); "uninstall: the endpoint was kept");
-    }
-    Ok(report)
 }
 
-/// The helper's own files in its data folder (a name or a prefix of the rotated logs).
-const OWN_FILES: [&str; 3] = ["config.json", "audit.jsonl", "helper.log"];
+/// [`uninstall`] over its two steps, so each can be replaced in a test: `remove_program` stops the daemon and removes the program and
+/// the registration (nothing of the helper's own files); then what the helper wrote next to them goes too, unless a helper still runs
+/// (one started by hand), which keeps all of it and ends the command with an error that says what was and was not removed (review 4,
+/// N3: it was a log line nobody read and an exit code 0). The claim cannot come first: the registered daemon holds the lock until the
+/// stop that is part of `remove_program`, so the program is gone when a hand-started helper is found.
+fn uninstall_with(
+    remove_program: &dyn Fn() -> Result<Report, String>,
+    paths: &HelperPaths,
+    quiesce_log: &dyn Fn(),
+) -> Result<Report, String> {
+    let report = remove_program()?;
+    match remove_files_of_a_stopped_helper(paths, quiesce_log) {
+        Ok(Removed { data, endpoint }) => {
+            match data {
+                Ok(note) => log::info!(note = note.as_str(); "uninstall: the data folder"),
+                Err(why) => log::warn!(why = why.as_str(); "uninstall: the data folder was kept"),
+            }
+            if let Err(why) = endpoint {
+                log::warn!(why = why.as_str(); "uninstall: the endpoint was kept");
+            }
+            Ok(report)
+        }
+        Err(why) => Err(format!("The helper's program and its registration were removed, but {why}")),
+    }
+}
+
+/// Who holds the helper's owner lock while its data folder is removed. Built from a lock that was TAKEN (the type is the proof: no
+/// caller can say "held" without one), or by the daemon itself in [`uninstall_self`].
+#[derive(Debug)]
+pub enum OwnerLockUse<'a> {
+    /// [`remove_files_of_a_stopped_helper`] took the lock: the lock file is unlinked as the last file, the descriptor stays open until
+    /// the caller lets go.
+    Taken(&'a paddock_ipc::endpoint::OwnerLock),
+    /// The daemon holds it (`uninstall_self` runs inside the helper that took it at its start): unlinked as the last file the same way.
+    ThisDaemon,
+    /// Nobody could take it (a refusal that is not "held", for example a file of another account): the lock file stays where it is and
+    /// the note says why.
+    Left(String),
+}
+
+/// What [`remove_files_of_a_stopped_helper`] did: the data folder's removal and the endpoint's, each its own answer.
+#[derive(Debug)]
+pub struct Removed {
+    /// The data folder ([`remove_data_folder_with`]).
+    pub data: Result<String, String>,
+    /// The socket and its folder ([`remove_endpoint`]).
+    pub endpoint: Result<String, String>,
+}
+
+/// The elevated removal of what a STOPPED helper left (the registered daemon was stopped first). Two looks come before anything is
+/// touched, because a helper that runs (one started by hand, or a leftover) needs every file it has: the owner lock, claimed here
+/// (the only proof that no helper runs, and only when the claim is answered), and, for every answer of the claim but "held", the
+/// connect probe on the endpoint (review 4, N1: a loosened folder, a second name of the lock file, an old helper without a lock and
+/// an unlinked lock file all let the claim answer something that is not "held" while a helper listened). A held lock, or anything
+/// that answers on the endpoint, means a helper runs: then NOTHING is removed and the answer is the words to say. A claim refused
+/// for another reason, with nothing answering, goes on and leaves the lock file. Returns what happened to the data folder and to the
+/// endpoint.
+///
+/// # Errors
+/// A helper still runs: its words (what it holds or where it answers, and that its files were left).
+pub fn remove_files_of_a_stopped_helper(paths: &HelperPaths, quiesce_log: &dyn Fn()) -> Result<Removed, String> {
+    let still_runs = |why: String| {
+        Err(format!(
+            "a helper still runs ({why}); its configuration, data, tools and socket were left in place. Stop it first, then remove the helper again"
+        ))
+    };
+    // In the data folder, as the removal below names it (the one place the lock lives).
+    let lock = paths
+        .owner_lock
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|name| paths.data_dir.join(name));
+    #[cfg(unix)]
+    let claim = lock.as_deref().map(paddock_ipc::endpoint::claim_owner);
+    #[cfg(not(unix))]
+    let claim: Option<Result<paddock_ipc::endpoint::OwnerLock, paddock_ipc::endpoint::OwnerError>> = {
+        let _ = &lock;
+        None
+    };
+    if let Some(Err(paddock_ipc::endpoint::OwnerError::Held { lock })) = &claim {
+        return still_runs(format!("it holds {}", lock.display()));
+    }
+    // Every answer but "held" could not look, or looked wrongly: what answers on the endpoint is a live helper whatever the lock says.
+    #[cfg(unix)]
+    if paddock_ipc::endpoint::endpoint_answers(Path::new(&paths.endpoint)) {
+        return still_runs(format!("it answers on {}", paths.endpoint));
+    }
+    let mut held = None;
+    let use_of_lock = match claim {
+        Some(Ok(taken)) => OwnerLockUse::Taken(held.insert(taken)),
+        Some(Err(why)) => OwnerLockUse::Left(format!("the owner lock was left: {why}")),
+        None => OwnerLockUse::Left("the helper has no owner lock file here".into()),
+    };
+    let data = remove_data_folder_with(paths, use_of_lock, quiesce_log);
+    let endpoint = remove_endpoint(paths);
+    // `held` lives to the end of this function: held until the folder and the endpoint are gone.
+    Ok(Removed { data, endpoint })
+}
+
 /// The helper's own folders in its data folder (the installed tools and the install staging).
 const OWN_DIRS: [&str; 2] = ["tools", "staging"];
 
-/// Removes what the helper wrote into its data folder (`config.json`, the audit log, the logs, the tools and the staging
-/// folder) and then the folder itself when nothing else is in it. A folder that is a link is refused (never followed), anything
+/// Removes what the helper wrote into its data folder (the files [`HelperPaths::own_file_names`] names, the tools and the staging
+/// folder; the owner lock file last) and then the folder itself when nothing else is in it. A folder that is a link is refused (never followed), anything
 /// else in it stays and is said so. Returns what happened in words for the log.
 ///
 /// # Errors
 /// What could not be removed.
-pub fn remove_data_folder(paths: &HelperPaths) -> Result<String, String> {
-    remove_data_folder_with(paths, &crate::logfile::quiesce_installed)
+fn remove_data_folder(paths: &HelperPaths, lock: OwnerLockUse) -> Result<String, String> {
+    remove_data_folder_with(paths, lock, &crate::logfile::quiesce_installed)
 }
 
 /// [`remove_data_folder`] with the step that stops the helper's own log writing, which runs before anything is removed: a log
@@ -394,7 +480,7 @@ pub fn remove_data_folder(paths: &HelperPaths) -> Result<String, String> {
 ///
 /// # Errors
 /// What could not be removed.
-pub fn remove_data_folder_with(paths: &HelperPaths, quiesce_log: &dyn Fn()) -> Result<String, String> {
+fn remove_data_folder_with(paths: &HelperPaths, lock: OwnerLockUse, quiesce_log: &dyn Fn()) -> Result<String, String> {
     quiesce_log();
     // The lifecycle file lives beside the data folder (macOS) or in the logs folder (Linux): it goes with the helper, before the
     // folder above it is tried.
@@ -424,17 +510,40 @@ pub fn remove_data_folder_with(paths: &HelperPaths, quiesce_log: &dyn Fn()) -> R
             dir.display()
         ));
     }
+    // The owner lock file is the last file to go, unlinked while its descriptor is still open (the caller holds it), unless the caller
+    // could not take it and said to leave it.
+    let lock_name = paths
+        .owner_lock
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned());
+    let (remove_lock, lock_note) = match lock {
+        OwnerLockUse::Taken(_) | OwnerLockUse::ThisDaemon => (lock_name.is_some(), None),
+        OwnerLockUse::Left(note) => (false, Some(note)),
+    };
+    let own_names = paths.own_file_names();
     for entry in std::fs::read_dir(dir).map_err(|e| format!("{} cannot be read: {e}", dir.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let kind = entry.file_type().map_err(|e| e.to_string())?;
-        let own_file = kind.is_file() && OWN_FILES.iter().any(|n| name == *n || name.starts_with(&format!("{n}.")));
+        if lock_name.as_deref() == Some(name.as_str()) {
+            continue; // last, below
+        }
+        let own_file = kind.is_file() && own_names.iter().any(|n| name == *n || name.starts_with(&format!("{n}.")));
         let own_dir = kind.is_dir() && OWN_DIRS.contains(&name.as_str());
         let path = entry.path();
         if own_file {
             std::fs::remove_file(&path).map_err(|e| format!("{} could not be removed: {e}", path.display()))?;
         } else if own_dir {
             std::fs::remove_dir_all(&path).map_err(|e| format!("{} could not be removed: {e}", path.display()))?;
+        }
+    }
+    if let (true, Some(name)) = (remove_lock, &lock_name) {
+        let path = dir.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{} could not be removed: {e}", path.display())),
         }
     }
     match std::fs::remove_dir(dir) {
@@ -445,6 +554,8 @@ pub fn remove_data_folder_with(paths: &HelperPaths, quiesce_log: &dyn Fn()) -> R
             }
             Ok("removed".into())
         }
+        // The owner lock was left on purpose (a helper may still run): that is what holds the folder, and the note says so.
+        Err(e) if lock_note.is_some() => Ok(format!("left in place: {} ({e}); {}", dir.display(), lock_note.unwrap_or_default())),
         Err(e) => Ok(left_in_place_note(dir, &e, std::fs::read_dir(dir).map(Iterator::count))),
     }
 }
@@ -465,7 +576,7 @@ fn left_in_place_note(dir: &Path, err: &std::io::Error, remaining: std::io::Resu
 ///
 /// # Errors
 /// What could not be removed.
-pub fn remove_endpoint(paths: &HelperPaths) -> Result<String, String> {
+fn remove_endpoint(paths: &HelperPaths) -> Result<String, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileTypeExt;
@@ -479,7 +590,15 @@ pub fn remove_endpoint(paths: &HelperPaths) -> Result<String, String> {
             Err(e) => return Err(format!("{} cannot be read: {e}", socket.display())),
         }
         if let Some(folder) = &paths.endpoint_dir {
-            let _ = std::fs::remove_dir(folder);
+            // Only an empty folder goes (a live owner's socket keeps it). Inside the unit's sandbox the runtime folder is a bind mount
+            // this cannot remove ("Read-only file system"): the unit's stop step takes it (render.rs), and this says so.
+            match std::fs::remove_dir(folder) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    log::warn!(Folder = folder.display().to_string().as_str(), Error = e.to_string().as_str(); "Helper: the endpoint folder stays (the unit's stop step removes an empty one)")
+                }
+            }
         }
         Ok("removed".into())
     }
@@ -496,7 +615,7 @@ pub fn remove_endpoint(paths: &HelperPaths) -> Result<String, String> {
 /// What went wrong.
 pub fn uninstall_self(os: Os) -> Result<Report, String> {
     // The last step ends this process, so what the helper wrote goes first (a file this process holds open may stay: said in the log).
-    match remove_data_folder(&helper_paths()) {
+    match remove_data_folder(&helper_paths(), OwnerLockUse::ThisDaemon) {
         Ok(note) => log::info!(note = note.as_str(); "self-uninstall: the data folder"),
         Err(why) => log::warn!(why = why.as_str(); "self-uninstall: the data folder was kept"),
     }
@@ -567,7 +686,7 @@ mod tests {
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         std::fs::write(paths.data_dir.join("config.json"), "{}").unwrap();
         std::fs::write(paths.data_dir.join("audit.jsonl"), "").unwrap();
-        remove_data_folder_with(&paths, &|| {}).expect("a best-effort file never aborts the removal");
+        remove_data_folder_with(&paths, OwnerLockUse::ThisDaemon, &|| {}).expect("a best-effort file never aborts the removal");
         assert!(!paths.data_dir.exists(), "the data folder and the audit log still went");
     }
 
@@ -579,12 +698,12 @@ mod tests {
         std::fs::create_dir_all(&logs).unwrap();
         paths.lifecycle = Some(logs.join("lifecycle.log"));
         std::fs::write(logs.join("lifecycle.log"), "t=1 stopped pid=1 version=1\n").unwrap();
-        remove_data_folder_with(&paths, &|| {}).unwrap();
+        remove_data_folder_with(&paths, OwnerLockUse::ThisDaemon, &|| {}).unwrap();
         assert!(!logs.exists(), "an empty dyno-helper logs folder is removed");
         std::fs::create_dir_all(&logs).unwrap();
         std::fs::write(logs.join("lifecycle.log"), "x").unwrap();
         std::fs::write(logs.join("someone-elses.log"), "keep").unwrap();
-        remove_data_folder_with(&paths, &|| {}).unwrap();
+        remove_data_folder_with(&paths, OwnerLockUse::ThisDaemon, &|| {}).unwrap();
         assert!(
             logs.join("someone-elses.log").exists() && logs.exists(),
             "another file keeps the folder"
@@ -598,10 +717,10 @@ mod tests {
         let file = paths.lifecycle.clone().unwrap();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "t=1 stopped pid=1 version=1\n").unwrap();
-        remove_data_folder_with(&paths, &|| {}).unwrap();
+        remove_data_folder_with(&paths, OwnerLockUse::ThisDaemon, &|| {}).unwrap();
         assert!(!file.exists());
         // A missing file is fine (a second uninstall).
-        remove_data_folder_with(&paths, &|| {}).unwrap();
+        remove_data_folder_with(&paths, OwnerLockUse::ThisDaemon, &|| {}).unwrap();
     }
 
     #[test]
@@ -694,7 +813,7 @@ mod tests {
                 assert!(waited.elapsed().as_secs() < 20, "the logging thread never wrote its file");
                 std::thread::yield_now();
             }
-            let note = remove_data_folder_with(&paths, &|| gate.quiesce()).unwrap();
+            let note = remove_data_folder_with(&paths, OwnerLockUse::ThisDaemon, &|| gate.quiesce()).unwrap();
             stop.store(true, Ordering::SeqCst);
             worker.join().unwrap();
             assert_eq!(note, "removed", "round {round}");
@@ -717,7 +836,7 @@ mod tests {
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
             return; // running as root: a read-only parent does not stop it
         }
-        let note = remove_data_folder_with(&paths, &|| {});
+        let note = remove_data_folder_with(&paths, OwnerLockUse::ThisDaemon, &|| {});
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let note = note.unwrap();
         assert!(note.contains("left in place"), "{note}");
@@ -748,7 +867,7 @@ mod tests {
         let paths = paths_in(dir.path());
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         std::fs::write(paths.data_dir.join("notes.txt"), b"someone else's").unwrap();
-        let note = remove_data_folder_with(&paths, &|| {}).unwrap();
+        let note = remove_data_folder_with(&paths, OwnerLockUse::ThisDaemon, &|| {}).unwrap();
         assert!(note.contains("left in place"), "{note}");
     }
 
@@ -769,7 +888,7 @@ mod tests {
             std::fs::write(paths.data_dir.join(f), b"x").unwrap();
         }
         std::fs::write(paths.data_dir.join("notes.txt"), b"someone else's").unwrap();
-        let note = remove_data_folder(&paths).unwrap();
+        let note = remove_data_folder(&paths, OwnerLockUse::ThisDaemon).unwrap();
         assert!(note.contains("left in place"), "{note}");
         let left: Vec<_> = std::fs::read_dir(&paths.data_dir)
             .unwrap()
@@ -777,9 +896,281 @@ mod tests {
             .collect();
         assert_eq!(left, ["notes.txt"], "only what the helper wrote went: {left:?}");
         std::fs::remove_file(paths.data_dir.join("notes.txt")).unwrap();
-        assert_eq!(remove_data_folder(&paths).unwrap(), "removed");
+        assert_eq!(remove_data_folder(&paths, OwnerLockUse::ThisDaemon).unwrap(), "removed");
         assert!(!paths.data_dir.exists());
-        assert_eq!(remove_data_folder(&paths).unwrap(), "was not there");
+        assert_eq!(remove_data_folder(&paths, OwnerLockUse::ThisDaemon).unwrap(), "was not there");
+    }
+
+    /// The data folder as a running helper leaves it: the owner lock made by the real claim, and a configuration.
+    #[cfg(unix)]
+    fn folder_with_a_real_owner_lock(paths: &HelperPaths) -> (PathBuf, paddock_ipc::endpoint::OwnerLock) {
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let name = paths
+            .owner_lock
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .expect("a Unix host has an owner lock");
+        let lock = paths.data_dir.join(name);
+        let held = paddock_ipc::endpoint::claim_owner(&lock).unwrap();
+        std::fs::write(&paths.config, b"x").unwrap();
+        (lock, held)
+    }
+
+    /// Regression (review 2, finding 2): the owner lock was in nobody's list, so Turn off and uninstall left `helper.lock` and with
+    /// it the data folder (ENOTEMPTY, "holds 1 item(s) the helper did not write"). The lock here is made by the real claim, never
+    /// written by hand.
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_removes_the_owner_lock_the_real_claim_made_and_the_folder_goes() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        let (lock, held) = folder_with_a_real_owner_lock(&paths);
+        drop(held); // the daemon was stopped before the elevated uninstall runs
+        assert!(lock.exists());
+        assert_eq!(remove_data_folder(&paths, OwnerLockUse::ThisDaemon).unwrap(), "removed");
+        assert!(!paths.data_dir.exists(), "the data folder was left behind");
+    }
+
+    /// `uninstall_self`: this process holds the lock, so the file is unlinked without taking it again, as the last file.
+    #[cfg(unix)]
+    #[test]
+    fn self_uninstall_removes_the_lock_file_while_this_process_still_holds_it() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        let (lock, held) = folder_with_a_real_owner_lock(&paths);
+        assert_eq!(remove_data_folder(&paths, OwnerLockUse::ThisDaemon).unwrap(), "removed");
+        assert!(!lock.exists() && !paths.data_dir.exists());
+        drop(held);
+    }
+
+    /// The paths of a helper in a temporary folder, endpoint included: the removal acts on them, so none may be the machine's.
+    #[cfg(unix)]
+    fn removable_paths_in(dir: &Path) -> HelperPaths {
+        let mut paths = paths_in(dir);
+        let run = dir.join("run").join("dyno-helper");
+        std::fs::create_dir_all(&run).unwrap();
+        paths.endpoint = run.join("helper.sock").to_string_lossy().into_owned();
+        paths.endpoint_dir = Some(run);
+        paths.owner_lock = Some(paths.data_dir.join("helper.lock"));
+        paths
+    }
+
+    /// Everything of a helper under `paths` as a live one has it: the owner lock (the real claim), a configuration, the audit and the
+    /// log, a tool, the staging folder, the lifecycle file and a socket somebody listens on.
+    #[cfg(unix)]
+    fn a_live_helpers_files(paths: &HelperPaths) -> (paddock_ipc::endpoint::OwnerLock, std::os::unix::net::UnixListener, Vec<PathBuf>) {
+        let (lock, held) = folder_with_a_real_owner_lock(paths);
+        std::fs::create_dir_all(paths.data_dir.join("tools")).unwrap();
+        std::fs::create_dir_all(paths.data_dir.join("staging")).unwrap();
+        let life = paths.lifecycle.clone().unwrap();
+        std::fs::create_dir_all(life.parent().unwrap()).unwrap();
+        let files = vec![
+            lock,
+            paths.config.clone(),
+            paths.data_dir.join("audit.jsonl"),
+            paths.data_dir.join("helper.log"),
+            paths.data_dir.join("tools").join("smartctl"),
+            paths.data_dir.join("staging").join("setup"),
+            life,
+        ];
+        for f in files.iter().skip(2) {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let socket = std::os::unix::net::UnixListener::bind(&paths.endpoint).unwrap();
+        (held, socket, files)
+    }
+
+    /// Review 3, finding 3: the elevated uninstall, told the lock is HELD (a helper started by hand runs), touches NOTHING: not its
+    /// configuration, audit, log, tools, staging, lifecycle file or socket. It used to know the owner was live and delete them anyway.
+    /// Once the helper has ended the same call removes everything, folder and endpoint included.
+    #[cfg(unix)]
+    #[test]
+    fn the_elevated_uninstall_of_a_helper_that_still_runs_removes_nothing() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = removable_paths_in(dir.path());
+        let (held, socket, files) = a_live_helpers_files(&paths);
+        let quiesced = std::cell::Cell::new(false);
+        let refused = remove_files_of_a_stopped_helper(&paths, &|| quiesced.set(true)).expect_err("a held lock was passed");
+        assert!(refused.contains("still runs") && refused.contains("Stop it first"), "{refused}");
+        assert!(!quiesced.get(), "the helper's own log was stopped although nothing is removed");
+        for f in &files {
+            assert!(f.exists(), "{} of a live helper was removed", f.display());
+        }
+        assert!(Path::new(&paths.endpoint).exists(), "the live helper's socket was removed");
+        assert!(std::os::unix::net::UnixStream::connect(&paths.endpoint).is_ok());
+        drop(socket);
+        drop(held);
+        let Removed { data, endpoint } = remove_files_of_a_stopped_helper(&paths, &|| {}).unwrap();
+        assert_eq!(data.unwrap(), "removed");
+        assert_eq!(endpoint.unwrap(), "removed");
+        assert!(!paths.data_dir.exists() && !Path::new(&paths.endpoint).exists());
+    }
+
+    /// Review 4, N1: whatever the claim answers, a helper that LISTENS keeps every file. Each case is a way the claim answers something
+    /// that is not "held" for a live helper (RUN in review 3): a data folder loosened after the start (the strict claim refuses it
+    /// before it looks at the lock), a second name of the lock file, a helper with no lock file at all (an old one), and the lock file
+    /// unlinked while held. The socket is a real listener; the lock is the real claim.
+    #[cfg(unix)]
+    fn a_listening_helper_keeps_everything_when(perturb: impl FnOnce(&HelperPaths, &Path)) {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = removable_paths_in(dir.path());
+        let (held, socket, files) = a_live_helpers_files(&paths);
+        let lock = paths.data_dir.join("helper.lock");
+        perturb(&paths, &lock);
+        let quiesced = std::cell::Cell::new(false);
+        let refused = remove_files_of_a_stopped_helper(&paths, &|| quiesced.set(true)).expect_err("a listening helper was passed");
+        assert!(refused.contains("still runs") && refused.contains("answers on"), "{refused}");
+        assert!(!quiesced.get(), "the helper's own log was stopped although nothing is removed");
+        for f in files.iter().filter(|f| **f != lock) {
+            assert!(f.exists(), "{} of a live helper was removed", f.display());
+        }
+        assert!(
+            std::os::unix::net::UnixStream::connect(&paths.endpoint).is_ok(),
+            "the live helper's socket was removed"
+        );
+        drop((socket, held));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listening_helper_keeps_everything_when_its_data_folder_was_loosened() {
+        use std::os::unix::fs::PermissionsExt;
+        a_listening_helper_keeps_everything_when(|paths, _| {
+            std::fs::set_permissions(&paths.data_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listening_helper_keeps_everything_when_its_lock_file_has_a_second_name() {
+        a_listening_helper_keeps_everything_when(|paths, lock| {
+            std::fs::hard_link(lock, paths.data_dir.join("second-name")).unwrap();
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listening_helper_keeps_everything_when_it_holds_no_lock_file() {
+        a_listening_helper_keeps_everything_when(|_, lock| {
+            // An old helper: its lock is not there for the claim to find held (the real claim is dropped with the file).
+            std::fs::remove_file(lock).unwrap();
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listening_helper_keeps_everything_when_its_lock_file_was_unlinked_while_held() {
+        a_listening_helper_keeps_everything_when(|_, lock| {
+            std::fs::remove_file(lock).unwrap();
+            std::fs::write(lock, b"").unwrap(); // a new file under the old name, free to take
+        });
+    }
+
+    /// The control of the four above: the same refusals with NOTHING listening go on (a loosened folder is the case here, the claim's
+    /// refusal), so the probe is what holds the removal back, not the refusal.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_claim_with_nothing_listening_still_removes_what_the_helper_wrote() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = removable_paths_in(dir.path());
+        let (held, socket, _files) = a_live_helpers_files(&paths);
+        drop((socket, held));
+        std::fs::set_permissions(&paths.data_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let Removed { data, .. } = remove_files_of_a_stopped_helper(&paths, &|| {}).unwrap();
+        assert!(data.unwrap().contains("left in place"), "the removal did not go on");
+        assert!(!paths.config.exists());
+    }
+
+    /// Review 4, N3: the command ends with an error when a helper still runs, and says what was removed (the program and the
+    /// registration) and what was not. Through the same function the command calls, so the call site is covered: the files are removed
+    /// by it when nothing runs, and kept by it when something does.
+    #[cfg(unix)]
+    #[test]
+    fn the_uninstall_command_fails_with_true_words_when_a_helper_still_runs_and_succeeds_when_none_does() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = removable_paths_in(dir.path());
+        let (held, socket, files) = a_live_helpers_files(&paths);
+        let program_removed = std::cell::Cell::new(0);
+        let remove_program = || {
+            program_removed.set(program_removed.get() + 1);
+            Ok(Report::default())
+        };
+        let err = uninstall_with(&remove_program, &paths, &|| {}).expect_err("a live helper was reported as removed");
+        assert_eq!(program_removed.get(), 1);
+        assert!(
+            err.starts_with("The helper's program and its registration were removed, but a helper still runs")
+                && err.contains("left in place"),
+            "{err}"
+        );
+        assert!(!err.contains("nothing of it was removed"), "{err}");
+        for f in &files {
+            assert!(f.exists(), "{} of a live helper was removed", f.display());
+        }
+        drop((socket, held));
+        uninstall_with(&remove_program, &paths, &|| {}).expect("nothing runs, the uninstall failed");
+        assert!(!paths.data_dir.exists() && !Path::new(&paths.endpoint).exists());
+        // A failed removal of the program ends the command first and touches no file of the helper's.
+        std::fs::create_dir_all(paths.endpoint_dir.as_ref().unwrap()).unwrap(); // the removal above took the socket's folder
+        let (held, socket, files) = a_live_helpers_files(&paths);
+        drop((socket, held));
+        let failing = || Err("the service could not be removed".to_string());
+        assert_eq!(
+            uninstall_with(&failing, &paths, &|| {}).unwrap_err(),
+            "the service could not be removed"
+        );
+        assert!(
+            files.iter().all(|f| f.exists()),
+            "files were removed after the program's removal failed"
+        );
+    }
+
+    /// The lock stays held for the whole removal: a claim made while the files are being removed (from the step that stops the log,
+    /// the first thing removal does) finds it held, and what the removal took it for is not given away at once.
+    #[cfg(unix)]
+    #[test]
+    fn the_elevated_uninstall_holds_the_owner_lock_while_it_removes() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = removable_paths_in(dir.path());
+        let (held, socket, _files) = a_live_helpers_files(&paths);
+        drop(socket);
+        drop(held);
+        let lock = paths.data_dir.join("helper.lock");
+        let probed = std::cell::Cell::new(false);
+        let probe = || {
+            let again = paddock_ipc::endpoint::claim_owner(&lock);
+            assert!(
+                matches!(again, Err(paddock_ipc::endpoint::OwnerError::Held { .. })),
+                "the lock was let go before the files were removed: {again:?}"
+            );
+            probed.set(true);
+        };
+        let Removed { data, .. } = remove_files_of_a_stopped_helper(&paths, &probe).unwrap();
+        assert!(probed.get(), "the removal never ran its first step");
+        assert_eq!(data.unwrap(), "removed");
+    }
+
+    /// A refusal of the claim that is not "held" proves no live helper: the removal goes on and leaves the lock file, saying why (here
+    /// the lock file is a link, which the claim never follows). It must not be taken for a live helper.
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_refused_for_another_reason_goes_on_and_leaves_the_lock_file() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let paths = removable_paths_in(dir.path());
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::write(&paths.config, b"x").unwrap();
+        let lock = paths.data_dir.join("helper.lock");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, b"not ours").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &lock).unwrap();
+        let Removed { data, .. } = remove_files_of_a_stopped_helper(&paths, &|| {}).unwrap();
+        let note = data.unwrap();
+        assert!(note.contains("left in place") && note.contains("was left"), "{note}");
+        assert!(!paths.config.exists(), "the removal stopped at a refusal that is not a live helper");
+        assert!(
+            lock.symlink_metadata().is_ok() && elsewhere.exists(),
+            "the lock file or what it points at was removed"
+        );
     }
 
     #[cfg(unix)]
@@ -791,7 +1182,7 @@ mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::write(elsewhere.join("config.json"), b"not ours").unwrap();
         std::os::unix::fs::symlink(&elsewhere, &paths.data_dir).unwrap();
-        assert!(remove_data_folder(&paths).is_err());
+        assert!(remove_data_folder(&paths, OwnerLockUse::ThisDaemon).is_err());
         assert!(elsewhere.join("config.json").exists());
     }
 
@@ -802,11 +1193,11 @@ mod tests {
         paths.data_dir = dir.path().join("Dyno").join("Helper");
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         std::fs::write(paths.data_dir.join("config.json"), b"x").unwrap();
-        assert_eq!(remove_data_folder(&paths).unwrap(), "removed");
+        assert_eq!(remove_data_folder(&paths, OwnerLockUse::ThisDaemon).unwrap(), "removed");
         assert!(!dir.path().join("Dyno").exists(), "the empty parent went too");
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         std::fs::write(dir.path().join("Dyno").join("Other app"), b"y").unwrap();
-        assert_eq!(remove_data_folder(&paths).unwrap(), "removed");
+        assert_eq!(remove_data_folder(&paths, OwnerLockUse::ThisDaemon).unwrap(), "removed");
         assert!(dir.path().join("Dyno").join("Other app").exists(), "what else lives there stays");
     }
 
