@@ -1064,6 +1064,8 @@ fn kept_fixture(fx: &Fx) {
             &format!("file://{}", paddock_testkit::path::text(&origin)),
         ],
     );
+    // The server's main (the branch every CI job's base is): the fixture's first commit is on it, whatever the local default branch is.
+    git(fx, &repo, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
     fx.write("profiles.txt", KEPT_PROFILES);
     std::fs::remove_dir_all(fx.p("work/abc/hostexecutor")).unwrap();
     bootstrap_at(fx, &git(fx, &repo, &["rev-parse", "HEAD"]));
@@ -1176,6 +1178,13 @@ fn kept_facts(fx: &Fx) -> Vec<String> {
             q(&["status", "--porcelain", "--ignored"]).lines().collect::<Vec<_>>()
         ),
         format!("facts: marker {}", stable.join(".git/paddock-kept-clone").exists()),
+        // What the Linux legs' full checkout has and a job reads (`git merge-base HEAD origin/main`): `none` when git cannot say.
+        format!(
+            "facts: merge-base with origin/main {}",
+            Some(q(&["merge-base", "HEAD", "origin/main"]).trim().to_string())
+                .filter(|m| !m.is_empty())
+                .unwrap_or("none".into())
+        ),
         format!("facts: remote {}", q(&["config", "remote.origin.url"]).trim()),
     ]
 }
@@ -1286,6 +1295,38 @@ fn kept_clone_reuses_the_clone_and_leaves_a_clean_tree_whatever_the_last_job_lef
     assert!(
         !seen.tree.iter().any(|l| l.contains("untracked.rs") || l.contains("leak.txt")),
         "{:?}",
+        seen.tree
+    );
+}
+
+/// A job on a branch commit has the server's main in its kept clone, and git can tell the branch's fork point from it (what the Linux legs'
+/// full checkout gives): `git merge-base HEAD origin/main` is the commit the branch left main at. The clone is shallow and blobless (depth 1,
+/// the speed reasons of ADR 0025), so main arrives as commits only. Nightly 9578, job 56989 (macOS paddock-dev, C186's live test): the
+/// kept clone had no usable `origin/main`, `git merge-base HEAD origin/main` failed.
+#[test]
+fn kept_clone_has_the_servers_main_and_a_merge_base_with_it_for_a_branch_commit() {
+    let step = kept_step("macOS", "lean", vec![]);
+    let fork = std::sync::Mutex::new(String::new());
+    let seen = kept_twice(
+        &step,
+        &|fx| {
+            let repo = fx.p("work-repo");
+            // Main moves on; the next job runs at a commit of a branch that left main at the first commit.
+            *fork.lock().unwrap() = git(fx, &repo, &["rev-parse", "HEAD"]);
+            kept_commit(fx, "crates/a/lib.rs", "two", "two");
+            git(fx, &repo, &["checkout", "-q", "-b", "side", fork.lock().unwrap().as_str()]);
+            fx.write("work-repo/crates/a/side.rs", "side");
+            git(fx, &repo, &["add", "-A"]);
+            git(fx, &repo, &["commit", "-qm", "side"]);
+            git(fx, &repo, &["push", "-q", "origin", "HEAD:refs/heads/side"]);
+        },
+        &step,
+    );
+    let fork = fork.lock().unwrap().clone();
+    assert_eq!(seen.code, 0, "{seen:?}");
+    assert!(
+        seen.tree.contains(&format!("facts: merge-base with origin/main {fork}")),
+        "merge-base HEAD origin/main is the fork point {fork}: {:?}",
         seen.tree
     );
 }

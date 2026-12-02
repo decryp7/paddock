@@ -52,6 +52,7 @@ mod os_watch_class;
 mod packages;
 mod parity_corpus;
 mod plan_graph_ci;
+mod plan_reach;
 mod pr;
 mod pre_push;
 mod recorded;

@@ -4894,3 +4894,54 @@ boot-seconds id of the first two commits of this branch), or an id that cannot b
 CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
+
+## The macOS kept clone had no usable `origin/main`: C186's live test was red in three nightlies (2026-12-02, ci/kept-clone-has-main)
+- **What happened.** C186's live test ran `git merge-base HEAD origin/main` on the host legs and failed in nightly 9578, job 56989 (macOS
+  paddock-dev): "a shallow, sparse checkout with no `refs/remotes/origin/main`". Linux and Windows jobs never saw it: Linux runs a
+  whole-history `actions/checkout` (`fetch-depth: 0`), and the same test had earlier failed on the host legs for two other properties of
+  the reused kept clone (an ignored file a host job had written, nightly 9555, and a machine config file).
+- **Cause.** `kept-clone` brings the slot's clone to the job's commit with `fetch --depth=1 --filter=blob:none origin <sha>` and names no
+  branch, so the clone's `origin/main` is only what `clone --depth=1` took at creation (one commit, cut from its history), and a
+  depth-1 commit has no parent for `merge-base` to walk. Depth 1 was chosen for speed (ADR 0025: a job fetches only what changed). No test
+  of the produced checkout asked what a job asks of git.
+- **Fix.** The fetch phase now also fetches the commits (`--filter=tree:0`: no trees, no blobs, `--unshallow` when the clone is shallow)
+  of the job's commit and of `+refs/heads/main:refs/remotes/origin/main`, and refuses the phase when `git merge-base <sha> origin/main`
+  fails (ER-33: a clone that cannot tell its fork point is not held; the retry and the work-folder fallback apply). Rust and the shell
+  twin (`conformance/ci/kept-clone.sh`), held equal by `host_steps.rs`. Regression test
+  `kept_clone_has_the_servers_main_and_a_merge_base_with_it_for_a_branch_commit` (the parity fixture's `facts` now include the merge base).
+  Cost, measured: [docs/benchmarks.md](benchmarks.md#kept-clone-history-fetch-for-originmain-2026-12-02-cikept-clone-has-main).
+- **Rule of thumb.** A job's checkout is tested against what the job's tools read from it, not only against its tree. A speed-motivated
+  shallow or sparse checkout names which refs a job reads and fetches those.
+- **Class (ER-21).** The macOS or Windows host checkout differing from Linux's: the third instance in one test (the three red nightlies
+  above; the first two were properties of the reused clone's state, this one of its history). Proposed: the host legs' checkout
+  contract (a clean tree, no host-written files, `origin/main` with a merge base) is one conformance test of the produced clone.
+
+## A project reached in full named no workspace in the plan's `packages`: `./dev check --pre-push` said "Safe to push" for a `dev` change (2026-12-02, fix/empty-reach-is-everything, ER-21, ER-33, ER-44)
+
+- **What happened.** On fix/toolchain-lock-owner (5f875a959) `./dev check --pre-push --only fmt --base origin/main` was `0 passed, 1 skipped` ("the change
+  reaches no Cargo workspace") while `cargo fmt --check` was red; the branch's trial 9591 was then red on three OS. The branch changes the root file `dev`, which the
+  planner reaches through the `dev-wrapper` input (`project:paddock-dev`) and the CI job text, with no crate: `plan` answered `crates`, `paddockDev` and every
+  app as reached and `packages: {}`.
+- **First hypothesis, refuted.** The accessor reads an empty map as none (instance 2's accessor). It does so on purpose for a plan that reaches nothing (its
+  positive control); the other readers (`package_filter`, `plan_cmd`) read "not named" as "no narrowing" and stay safe. The wrong side is the planner: `packages` is
+  built from the reached *crates* only, so a project reached whole by a file that is no crate names no workspace, and "absent" and "reached in full" look the same.
+- **Cause.** `plan_graph::plan` wrote `packages` from `reached.crates` alone. A project the plan runs in full (`selection full` or a narrowing that fell back to
+  whole, no `graph.<id>` record) with no reached crate had no entry, and `plan::reached_workspaces` has one meaning for an entry with no names: "in full".
+  Probing every `[[input]]` row of docs/repo-graph.toml (one tracked file each, before the fix): 21 of 51 left at least one reached project's workspace out of the
+  plan (the toolchain, the root `package.json`, `.cargo/`, `dev`, nine registers under `docs/` that reach paddock-dev, `workflow-templates`,
+  `generated-bindings`, `shared-crate-features`, `icon-tools`, `e2e-guards`, `notices`, `templates`, `conformance-parity`, `ci-files-planner`); the first four
+  left out every workspace the plan reaches (crates, paddock-dev and nine apps). `plan_graph::whole` (the unowned-file answer, `all: true`) wrote `packages: {}` too.
+- **Fix.** The planner names the Cargo workspace of every project it runs in full (`plan_graph::primary_workspaces`: `crates`, `tools/paddock-dev` and each app's
+  contract workspace; a fixture, fuzz or research workspace has a job of its own or none) with an empty list, the accessor's "in full", when the plan names none of it (a workspace
+  that names packages keeps them). `whole()` names them all. After the fix the same probe leaves only pacenotes and sighter out, which have no
+  Cargo workspace. Three more changes follow: the input `paddock-dev-reads` (docs/repo-graph.toml) names the repository files paddock-dev's tests read that no input reached
+  paddock-dev with (`conformance/paddock.ci.json`, the parity corpus, the IPC endings corpus), found by `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev`
+  which derives the list from the tests' `repo_root().join(..)` reads; the root file `dev` already had its input (`dev-wrapper`). Two readers: `gates::touched_workspaces` also tests a workspace the plan reaches in full
+  (`Members::All`), as `.cargo/` already did for `crates`, because its tests read the file that changed (a register under `docs/`, `dev`); and, guard at the call, the push gate's "reaches no Cargo workspace" row
+  is `not measured` (never a skip) when `plan::whole_reach_without_workspace` finds a project reached in full and no workspace named.
+  Tests: `plan_reach::graph_*` (the exact shape, an apps shape, a control that reaches nothing), `a_whole_reach_with_no_named_workspace_is_not_measured_and_never_a_skip`
+  and `a_workspace_reached_in_full_is_tested_whole_though_no_file_of_its_own_changed`; the recorded plans of the fixture changed because the planner's answer was wrong.
+- **CI.** Run 9575 (train at) ran every job its plan flags named (c99, conformance, crate and paddock-dev on three OS, crates, eslint, icons, tools, ui): CI reads the
+  flags and `cargoOnly`, never `packages`, so the full runs were not short of a row. Only the local push gate and the member gate's rows were.
+- **Class (ER-21, third instance of "the planner's reach read as none").** Instances: 6909d89ac and the overlap row (one accessor), this one (a reach the planner
+  never wrote). The invariant is now in the planner: every project the plan runs in full names its workspaces.
