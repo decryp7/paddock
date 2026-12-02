@@ -4877,6 +4877,27 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## The macOS kept clone had no usable `origin/main`: C186's live test was red in three nightlies (2026-12-02, ci/kept-clone-has-main)
+- **What happened.** C186's live test ran `git merge-base HEAD origin/main` on the host legs and failed in nightly 9578, job 56989 (macOS
+  paddock-dev): "a shallow, sparse checkout with no `refs/remotes/origin/main`". Linux and Windows jobs never saw it: Linux runs a
+  whole-history `actions/checkout` (`fetch-depth: 0`), and the same test had earlier failed on the host legs for two other properties of
+  the reused kept clone (an ignored file a host job had written, nightly 9555, and a machine config file).
+- **Cause.** `kept-clone` brings the slot's clone to the job's commit with `fetch --depth=1 --filter=blob:none origin <sha>` and names no
+  branch, so the clone's `origin/main` is only what `clone --depth=1` took at creation (one commit, cut from its history), and a
+  depth-1 commit has no parent for `merge-base` to walk. Depth 1 was chosen for speed (ADR 0025: a job fetches only what changed). No test
+  of the produced checkout asked what a job asks of git.
+- **Fix.** The fetch phase now also fetches the commits (`--filter=tree:0`: no trees, no blobs, `--unshallow` when the clone is shallow)
+  of the job's commit and of `+refs/heads/main:refs/remotes/origin/main`, and refuses the phase when `git merge-base <sha> origin/main`
+  fails (ER-33: a clone that cannot tell its fork point is not held; the retry and the work-folder fallback apply). Rust and the shell
+  twin (`conformance/ci/kept-clone.sh`), held equal by `host_steps.rs`. Regression test
+  `kept_clone_has_the_servers_main_and_a_merge_base_with_it_for_a_branch_commit` (the parity fixture's `facts` now include the merge base).
+  Cost, measured: [docs/benchmarks.md](benchmarks.md#kept-clone-history-fetch-for-originmain-2026-12-02-cikept-clone-has-main).
+- **Rule of thumb.** A job's checkout is tested against what the job's tools read from it, not only against its tree. A speed-motivated
+  shallow or sparse checkout names which refs a job reads and fetches those.
+- **Class (ER-21).** The macOS or Windows host checkout differing from Linux's: the third instance in one test (the three red nightlies
+  above; the first two were properties of the reused clone's state, this one of its history). Proposed: the host legs' checkout
+  contract (a clean tree, no host-written files, `origin/main` with a merge base) is one conformance test of the produced clone.
+
 ## A project reached in full named no workspace in the plan's `packages`: `./dev check --pre-push` said "Safe to push" for a `dev` change (2026-12-02, fix/empty-reach-is-everything, ER-21, ER-33, ER-44)
 
 - **What happened.** On fix/toolchain-lock-owner (5f875a959) `./dev check --pre-push --only fmt --base origin/main` was `0 passed, 1 skipped` ("the change
