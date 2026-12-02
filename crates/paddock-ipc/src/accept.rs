@@ -6,8 +6,9 @@
 //! small implementations of [`Endpoint`] in the service.
 //!
 //! The rules, each with a test:
-//! - the loop has no error exit: a failed connect drops that instance and makes the next, a failed `next` is retried at a pace
-//!   of 250 ms doubling to 5 s (reset by the next client), and it ends only when its task is cancelled;
+//! - the loop has no error exit: a failed connect drops that instance and makes the next (at once when the client had only left,
+//!   else after a pause of 250 ms doubling to 1 s), a failed `next` is retried at 250 ms doubling to 5 s (both reset by the next
+//!   client), and it ends only when its task is cancelled;
 //! - a client is never made to wait for a slot: with every slot taken it is handed over as [`Admission::Busy`] at once, to be
 //!   told why and closed;
 //! - failures are noted once at first, then at most once a minute with a count, and once on recovery ([`Notes`]);
@@ -24,8 +25,14 @@ use std::time::{Duration, Instant};
 
 /// The first pause after a failure.
 pub const BACKOFF_START: Duration = Duration::from_millis(250);
-/// The longest pause after repeated failures.
+/// The longest pause after repeated failures of `next` (nothing can connect meanwhile, so it is a resource problem).
 pub const BACKOFF_MAX: Duration = Duration::from_secs(5);
+/// The longest pause after a failed connect: below the 3 s in which the app retries a busy pipe, so a local loop that opens and
+/// closes the endpoint cannot make the app give up (go-winio retries at once, Go's net/http sleeps 5 ms doubling to 1 s).
+pub const CONNECT_BACKOFF_MAX: Duration = Duration::from_secs(1);
+/// How many clients that were gone before the accept (`BrokenPipe`, `ConnectionAborted`) in a row the loop takes without a pause: a
+/// client that left is not a failure, but an endpoint that answers nothing else must not spin.
+pub const GONE_RUN_MAX: u32 = 16;
 /// The least time between two notes of an unbroken run of failures.
 pub const NOTE_EVERY: Duration = Duration::from_secs(60);
 
@@ -127,22 +134,47 @@ impl Drop for Slot {
     }
 }
 
-/// The pause after repeated failures: [`BACKOFF_START`], doubling to [`BACKOFF_MAX`]; a success resets it.
-#[derive(Debug, Default)]
-pub struct Backoff(Option<Duration>);
+/// The pause after repeated failures: [`BACKOFF_START`], doubling to a maximum ([`BACKOFF_MAX`] by default); a success resets it.
+#[derive(Debug)]
+pub struct Backoff {
+    max: Duration,
+    current: Option<Duration>,
+}
+
+impl Default for Backoff {
+    fn default() -> Backoff {
+        Backoff::with_max(BACKOFF_MAX)
+    }
+}
 
 impl Backoff {
+    /// A pause that doubles from [`BACKOFF_START`] up to `max`.
+    pub fn with_max(max: Duration) -> Backoff {
+        Backoff { max, current: None }
+    }
+
     /// The pause for the next failure.
     pub fn failed(&mut self) -> Duration {
-        let next = self.0.map_or(BACKOFF_START, |d| (d * 2).min(BACKOFF_MAX));
-        self.0 = Some(next);
+        let next = self
+            .current
+            .map_or(BACKOFF_START, |d| (d * 2).min(self.max));
+        self.current = Some(next);
         next
     }
 
     /// A client was served: the next failure starts again at [`BACKOFF_START`].
     pub fn succeeded(&mut self) {
-        self.0 = None;
+        self.current = None;
     }
+}
+
+/// Whether a failed connect only says the client left before the accept (`ERROR_NO_DATA` is `BrokenPipe`, `ECONNABORTED` is
+/// `ConnectionAborted`): the instance is replaced and nothing is exhausted.
+fn client_gone(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionAborted
+    )
 }
 
 /// The log lines of a run of failures: the first at once, then at most one per [`NOTE_EVERY`] with the count, and one on recovery.
@@ -198,6 +230,8 @@ where
     H: Hooks<E::Conn>,
 {
     let mut backoff = Backoff::default();
+    let mut connect_backoff = Backoff::with_max(CONNECT_BACKOFF_MAX);
+    let mut gone_run = 0u32;
     let mut notes = Notes::default();
     loop {
         let instance = match endpoint.next() {
@@ -215,6 +249,8 @@ where
         match endpoint.connect(instance).await {
             Ok(conn) => {
                 backoff.succeeded();
+                connect_backoff.succeeded();
+                gone_run = 0;
                 if let Some(line) = notes.recovered() {
                     hooks.note(line);
                 }
@@ -223,11 +259,13 @@ where
                     .map_or(Admission::Busy, Admission::Admitted);
                 hooks.serve(conn, admission);
             }
+            // A client that left before the accept: take the next one at once (a run of them is paced below).
+            Err(e) if client_gone(&e) && gone_run < GONE_RUN_MAX => gone_run += 1,
             Err(e) => {
                 if let Some(line) = notes.failure(hooks.now(), "a client connection", &e) {
                     hooks.note(line);
                 }
-                hooks.sleep(backoff.failed()).await;
+                hooks.sleep(connect_backoff.failed()).await;
             }
         }
     }

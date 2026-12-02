@@ -1394,11 +1394,7 @@ fn build_a_refused_start_never_touches_a_runner_the_live_service_left_running() 
             .unwrap();
         (rt, pipe)
     };
-    let fatal = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = fatal.clone();
-    let refused = pitcrew_service::host::Host::start_at(data.clone(), data.clone(), move |_| {
-        flag.store(true, Ordering::SeqCst);
-    });
+    let refused = pitcrew_service::host::Host::start_at(data.clone(), data.clone());
     let guard = match refused {
         Err(pitcrew_service::error::Error::Refused { guard, .. }) => Some(guard),
         _ => None,
@@ -1414,7 +1410,6 @@ fn build_a_refused_start_never_touches_a_runner_the_live_service_left_running() 
         pitcrew_service::error::Guard::Probe
     };
     assert_eq!(guard, Some(expected), "the start was not refused by the endpoint guard");
-    assert!(!fatal.load(Ordering::SeqCst));
     assert!(still_running, "a refused start stopped the runner the live service left");
     assert_eq!(saved, state, "a refused start rewrote state.json");
 }

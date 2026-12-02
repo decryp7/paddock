@@ -140,6 +140,78 @@ fn p1_a_connect_error_goes_on_and_the_next_client_is_served() {
     );
 }
 
+/// A client that was gone before the accept is not a failure: no pause, no note, the next client is served at once. Mutant: it is
+/// treated like any connect error and the pauses appear.
+#[test]
+fn a_client_that_left_before_the_accept_costs_no_pause() {
+    let s = script(
+        &[],
+        vec![
+            Err(io::ErrorKind::BrokenPipe),
+            Err(io::ErrorKind::ConnectionAborted),
+            Err(io::ErrorKind::BrokenPipe),
+            Ok(9),
+        ],
+    );
+    let hooks = FakeHooks::new();
+    run(&s, &Slots::new(32), &hooks);
+    let w = hooks.0.lock().unwrap();
+    assert_eq!(w.served, vec![(9, true)]);
+    assert!(
+        w.sleeps.is_empty(),
+        "paused for a client that had only left: {:?}",
+        w.sleeps
+    );
+    assert!(w.notes.is_empty(), "{:?}", w.notes);
+}
+
+/// An endpoint that answers nothing but "gone" does not spin: after [`GONE_RUN_MAX`] in a row the pause starts. Mutant: no limit.
+#[test]
+fn an_endless_run_of_gone_clients_is_paced_after_a_run() {
+    let s = script(
+        &[],
+        (0..40)
+            .map(|_| Err(io::ErrorKind::BrokenPipe))
+            .chain([Ok(1)])
+            .collect(),
+    );
+    let hooks = FakeHooks::new();
+    run(&s, &Slots::new(32), &hooks);
+    let w = hooks.0.lock().unwrap();
+    assert_eq!(
+        w.sleeps.len(),
+        40 - GONE_RUN_MAX as usize,
+        "the first {GONE_RUN_MAX} are free, the rest paused"
+    );
+    assert_eq!(w.sleeps[0], BACKOFF_START);
+    assert_eq!(w.served, vec![(1, true)]);
+}
+
+/// The pause after failed connects stops at [`CONNECT_BACKOFF_MAX`], inside the app's 3 s retry window. Mutant: it grows to 5 s.
+#[test]
+fn the_pause_after_connect_errors_stops_at_one_second() {
+    let s = script(
+        &[],
+        (0..10)
+            .map(|_| Err(io::ErrorKind::Other))
+            .chain([Ok(1)])
+            .collect(),
+    );
+    let hooks = FakeHooks::new();
+    run(&s, &Slots::new(32), &hooks);
+    let w = hooks.0.lock().unwrap();
+    assert_eq!(
+        &w.sleeps[..3],
+        &[BACKOFF_START, BACKOFF_START * 2, BACKOFF_START * 4]
+    );
+    assert!(
+        w.sleeps.iter().all(|d| *d <= CONNECT_BACKOFF_MAX),
+        "{:?}",
+        w.sleeps
+    );
+    assert_eq!(*w.sleeps.last().unwrap(), CONNECT_BACKOFF_MAX);
+}
+
 /// P2: `next` failing 100 times is retried 100 times at the pace 250 ms doubling to 5 s, never faster.
 #[test]
 fn p2_a_failing_next_is_retried_at_a_bounded_pace() {

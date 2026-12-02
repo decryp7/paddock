@@ -128,7 +128,7 @@ fn scenario(s: Scenario) -> Result<(Observed, Expect), &'static str> {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join("pitcrew.toml"), "schema_version = 1\n").unwrap();
     let gate = Arc::new(QueueGate::new(paddock_ipc::testing::endings::raw::READ_GUARD));
-    let mut host = Some(Host::start_with_act_gate(data.clone(), act_gate(&gate), |e| panic!("the IPC server failed: {e}")).unwrap());
+    let mut host = Some(Host::start_with_act_gate(data.clone(), act_gate(&gate)).unwrap());
     let result = match s {
         Scenario::WrongVersion | Scenario::ClientKeepsWriting => {
             let first = hello(PROTOCOL_VERSION + 1);
@@ -213,7 +213,7 @@ fn the_act_gate_sees_a_client_that_wrote_nothing_and_one_that_wrote_its_hello() 
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("pitcrew.toml"), "schema_version = 1\n").unwrap();
         let gate = Arc::new(QueueGate::new(Duration::from_millis(200)));
-        let host = Host::start_with_act_gate(data.clone(), act_gate(&gate), |e| panic!("the IPC server failed: {e}")).unwrap();
+        let host = Host::start_with_act_gate(data.clone(), act_gate(&gate)).unwrap();
         gate.arm(0);
         let armed = std::time::Instant::now();
         let mut c = connect(&data);

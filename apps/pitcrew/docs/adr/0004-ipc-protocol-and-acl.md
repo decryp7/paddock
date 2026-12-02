@@ -26,9 +26,14 @@ polling") and the pipe "ACL'd to the interactive user and SYSTEM".
   is kept, disconnected, by `paddock_ipc::endpoint::PipeName` (an *anchor*: it takes no client, and holds the name, its
   first-instance guard and its access list); each client gets a fresh instance made by the same factory (no instance limit);
   the anchor belongs to the supervisor's thread, so it is dropped only after the supervisor has ended, a job's drain included,
-  and whatever happens to the accept task. Measured on Windows (CI runs 9595 and 9607): after the claim a client open gives 231
-  and a second claim gives 5; the name stays held after the only connection ended; a client that opens and closes before the
-  wait no longer stops the next one. What this does not close, and says so: a name an account creates *before* the service
+  and whatever happens to the accept task. What Windows has shown, and of which code (never of Pitcrew's own loop): run 9595 on
+  `paddock_ipc::endpoint::PipeName` (a client open gives 231, a second claim 5, the name stays held after the only connection ended)
+  and on paddock-ipc's own `Listener` (a client that opened and closed before the wait stopped every later one: red); run 9607 on
+  branch `fix/ipc-listener-anchor`, `Listener` after its fix and raw overlapped handles (T4: a pending write kept the server end and a
+  disconnect freed it; I26: the instance cap alone gives 231); run 9616 (T7: the account is read from a pipe handle). **Pitcrew's own
+  Windows path is not measured**: tokio's `NamedPipeServer` over a `PipeName` instance, the disconnect on drop, the per-account cap end
+  to end and a stop with 33 silent clients (the design's T6) run only in rule 54's throwaway, because Pitcrew is inactive in CI; they
+  must run before a Pitcrew tag. What this does not close, and says so: a name an account creates *before* the service
   starts (review 2, finding 4c), and a client handle kept across a crash of the service, which can make the first instance fail
   at the restart (4b).
 - **Connections.** The accept loop (`paddock_ipc::accept`) has no error exit: a failed connect drops that instance, a failed
@@ -38,7 +43,9 @@ polling") and the pipe "ACL'd to the interactive user and SYSTEM".
   Windows, on return, error, panic and cancel alike), because an unread instance held by a pending write would otherwise outlive
   the connection. Limits beyond common practice (go-winio, Kestrel and the Microsoft samples set none): hello 5 s, the next
   request 60 s (the app opens one connection per request; a subscription has no read limit), each write 30 s, and at most 16
-  connections per account (by SID, read after the hello).
+  connections per account (by SID, read when the connection is accepted, so a connection that never says hello counts for its
+  account, and the slot is freed last, after the drain). A client that was gone before the accept costs no pause; after a failed
+  connect the pause is at most 1 s, below the 3 s in which the app retries a busy pipe.
 - **Authorisation is the ACL.** ADR 0001 planned "changes require an administrator"; that would make every start,
   stop or drain from the tray an elevation prompt for the person who owns the build machine. Instead everybody the
   ACL admits (interactive users of the machine) may control the runners. `Request::mutates()` marks the requests that

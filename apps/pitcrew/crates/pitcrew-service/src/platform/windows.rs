@@ -97,7 +97,6 @@ fn status(state: ServiceState) -> ServiceStatus {
 
 fn run_service() -> Result<(), Error> {
     let (event_tx, event_rx) = mpsc::channel::<Event>();
-    let stop_tx = event_tx.clone();
     let handler = move |control| match control {
         ServiceControl::Stop | ServiceControl::Shutdown => {
             let _ = event_tx.send(Event::Stop);
@@ -116,9 +115,7 @@ fn run_service() -> Result<(), Error> {
         what: "Finding the data folder",
         reason: "ProgramData is not set".into(),
     })?;
-    let host = crate::host::Host::start(data_dir, move |_| {
-        let _ = stop_tx.send(Event::Stop);
-    });
+    let host = crate::host::Host::start(data_dir);
     let host = match host {
         Ok(h) => h,
         Err(e) => {

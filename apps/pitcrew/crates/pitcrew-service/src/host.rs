@@ -202,44 +202,35 @@ fn spawn_holding(hold: ipc::Hold, body: impl FnOnce() + Send + 'static) -> Resul
 }
 
 impl Host {
-    /// Starts supervising the runners configured in `data_dir` and serving the app. `on_fatal` is kept for the callers' sake and
-    /// is never called by the IPC server any more: its accept loop notes a failing endpoint and tries again; a start the OS refuses
-    /// (another service owns the pipe) is the `Err` of this call.
-    pub fn start(data_dir: PathBuf, on_fatal: impl FnOnce(String) + Send + 'static) -> Result<Host, Error> {
+    /// Starts supervising the runners configured in `data_dir` and serving the app. The IPC server has no fatal path: its accept
+    /// loop notes a failing endpoint and tries again, and a start the OS refuses (another service owns the pipe) is the `Err` of this
+    /// call.
+    pub fn start(data_dir: PathBuf) -> Result<Host, Error> {
         let socket_dir = data_dir.clone();
-        Host::start_at(data_dir, socket_dir, on_fatal)
+        Host::start_at(data_dir, socket_dir)
     }
 
     /// [`Host::start`] with the Unix socket in `socket_dir` (Linux: the user's runtime folder).
-    pub fn start_at(data_dir: PathBuf, socket_dir: PathBuf, on_fatal: impl FnOnce(String) + Send + 'static) -> Result<Host, Error> {
-        Host::start_gated(data_dir, socket_dir, ipc::Gate::default(), on_fatal)
+    pub fn start_at(data_dir: PathBuf, socket_dir: PathBuf) -> Result<Host, Error> {
+        Host::start_gated(data_dir, socket_dir, ipc::Gate::default())
     }
 
     /// [`Host::start`] whose IPC server holds each accepted connection at `gate` before it reads it (ADR 0122). Test only
     /// (rule 99): a shipped build has no gate.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn start_with_act_gate(
-        data_dir: PathBuf,
-        gate: ipc::ActGate,
-        on_fatal: impl FnOnce(String) + Send + 'static,
-    ) -> Result<Host, Error> {
+    pub fn start_with_act_gate(data_dir: PathBuf, gate: ipc::ActGate) -> Result<Host, Error> {
         let socket_dir = data_dir.clone();
-        Host::start_gated(data_dir, socket_dir, ipc::Gate(Some(gate)), on_fatal)
+        Host::start_gated(data_dir, socket_dir, ipc::Gate(Some(gate)))
     }
 
-    fn start_gated(
-        data_dir: PathBuf,
-        socket_dir: PathBuf,
-        gate: ipc::Gate,
-        on_fatal: impl FnOnce(String) + Send + 'static,
-    ) -> Result<Host, Error> {
+    fn start_gated(data_dir: PathBuf, socket_dir: PathBuf, gate: ipc::Gate) -> Result<Host, Error> {
         // First, before anything runs: the supervisor adopts live runners (rule 53). Data folder, then socket folder, always in
         // this order (on Linux they come from different variables).
-        Host::start_claimed(claim_folders(&data_dir, &socket_dir)?, gate, on_fatal)
+        Host::start_claimed(claim_folders(&data_dir, &socket_dir)?, gate)
     }
 
     /// The rest of a start, on the folders [`claim_folders`] claimed (their resolved paths, never the ones asked for).
-    fn start_claimed(claimed: Claimed, gate: ipc::Gate, on_fatal: impl FnOnce(String) + Send + 'static) -> Result<Host, Error> {
+    fn start_claimed(claimed: Claimed, gate: ipc::Gate) -> Result<Host, Error> {
         let Claimed {
             data,
             socket,
@@ -278,9 +269,6 @@ impl Host {
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = spawn_supervisor(&bound, data, tx.clone(), rx)?;
         let ipc_tx = tx.clone();
-        // The accept loop has no error exit: it notes what fails and tries again, so `on_fatal` is never called by it. It stays in
-        // the signature for the callers that report a start the OS refused.
-        drop(on_fatal);
         runtime.spawn(async move { match ipc::run(bound, ipc_tx, gate).await {} });
         Ok(Host {
             tx,
@@ -295,7 +283,7 @@ impl Host {
         let _ = self.tx.send(msg);
     }
 
-    /// Whether the supervisor has stopped by itself (fatal IPC error).
+    /// Whether the supervisor has ended by itself (it was asked to restart for a replaced program), not by [`Host::stop`].
     pub fn finished(&self) -> bool {
         self.supervisor.as_ref().is_none_or(JoinHandle::is_finished)
     }
@@ -315,10 +303,7 @@ impl Host {
 /// `run`: supervise in the foreground until Ctrl+C / SIGTERM (launchd stops agents with SIGTERM).
 pub fn run_foreground(data_dir: PathBuf) -> Result<(), Error> {
     let socket_dir = crate::paths::socket_dir().unwrap_or_else(|| data_dir.clone());
-    let (fatal_tx, fatal_rx) = std::sync::mpsc::channel::<String>();
-    let host = Host::start_at(data_dir, socket_dir, move |e| {
-        let _ = fatal_tx.send(e);
-    })?;
+    let host = Host::start_at(data_dir, socket_dir)?;
     let signals = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -349,15 +334,8 @@ pub fn run_foreground(data_dir: PathBuf) -> Result<(), Error> {
             }
         }
     });
-    let fatal = fatal_rx.try_recv().ok();
     host.stop();
-    match fatal {
-        Some(reason) => Err(Error::Os {
-            what: "Serving the Pitcrew app",
-            reason,
-        }),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -387,15 +365,12 @@ mod tests {
     #[test]
     fn a_second_host_on_a_live_folder_is_refused_by_the_first_guard_before_it_runs_anything() {
         let data = paddock_testkit::canonical_tempdir();
-        let first = Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {}).unwrap();
-        let fatal = Arc::new(AtomicBool::new(false));
-        let flag = fatal.clone();
-        let second = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
+        let first = Host::start_at(data.to_path_buf(), data.to_path_buf()).unwrap();
+        let second = Host::start_at(data.to_path_buf(), data.to_path_buf());
         assert_eq!(guard_of(second), FIRST_GUARD);
-        assert!(!fatal.load(Ordering::SeqCst), "the refused host started its server");
         assert!(!first.finished(), "the first host was stopped");
         first.stop();
-        let again = Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {}).unwrap();
+        let again = Host::start_at(data.to_path_buf(), data.to_path_buf()).unwrap();
         again.stop();
     }
 
@@ -414,7 +389,7 @@ mod tests {
         let claimed = claim_folders(&link, &link).unwrap();
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&*other, &link).unwrap();
-        let host = Host::start_claimed(claimed, ipc::Gate::default(), |_| {}).unwrap();
+        let host = Host::start_claimed(claimed, ipc::Gate::default()).unwrap();
         assert!(
             real.join(crate::ipc::SOCKET_FILE).exists(),
             "the socket is not in the folder that was locked"
@@ -448,7 +423,7 @@ mod tests {
     #[test]
     fn a_linked_folder_with_a_long_real_path_starts_and_answers_on_the_given_path() {
         let (real, link, _root) = long_real_folder_with_short_link();
-        let host = Host::start_at(link.clone(), link.clone(), |_| {}).unwrap();
+        let host = Host::start_at(link.clone(), link.clone()).unwrap();
         assert!(
             std::os::unix::net::UnixStream::connect(link.join(crate::ipc::SOCKET_FILE)).is_ok(),
             "nothing answers on the given path"
@@ -469,7 +444,7 @@ mod tests {
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&other, &link).unwrap();
         assert_eq!(
-            guard_of(Host::start_claimed(claimed, ipc::Gate::default(), |_| {})),
+            guard_of(Host::start_claimed(claimed, ipc::Gate::default())),
             Guard::SocketFolderMoved
         );
         assert!(!other.join(crate::ipc::SOCKET_FILE).exists());
@@ -495,7 +470,7 @@ mod tests {
     fn the_data_folder_lock_is_claimed_before_the_socket_folder_lock() {
         let (data, sock) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
         let (first, second) = (child::hold(&data.join(LOCK_FILE)), child::hold(&sock.join(LOCK_FILE)));
-        let refused = Host::start_at(data.to_path_buf(), sock.to_path_buf(), |_| {});
+        let refused = Host::start_at(data.to_path_buf(), sock.to_path_buf());
         assert_eq!(guard_of(refused), Guard::DataFolderLock);
         drop((first, second));
     }
@@ -510,9 +485,9 @@ mod tests {
             paddock_testkit::canonical_tempdir(),
             paddock_testkit::canonical_tempdir(),
         );
-        let first = Host::start_at(a.to_path_buf(), sock.to_path_buf(), |_| {}).unwrap();
+        let first = Host::start_at(a.to_path_buf(), sock.to_path_buf()).unwrap();
         assert_eq!(
-            guard_of(Host::start_at(b.to_path_buf(), sock.to_path_buf(), |_| {})),
+            guard_of(Host::start_at(b.to_path_buf(), sock.to_path_buf())),
             Guard::SocketFolderLock
         );
         first.stop();
@@ -526,17 +501,14 @@ mod tests {
         let data = paddock_testkit::canonical_tempdir();
         let path = data.join(crate::ipc::SOCKET_FILE);
         let old = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let fatal = Arc::new(AtomicBool::new(false));
-        let flag = fatal.clone();
-        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
+        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf());
         assert_eq!(guard_of(refused), Guard::Probe);
-        assert!(!fatal.load(Ordering::SeqCst));
         assert!(
             std::os::unix::net::UnixStream::connect(&path).is_ok(),
             "the old service was displaced"
         );
         drop(old);
-        let again = Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {}).unwrap();
+        let again = Host::start_at(data.to_path_buf(), data.to_path_buf()).unwrap();
         again.stop();
     }
 
@@ -560,11 +532,8 @@ mod tests {
                     .create(&name)
             })
             .unwrap();
-        let fatal = Arc::new(AtomicBool::new(false));
-        let flag = fatal.clone();
-        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
+        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf());
         assert_eq!(guard_of(refused), Guard::Pipe);
-        assert!(!fatal.load(Ordering::SeqCst));
     }
 
     /// Child processes of this test binary, started again on one of their own tests and told what to do by the environment (run by
@@ -678,14 +647,11 @@ mod tests {
     fn a_data_folder_lock_held_by_another_process_refuses_the_start_by_that_lock() {
         let data = paddock_testkit::canonical_tempdir();
         let holder = child::hold(&data.join(LOCK_FILE));
-        let fatal = Arc::new(AtomicBool::new(false));
-        let flag = fatal.clone();
-        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf(), move |_| flag.store(true, Ordering::SeqCst));
+        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf());
         assert_eq!(guard_of(refused), Guard::DataFolderLock);
-        assert!(!fatal.load(Ordering::SeqCst));
         assert!(!data.join(crate::ipc::SOCKET_FILE).exists(), "a refused start made the socket");
         drop(holder);
-        Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {}).unwrap().stop();
+        Host::start_at(data.to_path_buf(), data.to_path_buf()).unwrap().stop();
     }
 
     /// A lock file that is a link is refused by the claim's file-link check, which the start reports as that guard (not as a held
@@ -696,7 +662,7 @@ mod tests {
         let data = paddock_testkit::canonical_tempdir();
         let target = data.join("elsewhere");
         std::os::unix::fs::symlink(&target, data.join(LOCK_FILE)).unwrap();
-        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf(), |_| {});
+        let refused = Host::start_at(data.to_path_buf(), data.to_path_buf());
         assert_eq!(guard_of(refused), Guard::Folder(paddock_proc::Guard::FileLink));
         assert!(!target.exists(), "a lock was made behind the link");
     }
@@ -708,7 +674,7 @@ mod tests {
     fn a_socket_folder_lock_held_by_another_process_refuses_the_start_by_that_lock() {
         let (data, sock) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
         let holder = child::hold(&sock.join(LOCK_FILE));
-        let refused = Host::start_at(data.to_path_buf(), sock.to_path_buf(), |_| {});
+        let refused = Host::start_at(data.to_path_buf(), sock.to_path_buf());
         assert_eq!(guard_of(refused), Guard::SocketFolderLock);
         assert!(!sock.join(crate::ipc::SOCKET_FILE).exists(), "a refused start made the socket");
         assert_eq!(
@@ -725,7 +691,7 @@ mod tests {
     #[test]
     fn a_running_host_keeps_both_folder_locks_and_a_stopped_one_frees_them() {
         let (data, sock) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
-        let host = Host::start_at(data.to_path_buf(), sock.to_path_buf(), |_| {}).unwrap();
+        let host = Host::start_at(data.to_path_buf(), sock.to_path_buf()).unwrap();
         assert_eq!(
             child::try_claim(&data.join(LOCK_FILE)),
             "HELD",
@@ -759,9 +725,9 @@ mod tests {
             paddock_testkit::canonical_tempdir(),
             paddock_testkit::canonical_tempdir(),
         );
-        let first = Host::start_at(data.to_path_buf(), sock_a.to_path_buf(), |_| {}).unwrap();
+        let first = Host::start_at(data.to_path_buf(), sock_a.to_path_buf()).unwrap();
         assert_eq!(
-            guard_of(Host::start_at(data.to_path_buf(), sock_b.to_path_buf(), |_| {})),
+            guard_of(Host::start_at(data.to_path_buf(), sock_b.to_path_buf())),
             Guard::DataFolderLock
         );
         assert!(!sock_b.join(crate::ipc::SOCKET_FILE).exists(), "a refused start made its socket");
@@ -778,7 +744,7 @@ mod tests {
         for f in [&data, &sock] {
             std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o775)).unwrap();
         }
-        let host = Host::start_at(data.to_path_buf(), sock.to_path_buf(), |_| {}).expect("a 0775 folder of ours stopped the service");
+        let host = Host::start_at(data.to_path_buf(), sock.to_path_buf()).expect("a 0775 folder of ours stopped the service");
         for f in [&data, &sock] {
             assert_eq!(std::fs::metadata(f).unwrap().permissions().mode() & 0o022, 0, "{}", f.display());
         }
@@ -803,10 +769,10 @@ mod tests {
         let (real, base) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
         let link = base.join("Pitcrew");
         std::os::unix::fs::symlink(&*real, &link).unwrap();
-        let first = Host::start_at(link.clone(), real.to_path_buf(), |_| {}).expect("a linked data folder was refused");
+        let first = Host::start_at(link.clone(), real.to_path_buf()).expect("a linked data folder was refused");
         assert_eq!(child::try_claim(&real.join(LOCK_FILE)), "HELD");
         assert_eq!(
-            guard_of(Host::start_at(real.to_path_buf(), real.to_path_buf(), |_| {})),
+            guard_of(Host::start_at(real.to_path_buf(), real.to_path_buf())),
             Guard::DataFolderLock
         );
         first.stop();
@@ -904,6 +870,31 @@ mod tests {
         assert!(
             std::os::unix::net::UnixStream::connect(&path).is_err(),
             "the socket answers with no holder"
+        );
+    }
+
+    /// P8, the wiring: `spawn_supervisor` hands the supervisor's thread the real token of the endpoint. The accept task's `Bound` is
+    /// dropped (as when the IPC runtime ends first); the socket still answers while the supervisor runs, and stops answering once it
+    /// has ended. Mutant: `spawn_supervisor` given a fresh token instead of `bound.hold()` fails the first check.
+    #[cfg(unix)]
+    #[test]
+    fn p8_the_supervisor_thread_holds_the_endpoints_real_token() {
+        let (socket_dir, data_dir) = (paddock_testkit::canonical_tempdir(), paddock_testkit::canonical_tempdir());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let bound = runtime.block_on(ipc::bind(socket_dir.path())).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = spawn_supervisor(&bound, data_dir.path().to_path_buf(), tx.clone(), rx).unwrap();
+        drop(bound);
+        let path = socket_dir.path().join(crate::ipc::SOCKET_FILE);
+        assert!(
+            std::os::unix::net::UnixStream::connect(&path).is_ok(),
+            "the name was lost when the accept task's endpoint went, while the supervisor still ran"
+        );
+        tx.send(Msg::Shutdown).unwrap();
+        handle.join().unwrap();
+        assert!(
+            std::os::unix::net::UnixStream::connect(&path).is_err(),
+            "the name outlived the supervisor"
         );
     }
 }

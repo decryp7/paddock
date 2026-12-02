@@ -78,10 +78,26 @@ struct Revert;
 
 impl Drop for Revert {
     fn drop(&mut self) {
-        // SAFETY: always valid; failing means there was nothing to revert.
-        unsafe {
-            RevertToSelf();
-        }
+        // SAFETY: always valid; it succeeds even when the thread has nothing to revert, so a failure is a real one.
+        let reverted = unsafe { RevertToSelf() } != 0;
+        let cause = io::Error::last_os_error();
+        end_unless_reverted(reverted, || {
+            paddock_proc::cleanup::report(
+                "RevertToSelf failed after impersonating a client: the process ends, as Microsoft says it should",
+                &cause,
+            );
+            std::process::abort()
+        });
+    }
+}
+
+/// A thread that could not leave a client's identity must not run on: "If RevertToSelf fails, your application continues to run in
+/// the context of the client, which is not appropriate. You should shut down the process if RevertToSelf fails" (Microsoft,
+/// RevertToSelf function, Remarks, page of 2025-07-01). A service's worker would otherwise serve its next task as that client.
+/// `end` is what ends the process (a test gives its own).
+fn end_unless_reverted(reverted: bool, end: impl FnOnce()) {
+    if !reverted {
+        end();
     }
 }
 
@@ -254,4 +270,23 @@ fn process_user_sid(process: HANDLE, what: &'static str) -> Result<String, Untru
     // SAFETY: a fresh handle from the call above, closed when the wrapper drops.
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
     token_user_sid(token.as_raw_handle(), "GetTokenInformation(TokenUser)")
+}
+
+#[cfg(test)]
+mod revert_tests {
+    use super::end_unless_reverted;
+
+    #[test]
+    fn a_failed_revert_ends_the_process() {
+        let mut ended = false;
+        end_unless_reverted(false, || ended = true);
+        assert!(ended, "a thread that kept the client's identity went on");
+    }
+
+    #[test]
+    fn a_revert_that_worked_ends_nothing() {
+        let mut ended = false;
+        end_unless_reverted(true, || ended = true);
+        assert!(!ended);
+    }
 }

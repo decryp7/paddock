@@ -108,19 +108,42 @@ fn timeout_for(r: &Request) -> Duration {
 /// What a served stream says about its caller. On Windows the per-account cap reads the caller's account from the pipe; elsewhere
 /// the service runs as the user and every caller is the same account, so there is nothing to cap.
 pub trait Caller {
-    /// A slot of the caller's account, or why there is none; `None` where accounts are not told apart.
+    /// A slot of the caller's account, or why there is none; `Ok(None)` where accounts are not told apart.
     ///
     /// # Errors
-    /// Why there is none, in words for the client: the account already holds [`MAX_PER_ACCOUNT`] connections, or it could not be told.
-    fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, String>;
+    /// [`CallerError::Refused`]: the account already holds [`MAX_PER_ACCOUNT`] connections, or could not be told. [`CallerError::NotYet`]:
+    /// the OS does not tell the account before the first read (documented for Windows; build 26300 does not need it).
+    fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, CallerError>;
+}
+
+/// Why [`Caller::account_slot`] gave no slot.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CallerError {
+    /// No slot, in words for the client.
+    Refused(String),
+    /// Ask again after the client's first message.
+    NotYet,
 }
 
 /// Serves one connection, then ends it right: shut the writing down, read and discard whatever the client still sends until it
 /// closes or [`LINGER`] passes, then the caller drops the stream. (The last answer is read before a disconnect throws unread data
 /// away; a client that never closes costs [`LINGER`], not a slot for ever.)
+///
+/// The caller's account slot is taken at once, before the hello, so connections that say nothing count against their account
+/// (one account cannot hold every slot by staying silent), and it is freed last, after the drain.
 pub async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + Caller>(mut stream: S, tx: Sender<Msg>, limits: AccountLimits) {
-    serve_stream(&mut stream, tx, &limits).await;
+    let mut account = match stream.account_slot(&limits) {
+        Ok(slot) => Some(slot),
+        Err(CallerError::NotYet) => None,
+        Err(CallerError::Refused(reason)) => {
+            let _ = write_frame(&mut stream, &Response::Error(ServiceError::new(ErrorCode::Busy, reason))).await;
+            finish(&mut stream).await;
+            return;
+        }
+    };
+    serve_stream(&mut stream, tx, &limits, &mut account).await;
     finish(&mut stream).await;
+    drop(account);
 }
 
 /// The wait of [`connection`]'s end: no more writing, then the client's bytes are read and thrown away until the end or [`LINGER`].
@@ -148,7 +171,12 @@ pub(crate) async fn refuse_busy<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S
     finish(&mut stream).await;
 }
 
-async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin + Send + Caller>(stream: &mut S, tx: Sender<Msg>, limits: &AccountLimits) {
+async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin + Send + Caller>(
+    stream: &mut S,
+    tx: Sender<Msg>,
+    limits: &AccountLimits,
+    account: &mut Option<Option<paddock_ipc::Permit>>,
+) {
     let hello = match tokio::time::timeout(HELLO_TIMEOUT, read_frame(stream)).await {
         Ok(Ok(r)) => r,
         // A first message that cannot be read as a request is answered, not just dropped (ADR 0072, I24).
@@ -173,15 +201,27 @@ async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin + Send + Caller>(stream:
         .await;
         return;
     };
-    // The caller's account is read once, after the hello (the OS identifies a caller that has sent something); its slot is held
-    // for the whole connection.
-    let _account = match stream.account_slot(limits) {
-        Ok(slot) => slot,
-        Err(reason) => {
-            let _ = write_frame(stream, &Response::Error(ServiceError::new(ErrorCode::Busy, reason))).await;
-            return;
+    // An account the OS could not tell before the first message is read now; its slot is held to the end of the connection.
+    if account.is_none() {
+        match stream.account_slot(limits) {
+            Ok(slot) => *account = Some(slot),
+            Err(CallerError::Refused(reason)) => {
+                let _ = write_frame(stream, &Response::Error(ServiceError::new(ErrorCode::Busy, reason))).await;
+                return;
+            }
+            Err(CallerError::NotYet) => {
+                let _ = write_frame(
+                    stream,
+                    &Response::Error(ServiceError::new(
+                        ErrorCode::Busy,
+                        "the service could not tell which account this is",
+                    )),
+                )
+                .await;
+                return;
+            }
         }
-    };
+    }
     let answer = pitcrew_core::protocol::answer_hello(protocol, crate::supervisor::SERVICE_VERSION);
     let ok = matches!(answer, Response::Hello { .. });
     if write_frame(stream, &answer).await.is_err() || !ok {
@@ -318,18 +358,40 @@ pub(crate) async fn run(bound: Bound, tx: Sender<Msg>, gate: Gate) -> std::conve
         gate,
         limits: AccountLimits::system(MAX_PER_ACCOUNT),
     });
-    let mut backoff = paddock_ipc::accept::Backoff::default();
+    let notes = tx;
+    keep_running(
+        move || tokio::spawn(platform::run_once(bound.0.clone(), slots.clone(), hooks.clone())),
+        move |line| {
+            let _ = notes.send(Msg::Note(line));
+        },
+    )
+    .await
+}
+
+/// A restarted accept task that has run this long before it ended starts a new episode: the pause before its restart begins again
+/// at [`paddock_ipc::accept::BACKOFF_START`] instead of staying at the maximum of earlier panics.
+const RESTART_STABLE: Duration = Duration::from_secs(60);
+
+/// Runs the accept task `start` makes, and again each time it ends: a note for the service log, then a pause of 250 ms doubling to
+/// 1 s (the app retries a busy pipe for 3 s) that starts over after a run of [`RESTART_STABLE`]. The task runs as a task of its own, so
+/// a panic in it ends that task and not this supervision of it; the guard aborts the task when this future is cancelled.
+async fn keep_running(
+    mut start: impl FnMut() -> tokio::task::JoinHandle<std::convert::Infallible>,
+    note: impl Fn(String),
+) -> std::convert::Infallible {
+    let mut backoff = paddock_ipc::accept::Backoff::with_max(paddock_ipc::accept::CONNECT_BACKOFF_MAX);
     loop {
-        // The accept loop runs as a task of its own, so a panic in it ends that task and not this supervision of it; the guard
-        // aborts the task when this one is cancelled.
-        let task = AbortOnDrop(tokio::spawn(platform::run_once(bound.0.clone(), slots.clone(), hooks.clone())));
-        let ended = task.join().await;
+        let began = tokio::time::Instant::now();
+        let ended = AbortOnDrop(start()).join().await;
         let why = match ended {
             Ok(never) => match never {},
             Err(e) if e.is_panic() => "the accept task panicked".to_string(),
             Err(e) => format!("the accept task ended ({e})"),
         };
-        let _ = tx.send(Msg::Note(format!("{why}; it is started again")));
+        if began.elapsed() >= RESTART_STABLE {
+            backoff.succeeded();
+        }
+        note(format!("{why}; it is started again"));
         tokio::time::sleep(backoff.failed()).await;
     }
 }
@@ -528,7 +590,7 @@ mod platform {
     //! The only unsafe code hands a fresh pipe handle to tokio.
     #![allow(unsafe_code)]
 
-    use super::{Accepted, AccountLimits, Caller, End, Hold, Served, Slot, Slots, MAX_PER_ACCOUNT};
+    use super::{Accepted, AccountLimits, Caller, CallerError, End, Hold, Served, Slot, Slots, MAX_PER_ACCOUNT};
     use paddock_ipc::accept::{accept_loop, Endpoint, Release};
     use paddock_ipc::endpoint::{Access, PipeName};
     use std::os::windows::io::{AsHandle, AsRawHandle, IntoRawHandle};
@@ -553,7 +615,7 @@ mod platform {
     /// account may not create an instance, or another account holds it).
     /// Microsoft documents `FILE_FLAG_FIRST_PIPE_INSTANCE` as failing with `ERROR_ACCESS_DENIED` (5) while an instance of the name
     /// exists, so the ordinary second service gets 5, not 231 (`CreateNamedPipeW`, Win32 docs); the CI trial of this change measured 5
-    /// for a second claim of a held name (run 9595). Both texts name both causes, in the order of likelihood.
+    /// for a second claim of a held name (paddock-ipc's `PipeName`, test T1, run 9595; not this function). Both texts name both causes, in the order of likelihood.
     fn pipe_refusal(name: &str, e: &std::io::Error) -> String {
         match e.raw_os_error() {
             Some(5) => format!(
@@ -599,7 +661,8 @@ mod platform {
 
     /// A disconnect ends the connection from the server side whatever the client holds: its handle stays open, the instance does not.
     /// Unread data is thrown away, so [`super::connection`] waits for the client first. A pending write that holds the handle is
-    /// failed by it (the pipe-owner design's fact 2, CI run 9607, T4).
+    /// failed by it: measured on Windows for a raw overlapped write in `paddock-ipc` (test T4, branch `fix/ipc-listener-anchor`, CI run
+    /// 9607), NOT measured here for tokio's `NamedPipeServer` or for this loop (Pitcrew is inactive in CI; the design's T6 is open).
     impl Release for End<NamedPipeServer> {
         fn release(&mut self) {
             let _ = PipeName::disconnect(self.0.as_handle());
@@ -619,14 +682,24 @@ mod platform {
     }
 
     impl Caller for Served<NamedPipeServer> {
-        fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, String> {
-            let peer = paddock_ipc::endpoint::peer_of_pipe_handle(self.inner().as_handle())
-                .map_err(|e| format!("the service could not tell which account this is ({e}); it refuses the connection"))?;
+        fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, CallerError> {
+            let peer = match paddock_ipc::endpoint::peer_of_pipe_handle(self.inner().as_handle()) {
+                Ok(peer) => peer,
+                // Documented for older systems: the OS tells the account only after the first read; asked again after the hello.
+                Err(paddock_ipc::PeerError::NotReady) => return Err(CallerError::NotYet),
+                Err(e) => {
+                    return Err(CallerError::Refused(format!(
+                        "the service could not tell which account this is ({e}); it refuses the connection"
+                    )))
+                }
+            };
             limits
                 .try_acquire(&peer.account, paddock_ipc::Weight::Light)
                 .map(Some)
                 .map_err(|busy| {
-                    format!("this account already has {MAX_PER_ACCOUNT} connections to the service ({busy}); close one and try again")
+                    CallerError::Refused(format!(
+                        "this account already has {MAX_PER_ACCOUNT} connections to the service ({busy}); close one and try again"
+                    ))
                 })
         }
     }
@@ -634,7 +707,7 @@ mod platform {
 
 #[cfg(unix)]
 mod platform {
-    use super::{Accepted, AccountLimits, Caller, End, Hold, Served, Slot, Slots, SOCKET_FILE};
+    use super::{Accepted, AccountLimits, Caller, CallerError, End, Hold, Served, Slot, Slots, SOCKET_FILE};
     use paddock_ipc::accept::{accept_loop, Endpoint, Release};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
@@ -776,7 +849,7 @@ mod platform {
 
     /// The service runs as the user: every caller is the same account, there is nothing to cap per account.
     impl Caller for Served<UnixStream> {
-        fn account_slot(&self, _: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, String> {
+        fn account_slot(&self, _: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, CallerError> {
             Ok(None)
         }
     }
@@ -810,7 +883,7 @@ mod tests {
 
     /// A stand-in stream has no account to tell apart.
     impl Caller for tokio::io::DuplexStream {
-        fn account_slot(&self, _: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, String> {
+        fn account_slot(&self, _: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, CallerError> {
             Ok(None)
         }
     }
@@ -1030,11 +1103,11 @@ mod tests {
     struct Who(tokio::io::DuplexStream, &'static str);
 
     impl Caller for Who {
-        fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, String> {
+        fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, CallerError> {
             limits
                 .try_acquire(&paddock_ipc::AccountId::Sid(self.1.to_string()), paddock_ipc::Weight::Light)
                 .map(Some)
-                .map_err(|busy| format!("this account already has {MAX_PER_ACCOUNT} connections ({busy})"))
+                .map_err(|busy| CallerError::Refused(format!("this account already has {MAX_PER_ACCOUNT} connections ({busy})")))
         }
     }
 
@@ -1140,6 +1213,196 @@ mod tests {
         assert_eq!(LINGER, Duration::from_secs(2));
         assert_eq!(MAX_CONNECTIONS, 32);
         assert_eq!(MAX_PER_ACCOUNT, 16);
+    }
+
+    /// Lets every task that can run, run (paused time moves only when everyone waits).
+    async fn settle() {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// P2: 32 connections of one account that say nothing take 16 slots of that account and no more: the 17th to 32nd are told busy
+    /// before any hello, and another account is served. Mutant: the account's slot is taken only after the hello, and the silent
+    /// connections hold every slot until their hello limit.
+    #[tokio::test(start_paused = true)]
+    async fn p2_one_accounts_silent_connections_cannot_starve_another_account() {
+        let limits = limits();
+        let tx = answering_tx();
+        let mut silent = Vec::new();
+        for i in 0..32 {
+            let (mut client, server) = tokio::io::duplex(4096);
+            tokio::spawn(connection(Who(server, "S-1-5-21-1"), tx.clone(), limits.clone()));
+            if i >= MAX_PER_ACCOUNT {
+                assert!(
+                    matches!(recv(&mut client).await, Response::Error(ServiceError { code: ErrorCode::Busy, .. })),
+                    "silent connection {i} of one account was not refused before its hello"
+                );
+            }
+            silent.push(client);
+        }
+        let (mut other, server) = tokio::io::duplex(4096);
+        tokio::spawn(connection(Who(server, "S-1-5-21-2"), tx, limits.clone()));
+        send(
+            &mut other,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+        assert!(
+            matches!(recv(&mut other).await, Response::Hello { .. }),
+            "the other account was not served"
+        );
+        assert_eq!(limits.running(&paddock_ipc::AccountId::Sid("S-1-5-21-1".into())), MAX_PER_ACCOUNT);
+    }
+
+    /// An ordinary connection ends by the drain too, not only a refused one: after the answer to a bad request it does not end before
+    /// the client closes or [`LINGER`] passes. On Windows the release discards what the client has not read, so the answer needs this
+    /// wait. Mutant: `finish` is not called by `connection`.
+    #[tokio::test(start_paused = true)]
+    async fn an_ordinary_connection_drains_before_it_ends() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let task = tokio::spawn(connection(server, answering_tx(), limits()));
+        send(
+            &mut client,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+        assert!(matches!(recv(&mut client).await, Response::Hello { .. }));
+        client.write_all(&3u32.to_le_bytes()).await.unwrap();
+        client.write_all(b"{x}").await.unwrap();
+        assert!(matches!(
+            recv(&mut client).await,
+            Response::Error(ServiceError {
+                code: ErrorCode::BadRequest,
+                ..
+            })
+        ));
+        tokio::time::advance(LINGER - Duration::from_millis(10)).await;
+        settle().await;
+        assert!(!task.is_finished(), "the connection ended before the client could read the answer");
+        tokio::time::advance(Duration::from_millis(20)).await;
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the drain has no end")
+            .unwrap();
+    }
+
+    /// The account's slot is freed after the drain, not before: an instance that lingers still counts for its account. Mutant: the
+    /// slot is dropped when the connection has been served, before `finish`.
+    #[tokio::test(start_paused = true)]
+    async fn the_account_slot_is_held_until_the_drain_has_ended() {
+        let limits = limits();
+        let account = paddock_ipc::AccountId::Sid("S-1-5-21-1".into());
+        let (mut client, server) = tokio::io::duplex(4096);
+        let task = tokio::spawn(connection(Who(server, "S-1-5-21-1"), answering_tx(), limits.clone()));
+        send(
+            &mut client,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+        assert!(matches!(recv(&mut client).await, Response::Hello { .. }));
+        client.write_all(&3u32.to_le_bytes()).await.unwrap();
+        client.write_all(b"{x}").await.unwrap();
+        assert!(matches!(
+            recv(&mut client).await,
+            Response::Error(ServiceError {
+                code: ErrorCode::BadRequest,
+                ..
+            })
+        ));
+        settle().await;
+        assert_eq!(
+            limits.running(&account),
+            1,
+            "the slot was freed while the connection still lingered"
+        );
+        tokio::time::advance(LINGER + Duration::from_millis(10)).await;
+        tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
+        assert_eq!(limits.running(&account), 0);
+    }
+
+    /// A task of the restart loop that panics at once.
+    fn panicking_task() -> tokio::task::JoinHandle<std::convert::Infallible> {
+        tokio::spawn(async {
+            if true {
+                panic!("the accept task failed (a test)");
+            }
+            std::future::pending().await
+        })
+    }
+
+    /// P3: one panic of the accept task gives one note and one pause of 250 ms before the restart. Mutant: no pause (the restarts run
+    /// away) or no note.
+    #[tokio::test(start_paused = true)]
+    async fn the_accept_task_is_restarted_with_one_note_and_one_pause_per_panic() {
+        let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let notes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (s, n) = (starts.clone(), notes.clone());
+        let looping = tokio::spawn(keep_running(
+            move || {
+                s.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                panicking_task()
+            },
+            move |line| n.lock().unwrap().push(line),
+        ));
+        settle().await;
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1, "the restart did not wait");
+        assert_eq!(notes.lock().unwrap().len(), 1);
+        assert!(notes.lock().unwrap()[0].contains("panicked"), "{:?}", notes.lock().unwrap());
+        tokio::time::advance(Duration::from_millis(240)).await;
+        settle().await;
+        assert_eq!(
+            starts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "restarted before the pause was over"
+        );
+        tokio::time::advance(Duration::from_millis(20)).await;
+        settle().await;
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 2, "not restarted after the pause");
+        assert_eq!(notes.lock().unwrap().len(), 2);
+        looping.abort();
+    }
+
+    /// P3: a restarted task that ran for [`RESTART_STABLE`] before it died is restarted after the first pause again, not after the
+    /// largest. Mutant: the pause is never reset.
+    #[tokio::test(start_paused = true)]
+    async fn a_task_that_ran_a_while_is_restarted_after_the_first_pause_again() {
+        let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let s = starts.clone();
+        let looping = tokio::spawn(keep_running(
+            move || {
+                s.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async {
+                    tokio::time::sleep(RESTART_STABLE + Duration::from_secs(1)).await;
+                    if true {
+                        panic!("the accept task failed after a while (a test)");
+                    }
+                    std::future::pending().await
+                })
+            },
+            |_| {},
+        ));
+        settle().await;
+        for round in 1..=4 {
+            assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), round);
+            // The task dies after its run; the restart must follow within the first pause (250 ms) every time.
+            tokio::time::advance(RESTART_STABLE + Duration::from_secs(1)).await;
+            settle().await;
+            tokio::time::advance(Duration::from_millis(260)).await;
+            settle().await;
+        }
+        assert_eq!(
+            starts.load(std::sync::atomic::Ordering::SeqCst),
+            5,
+            "a long run did not reset the pause"
+        );
+        looping.abort();
     }
 
     /// An unreadable first message is answered before the connection ends (ratchet I24).
