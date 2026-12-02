@@ -4888,3 +4888,21 @@ boot-seconds id of the first two commits of this branch), or an id that cannot b
 CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
+
+## Three priority tests read a just-released slot lock as held (2026-12-03, fix/throttle-priority-lock-flake, ER-12, ER-28, ER-44)
+
+- **What happened.** `a_killed_train_waiter_frees_the_queue`, `a_waiting_high_priority_run_takes_the_next_free_slot_before_a_normal_waiter_and_normal_goes_after` and
+  `a_normal_step_that_arrives_while_train_work_waits_queues_behind_it` (crates/paddock-throttle/tests/it/priority.rs) drop a real slot lock and expect the next poll to
+  say `Held`. 9 of 25 runs of the suite binary failed on main; 2 of 25 on a quieter machine at the start of this fix.
+- **Causes listed, each with what would rule it out.** (1) The lock fd is inherited by children (missing CLOEXEC): ruled out by `slotfile.rs` using `std` opens
+  (close-on-exec) and by the probe below, where clearing CLOEXEC made it far worse, so it was on. (2) A product race between `drop` and the probe: ruled out, the probe
+  with no concurrent spawn gave 0 of 40000 held-after-drop. (3) Two tests sharing a lock folder: ruled out, every test has its own temp folder. (4) A fork or spawn
+  from another test thread copying the descriptor table: confirmed, below.
+- **Cause.** flock(2): the lock belongs to the open file description, which `fork` and `posix_spawn` share with the child until `exec` closes the close-on-exec copy
+  (fcntl(2) F_SETFD/FD_CLOEXEC, posix_spawn(3)); other tests of the binary start processes at the same moment, so a freed slot reads held for that window. Probe (a
+  standalone program, release build, 4 threads spawning `/usr/bin/true`, 20000 take/drop/probe cycles, two repeats): no spawns 0 held and 0 blocked takes; with spawns
+  about 4.7% held after drop and 14% of the next takes blocked (CLOEXEC on); with CLOEXEC cleared 1.8% held and about 80% of next takes blocked. A positive control
+  (a probe while the lock is held must read held) ran in every cycle. The product is correct (the lock is not inherited past exec); `paddock-proc` already judges
+  a lock only after `HELD_CHECKS` observations for this reason.
+- **Fix.** The three tests run on `Rig::mem()` (no file descriptor, so nothing to copy); the lock rules on real files stay tested in slots.rs. No sleep, no longer timeout.
+- **Rule.** A test that frees a real OS lock and asserts the freed state at once either runs on the in-memory store or waits for the event that settles it (ER-12).
