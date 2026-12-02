@@ -172,19 +172,29 @@ fn claim_folders(data_dir: &std::path::Path, socket_dir: &std::path::Path) -> Re
     }
 }
 
-/// Starts the supervisor thread. It takes the bound endpoint by reference (it uses nothing of it), so the supervisor cannot be
-/// started before the endpoint exists: a [`ipc::Bound`] only comes from [`ipc::bind`], and a start that is refused there ends
-/// before a runner is adopted (review 3, finding 9: this order is a type, not a test of a race).
+/// Starts the supervisor thread. It takes the bound endpoint by reference (it uses nothing of it but the token that keeps the name
+/// held), so the supervisor cannot be started before the endpoint exists: a [`ipc::Bound`] only comes from [`ipc::bind`], and a start
+/// that is refused there ends before a runner is adopted (review 3, finding 9: this order is a type, not a test of a race).
 fn spawn_supervisor(
-    _bound: &ipc::Bound,
+    bound: &ipc::Bound,
     data_dir: PathBuf,
     tx: Sender<Msg>,
     rx: std::sync::mpsc::Receiver<Msg>,
 ) -> Result<JoinHandle<()>, Error> {
     let supervisor = Supervisor::new(os_env(data_dir), tx);
+    spawn_holding(bound.hold(), move || supervisor.run(rx))
+}
+
+/// Runs `body` on a thread of its own that owns `hold` and drops it after `body` has returned or panicked: the endpoint's name is
+/// held exactly as long as the supervisor runs (a job's drain included), whatever happens to the accept task, to `stop`'s caller or
+/// to the [`Host`]; a stop ends the name last (pipe-owner design, WP-2).
+fn spawn_holding(hold: ipc::Hold, body: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, Error> {
     std::thread::Builder::new()
         .name("supervisor".into())
-        .spawn(move || supervisor.run(rx))
+        .spawn(move || {
+            let _hold = hold;
+            body();
+        })
         .map_err(|e| Error::Os {
             what: "Starting the supervisor",
             reason: e.to_string(),
@@ -192,8 +202,9 @@ fn spawn_supervisor(
 }
 
 impl Host {
-    /// Starts supervising the runners configured in `data_dir` and serving the app. `on_fatal` is called when the
-    /// IPC server cannot run (e.g. another service owns the pipe).
+    /// Starts supervising the runners configured in `data_dir` and serving the app. `on_fatal` is kept for the callers' sake and
+    /// is never called by the IPC server any more: its accept loop notes a failing endpoint and tries again; a start the OS refuses
+    /// (another service owns the pipe) is the `Err` of this call.
     pub fn start(data_dir: PathBuf, on_fatal: impl FnOnce(String) + Send + 'static) -> Result<Host, Error> {
         let socket_dir = data_dir.clone();
         Host::start_at(data_dir, socket_dir, on_fatal)
@@ -267,13 +278,10 @@ impl Host {
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = spawn_supervisor(&bound, data, tx.clone(), rx)?;
         let ipc_tx = tx.clone();
-        let stop_tx = tx.clone();
-        runtime.spawn(async move {
-            if let Err(e) = ipc::run(bound, ipc_tx, gate).await {
-                on_fatal(e);
-                let _ = stop_tx.send(Msg::Shutdown);
-            }
-        });
+        // The accept loop has no error exit: it notes what fails and tries again, so `on_fatal` is never called by it. It stays in
+        // the signature for the callers that report a start the OS refused.
+        drop(on_fatal);
+        runtime.spawn(async move { match ipc::run(bound, ipc_tx, gate).await {} });
         Ok(Host {
             tx,
             supervisor: Some(handle),
@@ -833,6 +841,69 @@ mod tests {
         assert_eq!(
             guard(Err(refused), Guard::DataFolderLock),
             Guard::Folder(paddock_proc::Guard::FileOwner)
+        );
+    }
+
+    /// A token that says when it is dropped, standing in for the endpoint's name holder.
+    struct Token(Arc<AtomicBool>);
+
+    impl Drop for Token {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// P8: the name holder lives while the supervisor body runs (a gated body is a job draining) and is gone after it returned.
+    /// Mutant: the holder not moved into the thread is dropped at once, and the first assertion fails.
+    #[test]
+    fn p8_the_name_is_held_until_the_supervisor_has_ended() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        let handle = spawn_holding(Arc::new(Token(dropped.clone())), move || {
+            started_tx.send(()).unwrap();
+            let _ = gate.recv();
+        })
+        .unwrap();
+        started.recv().unwrap();
+        assert!(
+            !dropped.load(Ordering::SeqCst),
+            "the name was let go while the supervisor still ran"
+        );
+        release.send(()).unwrap();
+        handle.join().unwrap();
+        assert!(dropped.load(Ordering::SeqCst), "the name outlived the supervisor");
+    }
+
+    /// P8: a supervisor that panics lets the name go too (the thread's unwinding drops it).
+    #[test]
+    fn p8_a_panicking_supervisor_still_lets_the_name_go() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let handle = spawn_holding(Arc::new(Token(dropped.clone())), || panic!("the supervisor panicked")).unwrap();
+        assert!(handle.join().is_err());
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    /// P8: the token outlives the IPC task. The bound endpoint is what the accept task owns; dropping it (a panicked or ended
+    /// task) must not free the name while the supervisor's token is alive. Unix: the socket still answers; and answers no more
+    /// once the token is gone.
+    #[cfg(unix)]
+    #[test]
+    fn p8_the_token_keeps_the_socket_after_the_ipc_task_dropped_its_endpoint() {
+        let dir = paddock_testkit::canonical_tempdir();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let bound = runtime.block_on(ipc::bind(dir.path())).unwrap();
+        let hold = bound.hold();
+        drop(bound);
+        let path = dir.path().join(crate::ipc::SOCKET_FILE);
+        assert!(
+            std::os::unix::net::UnixStream::connect(&path).is_ok(),
+            "the name was lost with the accept task's endpoint"
+        );
+        drop(hold);
+        assert!(
+            std::os::unix::net::UnixStream::connect(&path).is_err(),
+            "the socket answers with no holder"
         );
     }
 }

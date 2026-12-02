@@ -15,13 +15,30 @@ polling") and the pipe "ACL'd to the interactive user and SYSTEM".
 
 - **Transport.** Windows: `\\.\pipe\pitcrew`, created by the service as the *first instance*
   (`FILE_FLAG_FIRST_PIPE_INSTANCE`: if anyone squatted the name, the service refuses to start and says so), remote
-  clients rejected (`PIPE_REJECT_REMOTE_CLIENTS`), at most 32 connections. Security descriptor
+  clients rejected (`PIPE_REJECT_REMOTE_CLIENTS`). Security descriptor
   `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;IU)`: SYSTEM, Administrators and the owner full access,
   **interactive users read/write** (the specific mask `0x12019b`: `GRGW` would include `FILE_CREATE_PIPE_INSTANCE` and let a
   user create a second instance of the live pipe; corrected 2026-12-01; it closes that and nothing more: an account can still
   create the pipe's name before the service starts, and the service then refuses to start and says so), nobody else (no network, service or batch logons). macOS/Linux: a Unix socket
   `pitcrew.sock` in the data folder (`~/Library/Application Support/Pitcrew`, mode 0700), the socket itself 0600 —
   only the agent's own user.
+- **The name is held for as long as the service lives (pipe-owner design, 2026-12-02, user decisions 201 and 210).** The first instance
+  is kept, disconnected, by `paddock_ipc::endpoint::PipeName` (an *anchor*: it takes no client, and holds the name, its
+  first-instance guard and its access list); each client gets a fresh instance made by the same factory (no instance limit);
+  the anchor belongs to the supervisor's thread, so it is dropped only after the supervisor has ended, a job's drain included,
+  and whatever happens to the accept task. Measured on Windows (CI runs 9595 and 9607): after the claim a client open gives 231
+  and a second claim gives 5; the name stays held after the only connection ended; a client that opens and closes before the
+  wait no longer stops the next one. What this does not close, and says so: a name an account creates *before* the service
+  starts (review 2, finding 4c), and a client handle kept across a crash of the service, which can make the first instance fail
+  at the restart (4b).
+- **Connections.** The accept loop (`paddock_ipc::accept`) has no error exit: a failed connect drops that instance, a failed
+  instance is retried at 250 ms doubling to 5 s, failures reach the service log once, then at most once a minute, and once on
+  recovery. At most 32 connections are served at once; a 33rd client is told `Busy` **at once** and closed, never queued. Every
+  end of a connection shuts its writing down, reads and discards for 2 s at most, and then the instance is disconnected (on
+  Windows, on return, error, panic and cancel alike), because an unread instance held by a pending write would otherwise outlive
+  the connection. Limits beyond common practice (go-winio, Kestrel and the Microsoft samples set none): hello 5 s, the next
+  request 60 s (the app opens one connection per request; a subscription has no read limit), each write 30 s, and at most 16
+  connections per account (by SID, read after the hello).
 - **Authorisation is the ACL.** ADR 0001 planned "changes require an administrator"; that would make every start,
   stop or drain from the tray an elevation prompt for the person who owns the build machine. Instead everybody the
   ACL admits (interactive users of the machine) may control the runners. `Request::mutates()` marks the requests that

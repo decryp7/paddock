@@ -10,12 +10,13 @@
 //!   A subscribed connection receives pushed events until either side closes it.
 
 use crate::supervisor::Msg;
+use paddock_ipc::accept::{Admission, Guarded, Hooks, Release, Slot, Slots};
+use paddock_ipc::AccountLimits;
 use pitcrew_core::protocol::{decode_body, encode_frame, frame_len, ErrorCode, FrameError, Request, Response, ServiceError};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::Semaphore;
 
 /// The pipe's name on Windows for the installed service (its data folder is `%ProgramData%\Pitcrew`).
 pub const PIPE_NAME: &str = r"\\.\pipe\pitcrew";
@@ -54,8 +55,20 @@ pub const MAX_CONNECTIONS: usize = 32;
 /// and says so), and a client handle kept open across a restart may keep an old instance alive (not measured).
 pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;IU)";
 
-/// How long a client has to say hello.
-const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a client has to say hello (pipe-owner design, WP-3: the app says it at once; a connection that does not holds an
+/// instance for nothing).
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a connection may sit between two requests (the app opens one connection per request). A subscription has no such limit:
+/// it waits for events by design, and the per-account cap bounds how many.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long one write may take. A subscriber whose queue is full is dropped by `try_send`, but a write blocked on a client that
+/// does not read would hold its connection (and its slot) for ever.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a connection the service closes waits for the client to read the last answer and close its end, before it is dropped
+/// (and, on Windows, disconnected): `DisconnectNamedPipe` discards unread data, so the answer needs this wait first.
+const LINGER: Duration = Duration::from_secs(2);
+/// Most connections of one account at once (half of [`MAX_CONNECTIONS`]): one account cannot take every slot.
+pub const MAX_PER_ACCOUNT: usize = 16;
 
 async fn read_frame<S: AsyncRead + Unpin>(s: &mut S) -> Result<Request, FrameError> {
     let mut header = [0u8; 4];
@@ -68,9 +81,17 @@ async fn read_frame<S: AsyncRead + Unpin>(s: &mut S) -> Result<Request, FrameErr
 
 async fn write_frame<S: AsyncWrite + Unpin>(s: &mut S, r: &Response) -> Result<(), FrameError> {
     let bytes = encode_frame(r)?;
-    s.write_all(&bytes).await?;
-    s.flush().await?;
-    Ok(())
+    let write = async {
+        s.write_all(&bytes).await?;
+        s.flush().await
+    };
+    match tokio::time::timeout(WRITE_TIMEOUT, write).await {
+        Ok(done) => Ok(done?),
+        Err(_) => Err(FrameError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "the client did not read an answer in time",
+        ))),
+    }
 }
 
 fn timeout_for(r: &Request) -> Duration {
@@ -84,38 +105,102 @@ fn timeout_for(r: &Request) -> Duration {
     }
 }
 
-/// Serves one connection.
-pub async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, tx: Sender<Msg>) {
-    let hello = match tokio::time::timeout(HELLO_TIMEOUT, read_frame(&mut stream)).await {
+/// What a served stream says about its caller. On Windows the per-account cap reads the caller's account from the pipe; elsewhere
+/// the service runs as the user and every caller is the same account, so there is nothing to cap.
+pub trait Caller {
+    /// A slot of the caller's account, or why there is none; `None` where accounts are not told apart.
+    ///
+    /// # Errors
+    /// Why there is none, in words for the client: the account already holds [`MAX_PER_ACCOUNT`] connections, or it could not be told.
+    fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, String>;
+}
+
+/// Serves one connection, then ends it right: shut the writing down, read and discard whatever the client still sends until it
+/// closes or [`LINGER`] passes, then the caller drops the stream. (The last answer is read before a disconnect throws unread data
+/// away; a client that never closes costs [`LINGER`], not a slot for ever.)
+pub async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + Caller>(mut stream: S, tx: Sender<Msg>, limits: AccountLimits) {
+    serve_stream(&mut stream, tx, &limits).await;
+    finish(&mut stream).await;
+}
+
+/// The wait of [`connection`]'s end: no more writing, then the client's bytes are read and thrown away until the end or [`LINGER`].
+async fn finish<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) {
+    let _ = stream.shutdown().await;
+    let drain = async {
+        let mut sink = [0u8; 512];
+        // Ends at the client's close (0 bytes) or any error.
+        while matches!(stream.read(&mut sink).await, Ok(n) if n > 0) {}
+    };
+    let _ = tokio::time::timeout(LINGER, drain).await;
+}
+
+/// Tells a client the service is serving its limit, and ends the connection the same way (user decision 210: busy at once, never
+/// a wait in a queue the client cannot see).
+pub(crate) async fn refuse_busy<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S) {
+    let _ = write_frame(
+        &mut stream,
+        &Response::Error(ServiceError::new(
+            ErrorCode::Busy,
+            format!("the service is serving its limit of {MAX_CONNECTIONS} connections; try again in a moment"),
+        )),
+    )
+    .await;
+    finish(&mut stream).await;
+}
+
+async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin + Send + Caller>(stream: &mut S, tx: Sender<Msg>, limits: &AccountLimits) {
+    let hello = match tokio::time::timeout(HELLO_TIMEOUT, read_frame(stream)).await {
         Ok(Ok(r)) => r,
+        // A first message that cannot be read as a request is answered, not just dropped (ADR 0072, I24).
+        Ok(Err(FrameError::Malformed(m))) => {
+            let _ = write_frame(
+                stream,
+                &Response::Error(ServiceError::new(
+                    ErrorCode::BadRequest,
+                    format!("the first message is not valid: {m}"),
+                )),
+            )
+            .await;
+            return;
+        }
         _ => return,
     };
     let Request::Hello { protocol } = hello else {
         let _ = write_frame(
-            &mut stream,
+            stream,
             &Response::Error(ServiceError::new(ErrorCode::BadRequest, "say hello first")),
         )
         .await;
         return;
     };
+    // The caller's account is read once, after the hello (the OS identifies a caller that has sent something); its slot is held
+    // for the whole connection.
+    let _account = match stream.account_slot(limits) {
+        Ok(slot) => slot,
+        Err(reason) => {
+            let _ = write_frame(stream, &Response::Error(ServiceError::new(ErrorCode::Busy, reason))).await;
+            return;
+        }
+    };
     let answer = pitcrew_core::protocol::answer_hello(protocol, crate::supervisor::SERVICE_VERSION);
     let ok = matches!(answer, Response::Hello { .. });
-    if write_frame(&mut stream, &answer).await.is_err() || !ok {
+    if write_frame(stream, &answer).await.is_err() || !ok {
         return;
     }
     loop {
-        let req = match read_frame(&mut stream).await {
-            Ok(r) => r,
-            Err(FrameError::Malformed(m)) => {
+        let req = match tokio::time::timeout(IDLE_TIMEOUT, read_frame(stream)).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(FrameError::Malformed(m))) => {
                 // A request this service does not understand: answer and close (the stream may be out of step).
                 let _ = write_frame(
-                    &mut stream,
+                    stream,
                     &Response::Error(ServiceError::new(ErrorCode::BadRequest, format!("the request is not valid: {m}"))),
                 )
                 .await;
                 return;
             }
-            Err(_) => return,
+            // The client closed, the stream failed or it said nothing for [`IDLE_TIMEOUT`].
+            _ => return,
         };
         if req == Request::Subscribe {
             subscribed(stream, tx).await;
@@ -125,7 +210,7 @@ pub async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S,
         let (otx, orx) = tokio::sync::oneshot::channel();
         if tx.send(Msg::Request(Box::new(req), otx)).is_err() {
             let _ = write_frame(
-                &mut stream,
+                stream,
                 &Response::Error(ServiceError::new(ErrorCode::Internal, "the service is stopping")),
             )
             .await;
@@ -142,13 +227,13 @@ pub async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S,
                 "the service did not answer in time; it goes on in the background",
             )),
         };
-        if write_frame(&mut stream, &resp).await.is_err() {
+        if write_frame(stream, &resp).await.is_err() {
             return;
         }
     }
 }
 
-async fn subscribed<S: AsyncRead + AsyncWrite + Unpin + Send>(stream: S, tx: Sender<Msg>) {
+async fn subscribed<S: AsyncRead + AsyncWrite + Unpin + Send>(stream: &mut S, tx: Sender<Msg>) {
     let (mut rd, mut wr) = tokio::io::split(stream);
     let (etx, mut erx) = tokio::sync::mpsc::channel::<Response>(64);
     if write_frame(&mut wr, &Response::Ok).await.is_err() || tx.send(Msg::Subscribe(etx)).is_err() {
@@ -169,7 +254,20 @@ async fn subscribed<S: AsyncRead + AsyncWrite + Unpin + Send>(stream: S, tx: Sen
 
 /// The endpoint, made and listening (nothing accepted yet). Made before the supervisor starts, so a refused start (the endpoint is
 /// in use) ends there and never reaches the runners.
+#[derive(Clone)]
 pub struct Bound(platform::Bound);
+
+/// What keeps the endpoint's name held: the pipe's anchor on Windows, the listening socket on Unix. A token to be kept alive and
+/// dropped, nothing to call. [`Host`](crate::host::Host) gives it to the supervisor's thread, so the name is held exactly as long
+/// as the supervisor runs (a drain of a job included) whatever happens to the accept task.
+pub type Hold = Arc<dyn std::any::Any + Send + Sync>;
+
+impl Bound {
+    /// The token that keeps the name held.
+    pub(crate) fn hold(&self) -> Hold {
+        platform::hold(&self.0)
+    }
+}
 
 /// Why the endpoint could not be made: each guard is its own variant, so the start's refusal names the guard that fired.
 #[derive(Debug, PartialEq, Eq)]
@@ -208,13 +306,182 @@ pub(crate) async fn serve(tx: Sender<Msg>, socket_dir: std::path::PathBuf) -> Re
 /// [`serve`] with the act gate `gate`.
 #[cfg(all(test, unix))]
 pub(crate) async fn serve_gated(tx: Sender<Msg>, socket_dir: std::path::PathBuf, gate: Gate) -> Result<(), String> {
-    run(bind(&socket_dir).await.map_err(|e| e.to_string())?, tx, gate).await
+    match run(bind(&socket_dir).await.map_err(|e| e.to_string())?, tx, gate).await {}
 }
 
-/// Accepts connections on `bound` until the runtime shuts down.
-pub(crate) async fn run(bound: Bound, tx: Sender<Msg>, gate: Gate) -> Result<(), String> {
-    let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    platform::run(bound.0, tx, permits, gate).await
+/// Accepts connections on `bound` for ever: no error exit (a failing endpoint is noted and tried again at a bounded pace, a panicked
+/// accept task is noted and started again), ending only when the task that runs it is cancelled.
+pub(crate) async fn run(bound: Bound, tx: Sender<Msg>, gate: Gate) -> std::convert::Infallible {
+    let slots = Slots::new(MAX_CONNECTIONS);
+    let hooks = Arc::new(ServiceHooks {
+        tx: tx.clone(),
+        gate,
+        limits: AccountLimits::system(MAX_PER_ACCOUNT),
+    });
+    let mut backoff = paddock_ipc::accept::Backoff::default();
+    loop {
+        // The accept loop runs as a task of its own, so a panic in it ends that task and not this supervision of it; the guard
+        // aborts the task when this one is cancelled.
+        let task = AbortOnDrop(tokio::spawn(platform::run_once(bound.0.clone(), slots.clone(), hooks.clone())));
+        let ended = task.join().await;
+        let why = match ended {
+            Ok(never) => match never {},
+            Err(e) if e.is_panic() => "the accept task panicked".to_string(),
+            Err(e) => format!("the accept task ended ({e})"),
+        };
+        let _ = tx.send(Msg::Note(format!("{why}; it is started again")));
+        tokio::time::sleep(backoff.failed()).await;
+    }
+}
+
+/// A spawned task that is aborted when its owner is dropped.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> AbortOnDrop<T> {
+    async fn join(mut self) -> Result<T, tokio::task::JoinError> {
+        (&mut self.0).await
+    }
+}
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// An accepted client before it is served.
+pub(crate) trait Accepted: Send + 'static {
+    /// The client as the connection serves it: read, write, release on drop, and a slot held with it.
+    type Served: AsyncRead + AsyncWrite + Unpin + Send + Caller + 'static;
+    /// The OS handle, for the act gate.
+    fn raw(&self) -> RawConnection;
+    /// Wraps the client with its slot (none for a client that is only told it is busy).
+    fn with_slot(self, slot: Option<Slot>) -> Self::Served;
+}
+
+/// An OS connection. Newtype so the traits of this crate can be implemented for it.
+pub(crate) struct End<T>(pub(crate) T);
+
+impl<T: AsyncRead + Unpin> AsyncRead for End<T> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for End<T> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+/// A connection being served: its OS side and its slot, ended in one order on every path ([`Guarded`]: release, drop, free the slot).
+pub(crate) struct Served<T>(Guarded<End<T>, Option<Slot>>)
+where
+    End<T>: Release;
+
+impl<T> Served<T>
+where
+    End<T>: Release,
+{
+    pub(crate) fn new(conn: End<T>, slot: Option<Slot>) -> Served<T> {
+        Served(Guarded::new(conn, slot))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn inner(&self) -> &T {
+        &self.0.get().0
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Served<T>
+where
+    End<T>: Release,
+{
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(self.0.get_mut()).poll_read(cx, buf)
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Served<T>
+where
+    End<T>: Release,
+{
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(self.0.get_mut()).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(self.0.get_mut()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(self.0.get_mut()).poll_shutdown(cx)
+    }
+}
+
+/// What the accept loop calls: serve a client in a task of its own, or tell it it is busy.
+struct ServiceHooks {
+    tx: Sender<Msg>,
+    gate: Gate,
+    limits: AccountLimits,
+}
+
+impl<A: Accepted> Hooks<A> for ServiceHooks {
+    fn serve(&self, conn: A, admission: Admission) {
+        let (tx, gate, limits) = (self.tx.clone(), self.gate.clone(), self.limits.clone());
+        tokio::spawn(async move {
+            let raw = conn.raw();
+            // The act gate (tests only) holds a refused connection too: an endings rig measures the bytes a busy client has queued.
+            match admission {
+                Admission::Busy => {
+                    let served = conn.with_slot(None);
+                    gate.hold(raw).await;
+                    refuse_busy(served).await;
+                }
+                Admission::Admitted(slot) => {
+                    let served = conn.with_slot(Some(slot));
+                    gate.hold(raw).await;
+                    connection(served, tx, limits).await;
+                }
+            }
+        });
+    }
+
+    fn sleep(&self, d: Duration) -> impl std::future::Future<Output = ()> + Send {
+        tokio::time::sleep(d)
+    }
+
+    fn now(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    fn note(&self, line: String) {
+        let _ = self.tx.send(Msg::Note(line));
+    }
 }
 
 /// The OS handle of an accepted connection as the act gate sees it: its file descriptor on Unix, its pipe handle (as an
@@ -256,62 +523,37 @@ impl Gate {
 
 #[cfg(windows)]
 mod platform {
-    //! The named pipe with its ACL. The only unsafe code is building the security descriptor and handing it to
-    //! the pipe's creation.
+    //! The named pipe. The name is held by a [`PipeName`] anchor for as long as the service lives (paddock-ipc, pipe-owner design
+    //! WP-1); one fresh instance serves each client; every connection ends with a disconnect ([`End`]'s `Release`).
+    //! The only unsafe code hands a fresh pipe handle to tokio.
     #![allow(unsafe_code)]
 
-    use super::{connection, Gate, Msg, PIPE_SDDL};
-    use std::os::windows::io::AsRawHandle;
-    use std::sync::mpsc::Sender;
+    use super::{Accepted, AccountLimits, Caller, End, Hold, Served, Slot, Slots, MAX_PER_ACCOUNT};
+    use paddock_ipc::accept::{accept_loop, Endpoint, Release};
+    use paddock_ipc::endpoint::{Access, PipeName};
+    use std::os::windows::io::{AsHandle, AsRawHandle, IntoRawHandle};
     use std::sync::Arc;
-    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-    use tokio::sync::Semaphore;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
-    use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use tokio::net::windows::named_pipe::NamedPipeServer;
 
-    fn create(name: &str, first: bool) -> std::io::Result<NamedPipeServer> {
-        let wide: Vec<u16> = PIPE_SDDL.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: `wide` is NUL-terminated and outlives the call; the descriptor is freed below after the pipe
-        // instance (which copies it) has been created.
-        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(wide.as_ptr()), SDDL_REVISION_1, &mut descriptor, None) }
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        let mut attributes = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0,
-            bInheritHandle: false.into(),
-        };
-        let mut options = ServerOptions::new();
-        options
-            .first_pipe_instance(first)
-            .reject_remote_clients(true)
-            .max_instances(super::MAX_CONNECTIONS + 1);
-        // SAFETY: `attributes` points at a valid descriptor for the duration of the call.
-        let result = unsafe { options.create_with_security_attributes_raw(name, (&mut attributes as *mut SECURITY_ATTRIBUTES).cast()) };
-        // SAFETY: allocated by the conversion above and no longer used.
-        unsafe {
-            let _ = LocalFree(Some(HLOCAL(descriptor.0)));
-        }
-        result
+    /// The pipe's name, held: a second service gets an error from the first instance, and no account can create an instance of a live
+    /// pipe (the access list gives interactive users no create right). A user can still create the NAME before the service starts, and
+    /// a client that kept its handle across a crash of the service can make the first instance fail at the restart (reviews 2 and 3,
+    /// finding 4b and 4c); those stay open, only "while the service lives" is held.
+    #[derive(Clone)]
+    pub struct Bound {
+        name: Arc<PipeName>,
     }
 
-    /// The first instance of the pipe: a second service gets an error here, and no account can create an instance of a live pipe
-    /// (the access list gives interactive users no create right). A user can still create the NAME before the service starts
-    /// (review 2, finding 4c); that is open.
-    pub struct Bound {
-        name: String,
-        server: NamedPipeServer,
+    pub fn hold(bound: &Bound) -> Hold {
+        bound.name.clone()
     }
 
     /// Why the first instance of the pipe could not be made, the two causes kept apart: busy (`ERROR_PIPE_BUSY`, 231: every instance
     /// of the name is in use, another service owns it) and access denied (`ERROR_ACCESS_DENIED`, 5: the name exists and this
     /// account may not create an instance, or another account holds it).
     /// Microsoft documents `FILE_FLAG_FIRST_PIPE_INSTANCE` as failing with `ERROR_ACCESS_DENIED` (5) while an instance of the name
-    /// exists, so the ordinary second service gets 5, not 231 (`CreateNamedPipeW`, Win32 docs); 231 should only come when the instance
-    /// limit is reached. Both texts therefore name both causes, in the order of likelihood. Neither code was observed on a real
-    /// Windows machine in this change (review 2, W6 records the code).
+    /// exists, so the ordinary second service gets 5, not 231 (`CreateNamedPipeW`, Win32 docs); the CI trial of this change measured 5
+    /// for a second claim of a held name (run 9595). Both texts name both causes, in the order of likelihood.
     fn pipe_refusal(name: &str, e: &std::io::Error) -> String {
         match e.raw_os_error() {
             Some(5) => format!(
@@ -319,8 +561,7 @@ mod platform {
                  started while one runs), or another account created the name first; stop the other service, or find the account that owns the name"
             ),
             Some(231) => format!(
-                "the pipe {name} is busy ({e}): its instance limit is reached, so another Pitcrew service or its clients hold every instance; \
-                 stop the other service and close its clients"
+                "the pipe {name} is busy ({e}): another Pitcrew service or its clients hold it; stop the other service and close its clients"
             ),
             _ => format!("the pipe {name} could not be created ({e}); check that no other Pitcrew service runs"),
         }
@@ -328,38 +569,77 @@ mod platform {
 
     pub async fn bind(data_dir: &std::path::Path) -> Result<Bound, super::BindError> {
         let name = super::pipe_name(data_dir);
-        let server = create(&name, true).map_err(|e| super::BindError::Pipe(pipe_refusal(&name, &e)))?;
-        Ok(Bound { name, server })
+        let held = PipeName::claim(&name, &Access::service_for_interactive_users())
+            .map_err(|e| super::BindError::Pipe(pipe_refusal(&name, &e)))?;
+        Ok(Bound { name: Arc::new(held) })
     }
 
-    pub async fn run(bound: Bound, tx: Sender<Msg>, permits: Arc<Semaphore>, gate: Gate) -> Result<(), String> {
-        let Bound { name, mut server } = bound;
-        loop {
-            server.connect().await.map_err(|e| e.to_string())?;
-            let connected = server;
-            server = create(&name, false).map_err(|e| e.to_string())?;
-            let Ok(permit) = permits.clone().acquire_owned().await else {
-                return Ok(());
-            };
-            let (tx, gate) = (tx.clone(), gate.clone());
-            tokio::spawn(async move {
-                gate.hold(connected.as_raw_handle() as usize).await;
-                connection(connected, tx).await;
-                drop(permit);
-            });
+    /// The pipe as the accept loop sees it: an instance is a fresh pipe handle, a connection the same handle with a client.
+    struct Pipe(Arc<PipeName>);
+
+    impl Endpoint for Pipe {
+        type Instance = NamedPipeServer;
+        type Conn = End<NamedPipeServer>;
+
+        fn next(&mut self) -> std::io::Result<NamedPipeServer> {
+            let handle = self.0.next()?;
+            // SAFETY: a fresh overlapped pipe server handle that nobody else owns; tokio takes it over and registers it.
+            unsafe { NamedPipeServer::from_raw_handle(handle.into_raw_handle()) }
+        }
+
+        async fn connect(&mut self, server: NamedPipeServer) -> std::io::Result<End<NamedPipeServer>> {
+            server.connect().await?;
+            Ok(End(server))
+        }
+    }
+
+    pub async fn run_once(bound: Bound, slots: Slots, hooks: Arc<super::ServiceHooks>) -> std::convert::Infallible {
+        accept_loop(&mut Pipe(bound.name), &slots, &*hooks).await
+    }
+
+    /// A disconnect ends the connection from the server side whatever the client holds: its handle stays open, the instance does not.
+    /// Unread data is thrown away, so [`super::connection`] waits for the client first. A pending write that holds the handle is
+    /// failed by it (the pipe-owner design's fact 2, CI run 9607, T4).
+    impl Release for End<NamedPipeServer> {
+        fn release(&mut self) {
+            let _ = PipeName::disconnect(self.0.as_handle());
+        }
+    }
+
+    impl Accepted for End<NamedPipeServer> {
+        type Served = Served<NamedPipeServer>;
+
+        fn raw(&self) -> super::RawConnection {
+            self.0.as_raw_handle() as usize
+        }
+
+        fn with_slot(self, slot: Option<Slot>) -> Served<NamedPipeServer> {
+            Served::new(self, slot)
+        }
+    }
+
+    impl Caller for Served<NamedPipeServer> {
+        fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, String> {
+            let peer = paddock_ipc::endpoint::peer_of_pipe_handle(self.inner().as_handle())
+                .map_err(|e| format!("the service could not tell which account this is ({e}); it refuses the connection"))?;
+            limits
+                .try_acquire(&peer.account, paddock_ipc::Weight::Light)
+                .map(Some)
+                .map_err(|busy| {
+                    format!("this account already has {MAX_PER_ACCOUNT} connections to the service ({busy}); close one and try again")
+                })
         }
     }
 }
 
 #[cfg(unix)]
 mod platform {
-    use super::{connection, Gate, Msg, SOCKET_FILE};
+    use super::{Accepted, AccountLimits, Caller, End, Hold, Served, Slot, Slots, SOCKET_FILE};
+    use paddock_ipc::accept::{accept_loop, Endpoint, Release};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::mpsc::Sender;
     use std::sync::Arc;
-    use tokio::net::UnixListener;
-    use tokio::sync::Semaphore;
+    use tokio::net::{UnixListener, UnixStream};
 
     /// How long one probe waits for an old service to take a connection: a queue so full that it does not is still an owner.
     const PROBE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -418,7 +698,13 @@ mod platform {
         }
     }
 
-    pub struct Bound(UnixListener);
+    /// The listening socket, shared so the accept task can be started again after a panic.
+    #[derive(Clone)]
+    pub struct Bound(Arc<UnixListener>);
+
+    pub fn hold(bound: &Bound) -> Hold {
+        bound.0.clone()
+    }
 
     pub async fn bind(socket_dir: &std::path::Path) -> Result<Bound, super::BindError> {
         bind_with(socket_dir, PROBE_TICK, &mut |_| {}).await
@@ -447,41 +733,73 @@ mod platform {
         }
         let listener = UnixListener::bind(&path).map_err(|e| io(&path, e))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| io(&path, e))?;
-        Ok(Bound(listener))
+        Ok(Bound(Arc::new(listener)))
     }
 
-    pub async fn run(bound: Bound, tx: Sender<Msg>, permits: Arc<Semaphore>, gate: Gate) -> Result<(), String> {
-        let listener = bound.0;
-        loop {
-            let (stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
-            let Ok(permit) = permits.clone().acquire_owned().await else {
-                return Ok(());
-            };
-            let (tx, gate) = (tx.clone(), gate.clone());
-            tokio::spawn(async move {
-                gate.hold(stream.as_raw_fd()).await;
-                connection(stream, tx).await;
-                drop(permit);
-            });
+    /// The socket as the accept loop sees it: there is no instance to make, a connection is an accepted stream.
+    struct Socket(Arc<UnixListener>);
+
+    impl Endpoint for Socket {
+        type Instance = ();
+        type Conn = End<UnixStream>;
+
+        fn next(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn connect(&mut self, (): ()) -> impl std::future::Future<Output = std::io::Result<End<UnixStream>>> + Send {
+            let listener = self.0.clone();
+            async move { listener.accept().await.map(|(stream, _)| End(stream)) }
+        }
+    }
+
+    pub async fn run_once(bound: Bound, slots: Slots, hooks: Arc<super::ServiceHooks>) -> std::convert::Infallible {
+        accept_loop(&mut Socket(bound.0), &slots, &*hooks).await
+    }
+
+    /// A socket needs nothing to be released: closing it ends the connection.
+    impl Release for End<UnixStream> {
+        fn release(&mut self) {}
+    }
+
+    impl Accepted for End<UnixStream> {
+        type Served = Served<UnixStream>;
+
+        fn raw(&self) -> super::RawConnection {
+            self.0.as_raw_fd()
+        }
+
+        fn with_slot(self, slot: Option<Slot>) -> Served<UnixStream> {
+            Served::new(self, slot)
+        }
+    }
+
+    /// The service runs as the user: every caller is the same account, there is nothing to cap per account.
+    impl Caller for Served<UnixStream> {
+        fn account_slot(&self, _: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, String> {
+            Ok(None)
         }
     }
 }
 
 #[cfg(not(any(windows, unix)))]
 mod platform {
+    use super::{Hold, ServiceHooks, Slots};
+    use std::sync::Arc;
+
+    #[derive(Clone)]
     pub struct Bound;
+
+    pub fn hold(_: &Bound) -> Hold {
+        Arc::new(())
+    }
 
     pub async fn bind(_: &std::path::Path) -> Result<Bound, super::BindError> {
         Err(super::BindError::Io("no local transport on this platform".into()))
     }
 
-    pub async fn run(
-        _: Bound,
-        _: std::sync::mpsc::Sender<super::Msg>,
-        _: std::sync::Arc<tokio::sync::Semaphore>,
-        _: super::Gate,
-    ) -> Result<(), String> {
-        Err("no local transport on this platform".into())
+    pub async fn run_once(_: Bound, _: Slots, _: Arc<ServiceHooks>) -> std::convert::Infallible {
+        std::future::pending().await
     }
 }
 
@@ -489,6 +807,17 @@ mod platform {
 mod tests {
     use super::*;
     use pitcrew_core::protocol::PROTOCOL_VERSION;
+
+    /// A stand-in stream has no account to tell apart.
+    impl Caller for tokio::io::DuplexStream {
+        fn account_slot(&self, _: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, String> {
+            Ok(None)
+        }
+    }
+
+    fn limits() -> AccountLimits {
+        AccountLimits::system(MAX_PER_ACCOUNT)
+    }
 
     async fn send(c: &mut tokio::io::DuplexStream, r: &Request) {
         c.write_all(&encode_frame(r).unwrap()).await.unwrap();
@@ -520,7 +849,7 @@ mod tests {
             }
         });
         let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let task = tokio::spawn(connection(server, tx.clone()));
+        let task = tokio::spawn(connection(server, tx.clone(), limits()));
         send(
             &mut client,
             &Request::Hello {
@@ -539,7 +868,7 @@ mod tests {
 
         // A wrong protocol or no hello closes the connection with a reason.
         let (mut client, server) = tokio::io::duplex(4096);
-        let task = tokio::spawn(connection(server, tx.clone()));
+        let task = tokio::spawn(connection(server, tx.clone(), limits()));
         send(&mut client, &Request::Hello { protocol: 1 }).await;
         assert!(matches!(
             recv(&mut client).await,
@@ -548,9 +877,10 @@ mod tests {
                 ..
             })
         ));
+        drop(client);
         task.await.unwrap();
         let (mut client, server) = tokio::io::duplex(4096);
-        let task = tokio::spawn(connection(server, tx.clone()));
+        let task = tokio::spawn(connection(server, tx.clone(), limits()));
         send(&mut client, &Request::Status).await;
         assert!(matches!(
             recv(&mut client).await,
@@ -559,11 +889,12 @@ mod tests {
                 ..
             })
         ));
+        drop(client);
         task.await.unwrap();
 
         // Junk after the hello is answered and the connection closed.
         let (mut client, server) = tokio::io::duplex(4096);
-        let task = tokio::spawn(connection(server, tx));
+        let task = tokio::spawn(connection(server, tx, limits()));
         send(
             &mut client,
             &Request::Hello {
@@ -583,6 +914,248 @@ mod tests {
         ));
         task.await.unwrap();
         assert_eq!(timeout_for(&Request::Status), Duration::from_secs(120));
+    }
+
+    /// A supervisor stand-in that answers every request with `Ok`.
+    fn answering_tx() -> Sender<Msg> {
+        let (tx, rx) = std::sync::mpsc::channel::<Msg>();
+        std::thread::spawn(move || {
+            for m in rx {
+                if let Msg::Request(_, reply) = m {
+                    let _ = reply.send(Response::Ok);
+                }
+            }
+        });
+        tx
+    }
+
+    /// What the client of a duplex pair sees of the server's close: `true` once its read gives the end of the stream.
+    async fn sees_end(client: &mut tokio::io::DuplexStream, within: Duration) -> bool {
+        let mut b = [0u8; 16];
+        matches!(tokio::time::timeout(within, client.read(&mut b)).await, Ok(Ok(0)))
+    }
+
+    /// P6: a peer that never closes is cut at [`LINGER`], not before and not never: the service answered busy, shut its writing
+    /// down, and then waits for the peer's close for [`LINGER`] and no longer.
+    #[tokio::test(start_paused = true)]
+    async fn p6_a_peer_that_does_not_close_is_cut_at_the_linger() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(refuse_busy(server));
+        assert!(matches!(
+            recv(&mut client).await,
+            Response::Error(ServiceError { code: ErrorCode::Busy, .. })
+        ));
+        tokio::time::advance(LINGER - Duration::from_millis(10)).await;
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished(), "the service dropped the connection before the linger passed");
+        tokio::time::advance(Duration::from_millis(20)).await;
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the linger has no end")
+            .unwrap();
+    }
+
+    /// P6: a peer that reads gets the whole answer and the connection ends at its close, at once.
+    #[tokio::test(start_paused = true)]
+    async fn p6_a_peer_that_reads_gets_the_whole_answer_and_ends_it_at_once() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(refuse_busy(server));
+        assert!(matches!(
+            recv(&mut client).await,
+            Response::Error(ServiceError { code: ErrorCode::Busy, .. })
+        ));
+        drop(client);
+        // No time passes: the close alone ends it.
+        tokio::time::timeout(Duration::from_millis(1), task)
+            .await
+            .expect("a peer that closed did not end the wait")
+            .unwrap();
+    }
+
+    /// P7: a connection that says no hello is closed after [`HELLO_TIMEOUT`].
+    #[tokio::test(start_paused = true)]
+    async fn p7_no_hello_closes_the_connection_at_the_hello_limit() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        tokio::spawn(connection(server, answering_tx(), limits()));
+        assert!(
+            !sees_end(&mut client, HELLO_TIMEOUT - Duration::from_millis(10)).await,
+            "closed before the limit"
+        );
+        assert!(sees_end(&mut client, Duration::from_millis(20)).await, "not closed at the limit");
+    }
+
+    /// P7: after the hello a silent connection is closed after [`IDLE_TIMEOUT`].
+    #[tokio::test(start_paused = true)]
+    async fn p7_a_silent_connection_closes_at_the_idle_limit() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        tokio::spawn(connection(server, answering_tx(), limits()));
+        send(
+            &mut client,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+        assert!(matches!(recv(&mut client).await, Response::Hello { .. }));
+        assert!(
+            !sees_end(&mut client, IDLE_TIMEOUT - Duration::from_millis(10)).await,
+            "closed before the limit"
+        );
+        assert!(sees_end(&mut client, Duration::from_millis(20)).await, "not closed at the limit");
+    }
+
+    /// P7: a write to a client that does not read ends the connection after [`WRITE_TIMEOUT`].
+    #[tokio::test(start_paused = true)]
+    async fn p7_a_write_that_is_not_read_ends_at_the_write_limit() {
+        let (client, mut server) = tokio::io::duplex(8);
+        let write = tokio::spawn(async move {
+            let big = Response::Error(ServiceError::new(ErrorCode::Busy, "x".repeat(4096)));
+            write_frame(&mut server, &big).await
+        });
+        // Let the write start (and its limit begin) before time moves.
+        tokio::task::yield_now().await;
+        tokio::time::advance(WRITE_TIMEOUT - Duration::from_millis(10)).await;
+        tokio::task::yield_now().await;
+        assert!(!write.is_finished(), "the write ended before the limit");
+        tokio::time::advance(Duration::from_millis(20)).await;
+        let result = tokio::time::timeout(Duration::from_secs(1), write)
+            .await
+            .expect("the write has no limit")
+            .unwrap();
+        assert!(matches!(result, Err(FrameError::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut));
+        drop(client);
+    }
+
+    /// A stream of a named account, for the cap per account: the account comes from the test, as the pipe's token does on Windows.
+    struct Who(tokio::io::DuplexStream, &'static str);
+
+    impl Caller for Who {
+        fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, String> {
+            limits
+                .try_acquire(&paddock_ipc::AccountId::Sid(self.1.to_string()), paddock_ipc::Weight::Light)
+                .map(Some)
+                .map_err(|busy| format!("this account already has {MAX_PER_ACCOUNT} connections ({busy})"))
+        }
+    }
+
+    impl AsyncRead for Who {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for Who {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+
+        fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.0).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
+    /// P7: the 17th connection of one account is told busy, another account is served, and a closed connection frees its slot.
+    #[tokio::test(start_paused = true)]
+    async fn p7_the_account_cap_refuses_the_17th_connection_of_one_account_only() {
+        let limits = limits();
+        let tx = answering_tx();
+        let mut held = Vec::new();
+        for _ in 0..MAX_PER_ACCOUNT {
+            let (mut client, server) = tokio::io::duplex(4096);
+            tokio::spawn(connection(Who(server, "S-1-5-21-1"), tx.clone(), limits.clone()));
+            send(
+                &mut client,
+                &Request::Hello {
+                    protocol: PROTOCOL_VERSION,
+                },
+            )
+            .await;
+            assert!(matches!(recv(&mut client).await, Response::Hello { .. }));
+            held.push(client);
+        }
+        let (mut client, server) = tokio::io::duplex(4096);
+        tokio::spawn(connection(Who(server, "S-1-5-21-1"), tx.clone(), limits.clone()));
+        send(
+            &mut client,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+        assert!(
+            matches!(recv(&mut client).await, Response::Error(ServiceError { code: ErrorCode::Busy, .. })),
+            "the 17th connection of one account"
+        );
+        let (mut other, server) = tokio::io::duplex(4096);
+        tokio::spawn(connection(Who(server, "S-1-5-21-2"), tx.clone(), limits.clone()));
+        send(
+            &mut other,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+        assert!(
+            matches!(recv(&mut other).await, Response::Hello { .. }),
+            "another account is served"
+        );
+        // One of the first account's connections ends: a slot is free again.
+        drop(held.pop());
+        tokio::time::advance(LINGER + Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        let (mut again, server) = tokio::io::duplex(4096);
+        tokio::spawn(connection(Who(server, "S-1-5-21-1"), tx, limits));
+        send(
+            &mut again,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+        assert!(
+            matches!(recv(&mut again).await, Response::Hello { .. }),
+            "a freed slot serves the next connection"
+        );
+    }
+
+    /// The limits are the ones decided (pipe-owner design, WP-3, ADR 0004): the timing tests above use the constants, so a changed
+    /// value is only seen here.
+    #[test]
+    fn the_limits_are_the_decided_ones() {
+        assert_eq!(HELLO_TIMEOUT, Duration::from_secs(5));
+        assert_eq!(IDLE_TIMEOUT, Duration::from_secs(60));
+        assert_eq!(WRITE_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(LINGER, Duration::from_secs(2));
+        assert_eq!(MAX_CONNECTIONS, 32);
+        assert_eq!(MAX_PER_ACCOUNT, 16);
+    }
+
+    /// An unreadable first message is answered before the connection ends (ratchet I24).
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_hello_gets_an_answer() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        tokio::spawn(connection(server, answering_tx(), limits()));
+        client.write_all(&3u32.to_le_bytes()).await.unwrap();
+        client.write_all(b"{x}").await.unwrap();
+        assert!(matches!(
+            recv(&mut client).await,
+            Response::Error(ServiceError {
+                code: ErrorCode::BadRequest,
+                ..
+            })
+        ));
     }
 }
 
