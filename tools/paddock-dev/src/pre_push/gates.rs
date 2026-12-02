@@ -214,6 +214,7 @@ pub const ROW_SET: &[&str] = &[
     "dyno-wire-fixtures",
     "gates-register",
     "goldens",
+    "i18n-debrief",
     "job-model",
     "locks-guard",
     "member-audits",
@@ -537,6 +538,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     }
     out.push(locks_guard(change, facts));
     out.push(moved_paths(change, facts));
+    out.push(i18n_debrief(plan, facts));
     // C100 (ADR 0060) on every push, like the conformance row (ER-41; ER-42: a hand list of its inputs missed apps/*/paddock.ci.json,
     // so that is not kept). Checks landed unwired on 2026-11-12 (four) and 2026-11-17 (C138). `./dev gates check` is CI's own command;
     // 5 to 8 s, in parallel with the conformance tests (docs/benchmarks.md, "C100 in the push gate"). It blocks from its first run:
@@ -1045,6 +1047,64 @@ fn goldens(facts: &Facts) -> Planned {
             ),
         ),
     }
+}
+
+/// Where the first green use of the `i18n-debrief` row on the real tree is recorded (run id and date): empty while the row is report-only, a
+/// stale catalogue only a `::warning::` (user decision 212, 2026-12-02; ER-41). Set it, and drop the `--report-only` flag it adds, together.
+pub const I18N_DEBRIEF_BLOCKING_RECORD: &str = "";
+
+/// The `i18n-debrief` row's review date (ER-41): three months after it starts reporting. One that caught nothing real by then is deleted.
+pub const I18N_DEBRIEF_REVIEW_BY: &str = "2027-03-02";
+
+/// User decision 212 (2026-12-02): `./dev merge sync-member` runs the `i18n-debrief` generator check (`./dev gen check --only i18n-debrief`: Debrief's
+/// message catalogue, extracted from its templates) when the member's plan reaches Debrief's UI: a change to `apps/debrief/app/src` or to the shared
+/// ui code Debrief imports, as the planner's `kinds` tell (the npm graph, not a path guess). A catalogue that went stale against main's UI
+/// was found only by the train's member gate. Only `sync-member` asks (`--overlap-since`); a developer's push and the member gate skip it with
+/// the reason (the member gate's generator step covers it). Report-only until its first green use is recorded
+/// (`I18N_DEBRIEF_BLOCKING_RECORD`, ER-41). Without `ui/dist` the generator is not measured, never a pass (ER-33).
+/// Measured 10 to 18 s with `ui/dist` present (docs/benchmarks.md, "the i18n-debrief row in sync-member").
+fn i18n_debrief(plan: &Value, facts: &Facts) -> Planned {
+    let id = || "i18n-debrief".to_string();
+    if matches!(facts.overlap, super::overlap::Overlap::NotAsked) {
+        return Planned::Skip {
+            id: id(),
+            reason: "it runs in `./dev merge sync-member` (`--overlap-since`), not in a developer's push".into(),
+        };
+    }
+    if app_inactive(facts, "debrief") {
+        return Planned::Skip {
+            id: id(),
+            reason: inactive_reason("debrief"),
+        };
+    }
+    let reaches_ui = plan["kinds"]["debrief"].as_array().is_some_and(|k| k.iter().any(|v| v == "ui"));
+    if !reaches_ui {
+        return Planned::Skip {
+            id: id(),
+            reason: "the plan does not reach Debrief's UI (neither apps/debrief/app/src nor the shared ui code it imports changed)".into(),
+        };
+    }
+    let mut args = strs(&["gen", "check", "--only", "i18n-debrief"]);
+    if I18N_DEBRIEF_BLOCKING_RECORD.is_empty() {
+        args.push("--report-only".into());
+    }
+    dev_run(
+        facts,
+        slot_child(
+            facts,
+            Gate {
+                args,
+                ..gate(
+                    "i18n-debrief".into(),
+                    "",
+                    "",
+                    &[],
+                    3,
+                    "Debrief's message catalogue is stale against the UI: run `npm run i18n` in apps/debrief/app, review the diff and commit it with the member (NOT MEASURED means ui/dist is missing: `./dev deps ui`)".into(),
+                )
+            },
+        ),
+    )
 }
 
 /// ADR 0123 §7: `./dev ci job-model check`, the member gate's copy of the plan job's step, so a layout change in ci.yml (a job without

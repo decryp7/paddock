@@ -918,3 +918,22 @@ regenerate = "node icons/tools/install.mjs"
 paths = ["icons/**"]
 cost = "fast"
 "#;
+
+/// `--report-only` (ER-41): a stale file is a warning and exit 0; not measured and broken keep their codes (ER-33); a clean run is unchanged.
+#[test]
+fn report_only_softens_a_stale_file_and_nothing_else() {
+    let stale = Report::new(json!({}), "gen x: STALE\n::error::gen x: regenerate it").with_exit(Exit::Findings);
+    let soft = soften(stale);
+    assert_eq!(soft.exit, Exit::Ok);
+    assert!(
+        soft.text.contains("::warning::gen x: regenerate it") && !soft.text.contains("::error::"),
+        "{}",
+        soft.text
+    );
+    for exit in [Exit::NotMeasured, Exit::CheckBroken] {
+        let r = Report::new(json!({}), "::error::gen x: tool missing").with_exit(exit);
+        assert_eq!(soften(r.clone()), r, "{exit:?} is never softened");
+    }
+    let clean = Report::new(json!({}), "gen: current");
+    assert_eq!(soften(clean.clone()), clean);
+}
