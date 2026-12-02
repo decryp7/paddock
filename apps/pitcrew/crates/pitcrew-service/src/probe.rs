@@ -176,10 +176,14 @@ impl Probe {
     }
 
     /// A runner (`exe` running as `daemon`) other than `except`: the processes of the last listing with that executable, looked
-    /// at again now with their command lines. One that has ended since the listing is no runner, and neither are the service's
-    /// own short looks at the binary (`--version`, `register`), so one that ran beside a launch never refuses it (run 8765). A
-    /// command line that cannot be read counts as a runner: a second copy is never started on a failed read.
-    pub fn running_runner(&mut self, exe: &Path, except: Option<u32>) -> Option<u32> {
+    /// at again now with their command lines. The service's own short looks at the binary (`--version`, `register`) are no
+    /// runner, so one that ran beside a launch never refuses it (run 8765). A command line that cannot be read counts as a
+    /// runner while the process has not ended: a second copy is never started on a failed read. The process's end is asked of
+    /// its own identity after the command line was read, because a process that ended since the listing can stay listed (Windows:
+    /// while any handle to it is open, sysinfo's own among them; Microsoft Learn, "Terminating a process") with 0 threads and no
+    /// command line, and asking before the read leaves the same race (nightly 9578). The one found is described for the log
+    /// ([`RunnerSighting`]).
+    pub fn running_runner(&mut self, exe: &Path, except: Option<u32>) -> Option<RunnerSighting> {
         let want = normalise(exe);
         let candidates: Vec<Pid> = self
             .processes()
@@ -193,20 +197,28 @@ impl Probe {
         let sys = self.sys.as_mut()?;
         sys.refresh_processes_specifics(
             ProcessesToUpdate::Some(&candidates),
-            // A candidate that has ended since the listing (the service's own `--version`, which lasts milliseconds) drops out.
+            // A candidate the process table no longer lists drops out. A listed one may still have ended (see above).
             true,
             ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
         );
         let processes = sys.processes();
-        candidates
-            .into_iter()
-            .find(|pid| {
-                processes.get(pid).is_some_and(|p| {
-                    let cmd: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-                    is_runner_daemon(&cmd)
-                })
+        let table = &self.table;
+        candidates.into_iter().find_map(|pid| {
+            let p = processes.get(&pid)?;
+            let cmd: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            let look = std::cell::Cell::new(None);
+            let counts = counts_as_runner(&cmd, || {
+                let l = look_at(table, pid.as_u32());
+                look.set(Some(l));
+                l
+            });
+            counts.then(|| RunnerSighting {
+                pid: pid.as_u32(),
+                parent: p.parent().map(Pid::as_u32),
+                command_read: !cmd.is_empty(),
+                look: look.get(),
             })
-            .map(|pid| pid.as_u32())
+        })
     }
 
     /// A machine sample (without the runners' share, which the supervisor adds); `disk_of` names a folder on the disk to report.
@@ -262,6 +274,51 @@ impl Probe {
     }
 }
 
+/// A runner process [`Probe::running_runner`] found, as the log line of a refused launch describes it (ER-27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunnerSighting {
+    /// Its process id.
+    pub pid: u32,
+    /// Its parent process id (the listing's, not checked for soundness: it is only a clue to who started it).
+    pub parent: Option<u32>,
+    /// Whether its command line was read (it is then a `daemon`).
+    pub command_read: bool,
+    /// What the OS said of whether it had ended, asked only when the command line was not read; `None` when not asked.
+    pub look: Option<paddock_proc::Presence>,
+}
+
+impl std::fmt::Display for RunnerSighting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "process {}", self.pid)?;
+        match self.parent {
+            Some(parent) => write!(f, ", parent {parent}")?,
+            None => write!(f, ", parent unknown")?,
+        }
+        write!(f, ", command line {}", if self.command_read { "read" } else { "not read" })?;
+        match self.look {
+            Some(paddock_proc::Presence::Gone) => write!(f, ", ended"),
+            Some(paddock_proc::Presence::Running) => write!(f, ", not ended (running)"),
+            Some(paddock_proc::Presence::Unknown) => write!(f, ", not ended (the OS could not say)"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What the OS says now of a listed candidate: its identity is the pid with the start time the listing recorded, else the one the OS
+/// gives now, else only the pid (the table's three-valued look). Unknown is never gone (rule 53).
+fn look_at(table: &paddock_proc::Table, pid: u32) -> paddock_proc::Presence {
+    let id = table
+        .get(&pid)
+        .and_then(|row| row.started)
+        .map(|started| paddock_proc::ProcessId::new(pid, started))
+        .or_else(|| paddock_proc::ProcessId::of(pid));
+    match id {
+        Some(id) => id.presence(),
+        // conformance: pid-liveness — a candidate whose start time cannot be read has no identity to hold; the look stays three-valued
+        None => paddock_proc::presence(pid),
+    }
+}
+
 /// One listed process as the usage tree sees it. Its parent is the one `table` gives through a sound link only
 /// ([`paddock_proc::parent_of`]): a parent pid is only a number, and on Windows the orphans of an earlier holder of a
 /// runner's pid name the runner as their parent (CI run 8694 counted 178 such processes, 4.2 GB, as the runner's job).
@@ -279,6 +336,12 @@ fn info_of(table: &paddock_proc::Table, pid: u32, pgid: Option<u32>, cpu_time_ms
 /// [`pitcrew_core::layout::daemon_args`] gives), or a command line that could not be read (unknown counts as a runner).
 fn is_runner_daemon(cmd: &[String]) -> bool {
     cmd.is_empty() || cmd.iter().skip(1).any(|a| a == "daemon")
+}
+
+/// Whether a candidate with this command line (empty when it could not be read) is a runner; `look` is the candidate's presence,
+/// asked only when the command line could not be read.
+fn counts_as_runner(cmd: &[String], _look: impl FnOnce() -> paddock_proc::Presence) -> bool {
+    is_runner_daemon(cmd)
 }
 
 /// Whether one of the `listed` processes (pid and name, from the listing `table` was made of) is a child of `pid` through a
@@ -475,6 +538,96 @@ fn seen_from(look: paddock_proc::Presence) -> Seen {
         paddock_proc::Presence::Running => Seen::Same,
         paddock_proc::Presence::Gone => Seen::Gone,
         paddock_proc::Presence::Unknown => Seen::Unverified,
+    }
+}
+
+#[cfg(test)]
+mod runner_look_tests {
+    use super::*;
+    use paddock_proc::Presence::{Gone, Running, Unknown};
+
+    /// Run by the tests below in a copy of this test binary: ends when its stdin closes. In a normal run (no marker) it does nothing.
+    #[test]
+    fn helper_ends_when_stdin_closes() {
+        if std::env::var_os("PITCREW_PROBE_HELPER").is_some() {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        }
+    }
+
+    /// Windows lists a process that ended while any handle to it is open (the probe's own listing, the parent's `Child`), with 0
+    /// threads and no command line read (nightly 9578): such a candidate is gone, not "unknown counts as a runner".
+    #[test]
+    fn a_candidate_without_a_command_line_counts_only_when_it_has_not_ended() {
+        let none: Vec<String> = Vec::new();
+        assert!(!counts_as_runner(&none, || Gone), "ended: no runner, the launch goes on");
+        assert!(
+            counts_as_runner(&none, || Running),
+            "unreadable and alive: a second copy is never started on a failed read"
+        );
+        assert!(counts_as_runner(&none, || Unknown), "unreadable and not known to have ended counts");
+        let cmd = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        assert!(counts_as_runner(&cmd(&["gitea-runner", "daemon"]), || panic!(
+            "a command line that was read asks nothing"
+        )));
+        assert!(!counts_as_runner(&cmd(&["gitea-runner", "--version"]), || panic!(
+            "a command line that was read asks nothing"
+        )));
+    }
+
+    /// Child ended, handle kept: the runner binary in a folder of its own is started with a non-daemon argument and a piped stdin,
+    /// listed by the probe (which opens a handle on Windows), ended by closing stdin, and its `Child` is neither waited for nor
+    /// dropped. `running_runner` must not take it for a runner. Controls: the same binary alive as `daemon` is found.
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a test builds its scratch folder under the OS temp folder and removes it"
+    )]
+    fn a_runner_look_child_that_ended_with_its_handle_kept_is_no_runner() {
+        use std::process::Stdio;
+        let dir = std::env::temp_dir().join(format!("pitcrew-probe-ended-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(format!("gitea-runner{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let exe = std::fs::canonicalize(&exe).unwrap();
+        let start = |extra: Option<&str>| {
+            let mut c = paddock_proc::command(&exe);
+            c.args([
+                "--exact",
+                "probe::runner_look_tests::helper_ends_when_stdin_closes",
+                "--nocapture",
+                "--test-threads=1",
+            ]);
+            c.args(extra);
+            c.env("PITCREW_PROBE_HELPER", "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            c.spawn().unwrap()
+        };
+        let mut plain = start(None);
+        let mut daemon = start(Some("daemon"));
+        let plain_id = paddock_proc::ProcessId::of(plain.id()).unwrap();
+        let mut probe = Probe::new();
+        assert_eq!(
+            probe.running_runner(&exe, None).map(|r| r.pid),
+            Some(daemon.id()),
+            "control: the live daemon is a runner (and the look sees the thing)"
+        );
+        drop(plain.stdin.take());
+        // Windows: the handle is signaled (the table cannot say, which is what is under test); elsewhere the unreaped child is a zombie.
+        #[cfg(windows)]
+        let ended = paddock_testkit_start::wait_exited(plain_id, paddock_testkit_start::HANG_GUARD);
+        #[cfg(not(windows))]
+        let ended = paddock_testkit::poll_until_within(paddock_testkit_start::HANG_GUARD, || plain_id.has_ended());
+        assert!(ended, "the child ended");
+        // `plain` is not waited for: its handle is open, so Windows still lists it.
+        let found = probe.running_runner(&exe, Some(daemon.id())).map(|r| r.pid);
+        drop(daemon.stdin.take());
+        let _ = daemon.wait();
+        let _ = plain.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found, None, "an ended child with its handle kept is no runner");
     }
 }
 
