@@ -37,11 +37,6 @@
    "hash": "d995afcaacfef4d8"
   },
   {
-   "file": "apps/debrief/crates/debrief-agent/src/lock.rs",
-   "line": 68,
-   "hash": "7c1f23a4fae35f77"
-  },
-  {
    "file": "apps/debrief/crates/debrief-ai/src/engine/pitwall/discovery.rs",
    "line": 215,
    "hash": "7c1f23a4fae35f77"
