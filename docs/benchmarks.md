@@ -3887,3 +3887,28 @@ waiting for its first event; 25 green runs at this load say nothing about the 1-
   test. The ER-48 rule that fixes it is the layout file read on every host.
 - **After the fix (trial run 9538):** the Windows `crate` and `paddock-dev` jobs set `NEXTEST_TEST_THREADS=5` and `CARGO_BUILD_JOBS=5`, the macOS jobs 3 and 3, and no job prints "fleet layout is not held"; the Windows crate job ran 4534 tests.
 - **Not measured:** a repeat of the 16-thread runs.
+
+## The playwright-list row in the push gate (2026-12-02, feat/playwright-list-row)
+
+Question: what does the `playwright-list` row cost, so a spec that does not load (run 9569: `Cannot use({ trace }) in a describe group`) fails in the
+push gate and not in a CI run (user decision 211, 2026-12-02)?
+
+- **Machine:** the shared Mac mini (arm64), other agents running (load 10 to 12); `./dev` built from this branch; `node_modules` cloned from the shared
+  cache; no `ui/dist` (so the app projects are not measured, see below).
+- **Command:** `./dev ci playwright-list --files <changed files>` (`playwright test --list --reporter=json` per project, from `node_modules/.bin`).
+
+  | Changed files | Projects listed | Tests / files | Wall s |
+  |---|---|---|---:|
+  | `ui/e2e/widgets.spec.ts` | `ui` | 777 / 44 | 1.5 (first), 0.4 |
+  | `ui/projects/paddock-e2e/selftest/a.spec.ts` | `paddock-e2e` self-test | 78 / 9 | 0.4 |
+  | `ui/e2e/shell-demo-zz.spec.ts` (positive control: `test.use({ trace })` in a describe) | `ui` | finding | 0.6 |
+  | `apps/dyno/app/e2e/a.spec.ts` without `ui/dist` | `apps/dyno/app` | not measured, next step `./dev deps ui` | 0 |
+
+- **Result:** 0.4 to 1.5 s per project, run one after the other; the row starts no server and installs nothing. The app configurations refuse to
+  load without a `ui/dist` built from the current sources (their build guard), so an app project needs `./dev deps ui` first; without it the row says
+  `NOT MEASURED` with that step (exit 6), never a pass. With every app inactive (`docs/ci-active-apps.toml`, `active = []`) a push reaches only the
+  `ui` projects.
+- **Positive control:** the spec above, placed under `ui/e2e` (matched by the `shell-demo` project) gave one finding with file, line and message and
+  exit 0 report-only, exit 5 with `--strict`; it was removed after the run. `ci_playwright_list::tests` holds the same shape against a real Playwright in a
+  temporary folder, and fails with the errors branch of `judge()` switched off.
+- **Not measured:** the app projects with a built `ui/dist` (inactive, and the build is not made here), a cold `node_modules`, a quiet machine.

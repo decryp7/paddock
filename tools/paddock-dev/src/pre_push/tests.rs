@@ -293,6 +293,8 @@ fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
             "crates/paddock-proc/src/lib.rs".into(),
             "crates/paddock-proc/Cargo.toml".into(),
             "apps/dyno/crates/dyno-core/src/a.rs".into(),
+            // The playwright-list row runs only for a changed spec, e2e file or Playwright configuration.
+            "ui/e2e/a.spec.ts".into(),
         ],
         ranges: vec!["abc..HEAD".into()],
         // The moved-path row runs only for a push that renames or deletes a file.
@@ -848,6 +850,57 @@ fn a_developers_push_runs_the_member_audits_when_a_change_reaches_what_they_read
     };
     assert!(ids(&plan_gates(&plan(), &unknown, &off)).contains(&"member-audits".to_string()));
     assert!(ids(&plan_gates(&plan(), &change(&["docs/adr/0999-x.md"]), &facts())).contains(&"member-audits".to_string()));
+}
+
+/// User decision 211: the playwright-list row runs `./dev ci playwright-list` for the changed e2e files in a developer's push and in the member
+/// gate, skips with its reason when none changed, names an inactive app's files in its notice and does not pass them on. Removing the row
+/// fails this test (ER-33).
+#[test]
+fn the_playwright_list_row_runs_for_changed_specs_and_configs_and_leaves_an_inactive_app_out() {
+    for member_gate in [true, false] {
+        let planned = plan_gates(
+            &plan(),
+            &change(&["ui/e2e/a.spec.ts", "docs/rules.md"]),
+            &Facts { member_gate, ..facts() },
+        );
+        let row = run_gates(&planned)
+            .into_iter()
+            .find(|g| g.id == "playwright-list")
+            .unwrap_or_else(|| panic!("a playwright-list row (member gate {member_gate}): {:?}", ids(&planned)));
+        assert_eq!(row.args, ["ci", "playwright-list", "--files", "ui/e2e/a.spec.ts"]);
+        assert_eq!(row.rank, 0, "a fast static row");
+        assert!(!row.heavy);
+    }
+    let none = plan_gates(&plan(), &change(&["crates/a.rs"]), &facts());
+    assert!(
+        none.iter()
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "playwright-list" && reason.contains("no Playwright"))),
+        "{none:?}"
+    );
+    let inactive = Facts {
+        inactive: Ok(BTreeSet::from(["dyno".to_string()])),
+        ..facts()
+    };
+    let mixed = plan_gates(&plan(), &change(&["ui/e2e/a.spec.ts", "apps/dyno/app/e2e/b.spec.ts"]), &inactive);
+    let row = run_gates(&mixed)
+        .into_iter()
+        .find(|g| g.id == "playwright-list")
+        .expect("the foundation file still runs");
+    assert_eq!(
+        row.args,
+        ["ci", "playwright-list", "--inactive", "dyno", "--files", "ui/e2e/a.spec.ts"]
+    );
+    assert!(
+        row.notice.as_deref().is_some_and(|n| n.contains("inactive") && n.contains("dyno")),
+        "{:?}",
+        row.notice
+    );
+    let only = plan_gates(&plan(), &change(&["apps/dyno/app/e2e/b.spec.ts"]), &inactive);
+    assert!(
+        only.iter()
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "playwright-list" && reason.contains("inactive"))),
+        "{only:?}"
+    );
 }
 
 /// ADR 0123 §7: the job-model check is a member-gate row (a layout change fails before a train, ER-9, ER-53), runs `./dev ci job-model check`

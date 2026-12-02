@@ -1,8 +1,8 @@
 use crate::{
     audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host, ci_isolation,
-    ci_job_model, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, deps_cache, disk, gates, generators, heavy_cmd, heavy_install,
-    hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd,
-    pr, pre_push, queue, release_isolation, slots, test_cache, test_features, wait, worktree,
+    ci_job_model, ci_playwright_list, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, deps_cache, disk, gates, generators,
+    heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check,
+    mutants_gate, places, plan_cmd, pr, pre_push, queue, release_isolation, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -433,6 +433,10 @@ enum CiCommand {
     /// ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective
     /// over the legs the planner emits. Report-only (warnings, exit 0) until its first green run is recorded; the plan job and the member gate run it.
     JobModel(ci_job_model::JobModelArgs),
+    /// `playwright test --list` for the projects whose specs or configurations changed (user decision 211, 2026-12-02): a spec that does not load is a
+    /// finding with its file, line and message; 0 tests listed is `check broken`, a missing `node_modules` or `ui/dist` is not measured. Starts no
+    /// server and installs nothing. Report-only until its first green use is recorded; the push gate and the member gate run it.
+    PlaywrightList(ci_playwright_list::PlaywrightListArgs),
     /// The job's own result record (user decision 172, 2026-11-29): `write` puts the record of the job that is ending in a file and names its artifact,
     /// which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the
     /// server marks a job failed but its log is missing or shows every step passed.
@@ -957,6 +961,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::JobModel(a),
         } => ci_job_model::command(&a),
+        Command::Ci {
+            command: CiCommand::PlaywrightList(a),
+        } => ci_playwright_list::command(&a),
         Command::Ci {
             command: CiCommand::JobRecord(a),
         } => match a.command {
