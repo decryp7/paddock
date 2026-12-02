@@ -27,6 +27,7 @@ mod dev_bin;
 mod dev_prebuild_job;
 mod dev_tool_publish;
 mod dev_tool_workflow;
+mod dev_toolchain_lock;
 mod doctests_off;
 mod dyno_check_bundle;
 mod dyno_release_units;
