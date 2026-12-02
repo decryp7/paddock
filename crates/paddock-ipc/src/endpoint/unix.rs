@@ -801,6 +801,25 @@ mod tests {
         );
     }
 
+    /// The tests' listen backlog. Small on purpose: the queue then fills after a handful of clients, far below any descriptor limit
+    /// (the default backlog of 128 needs over 128 clients, and a runner's soft limit of 1024 or a lowered one ran out first, EMFILE).
+    /// listen(2) on Linux and on macOS both define the backlog as the most pending connections the queue may hold, and both let a
+    /// later `listen` replace it; a client past it is turned away (non-blocking: `EAGAIN` on Linux, `ECONNREFUSED` on macOS).
+    const TEST_BACKLOG: libc::c_int = 2;
+    /// A client count no queue of `TEST_BACKLOG` can reach; the fill loop fails with a message at it, never with EMFILE.
+    const FILL_CAP: usize = 32;
+
+    /// A listener whose queue holds only `TEST_BACKLOG` connections: `listen` is called again on the bound socket (both Linux and
+    /// macOS accept that and replace the backlog).
+    #[allow(unsafe_code)]
+    fn small_queue_listener(path: &str) -> UnixListener {
+        let listener = UnixListener::bind(path).unwrap();
+        // SAFETY: the descriptor belongs to `listener`, which is open for the whole call.
+        let rc = unsafe { libc::listen(listener.as_raw_fd(), TEST_BACKLOG) };
+        assert_eq!(rc, 0, "{}", io::Error::last_os_error());
+        listener
+    }
+
     /// A busy owner with a full listen queue: macOS answers `ECONNREFUSED` for it (XNU `unp_connect`), Linux would block, so the
     /// probe looks again; a queue that drains within the tries reads as alive, one that never does reads as dead (the hole the
     /// install order closes, `PROBES`).
@@ -808,7 +827,7 @@ mod tests {
     fn a_full_listen_queue_that_drains_reads_as_a_live_owner() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock").to_string_lossy().into_owned();
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = small_queue_listener(&path);
         listener.set_nonblocking(true).unwrap();
         // Fill the queue with connections nobody accepts, until the OS turns one away.
         let mut queued = Vec::new();
@@ -817,7 +836,10 @@ mod tests {
                 Ok(fd) => queued.push(fd),
                 Err(e) => break e,
             }
-            assert!(queued.len() < 100_000, "the queue never filled");
+            assert!(
+                queued.len() < FILL_CAP,
+                "the queue (backlog {TEST_BACKLOG}) still took {FILL_CAP} clients: no OS refusal to test"
+            );
         };
         assert!(
             matches!(
