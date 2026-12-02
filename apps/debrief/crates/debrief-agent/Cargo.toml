@@ -20,6 +20,8 @@ path = "src/bin/debrief-agent.rs"
 [dependencies]
 # The shared atomic file replace (a temporary name of its own per write).
 paddock-env = { path = "../../../../crates/paddock-env" }
+# The shared single-instance lock: one run of a schedule at a time, by an OS lock held for the run.
+paddock-proc = { path = "../../../../crates/paddock-proc" }
 debrief-core = { path = "../debrief-core" }
 debrief-collect = { path = "../debrief-collect" }
 debrief-monitor = { path = "../debrief-monitor" }
@@ -32,7 +34,7 @@ croner = { version = "4.0.1", default-features = false, features = ["jiff"] }
 globset.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
-# Free disk space and PID liveness (already in the dependency tree).
+# Free disk space (already in the dependency tree).
 log.workspace = true
 sysinfo = { workspace = true, features = ["system", "disk"] }
 thiserror.workspace = true

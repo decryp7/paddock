@@ -222,12 +222,6 @@ paths = ["crates/paddock-proc/src/instance.rs"]
 status = "built"
 adr = "0033"
 
-  [[mechanism.copy]]
-  paths = ["apps/debrief/crates/debrief-agent/src/lock.rs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "A JSON pid file with a check-then-delete takeover; Debrief 1.2 WP12 moves it onto InstanceLock."
-
 # =====================================================================================================================
 # Windows, start-up and the shell (ADR 0012: crates taken from the apps)
 # =====================================================================================================================
