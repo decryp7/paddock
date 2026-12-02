@@ -110,9 +110,11 @@ toolchain_lock() {
   _held=0
   _um=$(umask)
   umask 077
-  # `command exec`: a failed redirection of the special builtin `exec` ends a non-interactive POSIX shell (dash), so without `command`
-  # a flock file this account cannot open would end ./dev instead of giving the mkdir lock.
-  if command exec 9>>"$_lk.flock"; then _fl=1; else echo "dev: cannot open $_lk.flock; the toolchain install lock is the mkdir lock alone, without the kernel lock." >&2; fi
+  # A failed redirection of the special builtin `exec` ends a non-interactive POSIX shell (dash), so a flock file this account cannot
+  # open would end ./dev instead of giving the mkdir lock: the open is tried in a subshell first, which absorbs that. (`command exec`
+  # is not the way: macOS's bash 3.2 corrupts its memory with it and ended ./dev by SIGSEGV or SIGABRT later in the run, trial 9591.)
+  # The second open can still fail only if the file changes in between.
+  if (exec 9>>"$_lk.flock") 2>/dev/null && exec 9>>"$_lk.flock"; then _fl=1; else echo "dev: cannot open $_lk.flock; the toolchain install lock is the mkdir lock alone, without the kernel lock." >&2; fi
   umask "$_um"
   while :; do
     if [ "$_fl" = 1 ] && [ "$_held" = 0 ]; then

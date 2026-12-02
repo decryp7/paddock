@@ -122,7 +122,7 @@ impl Rig {
     )]
     fn run(&self, shell: &Path, env: &[(&str, String)], body: &str) -> Out {
         let file = self.dir.path().join("under-test.sh");
-        std::fs::write(&file, format!(". \"$WORK/lib.sh\"\n{body}\n")).unwrap();
+        std::fs::write(&file, format!("set -eu\n. \"$WORK/lib.sh\"\n{body}\n")).unwrap();
         let mut cmd = Command::new(shell);
         cmd.arg(&file)
             .env("RUSTUP_HOME", self.dir.path())
@@ -593,8 +593,9 @@ fn an_orphaned_install_still_holds_the_lock() {
 sleep 600 >/dev/null 2>&1 </dev/null &
 _orphan=$!
 toolchain_lock release {PIN}
-sh -c '. "$WORK/lib.sh"; toolchain_lock acquire {PIN}' >"$WORK/b.log" 2>&1 </dev/null
-echo "second=$?"
+_s=0
+sh -c '. "$WORK/lib.sh"; toolchain_lock acquire {PIN}' >"$WORK/b.log" 2>&1 </dev/null || _s=$?
+echo "second=$_s"
 kill "$_orphan"
 "#
     );
@@ -711,4 +712,36 @@ fn a_line_4_of_the_other_form_keeps_the_lock_of_a_live_pid() {
         "a proc-form record was judged against a ps stamp: {}",
         o.all()
     );
+}
+
+/// What `./dev` does after the lock: it goes on running under `set -eu` (function calls in `if`, command substitutions, a failing
+/// install, `release`) and ends by its own exit. macOS's bash 3.2 ended `./dev` by SIGSEGV or SIGABRT after `command exec 9>>file`
+/// (trial 9591): the status here must be the script's own, never a signal.
+#[test]
+fn a_shell_that_took_the_lock_goes_on_running_to_its_own_exit() {
+    let rig = Rig::new();
+    let body = format!(
+        r#"toolchain_lock acquire {PIN}
+f() {{ return 1; }}
+ensure() {{ toolchain_lock acquire {PIN} && return 1; return 1; }}
+for i in 1 2 3; do x=$(echo $i | tr 1 2); done
+if f; then :; fi
+vv=$(echo hi | tr -d '\r' || true)
+toolchain_lock release {PIN}
+if ensure; then :; fi
+toolchain_lock release {PIN}
+[ -n "$vv" ] || exit 3
+exit 7
+"#
+    );
+    for shell in [find_tool("sh").unwrap(), dash()] {
+        let o = rig.run(&shell, &[], &body);
+        assert_eq!(
+            o.code,
+            7,
+            "{}: the script did not reach its own exit (a negative code is a signal): {}",
+            shell.display(),
+            o.all()
+        );
+    }
 }
