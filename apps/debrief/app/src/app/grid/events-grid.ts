@@ -811,7 +811,12 @@ export class EventsGrid {
    * position event (a scroll the grid did not write, a key that lands there, the release of the scrollbar).
    */
   protected userTookOver(input = 'input'): void {
-    this.logger.debug('ui.grid', 'User took over', { Input: input, Pinned: this.followState.pinned });
+    this.logger.debug('ui.grid', 'User took over', { Input: input, Pinned: this.followState.pinned, WritePending: this.pendingWrite !== null });
+    // A scroll write that still waits for the render is dropped by the take-over, so the position the grid set for it (`virtualTop`, the newest
+    // end after a live arrival) was never reached: the view is where the element is. Reading that back keeps the next live round from taking
+    // the unreached position for "on the newest end" and pinning the view again (a wheel at the top fires no scroll event to correct it).
+    const el = this.pendingWrite ? this.viewport()?.nativeElement : undefined;
+    if (el) this.virtualTop.set(scrollToTop(this.geometry(), el.scrollTop));
     this.step({ type: 'userTookOver', seq: nextRequestSeq() });
   }
 

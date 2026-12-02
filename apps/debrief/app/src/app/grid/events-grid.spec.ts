@@ -1122,6 +1122,49 @@ describe('EventsGrid at scale', { timeout: 30_000 }, () => {
       });
     }
 
+    // Found by the e2e (live-tail-follow.e2e.ts "a wheel at once after Follow on", Chromium and WebKit, debrief.yml run 9599): the round's first page
+    // is answered and the grid has set its position to the newest end, but the scroll write waits for the render; a wheel lands in that window, so
+    // the view never moved and the wheel (at the top, nothing to scroll) fires no scroll event. The take-over drops the write, and the next live tick
+    // used to re-pin the view from the position the grid had set but never reached: it was written to the end after all.
+    it('G11: a wheel between a live arrival and its scroll write is not undone by the next live tick', async () => {
+      TestBed.resetTestingModule();
+      const clock = new ManualClock();
+      const backend = synthetic(5000, { liveMs: 25, clock });
+      const { fixture, grid, vp } = await render(backend);
+      await flush(fixture);
+      const follow = TestBed.inject(LiveFollow);
+      follow.setFollow(false);
+      const feed = TestBed.inject(LiveFeed);
+      await TestBed.inject(LiveTail).toggle();
+      await clock.advance(100);
+      await vi.waitFor(() => expect(feed.newEvents()).toBeGreaterThan(1));
+      await settle(fixture);
+      vp.scrollTop = 0;
+      userScroll(vp);
+      await settle(fixture);
+      expect(vp.scrollTop, 'the view is at the top (the oldest end)').toBe(0);
+      // The user's wheel is dispatched in the window the arrival opens: right after `applyLive` set the position, before the render that writes it.
+      const internals = grid as unknown as { applyLive: (arrival: unknown) => void; pendingWrite: unknown };
+      const applyLive = internals.applyLive.bind(grid);
+      let windowSeen = false;
+      vi.spyOn(internals, 'applyLive').mockImplementation((arrival: unknown) => {
+        applyLive(arrival);
+        if (windowSeen || internals.pendingWrite === null) return;
+        windowSeen = true;
+        vp.dispatchEvent(new WheelEvent('wheel', { deltaY: -900, cancelable: true, bubbles: true }));
+      });
+      follow.setFollow(true);
+      await vi.waitFor(() => expect(windowSeen, 'the wheel landed with the newest-end write still pending').toBe(true));
+      await settle(fixture);
+      // A live tick after the take-over (the data effect's round).
+      await clock.advance(25);
+      await settle(fixture);
+      await clock.advance(25);
+      await settle(fixture);
+      expect(vp.scrollTop, 'the view stays where the user has it (the top)').toBe(0);
+      expect(grid.virtualTop(), 'and the grid knows it').toBeLessThan(grid.geometry().maxTop - 5 * ROW);
+    });
+
     // The classifier's wiring (scroll-classify.spec.ts holds its table): `onScroll` says whether the layout is changing. The browser's scroll metrics
     // are stubbed (jsdom has none): the scrollable range is the spacer's height, and the grid's last write saw `grown` px less of it.
     describe('a scroll with no input event', () => {

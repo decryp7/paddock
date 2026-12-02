@@ -3149,12 +3149,37 @@ Follow-ups of run 8297 that the user approved.
 **Class:** the ready-read class (a spec acts on an element that is in the DOM but not yet placed); amplifier: the installed clock moves
 the app's render out of the browser's frame.
 
-## Fix item: live-tail-follow.e2e.ts:298 "a wheel at once after Follow on is not pulled back" (Debrief, 2026-11-19)
+## Fix item, fixed 2026-12-02: live-tail-follow.e2e.ts:298 "a wheel at once after Follow on is not pulled back" (Debrief, 2026-11-19)
 Failed once in a full local WebKit run of fix/debrief-webkit-flakes (689 passed; `onNewest` was true after `runFor(1_500)`); passed 40 of 40
 right after (20 runs x 4 workers, WebKit, load 43); `ci flakes` lists it flaky on Chromium on 2026-11-19. The spec touches no menu,
 toast or Explorer code of that branch. A local failure, not a CI result, so ER-12 does not apply yet (it judges CI runs); the Chromium flake
 in CI is the CI evidence. Next: reproduce with the trace on
 (`--trace on`, WebKit, under load) and read the grid's `Scroll written` lines around the wheel and the Follow request before fixing.
+
+**Cause (2026-12-02, fix/debrief-live-tail-follow-race).** Seen again as FLAKY in debrief.yml run 9599 (Chromium job 57327 and WebKit job 57329; the
+failing line is `expectAway`, "wheel: the view left the newest end", not the later "not pulled back"). The first attempt's trace (artifact
+`playwright-report-2`, read with the Gitea artifact API) holds the grid log: `Live arrival {Mode: end, Top: 0}` and `Scroll write scheduled
+{Physical: 120443}` (the Follow-on round's first page, the position set to the newest end, the write waiting for the render), then 2 ms later
+`User took over {Input: wheel, Pinned: true}`, then `Scroll write dropped`, then at once another `Live arrival {Mode: end}` and
+`Scroll written {Physical: 120491, Max: 120491}`. The view was at the top (the write had not landed), so the wheel (-900 px at scrollTop 0)
+moved nothing and fired no scroll event; `virtualTop` stayed at the newest end the grid had set but never reached. The next live tick's
+`liveRefresh('data')` feeds `positioned {atNewest: atNewest(virtualTop), byUser: false}` to the reducer, which pinned the view again, started an
+`end` round and wrote the newest end. A product race, not a test race (ER-17: the user's take-over was lost): any wheel, key or touch in the
+window between a live arrival and its render, when the view is not at the newest end.
+**Causes listed (ER-28), with what ruled each out.** (1) The wheel took no effect at all (not delivered): refuted, `User took over` is logged.
+(2) The Follow-on request applied after the wheel (the G10b case): refuted, the arrival precedes the take-over and the stamp is older, so the
+reducer treats it as stale. (3) The test's `scrollTop` write clamped by a short spacer: refuted, `Max` was 119795 at the time. (4) Browser
+scroll anchoring or a clamp (ADR 0072 bugs 2 and 3): refuted, no `Scroll origin` line other than `own` follows, and the write is the grid's.
+(5) A take-over followed by a re-pin from the grid's own position signal: confirmed by the log order above and by the unit test below.
+**Fix.** `userTookOver` reads the element's real position back into `virtualTop` when it drops a pending write (`events-grid.ts`), so the unreached
+position is not taken for the newest end. Regression test first: `events-grid.spec.ts` "G11: a wheel between a live arrival and its scroll write
+is not undone by the next live tick" dispatches the wheel inside `applyLive` after the write was scheduled (deterministic: no clock race, no
+wait), then ticks the live feed; red before ("and the grid knows it: expected 119836 to be less than 119716"), green after. **Guard broken once at
+its call site** (the `virtualTop.set` line replaced by a comment): the test went red with the same message; restored. The e2e row stays as it
+was: its window is a few milliseconds of real time and cannot be hit on demand, so the unit test is the regression test.
+**Stress (after the fix).** Before the fix the row failed 0 of 60 locally (Chromium, 30 repeats x 2 orders, 4 workers; the window is a few ms, so the local rate is below 2% and cannot count, ER-28); after it, the whole file 680 of 680 green (Chromium, 20 repeats x 34 tests, 4 workers, retries off, load 8-12). That shows no regression, not the cause; the cause is confirmed by the unit test going red with the guard removed and green with it. WebKit was not run locally; the confirmation is a CI run of debrief.yml on a throwaway branch (below).
+**Why the logs showed it.** They did: `User took over` carries `Pinned` and now `WritePending`. **Class:** the grid's stored position signal
+read as if it were the view's physical position (ADR 0072; instances G1 key during a reveal, G10 and G10b request after the wheel, this one).
 
 ## Debrief: ai-chat.e2e.ts:130 red on both tries in debrief.yml run 8300; two more WebKit FLAKYs (train 14, 2026-11-19)
 - **ai-chat.e2e.ts:130 "a long conversation scrolls in its list only".** `waitAnswered` (ready.ts `expectStreamDone`, 5 s) saw the third
