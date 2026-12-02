@@ -188,6 +188,7 @@ pub fn sweep_holds(dir: &Path) -> SweepReport {
         dir,
         &own_namespace(),
         &paddock_proc::ProcessId::recorded_presence,
+        // conformance: pid-liveness — the process table alone is the point: the recorded start is what a clock step breaks; a reused pid only keeps a record up to a week
         &|pid| paddock_proc::presence(pid),
         cfg!(target_os = "linux"),
         SystemTime::now(),
@@ -426,6 +427,7 @@ mod tests {
             dir,
             OWN,
             &paddock_proc::ProcessId::recorded_presence,
+            // conformance: pid-liveness — the process table alone is the point: the recorded start is what a clock step breaks; a reused pid only keeps a record up to a week
             &|pid| paddock_proc::presence(pid),
             cfg!(target_os = "linux"),
             SystemTime::now(),

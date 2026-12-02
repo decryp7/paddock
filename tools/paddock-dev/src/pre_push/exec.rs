@@ -1028,6 +1028,7 @@ pub fn prune_run_logs(root: &Path, keep: usize) {
         root,
         keep,
         &paddock_proc::ProcessId::recorded_presence,
+        // conformance: pid-liveness — the process table alone is the point: the recorded start is what a clock step breaks; a reused pid only keeps a record up to a week
         &|pid| paddock_proc::presence(pid),
         cfg!(target_os = "linux"),
         std::time::SystemTime::now(),
