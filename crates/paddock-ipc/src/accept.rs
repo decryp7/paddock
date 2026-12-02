@@ -202,7 +202,7 @@ impl Notes {
         self.last = Some(now);
         Some(if first {
             format!(
-                "{what} failed: {error}; the service goes on and tries again (it pauses up to {BACKOFF_MAX:?} between tries)"
+                "{what} failed: {error}; the service goes on and tries again after a short pause"
             )
         } else {
             format!(
@@ -284,13 +284,13 @@ pub trait Release {
 pub struct Guarded<T: Release, P> {
     value: T,
     // Declared after `value`: fields drop in declaration order, so the slot is freed after the value.
-    _slot: P,
+    slot: P,
 }
 
 impl<T: Release, P> Guarded<T, P> {
     /// Takes the value and its slot.
     pub fn new(value: T, slot: P) -> Guarded<T, P> {
-        Guarded { value, _slot: slot }
+        Guarded { value, slot }
     }
 
     /// The value.
@@ -301,6 +301,11 @@ impl<T: Release, P> Guarded<T, P> {
     /// The value, shared.
     pub fn get(&self) -> &T {
         &self.value
+    }
+
+    /// The slot, to be replaced early (a connection that is only going to be refused gives its slot back before it lingers).
+    pub fn slot_mut(&mut self) -> &mut P {
+        &mut self.slot
     }
 }
 

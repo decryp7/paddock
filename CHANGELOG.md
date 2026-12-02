@@ -15,7 +15,7 @@ Conventional Commits; one semver tag for the whole repo.
 ### Pitcrew: the service holds its pipe name for as long as it lives, and answers a 33rd client busy at once (pipe-owner design, user decisions 201 and 210)
 - Visible: the 33rd connection is told `Busy` at once and closed (it waited unanswered on Linux and macOS, and stopped the service on
   Windows); a connection that says no hello is closed after 5 s (was 30 s) and one that sends no request for 60 s; a write that is not read
-  ends after 30 s; at most 16 connections per account on Windows, counted from the connect. An unreadable first message is answered.
+  ends after 30 s; at most 16 connections per account on Windows, counted from the connect where the OS names the caller before its first message and after the hello where it does not; a refused connection gives its slot back at once. An unreadable first message is answered.
 - The accept loop keeps going when the endpoint fails (a note in the service log, then again at a bounded pace) and restarts a panicked
   accept task; `Host::start` and the `run`/service entry points no longer take or report a fatal-IPC callback.
 - Pitcrew's Windows path of this change is not measured (inactive app; rule 54's throwaway run).

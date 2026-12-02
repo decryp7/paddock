@@ -208,6 +208,49 @@ fn the_pause_after_connect_errors_stops_at_one_second() {
     assert_eq!(*w.sleeps.last().unwrap(), CONNECT_BACKOFF_MAX);
 }
 
+/// A served client ends a run of gone clients: after [`GONE_RUN_MAX`] of them and a client, the next gone clients are free again.
+/// Mutant: `gone_run` is never reset, so every gone client after the first run costs a pause.
+#[test]
+fn a_served_client_resets_the_run_of_gone_clients() {
+    let gone = || (0..GONE_RUN_MAX).map(|_| Err(io::ErrorKind::BrokenPipe));
+    let s = script(
+        &[],
+        gone().chain([Ok(1)]).chain(gone()).chain([Ok(2)]).collect(),
+    );
+    let hooks = FakeHooks::new();
+    run(&s, &Slots::new(32), &hooks);
+    let w = hooks.0.lock().unwrap();
+    assert_eq!(w.served, vec![(1, true), (2, true)]);
+    assert!(
+        w.sleeps.is_empty(),
+        "paused for gone clients after a served one: {:?}",
+        w.sleeps
+    );
+}
+
+/// A served client resets the connect pace: the pause after the next failed connect starts again at [`BACKOFF_START`]. Mutant: the
+/// connect pace is never reset.
+#[test]
+fn a_served_client_resets_the_connect_pace() {
+    let s = script(
+        &[],
+        vec![
+            Err(io::ErrorKind::Other),
+            Err(io::ErrorKind::Other),
+            Ok(1),
+            Err(io::ErrorKind::Other),
+            Ok(2),
+        ],
+    );
+    let hooks = FakeHooks::new();
+    run(&s, &Slots::new(32), &hooks);
+    let w = hooks.0.lock().unwrap();
+    assert_eq!(
+        w.sleeps,
+        vec![BACKOFF_START, BACKOFF_START * 2, BACKOFF_START]
+    );
+}
+
 /// P2: `next` failing 100 times is retried 100 times at the pace 250 ms doubling to 5 s, never faster.
 #[test]
 fn p2_a_failing_next_is_retried_at_a_bounded_pace() {

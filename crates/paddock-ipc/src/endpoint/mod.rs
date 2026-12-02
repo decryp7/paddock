@@ -39,6 +39,8 @@ mod windows_peer;
 use self::windows as sys;
 #[cfg(windows)]
 pub use pipe_name::PipeName;
+#[cfg(windows)]
+pub use windows_peer::set_fatal_reporter;
 
 /// Which check of the private claim refused (see [`OwnerError::Refused`]).
 pub use paddock_proc::Guard;

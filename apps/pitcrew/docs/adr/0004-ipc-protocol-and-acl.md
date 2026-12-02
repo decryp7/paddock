@@ -15,13 +15,17 @@ polling") and the pipe "ACL'd to the interactive user and SYSTEM".
 
 - **Transport.** Windows: `\\.\pipe\pitcrew`, created by the service as the *first instance*
   (`FILE_FLAG_FIRST_PIPE_INSTANCE`: if anyone squatted the name, the service refuses to start and says so), remote
-  clients rejected (`PIPE_REJECT_REMOTE_CLIENTS`). Security descriptor
-  `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;IU)`: SYSTEM, Administrators and the owner full access,
-  **interactive users read/write** (the specific mask `0x12019b`: `GRGW` would include `FILE_CREATE_PIPE_INSTANCE` and let a
-  user create a second instance of the live pipe; corrected 2026-12-01; it closes that and nothing more: an account can still
-  create the pipe's name before the service starts, and the service then refuses to start and says so), nobody else (no network, service or batch logons). macOS/Linux: a Unix socket
+  clients rejected (`PIPE_REJECT_REMOTE_CLIENTS`). Access list: `paddock_ipc::Access::service_for_interactive_users()`, the one
+  definition (the pipe and every instance are made from it by `PipeName`; Pitcrew's own copy `PIPE_SDDL`, which said `GRGW`, is
+  deleted): `O:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;IU)`. SYSTEM, Administrators and the owner full access,
+  **interactive users read/write** without the right to create another instance (`0x12019b`; `GRGW` would include
+  `FILE_CREATE_PIPE_INSTANCE`), nobody else (no network, service or batch logons). macOS/Linux: a Unix socket
   `pitcrew.sock` in the data folder (`~/Library/Application Support/Pitcrew`, mode 0700), the socket itself 0600 —
-  only the agent's own user.
+  only the agent's own user. **Two members are reverted on main and stay open until the train relands them** (`--reland`, since
+  pitcrew-release 9605 was red on Windows): `fix/pitcrew-pipe-acl`, whose guard test of the mask is gone (the mask itself is held by
+  the shared access list on this branch, and nothing here tests it for Pitcrew), and `fix/pitcrew-client-sqos`: the app opens the pipe
+  with no quality of service, so a server that squats the name before the service starts would get an impersonation-level token of
+  the user. That second hole is open.
 - **The name is held for as long as the service lives (pipe-owner design, 2026-12-02, user decisions 201 and 210).** The first instance
   is kept, disconnected, by `paddock_ipc::endpoint::PipeName` (an *anchor*: it takes no client, and holds the name, its
   first-instance guard and its access list); each client gets a fresh instance made by the same factory (no instance limit);
@@ -43,8 +47,10 @@ polling") and the pipe "ACL'd to the interactive user and SYSTEM".
   Windows, on return, error, panic and cancel alike), because an unread instance held by a pending write would otherwise outlive
   the connection. Limits beyond common practice (go-winio, Kestrel and the Microsoft samples set none): hello 5 s, the next
   request 60 s (the app opens one connection per request; a subscription has no read limit), each write 30 s, and at most 16
-  connections per account (by SID, read when the connection is accepted, so a connection that never says hello counts for its
-  account, and the slot is freed last, after the drain). A client that was gone before the accept costs no pause; after a failed
+  connections per account (by SID). The account is counted from the connect where the OS names the caller before its first message
+  (Windows 11 build 26300 does; the documentation says others do not: `t7_measured_...` prints the CI runner's answer), and after the hello
+  where it does not, so on such a system silent connections are held only by the 5 s hello limit. A connection that its account cap
+  refuses gives its global slot back before it is answered, and the account's slot is freed last, after the drain. A client that was gone before the accept costs no pause; after a failed
   connect the pause is at most 1 s, below the 3 s in which the app retries a busy pipe.
 - **Authorisation is the ACL.** ADR 0001 planned "changes require an administrator"; that would make every start,
   stop or drain from the tray an elevation prompt for the person who owns the build machine. Instead everybody the

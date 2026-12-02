@@ -2,9 +2,10 @@
 //! `pitcrew_core::protocol` frames.
 //!
 //! - Windows: `\\.\pipe\pitcrew`, created as the first instance (nobody can have squatted the name), remote clients
-//!   rejected, with the security descriptor [`PIPE_SDDL`]: full access for SYSTEM, Administrators and the pipe's
-//!   owner, read/write for interactive users (the logged-on user's app), nothing for anyone else (services, network
-//!   logons, other sessions' non-interactive tokens).
+//!   rejected, with the access list of `paddock_ipc::Access::service_for_interactive_users()` (the one definition; the pipe is
+//!   made from it by `PipeName`): full access for SYSTEM, Administrators and the pipe's owner, read/write for interactive
+//!   users without the right to create another instance (`0x12019b`), nothing for anyone else (services, network logons,
+//!   other sessions' non-interactive tokens).
 //! - Unix: `<socket folder>/pitcrew.sock` (the data folder, or `$XDG_RUNTIME_DIR/pitcrew` on Linux) in a 0700 folder, the socket itself 0600: only the user who runs the agent.
 //! - Every connection starts with a hello; frames are bounded by `MAX_FRAME`; at most [`MAX_CONNECTIONS`] at once.
 //!   A subscribed connection receives pushed events until either side closes it.
@@ -48,9 +49,6 @@ pub fn pipe_name_for(data_dir: &std::path::Path, installed: Option<&std::path::P
 pub const SOCKET_FILE: &str = pitcrew_core::service_paths::SOCKET_FILE;
 /// Most connections at once.
 pub const MAX_CONNECTIONS: usize = 32;
-/// The pipe's security descriptor (SDDL): SYSTEM, Administrators and the owner full access; interactive users
-/// read and write.
-pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;IU)";
 
 /// How long a client has to say hello (pipe-owner design, WP-3: the app says it at once; a connection that does not holds an
 /// instance for nothing).
@@ -64,7 +62,9 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a connection the service closes waits for the client to read the last answer and close its end, before it is dropped
 /// (and, on Windows, disconnected): `DisconnectNamedPipe` discards unread data, so the answer needs this wait first.
 const LINGER: Duration = Duration::from_secs(2);
-/// Most connections of one account at once (half of [`MAX_CONNECTIONS`]): one account cannot take every slot.
+/// Most connections of one account at once (half of [`MAX_CONNECTIONS`]), so one account cannot take every slot: counted from the
+/// connect where the OS names the caller before its first message, after the hello where it does not (then silent connections are
+/// held only by [`HELLO_TIMEOUT`]); a connection the cap refuses gives its global slot back before it is answered.
 pub const MAX_PER_ACCOUNT: usize = 16;
 
 async fn read_frame<S: AsyncRead + Unpin>(s: &mut S) -> Result<Request, FrameError> {
@@ -111,6 +111,10 @@ pub trait Caller {
     /// [`CallerError::Refused`]: the account already holds [`MAX_PER_ACCOUNT`] connections, or could not be told. [`CallerError::NotYet`]:
     /// the OS does not tell the account before the first read (documented for Windows; build 26300 does not need it).
     fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, CallerError>;
+
+    /// Gives the connection's global slot back at once: a connection the account cap refuses is only told so and must not hold one
+    /// of the [`MAX_CONNECTIONS`] while it lingers (else one account's refused connections fill them all).
+    fn free_slot(&mut self);
 }
 
 /// Why [`Caller::account_slot`] gave no slot.
@@ -133,6 +137,7 @@ pub async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + Caller>(mut s
         Ok(slot) => Some(slot),
         Err(CallerError::NotYet) => None,
         Err(CallerError::Refused(reason)) => {
+            stream.free_slot();
             let _ = write_frame(&mut stream, &Response::Error(ServiceError::new(ErrorCode::Busy, reason))).await;
             finish(&mut stream).await;
             return;
@@ -203,10 +208,12 @@ async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin + Send + Caller>(
         match stream.account_slot(limits) {
             Ok(slot) => *account = Some(slot),
             Err(CallerError::Refused(reason)) => {
+                stream.free_slot();
                 let _ = write_frame(stream, &Response::Error(ServiceError::new(ErrorCode::Busy, reason))).await;
                 return;
             }
             Err(CallerError::NotYet) => {
+                stream.free_slot();
                 let _ = write_frame(
                     stream,
                     &Response::Error(ServiceError::new(
@@ -377,6 +384,11 @@ async fn keep_running(
     note: impl Fn(String),
 ) -> std::convert::Infallible {
     let mut backoff = paddock_ipc::accept::Backoff::with_max(paddock_ipc::accept::CONNECT_BACKOFF_MAX);
+    // The notes are rate-limited as the accept loop's are (the first at once, then at most one a minute with the count, and one when
+    // the task has run well again): a task that panics every time must not write a line a second for ever. The clock is tokio's, so
+    // a test with paused time sees the minute.
+    let mut notes = paddock_ipc::accept::Notes::default();
+    let (base, tokio_base) = (std::time::Instant::now(), tokio::time::Instant::now());
     loop {
         let began = tokio::time::Instant::now();
         let ended = AbortOnDrop(start()).join().await;
@@ -387,8 +399,14 @@ async fn keep_running(
         };
         if began.elapsed() >= RESTART_STABLE {
             backoff.succeeded();
+            if let Some(line) = notes.recovered() {
+                note(line);
+            }
         }
-        note(format!("{why}; it is started again"));
+        let now = base + tokio::time::Instant::now().duration_since(tokio_base);
+        if let Some(line) = notes.failure(now, "the accept task", &std::io::Error::other(why)) {
+            note(line);
+        }
         tokio::time::sleep(backoff.failed()).await;
     }
 }
@@ -462,7 +480,12 @@ where
         Served(Guarded::new(conn, slot))
     }
 
-    #[cfg(windows)]
+    /// Frees the global slot now (see [`Caller::free_slot`]); the OS side is released by the drop as before.
+    pub(crate) fn give_back_slot(&mut self) {
+        *self.0.slot_mut() = None;
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn inner(&self) -> &T {
         &self.0.get().0
     }
@@ -699,6 +722,10 @@ mod platform {
                     ))
                 })
         }
+
+        fn free_slot(&mut self) {
+            self.give_back_slot();
+        }
     }
 }
 
@@ -849,6 +876,10 @@ mod platform {
         fn account_slot(&self, _: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, CallerError> {
             Ok(None)
         }
+
+        fn free_slot(&mut self) {
+            self.give_back_slot();
+        }
     }
 }
 
@@ -883,6 +914,8 @@ mod tests {
         fn account_slot(&self, _: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, CallerError> {
             Ok(None)
         }
+
+        fn free_slot(&mut self) {}
     }
 
     fn limits() -> AccountLimits {
@@ -1105,6 +1138,23 @@ mod tests {
                 .try_acquire(&paddock_ipc::AccountId::Sid(self.1.to_string()), paddock_ipc::Weight::Light)
                 .map(Some)
                 .map_err(|busy| CallerError::Refused(format!("this account already has {MAX_PER_ACCOUNT} connections ({busy})")))
+        }
+
+        fn free_slot(&mut self) {}
+    }
+
+    /// `Who` as the service serves it: through the real [`Served`] with a real global slot, so a test sees the slots of [`Slots`].
+    impl Release for End<Who> {
+        fn release(&mut self) {}
+    }
+
+    impl Caller for Served<Who> {
+        fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, CallerError> {
+            self.inner().account_slot(limits)
+        }
+
+        fn free_slot(&mut self) {
+            self.give_back_slot();
         }
     }
 
@@ -1362,7 +1412,8 @@ mod tests {
         tokio::time::advance(Duration::from_millis(20)).await;
         settle().await;
         assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 2, "not restarted after the pause");
-        assert_eq!(notes.lock().unwrap().len(), 2);
+        // The second panic within the minute is not noted again.
+        assert_eq!(notes.lock().unwrap().len(), 1, "{:?}", notes.lock().unwrap());
         looping.abort();
     }
 
@@ -1407,6 +1458,242 @@ mod tests {
             5,
             "a long run did not reset the pause"
         );
+        looping.abort();
+    }
+
+    /// P2: connections of one account that its cap refuses give their GLOBAL slot back at once, through the real [`Slots`] and the real
+    /// [`Served`]: 16 silent connections plus 16 refused ones that never close leave 16 slots for another account. Mutant: the refused
+    /// arms of `connection` do not call `free_slot` (the refused connections hold their slots through the answer and the linger).
+    #[tokio::test(start_paused = true)]
+    async fn p2_refused_connections_give_their_global_slot_back() {
+        let slots = Slots::new(MAX_CONNECTIONS);
+        let (limits, tx) = (limits(), answering_tx());
+        let mut clients = Vec::new();
+        for i in 0..MAX_CONNECTIONS {
+            let slot = slots.try_acquire().expect("a slot of the 32, as the accept loop takes it");
+            let (mut client, server) = tokio::io::duplex(4096);
+            tokio::spawn(connection(
+                Served::new(End(Who(server, "S-1-5-21-1")), Some(slot)),
+                tx.clone(),
+                limits.clone(),
+            ));
+            if i >= MAX_PER_ACCOUNT {
+                assert!(matches!(
+                    recv(&mut client).await,
+                    Response::Error(ServiceError { code: ErrorCode::Busy, .. })
+                ));
+            }
+            clients.push(client);
+        }
+        settle().await;
+        assert_eq!(
+            slots.in_use(),
+            MAX_PER_ACCOUNT,
+            "the refused connections still hold global slots while they linger"
+        );
+        assert!(slots.try_acquire().is_some(), "another account's connection found no slot");
+    }
+
+    /// The connection an account's cap refuses is drained like any other: the Busy answer must be readable before the end. Mutant:
+    /// no `finish` after the refusal (on Windows the release would discard the unread answer).
+    #[tokio::test(start_paused = true)]
+    async fn an_account_refused_connection_drains_before_it_ends() {
+        let (limits, tx) = (limits(), answering_tx());
+        let mut held = Vec::new();
+        for _ in 0..MAX_PER_ACCOUNT {
+            let (mut client, server) = tokio::io::duplex(4096);
+            tokio::spawn(connection(Who(server, "S-1-5-21-1"), tx.clone(), limits.clone()));
+            send(
+                &mut client,
+                &Request::Hello {
+                    protocol: PROTOCOL_VERSION,
+                },
+            )
+            .await;
+            assert!(matches!(recv(&mut client).await, Response::Hello { .. }));
+            held.push(client);
+        }
+        let (mut client, server) = tokio::io::duplex(4096);
+        let task = tokio::spawn(connection(Who(server, "S-1-5-21-1"), tx, limits));
+        assert!(matches!(
+            recv(&mut client).await,
+            Response::Error(ServiceError { code: ErrorCode::Busy, .. })
+        ));
+        tokio::time::advance(LINGER - Duration::from_millis(10)).await;
+        settle().await;
+        assert!(!task.is_finished(), "the refused connection ended before its answer could be read");
+        tokio::time::advance(Duration::from_millis(20)).await;
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the drain has no end")
+            .unwrap();
+    }
+
+    /// A stream whose account the OS tells only after the first message: the first ask is `NotYet`, the next gives a slot (or, with
+    /// `forever`, `NotYet` again).
+    struct Late {
+        io: Who,
+        asked: Arc<std::sync::atomic::AtomicUsize>,
+        forever: bool,
+    }
+
+    impl Caller for Late {
+        fn account_slot(&self, limits: &AccountLimits) -> Result<Option<paddock_ipc::Permit>, CallerError> {
+            let first = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            if first || self.forever {
+                return Err(CallerError::NotYet);
+            }
+            self.io.account_slot(limits)
+        }
+
+        fn free_slot(&mut self) {}
+    }
+
+    impl AsyncRead for Late {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for Late {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+        }
+
+        fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+        }
+    }
+
+    /// Where the OS does not tell the account before the first message, the slot is taken after the hello (and held to the end).
+    /// Mutant I3: no take after the hello, so no account is ever capped on such a system.
+    #[tokio::test(start_paused = true)]
+    async fn an_account_the_os_tells_late_is_counted_after_the_hello() {
+        let limits = limits();
+        let account = paddock_ipc::AccountId::Sid("S-1-5-21-1".into());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut client, server) = tokio::io::duplex(4096);
+        tokio::spawn(connection(
+            Late {
+                io: Who(server, "S-1-5-21-1"),
+                asked: asked.clone(),
+                forever: false,
+            },
+            answering_tx(),
+            limits.clone(),
+        ));
+        settle().await;
+        assert_eq!(limits.running(&account), 0, "counted before the OS could tell");
+        send(
+            &mut client,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+        assert!(matches!(recv(&mut client).await, Response::Hello { .. }));
+        assert_eq!(limits.running(&account), 1, "not counted after the hello");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// An account that the OS cannot tell even after the hello is refused, not served uncounted.
+    #[tokio::test(start_paused = true)]
+    async fn an_account_that_stays_unknown_after_the_hello_is_refused() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        tokio::spawn(connection(
+            Late {
+                io: Who(server, "S-1-5-21-1"),
+                asked: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                forever: true,
+            },
+            answering_tx(),
+            limits(),
+        ));
+        send(
+            &mut client,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+        assert!(matches!(
+            recv(&mut client).await,
+            Response::Error(ServiceError { code: ErrorCode::Busy, .. })
+        ));
+    }
+
+    /// P3: the restart pauses are 250, 500 and 1000 ms and then stay at 1000 ms (inside the app's 3 s window). Mutants: a pause that is
+    /// always reset (250 each time) and a cap of 5 s (2000 ms at the fourth).
+    #[tokio::test(start_paused = true)]
+    async fn the_restart_pauses_double_to_one_second_and_stay() {
+        let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let s = starts.clone();
+        let looping = tokio::spawn(keep_running(
+            move || {
+                s.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                panicking_task()
+            },
+            |_| {},
+        ));
+        settle().await;
+        let mut expected = 1;
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), expected);
+        for pause_ms in [250u64, 500, 1000, 1000, 1000] {
+            tokio::time::advance(Duration::from_millis(pause_ms - 10)).await;
+            settle().await;
+            assert_eq!(
+                starts.load(std::sync::atomic::Ordering::SeqCst),
+                expected,
+                "restarted before a pause of {pause_ms} ms was over"
+            );
+            tokio::time::advance(Duration::from_millis(20)).await;
+            settle().await;
+            expected += 1;
+            assert_eq!(
+                starts.load(std::sync::atomic::Ordering::SeqCst),
+                expected,
+                "not restarted after a pause of {pause_ms} ms"
+            );
+        }
+        looping.abort();
+    }
+
+    /// P3: a task that panics every time is noted once a minute, not at every restart. Mutant: a note per restart.
+    #[tokio::test(start_paused = true)]
+    async fn a_crash_loop_of_the_accept_task_is_noted_once_a_minute() {
+        let notes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let n = notes.clone();
+        let looping = tokio::spawn(keep_running(panicking_task, move |line| n.lock().unwrap().push(line)));
+        settle().await;
+        for _ in 0..30 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            settle().await;
+        }
+        let at_half_a_minute = notes.lock().unwrap().len();
+        assert_eq!(at_half_a_minute, 1, "{:?}", notes.lock().unwrap());
+        for _ in 0..40 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            settle().await;
+        }
+        assert_eq!(
+            notes.lock().unwrap().len(),
+            2,
+            "one more note after the minute: {:?}",
+            notes.lock().unwrap()
+        );
+        assert!(notes.lock().unwrap()[1].contains("more failures"), "{:?}", notes.lock().unwrap());
         looping.abort();
     }
 

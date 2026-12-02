@@ -359,6 +359,25 @@ mod windows {
         drop(client);
     }
 
+    /// T7b: what this runner's Windows does before the client has sent anything: it tells the account (`MEASURED peer: Ok`, as
+    /// build 26300 does) or it does not yet (`MEASURED peer: NotReady`, as the documentation says of `ImpersonateNamedPipeClient`).
+    /// Either is a pass; the line is the evidence of which one the runner has (the nextest override in `.config/nextest.toml` shows
+    /// the output of this passing test). Pitcrew counts the account from the connect on the first, after the hello on the second.
+    #[test]
+    fn t7_measured_whether_the_account_is_told_before_the_first_message() {
+        let name = fresh_name("t7m");
+        let pipe = PipeName::claim(&name, &Access::owner_only()).expect("claim");
+        let server = pipe.next().expect("next");
+        let _client = open_client(&name).expect("client");
+        match paddock_ipc::endpoint::peer_of_pipe_handle(server.as_handle()) {
+            Ok(peer) => println!("MEASURED peer: Ok before any message ({:?})", peer.account),
+            Err(paddock_ipc::PeerError::NotReady) => {
+                println!("MEASURED peer: NotReady before any message")
+            }
+            Err(other) => panic!("MEASURED peer: {other}"),
+        }
+    }
+
     /// T5 (fact 7, on today's `Listener`): a client that opens and closes before `accept` must not stop the listener from
     /// serving the next client. Red today by reading: `accept` keeps the same dead instance and `ERROR_NO_DATA` repeats.
     /// Known red until WP-4: CI trial run 9595 showed it red on Windows (every accept answered 232, the second client got 231),

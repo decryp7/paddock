@@ -115,6 +115,8 @@ fn run_service() -> Result<(), Error> {
         what: "Finding the data folder",
         reason: "ProgramData is not set".into(),
     })?;
+    // A failed RevertToSelf ends the process; its reason goes to the event log first, the sink this service already has.
+    paddock_ipc::endpoint::set_fatal_reporter(report_refusal);
     let host = crate::host::Host::start(data_dir);
     let host = match host {
         Ok(h) => h,
