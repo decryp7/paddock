@@ -214,7 +214,7 @@ impl Probe {
             });
             counts.then(|| RunnerSighting {
                 pid: pid.as_u32(),
-                parent: p.parent().map(Pid::as_u32),
+                parent: paddock_proc::parent_of(table, pid.as_u32()),
                 command_read: !cmd.is_empty(),
                 look: look.get(),
             })
@@ -279,7 +279,7 @@ impl Probe {
 pub struct RunnerSighting {
     /// Its process id.
     pub pid: u32,
-    /// Its parent process id (the listing's, not checked for soundness: it is only a clue to who started it).
+    /// Its parent process id through a sound link only ([`paddock_proc::parent_of`]); `None` when the listing cannot vouch for it.
     pub parent: Option<u32>,
     /// Whether its command line was read (it is then a `daemon`).
     pub command_read: bool,
