@@ -125,7 +125,7 @@ fn a_real_playwright_lists_a_good_spec_and_reports_the_bad_one() {
         return;
     }
     let dir = tempfile::tempdir().expect("a temporary folder");
-    std::os::unix::fs::symlink(modules.canonicalize().expect("node_modules"), dir.path().join("node_modules")).expect("link");
+    std::os::unix::fs::symlink(&modules, dir.path().join("node_modules")).expect("link");
     std::fs::write(
         dir.path().join(CONFIG_NAME),
         "import { defineConfig } from '@playwright/test';\nexport default defineConfig({ testDir: '.', testMatch: '*.spec.ts' });\n",
