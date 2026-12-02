@@ -93,16 +93,14 @@ fn a_client_talks_to_the_running_service() {
 /// The guard of every service test refuses the installed Pitcrew's folder and anything inside it, and lets an invented folder by.
 #[test]
 fn the_invented_guard_refuses_the_installed_folder_and_what_is_inside_it() {
-    use std::path::Path;
-    let refused = |folder: &str| {
-        std::panic::catch_unwind(|| {
-            common::assert_invented_against(Path::new(folder), Path::new(folder), Some(Path::new("/x/ProgramData/Pitcrew")))
-        })
-        .is_err()
+    use paddock_testkit::path::abs;
+    let installed = abs(["x", "ProgramData", "Pitcrew"]);
+    let refused = |folder: std::path::PathBuf| {
+        std::panic::catch_unwind(|| common::assert_invented_against(&folder, &folder, Some(&installed))).is_err()
     };
-    assert!(refused("/x/ProgramData/Pitcrew"));
-    assert!(refused("/X/programdata/pitcrew/"));
-    assert!(refused("/x/ProgramData/Pitcrew/runners/a"));
-    assert!(!refused("/x/ProgramData/Pitcrew-test"));
-    assert!(!refused("/tmp/pt"));
+    assert!(refused(installed.clone()));
+    assert!(refused(abs(["X", "programdata", "pitcrew"])));
+    assert!(refused(installed.join("runners").join("a")));
+    assert!(!refused(abs(["x", "ProgramData", "Pitcrew-test"])));
+    assert!(!refused(abs(["tmp", "pt"])));
 }
