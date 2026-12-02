@@ -16,8 +16,8 @@
 //!   graph names (followed transitively), each of those workspaces' manifest, lockfile and settings, the toolchain pin and the lint
 //!   settings, plus the hashed build variables ([`crate::input_hash::is_hashed_var`]); a repository-wide row (conformance and the
 //!   other rows of [`class_of`]) keys on the whole tree, the base it compares with (`PADDOCK_BASE_REF` or `origin/main`: its TIP for a row
-//!   that reads the base's files, [`BASE_READING_ROWS`], and `merge-base(HEAD, base)` for a row that reads only the tree,
-//!   [`TREE_ONLY_ROWS`]), the CI markers it reads and the day (waivers expire by date);
+//!   that reads the base's files (`Reads::Base` in the row table, [`super::rows::ROWS`]), and `merge-base(HEAD, base)` for a row that reads only the tree,
+//!   `Reads::Tree`), the CI markers it reads and the day (waivers expire by date);
 //! - the member gate's tests (`tests <ws>`): a Cargo row's inputs plus what the tests read outside them ([`TEST_READS`]); a workspace
 //!   whose tests read the whole repository ([`TESTS_READ_REPO`]) keys on the whole tree.
 //!
@@ -48,6 +48,7 @@
 
 use super::exec::Row;
 use super::gates::Gate;
+use super::rows::{Reads, reads_of};
 use crate::git::git_text;
 use crate::input_hash::is_hashed_var;
 use crate::input_hash::{digest, hex};
@@ -130,16 +131,6 @@ pub enum Class {
     WholeTree,
 }
 
-/// The repository-wide rows that read the base's files: conformance (baselines and allow lists grow against the base), the gate
-/// register (its date history and ratchets compare with the base), the member audits (their live allow-list and baseline checks) and
-/// the developer tool's own tests (they include those live checks). Their reuse key holds the base's tip. THE place that says a row
-/// reads the base: a row not listed here and listed in [`TREE_ONLY_ROWS`] does not.
-pub const BASE_READING_ROWS: &[&str] = &["conformance", "gates-register", "member-audits"];
-
-/// The repository-wide rows that read only the tree: the conformance tests (they build their own fixtures) and Pitwall's script tests.
-/// Their reuse key holds the merge base, not the base's tip.
-pub const TREE_ONLY_ROWS: &[&str] = &["conformance-tests", "pitwall-scripts"];
-
 /// The class of a row, or `None` when its result is never reused: the commit lint (it reads commits), the locks
 /// guard (history and the base's lockfiles), the deny row (the advisory database moves without the tree), the wire fixtures (the row
 /// writes files) and any row this module does not know.
@@ -149,9 +140,9 @@ pub fn class_of(g: &Gate) -> Option<Class> {
         "lockfile" | "fmt" | "clippy" | "clippy-windows" if !g.cwd.is_empty() => Some(Class::Cargo(vec![g.cwd.clone()])),
         // `member-audits` reads about 14k to 36k files across the whole tree (the ADR 0116 trace, amendment 2026-11-26: a declared input
         // set gains nothing), so it keys like the other repository-wide rows. Whether the base's tip or the merge base is in the key is
-        // declared once, in [`BASE_READING_ROWS`] and [`TREE_ONLY_ROWS`].
-        f if BASE_READING_ROWS.contains(&f) => Some(Class::Whole),
-        f if TREE_ONLY_ROWS.contains(&f) => Some(Class::WholeTree),
+        // declared once, in the row table ([`super::rows::ROWS`], `reads`).
+        f if reads_of(f) == Reads::Base => Some(Class::Whole),
+        f if reads_of(f) == Reads::Tree => Some(Class::WholeTree),
         "tests" if !g.cwd.is_empty() => Some(tests_class(vec![g.cwd.clone()])),
         _ => None,
     }
