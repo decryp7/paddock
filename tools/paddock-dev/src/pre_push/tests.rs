@@ -384,11 +384,17 @@ fn a_change_to_a_lockfile_plans_the_generator_row_with_its_lockfile_and_notices_
         .unwrap_or_else(|| panic!("{file} plans no generator row: {:?}", ids(&planned)));
     assert_eq!(&row.args[..2], ["gen", "check"], "{:?}", row.args);
     for want in ["cargo-lock-debrief", "notices-debrief"] {
-        assert!(row.args.iter().any(|a| a.split(',').any(|id| id == want)), "{file} must run {want}: {:?}", row.args);
+        assert!(
+            row.args.iter().any(|a| a.split(',').any(|id| id == want)),
+            "{file} must run {want}: {:?}",
+            row.args
+        );
     }
     // Control: a generator the change does not touch is not run (nothing for an unrelated push).
     assert!(
-        !row.args.iter().any(|a| a.split(',').any(|id| id == "notices-dyno" || id == "cargo-lock-dyno")),
+        !row.args
+            .iter()
+            .any(|a| a.split(',').any(|id| id == "notices-dyno" || id == "cargo-lock-dyno")),
         "{:?}",
         row.args
     );
