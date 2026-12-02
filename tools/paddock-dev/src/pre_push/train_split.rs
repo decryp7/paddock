@@ -301,7 +301,10 @@ mod tests {
         finish(
             d.path(),
             "abc",
-            &[("tests crates".into(), Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)), ("fmt crates".into(), ok())],
+            &[
+                ("tests crates".into(), Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+                ("fmt crates".into(), ok()),
+            ],
         )
         .unwrap();
         assert_eq!(read(d.path(), "abc"), SlowState::Green);
