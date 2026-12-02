@@ -301,7 +301,11 @@ fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
     };
     let mut f = facts();
     f.goldens = Ok(vec!["ci-run-golden".into()]);
-    let planned = plan_gates(&plan(), &c, &f);
+    // The i18n-debrief row runs only in `merge sync-member` (an overlap was asked for) and when the plan reaches Debrief's UI.
+    f.overlap = super::overlap::Overlap::Packages(Default::default());
+    let mut reaching = plan();
+    reaching["kinds"] = json!({"debrief": ["ui"]});
+    let planned = plan_gates(&reaching, &c, &f);
     let mut fixed: Vec<String> = ids(&planned)
         .into_iter()
         .filter(|id| !super::gates::PER_WORKSPACE_PREFIXES.iter().any(|p| id.starts_with(p)))
