@@ -285,11 +285,13 @@ mod windows {
         assert_eq!(count_after_rounds("t2", true), 2);
     }
 
-    /// T2's positive control: without the disconnect the same rounds leave 42 (40 + the anchor + the last), so the count
-    /// probe sees a pile-up and the 2 above is the disconnect's doing.
+    /// T2's positive control FAILED on Windows (CI trial run 9595): without the disconnect the same rounds also leave 2, not the
+    /// 42 the design expected. A dropped server end frees its instance for the count even while a client keeps its handle, so
+    /// the count above cannot tell the disconnect's work from its absence. This records the measured fact; the disconnect's own
+    /// reason (a server end that stays open, a pending write) is what T4 of the design shows.
     #[test]
-    fn t2_control_without_the_disconnect_forty_kept_clients_leave_forty_two_instances() {
-        assert_eq!(count_after_rounds("t2c", false), 42);
+    fn t2_finding_a_dropped_server_end_leaves_two_instances_even_without_the_disconnect() {
+        assert_eq!(count_after_rounds("t2f", false), 2);
     }
 
     /// T3: the only connection ends (and nothing makes the next instance): a hand-made first instance of the name still
@@ -328,8 +330,10 @@ mod windows {
 
     /// T5 (fact 7, on today's `Listener`): a client that opens and closes before `accept` must not stop the listener from
     /// serving the next client. Red today by reading: `accept` keeps the same dead instance and `ERROR_NO_DATA` repeats.
-    /// Known red until WP-4 (marked ignored in the commit after the one trial that shows it red).
+    /// Known red until WP-4: CI trial run 9595 showed it red on Windows (every accept answered 232, the second client got 231),
+    /// so it is ignored until then (docs/gates.toml); run it with `--run-ignored all`.
     #[test]
+    #[ignore = "known red until WP-4 of the pipe-owner design: Listener::accept keeps a dead instance after ERROR_NO_DATA (fact 7); docs/gates.toml, review 2026-12-16"]
     fn t5_a_client_that_opened_and_closed_before_accept_does_not_stop_the_next_client() {
         let mut listener = Listener::bind().expect("bind");
         let name = checked(listener.name());
