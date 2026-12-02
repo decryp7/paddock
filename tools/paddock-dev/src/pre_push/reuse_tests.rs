@@ -820,7 +820,7 @@ fn the_member_audits_are_reused_on_the_same_tree_and_run_again_when_the_tree_cha
 /// its tip ([`Class::Whole`]), the rest on the merge base ([`Class::WholeTree`]). Read through the table, never a typed list (ER-42).
 #[test]
 fn each_whole_tree_row_is_in_exactly_one_class_by_whether_it_reads_the_base() {
-    use crate::pre_push::rows::{ROWS, Reads};
+    use crate::gate_rows::{ROWS, Reads};
     let c = |id: &str| class_of(&gate(id, ""));
     let base: Vec<&str> = ROWS
         .iter()

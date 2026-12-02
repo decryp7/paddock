@@ -6,7 +6,7 @@
 //! A new row is one entry here (open/closed); the planner's own test (`the_row_set_of_a_pass_record_...`) fails when a row the planner
 //! can plan has no entry, so a missing entry is a red test and not a silent default. Pure data and lookups: no process, no file.
 
-/// Whether a repository-wide row's reuse key holds the base's tip ([`super::reuse::Class`]).
+/// Whether a repository-wide row's reuse key holds the base's tip ([`crate::pre_push::reuse::Class`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reads {
     /// Not a repository-wide row (its class comes from its workspace, or its result is never reused).
@@ -30,12 +30,12 @@ pub enum Sync {
     Present,
 }
 
-/// How an inactive app's set ([`super::gates::Facts::inactive`]) treats the row of one of its workspaces.
+/// How an inactive app's set ([`crate::pre_push::gates::Facts::inactive`]) treats the row of one of its workspaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Inactive {
     /// The row runs for an inactive app too (a generated file stays current, ER-40).
     Runs,
-    /// The row is left out and named with [`super::gates::inactive_reason`], never a pass.
+    /// The row is left out and named with [`crate::pre_push::gates::inactive_reason`], never a pass.
     Skipped,
 }
 

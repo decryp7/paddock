@@ -10,12 +10,12 @@
 //! or could not look is NOT MEASURED, never a pass (ER-33). The escape is `--no-static "<reason>"`, logged like `--old-base-anyway`.
 
 use super::gates::{GateRun, run_pre_push_with};
-use crate::pre_push::rows;
+use crate::gate_rows as rows;
 use paddock_cli::Exit;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-/// The `--only` selectors: whole row names or a row's first word, read from the row table (`sync` of [`crate::pre_push::rows::ROWS`]).
+/// The `--only` selectors: whole row names or a row's first word, read from the row table (`sync` of [`crate::gate_rows::ROWS`]).
 /// `fmt`, `clippy` and `clippy-windows` are per workspace, and the plan keeps only the workspaces the change reaches. `fmt` is in
 /// because a formatting failure is the cheapest to find here and was the one static row train z's members lacked.
 pub fn selectors() -> Vec<&'static str> {

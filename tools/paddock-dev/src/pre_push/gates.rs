@@ -361,7 +361,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         // An inactive app's own build checks (format, Clippy, the Windows lint) are left out and named; its lockfile row
         // above still runs: Cargo.lock is a generated file and stays current (ER-40), in seconds.
         if let Some(app) = inactive_app(facts, &ws) {
-            for kind in super::rows::inactive_skipped_lint_kinds() {
+            for kind in crate::gate_rows::inactive_skipped_lint_kinds() {
                 out.push(Planned::Skip {
                     id: format!("{kind} {ws}"),
                     reason: inactive_reason(&app),

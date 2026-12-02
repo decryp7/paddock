@@ -304,12 +304,12 @@ fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
     let planned = plan_gates(&plan(), &c, &f);
     let mut fixed: Vec<String> = ids(&planned)
         .into_iter()
-        .filter(|id| !super::rows::kind_of(id).is_some_and(|k| k.per_workspace))
+        .filter(|id| !crate::gate_rows::kind_of(id).is_some_and(|k| k.per_workspace))
         .collect();
     fixed.sort();
-    let mut want: Vec<String> = super::rows::row_set().iter().map(|s| s.to_string()).collect();
+    let mut want: Vec<String> = crate::gate_rows::row_set().iter().map(|s| s.to_string()).collect();
     want.sort();
-    assert_eq!(fixed, want, "add the new row to the table in pre_push/rows.rs");
+    assert_eq!(fixed, want, "add the new row to the table in gate_rows.rs");
 }
 
 /// The registry of the real tree (`docs/generators.toml`): the golden row's inputs are declared there once, so a test of the row reads
@@ -492,14 +492,14 @@ fn what_the_change_does_not_reach_is_skipped_with_a_reason() {
         .flat_map(|id| id.split(", "))
         .map(String::from)
         .collect();
-    for row in super::rows::row_set() {
+    for row in crate::gate_rows::row_set() {
         assert!(
             run.iter().any(|r| r == row) || skipped_ids.iter().any(|s| s == row),
             "{row} is neither run nor skipped with a reason for a docs change: run {run:?}, skipped {skipped_ids:?}"
         );
     }
     assert!(
-        run.iter().all(|r| super::rows::row_set().contains(&r.as_str())),
+        run.iter().all(|r| crate::gate_rows::row_set().contains(&r.as_str())),
         "a docs change plans only fixed rows: {run:?}"
     );
     let skipped: Vec<&String> = planned
@@ -3849,7 +3849,7 @@ fn the_moved_paths_row_runs_only_when_the_push_moves_or_deletes_a_file() {
         "{:?}",
         ids(&planned)
     );
-    assert!(super::rows::row_set().contains(&"moved-paths"));
+    assert!(crate::gate_rows::row_set().contains(&"moved-paths"));
 }
 
 /// The contracts line of the conformance `tests` phase compiles paddock-dev's tests, so the row hands the executor the build folder
@@ -3996,7 +3996,7 @@ mod active_apps {
         let planned = plan_gates(&plan(), &change(FILES), &off(&["dyno", "pitwall", "debrief"]));
         let ran = ids(&planned);
         for ws in ["apps/dyno", "apps/pitwall"] {
-            for kind in crate::pre_push::rows::inactive_skipped_lint_kinds() {
+            for kind in crate::gate_rows::inactive_skipped_lint_kinds() {
                 let id = format!("{kind} {ws}");
                 assert!(!ran.iter().any(|r| r == &id), "{id} ran: {ran:?}");
                 let reason = skipped(&planned, &id).unwrap_or_else(|| panic!("{id} is not named: {planned:?}"));
@@ -4336,7 +4336,7 @@ mod member_tests {
     /// per-workspace kind, so a row that changes its policy in the planner and not in the table (or the reverse) is a red test.
     #[test]
     fn the_planner_treats_an_inactive_apps_rows_as_the_row_table_declares() {
-        use crate::pre_push::rows::{Inactive, ROWS};
+        use crate::gate_rows::{Inactive, ROWS};
         let off = Facts {
             inactive: Ok(BTreeSet::from(["dyno".to_string()])),
             overlap: overlap_of("apps/dyno", &["dyno-app"]),

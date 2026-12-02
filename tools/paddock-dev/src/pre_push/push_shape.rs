@@ -18,7 +18,7 @@
 
 use super::gates::Planned;
 use super::main_guard::MAIN_REF;
-use super::rows;
+use crate::gate_rows as rows;
 
 /// The remote refs `./dev merge sync-member` creates for the integrator's trial: the sync tip and the trial of it.
 pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/"];

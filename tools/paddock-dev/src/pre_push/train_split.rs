@@ -11,7 +11,7 @@
 
 use super::exec::{Kind, Row};
 use super::gates::Planned;
-use super::rows::is_slow;
+use crate::gate_rows::is_slow;
 use clap::ValueEnum;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ pub enum RowSet {
     /// Every row (a developer's push, the member gate as before).
     #[default]
     All,
-    /// Everything but the slow rows (the rows `pre_push/rows.rs` marks `slow`) and the merge-check rows. Run first; CI is dispatched
+    /// Everything but the slow rows (the rows `gate_rows.rs` marks `slow`) and the merge-check rows. Run first; CI is dispatched
     /// when it is green.
     Fast,
     /// The slow rows: the host tests (`tests <ws>`). Run beside CI after the dispatch.
