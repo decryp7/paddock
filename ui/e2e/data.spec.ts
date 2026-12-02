@@ -298,7 +298,47 @@ test('chart: the donut total is drawn in the middle of the ring, wide, narrow an
   }
 });
 
-test('chart: switching the theme draws the charts again with the new colours', async ({ page }) => {
+/**
+ * What the page spent in the calls a chart redraw makes, counted from the page's first script: the totals per call and the longest
+ * stretch the main thread did not run a 10 ms timer. A red run attaches them (`chart-theme-costs`), so it says which call is slow.
+ */
+const COSTS_PROBE = () => {
+  const totals: Record<string, { calls: number; ms: number }> = {};
+  const now = () => performance.now();
+  const timed = (name: string, owner: object, key: string, kind: 'method' | 'getter') => {
+    const d = Object.getOwnPropertyDescriptor(owner, key);
+    const original = kind === 'method' ? d?.value : d?.get;
+    if (typeof original !== 'function') return;
+    const wrapped = function (this: unknown, ...args: unknown[]) {
+      const t = now();
+      try {
+        return original.apply(this, args);
+      } finally {
+        const e = (totals[name] ??= { calls: 0, ms: 0 });
+        e.calls++;
+        e.ms += now() - t;
+      }
+    };
+    Object.defineProperty(owner, key, kind === 'method' ? { ...d, value: wrapped } : { ...d, get: wrapped });
+  };
+  timed('getComputedStyle', window, 'getComputedStyle', 'method');
+  timed('getPropertyValue', CSSStyleDeclaration.prototype, 'getPropertyValue', 'method');
+  timed('getBoundingClientRect', Element.prototype, 'getBoundingClientRect', 'method');
+  timed('clientWidth', Element.prototype, 'clientWidth', 'getter');
+  timed('measureText', CanvasRenderingContext2D.prototype, 'measureText', 'method');
+  timed('fillText', CanvasRenderingContext2D.prototype, 'fillText', 'method');
+  let longestBlockMs = 0;
+  let last = now();
+  setInterval(() => {
+    const t = now();
+    longestBlockMs = Math.max(longestBlockMs, t - last - 10);
+    last = t;
+  }, 10);
+  (window as unknown as { __pdCosts: () => unknown }).__pdCosts = () => ({ totals, longestBlockMs: Math.round(longestBlockMs) });
+};
+
+test('chart: switching the theme draws the charts again with the new colours', async ({ page }, testInfo) => {
+  await page.addInitScript(COSTS_PROBE);
   await open(page, 'dark');
   const canvas = page.locator('section[data-testid="chart"] pd-chart').first().locator('canvas');
   // The picture and the count of its inked pixels (an empty canvas has none: two blank reads agree and are not a drawn chart).
@@ -320,8 +360,37 @@ test('chart: switching the theme draws the charts again with the new colours', a
       return same;
     }, { message: 'the chart has drawn (inked pixels) and stopped drawing (two reads agree)' })
     .toBe(true);
-  await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
-  await expect.poll(async () => page.locator('section[data-testid="chart"] pd-chart').first().locator('canvas').evaluate((c) => (c as HTMLCanvasElement).toDataURL())).not.toBe(before);
+  const reads: number[] = [];
+  try {
+    await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
+    // The switch has taken effect before the picture is judged: a missed click and a slow redraw fail on different lines. Reading the
+    // attribute needs the page's main thread, so it carries the same hang guard as the last wait (below).
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light', { timeout: 60_000 });
+    // The waits after the click are hang guards of 60 s, not speed limits (ER-12). Cause, measured: on the CI Linux runner's WebKit the gallery's
+    // main thread is blocked for more than 4.8 s while it redraws its charts after the switch, so a read of the canvas stays pending
+    // past the former 5 s. Three traces agree (nightly runs 9343, 9523 and 9578: one read pending at the end, ECharts redraw warnings
+    // inside it), 5 of 6 nightlies red since 9103; the longest block seen is more than 6.1 s, so 60 s is ten times that and below the
+    // test's 120 s. Which call costs the time is not decided: the attached `chart-theme-costs` say.
+    await expect
+      .poll(
+        async () => {
+          const t = Date.now();
+          try {
+            return await canvas.evaluate((c) => (c as HTMLCanvasElement).toDataURL());
+          } finally {
+            reads.push(Date.now() - t);
+          }
+        },
+        { timeout: 60_000, message: 'the first chart is drawn again with the light colours' },
+      )
+      .not.toBe(before);
+  } finally {
+    const costs = await page.evaluate(() => (window as unknown as { __pdCosts?: () => unknown }).__pdCosts?.()).catch((e: unknown) => ({ unreadable: String(e) }));
+    await testInfo.attach('chart-theme-costs', {
+      body: JSON.stringify({ costs, readsMs: reads, longestReadMs: Math.max(0, ...reads) }, null, 2),
+      contentType: 'application/json',
+    });
+  }
 });
 
 test('forms: the error shows after the field was left, with the 14 px alert icon, and on submit', async ({ page }) => {
