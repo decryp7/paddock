@@ -1374,12 +1374,16 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_task_that_ran_a_while_is_restarted_after_the_first_pause_again() {
         let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let s = starts.clone();
+        // Each started task waits for its own signal and then panics: the test says when it dies.
+        let signals = Arc::new(std::sync::Mutex::new(Vec::<tokio::sync::oneshot::Sender<()>>::new()));
+        let (s, g) = (starts.clone(), signals.clone());
         let looping = tokio::spawn(keep_running(
             move || {
                 s.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                tokio::spawn(async {
-                    tokio::time::sleep(RESTART_STABLE + Duration::from_secs(1)).await;
+                let (die, dies) = tokio::sync::oneshot::channel::<()>();
+                g.lock().unwrap().push(die);
+                tokio::spawn(async move {
+                    let _ = dies.await;
                     if true {
                         panic!("the accept task failed after a while (a test)");
                     }
@@ -1391,8 +1395,12 @@ mod tests {
         settle().await;
         for round in 1..=4 {
             assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), round);
-            // The task dies after its run; the restart must follow within the first pause (250 ms) every time.
+            // The task has run for longer than RESTART_STABLE when it dies; the restart must then follow within the first pause
+            // (250 ms) every time.
             tokio::time::advance(RESTART_STABLE + Duration::from_secs(1)).await;
+            settle().await;
+            let die = signals.lock().unwrap().pop().unwrap();
+            die.send(()).unwrap();
             settle().await;
             tokio::time::advance(Duration::from_millis(260)).await;
             settle().await;

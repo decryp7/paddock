@@ -123,11 +123,7 @@ fn script(next: &[bool], connect: Vec<Result<u32, io::ErrorKind>>) -> Arc<Mutex<
 fn p1_a_connect_error_goes_on_and_the_next_client_is_served() {
     let s = script(
         &[],
-        vec![
-            Err(io::ErrorKind::BrokenPipe),
-            Err(io::ErrorKind::BrokenPipe),
-            Ok(7),
-        ],
+        vec![Err(io::ErrorKind::Other), Err(io::ErrorKind::Other), Ok(7)],
     );
     let hooks = FakeHooks::new();
     run(&s, &Slots::new(32), &hooks);
