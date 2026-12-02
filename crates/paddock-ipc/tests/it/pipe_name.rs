@@ -484,11 +484,17 @@ mod windows {
         let mut listener = Listener::bind().expect("bind");
         let name = checked(listener.name());
         drop(open_client(&name).expect("the first client opens"));
+        // The second client stays connected until the test has read its byte: a client that closed at once would be
+        // the very case under test (a client gone before the wait), not a second client.
+        let (done, wait_done) = std::sync::mpsc::channel::<()>();
         let second = {
             let name = name.clone();
             std::thread::spawn(move || {
                 let mut s = Stream::connect(&name, Duration::from_secs(8))?;
-                s.write_all(&[0x42])
+                s.write_all(&[0x42])?;
+                // Ends at the test's signal or when the test drops the sender (a failed assertion); the bound is a hang guard.
+                let _ = wait_done.recv_timeout(Duration::from_secs(30));
+                Ok::<(), std::io::Error>(())
             })
         };
         let mut log = Vec::new();
@@ -500,6 +506,7 @@ mod windows {
                     match stream.read(&mut b) {
                         Ok(1) if b[0] == 0x42 => {
                             served = true;
+                            drop(done.send(()));
                             break;
                         }
                         other => log.push(format!("accepted a stream that read {other:?}")),
@@ -508,6 +515,7 @@ mod windows {
                 Err(e) => log.push(format!("accept: {e} ({:?})", e.raw_os_error())),
             }
         }
+        drop(done);
         let client = second.join().expect("the second client's thread");
         assert!(
             served,
