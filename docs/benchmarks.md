@@ -3887,3 +3887,22 @@ waiting for its first event; 25 green runs at this load say nothing about the 1-
   test. The ER-48 rule that fixes it is the layout file read on every host.
 - **After the fix (trial run 9538):** the Windows `crate` and `paddock-dev` jobs set `NEXTEST_TEST_THREADS=5` and `CARGO_BUILD_JOBS=5`, the macOS jobs 3 and 3, and no job prints "fleet layout is not held"; the Windows crate job ran 4534 tests.
 - **Not measured:** a repeat of the 16-thread runs.
+
+## The i18n-debrief row in sync-member (2026-12-02, feat/sync-i18n-debrief)
+
+Question: what does the `i18n-debrief` static row cost on the sync tip, so a Debrief catalogue gone stale against main's UI is found by
+`./dev merge sync-member` and not by the train's member gate (user decision 212, 2026-12-02)?
+
+- **Machine:** the shared Mac mini (arm64) with 12 to 19 other pre-push runs queued; `ui/dist` cloned from the shared cache (`./dev deps ui`, 2.9 s);
+  `./dev` built from this branch.
+- **Command:** `./dev gen check --only i18n-debrief --report-only` (the row's command: `ng extract-i18n` of Debrief's templates, then the locale check).
+
+  | What | Result |
+  |---|---|
+  | with `ui/dist`, `/usr/bin/time` of one run | `current`; 22.9 s user + 3.0 s system CPU; wall 18 min 12 s, of which about 18 min is the `throttle` queue (`ran` time not separated here) |
+  | without `ui/dist` | not measured (exit 6): `ui/dist/paddock-ui/package.json is missing`, next step `npm ci && npm run build -w ui`; the row's own next step names `./dev deps ui` |
+  | the owner's figure given with the decision | 10 to 18 s run time with `ui/dist` present (not re-measured on a quiet machine) |
+
+- **Result:** about 26 s of CPU for the check; the wait is the queue (rule 91: the queue orders the work). The row runs only when the member's plan reaches
+  Debrief's UI (the planner's `kinds`), is skipped with its reason otherwise, and is report-only (`--report-only`) until its first green use is recorded.
+- **Not measured:** the run time apart from the queue on a quiet machine, and a stale catalogue on the real tree (the catalogue was current).
