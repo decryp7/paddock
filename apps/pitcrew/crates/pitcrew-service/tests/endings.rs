@@ -12,6 +12,8 @@ use paddock_ipc::testing::endings::{
     failure_text, run_all, Decoded, Expect, Observed, Precondition, QueueGate, QueueHandle, Scenario, KEEP_WRITING_BYTES,
 };
 use pitcrew_core::protocol::{decode_body, encode_frame, frame_len, read_frame, write_frame, Request, Response, PROTOCOL_VERSION};
+mod common;
+
 use pitcrew_service::host::Host;
 use std::path::Path;
 use std::sync::Arc;
@@ -125,6 +127,7 @@ fn scenario(s: Scenario) -> Result<(Observed, Expect), &'static str> {
     // A short path: the service's Unix socket lives in this folder (the length limit of a socket path).
     let scratch = paddock_testkit::canonical_tempdir();
     let data = scratch.join("pe");
+    common::assert_invented(&data, &data);
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join("pitcrew.toml"), "schema_version = 1\n").unwrap();
     let gate = Arc::new(QueueGate::new(paddock_ipc::testing::endings::raw::READ_GUARD));
@@ -210,16 +213,22 @@ fn the_act_gate_sees_a_client_that_wrote_nothing_and_one_that_wrote_its_hello() 
     for writes_first in [false, true] {
         let scratch = paddock_testkit::canonical_tempdir();
         let data = scratch.join("pe");
+        common::assert_invented(&data, &data);
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("pitcrew.toml"), "schema_version = 1\n").unwrap();
         let gate = Arc::new(QueueGate::new(Duration::from_millis(200)));
         let host = Host::start_with_act_gate(data.clone(), act_gate(&gate), |e| panic!("the IPC server failed: {e}")).unwrap();
-        gate.arm(0);
+        gate.arm(hello(PROTOCOL_VERSION).len());
         let armed = std::time::Instant::now();
         let mut c = connect(&data);
         let connected = armed.elapsed();
         if writes_first {
-            c.write_all(&hello(PROTOCOL_VERSION)).unwrap();
+            // The hello and more than the endpoint's own read buffer holds: on Windows the endpoint (tokio over mio) has a read
+            // pending from the moment it accepts, so a bare hello is read into that buffer at once and the OS queue the probe
+            // sees stays 0 (mio 1.2.4 `NamedPipe::connect` schedules the read; ER-27: the client's own times in nightlies 9555
+            // and 9578 and run 9605 show the hello written 0.6 ms after the gate was armed, inside its 200 ms bound). What does
+            // not fit the buffer stays queued, as in the client-keeps-writing scenario.
+            send_then_keep_writing(&mut c, &hello(PROTOCOL_VERSION), KEEP_WRITING_BYTES).unwrap();
         }
         let written = armed.elapsed();
         let evidence = gate.evidence(GUARD);

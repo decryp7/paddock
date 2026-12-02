@@ -179,7 +179,7 @@ impl Probe {
     /// at again now with their command lines. One that has ended since the listing is no runner, and neither are the service's
     /// own short looks at the binary (`--version`, `register`), so one that ran beside a launch never refuses it (run 8765). A
     /// command line that cannot be read counts as a runner: a second copy is never started on a failed read.
-    pub fn running_runner(&mut self, exe: &Path, except: Option<u32>) -> Option<u32> {
+    pub fn running_runner(&mut self, exe: &Path, except: Option<u32>) -> Option<RunningRunner> {
         let want = normalise(exe);
         let candidates: Vec<Pid> = self
             .processes()
@@ -198,15 +198,14 @@ impl Probe {
             ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
         );
         let processes = sys.processes();
-        candidates
-            .into_iter()
-            .find(|pid| {
-                processes.get(pid).is_some_and(|p| {
-                    let cmd: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-                    is_runner_daemon(&cmd)
-                })
+        candidates.into_iter().find_map(|pid| {
+            let p = processes.get(&pid)?;
+            let command: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            is_runner_daemon(&command).then(|| RunningRunner {
+                pid: pid.as_u32(),
+                command,
             })
-            .map(|pid| pid.as_u32())
+        })
     }
 
     /// A machine sample (without the runners' share, which the supervisor adds); `disk_of` names a folder on the disk to report.
@@ -272,6 +271,30 @@ fn info_of(table: &paddock_proc::Table, pid: u32, pgid: Option<u32>, cpu_time_ms
         pgid,
         cpu_time_ms,
         rss_bytes,
+    }
+}
+
+/// A runner another supervisor started: its pid and the command line it was read with (empty when the OS would not say).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningRunner {
+    /// The process id.
+    pub pid: u32,
+    /// The command line, program first.
+    pub command: Vec<String>,
+}
+
+impl RunningRunner {
+    /// The refusal of a launch, naming the process and how it was read (ER-27: the cause and the next step).
+    pub fn refusal(&self) -> String {
+        let how = if self.command.is_empty() {
+            "its command line could not be read, so it counts as a runner".to_string()
+        } else {
+            format!("command line: {}", self.command.join(" "))
+        };
+        format!(
+            "a runner from this folder already runs outside Pitcrew (process {}; {how}); stop the old supervisor (e.g. the GiteaRunnerDesktop scheduled task) so Pitcrew can start its own",
+            self.pid
+        )
     }
 }
 
@@ -423,6 +446,28 @@ mod tests {
         assert!(
             is_runner_daemon(&[]),
             "unknown counts as a runner: never start a second copy on a failed read"
+        );
+    }
+
+    #[test]
+    fn the_refusal_names_the_process_and_how_it_was_read() {
+        let read = RunningRunner {
+            pid: 7,
+            command: vec!["gitea-runner".into(), "daemon".into()],
+        };
+        assert!(
+            read.refusal().contains("process 7; command line: gitea-runner daemon)"),
+            "{}",
+            read.refusal()
+        );
+        let unread = RunningRunner {
+            pid: 8,
+            command: Vec::new(),
+        };
+        assert!(
+            unread.refusal().contains("process 8; its command line could not be read"),
+            "{}",
+            unread.refusal()
         );
     }
 
