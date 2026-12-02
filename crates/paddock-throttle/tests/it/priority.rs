@@ -400,6 +400,7 @@ fn a_waiting_high_priority_run_takes_the_next_free_slot_before_a_normal_waiter_a
     let mut train = Acquirer::new(&h.h, req_high("T")).unwrap();
     assert_eq!(train.poll(), Poll::Waiting, "the slot is held");
     drop(holder);
+    rig.await_slot_free(1, "the slot is free once the holder lets go");
     assert_eq!(
         normal.poll(),
         Poll::Waiting,
@@ -461,6 +462,7 @@ fn a_killed_train_waiter_frees_the_queue() {
     rig.procs.end(13);
     assert_eq!(rig.count("pitcrew-heavy.high."), 1);
     drop(_holder);
+    rig.await_slot_free(1, "the slot is free once the holder lets go");
     assert_eq!(
         normal.poll(),
         Poll::Held,
