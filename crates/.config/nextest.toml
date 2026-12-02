@@ -4,6 +4,12 @@
 # Each crate's integration tests are one binary, `it` (tests/it/main.rs, one module per former tests/<name>.rs): a
 # former binary is a test-name prefix, `cargo nextest run -p paddock-jobs -E 'test(/^pool::/)'`.
 
+# T7b of paddock-ipc prints which answer this Windows gives before a client has sent anything (`MEASURED peer: ...`): a passing test's
+# output is the evidence, so it is shown (in the default profile, which every profile inherits).
+[[profile.default.overrides]]
+filter = 'test(/^pipe_name::windows::t7_measured_/)'
+success-output = "immediate"
+
 # paddock-chromium's real-browser tests (tests/it/real_browser.rs) take turns: Chrome for Testing cold starts side by side
 # starve each other on a loaded runner (Debrief's copy of the driver failed so in CI 7213 and 7250). The start itself is
 # judged on the browser's run state (ADR 0031); the group keeps them from competing with each other.

@@ -120,7 +120,15 @@ pub fn install() -> Result<(), Error> {
     if is_appimage_path(&exe, std::env::var("APPIMAGE").ok().as_deref()) {
         exe = stable_copy(&exe, &data_dir)?;
     }
-    std::fs::create_dir_all(&data_dir).map_err(|e| io_error(&data_dir, e))?;
+    {
+        // Private whatever the umask says (0002 would make it 0775, which the service's own claim would have to tighten first).
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&data_dir)
+            .map_err(|e| io_error(&data_dir, e))?;
+    }
     std::fs::create_dir_all(&dir).map_err(|e| io_error(&dir, e))?;
     crate::store::write_atomic(&dir.join(SYSTEMD_UNIT), &unit_text(&exe, &data_dir))?;
     run_checked("Reloading systemd", &["daemon-reload"])?;

@@ -36,6 +36,11 @@ pub enum Untrusted {
         /// The server process's account SID.
         sid: String,
     },
+    /// Unix: a live service already answers on the socket (the connect probe), so this one did not take it over.
+    AlreadyServed {
+        /// The socket path.
+        path: String,
+    },
     /// A fact needed for the check could not be read; the server is not trusted.
     Unreadable {
         /// What was being read.
@@ -68,6 +73,9 @@ impl fmt::Display for Untrusted {
                 f,
                 "the pipe is served by another account ({sid}), not by yours"
             ),
+            Untrusted::AlreadyServed { path } => {
+                write!(f, "{path} is already in use by a running service")
+            }
             Untrusted::Unreadable { what, cause } => {
                 write!(f, "the server could not be checked ({what}: {cause})")
             }

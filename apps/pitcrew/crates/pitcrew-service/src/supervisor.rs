@@ -102,6 +102,8 @@ pub enum Msg {
     },
     /// Someone logged on or off (Windows session change).
     LogonChanged,
+    /// A line for the service log from the IPC server (it has no log of its own): a failing endpoint, a restarted accept task.
+    Note(String),
     /// Stop supervising (the service is stopping).
     Shutdown,
 }
@@ -539,6 +541,7 @@ impl Supervisor {
             Msg::Line { runner, generation, text } => self.line(&runner, generation, text, now),
             Msg::Done { runner, work } => self.done(&runner, work, now),
             Msg::LogonChanged => self.logon_changed(now),
+            Msg::Note(text) => self.log_service(now, &text),
             Msg::Shutdown => {}
         }
         self.publish(now);

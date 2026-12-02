@@ -258,8 +258,10 @@ fn a_fixed_endpoint_replaces_a_stale_socket_but_nothing_else() {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        // A crashed run leaves the socket file: the next one replaces it.
-        std::mem::forget(l);
+        drop(l);
+        // A crashed run leaves the socket file (and no holder): the next one replaces it.
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        assert!(std::path::Path::new(&path).exists());
         let l = Listener::bind_fixed(&path, &access).unwrap();
         drop(l);
         assert!(!std::path::Path::new(&path).exists());
@@ -487,4 +489,429 @@ fn a_streams_credentials_are_the_os_answer() {
     let me = unsafe { libc::geteuid() };
     assert_eq!(PeerCredentials::peer_uid(&a), Some(me));
     assert_eq!(PeerCredentials::peer_uid(&b), a.peer_uid());
+}
+
+/// A second fixed bind must not take the endpoint from a live owner: the first stays reachable and the second is told it is
+/// in use (rule 53: the held lock decides, never a connect).
+#[cfg(unix)]
+#[test]
+fn a_second_fixed_bind_never_takes_the_endpoint_from_a_live_owner() {
+    let access = Access::owner_only();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let mut first = Listener::bind_fixed(&path, &access).unwrap();
+    let second = Listener::bind_fixed(&path, &access);
+    assert_eq!(
+        second.err().map(|e| e.kind()),
+        Some(io::ErrorKind::AddrInUse),
+        "a live owner's endpoint was taken"
+    );
+    let client = std::thread::spawn({
+        let path = path.clone();
+        move || std::os::unix::net::UnixStream::connect(path).map(|_| ())
+    });
+    assert!(first.accept(std::time::Duration::from_secs(5)).is_ok());
+    client.join().unwrap().unwrap();
+    // The owner going away frees the endpoint again.
+    drop(first);
+    assert!(Listener::bind_fixed(&path, &access).is_ok());
+}
+
+/// Two binds at once: exactly one wins, the other gets "in use".
+#[cfg(unix)]
+#[test]
+fn two_simultaneous_fixed_binds_have_exactly_one_winner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let run = |gate: std::sync::Arc<std::sync::Barrier>, path: String| {
+        std::thread::spawn(move || {
+            gate.wait();
+            Listener::bind_fixed(&path, &Access::owner_only())
+        })
+    };
+    let (a, b) = (run(gate.clone(), path.clone()), run(gate, path));
+    let results = [a.join().unwrap(), b.join().unwrap()];
+    let won = results.iter().filter(|r| r.is_ok()).count();
+    let busy = results
+        .iter()
+        .filter(|r| matches!(r, Err(e) if e.kind() == io::ErrorKind::AddrInUse))
+        .count();
+    assert_eq!((won, busy), (1, 1));
+}
+
+/// A server that was displaced (its socket replaced by a successor's) removes nothing when it ends.
+#[cfg(unix)]
+#[test]
+fn a_displaced_server_leaves_its_successors_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let first = Listener::bind_fixed(&path, &Access::owner_only()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let successor = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    drop(first);
+    assert!(
+        std::path::Path::new(&path).exists(),
+        "the successor's socket was unlinked"
+    );
+    drop(successor);
+}
+
+/// The owner lock is private and never followed: a symlink, a non-regular file or a file others can open refuses the bind.
+#[cfg(unix)]
+#[test]
+fn the_owner_lock_refuses_a_symlink_and_a_non_regular_file_and_tightens_a_loose_mode() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let access = Access::owner_only();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let lock = format!("{path}.lock");
+    let kind = |p: &str| Listener::bind_fixed(p, &access).err().map(|e| e.kind());
+    // A symlink (even to a file we own).
+    let target = dir.path().join("target");
+    std::fs::write(&target, b"").unwrap();
+    symlink(&target, &lock).unwrap();
+    assert_eq!(kind(&path), Some(io::ErrorKind::InvalidInput));
+    std::fs::remove_file(&lock).unwrap();
+    // A directory.
+    std::fs::create_dir(&lock).unwrap();
+    assert!(kind(&path).is_some());
+    std::fs::remove_dir(&lock).unwrap();
+    // Our own file with a loose mode is made 0600 and used.
+    std::fs::write(&lock, b"").unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let l = Listener::bind_fixed(&path, &access).unwrap();
+    assert_eq!(
+        std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    drop(l);
+}
+
+/// An older owner that holds no lock but still answers keeps its endpoint (the connect probe only ever refuses); the socket
+/// of one that is gone is replaced.
+#[cfg(unix)]
+#[test]
+fn an_owner_without_a_lock_that_still_answers_keeps_its_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let old = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    assert_eq!(
+        Listener::bind_fixed(&path, &Access::owner_only())
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::AddrInUse)
+    );
+    assert!(
+        std::os::unix::net::UnixStream::connect(&path).is_ok(),
+        "the old owner was displaced"
+    );
+    drop(old);
+    assert!(Listener::bind_fixed(&path, &Access::owner_only()).is_ok());
+}
+
+/// The public probe says what a bind would see: a listener answers, a socket nobody listens on and a missing one do not.
+#[cfg(unix)]
+#[test]
+fn the_public_probe_sees_a_listener_and_not_a_dead_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock");
+    assert!(
+        !endpoint::endpoint_answers(&path),
+        "a missing socket answered"
+    );
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    assert!(
+        endpoint::endpoint_answers(&path),
+        "a listener did not answer"
+    );
+    drop(listener);
+    assert!(!endpoint::endpoint_answers(&path), "a dead socket answered");
+}
+
+/// The endpoint's folder must be ours and closed to group and others, or no lock is taken and nothing is bound.
+#[cfg(unix)]
+#[test]
+fn a_folder_others_can_write_to_refuses_the_bind() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    for mode in [0o777, 0o770, 0o707] {
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            Listener::bind_fixed(&path, &Access::owner_only())
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::PermissionDenied),
+            "{mode:o}"
+        );
+        assert!(!std::path::Path::new(&format!("{path}.lock")).exists());
+    }
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(Listener::bind_fixed(&path, &Access::owner_only()).is_ok());
+}
+
+/// The lock holders of the tests below run in a CHILD process (a lock held by this process proves nothing: `flock` conflicts per
+/// open file, so only another process shows what a real second service sees). Each child is this test binary started again on one
+/// of the two `child_*` tests, told what to do by the environment; run by themselves they do nothing.
+#[cfg(unix)]
+mod child {
+    use std::io::{BufRead, BufReader, Read};
+    use std::path::Path;
+    use std::process::{Child, Stdio};
+
+    const HOLD: &str = "PADDOCK_TEST_HOLD_LOCK";
+    const TRY: &str = "PADDOCK_TEST_TRY_LOCK";
+
+    fn start(test: &str, var: &str, lock: &Path) -> Child {
+        paddock_proc::command(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(var, lock)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// The line the child prints once it did what it was asked (empty if it ended without).
+    fn first_line(child: &mut Child) -> String {
+        let out = child.stdout.take().unwrap();
+        let mut r = BufReader::new(out);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if r.read_line(&mut line).unwrap() == 0 {
+                return String::new();
+            }
+            if let Some(v) = line.trim().strip_prefix("CHILD ") {
+                return v.to_string();
+            }
+        }
+    }
+
+    /// A child that holds the lock at `lock` until the guard drops.
+    pub struct Holder(Child);
+
+    pub fn hold(lock: &Path) -> Holder {
+        let mut c = start("basics::child::child_holds_lock", HOLD, lock);
+        assert_eq!(
+            first_line(&mut c),
+            "HOLDING",
+            "the child could not take the lock"
+        );
+        Holder(c)
+    }
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            drop(self.0.stdin.take());
+            let _ = self.0.wait();
+        }
+    }
+
+    /// What a child that tries to take the lock at `lock` finds: `HELD` or `ACQUIRED`.
+    pub fn try_claim(lock: &Path) -> String {
+        let mut c = start("basics::child::child_tries_lock", TRY, lock);
+        let line = first_line(&mut c);
+        let _ = c.wait();
+        line
+    }
+
+    #[test]
+    fn child_holds_lock() {
+        let Some(path) = std::env::var_os(HOLD) else {
+            return;
+        };
+        let paddock_proc::Claim::Acquired(held) =
+            paddock_proc::InstanceLock::claim_private(Path::new(&path)).unwrap()
+        else {
+            return;
+        };
+        println!("CHILD HOLDING");
+        let _ = std::io::stdin().read(&mut [0u8; 1]);
+        drop(held);
+    }
+
+    #[test]
+    fn child_tries_lock() {
+        let Some(path) = std::env::var_os(TRY) else {
+            return;
+        };
+        match paddock_proc::InstanceLock::claim_private(Path::new(&path)).unwrap() {
+            paddock_proc::Claim::Held => println!("CHILD HELD"),
+            _ => println!("CHILD ACQUIRED"),
+        }
+    }
+}
+
+/// A lock held by another process and no listener at all: the bind is refused as "in use". Alone this fails when the socket lock,
+/// the handling of a held lock or the lock itself is removed, which the connect probe would otherwise hide.
+#[cfg(unix)]
+#[test]
+fn a_held_socket_lock_refuses_a_bind_although_nobody_listens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let holder = child::hold(&dir.path().join("s.sock.lock"));
+    assert_eq!(
+        Listener::bind_fixed(&path, &Access::owner_only())
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::AddrInUse)
+    );
+    assert!(
+        !std::path::Path::new(&path).exists(),
+        "a refused bind left a socket"
+    );
+    drop(holder);
+    assert!(Listener::bind_fixed(&path, &Access::owner_only()).is_ok());
+}
+
+/// The listener keeps the lock for its whole life: another process cannot take it while the listener exists, and can when it is gone.
+#[cfg(unix)]
+#[test]
+fn a_listener_holds_its_lock_for_its_life() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+    let lock = dir.path().join("s.sock.lock");
+    let l = Listener::bind_fixed(&path, &Access::owner_only()).unwrap();
+    assert_eq!(child::try_claim(&lock), "HELD");
+    drop(l);
+    assert_eq!(child::try_claim(&lock), "ACQUIRED");
+}
+
+/// A system endpoint binds under the lock its service took in its own data folder, not one beside the socket: the lock file is in a
+/// folder the runtime folder's removal cannot touch. (Removing the runtime folder here only shows where the lock lives; it is
+/// not a claim that the live socket survives that on a real host: that is the unit's `RuntimeDirectoryPreserve=yes`.)
+#[cfg(unix)]
+#[test]
+fn a_system_endpoints_lock_lives_in_the_data_folder_and_survives_the_runtime_folder() {
+    let (data, run) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let lock = data.path().join("helper.lock");
+    let owner = endpoint::claim_owner(&lock).unwrap();
+    let sock = run
+        .path()
+        .join("helper.sock")
+        .to_string_lossy()
+        .into_owned();
+    let l = Listener::bind_system(&sock, &Access::system_for_all_users(), owner).unwrap();
+    assert!(
+        !std::path::Path::new(&format!("{sock}.lock")).exists(),
+        "a lock was put beside the socket"
+    );
+    std::fs::remove_dir_all(run.path()).unwrap();
+    assert_eq!(child::try_claim(&lock), "HELD");
+    drop(l);
+    assert_eq!(child::try_claim(&lock), "ACQUIRED");
+}
+
+/// The owner lock held by another process is `OwnerError::Held`, and only that: not the probe, not a folder or file guard.
+#[cfg(unix)]
+#[test]
+fn a_held_owner_lock_is_refused_as_held_by_claim_owner() {
+    let data = tempfile::tempdir().unwrap();
+    let lock = data.path().join("helper.lock");
+    let holder = child::hold(&lock);
+    let e = endpoint::claim_owner(&lock).expect_err("a held lock was claimed");
+    assert!(matches!(e, endpoint::OwnerError::Held { .. }), "{e:?}");
+    drop(holder);
+    assert!(endpoint::claim_owner(&lock).is_ok());
+}
+
+/// A lock file that is a link is refused by the file-link guard of the private claim, and `claim_owner` says so.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_that_is_a_link_is_refused_as_a_guard_not_as_held() {
+    let data = tempfile::tempdir().unwrap();
+    let target = data.path().join("target");
+    std::fs::write(&target, b"").unwrap();
+    let lock = data.path().join("helper.lock");
+    std::os::unix::fs::symlink(&target, &lock).unwrap();
+    let e = endpoint::claim_owner(&lock).expect_err("a linked lock file was claimed");
+    assert!(
+        matches!(&e, endpoint::OwnerError::Refused(r) if r.guard == paddock_proc::Guard::FileLink),
+        "{e:?}"
+    );
+}
+
+/// Review 3, finding 1: a root service's loose data folder is evidence, so `claim_owner` refuses it and changes NOTHING (it used to
+/// tighten the folder first, which made the service's own "is it protected?" check pass on what it exists to catch). The folder
+/// keeps its mode and its contents, and no lock file is made.
+#[cfg(unix)]
+#[test]
+fn claim_owner_refuses_a_loose_folder_and_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempfile::tempdir().unwrap();
+    let planted = data.path().join("planted");
+    std::fs::write(&planted, b"x").unwrap();
+    std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let lock = data.path().join("helper.lock");
+    let e = endpoint::claim_owner(&lock).expect_err("a loose folder was claimed");
+    assert!(
+        matches!(&e, endpoint::OwnerError::Refused(r) if r.guard == paddock_proc::Guard::FolderMode),
+        "{e:?}"
+    );
+    let mode = std::fs::metadata(data.path()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o777, "the refused claim changed the folder");
+    assert!(
+        planted.exists() && !lock.exists(),
+        "the refused claim changed the folder's contents"
+    );
+}
+
+/// Review 3, finding 1: a lock file that is a hard link to another file is refused by its own guard, and the other file's mode is
+/// left alone (the claim used to chmod it 0600 through the link).
+#[cfg(unix)]
+#[test]
+fn a_hard_linked_lock_file_is_refused_and_the_other_file_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempfile::tempdir().unwrap();
+    let victim = data.path().join("victim");
+    std::fs::write(&victim, b"x").unwrap();
+    std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let lock = data.path().join("helper.lock");
+    std::fs::hard_link(&victim, &lock).unwrap();
+    let e = endpoint::claim_owner(&lock).expect_err("a hard-linked lock file was claimed");
+    assert!(
+        matches!(&e, endpoint::OwnerError::Refused(r) if r.guard == paddock_proc::Guard::FileLinks),
+        "{e:?}"
+    );
+    assert_eq!(
+        std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
+/// The connect probe alone refuses a system bind when a live owner without a lock answers on the socket (an older version): its own
+/// `Untrusted::AlreadyServed`, with the owner lock free and the folder fine, so no other guard can be what refused. The old
+/// owner's socket is neither replaced nor unlinked.
+#[cfg(unix)]
+#[test]
+fn a_live_owner_without_a_lock_is_refused_by_the_probe_and_keeps_its_socket() {
+    use std::os::unix::fs::MetadataExt;
+    let (data, run) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let owner = endpoint::claim_owner(&data.path().join("helper.lock")).unwrap();
+    let sock = run.path().join("helper.sock");
+    let old = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let inode = std::fs::symlink_metadata(&sock).unwrap().ino();
+    let Err(e) = Listener::bind_system(
+        &sock.to_string_lossy(),
+        &Access::system_for_all_users(),
+        owner,
+    ) else {
+        panic!("a live owner's socket was taken");
+    };
+    assert!(
+        matches!(e, paddock_ipc::Untrusted::AlreadyServed { .. }),
+        "{e}"
+    );
+    assert_eq!(
+        std::fs::symlink_metadata(&sock).unwrap().ino(),
+        inode,
+        "the socket was replaced"
+    );
+    assert!(
+        std::os::unix::net::UnixStream::connect(&sock).is_ok(),
+        "the old owner stopped answering"
+    );
+    drop(old);
 }

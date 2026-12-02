@@ -265,6 +265,13 @@ fn systemd_sandbox(o: &mut String, s: &Sandbox, unit: &str) {
             .logs_directory()
             .map(|l| format!(" /var/log/{l}"))
             .unwrap_or_default();
+        // The runtime folder (`RuntimeDirectory=`, kept after a stop by `RuntimeDirectoryPreserve=yes` below) is a bind mount in the
+        // sandbox as well, so the service cannot remove it when it removes itself: the same step takes it once it is empty (a live
+        // owner's socket in it keeps it).
+        let run = s
+            .runtime_directory()
+            .map(|r| format!(" /run/{r}"))
+            .unwrap_or_default();
         let _ = writeln!(o, "StateDirectory={d}\nStateDirectoryMode=0700");
         // `ProtectSystem=strict` leaves `/var/lib` read-only inside the service, so the service cannot remove its own state
         // folder when it removes itself (rmdir: "Read-only file system"), and during the stop the service's bind mount of the
@@ -282,11 +289,17 @@ fn systemd_sandbox(o: &mut String, s: &Sandbox, unit: &str) {
             o,
             "ExecStopPost=-+/usr/bin/systemd-run --quiet --no-block --collect --property=DefaultDependencies=no \
              --property=After={unit} /bin/sh -c '/usr/bin/systemctl is-active --quiet {unit} || \
-             exec /usr/bin/rmdir --ignore-fail-on-non-empty /var/lib/{d}{logs}'"
+             exec /usr/bin/rmdir --ignore-fail-on-non-empty /var/lib/{d}{logs}{run}'"
         );
     }
     if let Some(d) = s.runtime_directory() {
-        let _ = writeln!(o, "RuntimeDirectory={d}\nRuntimeDirectoryMode=0755");
+        // `RuntimeDirectoryPreserve=yes`: systemd.exec's default (`no`) removes the folder whenever the service stops, and a start that
+        // is refused (a helper started by hand still owns the socket) stops it again at once, so the default would delete the live
+        // owner's socket with it. The folder stays after a stop; Turn off removes the socket and the folder itself.
+        let _ = writeln!(
+            o,
+            "RuntimeDirectory={d}\nRuntimeDirectoryMode=0755\nRuntimeDirectoryPreserve=yes"
+        );
     }
     if let Some(d) = s.logs_directory() {
         let _ = writeln!(o, "LogsDirectory={d}\nLogsDirectoryMode=0755");

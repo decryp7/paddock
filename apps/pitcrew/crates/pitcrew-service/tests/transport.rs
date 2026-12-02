@@ -38,7 +38,7 @@ fn a_client_talks_to_the_running_service() {
     let data = scratch.join("pt");
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join("pitcrew.toml"), "schema_version = 1\n").unwrap();
-    let host = pitcrew_service::host::Host::start(data.clone(), |e| panic!("the IPC server failed: {e}")).unwrap();
+    let host = pitcrew_service::host::Host::start(data.clone()).unwrap();
 
     let mut c = connect(&data);
     write_frame(

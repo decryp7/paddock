@@ -51,8 +51,31 @@ pub fn dispatch() -> Result<(), Error> {
 }
 
 fn service_main(_arguments: Vec<OsString>) {
-    // Nobody sees a service's standard error; problems go to the service log (<data>/logs/service.log).
-    let _ = run_service();
+    // Nobody sees a service's standard error, and a refused start (the pipe is taken) has no service log yet: the reason goes to
+    // the Windows Event Log, where the Services snap-in's exit code 1 leads.
+    if let Err(e) = run_service() {
+        report_refusal(&e.to_string());
+    }
+}
+
+/// Writes `reason` to the Windows Event Log (Application, source `Pitcrew`, an error) so a refused start says why: the first pipe
+/// instance is busy or access was denied, with the text of [`crate::ipc::bind`] (its text for access denied, the usual answer to a
+/// second service, names both causes). Best effort: an event source that cannot be opened is skipped. The source `Pitcrew` is not
+/// registered with an event message file, so Event Viewer shows the text after "the description for event id 0 cannot be found";
+/// the text is still there. Never run on Windows in this change.
+fn report_refusal(reason: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::EventLog::{DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE};
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (source, text) = (wide("Pitcrew"), wide(reason));
+    // SAFETY: both buffers are NUL-terminated and outlive the calls; the handle is closed before returning.
+    unsafe {
+        if let Ok(handle) = RegisterEventSourceW(PCWSTR::null(), PCWSTR(source.as_ptr())) {
+            let strings = [PCWSTR(text.as_ptr())];
+            let _ = ReportEventW(handle, EVENTLOG_ERROR_TYPE, 0, 1, None, 0, Some(&strings), None);
+            let _ = DeregisterEventSource(handle);
+        }
+    }
 }
 
 fn status(state: ServiceState) -> ServiceStatus {
@@ -74,7 +97,6 @@ fn status(state: ServiceState) -> ServiceStatus {
 
 fn run_service() -> Result<(), Error> {
     let (event_tx, event_rx) = mpsc::channel::<Event>();
-    let stop_tx = event_tx.clone();
     let handler = move |control| match control {
         ServiceControl::Stop | ServiceControl::Shutdown => {
             let _ = event_tx.send(Event::Stop);
@@ -93,17 +115,21 @@ fn run_service() -> Result<(), Error> {
         what: "Finding the data folder",
         reason: "ProgramData is not set".into(),
     })?;
-    let host = crate::host::Host::start(data_dir, move |_| {
-        let _ = stop_tx.send(Event::Stop);
-    });
+    // A failed RevertToSelf ends the process; its reason goes to the event log first, the sink this service already has.
+    paddock_ipc::endpoint::set_fatal_reporter(report_refusal);
+    let host = crate::host::Host::start(data_dir);
     let host = match host {
         Ok(h) => h,
         Err(e) => {
+            // The reason first, then SERVICE_STOPPED: Microsoft says to do no work after the Stopped report, because the process
+            // "can be terminated at any time" (SetServiceStatus, Win32 docs), and a reason written after it can be lost. Not run on
+            // Windows in this change. Returns Ok: the reason is written, `service_main` has nothing more to report.
+            report_refusal(&e.to_string());
             let _ = handle.set_service_status(ServiceStatus {
                 exit_code: ServiceExitCode::Win32(1),
                 ..status(ServiceState::Stopped)
             });
-            return Err(e);
+            return Ok(());
         }
     };
     handle

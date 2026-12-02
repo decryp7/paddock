@@ -4,6 +4,32 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-ipc`: the accept loop of a one-instance-per-client endpoint, the pipe-name anchor and the peer of a pipe handle (pipe-owner design)
+- New `paddock_ipc::accept`: `accept_loop` (no error exit; a pause of 250 ms doubling to 1 s after a failed connect, to 5 s after a failed
+  `next`; none for a client that had only left; notes once, then once a minute, then on recovery), `Slots` (a count that never waits),
+  `Guarded` (release, drop, free the slot, on every exit), `Backoff`, `Notes`.
+- New (Windows) `endpoint::PipeName` (an anchor that holds a pipe name for the life of its owner) and `endpoint::peer_of_pipe_handle`;
+  `AccountLimits::system`. A failed `RevertToSelf` after impersonating a client now ends the process, as Microsoft says it should.
+- The Windows `Listener` is changed on `fix/ipc-listener-anchor`, not here.
+
+### Pitcrew: the service holds its pipe name for as long as it lives, and answers a 33rd client busy at once (pipe-owner design, user decisions 201 and 210)
+- Visible: the 33rd connection is told `Busy` at once and closed (it waited unanswered on Linux and macOS, and stopped the service on
+  Windows); a connection that says no hello is closed after 5 s (was 30 s) and one that sends no request for 60 s; a write that is not read
+  ends after 30 s; at most 16 connections per account on Windows, counted from the connect where the OS names the caller before its first message and after the hello where it does not; a refused connection gives its slot back at once. An unreadable first message is answered.
+- The accept loop keeps going when the endpoint fails (a note in the service log, then again at a bounded pace) and restarts a panicked
+  accept task; `Host::start` and the `run`/service entry points no longer take or report a fatal-IPC callback.
+- Pitcrew's Windows path of this change is not measured (inactive app; rule 54's throwaway run).
+
+### `paddock-ipc`, `paddock-proc`: the owner lock of a system endpoint (socket review 3, fix/socket-live-owner)
+- BREAKING (before v1, no shim): `endpoint::Listener::bind_system(path, access, owner)` takes the `endpoint::OwnerLock` that
+  `endpoint::claim_owner(lock_file)` returned (on main it took no owner at all); the claim is the STRICT one and never changes a folder:
+  a loose data folder is refused (`Guard::FolderMode`), so a root service's "is it protected?" check still sees what it exists to see.
+- `paddock_proc::InstanceLock::claim_private`/`claim_private_strict` refuse a lock file with a second name (`Guard::FileLinks`) before
+  any chmod, name another account's unreadable file as `Guard::FileOwner`, and give ENOLCK, EROFS, EISDIR and ENXIO a next step.
+- `endpoint::endpoint_answers(path)` (Unix) is the bind's connect probe for a caller that must not remove what a live owner needs: Dyno's
+  elevated `uninstall` looks at the endpoint for every answer of the owner claim but "held", and ends with an error (exit 1) that says
+  what was removed when a helper still runs.
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;

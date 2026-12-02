@@ -35,6 +35,8 @@ jiff = { version = "0.2", default-features = false, features = ["std", "tz-syste
 tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
 # The three-valued look at a pid (an unlisted pid is gone only when the OS says so).
 paddock-proc = { path = "../../../../crates/paddock-proc" }
+# The accept loop and its pipe-name anchor (pipe-owner design, WP-1 and WP-2); `test-support` stays in `[dev-dependencies]`.
+paddock-ipc = { path = "../../../../crates/paddock-ipc" }
 # Child processes, machine metrics and disk space without platform FFI.
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 # Release discovery and downloads: HTTPS with the OS certificate store.
@@ -52,6 +54,7 @@ windows = { version = "0.62", features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
   "Win32_System_Environment",
+  "Win32_System_EventLog",
   "Win32_System_Pipes",
   "Win32_System_RemoteDesktop",
   "Win32_System_JobObjects",
@@ -66,6 +69,8 @@ nix = { version = "0.31", default-features = false, features = ["signal", "proce
 libc = "0.2"
 
 [dev-dependencies]
+# Paused time for the limits and the linger of the IPC server (src/ipc.rs tests): features only, no crate that is not there already.
+tokio = { version = "1.54", default-features = false, features = ["test-util"] }
 # The boot-volume temp folder for the runner the tests start disclaimed (tests/supervision.rs, launch.rs, disclaim.rs).
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 # The identity of a pid read from a file, an output line or a process list (tests/supervision.rs, rule 53).

@@ -387,9 +387,10 @@ fn the_register_reads_precondition_exemptions_and_refuses_bad_ones() {
     }
 }
 
-/// The register's exemptions at the start (ADR 0122 §1): dyno-helper busy and pitcrew-service busy, nothing else.
+/// The register's exemptions (ADR 0122 §1): dyno-helper busy, nothing else. pitcrew-service busy left the list when the service began to
+/// answer busy at once (pipe-owner design, WP-2, user decision 210); the list only shrinks (ER-46).
 #[test]
-fn the_repository_register_exempts_exactly_the_two_busy_scenarios() {
+fn the_repository_register_exempts_only_the_dyno_helpers_busy_scenario() {
     let applicability =
         Applicability::load_from(env!("CARGO_MANIFEST_DIR")).expect("the register file");
     let mut got: Vec<(String, Scenario, Precondition)> = applicability
@@ -400,18 +401,11 @@ fn the_repository_register_exempts_exactly_the_two_busy_scenarios() {
     got.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
         got,
-        vec![
-            (
-                "dyno-helper".to_string(),
-                Scenario::Busy,
-                Precondition::InputQueuedWhenRefused
-            ),
-            (
-                "pitcrew-service".to_string(),
-                Scenario::Busy,
-                Precondition::InputQueuedWhenRefused
-            ),
-        ]
+        vec![(
+            "dyno-helper".to_string(),
+            Scenario::Busy,
+            Precondition::InputQueuedWhenRefused
+        ),]
     );
 }
 

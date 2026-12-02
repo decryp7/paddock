@@ -19,6 +19,7 @@
 //! The reference for the wire (framing, encoding, handshake, versioning, streams, limits) is `docs/ipc-wire.md` in the
 //! repository.
 
+pub mod accept;
 pub mod body;
 pub mod child;
 pub mod endlog;

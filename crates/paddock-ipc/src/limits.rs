@@ -77,6 +77,11 @@ impl AccountLimits {
         }))
     }
 
+    /// At most `max_total` requests at once per account, on the real clock (a service that has no clock of its own to inject).
+    pub fn system(max_total: usize) -> AccountLimits {
+        AccountLimits::with_max_total(max_total, Arc::new(paddock_jobs::SystemClock))
+    }
+
     /// A slot for `account`, or why there is none. Never waits.
     pub fn try_acquire(&self, account: &AccountId, weight: Weight) -> Result<Permit, Busy> {
         let mut usage = self.0.usage();

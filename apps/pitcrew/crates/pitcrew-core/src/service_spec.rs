@@ -110,6 +110,11 @@ pub fn systemd_quote(word: &str) -> String {
 /// a running job. The unit restarts the service whenever it exits on its own (a crash, or the clean exit after the program was replaced,
 /// `self_update`) but not after `systemctl stop` (at most every 10 s). Lingering (running without a
 /// log-in) is the user's choice: `loginctl enable-linger` (docs/linux.md).
+///
+/// No `UMask=` on purpose (coordinator's decision, 2026-12-02): the unit's umask is inherited by every runner job, so `UMask=0077`
+/// would change what the jobs create (files other accounts or containers must read). A user whose umask is 0002 gets 0775 folders
+/// instead, and the service handles that itself: it creates its folders 0700 and tightens its own loose ones before it takes its lock
+/// (`pitcrew-service` `host::claim_folders`). Do not add `UMask=` here to fix that.
 pub fn systemd_unit(spec: &SystemdUnitSpec) -> String {
     let exec: Vec<String> = spec.exec.iter().map(|a| systemd_quote(a)).collect();
     format!(
