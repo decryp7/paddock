@@ -256,6 +256,10 @@ enum MergeCommand {
     /// the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit.
     /// Take a train merge by this command, never by hand (user decision 100, 2026-11-27).
     Member(MemberArgs),
+    /// Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged
+    /// two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0;
+    /// the `merged-revert-intake` row of `check --pre-push` runs it over the pushed ranges.
+    IntakeReverts(IntakeRevertsArgs),
     /// Git's merge driver of docs/lessons.md (`merge=lessons`, set by `./dev hooks install`): `./dev merge lessons-driver %O %A %B`.
     /// Git's union merge of two appended sections, then the blank line it drops before a `## ` heading put back. The result is
     /// written to the second file (ours).
@@ -267,6 +271,16 @@ enum MergeCommand {
         /// Their version (%B).
         theirs: PathBuf,
     },
+}
+
+#[derive(Args)]
+struct IntakeRevertsArgs {
+    /// A range `<base>..<tip>` whose merges are read (repeatable).
+    #[arg(long, required = true, value_name = "BASE..TIP")]
+    range: Vec<String>,
+    /// The worktree (default: the folder containing .git, found from the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1141,6 +1155,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
                 old_base_anyway: a.old_base_anyway.as_deref(),
             },
         ),
+        Command::Merge {
+            command: MergeCommand::IntakeReverts(a),
+        } => merge_check::merged_intake::command(a.root.as_deref(), &a.range),
         Command::Merge {
             command: MergeCommand::LessonsDriver { base, ours, theirs },
         } => lessons_driver::command(&base, &ours, &theirs),
