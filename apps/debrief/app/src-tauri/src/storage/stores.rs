@@ -192,7 +192,7 @@ fn folder_of(root: &Path, id: &str) -> Option<PathBuf> {
     }
 }
 
-fn why<'a>(state: StoreState, unknown: Option<&'a str>) -> &'a str {
+fn why(state: StoreState, unknown: Option<&str>) -> &str {
     match state {
         StoreState::Open => "a window has this store open",
         // Not known: the sentence for that cause (`plan::unknown_text`) names the way out.
