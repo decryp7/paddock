@@ -1260,11 +1260,7 @@ fn select_rows(planned: Vec<gates::Planned>, only: &[String]) -> Result<Vec<gate
     // A bare selector that names a known row kind (a fixed row or the first word of a per-workspace one) but matches no planned row is a
     // row nothing reaches (a docs-only change plans no `clippy` row): a skip with the reason, never an error. A plan with no rows at
     // all is a broken plan, and a typo or a whole name that matches nothing is still an error.
-    let kinds: Vec<String> = gates::ROW_SET
-        .iter()
-        .map(|s| s.to_string())
-        .chain(gates::PER_WORKSPACE_PREFIXES.iter().map(|p| p.trim().to_string()))
-        .collect();
+    let kinds: Vec<String> = crate::gate_rows::kind_names().iter().map(|s| s.to_string()).collect();
     let (unmatched, absent): (Vec<&String>, Vec<&String>) = only
         .iter()
         .filter(|w| !planned.iter().any(|p| hit(w, p)))
