@@ -146,17 +146,46 @@ fn ended_by(look: Presence) -> bool {
 }
 
 /// A look once the process's own handle has been asked whether it ended (`ended` is only called when the look is not already
-/// `Gone`).
-fn after_handle(look: Presence, _ended: impl FnOnce() -> bool) -> Presence {
-    look
+/// `Gone`). The process table cannot see an end on Windows while any handle to the process is open (Microsoft Learn, "Terminating a
+/// process"), so a listed or unreadable process whose handle is signaled is gone. `ended` answers `true` only for a signaled
+/// handle, another holder or "no such pid", never for a failed read, so `Unknown` never becomes `Gone` by a refused open.
+fn after_handle(look: Presence, ended: impl FnOnce() -> bool) -> Presence {
+    if look != Presence::Gone && ended() {
+        Presence::Gone
+    } else {
+        look
+    }
+}
+
+/// Whether `id` has ended by its own handle (`near`: the start compared with the clock's slack). Windows only: elsewhere the process
+/// table says it (a zombie is `Gone`), so this is `false`.
+fn ended_by_handle(id: ProcessId, near: bool) -> bool {
+    #[cfg(windows)]
+    {
+        if near {
+            crate::sys::has_ended_by_handle_near(id)
+        } else {
+            crate::sys::has_ended_by_handle(id)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (id, near);
+        false
+    }
 }
 
 impl ProcessId {
     /// The three-valued [`ProcessId::confirmed_running`]: `Unknown` when the process table or the holder's start time cannot be read.
+    /// On Windows a process that ended while any handle to it is open (still listed, still openable) is `Gone` too, by its own
+    /// handle; one that cannot be opened (access denied) is never `Gone` by that, only by the table.
     pub fn presence(self) -> Presence {
-        self.presence_given(
-            crate::tree::presence(self.pid),
-            crate::sys::start_time(self.pid),
+        after_handle(
+            self.presence_given(
+                crate::tree::presence(self.pid),
+                crate::sys::start_time(self.pid),
+            ),
+            || ended_by_handle(self, false),
         )
     }
 
@@ -177,9 +206,12 @@ impl ProcessId {
     /// pid's holder started within the clock's slack of this start. For decisions that err towards "still there"
     /// ([`ProcessId::may_be_alive`]); never for a kill.
     pub fn presence_near(self) -> Presence {
-        self.presence_near_given(
-            crate::tree::presence(self.pid),
-            crate::sys::start_time(self.pid),
+        after_handle(
+            self.presence_near_given(
+                crate::tree::presence(self.pid),
+                crate::sys::start_time(self.pid),
+            ),
+            || ended_by_handle(self, true),
         )
     }
 

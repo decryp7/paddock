@@ -333,15 +333,22 @@ fn info_of(table: &paddock_proc::Table, pid: u32, pgid: Option<u32>, cpu_time_ms
 }
 
 /// Whether a process of the runner binary with this command line is a runner: its `daemon` subcommand (the arguments
-/// [`pitcrew_core::layout::daemon_args`] gives), or a command line that could not be read (unknown counts as a runner).
+/// [`pitcrew_core::layout::daemon_args`] gives), or a command line that could not be read (unknown counts as a runner;
+/// [`counts_as_runner`] adds the one exception, a process that has ended).
 fn is_runner_daemon(cmd: &[String]) -> bool {
     cmd.is_empty() || cmd.iter().skip(1).any(|a| a == "daemon")
 }
 
-/// Whether a candidate with this command line (empty when it could not be read) is a runner; `look` is the candidate's presence,
-/// asked only when the command line could not be read.
-fn counts_as_runner(cmd: &[String], _look: impl FnOnce() -> paddock_proc::Presence) -> bool {
-    is_runner_daemon(cmd)
+/// Whether a candidate with this command line (empty when it could not be read) is a runner. A command line that was read decides
+/// by its `daemon` subcommand. One that could not be read counts as a runner unless the candidate has ended (`look`, asked only
+/// then): a second copy is never started on a failed read, but a process that ended since the listing and is only still listed
+/// (Windows, while any handle to it is open) has no command line and runs nothing. An unreadable look (`Unknown`) is not an end.
+fn counts_as_runner(cmd: &[String], look: impl FnOnce() -> paddock_proc::Presence) -> bool {
+    if cmd.is_empty() {
+        look() != paddock_proc::Presence::Gone
+    } else {
+        is_runner_daemon(cmd)
+    }
 }
 
 /// Whether one of the `listed` processes (pid and name, from the listing `table` was made of) is a child of `pid` through a
