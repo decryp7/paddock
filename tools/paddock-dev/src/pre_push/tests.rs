@@ -3852,6 +3852,35 @@ fn the_moved_paths_row_runs_only_when_the_push_moves_or_deletes_a_file() {
     assert!(super::gates::ROW_SET.contains(&"moved-paths"));
 }
 
+/// The merged-revert-intake row (user decision 224) reads every pushed range in one process, and a push with no commit of its own skips
+/// it with the reason (never a silent pass).
+#[test]
+fn the_merged_revert_intake_row_reads_every_pushed_range_and_skips_without_one() {
+    let two = Change {
+        ranges: vec!["a..b".into(), "c..d".into()],
+        ..change(&["docs/x.md"])
+    };
+    let planned = plan_gates(&plan(), &two, &facts());
+    let row = run_gates(&planned)
+        .into_iter()
+        .find(|g| g.id == "merged-revert-intake")
+        .unwrap_or_else(|| panic!("{:?}", ids(&planned)));
+    assert_eq!(row.args, ["merge", "intake-reverts", "--range", "a..b", "--range", "c..d"]);
+    let none = Change {
+        ranges: vec![],
+        ..change(&["docs/x.md"])
+    };
+    let planned = plan_gates(&plan(), &none, &facts());
+    assert!(
+        planned
+            .iter()
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "merged-revert-intake" && reason.contains("no commit of its own"))),
+        "{:?}",
+        ids(&planned)
+    );
+    assert!(super::gates::ROW_SET.contains(&"merged-revert-intake"));
+}
+
 /// The contracts line of the conformance `tests` phase compiles paddock-dev's tests, so the row hands the executor the build folder
 /// (as configuration, through `PADDOCK_GATE_TARGET_DIR`, never a CARGO_* variable) and runs through heavy (ER-24).
 #[test]

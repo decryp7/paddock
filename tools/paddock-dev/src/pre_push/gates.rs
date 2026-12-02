@@ -217,6 +217,7 @@ pub const ROW_SET: &[&str] = &[
     "job-model",
     "locks-guard",
     "member-audits",
+    "merged-revert-intake",
     "moved-paths",
     "pitwall-deny",
     "pitwall-scripts",
@@ -537,6 +538,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     }
     out.push(locks_guard(change, facts));
     out.push(moved_paths(change, facts));
+    out.push(merged_revert_intake(change, facts));
     // C100 (ADR 0060) on every push, like the conformance row (ER-41; ER-42: a hand list of its inputs missed apps/*/paddock.ci.json,
     // so that is not kept). Checks landed unwired on 2026-11-12 (four) and 2026-11-17 (C138). `./dev gates check` is CI's own command;
     // 5 to 8 s, in parallel with the conformance tests (docs/benchmarks.md, "C100 in the push gate"). It blocks from its first run:
@@ -1002,6 +1004,38 @@ fn moved_paths(change: &Change, facts: &Facts) -> Planned {
                 &[],
                 0,
                 "a path register still names a file this push renamed or deleted: the warning names the register line and `moved to <new path>` or `deleted`; edit that line (C183, docs/gates.toml)".into(),
+            )
+        },
+    )
+}
+
+/// The merged-revert-intake row (user decision 224, 2026-12-02; ER-21, train au): a merge in the pushed range that brings in a revert of
+/// a merge its own branch held took that work out (a branch merged two fixes, then main, which had reverted them). One `::warning::` per
+/// lost merge, from the reader the train merge check uses (`./dev merge intake-reverts`, one process for every pushed range). Whatever
+/// changed (ER-41): the class comes from history, not from files. Report-only until its first green run on the real tree is recorded
+/// (`merged_intake::REVIEW_BY`, review 2026-12-16): the command exits 0, so this row passes.
+fn merged_revert_intake(change: &Change, facts: &Facts) -> Planned {
+    if change.ranges.is_empty() {
+        return Planned::Skip {
+            id: "merged-revert-intake".into(),
+            reason: "no commit of its own since the base, so no merge to read".into(),
+        };
+    }
+    let mut args = strs(&["merge", "intake-reverts"]);
+    for r in &change.ranges {
+        args.extend(["--range".to_string(), r.clone()]);
+    }
+    dev_run(
+        facts,
+        Gate {
+            args,
+            ..gate(
+                "merged-revert-intake".into(),
+                "",
+                "",
+                &[],
+                0,
+                "read the warning it printed: a merge of this push brought in a revert of work this branch had merged; re-merge that branch or `git revert` the revert after the merge".into(),
             )
         },
     )
