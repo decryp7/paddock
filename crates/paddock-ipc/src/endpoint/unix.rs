@@ -28,6 +28,9 @@ pub(super) struct Listener {
     /// A file descriptor held in reserve: when the process has none left, it is given up for one accept, so a waiting
     /// client can be told why it is turned away ([`Listener::accept_on_spare`]) instead of waiting in the queue.
     spare: Option<std::fs::File>,
+    /// The held lock beside a fixed endpoint's socket (`<socket>.lock`): the one authority for "a live owner has this
+    /// endpoint" (rule 53). Released after `Drop::drop` has unlinked the socket, so a successor never meets it half removed.
+    _owner: Option<paddock_proc::InstanceLock>,
 }
 
 /// The reserve descriptor: any file that is always there to open.
@@ -42,7 +45,149 @@ pub(super) fn out_of_descriptors(e: &io::Error) -> bool {
 
 enum Cleanup {
     Dir(PathBuf),
-    File(PathBuf),
+    /// The socket file of a fixed endpoint and the identity (device, inode) it was bound with: it is unlinked only while it
+    /// still is that file, never a successor's.
+    File(PathBuf, Option<(u64, u64)>),
+}
+
+/// The device and inode of the file at `path` (not following a symlink).
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
+}
+
+/// How many times a refused connect is tried before the socket is taken for dead, and the pace between tries. On macOS a full
+/// listen queue also answers `ECONNREFUSED` (XNU `unp_connect`: queue length at its limit), so a busy owner that holds no lock reads
+/// as dead on one look; a queue that drains within the tries reads as alive. A queue that stays full for all the tries still reads
+/// as dead: that owner (an older version without a lock) is only caught by the install order (the old service is stopped first).
+const PROBES: u32 = 5;
+const PROBE_TICK: Duration = Duration::from_millis(100);
+
+/// One non-blocking connect to the socket at `path`: the connected descriptor, or what the OS answered.
+#[allow(unsafe_code)]
+fn connect_nonblocking(path: &str) -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: plain libc calls; the descriptor is owned by the `OwnedFd` from the moment it exists (closed on every path), and
+    // `addr` is zeroed, then its path is copied in with the length checked and a terminating NUL left.
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = std::os::fd::OwnedFd::from_raw_fd(fd);
+        if libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut addr: libc::sockaddr_un = std::mem::zeroed();
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        let bytes = path.as_bytes();
+        if bytes.len() >= addr.sun_path.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the socket path is too long",
+            ));
+        }
+        for (d, b) in addr.sun_path.iter_mut().zip(bytes) {
+            *d = *b as libc::c_char;
+        }
+        let rc = libc::connect(
+            fd.as_raw_fd(),
+            (&raw const addr).cast::<libc::sockaddr>(),
+            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        );
+        if rc == 0 {
+            Ok(fd)
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}
+
+/// Whether something listens on the socket at `path`: [`PROBES`] non-blocking connects, `between` run after each refused one (the
+/// product waits [`PROBE_TICK`] there; a test counts the waits), so a stuck owner cannot hold us. Only a socket that is missing, or
+/// refused on every try, says nobody does; any other answer (connected, would block, an error) counts as listening: the probe only
+/// ever refuses.
+fn answers(path: &str, between: &mut dyn FnMut(u32)) -> bool {
+    answers_paced(path, PROBES, between)
+}
+
+/// [`answers`] with the number of tries given (a test drains a full queue in the wait).
+fn answers_paced(path: &str, probes: u32, between: &mut dyn FnMut(u32)) -> bool {
+    for attempt in 0..probes {
+        match connect_nonblocking(path) {
+            Ok(_) => return true,
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return false,
+            Err(e) if e.raw_os_error() == Some(libc::ECONNREFUSED) => {
+                if attempt + 1 < probes {
+                    between(attempt);
+                }
+            }
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+/// The product's look at an endpoint: [`answers`], really waiting [`PROBE_TICK`] after each refused try. The one entry the bind and
+/// the elevated uninstall (`endpoint::endpoint_answers`) both use, so the number of tries and the pace are one definition.
+pub(super) fn endpoint_answers(path: &str) -> bool {
+    endpoint_answers_with(path, &mut std::thread::sleep)
+}
+
+/// [`endpoint_answers`] with the wait given (a test records what is asked of it and does not sleep).
+fn endpoint_answers_with(path: &str, sleep: &mut dyn FnMut(Duration)) -> bool {
+    answers(path, &mut |_| sleep(PROBE_TICK))
+}
+
+/// Takes the owner lock at `lock` (the shared claim of `paddock_proc`, the STRICT one: it never changes a folder): a held lock is
+/// [`OwnerError::Held`], a file system that cannot lock fails closed, every refusal says what to do and names its guard. A loose folder
+/// is refused, not repaired: the folder's mode is evidence a root service judges (what was planted in a loose folder is not trusted),
+/// and a repair first would make that check pass on what it exists to catch.
+pub(super) fn claim_owner(lock: &Path) -> Result<paddock_proc::InstanceLock, super::OwnerError> {
+    owner_from(paddock_proc::InstanceLock::claim_private_strict(lock), lock)
+}
+
+/// What a claim means for an endpoint's owner: the lock, or the refusal that names why.
+fn owner_from(
+    claim: Result<paddock_proc::Claim, paddock_proc::InstanceError>,
+    lock: &Path,
+) -> Result<paddock_proc::InstanceLock, super::OwnerError> {
+    match claim? {
+        paddock_proc::Claim::Acquired(l) => Ok(l),
+        paddock_proc::Claim::Held => Err(super::OwnerError::Held {
+            lock: lock.to_path_buf(),
+        }),
+        paddock_proc::Claim::Unsupported => Err(super::OwnerError::Unsupported {
+            lock: lock.to_path_buf(),
+        }),
+    }
+}
+
+/// What the connect probe refuses with: a live service answers on `path`. A payload of the `io::Error`, so [`untrusted_bind`] can
+/// tell this guard from every other `AddrInUse`.
+#[derive(Debug)]
+struct Answering {
+    path: String,
+}
+
+impl std::fmt::Display for Answering {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is already in use by a running service", self.path)
+    }
+}
+
+impl std::error::Error for Answering {}
+
+/// A bind error of a system endpoint as the caller sees it: the probe's refusal is its own [`Untrusted::AlreadyServed`].
+pub(super) fn untrusted_bind(e: io::Error) -> crate::trust::Untrusted {
+    match e.get_ref().and_then(|i| i.downcast_ref::<Answering>()) {
+        Some(a) => crate::trust::Untrusted::AlreadyServed {
+            path: a.path.clone(),
+        },
+        None => crate::trust::Untrusted::create_failed(e),
+    }
 }
 
 impl Listener {
@@ -76,6 +221,7 @@ impl Listener {
                         name: sock.to_string_lossy().into_owned(),
                         cleanup: Cleanup::Dir(dir),
                         spare: spare(),
+                        _owner: None,
                     });
                 }
                 Err(e) => {
@@ -90,6 +236,27 @@ impl Listener {
     /// A socket at the fixed `path` with the file mode `access.mode` (a service's endpoint). The
     /// parent folder must exist. A stale socket file from a crashed run is replaced; anything else at the path is an error.
     pub(super) fn bind_fixed(path: &str, access: &super::Access) -> io::Result<Listener> {
+        Listener::bind_fixed_owned(path, access, None)
+    }
+
+    /// [`Listener::bind_fixed`] under the owner lock `owner` the caller already holds (a system service claims it before it
+    /// writes anything), else under `<path>.lock`.
+    pub(super) fn bind_fixed_owned(
+        path: &str,
+        access: &super::Access,
+        owner: Option<paddock_proc::InstanceLock>,
+    ) -> io::Result<Listener> {
+        Listener::bind_fixed_owned_with(path, access, owner, &mut std::thread::sleep)
+    }
+
+    /// [`Listener::bind_fixed_owned`] with the wait of the connect probe given (a test records what the bind asks of it, so the
+    /// number of looks is shown through the bind itself, never by the time it takes).
+    fn bind_fixed_owned_with(
+        path: &str,
+        access: &super::Access,
+        owner: Option<paddock_proc::InstanceLock>,
+        sleep: &mut dyn FnMut(Duration),
+    ) -> io::Result<Listener> {
         use std::os::unix::fs::FileTypeExt;
         if path.len() > MAX_SOCKET_PATH {
             return Err(io::Error::new(
@@ -97,8 +264,25 @@ impl Listener {
                 "the socket path is too long",
             ));
         }
+        // Held for the listener's life: only the holder may replace a socket file, so a live owner's endpoint is never taken.
+        let owner = match owner {
+            Some(held) => held,
+            None => claim_owner(Path::new(&format!("{path}.lock")))?,
+        };
         match std::fs::symlink_metadata(path) {
-            Ok(m) if m.file_type().is_socket() => std::fs::remove_file(path)?,
+            Ok(m) if m.file_type().is_socket() => {
+                // An owner that holds no lock (an older version) and still answers keeps its endpoint; the probe only ever
+                // refuses, and a socket refused on every try is stale (see `PROBES`).
+                if endpoint_answers_with(path, sleep) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        Answering {
+                            path: path.to_string(),
+                        },
+                    ));
+                }
+                std::fs::remove_file(path)?;
+            }
             Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -118,8 +302,9 @@ impl Listener {
         Ok(Listener {
             listener,
             name: path.to_string(),
-            cleanup: Cleanup::File(PathBuf::from(path)),
+            cleanup: Cleanup::File(PathBuf::from(path), identity(Path::new(path))),
             spare: spare(),
+            _owner: Some(owner),
         })
     }
 
@@ -194,8 +379,11 @@ impl Drop for Listener {
             Cleanup::Dir(d) => {
                 paddock_proc::cleanup::remove_dir_all_warn(d);
             }
-            Cleanup::File(f) => {
-                paddock_proc::cleanup::remove_file_warn(f);
+            Cleanup::File(f, owned) => {
+                // Only what this server still owns: a displaced server must not remove its successor's socket.
+                if owned.is_some() && identity(f) == *owned {
+                    paddock_proc::cleanup::remove_file_warn(f);
+                }
             }
         }
     }
@@ -483,6 +671,191 @@ fn peer_uid(_: &UnixStream) -> Option<u32> {
 mod tests {
     #[allow(unused_imports)]
     use super::*;
+
+    /// Each answer of a claim is its own `OwnerError`: a file system that cannot lock must not read as "held" or as success (the
+    /// service would run unguarded), and a refusal of a check keeps the check's own guard. A file system that cannot lock is not
+    /// available to a test, so the answers are given.
+    #[test]
+    fn each_answer_of_a_claim_is_its_own_owner_error() {
+        use crate::endpoint::OwnerError;
+        let lock = Path::new("an-invented-lock");
+        assert!(matches!(
+            owner_from(Ok(paddock_proc::Claim::Unsupported), lock),
+            Err(OwnerError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            owner_from(Ok(paddock_proc::Claim::Held), lock),
+            Err(OwnerError::Held { .. })
+        ));
+        let refused = paddock_proc::InstanceError {
+            path: lock.to_path_buf(),
+            source: io::Error::other("x"),
+            guard: paddock_proc::Guard::FolderOwner,
+        };
+        assert!(
+            matches!(owner_from(Err(refused), lock), Err(OwnerError::Refused(r)) if r.guard == paddock_proc::Guard::FolderOwner)
+        );
+    }
+
+    /// The probe looks FIVE times at a refused socket (a busy owner on macOS answers `ECONNREFUSED` while its queue is full), so a busy
+    /// owner is not taken for dead on one look. It runs the product's own entry, `answers`, and counts the waits it makes: four waits
+    /// between five looks. The count is a literal on purpose: a test that compared with `PROBES` would pass for any value of it.
+    #[test]
+    fn the_probe_looks_five_times_at_a_refused_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+        drop(UnixListener::bind(&path).unwrap()); // the file stays, nobody listens: ECONNREFUSED
+        let mut waits = 0;
+        assert!(!answers(&path, &mut |_| waits += 1));
+        assert_eq!(waits, 4, "the probe did not look five times");
+    }
+
+    /// The product's entry (the one the bind and the uninstall call) looks five times and asks for four waits of 100 ms, a literal on
+    /// purpose; a missing socket is dead at once, a listener alive at once, with no wait.
+    #[test]
+    fn the_products_entry_looks_five_times_with_four_waits_of_a_tick() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+        let mut asked = Vec::new();
+        assert!(
+            !endpoint_answers_with(&path, &mut |d| asked.push(d)),
+            "a missing socket answered"
+        );
+        assert!(asked.is_empty());
+        let listener = UnixListener::bind(&path).unwrap();
+        assert!(endpoint_answers_with(&path, &mut |d| asked.push(d)));
+        assert!(asked.is_empty());
+        drop(listener); // the file stays, nobody listens: refused on every look
+        assert!(!endpoint_answers_with(&path, &mut |d| asked.push(d)));
+        assert_eq!(
+            asked,
+            vec![Duration::from_millis(100); 4],
+            "the product's pace is not four ticks of 100 ms"
+        );
+    }
+
+    /// The same count through the BIND (the product's call site of the probe): a socket file nobody listens on is looked at five times,
+    /// with four waits of a tick, and replaced; one a listener answers on is looked at once and keeps its owner.
+    #[test]
+    fn the_bind_looks_five_times_at_a_dead_socket_and_once_at_a_live_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+        drop(UnixListener::bind(&path).unwrap());
+        let mut asked = Vec::new();
+        let access = super::super::Access::owner_only();
+        let bound = Listener::bind_fixed_owned_with(&path, &access, None, &mut |d| asked.push(d))
+            .expect("a dead socket was not replaced");
+        assert_eq!(
+            asked,
+            vec![Duration::from_millis(100); 4],
+            "the bind did not look five times, a tick apart"
+        );
+        drop(bound);
+        let _ = std::fs::remove_file(&path);
+        let live = UnixListener::bind(&path).unwrap();
+        let mut again = Vec::new();
+        let refused = Listener::bind_fixed_owned_with(&path, &access, None, &mut |d| again.push(d))
+            .err()
+            .expect("a live socket was replaced");
+        assert_eq!(refused.kind(), io::ErrorKind::AddrInUse);
+        assert!(again.is_empty(), "a live socket was looked at again");
+        drop(live);
+    }
+
+    /// An error that is neither "missing" nor "refused" reads as a live owner, at once: the probe only ever refuses. A missing socket
+    /// is dead at once. (A path below a file gives `ENOTDIR` on every Unix.)
+    #[test]
+    fn any_other_connect_error_reads_as_a_live_owner_and_a_missing_socket_as_dead() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plain");
+        std::fs::write(&file, b"x").unwrap();
+        let mut waits = 0;
+        assert!(answers(&file.join("s.sock").to_string_lossy(), &mut |_| {
+            waits += 1
+        }));
+        assert_eq!(
+            waits, 0,
+            "an error that is not a refusal was looked at again"
+        );
+        assert!(!answers(
+            &dir.path().join("none.sock").to_string_lossy(),
+            &mut |_| waits += 1
+        ));
+        assert_eq!(waits, 0);
+    }
+
+    /// The probe's socket is non-blocking: a connect to an owner whose queue is full must come back, never hang the start (Linux
+    /// blocks a full queue on a blocking socket). Read from the descriptor the connect returns, so it holds on every OS.
+    #[test]
+    #[allow(unsafe_code)]
+    fn the_probe_connects_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+        let _listener = UnixListener::bind(&path).unwrap();
+        let fd = connect_nonblocking(&path).unwrap();
+        // SAFETY: `fd` is an open descriptor owned by this test; F_GETFL only reads its flags.
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        assert!(
+            flags >= 0 && flags & libc::O_NONBLOCK != 0,
+            "the probe's socket is blocking"
+        );
+    }
+
+    /// The tests' listen backlog. Small on purpose: the queue then fills after a handful of clients, far below any descriptor limit
+    /// (the default backlog of 128 needs over 128 clients, and a runner's soft limit of 1024 or a lowered one ran out first, EMFILE).
+    /// listen(2) on Linux and on macOS both define the backlog as the most pending connections the queue may hold, and both let a
+    /// later `listen` replace it; a client past it is turned away (non-blocking: `EAGAIN` on Linux, `ECONNREFUSED` on macOS).
+    const TEST_BACKLOG: libc::c_int = 2;
+    /// A client count no queue of `TEST_BACKLOG` can reach; the fill loop fails with a message at it, never with EMFILE.
+    const FILL_CAP: usize = 32;
+
+    /// A listener whose queue holds only `TEST_BACKLOG` connections: `listen` is called again on the bound socket (both Linux and
+    /// macOS accept that and replace the backlog).
+    #[allow(unsafe_code)]
+    fn small_queue_listener(path: &str) -> UnixListener {
+        let listener = UnixListener::bind(path).unwrap();
+        // SAFETY: the descriptor belongs to `listener`, which is open for the whole call.
+        let rc = unsafe { libc::listen(listener.as_raw_fd(), TEST_BACKLOG) };
+        assert_eq!(rc, 0, "{}", io::Error::last_os_error());
+        listener
+    }
+
+    /// A busy owner with a full listen queue: macOS answers `ECONNREFUSED` for it (XNU `unp_connect`), Linux would block, so the
+    /// probe looks again; a queue that drains within the tries reads as alive, one that never does reads as dead (the hole the
+    /// install order closes, `PROBES`).
+    #[test]
+    fn a_full_listen_queue_that_drains_reads_as_a_live_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock").to_string_lossy().into_owned();
+        let listener = small_queue_listener(&path);
+        listener.set_nonblocking(true).unwrap();
+        // Fill the queue with connections nobody accepts, until the OS turns one away.
+        let mut queued = Vec::new();
+        let refused = loop {
+            match connect_nonblocking(&path) {
+                Ok(fd) => queued.push(fd),
+                Err(e) => break e,
+            }
+            assert!(
+                queued.len() < FILL_CAP,
+                "the queue (backlog {TEST_BACKLOG}) still took {FILL_CAP} clients: no OS refusal to test"
+            );
+        };
+        assert!(
+            matches!(
+                refused.raw_os_error(),
+                Some(libc::ECONNREFUSED | libc::EAGAIN)
+            ),
+            "{refused}"
+        );
+        // Never drained: refused on every try reads as dead (when the OS says ECONNREFUSED; elsewhere as alive).
+        let mut waits = 0;
+        let never = answers_paced(&path, 3, &mut |_| waits += 1);
+        assert_eq!(never, refused.raw_os_error() != Some(libc::ECONNREFUSED));
+        // Drained between two tries (the owner accepts again): alive.
+        let alive = answers_paced(&path, 3, &mut |_| while listener.accept().is_ok() {});
+        assert!(alive, "a busy owner that drained its queue read as dead");
+    }
 
     /// The client's checks of a system server, with this account standing in for root (a test cannot be root).
     #[test]

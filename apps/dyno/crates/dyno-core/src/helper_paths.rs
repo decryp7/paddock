@@ -64,6 +64,9 @@ pub struct HelperPaths {
     pub policy: PathBuf,
     /// The helper's own log (`helper.log`), read back by `LogTail`.
     pub log: PathBuf,
+    /// The owner lock (`helper.lock` in the data folder): held for as long as a helper runs, so a second one is refused before it
+    /// writes anything. `None` on Windows, where the first instance of the pipe is the lock.
+    pub owner_lock: Option<PathBuf>,
     /// The helper's lifecycle file: when it started, served and stopped, and why. World-readable and free of user content, because
     /// `helper.log` is root's (0600) and a standard user's report could not show why a helper is down. macOS: beside the protected
     /// data folder; Linux: in the unit's `LogsDirectory=` (the only place `ProtectSystem=strict` leaves writable and 0755). `None` on
@@ -78,7 +81,21 @@ pub struct HelperPaths {
     pub registration: Option<PathBuf>,
 }
 
+/// The name of the owner lock in the helper's data folder (Unix).
+const OWNER_LOCK_FILE: &str = "helper.lock";
+
 impl HelperPaths {
+    /// The names of the files the helper itself writes in its data folder (the configuration, the audit log, the log and the owner
+    /// lock), each read from the path that names it: the one definition the uninstall removes by, so a file added here is removed
+    /// there (a rotated log or a pending `config.json.new` goes with its name followed by a dot).
+    pub fn own_file_names(&self) -> Vec<String> {
+        [Some(&self.config), Some(&self.audit), Some(&self.log), self.owner_lock.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect()
+    }
+
     /// The paths for `host`. `windows` is read only for Windows.
     pub fn for_host(host: HelperHost, windows: &WindowsRoots) -> HelperPaths {
         let in_dir = |dir: PathBuf| {
@@ -100,6 +117,7 @@ impl HelperPaths {
                     audit,
                     policy: PathBuf::from("/etc/dyno/helper.toml"),
                     log: join_unix(&data_dir, "helper.log"),
+                    owner_lock: Some(join_unix(&data_dir, OWNER_LOCK_FILE)),
                     lifecycle: Some(PathBuf::from("/Library/Application Support/Dyno/helper-lifecycle.log")),
                     endpoint: "/var/run/dyno-helper/helper.sock".into(),
                     endpoint_dir: Some(PathBuf::from("/var/run/dyno-helper")),
@@ -117,6 +135,7 @@ impl HelperPaths {
                     audit,
                     policy: PathBuf::from("/etc/dyno/helper.toml"),
                     log: join_unix(&data_dir, "helper.log"),
+                    owner_lock: Some(join_unix(&data_dir, OWNER_LOCK_FILE)),
                     lifecycle: Some(PathBuf::from("/var/log/dyno-helper/lifecycle.log")),
                     endpoint: "/run/dyno-helper/helper.sock".into(),
                     endpoint_dir: Some(PathBuf::from("/run/dyno-helper")),
@@ -134,6 +153,7 @@ impl HelperPaths {
                     audit,
                     policy: join_windows(&data_dir, "policy.toml"),
                     log: join_windows(&data_dir, "helper.log"),
+                    owner_lock: None,
                     lifecycle: None,
                     endpoint: WINDOWS_PIPE.into(),
                     endpoint_dir: None,
@@ -179,6 +199,23 @@ mod tests {
         assert_eq!(win.endpoint, r"\\.\pipe\net.decryptology.dyno.helper");
         assert!(win.registration.is_none());
         assert_eq!(win.audit, PathBuf::from(r"C:\ProgramData\Dyno\Helper\audit.jsonl"));
+    }
+
+    /// The uninstall removes by this list, so every file the helper keeps in its data folder is in it, taken from the paths (never
+    /// typed twice): the owner lock on the Unix systems, none on Windows (the first pipe instance is the lock there).
+    #[test]
+    fn the_files_the_helper_writes_are_named_once_from_its_paths() {
+        for host in [HelperHost::Macos, HelperHost::Linux] {
+            let p = HelperPaths::for_host(host, &roots());
+            assert_eq!(
+                p.own_file_names(),
+                ["config.json", "audit.jsonl", "helper.log", "helper.lock"],
+                "{host:?}"
+            );
+            assert_eq!(p.owner_lock.as_deref(), Some(p.data_dir.join("helper.lock").as_path()));
+        }
+        let win = HelperPaths::for_host(HelperHost::Windows, &roots());
+        assert!(win.owner_lock.is_none());
     }
 
     #[test]

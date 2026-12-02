@@ -1352,3 +1352,69 @@ fn build_the_actions_cache_of_a_runner_is_reported_previewed_and_trimmed() {
     assert!(matches!(other, Response::Error(ref e) if e.code == ErrorCode::UnknownRunner));
     h.finish();
 }
+
+/// A start that is refused because the endpoint is taken ends before the supervisor exists: the runner it left running is neither
+/// adopted nor stopped, and `state.json` stays as it was. The ORDER (endpoint first) is a type, not this test: the supervisor is
+/// started by a function that takes the bound endpoint (`host::spawn_supervisor`), so the wrong order does not compile (review 3,
+/// finding 9: the test could not see it, the refused start returning before the detached supervisor thread did anything). This test
+/// shows the end state. Unix: an older service that holds no folder lock still answers on the socket (refused by the probe).
+/// Windows: the first instance of the hashed pipe name is held (refused by the pipe guard); that half was NEVER RUN on Windows in this
+/// change, and the name is the hash of an invented folder.
+#[test]
+fn build_a_refused_start_never_touches_a_runner_the_live_service_left_running() {
+    use std::process::Stdio;
+    let h = Harness::build("refused", "mode=ok\n", true, "", None);
+    let data = h.root.join("data");
+    let runner = h.runner_dir.join("bin").join(format!("gitea-runner{EXE}"));
+    let mut live = TestCommand::new(&runner)
+        .args(["daemon", "--config"])
+        .arg(h.runner_dir.join("config.yaml"))
+        .current_dir(&h.runner_dir)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let state = format!(r#"{{"version":1,"runners":{{"refused":{{"wanted":true,"pid":{}}}}}}}"#, live.id());
+    std::fs::write(data.join("state.json"), &state).unwrap();
+    // The older service: listens on the socket and holds no lock (Unix); holds the first pipe instance (Windows).
+    #[cfg(unix)]
+    let old = std::os::unix::net::UnixListener::bind(data.join(pitcrew_service::ipc::SOCKET_FILE)).unwrap();
+    #[cfg(windows)]
+    let old = {
+        let name = pitcrew_service::ipc::pipe_name(&data);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let pipe = rt
+            .block_on(async {
+                // The service's own instance limit: a different one is refused with the same ERROR_ACCESS_DENIED as the first-instance
+                // flag, which would hide a deleted flag.
+                tokio::net::windows::named_pipe::ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .max_instances(pitcrew_service::ipc::MAX_CONNECTIONS + 1)
+                    .create(&name)
+            })
+            .unwrap();
+        (rt, pipe)
+    };
+    let fatal = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = fatal.clone();
+    let refused = pitcrew_service::host::Host::start_at(data.clone(), data.clone(), move |_| {
+        flag.store(true, Ordering::SeqCst);
+    });
+    let guard = match refused {
+        Err(pitcrew_service::error::Error::Refused { guard, .. }) => Some(guard),
+        _ => None,
+    };
+    let still_running = live.try_wait().unwrap().is_none();
+    let saved = std::fs::read_to_string(data.join("state.json")).unwrap();
+    let _ = live.kill();
+    let _ = live.wait();
+    drop(old);
+    let expected = if cfg!(windows) {
+        pitcrew_service::error::Guard::Pipe
+    } else {
+        pitcrew_service::error::Guard::Probe
+    };
+    assert_eq!(guard, Some(expected), "the start was not refused by the endpoint guard");
+    assert!(!fatal.load(Ordering::SeqCst));
+    assert!(still_running, "a refused start stopped the runner the live service left");
+    assert_eq!(saved, state, "a refused start rewrote state.json");
+}

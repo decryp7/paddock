@@ -4,6 +4,16 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-ipc`, `paddock-proc`: the owner lock of a system endpoint (socket review 3, fix/socket-live-owner)
+- BREAKING (before v1, no shim): `endpoint::Listener::bind_system(path, access, owner)` takes the `endpoint::OwnerLock` that
+  `endpoint::claim_owner(lock_file)` returned (on main it took no owner at all); the claim is the STRICT one and never changes a folder:
+  a loose data folder is refused (`Guard::FolderMode`), so a root service's "is it protected?" check still sees what it exists to see.
+- `paddock_proc::InstanceLock::claim_private`/`claim_private_strict` refuse a lock file with a second name (`Guard::FileLinks`) before
+  any chmod, name another account's unreadable file as `Guard::FileOwner`, and give ENOLCK, EROFS, EISDIR and ENXIO a next step.
+- `endpoint::endpoint_answers(path)` (Unix) is the bind's connect probe for a caller that must not remove what a live owner needs: Dyno's
+  elevated `uninstall` looks at the endpoint for every answer of the owner claim but "held", and ends with an error (exit 1) that says
+  what was removed when a helper still runs.
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;
