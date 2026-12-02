@@ -334,6 +334,19 @@ impl Throttle {
         }
     }
 
+    /// The OS start of `pid` as the process table reports it now, for a ticket or marker to store (rule 53).
+    fn start_micros_of(&self, pid: u32) -> Option<u64> {
+        match self.procs.probe(pid) {
+            Presence::Present { start_micros } => start_micros,
+            Presence::Gone => None,
+        }
+    }
+
+    /// Line 2 of this run's own ticket or marker: its OS start, empty when unreadable.
+    fn start_line(&self) -> String {
+        record::start_line(self.start_micros_of(self.pid))
+    }
+
     fn tmp_name(&self, kind: &str) -> PathBuf {
         let n = self.seq.fetch_add(1, Ordering::SeqCst);
         self.cfg.root.join(format!(
@@ -423,7 +436,8 @@ impl Throttle {
             };
             let ep = record::parse_marker_epoch(&bytes).or_else(|| self.mtime(&f));
             let pid = record::marker_pid(suffix);
-            if pid.is_some_and(|p| !is_gone(&*self.procs, p)) {
+            let start = record::parse_marker_start(&bytes);
+            if pid.is_some_and(|p| !is_gone(&*self.procs, p, start)) {
                 out.push((
                     suffix.to_string(),
                     self.now().saturating_sub(ep.unwrap_or(0)),
@@ -431,7 +445,7 @@ impl Throttle {
                 continue;
             }
             let evid = pid.map_or("pid not a number".to_string(), |p| {
-                evidence(&*self.procs, p)
+                evidence(&*self.procs, p, start)
             });
             self.blog(&format!("{who} removed the stale high-priority marker {b}"));
             self.log.warn(
@@ -478,8 +492,12 @@ impl Throttle {
             record::sanitize_name(name)
         ));
         let tmp = self.tmp_name("high.");
-        // The holder started before this call: its record epoch is now.
-        let body = record::format_marker(pid, "ci", self.now());
+        // The holder started before this call: its OS start is read now.
+        let body = record::format_marker(
+            pid,
+            &record::start_line(self.start_micros_of(pid)),
+            self.now(),
+        );
         // conformance: write-atomic — the rename claims a name in the lock protocol (it fails when the name exists); the marker is a few bytes written under this holder's own name
         if self.store.write(&tmp, body.as_bytes()).is_err() || self.store.rename(&tmp, &m).is_err()
         {
@@ -553,9 +571,9 @@ impl Throttle {
                 }
                 name = "?".into();
             } else {
-                if t.pid.is_none_or(|p| is_gone(&*self.procs, p)) {
+                if t.pid.is_none_or(|p| is_gone(&*self.procs, p, t.start)) {
                     let evid = t.pid.map_or("pid not a number".to_string(), |p| {
-                        evidence(&*self.procs, p)
+                        evidence(&*self.procs, p, t.start)
                     });
                     self.blog(&format!(
                         "{who} removed the stale ticket {b} of {} (pid {} is gone)",
@@ -603,7 +621,14 @@ impl Throttle {
                         ("HolderPid", json!(o.pid)),
                         ("HolderStart", json!(o.start_text)),
                         ("RecordEpoch", json!(o.epoch)),
-                        ("Evidence", json!(evidence(&*self.procs, o.pid))),
+                        (
+                            "Evidence",
+                            json!(evidence(
+                                &*self.procs,
+                                o.pid,
+                                record::RecordedStart::Unknown
+                            )),
+                        ),
                     ],
                 )
             }
@@ -627,7 +652,8 @@ impl Throttle {
             };
             let ep = record::parse_marker_epoch(&bytes).or_else(|| self.mtime(&f));
             let pid = record::marker_pid(suffix);
-            if pid.is_some_and(|p| !is_gone(&*self.procs, p)) {
+            let start = record::parse_marker_start(&bytes);
+            if pid.is_some_and(|p| !is_gone(&*self.procs, p, start)) {
                 if pid != Some(self.pid)
                     && self.now().saturating_sub(ep.unwrap_or(0)) < self.cfg.priority_max.as_secs()
                     && found.is_none()
@@ -786,16 +812,16 @@ impl Throttle {
     /// Everyone who waits, as the folder shows it, without changing anything: the live tickets in queue order, the live high-priority
     /// markers and the live drain markers (a dead holder's file is left for the next run that removes stale things).
     pub fn waiters(&self) -> Vec<Waiter> {
-        let live = |pid: Option<u32>| pid.is_some_and(|p| !is_gone(&*self.procs, p));
+        let live = |pid: Option<u32>, start| pid.is_some_and(|p| !is_gone(&*self.procs, p, start));
         let marker_pids = |prefix: &str| -> Vec<(u32, String, String)> {
             self.dir_entries(prefix)
                 .iter()
                 .filter_map(|f| {
                     let b = file_name(f);
                     let suffix = &b[prefix.len()..];
-                    self.store.read_bounded(f).ok()?;
+                    let bytes = self.store.read_bounded(f).ok()?;
                     let pid = record::marker_pid(suffix);
-                    live(pid).then(|| {
+                    live(pid, record::parse_marker_start(&bytes)).then(|| {
                         (
                             pid.unwrap_or(0),
                             suffix
@@ -819,7 +845,7 @@ impl Throttle {
                 continue;
             };
             let t = record::parse_ticket(&bytes);
-            if !live(t.pid) {
+            if !live(t.pid, t.start) {
                 continue;
             }
             let pid = t.pid.unwrap_or(0);
@@ -1015,7 +1041,7 @@ impl<'a> Acquirer<'a> {
                 .store
                 .write(
                     &tmp,
-                    record::format_marker(h.pid, &h.start_text(), h.now()).as_bytes(),
+                    record::format_marker(h.pid, &h.start_line(), h.now()).as_bytes(),
                 )
                 .is_ok()
                 && h.store.rename(&tmp, &m).is_ok();
@@ -1058,7 +1084,7 @@ impl<'a> Acquirer<'a> {
         let tmp = PathBuf::from(format!("{}.tmp", ticket.display()));
         let body = record::format_ticket(
             h.pid,
-            &h.start_text(),
+            &h.start_line(),
             &self.req.name,
             h.now(),
             is_container_command(&self.req.cmdline),
@@ -1197,7 +1223,7 @@ impl<'a> Acquirer<'a> {
                     .store
                     .write(
                         &tmp,
-                        record::format_marker(h.pid, &h.start_text(), h.now()).as_bytes(),
+                        record::format_marker(h.pid, &h.start_line(), h.now()).as_bytes(),
                     )
                     .is_ok()
                     && self.h.store.rename(&tmp, &m).is_ok()

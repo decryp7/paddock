@@ -159,8 +159,8 @@ fn a_ci_job_marker_holds_normal_runs_past_the_push_gates_bound() {
     let n = rig.agent_with(12, cfg);
     rig.procs.run(81, rig.now() - 50);
     ci.h.mark("ci-s1", 81).unwrap();
+    // The job keeps running: the same process, so the same OS start the marker recorded.
     rig.clock.advance(Duration::from_secs(601));
-    rig.procs.run(81, rig.now() - 700);
     let mut acq = Acquirer::new(&n.h, req("N")).unwrap();
     assert_eq!(
         acq.poll(),

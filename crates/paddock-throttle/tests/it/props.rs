@@ -52,8 +52,10 @@ proptest! {
     fn liveness_judgements_never_panic(pid in any::<u32>(), start in any::<u64>()) {
         let procs = paddock_throttle::procs::FakeProcs::new();
         procs.run(pid, start / 1_000_000);
-        prop_assert!(!paddock_throttle::procs::is_gone(&procs, pid), "a live pid is never gone, whatever its start");
-        let _ = paddock_throttle::procs::evidence(&procs, pid);
+        use paddock_throttle::record::RecordedStart::{Older, Unknown};
+        prop_assert!(!paddock_throttle::procs::is_gone(&procs, pid, Unknown), "a live pid without a recorded start is never gone");
+        prop_assert!(!paddock_throttle::procs::is_gone(&procs, pid, Older));
+        let _ = paddock_throttle::procs::evidence(&procs, pid, Unknown);
     }
 
     #[test]

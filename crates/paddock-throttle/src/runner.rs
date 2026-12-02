@@ -59,7 +59,8 @@ pub fn held_by_procs(procs: &dyn crate::procs::Procs, value: Option<&str>) -> Op
     let v = value?.trim();
     let (_, pid) = v.rsplit_once(':')?;
     let pid: u32 = pid.parse().ok()?;
-    (!crate::procs::is_gone(procs, pid)).then(|| v.to_string())
+    (!crate::procs::is_gone(procs, pid, crate::record::RecordedStart::Unknown))
+        .then(|| v.to_string())
 }
 
 /// A run inside the slot an ancestor holds ([`HELD_VAR`]): no ticket, no queue, no load gate; the command runs with the same run

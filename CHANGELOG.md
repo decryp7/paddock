@@ -4,12 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### throttle: a live pid keeps its marker, ticket and drain marker (rule NEW-owned-records, 3; ER-21, ER-51)
-- `paddock_throttle::procs::is_gone(procs, pid)` replaces `pid_alive(procs, pid, record_epoch)`: a high marker, a queue ticket and a drain
-  marker are removed only when their pid is gone. The old rule called a live pid dead when its OS start was more than 2 s after the record's
-  wall-clock epoch, so a clock step removed a live waiter's priority, queue place or drain. `evidence(procs, pid)` lost its epoch
-  argument and `START_SLACK_SECS` is gone. A pid handed on to a long-lived process now keeps its ticket until that process ends;
-  a high marker still stops counting at `priority_max`.
+### throttle: a ticket, marker or drain marker names its writer by OS start (rule 53, NEW-owned-records 3; ER-21, ER-51)
+- A queue ticket, a high marker and a drain marker store the writer's OS start time (microseconds, from the process table) in line 2
+  (was a formatted UTC text); `mark` stores the start of the pid it announces. `paddock_throttle::procs::is_gone(procs, pid, recorded)`
+  replaces `pid_alive(procs, pid, record_epoch)`: a record is removed when its pid is gone or the pid now has another OS start
+  (`paddock_proc::StartTime::is_near`), never by comparing a start with the record's wall-clock epoch. A clock step used to remove a
+  live waiter's priority, queue place or drain; a pid handed on to another process still loses its record. A live pid whose start is
+  unreadable, and a record with no start or in the older text form, keep while the pid lives. `evidence` takes the recorded start;
+  `START_SLACK_SECS` is gone; `record::RecordedStart` is new.
 
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
