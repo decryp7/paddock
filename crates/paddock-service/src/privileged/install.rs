@@ -505,7 +505,8 @@ impl<'a> Installer<'a> {
             waited += self.waits.poll;
         }
         // The entry being gone is not the process being gone: wait for that process itself, by identity, before anything
-        // is removed (Windows cannot delete a program a process still holds).
+        // is removed (Windows cannot delete a program a process still runs; an ended process whose handle someone keeps does not lock it,
+        // paddock-proc identity tests, `the_program_of_an_ended_process_whose_handle_is_kept_can_be_deleted`).
         if let Some(process) = running.filter(|_| !self.running_here) {
             let mut waited = Duration::ZERO;
             loop {

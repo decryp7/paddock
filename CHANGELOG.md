@@ -4,6 +4,17 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-proc` (Windows): a process that ended while a handle to it is open is `Gone` (ER-21; nightly 9578)
+- `ProcessId::presence`, `presence_near` and so `has_ended`, `confirmed_running` and `may_be_alive` ask the process's own handle when the table
+  does not say `Gone`: a signaled handle, another holder or "no such pid" is `Gone`; a process that cannot be opened (access denied) stays as the
+  table says, never `Gone`. Windows keeps an ended process listed while any handle to it is open (Microsoft Learn, "Terminating a process"), so
+  `has_ended_by_handle` is no longer only the test wait's (statewait). The bare-pid `presence(pid)` and `recorded_presence` are unchanged.
+- Pitcrew: `Probe::running_runner` drops a candidate whose command line could not be read only when it has ended (asked after the read), and the
+  refusal of a launch says pid, parent, whether the command line was read and whether the process had ended.
+- The refusal rule of the handle open is one pure function (`ended_when_open_fails`: only "no such pid" is an end, access denied never) with a
+  test on every OS, and the Windows tests print `MEASURED access-denied` and `MEASURED image-lock` (an ended process whose handle is kept does
+  not lock its program: measured on Windows, so the install's stop may wait for `has_ended`).
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;

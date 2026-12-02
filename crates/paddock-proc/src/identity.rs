@@ -145,12 +145,59 @@ fn ended_by(look: Presence) -> bool {
     look == Presence::Gone
 }
 
+/// A look once the process's own handle has been asked whether it ended (`ended` is only called when the look is not already
+/// `Gone`). The process table cannot see an end on Windows while any handle to the process is open (Microsoft Learn, "Terminating a
+/// process"), so a listed or unreadable process whose handle is signaled is gone. `ended` answers `true` only for a signaled
+/// handle, another holder or "no such pid", never for a failed read, so `Unknown` never becomes `Gone` by a refused open.
+fn after_handle(look: Presence, ended: impl FnOnce() -> bool) -> Presence {
+    if look != Presence::Gone && ended() {
+        Presence::Gone
+    } else {
+        look
+    }
+}
+
+/// `ERROR_INVALID_PARAMETER`: what `OpenProcess` sets for a pid that names no process (Microsoft Learn, "OpenProcess function").
+#[cfg_attr(not(windows), allow(dead_code))] // read by the Windows reader and by the tests on every OS
+const ERROR_INVALID_PARAMETER: u32 = 87;
+
+/// Whether a failed `OpenProcess` (`err` is `GetLastError`) means the process is gone. Only "no such pid" does; every other refusal
+/// (`ERROR_ACCESS_DENIED`: a protected process, another account's) says nothing about the process, so it is never `Gone`. The one rule
+/// behind [`ProcessId::presence`]'s handle look, pure so every OS tests it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn ended_when_open_fails(err: u32) -> bool {
+    err == ERROR_INVALID_PARAMETER
+}
+
+/// Whether `id` has ended by its own handle (`near`: the start compared with the clock's slack). Windows only: elsewhere the process
+/// table says it (a zombie is `Gone`), so this is `false`.
+fn ended_by_handle(id: ProcessId, near: bool) -> bool {
+    #[cfg(windows)]
+    {
+        if near {
+            crate::sys::has_ended_by_handle_near(id)
+        } else {
+            crate::sys::has_ended_by_handle(id)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (id, near);
+        false
+    }
+}
+
 impl ProcessId {
     /// The three-valued [`ProcessId::confirmed_running`]: `Unknown` when the process table or the holder's start time cannot be read.
+    /// On Windows a process that ended while any handle to it is open (still listed, still openable) is `Gone` too, by its own
+    /// handle; one that cannot be opened (access denied) is never `Gone` by that, only by the table.
     pub fn presence(self) -> Presence {
-        self.presence_given(
-            crate::tree::presence(self.pid),
-            crate::sys::start_time(self.pid),
+        after_handle(
+            self.presence_given(
+                crate::tree::presence(self.pid),
+                crate::sys::start_time(self.pid),
+            ),
+            || ended_by_handle(self, false),
         )
     }
 
@@ -171,9 +218,12 @@ impl ProcessId {
     /// pid's holder started within the clock's slack of this start. For decisions that err towards "still there"
     /// ([`ProcessId::may_be_alive`]); never for a kill.
     pub fn presence_near(self) -> Presence {
-        self.presence_near_given(
-            crate::tree::presence(self.pid),
-            crate::sys::start_time(self.pid),
+        after_handle(
+            self.presence_near_given(
+                crate::tree::presence(self.pid),
+                crate::sys::start_time(self.pid),
+            ),
+            || ended_by_handle(self, true),
         )
     }
 
@@ -406,6 +456,141 @@ mod tests {
             None,
             "nobody holds it"
         );
+    }
+
+    #[test]
+    fn a_look_is_gone_when_the_process_handle_says_it_ended() {
+        use crate::tree::Presence::{Gone, Running, Unknown};
+        assert_eq!(
+            after_handle(Running, || true),
+            Gone,
+            "listed, but its handle is signaled"
+        );
+        assert_eq!(
+            after_handle(Unknown, || true),
+            Gone,
+            "the table could not say, the handle can"
+        );
+        assert_eq!(after_handle(Running, || false), Running);
+        assert_eq!(
+            after_handle(Unknown, || false),
+            Unknown,
+            "a handle that cannot answer never turns an unknown look into gone"
+        );
+        assert_eq!(
+            after_handle(Gone, || panic!("a look that is already gone asks nothing")),
+            Gone
+        );
+    }
+
+    #[test]
+    fn only_no_such_pid_is_an_end_when_the_open_fails() {
+        assert!(ended_when_open_fails(ERROR_INVALID_PARAMETER));
+        assert!(
+            !ended_when_open_fails(5),
+            "ERROR_ACCESS_DENIED says nothing about the process"
+        );
+        assert!(!ended_when_open_fails(0));
+        assert!(!ended_when_open_fails(6), "ERROR_INVALID_HANDLE");
+        assert!(!ended_when_open_fails(32), "ERROR_SHARING_VIOLATION");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_error_codes_are_windows_own() {
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER as WIN};
+        assert_eq!(WIN, ERROR_INVALID_PARAMETER);
+        assert!(!ended_when_open_fails(ERROR_ACCESS_DENIED));
+    }
+
+    /// A terminated Windows process stays in the table, and opens, while any handle to it is open (Microsoft Learn, "Terminating a
+    /// process"); the `Child` of its parent is one. The look must still say it is gone (Pitcrew's runner look, nightly 9578).
+    #[cfg(windows)]
+    #[test]
+    fn a_child_ended_while_its_handle_is_kept_is_gone() {
+        use crate::testchild::{Mode, child};
+        use paddock_testkit::wait::{HANG_GUARD, poll_until_within};
+        let c = crate::Supervised::spawn(child(Mode::Sleep)).unwrap();
+        let id = ProcessId::of(c.id().unwrap()).unwrap();
+        assert!(
+            !id.has_ended() && id.presence() != Presence::Gone,
+            "the probe sees a live child as not ended"
+        );
+        crate::kill_tree(id);
+        // Not waited for and not dropped: `c` keeps the process object listed.
+        assert!(
+            poll_until_within(HANG_GUARD, || crate::sys::has_ended_by_handle(id)),
+            "the handle is signaled"
+        );
+        assert_eq!(id.presence(), Presence::Gone);
+        assert_eq!(id.presence_near(), Presence::Gone);
+        assert!(id.has_ended() && !id.confirmed_running() && !id.may_be_alive());
+        drop(c);
+    }
+
+    /// A process that cannot be opened is not ended: only a signaled handle, another holder or "no such pid" is. The precondition is
+    /// asserted, not assumed: the System process (pid 4) must refuse the open with `ERROR_ACCESS_DENIED`; when this machine opens it,
+    /// the test prints `NOT MEASURED` and measures nothing (ER-33). The identity is made up (`new`), so the refusal branch is the only
+    /// thing that can answer.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_that_cannot_be_opened_is_never_gone_by_its_handle() {
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        let Some(err) = crate::sys::open_error(4) else {
+            eprintln!(
+                "NOT MEASURED: the System process (pid 4) opened for SYNCHRONIZE here; the refusal branch did not run"
+            );
+            return;
+        };
+        if err != ERROR_ACCESS_DENIED {
+            eprintln!("NOT MEASURED: opening pid 4 failed with {err}, not ERROR_ACCESS_DENIED");
+            return;
+        }
+        let id = ProcessId::new(4, crate::StartTime::from_micros(1));
+        assert!(
+            !crate::sys::has_ended_by_handle(id),
+            "access denied is not an end"
+        );
+        assert!(!crate::sys::has_ended_by_handle_near(id));
+        eprintln!(
+            "MEASURED access-denied: pid 4 refused the open with ERROR_ACCESS_DENIED ({err}); not ended by handle, near or exact"
+        );
+    }
+
+    /// What Windows does with the program file of a process that ended while a handle to it is kept: it can be deleted. Only a running
+    /// image locks its file; at exit the image section is unmapped, and the process object that a kept handle holds does not pin it.
+    /// Measured: ci.yml trial 9618, job 57730: `MEASURED image-lock: ... gave Ok(())`. Microsoft Learn ("Terminating a process") says
+    /// only that the process object lives until the last handle closes; the file claim rests on that measurement, and this test pins it
+    /// (so an install's stop may wait for `has_ended` alone). A copy of the test binary in a temp folder; nothing else is touched.
+    #[cfg(windows)]
+    #[test]
+    fn the_program_of_an_ended_process_whose_handle_is_kept_can_be_deleted() {
+        use crate::testchild::{Mode, child_of};
+        use paddock_testkit::wait::{HANG_GUARD, poll_until_within};
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("paddock-proc-image-probe.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let c = crate::Supervised::spawn(child_of(&exe, Mode::Sleep)).unwrap();
+        let id = ProcessId::of(c.id().unwrap()).unwrap();
+        assert!(
+            std::fs::remove_file(&exe).is_err(),
+            "precondition: a running image locks its file"
+        );
+        crate::kill_tree(id);
+        assert!(
+            poll_until_within(HANG_GUARD, || id.has_ended()),
+            "ended while the child is kept"
+        );
+        // Not waited for and not dropped: `c` still holds the process object.
+        let deleted = std::fs::remove_file(&exe);
+        eprintln!(
+            "MEASURED image-lock: deleting the program of an ended, still-held process gave {deleted:?}"
+        );
+        assert!(
+            deleted.is_ok(),
+            "an ended process's kept handle does not lock its program: {deleted:?}"
+        );
+        drop(c);
     }
 
     #[test]
