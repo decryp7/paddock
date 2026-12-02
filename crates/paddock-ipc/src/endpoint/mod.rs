@@ -145,6 +145,21 @@ pub fn endpoint_answers(path: &Path) -> bool {
     sys::endpoint_answers(&path.to_string_lossy())
 }
 
+/// The facts of the client of a connected pipe server handle (its account, whether it administers the machine), read from the OS the
+/// way [`PeerSource::raw_peer`] does for a [`Stream`], for a service that holds its pipe handles itself (Pitcrew's per-account cap,
+/// pipe-owner design WP-3). The OS identifies a client that has connected; call it after the first read when in doubt, and without
+/// an `.await` between the call's start and its return (it impersonates the client and reverts inside).
+///
+/// # Errors
+/// The OS refused to identify the client ([`PeerError`]).
+#[cfg(windows)]
+pub fn peer_of_pipe_handle(
+    handle: std::os::windows::io::BorrowedHandle<'_>,
+) -> Result<RawPeer, PeerError> {
+    use std::os::windows::io::AsRawHandle;
+    windows_peer::raw_peer(handle.as_raw_handle())
+}
+
 /// Who may open an endpoint: the file mode of a Unix socket, the access list (SDDL) of a Windows pipe. Each OS reads its
 /// own half.
 #[derive(Debug, Clone, PartialEq, Eq)]

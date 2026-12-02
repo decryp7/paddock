@@ -136,7 +136,7 @@ mod windows {
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
-        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
     };
     use windows_sys::Win32::System::Pipes::{
         CreateNamedPipeW, GetNamedPipeHandleStateW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
@@ -326,6 +326,37 @@ mod windows {
             drop(client);
         }
         let _taken = raw_create(&name, true).expect("with no handle left the name is free");
+    }
+
+    /// T7: the account of a client of a pipe handle the service owns itself (tokio's, not `Listener`'s) is read from the handle: a
+    /// client that opened at identification level (as the app does) is told, with a SID. Pitcrew's cap per account uses this.
+    #[test]
+    fn t7_the_account_of_a_connected_client_is_read_from_the_pipe_handle() {
+        let name = fresh_name("t7");
+        let pipe = PipeName::claim(&name, &Access::owner_only()).expect("claim");
+        let server = pipe.next().expect("next");
+        let client = open_client(&name).expect("client");
+        // The OS identifies a client that has sent something; one byte makes sure.
+        let mut written = 0u32;
+        // SAFETY: a valid synchronous client handle and a one-byte buffer that outlives the call.
+        let ok = unsafe {
+            WriteFile(
+                client.as_raw_handle(),
+                [1u8].as_ptr(),
+                1,
+                &mut written,
+                null_mut(),
+            )
+        };
+        assert_ne!(ok, 0, "the client's write failed");
+        let peer = paddock_ipc::endpoint::peer_of_pipe_handle(server.as_handle())
+            .expect("the client's account");
+        assert!(
+            matches!(&peer.account, paddock_ipc::AccountId::Sid(s) if s.starts_with("S-1-")),
+            "{:?}",
+            peer.account
+        );
+        drop(client);
     }
 
     /// T5 (fact 7, on today's `Listener`): a client that opens and closes before `accept` must not stop the listener from
