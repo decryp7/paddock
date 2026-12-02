@@ -4877,6 +4877,18 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Why the push did not run these tests.** A change to `dev` alone plans `packages: {}`, and the push gate skipped fmt, Clippy and the tests as "reaches no workspace"; docs/repo-graph.toml has no `[[input]]` whose files name `/dev` and reach `project:paddock-dev`, although wrapper.rs:55 and dev_toolchain_lock.rs read it (the fix is on another branch).
 - **Rule.** A lock's judge of "gone" needs a probe that has shown it can see (ER-33), and a shell fallback is tested under the shell that exits (dash).
 
+## `prune_instances` read a live pid with a moved start time as a reused pid (2026-12-02, fix/prune-instances-live-pid, ER-11, ER-21, ER-44)
+
+- **What happened.** A marker in `instances/<pid>/` records the start time of its process, and `prune_instances` removed the folder when the process now
+  holding the pid started more than one second away from it. A start that moves (a stepped Linux clock is the suspected cause; the test injects the process table, so it shows
+  the loss, not its rate) made a running instance lose its folder. The test `a_start_time_that_moved_keeps_a_live_instance` failed on the code at `c1951dbba` in both copies (the crate and
+  Debrief's, rule 55) before the change.
+- **Cause.** The folder is disposable, but the judgement used a second fact (the start time) that can disagree with the first (the pid is alive); a sweep
+  that deletes must be wrong only towards keeping.
+- **Fix.** Only a pid seen `Gone` (or this process's own pid) loses its folder; the start time is no longer read for this. A reused pid keeps a small
+  folder until it is free. `previous_run` keeps the start comparison: a marker is information and nobody deletes by it.
+- **Rule.** A sweep that deletes judges by "seen gone" alone; an unreadable look keeps (rule 53).
+
 ## Tool-cache holds of killed runs piled up: a hold ends by its run's identity, not by age (ER-51, 2026-11-30)
 `~/.paddock-dev/held` had 588 hard links back to 2026-11-25 (511 `paddock-dev-*`, 42 `throttle-*`, 35 of the retired `heavy-*` name), so
 `./dev`'s prune kept every tool past the five newest (1.7 GB) and printed one line per kept tool (176 on one `./dev setup`). Cause: a hold
