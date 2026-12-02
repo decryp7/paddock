@@ -42,7 +42,7 @@ fn write(rig: &Rig, kind: Kind, pid: u32, start_line: &str, epoch: u64) -> PathB
 }
 
 /// Whether the judge still counts the record of `kind` (and left its file), asked through the public sweep of that kind.
-fn counted(rig: &Rig, kind: Kind, file: &PathBuf) -> bool {
+fn counted(rig: &Rig, kind: Kind, file: &std::path::Path) -> bool {
     let n = rig.agent(12);
     let counts = match kind {
         Kind::High => n.h.live_high_markers("N").len() == 1,
