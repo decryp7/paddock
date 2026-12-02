@@ -1179,7 +1179,12 @@ fn kept_facts(fx: &Fx) -> Vec<String> {
         ),
         format!("facts: marker {}", stable.join(".git/paddock-kept-clone").exists()),
         // What the Linux legs' full checkout has and a job reads (`git merge-base HEAD origin/main`): `none` when git cannot say.
-        format!("facts: merge-base with origin/main {}", Some(q(&["merge-base", "HEAD", "origin/main"]).trim().to_string()).filter(|m| !m.is_empty()).unwrap_or("none".into())),
+        format!(
+            "facts: merge-base with origin/main {}",
+            Some(q(&["merge-base", "HEAD", "origin/main"]).trim().to_string())
+                .filter(|m| !m.is_empty())
+                .unwrap_or("none".into())
+        ),
         format!("facts: remote {}", q(&["config", "remote.origin.url"]).trim()),
     ]
 }
