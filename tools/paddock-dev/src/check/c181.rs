@@ -204,10 +204,10 @@ fn makes_guard(e: &syn::Expr) -> bool {
 impl<'ast> Visit<'ast> for GuardNames {
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         let n = m.method.to_string();
-        if n.starts_with("try_lock") || n.starts_with("lock") {
-            if let Some(x) = ident_of(&m.receiver) {
-                self.0.insert(x);
-            }
+        if (n.starts_with("try_lock") || n.starts_with("lock"))
+            && let Some(x) = ident_of(&m.receiver)
+        {
+            self.0.insert(x);
         }
         syn::visit::visit_expr_method_call(self, m);
     }
