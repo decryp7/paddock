@@ -604,7 +604,7 @@ jobs:
       # The binary, not the Docker-based action: no image to pull on every run. Every workspace crate, not just
       # the root package.
       - name: Licences, advisories and sources
-        run: cargo deny --all-features --workspace check
+        run: cargo deny --all-features --workspace check ${PADDOCK_DEV:+$("$PADDOCK_DEV" ci deny-flags)}
 
       - name: Third-party notices are up to date
         run: |

@@ -19,7 +19,7 @@
   ],
   "deny": [
     "cd crates",
-    "cargo deny check"
+    "cargo deny check ${PADDOCK_DEV:+$(\"$PADDOCK_DEV\" ci deny-flags)}"
   ],
   "graph": {
     "smoke": {

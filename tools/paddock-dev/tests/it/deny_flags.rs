@@ -1,0 +1,116 @@
+//! Every `cargo deny` step that can run on a branch, a trial or a train takes its yanked-crate policy from `dev ci deny-flags`
+//! (`paddock_dev::deny_policy`, user decision 227, 2026-12-03). The deny.toml files keep `yanked = "deny"`: a step that skips the flags
+//! stays strict, so a missing flag shows as a red branch, and a loosened deny.toml shows here (ER-33).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use paddock_dev::deny_policy::{RunKind, flags};
+use std::path::{Path, PathBuf};
+
+/// The expression every branch-capable step appends: nothing without the tool (strict), the tool's flags with it.
+const EXPRESSION: &str = "${PADDOCK_DEV:+$(\"$PADDOCK_DEV\" ci deny-flags)}";
+
+/// Workflows that run only on a release or tag, where a yanked crate must stay an error, and so keep the plain command.
+const RELEASE_ONLY: &[(&str, &str)] = &[
+    (".gitea/workflows/publish.yml", "publishes the shared packages from a `v*` tag"),
+    (".gitea/workflows/shell-demo-release.yml", "releases the Shell demo from its tag"),
+    (
+        ".gitea/workflows/workbench-demo-release.yml",
+        "releases the Workbench demo from its tag",
+    ),
+];
+
+fn root() -> PathBuf {
+    crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
+}
+
+/// The `cargo deny ... check` lines of a file's text (comments left out) that lack the expression.
+fn bare_deny_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && l.contains("cargo deny") && l.contains("check"))
+        .filter(|l| !l.contains(EXPRESSION))
+        .map(String::from)
+        .collect()
+}
+
+fn files(dir: &Path, name: Option<&str>, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            files(&p, name, out);
+        } else if match name {
+            Some(n) => p.file_name().is_some_and(|f| f == n),
+            None => p.extension().is_some_and(|x| x == "yml"),
+        } {
+            out.push(p);
+        }
+    }
+}
+
+#[test]
+fn every_branch_capable_deny_step_asks_the_run_kind() {
+    let root = root();
+    let mut all = Vec::new();
+    files(&root.join(".gitea/workflows"), None, &mut all);
+    files(&root.join(".gitea/actions"), Some("action.yml"), &mut all);
+    all.push(root.join("crates/paddock.ci.json"));
+    let mut seen = 0;
+    let mut bare = Vec::new();
+    for f in all {
+        let rel = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        let text = std::fs::read_to_string(&f).unwrap().replace("\\\"", "\"");
+        let release_only = RELEASE_ONLY.iter().any(|(p, _)| *p == rel);
+        seen += text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#') && l.contains("cargo deny") && l.contains("check"))
+            .count();
+        if !release_only {
+            bare.extend(bare_deny_lines(&text).into_iter().map(|l| format!("{rel}: {l}")));
+        }
+    }
+    assert!(seen >= 7, "the scan found {seen} deny steps; it no longer sees them (ER-33)");
+    assert!(
+        bare.is_empty(),
+        "a cargo deny step that can run on a branch lacks `{EXPRESSION}`, so a yanked crate stays an error there: {bare:#?}"
+    );
+}
+
+#[test]
+fn positive_control_the_scan_sees_a_step_without_the_expression() {
+    assert_eq!(bare_deny_lines("run: cargo deny check").len(), 1);
+    assert_eq!(bare_deny_lines(&format!("run: cargo deny check {EXPRESSION}")).len(), 0);
+    assert_eq!(bare_deny_lines("# cargo deny check in a comment").len(), 0);
+}
+
+#[test]
+fn every_release_only_workflow_exists_and_is_not_a_branch_workflow() {
+    for (path, why) in RELEASE_ONLY {
+        let text = std::fs::read_to_string(root().join(path)).unwrap_or_else(|e| panic!("{path} ({why}): {e}"));
+        assert!(
+            text.contains("tags:"),
+            "{path} ({why}) is no longer started by a tag: give its deny step the flags"
+        );
+    }
+}
+
+#[test]
+fn every_deny_toml_keeps_yanked_denied_so_a_strict_run_needs_no_flag() {
+    let mut all = Vec::new();
+    files(&root(), Some("deny.toml"), &mut all);
+    let mut checked = 0;
+    for f in all {
+        let rel = f.strip_prefix(root()).unwrap().to_string_lossy().replace('\\', "/");
+        if rel.starts_with("node_modules/") || rel.contains("/node_modules/") || rel.contains("/target/") {
+            continue;
+        }
+        let t: toml::Table = std::fs::read_to_string(&f).unwrap().parse().unwrap();
+        let yanked = t.get("advisories").and_then(|a| a.get("yanked")).and_then(toml::Value::as_str);
+        assert_eq!(
+            yanked,
+            Some("deny"),
+            "{rel}: `[advisories] yanked` must stay \"deny\" (the strict policy; branches add --warn yanked)"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 10, "found {checked} deny.toml files");
+    assert!(flags(RunKind::Strict).is_empty());
+}

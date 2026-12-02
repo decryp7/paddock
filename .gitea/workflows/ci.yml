@@ -438,7 +438,7 @@ jobs:
       - name: Deny
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
-        run: cargo deny check
+        run: cargo deny check ${PADDOCK_DEV:+$("$PADDOCK_DEV" ci deny-flags)}
 
       # The kept build folder stays within its cap (this job's own folder only, after the builds).
       - uses: ./.gitea/actions/prune-build-folder
@@ -1702,7 +1702,7 @@ jobs:
       - name: heavy tool, deny
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
         working-directory: tools/throttle
-        run: cargo deny check
+        run: cargo deny check ${PADDOCK_DEV:+$("$PADDOCK_DEV" ci deny-flags)}
 
       # The tool builds with a plain Rust toolchain: no GTK -sys crate may reach it through the shared crates (the workspace
       # hack once pulled gtk-sys into paddock-proc on x86_64 Linux, so `cargo install` of heavy needed GTK headers). The

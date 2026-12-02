@@ -68,6 +68,7 @@ pub mod ci_setup_rust;
 pub mod ci_tool;
 mod cli;
 pub mod curl_config;
+pub mod deny_policy;
 pub mod deps_cache;
 pub mod disk;
 pub mod escape;
