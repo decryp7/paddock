@@ -3887,3 +3887,12 @@ waiting for its first event; 25 green runs at this load say nothing about the 1-
   test. The ER-48 rule that fixes it is the layout file read on every host.
 - **After the fix (trial run 9538):** the Windows `crate` and `paddock-dev` jobs set `NEXTEST_TEST_THREADS=5` and `CARGO_BUILD_JOBS=5`, the macOS jobs 3 and 3, and no job prints "fleet layout is not held"; the Windows crate job ran 4534 tests.
 - **Not measured:** a repeat of the 16-thread runs.
+
+## C187 per run (2026-12-02, feat/owned-records-check, rule NEW-owned-records)
+What a run of the owned-records check costs, against the push gate's conformance run. Method: the live test `live_c187_the_real_tree_runs_and_blocks_nothing`
+(`cargo nextest run -E 'test(c187) | test(c181)'`, macOS, a loaded shared machine: one run, wall time, not interleaved, so a guide and not a
+claim, ER-28). Results:
+- C187 over the live tree (tree open, file list, 3933 tracked `.rs` files read, 412 of them parsed with `syn` because they hold one of the five words): 0.72 s.
+- C181, the comparable `syn` check over the same files, in the same run: 0.96 s.
+- Added to a push: one more check in the conformance row, which already reads every `.rs` file for C174 to C181; the text prefilter keeps the parse to 10.5% of the files.
+No other check is removed. It is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 of ADR NEW-owned-records, which no other check sees (PRINCIPLES, one in, one out).

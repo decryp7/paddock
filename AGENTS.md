@@ -172,6 +172,11 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   nextest with the new name). Each workspace's `.config/nextest.toml` gives the class its budget from a measured cold build
   (docs/benchmarks.md, "test build cost class"); `tools/paddock-dev/tests/it/build_cost.rs` checks the places and the overrides.
 - **Git fixtures (rule 102).** A test that needs a git repository builds it once per machine with `paddock_testkit::git_fixture::template` and copies it per test with `copy_tree`; a fixture builder with six or more `git` starts per test is a C174 finding (report-only).
+- **C187 reads the owned-records class (rule NEW-owned-records, user decision 194, 2026-12-01; report-only, review 2026-12-16).** In production Rust, one function
+  that calls `remove_dir_all`, `remove_file` or `safe_remove` and also judges a bare pid or a recorded start (`process`, `is_alive`, `start_time`, `look`, `presence`,
+  `recorded_presence`, a `process_start` field) with no `Gone` anywhere is a finding at the delete, and `create_new(true)` beside a name ending `.lock` or `.take` is a finding
+  at the create (`tools/paddock-dev/src/check/c187.rs`, `./dev conformance --only C187`). It is lexical: a judgement or a lock name made in another function is its documented
+  blind spot, so a finding is a place to read. A site that is right compares with `Gone` in the same function; there are no waivers and no baseline (ER-46).
 - **A reader change adds or updates a replay shape (user decision 96, 2026-11-26).** A change to the CI verdict, reuse, green, fix-items or
   trial readers (`tools/paddock-dev/src/ci_runs/`, `run_scope`) records the real run that shows its shape with
   `./dev ci record-fixture <run>... --name <shape>` and adds or updates its row in `ci_runs/replay.rs`: [docs/testing/ci-replay.md](docs/testing/ci-replay.md).
