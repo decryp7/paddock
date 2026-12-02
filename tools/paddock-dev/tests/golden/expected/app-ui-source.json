@@ -17,7 +17,9 @@
    "ui"
   ]
  },
- "packages": {},
+ "packages": {
+  "apps/x/app/src-tauri": []
+ },
  "cargoOnly": [
   "app:x"
  ],
