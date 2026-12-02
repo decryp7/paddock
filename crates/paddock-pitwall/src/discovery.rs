@@ -82,6 +82,9 @@ pub fn candidate_dirs(vars: &dyn Vars, os: Os) -> Vec<PathBuf> {
     }
 }
 
+/// Why only the pid, never a start time (ADR NEW-owned-records P11, A15): a reused pid keeps a stale discovery file readable, and
+/// the connect to its port then fails and says so; the file's `startedAt` has no declared resolution, so comparing it would turn a
+/// live Pitwall into a "stale" one. A leak of one small file is the cheaper mistake.
 /// Whether process `pid` may exist (any user); pid 0 never does. When the OS process table cannot be read the answer is
 /// "yes": a discovery file is removed only on a proven "gone" (rule 53).
 pub fn pid_alive(pid: u32) -> bool {

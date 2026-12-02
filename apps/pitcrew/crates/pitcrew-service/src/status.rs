@@ -16,12 +16,9 @@ fn connect(_socket_dir: &Path) -> Result<Box<dyn Stream>, Error> {
     };
     #[cfg(windows)]
     {
-        // Identification level: whoever serves the pipe's name cannot act as this user (pitcrew_core::protocol::PIPE_CLIENT_QOS_FLAGS).
-        use std::os::windows::fs::OpenOptionsExt;
         let f = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .security_qos_flags(pitcrew_core::protocol::PIPE_CLIENT_QOS_FLAGS)
             .open(crate::ipc::pipe_name(_socket_dir))
             .map_err(unavailable)?;
         Ok(Box::new(f))

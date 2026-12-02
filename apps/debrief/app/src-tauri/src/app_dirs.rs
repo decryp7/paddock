@@ -105,15 +105,31 @@ pub fn require_data(data: tauri::Result<PathBuf>, feature: &str) -> Result<PathB
 /// The most entries one start-up sweep looks at (a bound, ER-27: the work is logged, never unbounded).
 const MAX_SWEPT: usize = 1000;
 
-/// Removes the entries of `root` that are older than `max_age` (their last change; those whose name does not start with
-/// `prefix` are left alone). At most [`MAX_SWEPT`] entries are looked at. The removal never follows a link. Logs what
-/// was found, removed and kept (`what` names it); returns how many were removed.
-pub fn sweep_old(root: &Path, prefix: Option<&str>, max_age: std::time::Duration, what: &str) -> usize {
-    sweep_old_at(root, prefix, max_age, std::time::SystemTime::now(), what)
+/// Whether the entry with this name must stay whatever its age (its owner may still use it).
+pub type Keep = fn(&str) -> bool;
+
+/// The [`Keep`] of a folder whose entries nobody owns: nothing is kept for an owner, age alone decides (extracted bundles).
+pub fn keep_never(_: &str) -> bool {
+    false
 }
 
-/// [`sweep_old`] with the clock passed in.
-pub fn sweep_old_at(root: &Path, prefix: Option<&str>, max_age: std::time::Duration, now: std::time::SystemTime, what: &str) -> usize {
+/// Removes the entries of `root` that are older than `max_age` (their last change; those whose name does not start with
+/// `prefix` are left alone, and those `keep` says an owner may still use stay whatever their age). At most [`MAX_SWEPT`]
+/// entries are looked at. The removal never follows a link. Logs what was found, removed and kept (`what` names it); returns
+/// how many were removed.
+pub fn sweep_old(root: &Path, prefix: Option<&str>, max_age: std::time::Duration, what: &str, keep: Keep) -> usize {
+    sweep_old_at(root, prefix, max_age, std::time::SystemTime::now(), what, &keep)
+}
+
+/// [`sweep_old`] with the clock and the keep predicate passed in.
+pub fn sweep_old_at(
+    root: &Path,
+    prefix: Option<&str>,
+    max_age: std::time::Duration,
+    now: std::time::SystemTime,
+    what: &str,
+    keep: &dyn Fn(&str) -> bool,
+) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
     };
@@ -123,6 +139,9 @@ pub fn sweep_old_at(root: &Path, prefix: Option<&str>, max_age: std::time::Durat
             continue;
         }
         looked += 1;
+        if keep(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
         let old = meta
@@ -161,6 +180,7 @@ pub fn sweep_in_background(
     prefix: Option<&'static str>,
     max_age: std::time::Duration,
     what: &'static str,
+    keep: Keep,
     main_instance: bool,
 ) -> Option<std::thread::JoinHandle<usize>> {
     if !main_instance {
@@ -172,7 +192,7 @@ pub fn sweep_in_background(
         if !debrief_core::threads::lower_priority() {
             log::info!("The OS did not lower the priority of the {what} sweep; it runs at the normal level");
         }
-        sweep_old(&root, prefix, max_age, what)
+        sweep_old(&root, prefix, max_age, what, keep)
     };
     match std::thread::Builder::new().name(format!("sweep {what}")).spawn(work) {
         Ok(handle) => Some(handle),
@@ -253,11 +273,30 @@ mod tests {
         };
         make("a");
         let day = std::time::Duration::from_secs(24 * 3600);
-        assert!(sweep_in_background(root.path().to_path_buf(), None, 7 * day, "test entries", false).is_none());
+        assert!(sweep_in_background(root.path().to_path_buf(), None, 7 * day, "test entries", keep_never, false).is_none());
         assert!(root.path().join("a").exists(), "a second instance sweeps nothing");
-        let handle = sweep_in_background(root.path().to_path_buf(), None, 7 * day, "test entries", true).expect("main instance");
+        let handle =
+            sweep_in_background(root.path().to_path_buf(), None, 7 * day, "test entries", keep_never, true).expect("main instance");
         assert_eq!(handle.join().unwrap(), 1);
         assert!(!root.path().join("a").exists());
+    }
+
+    /// The keep predicate reaches the removal through the background sweep (review finding 14, M6): an entry it names stays.
+    #[test]
+    fn the_background_sweep_hands_its_keep_to_the_removal() {
+        let root = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
+        for name in ["kept", "gone"] {
+            let p = root.path().join(name);
+            std::fs::create_dir(&p).unwrap();
+            set_folder_mtime(&p, old).unwrap();
+        }
+        let day = std::time::Duration::from_secs(24 * 3600);
+        let handle =
+            sweep_in_background(root.path().to_path_buf(), None, 7 * day, "test entries", |n| n == "kept", true).expect("main instance");
+        assert_eq!(handle.join().unwrap(), 1);
+        assert!(root.path().join("kept").exists(), "the keep predicate was ignored");
+        assert!(!root.path().join("gone").exists());
     }
 
     #[test]
@@ -275,11 +314,11 @@ mod tests {
         make("x-new", now);
         make("other-old", old);
         let day = std::time::Duration::from_secs(24 * 3600);
-        assert_eq!(sweep_old_at(root.path(), Some("x-"), 7 * day, now, "test entries"), 1);
+        assert_eq!(sweep_old_at(root.path(), Some("x-"), 7 * day, now, "test entries", &keep_never), 1);
         assert!(!root.path().join("x-old").exists());
         assert!(root.path().join("x-new").exists(), "recent: kept");
         assert!(root.path().join("other-old").exists(), "another name: untouched");
-        assert_eq!(sweep_old_at(&root.path().join("missing"), None, day, now, "none"), 0);
+        assert_eq!(sweep_old_at(&root.path().join("missing"), None, day, now, "none", &keep_never), 0);
     }
 
     #[test]
