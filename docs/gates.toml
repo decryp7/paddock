@@ -638,7 +638,6 @@ reason = "ER-41, report-only: skipped without SCREENSHOT_DIR (`npm run screensho
 owner = "Dyno 1.1.1"
 since = 2026-11-16
 review_by = 2026-12-16
-approved = "user"
 approved = "coordinator"
 
 [[ignored]]
@@ -1292,3 +1291,4 @@ reason = "ER-41: report-only until its first green run on the real tree, recorde
 owner = "ER-21 class: state removed because its owner looked gone (rule NEW-owned-records; reproduced rows E1 to E3, E5 to E8, E10, E11 of ADR NEW-owned-records, branch feat/owned-records-check)"
 since = 2026-12-02
 review_by = 2026-12-16
+approved = "user"
