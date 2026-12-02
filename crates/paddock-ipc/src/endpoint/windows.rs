@@ -23,29 +23,21 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY,
     ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError,
-    HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+    HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
-    PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+    CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-    WaitNamedPipeW,
+    ConnectNamedPipe, GetNamedPipeClientProcessId, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
 };
 
-const BUFFER: u32 = 64 * 1024;
-
-fn wide(s: &str) -> Vec<u16> {
+pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -149,93 +141,45 @@ fn is_disconnect(e: &io::Error) -> bool {
 }
 
 pub(super) struct Listener {
+    /// The anchor: holds the pipe name for as long as this listener lives, so the name is never free between two clients
+    /// (a squatter cannot create it, and a client that opens and closes cannot take it away).
+    anchor: super::pipe_name::PipeName,
+    /// The instance waiting for the next client. `None` after a failed [`PipeName::next`](super::PipeName::next): asked
+    /// again by the next accept.
     pipe: Option<OwnedHandle>,
-    name: String,
-    /// The access list of every instance.
-    sddl: String,
-}
-
-/// Creates one instance of the pipe `name`. The first instance is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a
-/// squatter that created the name earlier makes it fail; later instances (one per accepted client) rely on the owner-only
-/// DACL: nobody else may add an instance to this pipe.
-fn create_instance(name: &str, first: bool, sddl: &str) -> io::Result<OwnedHandle> {
-    let sddl = wide(sddl);
-    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-    // SAFETY: `sddl` is NUL-terminated and outlives the call; the descriptor is freed below.
-    if unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            null_mut(),
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor,
-        bInheritHandle: 0,
-    };
-    let wname = wide(name);
-    let open_mode = PIPE_ACCESS_DUPLEX
-        | FILE_FLAG_OVERLAPPED
-        | if first {
-            FILE_FLAG_FIRST_PIPE_INSTANCE
-        } else {
-            0
-        };
-    // SAFETY: valid NUL-terminated name and attributes for the duration of the call.
-    let h = unsafe {
-        CreateNamedPipeW(
-            wname.as_ptr(),
-            open_mode,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            PIPE_UNLIMITED_INSTANCES,
-            BUFFER,
-            BUFFER,
-            0,
-            &attributes,
-        )
-    };
-    let created = io::Error::last_os_error();
-    // SAFETY: allocated by the conversion above; the pipe copied it.
-    unsafe {
-        LocalFree(descriptor);
-    }
-    if h == INVALID_HANDLE_VALUE {
-        return Err(created);
-    }
-    // SAFETY: a fresh, valid handle nobody else owns.
-    Ok(unsafe { OwnedHandle::from_raw_handle(h) })
 }
 
 impl Listener {
     /// A fresh owner-only pipe with a random name (pipes live in their own namespace, so `_dir` is not used).
     pub(super) fn bind(_dir: Option<&std::path::Path>) -> io::Result<Listener> {
         let name = format!(r"\\.\pipe\paddock-{}", random_hex(12)?);
-        let sddl = super::Access::owner_only().sddl;
-        let pipe = create_instance(&name, true, &sddl)?;
-        Ok(Listener {
-            pipe: Some(pipe),
-            name,
-            sddl,
-        })
+        Listener::claim(&name, &super::Access::owner_only())
     }
 
     /// A pipe with a fixed `name` and the access list `sddl` (a service's endpoint).
     pub(super) fn bind_fixed(name: &str, access: &super::Access) -> io::Result<Listener> {
-        let pipe = create_instance(name, true, &access.sddl)?;
-        Ok(Listener {
-            pipe: Some(pipe),
-            name: name.to_string(),
-            sddl: access.sddl.clone(),
-        })
+        Listener::claim(name, access)
+    }
+
+    fn claim(name: &str, access: &super::Access) -> io::Result<Listener> {
+        let anchor = super::pipe_name::PipeName::claim(name, access)?;
+        // An access list that lets the creator make the first instance only (no `FILE_CREATE_PIPE_INSTANCE`) cannot make
+        // this one: the listener is still bound, and every accept asks again and reports why.
+        let pipe = match anchor.next() {
+            Ok(next) => Some(next),
+            Err(e) => {
+                paddock_proc::cleanup::report(
+                    "making the first waiting pipe instance (accept asks again)",
+                    &e,
+                );
+                None
+            }
+        };
+        Ok(Listener { anchor, pipe })
     }
 
     pub(super) fn name(&self) -> &str {
-        &self.name
+        self.anchor.name()
     }
 
     /// Windows has no per-process descriptor table to run out of: nothing is held in reserve.
@@ -243,12 +187,25 @@ impl Listener {
         None
     }
 
+    /// Replaces the waiting instance with a fresh one (the old one is dropped first).
+    fn replace_instance(&mut self) -> io::Result<()> {
+        self.pipe = None;
+        self.pipe = Some(self.anchor.next()?);
+        Ok(())
+    }
+
+    /// Waits up to `timeout` for a client. A connect that fails (most often `ERROR_NO_DATA`, "the pipe is being closed": the
+    /// client opened and closed before the wait) leaves a dead instance that would answer the same for ever, so it is replaced
+    /// by a fresh one before the error is returned: the caller sees the failure once (a client that left before its hello is
+    /// reported as closed) and the next call waits on a live instance.
     pub(super) fn accept(&mut self, timeout: Duration) -> io::Result<(Stream, Option<u32>)> {
-        let pipe = self
-            .pipe
-            .as_ref()
-            .ok_or_else(|| io::Error::other("the endpoint already has its connection"))?
-            .as_raw_handle();
+        let pipe = match &self.pipe {
+            Some(p) => p.as_raw_handle(),
+            None => {
+                let next = self.anchor.next()?;
+                self.pipe.insert(next).as_raw_handle()
+            }
+        };
         let event = Event::new()?;
         // SAFETY (inside `overlapped`): `pipe` is valid while `self.pipe` lives.
         match overlapped(pipe, &event, None, Some(timeout), |ov| unsafe {
@@ -263,7 +220,15 @@ impl Listener {
             }
             // The client connected between creating the pipe and this call.
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => {}
-            Err(e) => return Err(e),
+            Err(e) => {
+                if let Err(again) = self.replace_instance() {
+                    paddock_proc::cleanup::report(
+                        "making the next pipe instance after a failed connect (later accepts report it)",
+                        &again,
+                    );
+                }
+                return Err(e);
+            }
         }
         let mut pid = 0u32;
         // SAFETY: a connected pipe server handle and a valid out pointer.
@@ -273,8 +238,8 @@ impl Listener {
             .take()
             .ok_or_else(|| io::Error::other("the endpoint already has its connection"))?;
         // The next client needs a fresh instance of the same pipe; until it exists a connecting client sees "busy" and
-        // waits. If it cannot be made, later accepts report that, this connection still works.
-        self.pipe = match create_instance(&self.name, false, &self.sddl) {
+        // waits. The anchor keeps the name meanwhile. If it cannot be made, the next accept tries again and reports.
+        self.pipe = match self.anchor.next() {
             Ok(next) => Some(next),
             Err(e) => {
                 paddock_proc::cleanup::report(
