@@ -13,11 +13,12 @@ fn connect(_data: &std::path::Path) -> Box<dyn Stream> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         #[cfg(windows)]
-        let attempt = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(pitcrew_service::ipc::pipe_name(_data))
-            .map(|f| Box::new(f) as Box<dyn Stream>);
+        let attempt = std::os::windows::fs::OpenOptionsExt::security_qos_flags(
+            std::fs::OpenOptions::new().read(true).write(true),
+            pitcrew_core::protocol::PIPE_CLIENT_QOS_FLAGS,
+        )
+        .open(pitcrew_service::ipc::pipe_name(_data))
+        .map(|f| Box::new(f) as Box<dyn Stream>);
         #[cfg(unix)]
         let attempt =
             std::os::unix::net::UnixStream::connect(_data.join(pitcrew_service::ipc::SOCKET_FILE)).map(|s| Box::new(s) as Box<dyn Stream>);

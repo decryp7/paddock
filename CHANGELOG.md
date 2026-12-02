@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
+- New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
+  with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;
+  `ui/scripts/light-entries.test.mjs` keeps the new entry import-free. Debrief's `isMac()` and workbench-demo's `onMac()` import it, so Debrief's bundle
+  and its i18n catalogue (`i18n-debrief`) carry no menu or startup message for the question.
+- `@decryp7/paddock-e2e`: `pageIsMac(page)`; `ShellPage.isMac()` and Debrief's windowing spec use it. ESLint `paddock/no-navigator-platform` (report-only,
+  ER-41) refuses a direct `navigator.platform` read outside `shell/platform/src/platform.ts` and `paddock-e2e/src/keyboard.ts` (docs/lessons.md 2026-11-30).
+
 ### throttle: train priority by name (user decision 91, 2026-11-26)
 - `./dev check --pre-push` and `./dev gen check` take `--priority train` (`tools/paddock-dev/src/priority.rs`): the heavy steps run as
   `throttle run --high`, so they take the next free slot before every normal waiter. `./dev merge check --gates` passes it to its member

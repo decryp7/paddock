@@ -4813,6 +4813,23 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   same shape as any "not held" warning left in a CI step. The Linux shell route (`conformance/ci/build-jobs.sh`, used when the tool cannot run:
   tag and release runs) still warns and leaves the cores unset; it has no layout without the tool.
 
+## Debrief's `isMac()` read `navigator.platform` alone: 201 WebKit failures in run 9485, the third "Mac" definition (2026-11-30, fix/debrief-one-mac-definition, ER-21, ER-22)
+
+- **What happened.** Debrief's `isMac()` (`extensions/keybinding.ts`) tested `navigator.platform`, which is `Linux x86_64` in Playwright's WebKit on a Linux
+  runner while the user agent says Macintosh. The shell (`currentPlatform`) and the e2e helpers (`isMacNavigator`) take the Mac from either, so the page drew
+  Ctrl hints and bound Ctrl where the specs pressed Cmd: 201 failures in run 9485. `windowing.e2e.ts` and `workbench-demo`'s `onMac()` carried the same
+  platform-only read.
+- **Fix.** The platform question has its own light entry, `@decryp7/paddock-ui/shell/platform` (`currentOs`, `currentPlatform`, moved out of `shell/menu/src/keys.ts`; pure, no
+  import at all; `shell/menu` re-exports them). First version imported `currentPlatform` from `shell/menu`, which pulled the menu and startup code and 16
+  `pd.menu.*`/`pd.startup.*` messages into Debrief's bundle: `./dev gen check` reported i18n-debrief STALE (train as pulled the branch). `light-entries.test.mjs`
+  now declares `shell/platform` import-free. `isMac()` is `currentPlatform() === 'mac'`; the spec and `ShellPage.isMac()` use the new `pageIsMac(page)` of `@decryp7/paddock-e2e`; `onMac()` is
+  `currentOs() === 'mac'`. For real users nothing changes on the three webviews: Rust sets `data-platform` before the page boots (`macos`, `windows`, `linux`), which
+  `currentOs` reads first, and the navigator fallback gives the same answer as before on WKWebView (MacIntel), WebView2 (Win32, no "Mac" in its user agent) and
+  WebKitGTK (Linux, no "Macintosh"). What changes is a browser or a test page whose platform and user agent disagree.
+- **Class (ER-21).** One question ("is this a Mac") answered in several places: 2026-10-29 (run 7134), 2026-11-26 (nightly 9103), now. The check:
+  `paddock/no-navigator-platform` refuses a direct `navigator.platform` read outside `shell/platform/src/platform.ts` and `paddock-e2e/src/keyboard.ts`. Report-only
+  (ER-41; `PADDOCK_BULK_LINT=warn`, the lint:report step), zero findings on the tree when it landed; it blocks after its first green run.
+
 ## C186 read a CI host's generated `.cargo/ci.toml`: the check walked the file system, not what git tracks (nightly 9555, 2026-12-01, fix/c186-tracked-files, ER-62, ER-22)
 
 - **What happened.** Nightly 9555 (main at 51f3f1bd4) is the first nightly with C186 (9523 predates it). On both host runners (macOS, Windows) its live test
@@ -4841,3 +4858,33 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   `plan_cmd`, the overlap (`Members::intersect`) and `green.rs` (older recordings, `recorded_packages`) use it; `with_changed_workspaces` is deleted.
   `plan::tests::no_source_file_reads_the_plans_packages_outside_the_accessor` (a member audit) fails on a `plan["packages"]` read anywhere else, with a positive control.
 - **Rule.** The reach of a plan has one reader; a new reader of the plan's package lists calls it.
+
+## `prune_instances` read a live pid with a moved start time as a reused pid (2026-12-02, fix/prune-instances-live-pid, ER-11, ER-21, ER-44)
+
+- **What happened.** A marker in `instances/<pid>/` records the start time of its process, and `prune_instances` removed the folder when the process now
+  holding the pid started more than one second away from it. A start that moves (a stepped Linux clock is the suspected cause; the test injects the process table, so it shows
+  the loss, not its rate) made a running instance lose its folder. The test `a_start_time_that_moved_keeps_a_live_instance` failed on the code at `c1951dbba` in both copies (the crate and
+  Debrief's, rule 55) before the change.
+- **Cause.** The folder is disposable, but the judgement used a second fact (the start time) that can disagree with the first (the pid is alive); a sweep
+  that deletes must be wrong only towards keeping.
+- **Fix.** Only a pid seen `Gone` (or this process's own pid) loses its folder; the start time is no longer read for this. A reused pid keeps a small
+  folder until it is free. `previous_run` keeps the start comparison: a marker is information and nobody deletes by it.
+- **Rule.** A sweep that deletes judges by "seen gone" alone; an unreadable look keeps (rule 53).
+
+## Tool-cache holds of killed runs piled up: a hold ends by its run's identity, not by age (ER-51, 2026-11-30)
+`~/.paddock-dev/held` had 588 hard links back to 2026-11-25 (511 `paddock-dev-*`, 42 `throttle-*`, 35 of the retired `heavy-*` name), so
+`./dev`'s prune kept every tool past the five newest (1.7 GB) and printed one line per kept tool (176 on one `./dev setup`). Cause: a hold
+ends by `Drop` or `release_self` on a normal exit only; a run ended by SIGKILL, SIGTERM or Ctrl+C on a command without the stop handler
+(and a panic, which skipped `release_self`) never removes it, and the only sweep removed a hold after a week by its name's time, which no
+hold of those five days had reached. Fix: `tool_cache::sweep_holds` removes a hold whose pid plus start time
+(`ProcessId::recorded_presence`, never the name) is gone, keeps one it cannot verify and counts it; `./dev` runs it (`self sweep-holds`)
+before the prune and prints one summary line; `main` releases its hold on a panic too.
+A pid means something only on the machine and pid namespace that made it, so a hold names both
+(`<tool>-<pid>-<nanos>.<boot id hex><pid-ns inode hex>`): Linux `/proc/sys/kernel/random/boot_id` and `/proc/self/ns/pid`, macOS
+`kern.bootsessionuuid`. The inode alone is not enough: the first pid namespace has the same inode on every Linux kernel
+(`PROC_PID_INIT_INO` = 0xEFFFFFFC, include/linux/proc_ns.h), so two hosts or VMs sharing one folder would judge each other's live holds by
+a local pid. Only a hold with this machine's id is judged by pid; another id, an older name format (no id, or the inode-only or
+boot-seconds id of the first two commits of this branch), or an id that cannot be read goes only after a week, and is counted apart.
+CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
+machines; the rule covers a folder a person shares by mount or network.
+**Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
