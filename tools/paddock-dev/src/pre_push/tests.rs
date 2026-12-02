@@ -293,6 +293,8 @@ fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
             "crates/paddock-proc/src/lib.rs".into(),
             "crates/paddock-proc/Cargo.toml".into(),
             "apps/dyno/crates/dyno-core/src/a.rs".into(),
+            // The playwright-list row runs only for a changed spec, e2e file or Playwright configuration.
+            "ui/e2e/a.spec.ts".into(),
         ],
         ranges: vec!["abc..HEAD".into()],
         // The moved-path row runs only for a push that renames or deletes a file.
