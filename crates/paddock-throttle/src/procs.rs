@@ -65,7 +65,8 @@ impl Procs for OsProcs {
             return Presence::Gone;
         }
         let id = paddock_proc::ProcessId::of(pid);
-        let start = id.map(|p| p.started().as_micros());
+        // Wall-clock micros: the record epoch it is compared with is wall time (on Linux `as_micros` is boot-relative).
+        let start = id.map(|p| p.started().wall_micros());
         if !crate::probe::exists(pid) {
             return Presence::Gone;
         }
@@ -138,5 +139,27 @@ mod tests {
             "{:?}",
             OsProcs.probe(1)
         );
+    }
+
+    /// A live process is the writer of a record written a moment after it started: its start reads as wall-clock time (on Linux
+    /// the identity value is boot-relative and would read as a start in the far future, so every lock looked stale and
+    /// every `throttle run` waited, CI run 9659).
+    #[test]
+    fn this_process_is_the_holder_of_a_record_it_wrote_now() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let Presence::Present {
+            start_micros: Some(s),
+        } = OsProcs.probe(std::process::id())
+        else {
+            panic!("this process has no readable start time");
+        };
+        assert!(
+            s / 1_000_000 <= now + START_SLACK_SECS,
+            "started at {s} us, now {now} s"
+        );
+        assert!(pid_alive(&OsProcs, std::process::id(), Some(now)));
     }
 }

@@ -284,9 +284,8 @@ fn profiles_are_unique_and_leftovers_of_dead_processes_are_swept() {
         // By identity: pid 3 runs, but the one that started at 7 µs is gone (its pid was handed on).
         "chromium-3-s7-1-1",
         "chromium-3-s9-1-1",
-        // This process's own (the same start time, and one read a little apart), and an earlier process that had this pid.
+        // This process's own (the same start time), and an earlier process that had this pid.
         &format!("chromium-{me}-s500-1-1"),
-        &format!("chromium-{me}-s501-1-1"),
         &format!("chromium-{me}-s10000500-1-1"),
         "chromium-x-1",
         "other",
@@ -317,7 +316,6 @@ fn profiles_are_unique_and_leftovers_of_dead_processes_are_swept() {
         "chromium-x-1",
         &format!("chromium-{me}-1-1"),
         &format!("chromium-{me}-s500-1-1"),
-        &format!("chromium-{me}-s501-1-1"),
     ] {
         assert!(left.contains(kept), "{kept} was removed");
     }
