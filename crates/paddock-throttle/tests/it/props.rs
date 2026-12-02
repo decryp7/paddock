@@ -49,11 +49,11 @@ proptest! {
     }
 
     #[test]
-    fn record_epoch_comparisons_never_panic(pid in any::<u32>(), start in any::<u64>(), epoch in proptest::option::of(any::<u64>())) {
+    fn liveness_judgements_never_panic(pid in any::<u32>(), start in any::<u64>()) {
         let procs = paddock_throttle::procs::FakeProcs::new();
         procs.run(pid, start / 1_000_000);
-        let _ = paddock_throttle::procs::pid_alive(&procs, pid, epoch);
-        let _ = paddock_throttle::procs::evidence(&procs, pid, epoch);
+        prop_assert!(!paddock_throttle::procs::is_gone(&procs, pid), "a live pid is never gone, whatever its start");
+        let _ = paddock_throttle::procs::evidence(&procs, pid);
     }
 
     #[test]

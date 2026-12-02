@@ -22,7 +22,7 @@ use crate::core::{self, Holder, Inputs};
 use crate::fsinfo::{self, FsKind};
 use crate::gate::{CHEAP_LANE, LoadSource, Pressure, is_container_command, load_text};
 use crate::log::{Level, Logger};
-use crate::procs::{Presence, Procs, evidence, pid_alive};
+use crate::procs::{Presence, Procs, evidence, is_gone};
 use crate::record::{self, Owner, OwnerRead};
 use crate::store::{RealStore, SlotLock, Store};
 use crate::timefmt::{clock_text, day_text, mins, oneline, utc_text};
@@ -423,7 +423,7 @@ impl Throttle {
             };
             let ep = record::parse_marker_epoch(&bytes).or_else(|| self.mtime(&f));
             let pid = record::marker_pid(suffix);
-            if pid.is_some_and(|p| pid_alive(&*self.procs, p, ep)) {
+            if pid.is_some_and(|p| !is_gone(&*self.procs, p)) {
                 out.push((
                     suffix.to_string(),
                     self.now().saturating_sub(ep.unwrap_or(0)),
@@ -431,7 +431,7 @@ impl Throttle {
                 continue;
             }
             let evid = pid.map_or("pid not a number".to_string(), |p| {
-                evidence(&*self.procs, p, ep)
+                evidence(&*self.procs, p)
             });
             self.blog(&format!("{who} removed the stale high-priority marker {b}"));
             self.log.warn(
@@ -553,13 +553,12 @@ impl Throttle {
                 }
                 name = "?".into();
             } else {
-                let ep = t.epoch.or_else(|| self.mtime(&f));
-                if !t.pid.is_some_and(|p| pid_alive(&*self.procs, p, ep)) {
+                if t.pid.is_none_or(|p| is_gone(&*self.procs, p)) {
                     let evid = t.pid.map_or("pid not a number".to_string(), |p| {
-                        evidence(&*self.procs, p, ep)
+                        evidence(&*self.procs, p)
                     });
                     self.blog(&format!(
-                        "{who} removed the stale ticket {b} of {} (pid {} gone or recycled)",
+                        "{who} removed the stale ticket {b} of {} (pid {} is gone)",
                         t.name, t.pid_text
                     ));
                     self.log.warn(
@@ -604,7 +603,7 @@ impl Throttle {
                         ("HolderPid", json!(o.pid)),
                         ("HolderStart", json!(o.start_text)),
                         ("RecordEpoch", json!(o.epoch)),
-                        ("Evidence", json!(evidence(&*self.procs, o.pid, o.epoch))),
+                        ("Evidence", json!(evidence(&*self.procs, o.pid))),
                     ],
                 )
             }
@@ -628,7 +627,7 @@ impl Throttle {
             };
             let ep = record::parse_marker_epoch(&bytes).or_else(|| self.mtime(&f));
             let pid = record::marker_pid(suffix);
-            if pid.is_some_and(|p| pid_alive(&*self.procs, p, ep)) {
+            if pid.is_some_and(|p| !is_gone(&*self.procs, p)) {
                 if pid != Some(self.pid)
                     && self.now().saturating_sub(ep.unwrap_or(0)) < self.cfg.priority_max.as_secs()
                     && found.is_none()
@@ -787,18 +786,16 @@ impl Throttle {
     /// Everyone who waits, as the folder shows it, without changing anything: the live tickets in queue order, the live high-priority
     /// markers and the live drain markers (a dead holder's file is left for the next run that removes stale things).
     pub fn waiters(&self) -> Vec<Waiter> {
-        let live =
-            |pid: Option<u32>, ep: Option<u64>| pid.is_some_and(|p| pid_alive(&*self.procs, p, ep));
+        let live = |pid: Option<u32>| pid.is_some_and(|p| !is_gone(&*self.procs, p));
         let marker_pids = |prefix: &str| -> Vec<(u32, String, String)> {
             self.dir_entries(prefix)
                 .iter()
                 .filter_map(|f| {
                     let b = file_name(f);
                     let suffix = &b[prefix.len()..];
-                    let bytes = self.store.read_bounded(f).ok()?;
-                    let ep = record::parse_marker_epoch(&bytes).or_else(|| self.mtime(f));
+                    self.store.read_bounded(f).ok()?;
                     let pid = record::marker_pid(suffix);
-                    live(pid, ep).then(|| {
+                    live(pid).then(|| {
                         (
                             pid.unwrap_or(0),
                             suffix
@@ -822,7 +819,7 @@ impl Throttle {
                 continue;
             };
             let t = record::parse_ticket(&bytes);
-            if !live(t.pid, t.epoch.or_else(|| self.mtime(&f))) {
+            if !live(t.pid) {
                 continue;
             }
             let pid = t.pid.unwrap_or(0);

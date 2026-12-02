@@ -1,5 +1,8 @@
-//! The process table port and the liveness rule (rule 53, ADR 0033): a pid counts as the recorded process only when its OS
-//! start time is not later than the record's epoch (+ slack). Never a formatted start text, never the locale or the TZ.
+//! The process table port and the liveness rule (rule 53, ADR 0033; rule NEW-owned-records, 3): a record is judged only by whether its
+//! pid is **gone**. A pid that exists keeps the record, whatever its start time or the record's epoch say: the epoch is the wall
+//! clock and a stepped clock (a VM resume, an NTP step) puts it before the start time the OS reports for the very process that wrote
+//! the record, so comparing the two removed a live waiter's marker, ticket or drain marker. Never a formatted start text, never the
+//! locale or the TZ.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -23,27 +26,16 @@ pub trait Procs: Send + Sync {
     fn probe(&self, pid: u32) -> Presence;
 }
 
-/// Seconds a process may have started after the record's epoch and still be its writer (the record is written a moment
-/// after the process starts; clocks tick in whole seconds).
-pub const START_SLACK_SECS: u64 = 2;
-
-/// Whether the process recorded as `pid`, with a record written at `record_epoch` (None: unknown), is still the holder.
-/// A live pid is never called dead: unreadable start time, unknown epoch and EPERM all count as alive.
-pub fn pid_alive(procs: &dyn Procs, pid: u32, record_epoch: Option<u64>) -> bool {
-    match procs.probe(pid) {
-        Presence::Gone => false,
-        Presence::Present { start_micros: None } => true,
-        Presence::Present {
-            start_micros: Some(s),
-        } => match record_epoch {
-            None => true,
-            Some(e) => s / 1_000_000 <= e.saturating_add(START_SLACK_SECS),
-        },
-    }
+/// Whether nothing runs under `pid`: the one question a sweep asks before it removes a record of that process. Only a confirmed
+/// `Gone` says so; a live pid, an unreadable start time and EPERM all keep (a pid handed on to another process keeps the record
+/// until that process ends, and the markers' age bound ends their say, `priority_max`). A reuse of the pid is not judged by a
+/// start time against the record's epoch (see the module note).
+pub fn is_gone(procs: &dyn Procs, pid: u32) -> bool {
+    procs.probe(pid) == Presence::Gone
 }
 
 /// The evidence behind a liveness decision, for the log.
-pub fn evidence(procs: &dyn Procs, pid: u32, record_epoch: Option<u64>) -> String {
+pub fn evidence(procs: &dyn Procs, pid: u32) -> String {
     let seen = match procs.probe(pid) {
         Presence::Gone => "no such process".to_string(),
         Presence::Present { start_micros: None } => "present, start time unreadable".to_string(),
@@ -51,8 +43,7 @@ pub fn evidence(procs: &dyn Procs, pid: u32, record_epoch: Option<u64>) -> Strin
             start_micros: Some(s),
         } => format!("os start {s} us"),
     };
-    let ep = record_epoch.map_or("unknown".to_string(), |e| e.to_string());
-    format!("pid {pid}: {seen}; record epoch {ep} (+{START_SLACK_SECS} s slack)")
+    format!("pid {pid}: {seen}")
 }
 
 /// The real process table.

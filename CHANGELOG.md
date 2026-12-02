@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### throttle: a live pid keeps its marker, ticket and drain marker (rule NEW-owned-records, 3; ER-21, ER-51)
+- `paddock_throttle::procs::is_gone(procs, pid)` replaces `pid_alive(procs, pid, record_epoch)`: a high marker, a queue ticket and a drain
+  marker are removed only when their pid is gone. The old rule called a live pid dead when its OS start was more than 2 s after the record's
+  wall-clock epoch, so a clock step removed a live waiter's priority, queue place or drain. `evidence(procs, pid)` lost its epoch
+  argument and `START_SLACK_SECS` is gone. A pid handed on to a long-lived process now keeps its ticket until that process ends;
+  a high marker still stops counting at `priority_max`.
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;
