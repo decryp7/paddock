@@ -22,6 +22,11 @@
 //!    The accepted forms are a kernel lock on the open file (`InstanceLock::claim`, the shared private claim) and a record that names its
 //!    owner; the exclusive create is only the first look.
 //!
+//! **Removal by age alone is accepted (user, 2026-12-02, in chat, decision 217).** A delete in the `then` branch of an `if` whose condition
+//! calls `age_of`, `age`, `elapsed`, `mtime` or `modified` and none of the judgements above rests on age, not on a process, and is not a
+//! finding (throttle's stale `.tmp` file and unreadable ticket were two false alarms of that shape). A condition that also judges a
+//! process, an `else` branch and a delete outside the `if` are still read.
+//!
 //! **Blind spot, by design (a lexical check, never a flow check):** the judgement or the name made in *another* function is not seen: a
 //! helper `fn owner_alive(..)` that wraps `sys.process(p)` and is called from the sweep is a missed site, a lock name held in a `const` or
 //! a parameter outside the function is a missed site, and a call under another name is a missed site. A finding is therefore a place to
@@ -62,6 +67,35 @@ const JUDGES: [&str; 10] = [
     "same_process",
 ];
 
+/// Calls that read an age: a removal under a condition that reads one of these and no process rests on age alone (user, 2026-12-02,
+/// in chat, decision 217).
+const AGES: [&str; 5] = ["age_of", "age", "elapsed", "mtime", "modified"];
+
+/// What a condition calls.
+#[derive(Default)]
+struct Names(Vec<String>);
+
+impl<'ast> Visit<'ast> for Names {
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let Some(id) = last_name(&c.func) {
+            self.0.push(id.to_string());
+        }
+        syn::visit::visit_expr_call(self, c);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        self.0.push(m.method.to_string());
+        syn::visit::visit_expr_method_call(self, m);
+    }
+}
+
+/// Whether `cond` reads an age and judges no process.
+fn age_only(cond: &syn::Expr) -> bool {
+    let mut n = Names::default();
+    n.visit_expr(cond);
+    n.0.iter().any(|x| AGES.contains(&x.as_str())) && !n.0.iter().any(|x| JUDGES.contains(&x.as_str()))
+}
+
 /// Words a file must hold to be parsed at all.
 const WORDS: [&str; 5] = [DELETES[0], "remove_file", "safe_remove", "create_new", "with_extension"];
 
@@ -99,6 +133,8 @@ struct Frame {
     deletes: Vec<(usize, String)>,
     judges: Vec<String>,
     gone: bool,
+    /// How many age-only branches the walk is inside (a delete there rests on age, not on a process).
+    aged: usize,
     creates: Vec<usize>,
     lock_names: Vec<String>,
 }
@@ -171,7 +207,9 @@ impl Walk {
         let (n, line) = (id.to_string(), id.span().start().line);
         let Some(f) = self.frame() else { return };
         if DELETES.contains(&n.as_str()) {
-            f.deletes.push((line, n));
+            if f.aged == 0 {
+                f.deletes.push((line, n));
+            }
         } else if JUDGES.contains(&n.as_str()) {
             f.judges.push(n);
         }
@@ -240,6 +278,21 @@ impl<'ast> Visit<'ast> for Walk {
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
         if !super::c181::is_test_attr(&f.attrs) {
             self.function(&f.sig.ident, |w| syn::visit::visit_trait_item_fn(w, f));
+        }
+    }
+
+    fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
+        self.visit_expr(&i.cond);
+        let aged = age_only(&i.cond);
+        if aged && let Some(f) = self.frame() {
+            f.aged += 1;
+        }
+        self.visit_block(&i.then_branch);
+        if aged && let Some(f) = self.frame() {
+            f.aged -= 1;
+        }
+        if let Some((_, e)) = &i.else_branch {
+            self.visit_expr(e);
         }
     }
 

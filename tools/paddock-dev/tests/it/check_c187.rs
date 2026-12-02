@@ -286,6 +286,26 @@ mod scan_shapes {
         assert!(got("fn f() {\n    let _ = sys.process(p);\n}\n").is_empty());
     }
 
+    /// Removal by age alone (user, 2026-12-02, in chat, decision 217): the delete sits in the branch of an `if` whose condition reads an
+    /// age and no process, so the judgement elsewhere in the function is not what the delete rests on. The first branch is the shape of
+    /// the two `queue` branches of `paddock-throttle` (a stale `.tmp` file, an unreadable ticket) that were false alarms.
+    const AGE_ONLY: &str = "fn queue(&self) {\n    for f in files {\n        if self.age_of(&f).is_some_and(|a| a >= self.limit) {\n            let _ = self.store.remove_file(&f);\n            continue;\n        }\n        if !t.pid.is_some_and(|p| pid_alive(&*self.procs, p, ep)) {\n            let _ = self.store.remove_file(&f);\n        }\n    }\n}\n";
+
+    #[test]
+    fn a_delete_in_an_age_only_branch_is_not_a_site_but_the_pid_branch_beside_it_is() {
+        assert_eq!(got(AGE_ONLY), vec![(8, Kind::Delete)]);
+    }
+
+    /// Positive control (ER-33): an age beside a process judgement in one condition is not age-only, and the `else` of an age test is
+    /// not covered; both stay sites.
+    #[test]
+    fn an_age_mixed_with_a_pid_judgement_or_an_else_branch_stays_a_site() {
+        let mixed = "fn f() {\n    if age_of(&p) > 5 && !pid_alive(1) {\n        remove_file(&p);\n    }\n}\n";
+        assert_eq!(got(mixed), vec![(3, Kind::Delete)]);
+        let other = "fn f() {\n    if age_of(&p) > 5 {\n        let _ = 1;\n    } else {\n        remove_file(&p);\n    }\n    let _ = pid_alive(1);\n}\n";
+        assert_eq!(got(other), vec![(5, Kind::Delete)]);
+    }
+
     #[test]
     fn the_judgement_in_another_function_is_the_blind_spot() {
         let t = "fn owner_alive(p: u32) -> bool {\n    sys.process(p).is_some()\n}\nfn sweep() {\n    if !owner_alive(1) {\n        remove_dir_all(&d);\n    }\n}\n";

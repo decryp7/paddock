@@ -626,6 +626,6 @@ anything swept; (3) when a pid is alive, a sweep keeps, whatever the start time 
 `InstanceLock::claim`), a sweep takes one look or none, and a lock file is private to its account or not used; (5) an identity that crosses
 machines names the boot and the pid namespace, or it is judged by age only. C187 (report-only, review 2026-12-16) flags, in one function, a
 `remove_dir_all`, `remove_file` or `safe_remove` beside a judgement of a bare pid or a recorded start that is not `== Gone`, and
-`create_new(true)` on a name ending `.lock` or `.take`; a judgement made in another function is its documented blind spot. *Why:* eleven
+`create_new(true)` on a name ending `.lock` or `.take`; a removal in the branch of an `if` that tests an age and no process is accepted (user, 2026-12-02, in chat, decision 217); a judgement made in another function is its documented blind spot. *Why:* eleven
 reproduced losses with one shape (docs/lessons.md, "State that only its owner's clean exit removes"): a sweep or a takeover removed what a
 live process still used, because the owner looked gone.
