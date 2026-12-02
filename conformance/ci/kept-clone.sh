@@ -11,7 +11,7 @@
 #   1. resolves the slot's kept folder (job-isolation.sh path src <name>): per slot, so concurrent jobs never share a clone;
 #   2. creates the clone (no checkout, blob:none, depth 1) when it is missing, broken, of another repository or larger than
 #      PADDOCK_KEPT_CLONE_MAX_MIB (default 3072);
-#   3. cleans it (reset --hard, clean -ffdx: no file of the last job survives), fetches the exact commit, writes the profile's sparse
+#   3. cleans it (reset --hard, clean -ffdx: no file of the last job survives), fetches the exact commit (and its first parent), writes the profile's sparse
 #      patterns, checks the commit out and re-applies the patterns;
 #   4. verifies: HEAD is the commit, the tree has no change or stray file, no excluded path exists;
 #   5. exports PADDOCK_WORKSPACE (the folder later steps build from) and, on macOS (where the work folder can be replaced), leaves a
@@ -189,8 +189,10 @@ clean_clone() {
   if gq -C "$stable" rev-parse --verify -q HEAD >/dev/null; then g -C "$stable" reset -q --hard HEAD; fi
   g -C "$stable" clean -q -ffdx
 }
+# Depth 2: the commit and its first parent. The shrink-only checks of paddock-dev (baseline::merge_base) compare a list with HEAD^1 when HEAD is
+# its own merge base (a nightly on main); at depth 1 that parent is missing and the rule is "not enforced here" (nightlies 9578, 9661).
 fetch_commit() {
-  g -C "$stable" fetch -q --depth=1 --no-tags --filter=blob:none origin "$sha" &&
+  g -C "$stable" fetch -q --depth=2 --no-tags --filter=blob:none origin "$sha" &&
     [ "$(g -C "$stable" rev-parse FETCH_HEAD)" = "$sha" ]
 }
 checkout_commit() {
