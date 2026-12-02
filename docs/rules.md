@@ -625,7 +625,7 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     Status: in force.
 
 ## State that only its owner's clean exit removes (user decision 194, 2026-12-01)
-NEW-owned-records. **A free lock or a dead pid proves that the holder is gone. It does not prove that the state is disposable**, and the
+105. **A free lock or a dead pid proves that the holder is gone. It does not prove that the state is disposable**, and the
 question belongs to whoever knows what else wants the state (user decision 194, 2026-12-01; ADR NEW-owned-records; ER-21, ER-33, ER-51).
 So: (1) one process class sweeps, with a keep set that covers every instance; (2) mutual exclusion is a kernel lock on a file outside
 anything swept; (3) when a pid is alive, a sweep keeps, whatever the start time says; (4) a lock is taken settled (five checks, as

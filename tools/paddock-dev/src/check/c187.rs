@@ -1,5 +1,5 @@
 //! C187: a function that deletes state does not also judge a process by a bare pid or a recorded start, and a lock file is not made by
-//! `create_new(true)` (rule NEW-owned-records, user decision 194, 2026-12-01; ER-11, ER-21, ER-33, ER-51; ADR NEW-owned-records, package
+//! `create_new(true)` (rule 105, user decision 194, 2026-12-01; ER-11, ER-21, ER-33, ER-51; ADR NEW-owned-records, package
 //! P12). ER-21 class: **a free lock or a dead pid proves that the holder is gone, not that the state is disposable**. Eleven reproduced
 //! losses had one shape (docs/lessons.md, "State that only its owner's clean exit removes": Debrief's `sweep_scratch`, the browser profile
 //! sweep, the debrief-agent lock, the throttle status row, the sccache start lock, the toolchain lock, the sockets, the tool holds,
@@ -99,8 +99,8 @@ fn age_only(cond: &syn::Expr) -> bool {
 /// Words a file must hold to be parsed at all.
 const WORDS: [&str; 5] = [DELETES[0], "remove_file", "safe_remove", "create_new", "with_extension"];
 
-const FIX_DELETE: &str = "Remove only after one look that says `== Gone` (`Look::Gone`, `Presence::Gone`); `Unknown`, `Started` and a start time that moved keep the state (rule NEW-owned-records, 3). If the state may be wanted by another instance, the process class that sweeps keeps a set that covers every instance (1).";
-const FIX_LOCK: &str = "Take a kernel lock on the open file (`InstanceLock::claim`, or the shared private claim) and keep it for the run; `create_new(true)` on a `.lock` or `.take` name only shows that a file exists, and a delete of it races (rule NEW-owned-records, 2 and 4).";
+const FIX_DELETE: &str = "Remove only after one look that says `== Gone` (`Look::Gone`, `Presence::Gone`); `Unknown`, `Started` and a start time that moved keep the state (rule 105, 3). If the state may be wanted by another instance, the process class that sweeps keeps a set that covers every instance (1).";
+const FIX_LOCK: &str = "Take a kernel lock on the open file (`InstanceLock::claim`, or the shared private claim) and keep it for the run; `create_new(true)` on a `.lock` or `.take` name only shows that a file exists, and a delete of it races (rule 105, 2 and 4).";
 
 /// Which pattern a site is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,7 +407,7 @@ impl Check for C187 {
     }
 
     fn title(&self) -> &'static str {
-        "a function does not delete state beside a bare-pid judgement that is not `Gone`, nor make a lock file with create_new(true) (rule NEW-owned-records)"
+        "a function does not delete state beside a bare-pid judgement that is not `Gone`, nor make a lock file with create_new(true) (rule 105)"
     }
 
     fn scope(&self) -> CheckScope {
@@ -457,14 +457,14 @@ impl Check for C187 {
                 let (message, fix) = match s.kind {
                     Kind::Delete => (
                         format!(
-                            "`{}` calls `{}` and judges a process by `{}` with no `Gone` comparison: a dead pid or a moved start proves the holder gone, not that the state is disposable (rule NEW-owned-records)",
+                            "`{}` calls `{}` and judges a process by `{}` with no `Gone` comparison: a dead pid or a moved start proves the holder gone, not that the state is disposable (rule 105)",
                             s.function, s.what, s.judged
                         ),
                         FIX_DELETE,
                     ),
                     Kind::Lock => (
                         format!(
-                            "`{}` makes a lock file (`{}`) with `create_new(true)`: the file's existence is the only guard, so a takeover races (rule NEW-owned-records)",
+                            "`{}` makes a lock file (`{}`) with `create_new(true)`: the file's existence is the only guard, so a takeover races (rule 105)",
                             s.function, s.what
                         ),
                         FIX_LOCK,

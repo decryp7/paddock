@@ -3888,7 +3888,7 @@ waiting for its first event; 25 green runs at this load say nothing about the 1-
 - **After the fix (trial run 9538):** the Windows `crate` and `paddock-dev` jobs set `NEXTEST_TEST_THREADS=5` and `CARGO_BUILD_JOBS=5`, the macOS jobs 3 and 3, and no job prints "fleet layout is not held"; the Windows crate job ran 4534 tests.
 - **Not measured:** a repeat of the 16-thread runs.
 
-## C187 per run (2026-12-02, feat/owned-records-check, rule NEW-owned-records)
+## C187 per run (2026-12-02, feat/owned-records-check, rule 105)
 What a run of the owned-records check costs, against the push gate's conformance run. Method: the live test `live_c187_the_real_tree_runs_and_blocks_nothing`
 (`cargo nextest run -E 'test(c187) | test(c181)'`, macOS, a loaded shared machine: one run, wall time, not interleaved, so a guide and not a
 claim, ER-28). Results:
