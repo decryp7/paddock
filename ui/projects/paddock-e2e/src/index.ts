@@ -39,6 +39,7 @@ export {
   modKey,
   pageModKey,
   isMacNavigator,
+  pageIsMac,
   pressMod,
   expectTabOrder,
   expectReachableByKeyboard,
