@@ -1470,7 +1470,8 @@ mod tests {
         let root = app.state::<crate::AppState>().store_root.clone();
         let recovered = root.join("main-4294967294-1");
         let profile = debrief_core::Profile::default_profile();
-        drop(crate::engine::local::host().create(&recovered, &profile).unwrap());
+        // Made by the app's own store host, whose threads the test stops when it ends (a host of its own would outlive it).
+        drop(app.state::<crate::AppState>().stores.create(&recovered, &profile).unwrap());
         let mut project = debrief_core::project::ProjectFile::load(&file).unwrap();
         project.store = Some(recovered.to_string_lossy().into_owned());
         project.save(&file).unwrap();
@@ -1485,11 +1486,14 @@ mod tests {
 
         reopen(&app, "w-2", file);
         let win = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
-        win.arc().engine.shutdown(false);
-        assert!(
-            recovered.is_dir(),
-            "closing the window deleted the store the separate instance reopened"
+        // What decides the deletion on replace and close is the kind: a project is never removed (the removal itself is
+        // `engine::retire`, run at engine level in `live_loss_repros`; closing a store here raced the test's own thread-end stop).
+        assert_eq!(
+            win.arc().engine.kind(),
+            Some(crate::engine::StoreKind::Project),
+            "the separate instance opened main's store as its own scratch store"
         );
+        assert!(recovered.is_dir());
     }
 
     #[test]

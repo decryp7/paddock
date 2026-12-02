@@ -223,20 +223,55 @@ pub(crate) struct Engine {
     seen_restarts: std::sync::atomic::AtomicUsize,
     /// Where putting the events in time order stands (`crate::ordering`).
     pub(crate) ordering: Mutex<crate::ordering::State>,
+    /// The scratch folders the app made, shared by its windows' engines.
+    made: Arc<MadeStores>,
 }
 
 /// Scratch folders made by this process (unique per window and store).
 static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(1);
 
-/// The scratch folders this process made ([`Engine::scratch_dir`], the one place that makes them). What a process may delete
-/// as its own is decided by this set, never by the pid in a folder's name: a pid is reused, so a crashed process's folder can
-/// carry the name of a live one.
-static MADE: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
+/// The scratch folders the windows of one app made ([`Engine::scratch_dir`], the one place that makes them); `AppState` owns
+/// it and hands it to every window's engine. What a process may delete as its own is decided by this set, never by the pid in
+/// a folder's name: a pid is reused, so a crashed process's folder can carry the name of a live one. It is no process-wide
+/// state: nothing outside the app that owns it can reach the folders it names.
+#[derive(Default)]
+pub(crate) struct MadeStores(Mutex<std::collections::BTreeSet<PathBuf>>);
 
-/// Whether this process made the scratch folder `dir`.
-pub(crate) fn made_here(dir: &Path) -> bool {
-    crate::sync::lock(&MADE).contains(dir)
+impl MadeStores {
+    fn insert(&self, dir: PathBuf) {
+        crate::sync::lock(&self.0).insert(dir);
+    }
+
+    /// Whether nothing was recorded (tests).
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        crate::sync::lock(&self.0).is_empty()
+    }
+
+    /// Whether the app made the scratch folder `dir`.
+    pub(crate) fn contains(&self, dir: &Path) -> bool {
+        crate::sync::lock(&self.0).contains(dir)
+    }
+
+    /// Removes the scratch stores the app made: the clean exit of a separate instance, which no session reopens and no sweep
+    /// reaches. A folder a busy file system keeps (or a cut-off removal leaves) names no session once the instance folder is
+    /// gone, so the main instance's next sweep removes it. Called inside a bounded teardown step. Returns how many went.
+    pub(crate) fn retire(&self) -> usize {
+        let made: Vec<PathBuf> = crate::sync::lock(&self.0).iter().cloned().collect();
+        let mut removed = 0;
+        for path in made {
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => log::debug!("an own scratch store is not removed yet ({e}); the main instance sweeps it later"),
+            }
+        }
+        removed
+    }
 }
+
+/// How many names [`Engine::scratch_dir`] tries before it gives up looking for a free one.
+const MAX_NAME_TRIES: u32 = 1000;
 
 impl Engine {
     pub(crate) fn new(host: Arc<dyn StoreHost>, root: PathBuf, label: &str, profile: Profile) -> Engine {
@@ -251,8 +286,20 @@ impl Engine {
             progress: Mutex::new(debrief_core::workspace::ProgressSnapshot::stopped()),
             seen_restarts: std::sync::atomic::AtomicUsize::new(host.restarts()),
             ordering: Mutex::new(crate::ordering::State::default()),
+            made: Arc::default(),
             host,
         }
+    }
+
+    /// This engine records the folders it makes in `made` (the app's set, shared by every window).
+    pub(crate) fn sharing_made(mut self, made: Arc<MadeStores>) -> Engine {
+        self.made = made;
+        self
+    }
+
+    /// The folders this engine's app made.
+    pub(crate) fn made(&self) -> &Arc<MadeStores> {
+        &self.made
     }
 
     /// The folder of this window's scratch stores.
@@ -342,18 +389,26 @@ impl Engine {
         crate::sync::read(&self.current).as_ref().map(|c| c.kind.clone())
     }
 
-    /// A new folder name under the stores folder, recorded as made by this process ([`made_here`]). A name that exists is
-    /// skipped: it may be the crashed main instance's store (a reused pid), which nothing here may replace.
+    /// A new folder name under the stores folder, recorded as made by this app ([`MadeStores`]). A name that exists is skipped:
+    /// it may be the crashed main instance's store (a reused pid), which nothing here may replace. When the stores folder cannot
+    /// be looked at (not searchable, a file, a drive that answers "access denied") every next name fails the same: the name is
+    /// returned unrecorded, and `create` reports the cause (it cannot replace what it cannot reach); so does the end of the
+    /// [`MAX_NAME_TRIES`] bound. This never loops on an error, and it runs with the window's store slot locked.
     fn scratch_dir(&self) -> PathBuf {
-        loop {
+        let mut dir = self.root.clone();
+        for _ in 0..MAX_NAME_TRIES {
             let n = NEXT_SCRATCH.fetch_add(1, Ordering::SeqCst);
-            let dir = self.root.join(format!("{}-{}-{n}", self.label, std::process::id()));
-            if dir.try_exists().unwrap_or(true) {
-                continue;
+            dir = self.root.join(format!("{}-{}-{n}", self.label, std::process::id()));
+            match dir.try_exists() {
+                Ok(true) => continue,
+                Ok(false) => {
+                    self.made.insert(dir.clone());
+                    return dir;
+                }
+                Err(_) => return dir,
             }
-            crate::sync::lock(&MADE).insert(dir.clone());
-            return dir;
         }
+        dir
     }
 
     /// Where an opened `.debriefz` project is extracted (a new folder under the stores folder).
@@ -428,7 +483,9 @@ impl Engine {
     }
 }
 
-/// Closes a store; a scratch folder goes with it.
+/// Closes a store; a scratch folder goes with it. It does not ask the adopted stores of the separate instances: while the
+/// store is open DuckDB's lock holds, so another instance's open store cannot be removed from here (an unlocked, adopted one
+/// could; the hand-over window that has no lock is covered by the `handed-over` note, which keeps its folder and session).
 fn retire(c: Current) {
     c.store.close();
     if c.kind == StoreKind::Scratch {
@@ -491,22 +548,6 @@ pub(crate) fn start_up_store_sweep(keep: &crate::lifecycle::KeepSource, root: &P
     crate::storage::auto_clean_stores(config, root, keep);
 }
 
-/// Removes the scratch stores this process made ([`made_here`]): the clean exit of a separate instance, which no session
-/// reopens and no sweep reaches. A folder a busy file system keeps (or a cut-off removal leaves) names no session once the
-/// instance folder is gone, so the main instance's next sweep removes it. Called inside a bounded teardown step.
-pub(crate) fn retire_made_stores() -> usize {
-    let made: Vec<PathBuf> = crate::sync::lock(&MADE).iter().cloned().collect();
-    let mut removed = 0;
-    for path in made {
-        match std::fs::remove_dir_all(&path) {
-            Ok(()) => removed += 1,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => log::debug!("an own scratch store is not removed yet ({e}); the main instance sweeps it later"),
-        }
-    }
-    removed
-}
-
 /// Whether `dir` is below `root`, by canonical paths (a link or another spelling of the data folder is the same place);
 /// `None` when either cannot be resolved.
 fn is_below(dir: &Path, root: &Path) -> Option<bool> {
@@ -514,7 +555,7 @@ fn is_below(dir: &Path, root: &Path) -> Option<bool> {
 }
 
 /// Opens the store `dir` of a restored or opened session as the window's store. A store below the scratch folder is a
-/// scratch folder of this process only when this process made it ([`made_here`]), or when this is the main instance (which
+/// scratch folder of this process only when this process made it ([`MadeStores`]), or when this is the main instance (which
 /// sweeps and answers for every one of them). A separate instance that reopens another process's store (main's recovered
 /// one) must never delete it, so it opens it as a project, and first records it in its `adopted-stores` so the main
 /// instance's sweep keeps it while this instance lives; when the place cannot be told (`is_below` is `None`) it is recorded
@@ -522,7 +563,7 @@ fn is_below(dir: &Path, root: &Path) -> Option<bool> {
 pub(crate) fn reopen_session_store(engine: &Engine, keep: Option<&crate::lifecycle::KeepSource>, dir: &Path) -> CmdResult<SharedStore> {
     let below = is_below(dir, engine.scratch_root());
     let separate = keep.is_some_and(|k| !k.is_main());
-    let mine = made_here(dir);
+    let mine = engine.made().contains(dir);
     let kind = if mine || (!separate && below == Some(true)) {
         StoreKind::Scratch
     } else {

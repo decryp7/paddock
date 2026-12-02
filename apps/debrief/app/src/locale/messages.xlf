@@ -31720,7 +31720,7 @@
         </context-group>
       </trans-unit>
       <trans-unit id="settings.storage.stores.why.session" datatype="html">
-        <source>A saved session reopens this store (restore or discard it first), or this window cannot tell which stores sessions reopen. Only the main Debrief can clear stores: close this window, start Debrief normally (not in safe mode, not with --new-instance) and clear them there.</source>
+        <source>A saved session reopens this store (restore or discard it first), or Debrief cannot tell which stores sessions reopen. In a separate window (--new-instance or safe mode) only the main Debrief can clear stores: close it, start Debrief normally (not in safe mode) and clear them there. In the main Debrief, a session that cannot be read keeps every store: clear Sessions here (saved sessions are lost), or quit the other Debrief windows, then try again.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/storage/stores-format.ts</context>
           <context context-type="linenumber">23</context>

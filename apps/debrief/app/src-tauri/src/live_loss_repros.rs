@@ -6,7 +6,7 @@
 //! The process ids in a store's name are checked against the real process table by `sweep_scratch`, so the "dead" owner is a pid
 //! no OS hands out ([`DEAD`], the same one `engine::tests` uses).
 
-use crate::engine::{made_here, reopen_session_store, retire_made_stores, start_up_store_sweep, sweep_scratch, Engine, StoreKind};
+use crate::engine::{reopen_session_store, start_up_store_sweep, sweep_scratch, Engine, StoreKind};
 use crate::lifecycle::{InstanceScope, Lifecycle, Look, SessionStore};
 use crate::test_support::TempDir;
 use debrief_core::project::ProjectFile;
@@ -187,7 +187,7 @@ fn the_main_instance_and_the_owner_still_delete_their_scratch_store() {
     let engine = Engine::new(crate::engine::local::host(), root, "main", profile);
     let own = engine.store().unwrap().store_dir();
     engine.shutdown(true);
-    assert!(made_here(&own));
+    assert!(engine.made().contains(&own));
     reopen_session_store(&engine, Some(&separate.keep_source()), &own).unwrap();
     assert_eq!(engine.kind(), Some(StoreKind::Scratch), "made by this process");
 }
@@ -204,7 +204,7 @@ fn a_store_with_this_processs_pid_in_its_name_that_it_did_not_make_is_not_its_ow
     drop(crate::engine::local::host().create(&crashed, &profile).unwrap());
     let separate = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Separate, 20, &only(20, 2_000));
     let engine = Engine::new(crate::engine::local::host(), root.clone(), "main", profile.clone());
-    assert!(!made_here(&crashed));
+    assert!(!engine.made().contains(&crashed));
 
     reopen_session_store(&engine, Some(&separate.keep_source()), &crashed).unwrap();
     assert_eq!(engine.kind(), Some(StoreKind::Project), "not made here: never scratch");
@@ -216,9 +216,9 @@ fn a_store_with_this_processs_pid_in_its_name_that_it_did_not_make_is_not_its_ow
     let fresh = Engine::new(crate::engine::local::host(), root, "main", profile);
     let made = fresh.store().unwrap().store_dir();
     assert_ne!(made, crashed);
-    assert!(made_here(&made));
+    assert!(fresh.made().contains(&made));
     fresh.shutdown(true);
-    assert_eq!(retire_made_stores(), 1);
+    assert_eq!(fresh.made().retire(), 1);
     assert!(!made.exists() && crashed.is_dir(), "the exit removed {}", crashed.display());
 }
 
@@ -404,7 +404,7 @@ fn a_clean_exit_of_a_separate_instance_retires_its_own_scratch_stores_unless_it_
     engine.shutdown(true);
     let separate = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Separate, 20, &only(20, 2_000));
     assert!(separate.retires_own_stores());
-    assert_eq!(retire_made_stores(), 1);
+    assert_eq!(engine.made().retire(), 1);
     assert!(!own.exists() && other.is_dir(), "only the stores this process made go");
 
     separate.hand_over().unwrap();
@@ -589,4 +589,76 @@ fn a_session_names_the_captures_its_profiling_state_has_open() {
     SessionStore::new(data.0.clone()).save("main", &project).unwrap();
     let main = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Main, 30, &only(30, 3_000));
     assert_eq!(main.keep_source().sources().unwrap(), vec![capture]);
+}
+
+/// Delta review D5, N5: a store whose place cannot be told (the folder cannot be resolved) is adopted all the same: the record
+/// is written before the open, which then fails because there is no store.
+#[test]
+fn a_store_whose_place_cannot_be_told_is_adopted_before_the_open_fails() {
+    let data = TempDir::new("loss-adopt-unresolved");
+    let root = data.0.join("stores");
+    let missing = root.join(format!("main-{DEAD}-9"));
+    let separate = Lifecycle::begin_with(Some(data.0.clone()), false, InstanceScope::Separate, 20, &only(20, 2_000));
+    let engine = Engine::new(crate::engine::local::host(), root, "main", debrief_core::Profile::default_profile());
+    assert!(
+        reopen_session_store(&engine, Some(&separate.keep_source()), &missing).is_err(),
+        "premise: no store there"
+    );
+    let adopted = std::fs::read_to_string(data.0.join("instances").join("20").join("adopted-stores")).unwrap_or_default();
+    assert!(adopted.contains(&*missing.to_string_lossy()), "not adopted: {adopted:?}");
+}
+
+/// D5, N7: a session file whose entry cannot be read is an error, never "no session" (the keep set is built from the list).
+#[cfg(unix)]
+#[test]
+fn a_session_entry_that_cannot_be_read_is_an_error_not_an_empty_list() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = TempDir::new("loss-entry-unreadable");
+    let store = SessionStore::new(data.0.clone());
+    let window = data.0.join("sessions").join("w-1");
+    std::fs::create_dir_all(&window).unwrap();
+    std::fs::write(window.join("last-session.debriefproj"), "{}").unwrap();
+    std::fs::set_permissions(&window, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let probe = std::fs::metadata(window.join("last-session.debriefproj"));
+    let listed = store.all_files();
+    std::fs::set_permissions(&window, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if probe.is_err() {
+        assert!(listed.is_err(), "an unreadable entry was listed as no session: {listed:?}");
+    }
+}
+
+/// Delta review D1: a stores folder that cannot be looked at (a file where it belongs, or one that cannot be searched) ends in
+/// an error the first time a window asks for its store; the name search does not loop on it, with the slot locked.
+fn store_of_a_window_ends_within(root: PathBuf) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let engine = Engine::new(crate::engine::local::host(), root, "main", debrief_core::Profile::default_profile());
+        let failed = engine.store().is_err();
+        // The name that could not be checked is returned, not recorded as made here.
+        let _ = tx.send(failed && engine.made().is_empty());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap_or(false)
+}
+
+#[test]
+fn a_stores_folder_that_is_a_file_ends_in_an_error_not_a_loop() {
+    let data = TempDir::new("loss-stores-file");
+    std::fs::write(data.0.join("stores"), b"in the way").unwrap();
+    assert!(store_of_a_window_ends_within(data.0.join("stores")), "no error within the bound");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stores_folder_that_cannot_be_searched_ends_in_an_error_not_a_loop() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = TempDir::new("loss-stores-mode0");
+    let root = data.0.join("stores");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let searchable = std::fs::metadata(root.join("x")).is_ok() || std::fs::read_dir(&root).is_ok(); // true as root
+    let ended = store_of_a_window_ends_within(root.clone());
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !searchable {
+        assert!(ended, "no error within the bound");
+    }
 }

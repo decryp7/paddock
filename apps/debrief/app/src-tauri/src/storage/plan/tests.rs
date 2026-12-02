@@ -43,6 +43,7 @@ fn folders(d: &Path, start: Option<SystemTime>) -> Folders {
         session_start: start,
         main_instance: true,
         kept_sources: Some(known(Vec::new())),
+        keep_unknown: SEPARATE_REFUSAL,
         previous_crash: false,
     }
 }
@@ -90,6 +91,7 @@ fn unresolved_folders_are_listed_but_not_clearable() {
         session_start: None,
         main_instance: true,
         kept_sources: Some(known(Vec::new())),
+        keep_unknown: SEPARATE_REFUSAL,
         previous_crash: false,
     };
     let cats = categories(&f);

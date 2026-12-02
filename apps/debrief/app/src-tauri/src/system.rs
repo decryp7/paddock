@@ -132,6 +132,8 @@ pub async fn restart_elevated<R: tauri::Runtime>(
     restart_elevated_with(&app, session.as_deref(), relaunch_elevated, || crate::window_manager::quit(&app))
 }
 
+/// A launch error reaches the user as its message only: it passes through `anyhow` on the way, so the typed error code of
+/// `relaunch_elevated` is not kept (the UI shows the text, and nothing acts on the code).
 /// The body of [`restart_elevated`] with the launch and the quit passed in: the one restart ([`crate::lifecycle::start_successor`]:
 /// arguments, hand-over, the lock), where a declined prompt undoes the hand-over and this instance goes on.
 pub(crate) fn restart_elevated_with<R: tauri::Runtime>(

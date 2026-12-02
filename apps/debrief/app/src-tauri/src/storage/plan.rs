@@ -29,6 +29,8 @@ pub struct Folders {
     /// Reads the opened files and folders the saved sessions of every instance name, from the disk each time it is called
     /// (main instance only: `None` here is a separate instance); its answer `None` is "not known".
     pub kept_sources: Option<KeptSources>,
+    /// What the bundles row says when `kept_sources` answers "not known" ([`unknown_text`]).
+    pub keep_unknown: &'static str,
 }
 
 /// See [`Folders::kept_sources`].
@@ -179,6 +181,26 @@ pub fn categories(f: &Folders) -> Vec<Category> {
     out
 }
 
+/// Main instance, a session of its own cannot be read: the keep set is not known, so everything is kept; this is the way out.
+pub const MAIN_OWN_UNREADABLE: &str =
+    "A saved session cannot be read, so Debrief keeps every store and bundle. Clear Sessions here (saved sessions are lost), then try again";
+
+/// Main instance, another instance's folder or session cannot be read: the same, with that way out.
+pub const MAIN_OTHER_UNREADABLE: &str =
+    "A session of another Debrief window cannot be read, so Debrief keeps every store and bundle. Quit the other Debrief windows first, then try again";
+
+/// What to tell when the keep set is not known, for the asking instance: a separate one cannot read the main one's sessions
+/// ([`SEPARATE_REFUSAL`]); the main one says whose session it could not read and the way out of that.
+pub fn unknown_text(keep: Option<&crate::lifecycle::KeepSource>) -> &'static str {
+    match keep {
+        Some(k) if k.is_main() => match k.unknown_why() {
+            Some(crate::lifecycle::UnknownKeep::OtherInstance) => MAIN_OTHER_UNREADABLE,
+            _ => MAIN_OWN_UNREADABLE,
+        },
+        _ => SEPARATE_REFUSAL,
+    }
+}
+
 /// The one sentence for every place that cannot clear here: a separate instance (or a main one that cannot read the others'
 /// sessions) does not know what other instances still need. It is also the way out: the main Debrief clears.
 pub const SEPARATE_REFUSAL: &str = "Only the main Debrief can clear these. Close this window, start Debrief normally (not in safe mode, not with --new-instance, and with DEBRIEF_SAFE_MODE unset) and clear them there";
@@ -190,7 +212,7 @@ const BUNDLE_RECENT: std::time::Duration = std::time::Duration::from_secs(24 * 3
 /// Why the extraction `p` must stay given the sources saved sessions name (`None` there is "not known"), or `None`.
 fn bundle_guard(kept: Option<&[PathBuf]>, p: &Path, now: SystemTime) -> Option<String> {
     let Some(kept) = kept else {
-        return Some("the sessions of the other Debrief instances cannot be read".into());
+        return Some("a saved session cannot be read".into());
     };
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let me = canon(p);
@@ -215,7 +237,7 @@ fn bundle_extracts(f: &Folders) -> Category {
         if !f.main_instance {
             c.clearable = Err(SEPARATE_REFUSAL.into());
         } else if snapshot.is_none() {
-            c.clearable = Err("the sessions of the other Debrief instances cannot be read; try again after they end".into());
+            c.clearable = Err(f.keep_unknown.into());
         }
         let now = SystemTime::now();
         c.items = entries(root)

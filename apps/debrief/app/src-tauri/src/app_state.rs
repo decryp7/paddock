@@ -26,6 +26,8 @@ pub(crate) struct AppState {
     pub(crate) stores: Arc<dyn StoreHost>,
     /// The folder of scratch stores (`<data>/stores`).
     pub(crate) store_root: PathBuf,
+    /// The scratch folders this app made (what a separate instance's clean exit removes), shared by every window's engine.
+    pub(crate) made: Arc<crate::engine::MadeStores>,
     /// Keeps a private scratch folder alive when there is no data folder (see [`store_root`]).
     _store_scratch: Option<Arc<tempfile::TempDir>>,
     /// The parser library (ADR 0026), shared by every window.
@@ -112,6 +114,7 @@ impl AppState {
             installed: Arc::new(crate::plugin_packages::Installed::none()),
             stores,
             store_root,
+            made: Arc::default(),
             _store_scratch: None,
             parsers: Arc::new(parsers),
             performance,
@@ -132,7 +135,7 @@ impl AppState {
         let profiling = crate::profiling::ProfilingSlot::from_registry_within(&registry, Some(budget.clone()));
         let dumps = crate::dumps::DumpsSlot::from_registry_within(&registry, Some(budget));
         let host = Host::new(registry, profile.clone())?;
-        let engine = Engine::new(self.stores.clone(), self.store_root.clone(), label, profile);
+        let engine = Engine::new(self.stores.clone(), self.store_root.clone(), label, profile).sharing_made(self.made.clone());
         engine.set_parsers(self.parsers.setup());
         let mut state = WindowState::new(label, engine, host, doc);
         state.profiling = profiling;

@@ -20,7 +20,7 @@ export function notSelectableReason(state: StoreFolderState): string | null {
     case 'open':
       return $localize`:@@settings.storage.stores.why.open:A window has this store open.`;
     case 'session':
-      return $localize`:@@settings.storage.stores.why.session:A saved session reopens this store (restore or discard it first), or this window cannot tell which stores sessions reopen. Only the main Debrief can clear stores: close this window, start Debrief normally (not in safe mode, not with --new-instance) and clear them there.`;
+      return $localize`:@@settings.storage.stores.why.session:A saved session reopens this store (restore or discard it first), or Debrief cannot tell which stores sessions reopen. In a separate window (--new-instance or safe mode) only the main Debrief can clear stores: close it, start Debrief normally (not in safe mode) and clear them there. In the main Debrief, a session that cannot be read keeps every store: clear Sessions here (saved sessions are lost), or quit the other Debrief windows, then try again.`;
     case 'running':
       return $localize`:@@settings.storage.stores.why.running:Another Debrief is using this store.`;
     case 'orphaned':

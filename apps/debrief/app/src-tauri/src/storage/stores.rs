@@ -104,6 +104,8 @@ pub struct Needs<'a> {
     /// Store folders autosaved sessions reopen (and stores separate instances adopted), read when called; `None` is "not
     /// known": no folder is then called orphaned, and none is removed.
     pub kept: &'a dyn Fn() -> Option<Vec<PathBuf>>,
+    /// What a kept folder says when `kept` answers "not known" (`plan::unknown_text`).
+    pub unknown: &'a str,
     /// Whether a Debrief process with this id is running.
     pub alive: &'a dyn Fn(u32) -> bool,
 }
@@ -190,12 +192,11 @@ fn folder_of(root: &Path, id: &str) -> Option<PathBuf> {
     }
 }
 
-fn why(state: StoreState, kept_known: bool) -> &'static str {
+fn why<'a>(state: StoreState, unknown: Option<&'a str>) -> &'a str {
     match state {
         StoreState::Open => "a window has this store open",
-        // Not known here: the window cannot tell, and the way out is the main Debrief.
-        StoreState::Session if !kept_known => super::plan::SEPARATE_REFUSAL,
-        StoreState::Session => "a saved session reopens this store; restore or discard the session first",
+        // Not known: the sentence for that cause (`plan::unknown_text`) names the way out.
+        StoreState::Session => unknown.unwrap_or("a saved session reopens this store; restore or discard the session first"),
         StoreState::Running => "another Debrief process is using this store",
         StoreState::Orphaned => "",
     }
@@ -238,7 +239,7 @@ fn clear_if(needs: &Needs, ids: &[String], cancel: &AtomicBool, wanted: impl Fn(
         let kept = (needs.kept)();
         let state = state_of(needs, &kept, &dir);
         if state != StoreState::Orphaned {
-            skip(&mut result, id, why(state, kept.is_some()).into());
+            skip(&mut result, id, why(state, kept.is_none().then_some(needs.unknown)).into());
             continue;
         }
         if !wanted(&dir) {
@@ -301,6 +302,7 @@ mod tests {
             root,
             open,
             kept: kept_now,
+            unknown: crate::storage::plan::SEPARATE_REFUSAL,
             alive,
         }
     }
@@ -326,6 +328,7 @@ mod tests {
             root: &d.0,
             open: &[],
             kept: &unknown_now,
+            unknown: crate::storage::plan::SEPARATE_REFUSAL,
             alive: &no_one,
         };
         let l = list(&n, &mut Budget::standard());
@@ -351,6 +354,7 @@ mod tests {
             root: &d.0,
             open: &[],
             kept: &both,
+            unknown: crate::storage::plan::SEPARATE_REFUSAL,
             alive: &no_one,
         };
         clear(&n, &["w-3-1".into(), "w-3-2".into()], &AtomicBool::new(false));

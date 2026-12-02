@@ -50,6 +50,7 @@ fn folders<R: Runtime>(app: &AppHandle<R>) -> Folders {
         log,
         session_start: session_start(),
         main_instance: app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0),
+        keep_unknown: plan::unknown_text(keep_source(app).as_ref()),
         kept_sources: keep_source(app)
             .filter(|k| k.is_main())
             .map(|k| std::sync::Arc::new(move || k.sources()) as plan::KeptSources),
@@ -284,12 +285,14 @@ pub async fn storage_stores<R: Runtime>(app: AppHandle<R>) -> CmdResult<stores::
     };
     let (open, keep) = (open_stores(&app), keep_source(&app));
     crate::sync::blocking("listing the stores", move || {
+        let unknown = plan::unknown_text(keep.as_ref());
         // A separate instance does not know the main one's sessions: nothing is called orphaned there.
         let kept = || keep.as_ref().filter(|k| k.is_main()).and_then(|k| k.stores());
         let needs = stores::Needs {
             root: &root,
             open: &open,
             kept: &kept,
+            unknown,
             alive: &process_alive,
         };
         Ok::<_, crate::CmdError>(stores::list(&needs, &mut Budget::standard()))
@@ -319,10 +322,12 @@ pub async fn storage_stores_clear<R: Runtime>(app: AppHandle<R>, op: OpId, ids: 
     }
     let result = crate::sync::blocking("removing the stores", move || {
         let kept = || keep.as_ref().and_then(|k| k.stores());
+        let unknown = plan::unknown_text(keep.as_ref());
         let needs = stores::Needs {
             root: &root,
             open: &open,
             kept: &kept,
+            unknown,
             alive: &process_alive,
         };
         let r = stores::clear(&needs, &ids, &job.cancel);
@@ -377,6 +382,7 @@ pub(crate) fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path,
         root,
         open: &[],
         kept: &kept,
+        unknown: plan::unknown_text(Some(keep)),
         alive: &process_alive,
     };
     let r = stores::clear_unused_for(&needs, policy.auto_clean_days, now, &AtomicBool::new(false));

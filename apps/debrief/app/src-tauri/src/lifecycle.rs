@@ -43,7 +43,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const SAFE_MODE_FLAG: &str = "--safe-mode";
 const MARKER: &str = "running.marker";
 /// File name of an autosaved session (the UI recognises sessions by it).
-const SESSION_FILE: &str = "last-session.debriefproj";
+pub(crate) const SESSION_FILE: &str = "last-session.debriefproj";
 const SESSIONS_DIR: &str = "sessions";
 const RECOVERED_DIR: &str = "recovered";
 const MANIFEST: &str = "manifest.json";
@@ -435,6 +435,12 @@ impl Lifecycle {
     /// successor to read ([`Lifecycle::end`], [`prune_instances_at`]) and its stores stay for the session to reopen
     /// ([`Lifecycle::retires_own_stores`]). The `handed-over` file is written first; when it cannot be, this is an `Err` and the
     /// caller does not restart. The main instance's folder is the data folder, which nothing prunes: no file.
+    ///
+    /// Two edges are accepted. (a) A new separate instance that gets this pid within seconds, before the successor has read the
+    /// folder, finds the marker of a process that is gone: it reports a crash that did not happen, offers that session as its
+    /// own and its `end` removes the folder; it needs the pid reused within seconds by another Debrief. (b) A clock set back by
+    /// more than a day right after the write ends the hold early (a stamp that far ahead counts as old): the one place that
+    /// errs towards deleting, and then only a handed-over folder and what it alone names.
     pub fn hand_over(&self) -> std::io::Result<()> {
         if let (InstanceScope::Separate, Some(d)) = (self.scope, &self.dir) {
             let stamp = epoch_ms(std::time::SystemTime::now()).to_string();
@@ -486,6 +492,15 @@ impl Lifecycle {
 /// File in an instance folder that lists, one path a line, the stores of another process this instance reopened.
 const ADOPTED_STORES: &str = "adopted-stores";
 
+/// Whose saved state could not be read when a [`KeepSource`] is not known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownKeep {
+    /// A session of this very instance (a half-written file after a crash, a newer format): clearing Sessions is the way out.
+    OwnSession,
+    /// Another instance's folder, session or list (or more instance folders than the limit): quitting those windows is.
+    OtherInstance,
+}
+
 /// The stores and sources the saved sessions name, read from the disk when asked. In the main instance it covers every
 /// instance: its own `sessions` and `recovered`, and those of `instances/*` and their `adopted-stores`. A separate
 /// instance lists only its own. `None` is "not known" (more than [`MAX_INSTANCE_DIRS`] instance folders, an unreadable
@@ -522,19 +537,25 @@ impl KeepSource {
 
     /// The store folders saved sessions reopen, and the stores separate instances adopted.
     pub fn stores(&self) -> Option<Vec<PathBuf>> {
-        self.read(true, |p| p.store.into_iter().map(PathBuf::from).collect())
+        self.read(true, |p| p.store.into_iter().map(PathBuf::from).collect()).ok()
+    }
+
+    /// Why [`KeepSource::stores`] and [`KeepSource::sources`] are not known right now (it reads the disk again), or `None` when
+    /// they are known. For the text that says what to do about it.
+    pub fn unknown_why(&self) -> Option<UnknownKeep> {
+        self.read(true, |_| Vec::new()).err()
     }
 
     /// The opened files and folders saved sessions name.
     pub fn sources(&self) -> Option<Vec<PathBuf>> {
-        let mut all = self.read(false, named_sources)?;
+        let mut all = self.read(false, named_sources).ok()?;
         // A session file stays in `sessions/` after it is copied to `recovered/`: each source once.
         all.sort();
         all.dedup();
         Some(all)
     }
 
-    fn read(&self, adopted: bool, pick: impl Fn(ProjectFile) -> Vec<PathBuf>) -> Option<Vec<PathBuf>> {
+    fn read(&self, adopted: bool, pick: impl Fn(ProjectFile) -> Vec<PathBuf>) -> Result<Vec<PathBuf>, UnknownKeep> {
         let mut out: Vec<PathBuf> = Vec::new();
         // Own sessions and the sessions of every instance are read the same way: a file that cannot be read says nothing about
         // what it names, so nothing is swept (a half-written file after a crash, a newer format, a sharing violation).
@@ -558,25 +579,25 @@ impl KeepSource {
             Some(found)
         };
         if let Some(own) = &self.own {
-            out.extend(sessions_of(own, "this instance")?);
+            out.extend(sessions_of(own, "this instance").ok_or(UnknownKeep::OwnSession)?);
         }
         if self.scope == InstanceScope::Main {
-            let Some(data) = &self.data else { return Some(out) };
-            for dir in instance_folders(data)? {
-                out.extend(sessions_of(&SessionStore::new(dir.clone()), "another instance")?);
+            let Some(data) = &self.data else { return Ok(out) };
+            for dir in instance_folders(data).ok_or(UnknownKeep::OtherInstance)? {
+                out.extend(sessions_of(&SessionStore::new(dir.clone()), "another instance").ok_or(UnknownKeep::OtherInstance)?);
                 if adopted {
                     match std::fs::read_to_string(dir.join(ADOPTED_STORES)) {
                         Ok(text) => out.extend(text.lines().filter(|l| !l.is_empty()).map(PathBuf::from)),
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => {
                             log::warn!("the stores another instance adopted cannot be read ({e}); nothing is swept");
-                            return None;
+                            return Err(UnknownKeep::OtherInstance);
                         }
                     }
                 }
             }
         }
-        Some(out)
+        Ok(out)
     }
 }
 
@@ -853,8 +874,14 @@ pub fn teardown_step(step: &str, limit: std::time::Duration, f: impl FnOnce() + 
 /// Debrief exits (`RunEvent::Exit`): plugins stop, jobs are interrupted, the instance marker goes. Every step
 /// is bounded ([`teardown_step`]), so a stuck plugin or job cannot keep the process alive.
 pub fn exit_teardown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    exit_teardown_once(app, &TEARDOWN_STARTED);
+}
+
+/// [`exit_teardown`] with its once-only flag passed in (a test that runs the teardown owns a flag of its own, so two tests in
+/// one process never take each other's turn).
+fn exit_teardown_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, started: &AtomicBool) {
     // Once only: the exit watchdog and the normal exit path may both get here.
-    if TEARDOWN_STARTED.swap(true, Ordering::SeqCst) {
+    if started.swap(true, Ordering::SeqCst) {
         return;
     }
     use tauri::Manager;
@@ -884,10 +911,13 @@ pub fn exit_teardown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         // like every step, and `end` runs whatever happened: a store left by a cut-off removal names no session once the
         // folder is gone, and the main instance's next sweep removes it.
         if life.retires_own_stores() {
-            teardown_step("own stores", TEARDOWN_STEP_LIMIT, || {
-                let n = crate::engine::retire_made_stores();
-                log::info!(Stores = n as u64; "Teardown: scratch stores of this separate instance removed");
-            });
+            if let Some(s) = app.try_state::<crate::AppState>() {
+                let made = s.made.clone();
+                teardown_step("own stores", TEARDOWN_STEP_LIMIT, move || {
+                    let n = made.retire();
+                    log::info!(Stores = n as u64; "Teardown: scratch stores of this separate instance removed");
+                });
+            }
         }
         life.end();
         log::info!("Teardown: instance marker removed");
@@ -2343,9 +2373,9 @@ mod tests {
         let window = crate::test_support::main_window(&app);
         let engine = &window.arc().engine;
         let store = engine.store().unwrap().store_dir();
-        assert!(store.is_dir() && crate::engine::made_here(&store));
+        assert!(store.is_dir() && engine.made().contains(&store));
         engine.shutdown(true);
-        exit_teardown(app.handle());
+        exit_teardown_once(app.handle(), &AtomicBool::new(false));
         assert!(!store.exists(), "the exit left the store this instance made");
         assert!(!folder.exists(), "the exit left the instance folder");
         std::fs::remove_dir_all(d).ok();

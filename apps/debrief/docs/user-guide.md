@@ -629,7 +629,7 @@ Settings ▸ Storage lists what Debrief keeps on disk by category (sizes are com
 categories, *Project stores* lists one row per store folder: its name, size, when it was last used and its state:
 
 - **Open**: a window has the store open.
-- **Kept for session restore**: an autosaved session reopens it, so it stays until you restore or discard that session.
+- **Kept: a session may reopen it**: an autosaved session reopens it, so it stays until you restore or discard that session. It also shows when Debrief cannot tell: in a separate window (`--new-instance`, safe mode) only the main Debrief can clear stores, so close it, start Debrief normally and clear there; in the main Debrief a saved session that cannot be read keeps every store and bundle, so clear *Sessions* here (saved sessions are lost) or quit the other Debrief windows, then try again.
 - **In use by another Debrief**: another Debrief process uses it.
 - **Orphaned**: nothing references it any more (for example the extraction of a project you closed).
 

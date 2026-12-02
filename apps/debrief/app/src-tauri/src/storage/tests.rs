@@ -14,6 +14,7 @@ fn log_folders(d: &std::path::Path) -> Folders {
         session_start: None,
         main_instance: true,
         kept_sources: Some(plan::known(Vec::new())),
+        keep_unknown: plan::SEPARATE_REFUSAL,
         previous_crash: false,
     }
 }
@@ -485,6 +486,7 @@ fn an_unknown_keep_set_still_reports_a_running_owner_and_names_the_way_out() {
         root: &d.0,
         open: &[],
         kept: &unknown,
+        unknown: plan::SEPARATE_REFUSAL,
         alive: &alive,
     };
     let l = stores::list(&n, &mut Budget::standard());
@@ -493,4 +495,94 @@ fn an_unknown_keep_set_still_reports_a_running_owner_and_names_the_way_out() {
     assert_eq!(of("main-21-1"), stores::StoreState::Session);
     let r = stores::clear(&n, &["main-21-1".into()], &AtomicBool::new(false));
     assert!(r.skipped[0].reason.contains("start Debrief normally"), "{r:?}");
+}
+
+// ---- what a store or bundle row says when the keep set is not known, one test per sentence (delta review D2) ----
+
+/// A window folder with a session file that is not JSON, below `base` (`sessions/w-bad/session.json`).
+fn corrupt_session_in(base: &std::path::Path) {
+    std::fs::create_dir_all(base.join("sessions").join("w-bad")).unwrap();
+    std::fs::write(
+        base.join("sessions").join("w-bad").join(crate::lifecycle::SESSION_FILE),
+        "{ not json",
+    )
+    .unwrap();
+}
+
+/// What the store clear and the bundles row of `app` say, and the folder name of the store the session names.
+fn unknown_keep_texts(app: &tauri::App<tauri::test::MockRuntime>, store: &std::path::Path, data: &std::path::Path) -> (String, String) {
+    let id = store.file_name().unwrap().to_string_lossy().into_owned();
+    let done = ipc(&window(app, "main"), "storage_stores_clear", json!({"ids": [id]})).unwrap();
+    assert!(store.is_dir(), "a store was removed while the keep set was not known: {done}");
+    let reason = done["skipped"][0]["reason"].as_str().unwrap().to_string();
+    // The mock app holds no single-instance lock; the main instance is the one under test.
+    let f = Folders {
+        main_instance: true,
+        bundles: Some(data.join("bundles")),
+        ..folders(app.handle())
+    };
+    let row = plan::categories(&f)
+        .into_iter()
+        .find(|c| c.id == CategoryId::BundleExtracts)
+        .unwrap();
+    (reason, row.clearable.unwrap_err())
+}
+
+/// Main, a saved session of its own cannot be read: the store reason and the bundles row say so and name Sessions ▸ Clear.
+#[test]
+fn main_says_a_saved_session_cannot_be_read_and_to_clear_sessions() {
+    use crate::lifecycle::InstanceScope;
+    let data = TempDir::new("storage-unknown-own");
+    let (app, store) = app_with_a_session_store(&data.0, InstanceScope::Main, 30);
+    corrupt_session_in(&data.0);
+    let (reason, row) = unknown_keep_texts(&app, &store, &data.0);
+    assert_eq!(reason, plan::MAIN_OWN_UNREADABLE);
+    assert_eq!(row, plan::MAIN_OWN_UNREADABLE);
+    assert!(
+        reason.contains("A saved session cannot be read") && reason.contains("Clear Sessions here (saved sessions are lost)"),
+        "{reason}"
+    );
+    assert!(!reason.contains("Close this window"), "the user is in the main window: {reason}");
+}
+
+/// Main, another instance's session cannot be read: the sentence says to quit those windows, not to clear Sessions.
+#[test]
+fn main_says_another_windows_session_cannot_be_read_and_to_quit_it() {
+    use crate::lifecycle::InstanceScope;
+    let data = TempDir::new("storage-unknown-other");
+    let (app, store) = app_with_a_session_store(&data.0, InstanceScope::Main, 30);
+    corrupt_session_in(&data.0.join("instances").join("20"));
+    let (reason, row) = unknown_keep_texts(&app, &store, &data.0);
+    assert_eq!(reason, plan::MAIN_OTHER_UNREADABLE);
+    assert_eq!(row, plan::MAIN_OTHER_UNREADABLE);
+    assert!(reason.contains("Quit the other Debrief windows"), "{reason}");
+}
+
+/// A separate instance keeps its own sentence, which names who clears and how.
+#[test]
+fn a_separate_instance_keeps_its_own_sentence_for_the_store_reason() {
+    use crate::lifecycle::InstanceScope;
+    let data = TempDir::new("storage-unknown-separate");
+    let (app, store) = app_with_a_session_store(&data.0, InstanceScope::Separate, 20);
+    std::fs::remove_dir_all(data.0.join("instances").join("20").join("sessions")).unwrap();
+    let listed = ipc(&window(&app, "main"), "storage_stores", json!({})).unwrap();
+    assert_eq!(state_of_store(&listed, &store), "session");
+    let keep = app.state::<crate::lifecycle::Lifecycle>().keep_source();
+    assert_eq!(plan::unknown_text(Some(&keep)), plan::SEPARATE_REFUSAL);
+    assert!(plan::SEPARATE_REFUSAL.contains("start Debrief normally"));
+}
+
+/// Delta review D5, N9: a bundle whose own change time lies in the future (a clock set back) is kept, not removed by age.
+#[test]
+fn an_extraction_with_a_change_time_in_the_future_is_kept() {
+    let d = TempDir::new("storage-bundles-future");
+    let future = extraction(&d.0, "future", Duration::from_secs(60));
+    crate::app_dirs::set_folder_mtime(&future, SystemTime::now() + Duration::from_secs(2 * 86_400)).unwrap();
+    // A run start later still, so "opened in this session" does not hold it: only the change-time rule can.
+    let c = bundle_category(&Folders {
+        session_start: Some(SystemTime::now() + Duration::from_secs(10 * 86_400)),
+        ..bundle_folders(&d.0, true, Some(Vec::new()))
+    });
+    let r = plan::clear(&c, &AtomicBool::new(false), &mut || {});
+    assert!(future.is_dir(), "an extraction touched in the future was removed: {r:?}");
 }
