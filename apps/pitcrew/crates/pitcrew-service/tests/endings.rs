@@ -209,7 +209,6 @@ fn pitcrew_service_ends_every_connection_right_or_is_in_the_ratchet() {
 fn the_act_gate_sees_a_client_that_wrote_nothing_and_one_that_wrote_its_hello() {
     use paddock_ipc::testing::endings::applicability::Applicability;
     use paddock_ipc::testing::endings::{conclude, Evidence, PreconditionVerdict};
-    use std::io::Write;
     for writes_first in [false, true] {
         let scratch = paddock_testkit::canonical_tempdir();
         let data = scratch.join("pe");

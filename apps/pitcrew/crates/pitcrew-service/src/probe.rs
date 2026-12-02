@@ -177,33 +177,38 @@ impl Probe {
 
     /// A runner (`exe` running as `daemon`) other than `except`: the processes of the last listing with that executable, looked
     /// at again now with their command lines. One that has ended since the listing is no runner, and neither are the service's
-    /// own short looks at the binary (`--version`, `register`), so one that ran beside a launch never refuses it (run 8765). A
-    /// command line that cannot be read counts as a runner: a second copy is never started on a failed read.
+    /// own short looks at the binary (`--version`, `generate-config`, `register`): those are told by the pids the service holds
+    /// for them ([`crate::process::while_own_looks_held`]), not by their command lines, so one that ran beside a launch never
+    /// refuses it (runs 8765 and 9635). Any other process whose command line cannot be read counts as a runner: a second copy is
+    /// never started on a failed read.
     pub fn running_runner(&mut self, exe: &Path, except: Option<u32>) -> Option<RunningRunner> {
         let want = normalise(exe);
-        let candidates: Vec<Pid> = self
-            .processes()
-            .filter(|(pid, _)| Some(pid.as_u32()) != except)
-            .filter(|(_, p)| p.exe().is_some_and(|e| normalise(e) == want))
-            .map(|(pid, _)| *pid)
-            .collect();
-        if candidates.is_empty() {
-            return None;
-        }
-        let sys = self.sys.as_mut()?;
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&candidates),
-            // A candidate that has ended since the listing (the service's own `--version`, which lasts milliseconds) drops out.
-            true,
-            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-        );
-        let processes = sys.processes();
-        candidates.into_iter().find_map(|pid| {
-            let p = processes.get(&pid)?;
-            let command: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-            is_runner_daemon(&command).then(|| RunningRunner {
-                pid: pid.as_u32(),
-                command,
+        // The lock is held from the listing to the verdict, so no look of ours starts or ends in between.
+        crate::process::while_own_looks_held(|own| {
+            let candidates: Vec<Pid> = self
+                .processes()
+                .filter(|(pid, _)| Some(pid.as_u32()) != except && !own.contains(&pid.as_u32()))
+                .filter(|(_, p)| p.exe().is_some_and(|e| normalise(e) == want))
+                .map(|(pid, _)| *pid)
+                .collect();
+            if candidates.is_empty() {
+                return None;
+            }
+            let sys = self.sys.as_mut()?;
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&candidates),
+                // A candidate that has ended since the listing drops out.
+                true,
+                ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+            );
+            let processes = sys.processes();
+            candidates.into_iter().find_map(|pid| {
+                let p = processes.get(&pid)?;
+                let command: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+                is_runner_daemon(&command).then(|| RunningRunner {
+                    pid: pid.as_u32(),
+                    command,
+                })
             })
         })
     }
@@ -447,6 +452,64 @@ mod tests {
             is_runner_daemon(&[]),
             "unknown counts as a runner: never start a second copy on a failed read"
         );
+    }
+
+    /// Regression (Windows run 9635, three of three tries): the service's own look at the runner binary was taken for a runner
+    /// because its command line could not be read, and the launch was refused. A look the service holds is never a runner,
+    /// however its command line reads; the same program started by anyone else with `daemon` still is.
+    #[cfg(unix)]
+    #[test]
+    fn the_services_own_look_is_not_a_runner_but_a_stranger_with_daemon_is() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        let sh = Path::new("/bin/sh");
+        // A stranger: the same program with `daemon` in its arguments. It says "ready" once it runs (after its exec: before it
+        // a forked child still shows its parent's program) and waits for its input to close.
+        #[allow(clippy::disallowed_methods, reason = "the test holds this child and ends it by closing its input")]
+        let mut stranger = std::process::Command::new(sh)
+            .args(["-c", "echo ready; read x", "daemon"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(stranger.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        // The program as the OS lists it for the running stranger (a system shell may be listed under another path).
+        let mut probe = Probe::new();
+        let listed_as = probe
+            .processes()
+            .find(|(pid, _)| pid.as_u32() == stranger.id())
+            .and_then(|(_, p)| p.exe().map(Path::to_path_buf))
+            .expect("the OS lists the stranger's program");
+        let found = probe.running_runner(&listed_as, None);
+        drop(stranger.stdin.take());
+        stranger.wait().unwrap();
+        assert_eq!(line.trim(), "ready");
+        assert!(
+            found.is_some(),
+            "positive control: a program with `daemon` that is not ours is a runner"
+        );
+
+        // Our own look: the same shape, started through the service's way of running a tool, judged once it runs.
+        let scratch = paddock_testkit::canonical_tempdir();
+        std::fs::create_dir_all(&scratch).unwrap();
+        let marker = scratch.join("running");
+        let mut cmd = crate::process::quiet_command(sh);
+        cmd.args(["-c", &format!("touch '{}'; sleep 30 & wait", marker.display()), "daemon"]);
+        let guard = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut seen = None;
+        let err = crate::process::run_until(cmd, 0, |pid| {
+            let running = marker.exists() || std::time::Instant::now() > guard;
+            if running {
+                seen = Some((pid, Probe::new().running_runner(&listed_as, None).map(|r| r.pid)));
+            }
+            running
+        })
+        .unwrap_err();
+        assert!(matches!(err, crate::error::Error::TimedOut { .. }), "{err}");
+        let (pid, runner) = seen.unwrap();
+        assert!(marker.exists(), "the look ran");
+        assert_ne!(runner, Some(pid), "the service's own look is not a runner outside Pitcrew");
     }
 
     #[test]
