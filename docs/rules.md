@@ -623,3 +623,11 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     (user decision 197, 2026-12-01; ER-8, ER-33, ER-52). A skipped or not-measured row is not a pass. *Why:* a train's trial finds a platform-only failure
     too late to pull the member cheaply.
     Status: in force.
+
+## Tests of guards (user decision 223, 2026-12-02)
+NEW-guard-call-site. **Every test of a guard names, in its doc comment, the production call site it covers, and a hand mutant of that guard goes at that
+site, not in a helper or a stand-in** (user decision 223, 2026-12-02; ER-11, ER-33). An author or reviewer proving a guard breaks the guard where
+production calls it and shows the named test going red; a test that passes with the call site broken covers only the helper. *Why:* two pipe review rounds
+on 2026-12-02 found guards proven only on helpers (`spawn_holding`, `Guarded`, `Slots` without `Served`) while the production call site was unguarded
+([lessons.md](lessons.md#a-guard-was-proven-on-its-helper-not-at-the-call-site-that-uses-it-2026-12-02-er-11-er-33)).
+Status: in force.

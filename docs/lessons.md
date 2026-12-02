@@ -4888,3 +4888,12 @@ boot-seconds id of the first two commits of this branch), or an id that cannot b
 CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
+
+## A guard was proven on its helper, not at the call site that uses it (2026-12-02, docs/guard-call-site-rule, ER-11, ER-33)
+
+- **What happened.** Two review rounds of the pipe work on 2026-12-02 each found guards whose tests passed on a helper or a stand-in (`spawn_holding`,
+  `Guarded`, `Slots` without `Served`) while the production call site could be broken or unguarded and every test stayed green.
+- **Cause.** A test names what it exercises only by habit; a hand mutant put in the helper goes red in the helper's test and proves nothing about the caller.
+- **Fix.** Rule NEW-guard-call-site: the test's doc comment names the production call site it covers, and the mutant goes there; the review and work-package
+  skills carry the same line.
+- **Rule.** Break a guard once at its real call site; the named test must go red (ER-33).
