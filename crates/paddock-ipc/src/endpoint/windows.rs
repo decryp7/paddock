@@ -141,37 +141,34 @@ fn is_disconnect(e: &io::Error) -> bool {
 }
 
 pub(super) struct Listener {
+    /// The anchor: holds the pipe name for as long as this listener lives, so the name is never free between two clients
+    /// (a squatter cannot create it, and a client that opens and closes cannot take it away).
+    anchor: super::pipe_name::PipeName,
+    /// The instance waiting for the next client. `None` after a failed [`PipeName::next`](super::PipeName::next): asked
+    /// again by the next accept.
     pipe: Option<OwnedHandle>,
-    name: String,
-    /// The access list of every instance.
-    sddl: String,
 }
 
 impl Listener {
     /// A fresh owner-only pipe with a random name (pipes live in their own namespace, so `_dir` is not used).
     pub(super) fn bind(_dir: Option<&std::path::Path>) -> io::Result<Listener> {
         let name = format!(r"\\.\pipe\paddock-{}", random_hex(12)?);
-        let sddl = super::Access::owner_only().sddl;
-        let pipe = super::pipe_name::create_instance(&name, true, &sddl)?;
-        Ok(Listener {
-            pipe: Some(pipe),
-            name,
-            sddl,
-        })
+        Listener::claim(&name, &super::Access::owner_only())
     }
 
     /// A pipe with a fixed `name` and the access list `sddl` (a service's endpoint).
     pub(super) fn bind_fixed(name: &str, access: &super::Access) -> io::Result<Listener> {
-        let pipe = super::pipe_name::create_instance(name, true, &access.sddl)?;
-        Ok(Listener {
-            pipe: Some(pipe),
-            name: name.to_string(),
-            sddl: access.sddl.clone(),
-        })
+        Listener::claim(name, access)
+    }
+
+    fn claim(name: &str, access: &super::Access) -> io::Result<Listener> {
+        let anchor = super::pipe_name::PipeName::claim(name, access)?;
+        let pipe = Some(anchor.next()?);
+        Ok(Listener { anchor, pipe })
     }
 
     pub(super) fn name(&self) -> &str {
-        &self.name
+        self.anchor.name()
     }
 
     /// Windows has no per-process descriptor table to run out of: nothing is held in reserve.
@@ -179,28 +176,60 @@ impl Listener {
         None
     }
 
+    /// Replaces the waiting instance with a fresh one (the old one is dropped first).
+    fn replace_instance(&mut self) -> io::Result<()> {
+        self.pipe = None;
+        self.pipe = Some(self.anchor.next()?);
+        Ok(())
+    }
+
+    /// Waits up to `timeout` for a client. A client that opened and closed before the wait (`ERROR_NO_DATA`, "the pipe is
+    /// being closed") leaves a dead instance that answers the same for ever: it is replaced and the wait goes on. Any other
+    /// connect error also replaces the instance, then is returned, so the next call waits on a live one.
     pub(super) fn accept(&mut self, timeout: Duration) -> io::Result<(Stream, Option<u32>)> {
-        let pipe = self
-            .pipe
-            .as_ref()
-            .ok_or_else(|| io::Error::other("the endpoint already has its connection"))?
-            .as_raw_handle();
-        let event = Event::new()?;
-        // SAFETY (inside `overlapped`): `pipe` is valid while `self.pipe` lives.
-        match overlapped(pipe, &event, None, Some(timeout), |ov| unsafe {
-            ConnectNamedPipe(pipe, ov)
-        }) {
-            Ok(Ended::Done(_)) => {}
-            Ok(_) => {
+        let deadline = Instant::now() + timeout;
+        let pipe = loop {
+            let pipe = match &self.pipe {
+                Some(p) => p.as_raw_handle(),
+                None => {
+                    let next = self.anchor.next()?;
+                    self.pipe.insert(next).as_raw_handle()
+                }
+            };
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "nobody connected in time",
                 ));
             }
-            // The client connected between creating the pipe and this call.
-            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => {}
-            Err(e) => return Err(e),
-        }
+            let event = Event::new()?;
+            // SAFETY (inside `overlapped`): `pipe` is valid while `self.pipe` lives.
+            match overlapped(pipe, &event, None, Some(left), |ov| unsafe {
+                ConnectNamedPipe(pipe, ov)
+            }) {
+                Ok(Ended::Done(_)) => break pipe,
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "nobody connected in time",
+                    ));
+                }
+                // The client connected between creating the pipe and this call.
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => break pipe,
+                // The client opened and closed before this wait: the instance is dead, wait on a fresh one.
+                Err(e) if is_disconnect(&e) => self.replace_instance()?,
+                Err(e) => {
+                    if let Err(again) = self.replace_instance() {
+                        paddock_proc::cleanup::report(
+                            "making the next pipe instance after a failed connect (later accepts report it)",
+                            &again,
+                        );
+                    }
+                    return Err(e);
+                }
+            }
+        };
         let mut pid = 0u32;
         // SAFETY: a connected pipe server handle and a valid out pointer.
         let pid = (unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) } != 0).then_some(pid);
@@ -209,8 +238,8 @@ impl Listener {
             .take()
             .ok_or_else(|| io::Error::other("the endpoint already has its connection"))?;
         // The next client needs a fresh instance of the same pipe; until it exists a connecting client sees "busy" and
-        // waits. If it cannot be made, later accepts report that, this connection still works.
-        self.pipe = match super::pipe_name::create_instance(&self.name, false, &self.sddl) {
+        // waits. The anchor keeps the name meanwhile. If it cannot be made, the next accept tries again and reports.
+        self.pipe = match self.anchor.next() {
             Ok(next) => Some(next),
             Err(e) => {
                 paddock_proc::cleanup::report(

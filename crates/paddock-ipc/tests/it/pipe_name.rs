@@ -131,17 +131,19 @@ mod windows {
     use std::ptr::{null, null_mut};
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE,
-        GetLastError, INVALID_HANDLE_VALUE,
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_PIPE_BUSY, GENERIC_READ,
+        GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
-        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
     };
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Pipes::{
         CreateNamedPipeW, GetNamedPipeHandleStateW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
         PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
     const BUSY: u32 = ERROR_PIPE_BUSY;
     const DENIED: u32 = ERROR_ACCESS_DENIED;
@@ -177,6 +179,11 @@ mod windows {
     /// A pipe instance made by hand, with the first-instance flag when `first`: the handle or the error code. This is the
     /// attacker's call (default access list, own parameters), not the crate's factory.
     fn raw_create(name: &str, first: bool) -> Result<OwnedHandle, u32> {
+        raw_create_max(name, first, PIPE_UNLIMITED_INSTANCES)
+    }
+
+    /// [`raw_create`] with an instance cap, as Pitcrew's service sets one (`MAX_CONNECTIONS + 1`).
+    fn raw_create_max(name: &str, first: bool, max: u32) -> Result<OwnedHandle, u32> {
         let w = wide(name);
         let first = if first {
             FILE_FLAG_FIRST_PIPE_INSTANCE
@@ -189,7 +196,7 @@ mod windows {
                 w.as_ptr(),
                 PIPE_ACCESS_DUPLEX | first,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                PIPE_UNLIMITED_INSTANCES,
+                max,
                 4096,
                 4096,
                 0,
@@ -328,12 +335,151 @@ mod windows {
         let _taken = raw_create(&name, true).expect("with no handle left the name is free");
     }
 
+    /// A server handle held by an overlapped write that has not finished, as tokio's `NamedPipeServer` holds it (mio does not
+    /// cancel a pending write on drop, so the write keeps the handle). Dropping this cancels the write and waits for it, so the
+    /// buffer and `OVERLAPPED` never outlive the operation.
+    struct Holder {
+        server: OwnedHandle,
+        ov: Box<OVERLAPPED>,
+        event: OwnedHandle,
+        _buf: Vec<u8>,
+    }
+
+    impl Holder {
+        /// Starts a write of `len` bytes on `server`; the client never reads, so it must stay pending.
+        fn start(server: OwnedHandle, len: usize) -> Holder {
+            let buf = vec![0u8; len];
+            // SAFETY: no security attributes, no name; the handle is owned below.
+            let e = unsafe { CreateEventW(null(), 1, 0, null()) };
+            assert!(!e.is_null(), "CreateEventW failed");
+            // SAFETY: a fresh, valid handle nobody else owns.
+            let event = unsafe { OwnedHandle::from_raw_handle(e) };
+            // SAFETY: OVERLAPPED is plain data; all-zero is its documented initial state.
+            let mut ov: Box<OVERLAPPED> = Box::new(unsafe { std::mem::zeroed() });
+            ov.hEvent = event.as_raw_handle();
+            let len32 = u32::try_from(len).expect("a write below 4 GiB");
+            // SAFETY: `buf`, `ov` and `server` are kept in the returned value, which waits for the write before they go.
+            let ok = unsafe {
+                WriteFile(
+                    server.as_raw_handle(),
+                    buf.as_ptr(),
+                    len32,
+                    null_mut(),
+                    &mut *ov,
+                )
+            };
+            // SAFETY: reads this thread's last-error value.
+            let err = unsafe { GetLastError() };
+            let holder = Holder {
+                server,
+                ov,
+                event,
+                _buf: buf,
+            };
+            assert!(
+                ok == 0 && err == ERROR_IO_PENDING,
+                "the write must stay pending (ok {ok}, error {err}): the client does not read"
+            );
+            holder
+        }
+
+        /// Whether the write has finished, asked at once.
+        fn done(&self) -> bool {
+            self.wait(0)
+        }
+
+        /// Waits up to `ms` for the write to finish.
+        fn wait(&self, ms: u32) -> bool {
+            // SAFETY: a valid event handle.
+            unsafe { WaitForSingleObject(self.event.as_raw_handle(), ms) == WAIT_OBJECT_0 }
+        }
+    }
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            // SAFETY: cancels only this operation, then waits until it is over; `ov` and the buffer are still alive.
+            unsafe {
+                CancelIoEx(self.server.as_raw_handle(), &*self.ov);
+                let mut n = 0u32;
+                GetOverlappedResult(self.server.as_raw_handle(), &*self.ov, &mut n, 1);
+            }
+        }
+    }
+
+    /// Opens a client, makes one instance with `next`, starts a never-finishing write on it, and returns the holder, the
+    /// client (kept open) and a second instance whose count shows how many instances there are.
+    fn pending_write_setup(tag: &str) -> (PipeName, Holder, OwnedHandle, OwnedHandle) {
+        let name = fresh_name(tag);
+        let pipe = PipeName::claim(&name, &Access::owner_only()).expect("claim");
+        let server = pipe.next().expect("next");
+        let client = open_client(&name).expect("client");
+        let probe = pipe.next().expect("probe instance");
+        let holder = Holder::start(server, 4 * 1024 * 1024);
+        assert!(!holder.done(), "the write must be pending");
+        (pipe, holder, client, probe)
+    }
+
+    /// T4 (fact 2, at the OS): a write that cannot finish keeps the server handle, and the instance, while the client keeps its
+    /// own handle and does not read. Disconnect fails that write at once, so the holder lets the handle go and the instance is
+    /// gone. Anchor + probe are what is left.
+    #[test]
+    fn t4_disconnect_finishes_a_pending_write_and_frees_the_instance() {
+        let (_pipe, holder, _client, probe) = pending_write_setup("t4");
+        assert_eq!(
+            instances(&probe),
+            3,
+            "anchor, the held server end and the probe"
+        );
+        PipeName::disconnect(holder.server.as_handle()).expect("disconnect");
+        assert!(
+            holder.wait(10_000),
+            "disconnect must finish the pending write"
+        );
+        drop(holder);
+        assert_eq!(instances(&probe), 2);
+    }
+
+    /// T4's positive control: with no disconnect the write is still pending and the held handle keeps the instance: the count
+    /// stays 3 and the write has not finished. (The write is cancelled when the holder drops.)
+    #[test]
+    fn t4_control_without_the_disconnect_the_pending_write_keeps_the_instance() {
+        let (_pipe, holder, _client, probe) = pending_write_setup("t4c");
+        assert!(!holder.done());
+        assert_eq!(instances(&probe), 3);
+    }
+
+    /// I26 (ratchet, Windows `busy`): what stopped the 33rd client. 33 instances with a cap of 33 (32 connected, one
+    /// listening, as Pitcrew's `MAX_CONNECTIONS + 1`), then a 34th create: 231 from the cap alone. Dropping the 32 connected
+    /// server ends while their clients keep their handles frees the count: a create succeeds again. So the stop came from the
+    /// cap with live server ends, and kept client handles do not hold the count.
+    #[test]
+    fn i26_the_cap_alone_gives_231_and_kept_client_handles_do_not_hold_the_count() {
+        let name = fresh_name("i26");
+        let mut servers = Vec::new();
+        let mut clients = Vec::new();
+        for i in 0..33 {
+            servers.push(raw_create_max(&name, i == 0, 33).expect("an instance within the cap"));
+            if i < 32 {
+                clients.push(open_client(&name).expect("a client of the new instance"));
+            }
+        }
+        assert_eq!(
+            raw_create_max(&name, false, 33).err(),
+            Some(BUSY),
+            "the 34th instance must fail with 231 from the cap alone"
+        );
+        let listening = servers.pop().expect("the listening instance");
+        drop(servers);
+        let _again = raw_create_max(&name, false, 33)
+            .expect("with the 32 server ends gone the cap has room, whatever the clients hold");
+        drop(listening);
+        drop(clients);
+    }
+
     /// T5 (fact 7, on today's `Listener`): a client that opens and closes before `accept` must not stop the listener from
     /// serving the next client. Red today by reading: `accept` keeps the same dead instance and `ERROR_NO_DATA` repeats.
-    /// Known red until WP-4: CI trial run 9595 showed it red on Windows (every accept answered 232, the second client got 231),
-    /// so it is ignored until then (docs/gates.toml); run it with `--run-ignored all`.
+    /// Red before WP-4 (CI trial run 9595: every accept answered 232, the second client got 231); green with the anchor.
     #[test]
-    #[ignore = "known red until WP-4 of the pipe-owner design: Listener::accept keeps a dead instance after ERROR_NO_DATA (fact 7); docs/gates.toml, review 2026-12-16"]
     fn t5_a_client_that_opened_and_closed_before_accept_does_not_stop_the_next_client() {
         let mut listener = Listener::bind().expect("bind");
         let name = checked(listener.name());

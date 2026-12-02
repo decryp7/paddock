@@ -1284,13 +1284,3 @@ owner = "ER-62 class: tools, CI and checks tied to one development PC (the S3 st
 since = 2026-11-29
 review_by = 2026-12-13
 approved = "coordinator"
-
-[[ignored]]
-path = "crates/paddock-ipc/tests/it/pipe_name.rs"
-tests = ["t5_a_client_that_opened_and_closed_before_accept_does_not_stop_the_next_client"]
-gate = "not-gated"
-reason = "known red on Windows (CI trial run 9595): Listener::accept keeps a dead instance after ERROR_NO_DATA, so a client that opened and closed before accept stops every later client (fact 7 of the pipe-owner design); WP-4 fixes it and removes this entry"
-owner = "Pitcrew pipe owner WP-4"
-since = 2026-12-02
-review_by = 2026-12-16
-approved = "coordinator"
