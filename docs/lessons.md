@@ -4895,6 +4895,33 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## State that only its owner's clean exit removes: a sweep or a takeover judged the owner gone and removed what a live process used (2026-12-01, feat/owned-records-check, ER-21, ER-33, ER-51, decision 194)
+Eleven rows of one shape were reproduced by a test that failed on unfixed code (ADR NEW-owned-records, "Evidence"; macOS, the pid table, the clock
+or the interleaving injected, so each shows that the code loses the state, not how often). Landed or pending is read on `origin` at `b4bb34e2a`
+(`git branch -r --contains` and `git merge-base --is-ancestor <branch> origin/main`):
+- **E1, E2, E3, E5, E6 (Debrief).** A safe-mode start after a crash, `--new-instance`, `restart_app(safe_mode = true)`, `auto_clean_stores` and the over-7-days
+  extracted bundle each swept a store or source that a recovered session or a live separate instance had open. Fix: `fix/debrief-main-only-sweep`
+  (only the main instance sweeps; its keep set is the union over every instance). **Pending** (on origin, not in main). E4 (`restart_app` with `safe_mode = false`) was **not reproducible**.
+- **E7 (Debrief browser profile over 24 h in use).** Fix: `fix/debrief-profile-owner` (the profile's name carries its owner). **Pending.**
+- **E8 (debrief-agent lock).** An empty file taken over, two takers, a one-second start difference, a drop that removes another run's file. No branch yet:
+  the fix (a kernel lock, package P3) waits for the shared private claim of `fix/socket-live-owner`. **Pending, no branch.**
+- **E9 (throttle status row).** A killed queued child hid the row from the cap and the stall watch. Fix: `fix/throttle-dead-wait`. **Landed** (in train at, on main).
+- **E10 (sccache `start.lock`).** A start over two minutes lost its lock and the launcher started twice. Fix: `fix/sccache-start-lock`. **Landed** (in train at, on main).
+- **E11 (`./dev` toolchain lock).** Two takers, an unsignallable owner, a time-zone difference. Fix: `fix/toolchain-lock-owner`. **Pending.**
+- **E18 (sockets).** paddock-ipc and Pitcrew took a live owner's socket or folder. Fix: `fix/socket-live-owner` (an owner lock). **Pending.**
+- **E19 (tool holds).** One Linux pid-namespace inode on every kernel, so a hold named no machine. Fix: `fix/tool-hold-leak` (boot id plus namespace). **Landed** (on main).
+- Not in the eleven rows but the same class and on origin: `fix/prune-instances-live-pid` (E16, not measured) and `fix/etw-session-owner` (the ETW
+  session sweep, A9), both **pending**.
+
+**Cause.** A dead pid or a free lock was read as "nobody wants this state". It proves only that one holder is gone; whether another instance,
+a recovered session or an older binary still wants the state is known to whoever made it. Each site also judged by one look at a pid, or by a start time
+that moves, or took a file by existence alone.
+**Fix.** Per row, the branch above. The rule is `NEW-owned-records` in docs/rules.md: one process class sweeps with a keep set covering every instance;
+mutual exclusion is a kernel lock; a live pid keeps, whatever the start time says; a lock is taken settled and private to its account; an identity that
+crosses machines names the boot and the namespace. The guard against a new instance is **C187** (report-only, review 2026-12-16): a delete beside a
+bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a `.lock` or `.take` name, in one function. Approved report-only (user, 2026-12-02, in chat, decision 217); a removal by age alone is accepted. On the live tree it still reports three real `paddock-throttle` sites (`live_high_markers`, `queue` on a dead pid, `live_drain_marker`: lost priority, lost queue place, a drain after a clock step over 2 s), left for a later branch.
+**Class: state removed because its owner looked gone (ER-21, ER-51): the owner's identity is judged once, as `Gone`, or the state is kept.**
+
 ## The macOS kept clone had no usable `origin/main`: C186's live test was red in three nightlies (2026-12-02, ci/kept-clone-has-main)
 - **What happened.** C186's live test ran `git merge-base HEAD origin/main` on the host legs and failed in nightly 9578, job 56989 (macOS
   paddock-dev): "a shallow, sparse checkout with no `refs/remotes/origin/main`". Linux and Windows jobs never saw it: Linux runs a
