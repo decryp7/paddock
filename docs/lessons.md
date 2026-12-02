@@ -469,6 +469,9 @@ that enforces it ([conformance-proposal.md](conformance-proposal.md)).
   `is_held`, `try_lock().is_err()` or the like. Report-only check C181 (`./dev conformance --only C181`) flags a direct read in
   an assertion; every site it found that day was converted. Lexical by design: a read bound to a name first, or a helper under
   another name, is not seen; a Mutex `try_lock` has no descriptor to copy and needs no wait (Dyno writes it as `lock_is_held`).
+  Seen again 2026-12-03 in the shape the check missed: `drop(holder)` then one `acq.poll()`, `try_hit` or `evict` (the product call reads the
+  lock once, correctly; the test judged it too early). C181 now reads the statement right after a `drop` of a lock guard for those calls; five
+  sites converted (throttle ported.rs and priority.rs, deps_cache tests).
 - A Node script's "am I the main module" check must compare real paths: Node gives `import.meta.url` the resolved path
   and leaves `process.argv[1]` as given, so through a symlink (a CI work folder linked to a stable one, `node_modules`)
   `import.meta.url === pathToFileURL(process.argv[1]).href` is false and the script exits 0 doing nothing (the Chrome for
