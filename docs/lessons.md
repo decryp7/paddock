@@ -4888,3 +4888,22 @@ boot-seconds id of the first two commits of this branch), or an id that cannot b
 CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
+
+## The tool offer's "at most once in 30 s" re-read ran twice when the first read was still running (run 9602, 2026-12-02, fix/dyno-agent-disk-reread-race, ER-11, ER-12, ER-28)
+
+- **What happened.** `dyno-agent::agent asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds` failed once and
+  passed on retry (rule-54 run 9602, job 57401, `left: 2, right: 1` at the last assert); the same race was seen earlier as the "Dyno agent SSD-wear
+  re-read race". The agent's log showed `a re-read was asked for but one ran or is running`, then `asked again while reading; reading once more`.
+- **Hypotheses and what ruled each out.** (1) The test's wait ended early or the fake counted twice: the counter is bumped once per `read`, and the log shows two
+  `slow_cycle` runs, so two real reads. (2) The scheduled slow cycle ran beside the request: its `begin_reread(ZERO)` would log "the scheduled read found one running", which is
+  absent, and it first runs 5 s after the start. (3) Two `ToolOffer` requests both started a read: the log has one "reading again on request" line. (4) The remembered request
+  (`Reread::again`, Dyno ADR 0034): the second ask came while the first read had incremented the counter but not yet ended (`end_reread` runs after `slow_cycle`), `begin` found
+  `running` and set `again` before it looked at the gap, so a second read followed. Confirmed by a clock-free unit test that is red without the change and green with it.
+- **Root cause.** `Reread::begin` tested `running` before the gap. The ADR 0034 rule "a request that arrives while a read runs is not lost" was written for requests with no gap (a tool
+  installed or removed) and applied to every caller, including the poll that is promised "at most once in 30 s". Whether the second read ran therefore depended on whether the
+  first had ended, a window of microseconds that a loaded runner widens.
+- **Fix.** `begin` judges the gap first: a request the gap refuses starts nothing and is not remembered; a request with no gap, or one older than its gap, is remembered as before.
+  The test `a_request_inside_its_gap_is_not_remembered_by_a_running_read` uses a one-hour gap, so no clock or sleep is involved.
+- **Why the logs showed it.** Both reads and the "asked again" line were logged; only the missing reason (which request set `again`) needed the code.
+- **Class: two rules on one guard (a rate limit and a never-lose-a-request rule) whose order decides the result; the order was never tested for the pair.** One earlier instance: Dyno ADR 0034 item 12.
+- **Rule.** A guard with a rate limit judges the limit before it remembers a request.
