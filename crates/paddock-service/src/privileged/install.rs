@@ -504,8 +504,8 @@ impl<'a> Installer<'a> {
             self.backend.pause(self.waits.poll);
             waited += self.waits.poll;
         }
-        // The entry being gone is not the process being gone: wait for that process itself, by identity, before anything
-        // is removed (Windows cannot delete a program a process still holds).
+        // The entry being gone is not the process being gone: wait for that process itself, by identity, until it is
+        // released (ended, and no handle to it open), before anything is removed (Windows cannot delete a program a process still holds).
         if let Some(process) = running.filter(|_| !self.running_here) {
             let mut waited = Duration::ZERO;
             loop {
@@ -522,7 +522,7 @@ impl<'a> Installer<'a> {
                         )
                     } else {
                         format!(
-                            "the old process (pid {}) is still running {} s after it was asked to stop; close it, or restart the computer, and try again",
+                            "the old process (pid {}) is still running, or still held open by another program, {} s after it was asked to stop; close it, or restart the computer, and try again",
                             process.pid(),
                             self.waits.gone.as_secs()
                         )

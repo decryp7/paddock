@@ -519,9 +519,7 @@ pub(crate) fn has_ended_by_handle_near(id: crate::ProcessId) -> bool {
 /// The one read behind both: `is_holder` says whether a creation time is the identity's.
 #[cfg(windows)]
 fn ended_by_handle_where(pid: u32, is_holder: impl Fn(crate::StartTime) -> bool) -> bool {
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0,
-    };
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
@@ -535,7 +533,7 @@ fn ended_by_handle_where(pid: u32, is_holder: impl Fn(crate::StartTime) -> bool)
         );
         if h.is_null() {
             // The OS says "no such pid" with ERROR_INVALID_PARAMETER; any other refusal (rights) is not an answer.
-            return GetLastError() == ERROR_INVALID_PARAMETER;
+            return crate::identity::ended_when_open_fails(GetLastError());
         }
         let ended = match creation_time(h) {
             None => false,
@@ -543,6 +541,49 @@ fn ended_by_handle_where(pid: u32, is_holder: impl Fn(crate::StartTime) -> bool)
         };
         CloseHandle(h);
         ended
+    }
+}
+
+/// Whether nothing holds the process object of `id` any more: `OpenProcess` finds no such pid, or the pid is another process now
+/// (rule 53). `false` while the object opens as `id` (running, or ended and still held) and when the open is refused for another
+/// reason (never a guess). See [`crate::ProcessId::released`].
+#[cfg(windows)]
+pub(crate) fn is_released(id: crate::ProcessId) -> bool {
+    use crate::identity::{Holder, holder};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: OpenProcess takes plain values; the handle is used only while open and closed below.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id.pid());
+        if h.is_null() {
+            return crate::identity::ended_when_open_fails(GetLastError());
+        }
+        let other = creation_time(h).is_some_and(|t| holder(id, Some(t)) != Holder::Same);
+        CloseHandle(h);
+        other
+    }
+}
+
+/// The `GetLastError` of opening `pid` the way [`has_ended_by_handle`] does, or `None` when it opens. For a test to prove the refusal it
+/// means to exercise really happened.
+#[cfg(all(windows, test))]
+pub(crate) fn open_error(pid: u32) -> Option<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    // SAFETY: OpenProcess takes plain values; the handle is closed at once.
+    unsafe {
+        let h = OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
+        if h.is_null() {
+            return Some(GetLastError());
+        }
+        CloseHandle(h);
+        None
     }
 }
 

@@ -420,10 +420,12 @@ pub trait Backend: Send {
     fn job_process(&mut self) -> Option<paddock_proc::ProcessId> {
         None
     }
-    /// Whether `process` still runs (by identity, never by pid alone: rule 53). `Unknown` when the process table or the
-    /// holder's start time cannot be read: a stop must not go on as if the process were gone.
+    /// Whether `process` still runs or is still held (by identity, never by pid alone: rule 53): `Gone` only when it ended AND is
+    /// released, so nothing holds its program file any more (`ProcessId::released`; on Windows an ended process whose handle someone
+    /// keeps still pins its image). `Unknown` when the process table or the holder's start time cannot be read: a stop must not go on
+    /// as if the process were gone.
     fn process_presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
-        process.presence()
+        process.released()
     }
     /// Waits (through the port: the fake only advances its clock).
     fn pause(&mut self, how_long: Duration);
