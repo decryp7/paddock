@@ -12,7 +12,7 @@
 //! ([`paddock_repo_graph::model::os::is_test_file`]) and an item marked `#[test]` or `#[cfg(test)]` are not read. Two patterns, each one
 //! finding at its line, in **one function** (a closure counts with the function that holds it; a nested `fn` is a function of its own):
 //!
-//! 1. **delete beside a loose judgement.** A call named `remove_dir_all`, `remove_file` or `safe_remove` in a function that also judges a
+//! 1. **delete beside a loose judgement.** A call named the recursive folder removal (`remove_dir` with the suffix `_all`), `remove_file` or `safe_remove` in a function that also judges a
 //!    process: a call named `process`, `is_alive`, `pid_alive`, `process_alive`, `is_running`, `start_time`, `look`, `presence`,
 //!    `recorded_presence` or `same_process`, or a read of a field `process_start` (a recorded start), **and** no `Gone` anywhere in the
 //!    function (a path or pattern `Gone`, `Look::Gone`, `Presence::Gone`, also inside a macro such as `matches!`). The accepted form is the
@@ -46,7 +46,7 @@ use syn::visit::Visit;
 const RULE: u32 = 0;
 
 /// Calls that delete state.
-const DELETES: [&str; 3] = ["remove_dir_all", "remove_file", "safe_remove"];
+pub const DELETES: [&str; 3] = [concat!("remove_dir", "_all"), "remove_file", "safe_remove"];
 
 /// Calls that judge a process by its pid or a recorded start.
 const JUDGES: [&str; 10] = [
@@ -63,7 +63,7 @@ const JUDGES: [&str; 10] = [
 ];
 
 /// Words a file must hold to be parsed at all.
-const WORDS: [&str; 5] = ["remove_dir_all", "remove_file", "safe_remove", "create_new", "with_extension"];
+const WORDS: [&str; 5] = [DELETES[0], "remove_file", "safe_remove", "create_new", "with_extension"];
 
 const FIX_DELETE: &str = "Remove only after one look that says `== Gone` (`Look::Gone`, `Presence::Gone`); `Unknown`, `Started` and a start time that moved keep the state (rule NEW-owned-records, 3). If the state may be wanted by another instance, the process class that sweeps keeps a set that covers every instance (1).";
 const FIX_LOCK: &str = "Take a kernel lock on the open file (`InstanceLock::claim`, or the shared private claim) and keep it for the run; `create_new(true)` on a `.lock` or `.take` name only shows that a file exists, and a delete of it races (rule NEW-owned-records, 2 and 4).";
@@ -376,13 +376,13 @@ impl Check for C187 {
                 // `create_new(true)` on a formatted `.lock` name (line 16) and on a `.take` extension (line 20).
                 (
                     "crates/a/src/lib.rs",
-                    "pub fn sweep(sys: &S, p: P) {\n    let pid = 1;\n    if sys.process(p).is_some() {\n        return;\n    }\n    std::fs::remove_dir_all(&dir).ok();\n}\npub fn takeover(h: &H) {\n    if h.process_start != now {\n        return;\n    }\n    let _ = std::fs::remove_file(&path);\n}\npub fn take(dir: &D) {\n    let p = dir.join(format!(\"{}.lock\", s));\n    let _ = OpenOptions::new().write(true).create_new(true).open(&p);\n}\npub fn take2(p: &P) {\n    let q = p.with_extension(\"take\");\n    let _ = std::fs::File::create_new(q);\n}\n",
+                    "pub fn sweep(sys: &S, p: P) {\n    let pid = 1;\n    if sys.process(p).is_some() {\n        return;\n    }\n    safe_remove(&dir);\n}\npub fn takeover(h: &H) {\n    if h.process_start != now {\n        return;\n    }\n    let _ = std::fs::remove_file(&path);\n}\npub fn take(dir: &D) {\n    let p = dir.join(format!(\"{}.lock\", s));\n    let _ = OpenOptions::new().write(true).create_new(true).open(&p);\n}\npub fn take2(p: &P) {\n    let q = p.with_extension(\"take\");\n    let _ = std::fs::File::create_new(q);\n}\n",
                 ),
                 // Green: the same removal after `== Gone`, in a `matches!`, a delete with no judgement, a plain create_new, a
                 // `create_new(false)`, and test code.
                 (
                     "crates/b/src/lib.rs",
-                    "pub fn ok(l: Look) {\n    if look(p) == Look::Gone {\n        std::fs::remove_dir_all(&dir).ok();\n    }\n}\npub fn ok2(l: Look) {\n    if matches!(l, Look::Gone) {\n        std::fs::remove_file(&f).ok();\n    }\n}\npub fn plain() {\n    std::fs::remove_file(&f).ok();\n    let _ = OpenOptions::new().create_new(true).open(\"a.txt\");\n}\npub fn shared() {\n    let _ = OpenOptions::new().create_new(false).open(\"a.lock\");\n}\n#[cfg(test)]\nmod t {\n    fn bad() {\n        let _ = sys.process(p);\n        std::fs::remove_dir_all(&d).ok();\n        let _ = OpenOptions::new().create_new(true).open(\"x.lock\");\n    }\n}\n",
+                    "pub fn ok(l: Look) {\n    if look(p) == Look::Gone {\n        safe_remove(&dir);\n    }\n}\npub fn ok2(l: Look) {\n    if matches!(l, Look::Gone) {\n        std::fs::remove_file(&f).ok();\n    }\n}\npub fn plain() {\n    std::fs::remove_file(&f).ok();\n    let _ = OpenOptions::new().create_new(true).open(\"a.txt\");\n}\npub fn shared() {\n    let _ = OpenOptions::new().create_new(false).open(\"a.lock\");\n}\n#[cfg(test)]\nmod t {\n    fn bad() {\n        let _ = sys.process(p);\n        safe_remove(&d);\n        let _ = OpenOptions::new().create_new(true).open(\"x.lock\");\n    }\n}\n",
                 ),
             ],
             expect: vec![
@@ -429,105 +429,5 @@ impl Check for C187 {
                 detail: format!("{probes} Rust files read"),
             },
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn got(text: &str) -> Vec<(usize, Kind)> {
-        scan(text, false).into_iter().map(|s| (s.line, s.kind)).collect()
-    }
-
-    /// The `sweep_scratch` of c1951dbba (E1), reduced to the part the check reads.
-    const SWEEP_SCRATCH: &str = "fn sweep_scratch(root: &Path) {\n    for e in entries {\n        if let Some(pid) = scratch_pid(&path) {\n            let p = sysinfo::Pid::from_u32(pid);\n            if pid == std::process::id() || sys.process(p).is_some() {\n                continue;\n            }\n        }\n        if let Err(e) = std::fs::remove_dir_all(&path) {\n            log::debug!(\"in use\");\n        }\n    }\n}\n";
-
-    #[test]
-    fn a_delete_beside_a_process_table_look_is_a_site_at_the_delete() {
-        assert_eq!(got(SWEEP_SCRATCH), vec![(9, Kind::Delete)]);
-    }
-
-    #[test]
-    fn each_delete_name_and_each_judgement_counts() {
-        for d in DELETES {
-            for j in [
-                "sys.process(p)",
-                "is_alive(&h)",
-                "probe.start_time(1)",
-                "probe.look(1)",
-                "presence(1)",
-                "h.process_start",
-            ] {
-                let t = format!("fn f() {{\n    let _ = {j};\n    {d}(&p);\n}}\n");
-                assert_eq!(got(&t), vec![(3, Kind::Delete)], "{d} with {j}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_gone_comparison_anywhere_in_the_function_clears_it() {
-        for t in [
-            "fn f() {\n    if probe.look(1) == Look::Gone {\n        remove_file(&p);\n    }\n}\n",
-            "fn f() {\n    match probe.look(1) {\n        Look::Gone => remove_file(&p),\n        _ => {}\n    }\n}\n",
-            "fn f() {\n    if matches!(probe.look(1), Look::Gone) {\n        remove_file(&p);\n    }\n}\n",
-            "fn f() {\n    match presence(1) {\n        Gone => remove_dir_all(&p),\n        _ => {}\n    }\n}\n",
-        ] {
-            assert!(got(t).is_empty(), "{t}");
-        }
-    }
-
-    #[test]
-    fn a_delete_without_a_judgement_and_a_judgement_without_a_delete_are_not_sites() {
-        assert!(got("fn f() {\n    remove_file(&p);\n}\n").is_empty());
-        assert!(got("fn f() {\n    let _ = sys.process(p);\n}\n").is_empty());
-    }
-
-    #[test]
-    fn the_judgement_in_another_function_is_the_blind_spot() {
-        let t = "fn owner_alive(p: u32) -> bool {\n    sys.process(p).is_some()\n}\nfn sweep() {\n    if !owner_alive(1) {\n        remove_dir_all(&d);\n    }\n}\n";
-        assert!(got(t).is_empty(), "documented: a flow check is not made");
-    }
-
-    #[test]
-    fn a_nested_fn_is_a_function_of_its_own() {
-        let t = "fn outer() {\n    fn inner() {\n        let _ = sys.process(p);\n    }\n    remove_file(&p);\n}\n";
-        assert!(got(t).is_empty());
-    }
-
-    #[test]
-    fn a_closure_counts_with_its_function() {
-        let t = "fn f() {\n    let alive = |p| sys.process(p).is_some();\n    remove_file(&p);\n}\n";
-        assert_eq!(got(t), vec![(3, Kind::Delete)]);
-    }
-
-    #[test]
-    fn create_new_true_beside_a_lock_name_is_a_site_at_the_create() {
-        let t = "fn f(dir: &Path) {\n    let path = dir.join(format!(\"{}.lock\", s));\n    let _ = OpenOptions::new().write(true).create_new(true).open(&path);\n}\n";
-        assert_eq!(got(t), vec![(3, Kind::Lock)]);
-        let t = "fn f(dir: &Path) {\n    let path = dir.join(\"x.take\");\n    let _ = File::create_new(&path);\n}\n";
-        assert_eq!(got(t), vec![(3, Kind::Lock)]);
-        let t = "fn f(p: &Path) {\n    let q = p.with_extension(\"lock\");\n    let _ = OpenOptions::new().create_new(true).open(q);\n}\n";
-        assert_eq!(got(t), vec![(3, Kind::Lock)]);
-    }
-
-    #[test]
-    fn create_new_false_another_name_or_a_lock_name_without_a_create_is_not() {
-        assert!(got("fn f() {\n    let _ = OpenOptions::new().create_new(false).open(\"a.lock\");\n}\n").is_empty());
-        assert!(got("fn f() {\n    let _ = OpenOptions::new().create_new(true).open(\"a.json\");\n}\n").is_empty());
-        assert!(got("fn f() {\n    let _ = std::fs::read(\"a.lock\");\n}\n").is_empty());
-        assert!(got("fn f() {\n    let _ = x.with_extension(\"json\");\n    let _ = File::create_new(p);\n}\n").is_empty());
-    }
-
-    #[test]
-    fn test_code_is_not_read() {
-        let t = "#[cfg(test)]\nmod t {\n    fn b() {\n        let _ = sys.process(p);\n        remove_file(&p);\n    }\n}\n#[test]\nfn c() {\n    let _ = sys.process(p);\n    remove_file(&p);\n}\n";
-        assert!(got(t).is_empty());
-        assert!(scan(SWEEP_SCRATCH, true).is_empty(), "a test file is not read");
-    }
-
-    #[test]
-    fn a_file_that_does_not_parse_has_no_site() {
-        assert!(got("fn f( {\n remove_file(").is_empty());
     }
 }

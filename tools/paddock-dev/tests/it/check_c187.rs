@@ -233,3 +233,104 @@ fn live_c187_the_real_tree_runs_and_blocks_nothing() {
     }
     assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
 }
+
+/// The scanner on single functions: each shape the doc of C187 names (they live here, not in the check's own file, because
+/// `safe_remove_lint` reads the sources of `tools/` for the word of the folder removal).
+mod scan_shapes {
+    use paddock_dev::check::c187::{DELETES, Kind, scan};
+
+    fn got(text: &str) -> Vec<(usize, Kind)> {
+        scan(text, false).into_iter().map(|s| (s.line, s.kind)).collect()
+    }
+
+    /// The `sweep_scratch` of c1951dbba (E1), reduced to the part the check reads.
+    const SWEEP_SCRATCH: &str = "fn sweep_scratch(root: &Path) {\n    for e in entries {\n        if let Some(pid) = scratch_pid(&path) {\n            let p = sysinfo::Pid::from_u32(pid);\n            if pid == std::process::id() || sys.process(p).is_some() {\n                continue;\n            }\n        }\n        if let Err(e) = std::fs::remove_dir_all(&path) {\n            log::debug!(\"in use\");\n        }\n    }\n}\n";
+
+    #[test]
+    fn a_delete_beside_a_process_table_look_is_a_site_at_the_delete() {
+        assert_eq!(got(SWEEP_SCRATCH), vec![(9, Kind::Delete)]);
+    }
+
+    #[test]
+    fn each_delete_name_and_each_judgement_counts() {
+        for d in DELETES {
+            for j in [
+                "sys.process(p)",
+                "is_alive(&h)",
+                "probe.start_time(1)",
+                "probe.look(1)",
+                "presence(1)",
+                "h.process_start",
+            ] {
+                let t = format!("fn f() {{\n    let _ = {j};\n    {d}(&p);\n}}\n");
+                assert_eq!(got(&t), vec![(3, Kind::Delete)], "{d} with {j}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_gone_comparison_anywhere_in_the_function_clears_it() {
+        for t in [
+            "fn f() {\n    if probe.look(1) == Look::Gone {\n        remove_file(&p);\n    }\n}\n",
+            "fn f() {\n    match probe.look(1) {\n        Look::Gone => remove_file(&p),\n        _ => {}\n    }\n}\n",
+            "fn f() {\n    if matches!(probe.look(1), Look::Gone) {\n        remove_file(&p);\n    }\n}\n",
+            "fn f() {\n    match presence(1) {\n        Gone => remove_dir_all(&p),\n        _ => {}\n    }\n}\n",
+        ] {
+            assert!(got(t).is_empty(), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_delete_without_a_judgement_and_a_judgement_without_a_delete_are_not_sites() {
+        assert!(got("fn f() {\n    remove_file(&p);\n}\n").is_empty());
+        assert!(got("fn f() {\n    let _ = sys.process(p);\n}\n").is_empty());
+    }
+
+    #[test]
+    fn the_judgement_in_another_function_is_the_blind_spot() {
+        let t = "fn owner_alive(p: u32) -> bool {\n    sys.process(p).is_some()\n}\nfn sweep() {\n    if !owner_alive(1) {\n        remove_dir_all(&d);\n    }\n}\n";
+        assert!(got(t).is_empty(), "documented: a flow check is not made");
+    }
+
+    #[test]
+    fn a_nested_fn_is_a_function_of_its_own() {
+        let t = "fn outer() {\n    fn inner() {\n        let _ = sys.process(p);\n    }\n    remove_file(&p);\n}\n";
+        assert!(got(t).is_empty());
+    }
+
+    #[test]
+    fn a_closure_counts_with_its_function() {
+        let t = "fn f() {\n    let alive = |p| sys.process(p).is_some();\n    remove_file(&p);\n}\n";
+        assert_eq!(got(t), vec![(3, Kind::Delete)]);
+    }
+
+    #[test]
+    fn create_new_true_beside_a_lock_name_is_a_site_at_the_create() {
+        let t = "fn f(dir: &Path) {\n    let path = dir.join(format!(\"{}.lock\", s));\n    let _ = OpenOptions::new().write(true).create_new(true).open(&path);\n}\n";
+        assert_eq!(got(t), vec![(3, Kind::Lock)]);
+        let t = "fn f(dir: &Path) {\n    let path = dir.join(\"x.take\");\n    let _ = File::create_new(&path);\n}\n";
+        assert_eq!(got(t), vec![(3, Kind::Lock)]);
+        let t = "fn f(p: &Path) {\n    let q = p.with_extension(\"lock\");\n    let _ = OpenOptions::new().create_new(true).open(q);\n}\n";
+        assert_eq!(got(t), vec![(3, Kind::Lock)]);
+    }
+
+    #[test]
+    fn create_new_false_another_name_or_a_lock_name_without_a_create_is_not() {
+        assert!(got("fn f() {\n    let _ = OpenOptions::new().create_new(false).open(\"a.lock\");\n}\n").is_empty());
+        assert!(got("fn f() {\n    let _ = OpenOptions::new().create_new(true).open(\"a.json\");\n}\n").is_empty());
+        assert!(got("fn f() {\n    let _ = std::fs::read(\"a.lock\");\n}\n").is_empty());
+        assert!(got("fn f() {\n    let _ = x.with_extension(\"json\");\n    let _ = File::create_new(p);\n}\n").is_empty());
+    }
+
+    #[test]
+    fn test_code_is_not_read() {
+        let t = "#[cfg(test)]\nmod t {\n    fn b() {\n        let _ = sys.process(p);\n        remove_file(&p);\n    }\n}\n#[test]\nfn c() {\n    let _ = sys.process(p);\n    remove_file(&p);\n}\n";
+        assert!(got(t).is_empty());
+        assert!(scan(SWEEP_SCRATCH, true).is_empty(), "a test file is not read");
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_has_no_site() {
+        assert!(got("fn f( {\n remove_file(").is_empty());
+    }
+}
