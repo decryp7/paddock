@@ -358,11 +358,11 @@ fn the_cap_is_checked_once_more_when_the_browser_connects() {
     assert!(over_cap_at_start(&o, Some(11)).is_none(), "no cap");
 }
 
-/// Review P1: on Linux two processes can read the same start time about a second apart (each reads the boot time once,
-/// in whole seconds), so a live owner whose start time this process reads a little differently must keep its profile.
+/// A live owner's profile is kept; one named with a start time ten seconds off is another process's (its pid handed on).
+/// (Linux used to read start times about a second apart from a per-process boot time; the raw boot tick has no such slack.)
 #[cfg(unix)]
 #[test]
-fn a_live_owner_whose_start_time_reads_a_little_apart_keeps_its_profile() {
+fn a_live_owner_keeps_its_profile_and_a_handed_on_pid_does_not() {
     let base = tempfile::tempdir().unwrap();
     let mut other = paddock_proc::command("/bin/sleep")
         .arg("30")
@@ -370,7 +370,7 @@ fn a_live_owner_whose_start_time_reads_a_little_apart_keeps_its_profile() {
         .unwrap();
     let id = ProcessId::of(other.id()).unwrap();
     let at = |d: i64| id.started().as_micros().saturating_add_signed(d);
-    let near = format!("chromium-{}-s{}-1-1", id.pid(), at(500));
+    let near = format!("chromium-{}-s{}-1-1", id.pid(), at(0));
     let far = format!("chromium-{}-s{}-1-1", id.pid(), at(10_000_000));
     for name in [&near, &far] {
         std::fs::create_dir_all(base.path().join(name)).unwrap();
