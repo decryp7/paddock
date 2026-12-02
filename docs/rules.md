@@ -619,7 +619,7 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     Status: in force; the two tests of the 2026-11-21 lesson are replaced by this one.
 
 ## OS-specific code (user decision 197, 2026-12-01)
-NEW-os-trial. **A branch that touches OS-specific Rust has its own green Windows and Linux trial, in which those rows really ran, before it joins a train**
+104. **A branch that touches OS-specific Rust has its own green Windows and Linux trial, in which those rows really ran, before it joins a train**
     (user decision 197, 2026-12-01; ER-8, ER-33, ER-52). A skipped or not-measured row is not a pass. *Why:* a train's trial finds a platform-only failure
     too late to pull the member cheaply.
     Status: in force.
