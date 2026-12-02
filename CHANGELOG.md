@@ -11,10 +11,9 @@ Conventional Commits; one semver tag for the whole repo.
   `has_ended_by_handle` is no longer only the test wait's (statewait). The bare-pid `presence(pid)` and `recorded_presence` are unchanged.
 - Pitcrew: `Probe::running_runner` drops a candidate whose command line could not be read only when it has ended (asked after the read), and the
   refusal of a launch says pid, parent, whether the command line was read and whether the process had ended.
-- `ProcessId::released` (new): `Gone` means ended, `released` means ended and no handle to the process object is open (Windows; elsewhere the same
-  as `presence`). The install's stop waits for `released` before it removes or replaces the program (`process_presence` in `paddock-service`), so
-  the faster `Gone` cannot let the copy meet a program an ended, still-held process pins. The refusal rule of the handle open
-  (`ended_when_open_fails`: only "no such pid" is an end, access denied never) is one pure function with a test on every OS.
+- The refusal rule of the handle open is one pure function (`ended_when_open_fails`: only "no such pid" is an end, access denied never) with a
+  test on every OS, and the Windows tests print `MEASURED access-denied` and `MEASURED image-lock` (an ended process whose handle is kept does
+  not lock its program: measured on Windows, so the install's stop may wait for `has_ended`).
 
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`

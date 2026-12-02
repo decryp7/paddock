@@ -95,10 +95,10 @@ filter = "package(paddock-service) & binary(it) & test(the_cost_of_the_pieces_of
 success-output = "final"
 
 # waiver: not a longer time budget, only output (ER-33): two Windows tests of paddock-proc print what they measured (`NOT MEASURED` when pid 4
-# opened or failed with another error, `MEASURED image-lock` for deleting the program of an ended, still-held process); a passing test's output
+# opened or failed with another error, else `MEASURED access-denied`; `MEASURED image-lock` for deleting the program of an ended, still-held process); a passing test's output
 # is hidden by default, so a pass could not be told from "not measured".
 [[profile.ci.overrides]]
-filter = "package(paddock-proc) & test(/^identity::tests::(a_process_that_cannot_be_opened_is_never_gone_by_its_handle|a_program_can_be_deleted_once_its_ended_process_is_released)$/)"
+filter = "package(paddock-proc) & test(/^identity::tests::(a_process_that_cannot_be_opened_is_never_gone_by_its_handle|the_program_of_an_ended_process_whose_handle_is_kept_can_be_deleted)$/)"
 success-output = "final"
 
 # waiver: ADR 0103's size class "cpu-heavy" (Bazel's "medium"): paddock-service's crash-model explorations are pure CPU.
