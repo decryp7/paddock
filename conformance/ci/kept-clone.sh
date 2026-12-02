@@ -11,8 +11,8 @@
 #   1. resolves the slot's kept folder (job-isolation.sh path src <name>): per slot, so concurrent jobs never share a clone;
 #   2. creates the clone (no checkout, blob:none, depth 1) when it is missing, broken, of another repository or larger than
 #      PADDOCK_KEPT_CLONE_MAX_MIB (default 3072);
-#   3. cleans it (reset --hard, clean -ffdx: no file of the last job survives), fetches the exact commit, writes the profile's sparse
-#      patterns, checks the commit out and re-applies the patterns;
+#   3. cleans it (reset --hard, clean -ffdx: no file of the last job survives), fetches the exact commit (depth 1, no blobs) and then the
+#      commits of it and of main (no trees: origin/main and a merge base, as on the other OS), writes the profile's sparse patterns, checks the commit out and re-applies the patterns;
 #   4. verifies: HEAD is the commit, the tree has no change or stray file, no excluded path exists;
 #   5. exports PADDOCK_WORKSPACE (the folder later steps build from) and, on macOS (where the work folder can be replaced), leaves a
 #      link at the work folder.
@@ -191,7 +191,19 @@ clean_clone() {
 }
 fetch_commit() {
   g -C "$stable" fetch -q --depth=1 --no-tags --filter=blob:none origin "$sha" &&
-    [ "$(g -C "$stable" rev-parse FETCH_HEAD)" = "$sha" ]
+    [ "$(g -C "$stable" rev-parse FETCH_HEAD)" = "$sha" ] &&
+    fetch_history
+}
+# The commits (no trees, no blobs) of the job's commit and of the server's main, and main as refs/remotes/origin/main: what the Linux and
+# Windows legs' full checkout has and a job reads (git merge-base HEAD origin/main). The depth-1 fetch above cut the commit's history, so
+# the history comes after it and unshallows; main is named by its full ref (the depth-1 clone's own origin/main is a creation-time
+# snapshot of one commit). A clone that cannot tell its fork point is not held (ER-33).
+fetch_history() {
+  local unshallow=--no-tags # a harmless repeat: bash 3.2 (macOS) rejects an empty array under set -u
+  [ "$(g -C "$stable" rev-parse --is-shallow-repository)" != true ] || unshallow=--unshallow
+  g -C "$stable" fetch -q --no-tags --filter=tree:0 "$unshallow" origin "$sha" +refs/heads/main:refs/remotes/origin/main &&
+    g -C "$stable" merge-base "$sha" refs/remotes/origin/main >/dev/null ||
+    { echo "kept-clone: no merge base of $sha with origin/main" >&2; return 1; }
 }
 checkout_commit() {
   sanitize &&
