@@ -108,6 +108,7 @@ name = "ci"
 uses = ["host", "repo"]
 modules = [
     "ci_job_model",
+    "ci_playwright_list",
     "ci_runs",
     "escape_ci",
     "generators",

@@ -142,14 +142,7 @@ fn a_real_playwright_lists_a_good_spec_and_reports_the_bad_one() {
         "import { test } from '@playwright/test';\ntest.describe('g', () => {\n  test.use({ trace: 'on' });\n  test('a', async () => {});\n});\n",
     )
     .expect("bad");
-    let run = |dir: &Path| {
-        let out = std::process::Command::new(modules.join(".bin/playwright"))
-            .args(["test", "--list", "--reporter=json", "--config", CONFIG_NAME])
-            .current_dir(dir)
-            .output()
-            .expect("playwright starts");
-        judge(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
-    };
+    let run = |dir: &Path| list_in(&modules.join(".bin/playwright"), dir).expect("playwright runs");
     let Verdict::Findings(lines) = run(dir.path()) else {
         panic!("the bad spec must be a finding")
     };

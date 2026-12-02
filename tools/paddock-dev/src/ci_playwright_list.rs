@@ -227,9 +227,45 @@ fn not_measured(reason: impl std::fmt::Display, next: &str) -> CliError {
     )
 }
 
+/// The longest one `playwright test --list` may take: a hang detector (ER-12), not a speed limit. Measured 0.4 to 1.5 s per project
+/// (docs/benchmarks.md, "The playwright-list row in the push gate"), so 120 s is a wide margin on a loaded machine.
+const LIST_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Runs `playwright test --list --reporter=json` in `dir` through paddock-proc (bounded, no console window on Windows, killed with its parent)
+/// and judges what it printed. A run that was ended, whose output was cut at the cap or that cannot start is `check broken` (ER-33), never a
+/// pass.
+pub fn list_in(bin: &Path, dir: &Path) -> Result<Verdict, CliError> {
+    let mut cmd = paddock_proc::command(bin);
+    cmd.current_dir(dir)
+        .args(["test", "--list", "--reporter=json", "--config", CONFIG_NAME]);
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(LIST_LIMIT).max_output(1 << 26)).map_err(|e| {
+        CliError::new(
+            Exit::CheckBroken,
+            format!("::error::playwright-list CHECK BROKEN: cannot run {}: {e}", bin.display()),
+        )
+    })?;
+    if !matches!(out.outcome, paddock_proc::Outcome::Exited(_)) {
+        return Ok(Verdict::Broken(format!(
+            "playwright did not end by itself ({:?}) within {} s",
+            out.outcome,
+            LIST_LIMIT.as_secs()
+        )));
+    }
+    if out.truncated {
+        return Ok(Verdict::Broken(
+            "playwright's report is over the 64 MiB cap, so it cannot be read whole".into(),
+        ));
+    }
+    Ok(judge(&out.stdout_text(), &out.stderr_text()))
+}
+
 /// One project's run: the verdict, and the seconds it took.
 fn list_project(root: &Path, config: &str) -> Result<(Verdict, f64), CliError> {
-    let bin = root.join("node_modules/.bin/playwright");
+    let bin = root.join(if cfg!(windows) {
+        "node_modules/.bin/playwright.cmd"
+    } else {
+        "node_modules/.bin/playwright"
+    });
     if !bin.is_file() {
         return Err(not_measured(
             "node_modules/.bin/playwright is missing (this row never installs anything)",
@@ -243,18 +279,8 @@ fn list_project(root: &Path, config: &str) -> Result<(Verdict, f64), CliError> {
         ));
     }
     let started = std::time::Instant::now();
-    let out = std::process::Command::new(&bin)
-        .args(["test", "--list", "--reporter=json", "--config", CONFIG_NAME])
-        .current_dir(root.join(dir_of(config)))
-        .output()
-        .map_err(|e| {
-            CliError::new(
-                Exit::CheckBroken,
-                format!("::error::playwright-list: cannot start {}: {e}", bin.display()),
-            )
-        })?;
+    let verdict = list_in(&bin, &root.join(dir_of(config)))?;
     let seconds = started.elapsed().as_secs_f64();
-    let verdict = judge(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr));
     Ok((verdict, seconds))
 }
 
