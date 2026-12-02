@@ -163,7 +163,18 @@ impl Listener {
 
     fn claim(name: &str, access: &super::Access) -> io::Result<Listener> {
         let anchor = super::pipe_name::PipeName::claim(name, access)?;
-        let pipe = Some(anchor.next()?);
+        // An access list that lets the creator make the first instance only (no `FILE_CREATE_PIPE_INSTANCE`) cannot make
+        // this one: the listener is still bound, and every accept asks again and reports why.
+        let pipe = match anchor.next() {
+            Ok(next) => Some(next),
+            Err(e) => {
+                paddock_proc::cleanup::report(
+                    "making the first waiting pipe instance (accept asks again)",
+                    &e,
+                );
+                None
+            }
+        };
         Ok(Listener { anchor, pipe })
     }
 
@@ -183,53 +194,42 @@ impl Listener {
         Ok(())
     }
 
-    /// Waits up to `timeout` for a client. A client that opened and closed before the wait (`ERROR_NO_DATA`, "the pipe is
-    /// being closed") leaves a dead instance that answers the same for ever: it is replaced and the wait goes on. Any other
-    /// connect error also replaces the instance, then is returned, so the next call waits on a live one.
+    /// Waits up to `timeout` for a client. A connect that fails (most often `ERROR_NO_DATA`, "the pipe is being closed": the
+    /// client opened and closed before the wait) leaves a dead instance that would answer the same for ever, so it is replaced
+    /// by a fresh one before the error is returned: the caller sees the failure once (a client that left before its hello is
+    /// reported as closed) and the next call waits on a live instance.
     pub(super) fn accept(&mut self, timeout: Duration) -> io::Result<(Stream, Option<u32>)> {
-        let deadline = Instant::now() + timeout;
-        let pipe = loop {
-            let pipe = match &self.pipe {
-                Some(p) => p.as_raw_handle(),
-                None => {
-                    let next = self.anchor.next()?;
-                    self.pipe.insert(next).as_raw_handle()
-                }
-            };
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+        let pipe = match &self.pipe {
+            Some(p) => p.as_raw_handle(),
+            None => {
+                let next = self.anchor.next()?;
+                self.pipe.insert(next).as_raw_handle()
+            }
+        };
+        let event = Event::new()?;
+        // SAFETY (inside `overlapped`): `pipe` is valid while `self.pipe` lives.
+        match overlapped(pipe, &event, None, Some(timeout), |ov| unsafe {
+            ConnectNamedPipe(pipe, ov)
+        }) {
+            Ok(Ended::Done(_)) => {}
+            Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "nobody connected in time",
                 ));
             }
-            let event = Event::new()?;
-            // SAFETY (inside `overlapped`): `pipe` is valid while `self.pipe` lives.
-            match overlapped(pipe, &event, None, Some(left), |ov| unsafe {
-                ConnectNamedPipe(pipe, ov)
-            }) {
-                Ok(Ended::Done(_)) => break pipe,
-                Ok(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "nobody connected in time",
-                    ));
+            // The client connected between creating the pipe and this call.
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => {}
+            Err(e) => {
+                if let Err(again) = self.replace_instance() {
+                    paddock_proc::cleanup::report(
+                        "making the next pipe instance after a failed connect (later accepts report it)",
+                        &again,
+                    );
                 }
-                // The client connected between creating the pipe and this call.
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => break pipe,
-                // The client opened and closed before this wait: the instance is dead, wait on a fresh one.
-                Err(e) if is_disconnect(&e) => self.replace_instance()?,
-                Err(e) => {
-                    if let Err(again) = self.replace_instance() {
-                        paddock_proc::cleanup::report(
-                            "making the next pipe instance after a failed connect (later accepts report it)",
-                            &again,
-                        );
-                    }
-                    return Err(e);
-                }
+                return Err(e);
             }
-        };
+        }
         let mut pid = 0u32;
         // SAFETY: a connected pipe server handle and a valid out pointer.
         let pid = (unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) } != 0).then_some(pid);
