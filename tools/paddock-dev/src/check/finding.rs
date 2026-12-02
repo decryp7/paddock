@@ -48,6 +48,10 @@ pub struct Finding {
     where_first: bool,
     /// The reason of a comment at the finding's site that waives it: the host counts it as waived (with `expires` "inline"), not as a finding.
     pub inline_waiver: Option<String>,
+    /// The note that a shrink-only list could not be compared with its merge base (a shallow checkout has no `HEAD^1`, a target ref is
+    /// missing): about the checkout, never about the code the check judges. A typed marker, so a test or a reader separates the notes from a
+    /// check's own findings without reading message text (ER-42, `check::split_base_notes` in the tests). Not part of the report JSON.
+    pub base_note: bool,
 }
 
 impl Finding {
@@ -65,6 +69,7 @@ impl Finding {
             outcome: None,
             where_first: false,
             inline_waiver: None,
+            base_note: false,
         }
     }
 
@@ -95,6 +100,12 @@ impl Finding {
     /// Marks the finding as waived by a comment at its site, with the comment's reason.
     pub fn inline_waived(mut self, reason: impl Into<String>) -> Finding {
         self.inline_waiver = Some(reason.into());
+        self
+    }
+
+    /// Marks the finding as a note about the base of a shrink-only list ([`Finding::base_note`]).
+    pub fn as_base_note(mut self) -> Finding {
+        self.base_note = true;
         self
     }
 
