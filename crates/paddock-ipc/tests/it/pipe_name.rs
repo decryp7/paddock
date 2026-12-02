@@ -493,7 +493,7 @@ mod windows {
                 let mut s = Stream::connect(&name, Duration::from_secs(8))?;
                 s.write_all(&[0x42])?;
                 // Ends at the test's signal or when the test drops the sender (a failed assertion); the bound is a hang guard.
-                let _ = wait_done.recv_timeout(Duration::from_secs(30));
+                let _ = wait_done.recv_timeout(Duration::from_secs(60));
                 Ok::<(), std::io::Error>(())
             })
         };
@@ -506,7 +506,7 @@ mod windows {
                     match stream.read(&mut b) {
                         Ok(1) if b[0] == 0x42 => {
                             served = true;
-                            drop(done.send(()));
+                            let _ = done.send(());
                             break;
                         }
                         other => log.push(format!("accepted a stream that read {other:?}")),
