@@ -84,6 +84,23 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-02, the Windows Clippy of an inactive app in a push (feat/push-xwin-inactive-apps, user decision 218)
+
+- **Commit:** this branch, base 4d75d2277 (`refactor/gate-rows-one-table`). The `clippy-windows <ws>` row now runs for an app that opts in with `windowsClippy` while the app is inactive; `fmt` and `clippy` stay left out.
+- **Machine:** Mac mini M4 Pro, 14 cores, macOS 27.2, 1-minute load about 7 to 10 (other agents), so an indication only; debug build through sccache, `cargo xwin` with the warm Windows SDK cache.
+- **Command:** `./dev check --pre-push --no-reuse --files apps/dyno/crates/dyno-core/src/lib.rs --only clippy-windows` (one comment line appended to the file, reverted after each run); this is the one row a push that touches only Dyno adds.
+- **Runs:** 3, single.
+- **Numbers (row run time, seconds, 0.0 s queued each time):**
+
+  | Run | State of the worktree's xwin build folder | `clippy-windows apps/dyno` |
+  |---|---|---|
+  | 1 | cold (first run in this worktree) | 139.9 |
+  | 2 | warm, no source change | 0.5 |
+  | 3 | warm, one comment line added to `dyno-core/src/lib.rs` | 9.9 |
+
+- **Positive control:** a fixture app (one crate whose helper is used only by a `cfg(unix)` `main`) is green under `cargo clippy --locked --all-targets -- -D warnings` on the host and red under the row's own command (`cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`: "function `only_unix_calls_this` is never used"). Run by hand once; the standing tests plan the row and fail the push when it fails (a Windows SDK download is not a hermetic test, ER-14, and CI has no xwin).
+- **Notes:** a cold folder costs about 2.3 minutes once per worktree and app, then 0.5 to 10 s a push; `kept-folders.toml` already declares the xwin folder. Not measured: Pitwall's row, a push touching both apps, and a run on a loaded host.
+
 ### 2026-11-30, the git fixtures of the paddock-git reader tests (test/paddock-git-reader-fixture)
 
 - **Commit:** this branch, base f94b1f276. Rule 102 (`git_fixture::template`); the incident was Windows runs 9530 and 9532, where these tests went from 3 to 6 s to 20 to 60 s.

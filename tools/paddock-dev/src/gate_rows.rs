@@ -103,9 +103,12 @@ pub const ROWS: &[RowKind] = &[
         lint: true,
         ..per_workspace("clippy")
     },
+    // Decision 218 (2026-12-02): the Windows Clippy runs for an inactive app too, as CI's rule-54 throwaway run is otherwise the only
+    // place that sees an app's Windows-only errors.
     RowKind {
         sync: Sync::Selected,
         lint: true,
+        inactive: Inactive::Runs,
         ..per_workspace("clippy-windows")
     },
     RowKind {
@@ -295,7 +298,12 @@ mod tests {
         for first in ["fmt", "tests", "commit-lint", "unknown"] {
             assert_eq!(reads_of(first), Reads::Nothing, "{first}");
         }
-        assert_eq!(inactive_skipped_lint_kinds(), ["fmt", "clippy", "clippy-windows"]);
+        assert_eq!(inactive_skipped_lint_kinds(), ["fmt", "clippy"]);
+        assert_eq!(
+            kind_named("clippy-windows").map(|k| k.inactive),
+            Some(Inactive::Runs),
+            "decision 218"
+        );
         assert_eq!(
             kind_named("lockfile").map(|k| k.inactive),
             Some(Inactive::Runs),

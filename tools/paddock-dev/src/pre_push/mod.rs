@@ -15,7 +15,8 @@
 //! dependencies are CI's (ER-9 overlap). Linux checks are CI's Linux jobs: no VM or container starts here (user, 2026-11-26).
 //! Only the foundation and the active apps ([`crate::active_apps`], `docs/ci-active-apps.toml`) get their build checks: an inactive
 //! app's rows are shown as `inactive (docs/ci-active-apps.toml)` and counted apart, never as passed; the generators that write into
-//! its folder (its lockfile, Dyno's wire fixtures) still run (ER-40), and `--all-apps` runs every app's rows.
+//! its folder (its lockfile, Dyno's wire fixtures) still run (ER-40), and `--all-apps` runs every app's rows. The Windows Clippy of an app that
+//! opts in (`windowsClippy`) runs for an inactive app too when the push reaches it (decision 218; `gate_rows.rs`, `Inactive::Runs`).
 //!
 //! One table at the end: what ran, what was skipped and why, what could not be measured (ER-33: never a pass), and for each
 //! failure one line with its cause and the next step. Exit 0 all passed, accepted or skipped; 5 something failed; 6 only "not
