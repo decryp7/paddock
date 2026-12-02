@@ -16,10 +16,8 @@ polling") and the pipe "ACL'd to the interactive user and SYSTEM".
 - **Transport.** Windows: `\\.\pipe\pitcrew`, created by the service as the *first instance*
   (`FILE_FLAG_FIRST_PIPE_INSTANCE`: if anyone squatted the name, the service refuses to start and says so), remote
   clients rejected (`PIPE_REJECT_REMOTE_CLIENTS`), at most 32 connections. Security descriptor
-  `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;IU)`: SYSTEM, Administrators and the owner full access,
-  **interactive users read/write** (the specific mask `0x12019b`: `GRGW` would include `FILE_CREATE_PIPE_INSTANCE` and let a
-  user create a second instance of the live pipe; corrected 2026-12-01; it closes that and nothing more: an account can still
-  create the pipe's name before the service starts, and the service then refuses to start and says so), nobody else (no network, service or batch logons). macOS/Linux: a Unix socket
+  `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;IU)`: SYSTEM, Administrators and the owner full access,
+  **interactive users read/write**, nobody else (no network, service or batch logons). macOS/Linux: a Unix socket
   `pitcrew.sock` in the data folder (`~/Library/Application Support/Pitcrew`, mode 0700), the socket itself 0600 —
   only the agent's own user.
 - **Authorisation is the ACL.** ADR 0001 planned "changes require an administrator"; that would make every start,
