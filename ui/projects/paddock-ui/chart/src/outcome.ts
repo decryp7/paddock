@@ -41,3 +41,11 @@ export function outcomeItemStyle(outcome: PdOutcome, c: PdOutcomeColors): PdOutc
       return { color: c.surface1, borderColor: c.neutralBar, borderWidth: 1.5 };
   }
 }
+
+/**
+ * One value of an outcome series: a zero count is empty data (`null`), not a bar of height 0. The hollow "unknown" outline and the
+ * 1.5 px borders would draw a zero-height bar as a line on a day with no such job; ECharts draws nothing for an empty value.
+ */
+export function outcomeCount(count: number): number | null {
+  return count > 0 ? count : null;
+}

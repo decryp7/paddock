@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FAILED_DECAL, outcomeItemStyle, type PdOutcomeColors } from './outcome';
+import { FAILED_DECAL, outcomeCount, outcomeItemStyle, type PdOutcomeColors } from './outcome';
 
 const lum = (hex: string): number => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)) as [number, number, number];
@@ -39,5 +39,18 @@ describe('outcomeItemStyle', () => {
     expect(unknown.borderColor).toBe(colours.neutralBar);
     expect(unknown.borderWidth).toBeGreaterThanOrEqual(1.5);
     expect(ratio(unknown.borderColor!, unknown.color)).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('outcomeCount', () => {
+  it('turns a zero count into empty data, so no outline is drawn for a day without that outcome, and keeps a positive count', () => {
+    expect([0, 1, 5, 0].map(outcomeCount)).toEqual([null, 1, 5, null]);
+    expect(outcomeCount(0)).toBeNull();
+    expect(outcomeCount(3)).toBe(3);
+  });
+
+  it('never gives a negative or NaN count a bar', () => {
+    expect(outcomeCount(-2)).toBeNull();
+    expect(outcomeCount(Number.NaN)).toBeNull();
   });
 });
