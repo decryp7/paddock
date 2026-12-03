@@ -5,7 +5,6 @@ import { FakeECharts } from '@decryp7/paddock-ui/testing';
 import { BACKEND } from '../../core/backend';
 import { MockBackend } from '../../core/mock-backend';
 import { HistoryStore } from '../../state/history.store';
-import { nextFrame } from '../../testing/frame';
 import { ConsumersPanel, DiskTrendPanel, HistoryPanel } from './history-panels';
 
 @Component({ imports: [HistoryPanel, DiskTrendPanel, ConsumersPanel], template: `<dy-history-panel /><dy-disk-trend-panel /><dy-consumers-panel />` })
@@ -17,12 +16,12 @@ describe('the dashboard history charts', () => {
     TestBed.configureTestingModule({ providers: [{ provide: BACKEND, useValue: mock }, { provide: PD_ECHARTS, useValue: fakeEchartsLoader(new FakeECharts().init) }] });
     await TestBed.inject(HistoryStore).load();
     const f = TestBed.createComponent(Host);
-    for (let i = 0; i < 4; i++) {
+    const imgs = () => [...(f.nativeElement as HTMLElement).querySelectorAll('pd-chart [role=img]')];
+    await vi.waitFor(() => {
       f.detectChanges();
-      await new Promise((r) => setTimeout(r));
-      await nextFrame();
-    }
-    const names = [...(f.nativeElement as HTMLElement).querySelectorAll('pd-chart [role=img]')].map((n) => n.getAttribute('aria-label') ?? '');
+      expect(imgs().length).toBeGreaterThanOrEqual(2);
+    });
+    const names = imgs().map((n) => n.getAttribute('aria-label') ?? '');
     expect(names.length).toBeGreaterThanOrEqual(2);
     expect(names.every((n) => n.trim() !== '' && n !== 'Chart')).toBe(true);
     expect(new Set(names).size).toBe(names.length);
