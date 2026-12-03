@@ -109,12 +109,23 @@ describe('Dashboard', () => {
     expect(el.querySelector('[aria-label="Quick actions"]')).toBeNull();
   });
 
+  it('re-themes the six charts on a theme switch: none is disposed and no new canvas is created', async () => {
+    const { fixture } = await mount();
+    expect(FakeChart.all.length).toBe(6);
+    document.documentElement.setAttribute('data-theme', 'dark');
+    await settle(fixture);
+    document.documentElement.removeAttribute('data-theme');
+    expect(FakeChart.all.length).toBe(6);
+    expect(FakeChart.all.every((c) => !c.disposed)).toBe(true);
+    expect(FakeChart.all.every((c) => c.themes.length >= 1)).toBe(true);
+  });
+
   it('loads the 1 h history on init and draws the memory, throughput, latency and request charts', async () => {
     const { el, backend } = await mount();
-    expect(el.querySelectorAll('pw-echart').length).toBe(6);
+    expect(el.querySelectorAll('pd-chart').length).toBe(6);
     expect(FakeChart.all.length).toBe(6);
     expect(FakeChart.all.every((c) => c.options.length >= 1)).toBe(true);
-    expect(el.querySelector('pw-echart')!.getAttribute('aria-label')).toContain('RAM, VRAM and Pitwall memory');
+    expect(el.querySelector('pd-chart [role=img]')!.getAttribute('aria-label')).toContain('RAM, VRAM and Pitwall memory');
     expect((await backend.history('1h')).range).toBe('1h');
   });
 
@@ -251,13 +262,13 @@ describe('Dashboard', () => {
     const { fixture, el } = await mount({ backend });
     const alerts = el.querySelectorAll('pw-panel [role="alert"]');
     expect(alerts.length).toBe(5);
-    expect(Array.from(el.querySelectorAll('pw-echart')).filter((c) => !c.closest('pw-usage-card'))).toEqual([]);
+    expect(Array.from(el.querySelectorAll('pd-chart')).filter((c) => !c.closest('pw-usage-card'))).toEqual([]);
     const spy = vi.spyOn(backend, 'history');
     (backend as unknown as { failing: Set<string> }).failing.delete('history');
     (alerts[0]!.querySelector('button') as HTMLButtonElement).click();
     await settle(fixture);
     expect(spy).toHaveBeenCalledWith('1h');
-    expect(el.querySelectorAll('pw-echart').length).toBe(6);
+    expect(el.querySelectorAll('pd-chart').length).toBe(6);
     expect(el.querySelectorAll('pw-panel [role="alert"]').length).toBe(0);
   });
 
