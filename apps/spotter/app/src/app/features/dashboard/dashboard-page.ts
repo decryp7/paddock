@@ -70,7 +70,7 @@ export class DashboardPage {
   });
   protected readonly chartOption = computed(() => {
     const d = this.dashboard();
-    return d ? releasesOption(d, this.series()) : {};
+    return d ? releasesOption(d, this.theme.chartTokens().accent, this.series()) : {};
   });
   protected readonly chartTitle = computed(() => `Releases per ${this.store.range() === '1y' ? 'week' : 'day'}`);
   protected readonly chartLabel = computed(() => {
