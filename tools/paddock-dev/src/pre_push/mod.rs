@@ -571,7 +571,7 @@ fn command_in(
         .filter(|(_, f)| !f.trim().is_empty())
         .map(|(ws, _)| (ws.clone(), reach.narrowed_names(ws).unwrap_or_default()))
         .collect();
-    facts.goldens = crate::generators::golden_due_in(&work, &history, &graph, &change.files);
+    facts.goldens = crate::generators::row_due_in(&work, &history, &graph, &change.files);
     facts.overlap = match (&args.overlap_since, &change.base) {
         (None, _) => overlap::Overlap::NotAsked,
         (Some(_), None) => overlap::Overlap::Unknown("the change has no base to measure main's side from".into()),

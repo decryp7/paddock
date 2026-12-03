@@ -149,7 +149,7 @@ pub struct Facts {
     pub nextest_config: std::collections::BTreeMap<String, String>,
     /// The packages each workspace's change reaches, where [`Facts::test_filters`] narrows to them (absent: every package).
     pub reached: std::collections::BTreeMap<String, BTreeSet<String>>,
-    /// The ids of the golden entries of `docs/generators.toml` the change reaches ([`crate::generators::golden_due_in`]), or why they
+    /// The ids of the generator entries of `docs/generators.toml` the change reaches ([`crate::generators::row_due_in`]), or why they
     /// cannot be told (the `goldens` row is then not measured, never a pass).
     pub goldens: Result<Vec<String>, String>,
     /// The packages both the member and main changed, when `merge sync-member` asked (`--overlap-since`; [`super::overlap`]).
@@ -1054,22 +1054,24 @@ fn moved_paths(change: &Change, facts: &Facts) -> Planned {
     )
 }
 
-/// The golden row (ER-21: three times in two days a change altered what a generated golden records, the push passed because it ran no
-/// golden test, and only a CI trial went red): `./dev gen check --only <ids>` for the golden entries of `docs/generators.toml` the change
-/// reaches ([`Facts::goldens`]; each entry declares its inputs, `golden = true`). Each runs its golden tests and, on a stale golden,
-/// prints the exact bless command from its `regenerate` line. A change that reaches none skips the row with the reason. Whatever
-/// changed (ER-41): the inputs are declared next to the golden, not guessed here. Blocking from the start, like the member audits: the
-/// golden tests are CI's own established tests, not a new check. Measured in docs/benchmarks.md, "Golden row in the push gate".
+/// The golden row, widened (ER-21: three times in two days a change altered what a generated golden records and only a CI trial went red;
+/// decision 228, 2026-12-03: the yank train regenerated 20 Cargo.lock files, THIRD_PARTY_NOTICES went stale and neither the push nor the
+/// member gate ran `gen check`): `./dev gen check --only <ids>` for the entries of `docs/generators.toml` the change reaches
+/// ([`Facts::goldens`]): lockfiles, notices, catalogues and goldens, only those the change touches, each by its declared inputs. A golden
+/// prints the exact bless command from its `regenerate` line, a stale generated file its regenerate command. A change that reaches none
+/// skips the row with the reason. The row keeps its id `goldens` (one mechanism, ER-22; the member gate's `sync-member` runs the same
+/// row). Whatever changed (ER-41): the inputs are declared next to the generator, not guessed here. Blocking from the start: `gen check` is
+/// CI's own check. Measured in docs/benchmarks.md, "Golden row in the push gate".
 fn goldens(facts: &Facts) -> Planned {
     match &facts.goldens {
         Err(why) => Planned::NotMeasured {
             id: "goldens".into(),
-            reason: format!("which goldens the change reaches could not be told: {why}"),
+            reason: format!("which generators the change reaches could not be told: {why}"),
             next: "run `./dev gen check --all` (it runs every generator and golden), or fix the cause above; this is not a finding in your change".into(),
         },
         Ok(ids) if ids.is_empty() => Planned::Skip {
             id: "goldens".into(),
-            reason: "no golden's declared inputs changed (the `golden = true` entries of docs/generators.toml and their paths)".into(),
+            reason: "no generator's declared inputs changed (the entries of docs/generators.toml: lockfiles, notices, catalogues and goldens, and their paths)".into(),
         },
         Ok(ids) => dev_run(
             facts,
@@ -1084,7 +1086,7 @@ fn goldens(facts: &Facts) -> Planned {
                         &[],
                         3,
                         format!(
-                            "a golden is stale: the line above names the test and its bless command (the `regenerate` of {} in docs/generators.toml); run it on your machine, review the diff and commit it with the change",
+                            "a generated file or golden is stale: the line above names it and its regenerate or bless command (the `regenerate` of {} in docs/generators.toml); run it on your machine, review the diff and commit it with the change",
                             ids.join(", ")
                         ),
                     )

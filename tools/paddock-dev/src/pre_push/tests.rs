@@ -357,7 +357,7 @@ fn a_change_to_a_file_a_golden_reads_plans_the_golden_row_and_any_other_change_s
         ("tools/paddock-dev/src/ci_host/mod.rs", "ci-host-golden"),
     ] {
         let mut f = facts();
-        f.goldens = Ok(reg.golden_due(&[file.to_string()], &BTreeSet::new()));
+        f.goldens = Ok(reg.row_due(&[file.to_string()], &BTreeSet::new()));
         let planned = plan_gates(&plan(), &change(&[file]), &f);
         let row = run_gates(&planned)
             .into_iter()
@@ -371,7 +371,7 @@ fn a_change_to_a_file_a_golden_reads_plans_the_golden_row_and_any_other_change_s
         );
     }
     let mut f = facts();
-    f.goldens = Ok(reg.golden_due(&["docs/x.md".to_string()], &BTreeSet::new()));
+    f.goldens = Ok(reg.row_due(&["docs/x.md".to_string()], &BTreeSet::new()));
     let planned = plan_gates(&plan(), &change(&["docs/x.md"]), &f);
     assert!(
         planned
@@ -391,6 +391,49 @@ fn a_change_to_a_file_a_golden_reads_plans_the_golden_row_and_any_other_change_s
     );
 }
 
+/// Decision 228 (the yank train regenerated 20 Cargo.lock files and THIRD_PARTY_NOTICES went stale; neither the push nor the member gate
+/// ran `gen check`): the row that runs `./dev gen check --only <ids>` covers every generator the change touches, not only the goldens.
+/// A Cargo.lock selects its lockfile entry and the notices entry that names it, a docs-only push selects none and the skip says why.
+/// The inputs are read from the registry (ER-42).
+#[test]
+fn a_change_to_a_lockfile_plans_the_generator_row_with_its_lockfile_and_notices_and_a_docs_change_skips_it() {
+    let reg = real_registry();
+    let file = "apps/debrief/Cargo.lock";
+    let mut f = facts();
+    f.goldens = Ok(reg.row_due(&[file.to_string()], &BTreeSet::new()));
+    let planned = plan_gates(&plan(), &change(&[file]), &f);
+    let row = run_gates(&planned)
+        .into_iter()
+        .find(|g| g.id == "goldens")
+        .unwrap_or_else(|| panic!("{file} plans no generator row: {:?}", ids(&planned)));
+    assert_eq!(&row.args[..2], ["gen", "check"], "{:?}", row.args);
+    for want in ["cargo-lock-debrief", "notices-debrief"] {
+        assert!(
+            row.args.iter().any(|a| a.split(',').any(|id| id == want)),
+            "{file} must run {want}: {:?}",
+            row.args
+        );
+    }
+    // Control: a generator the change does not touch is not run (nothing for an unrelated push).
+    assert!(
+        !row.args
+            .iter()
+            .any(|a| a.split(',').any(|id| id == "notices-dyno" || id == "cargo-lock-dyno")),
+        "{:?}",
+        row.args
+    );
+    let mut f = facts();
+    f.goldens = Ok(reg.row_due(&["docs/x.md".to_string()], &BTreeSet::new()));
+    let planned = plan_gates(&plan(), &change(&["docs/x.md"]), &f);
+    assert!(
+        planned.iter().any(
+            |p| matches!(p, Planned::Skip { id, reason } if id == "goldens" && reason.contains("generator") && reason.contains("docs/generators.toml"))
+        ),
+        "{:?}",
+        ids(&planned)
+    );
+}
+
 /// The goldens row starts `./dev gen check`, whose builds take a `throttle` slot of their own. A member gate for a train gave its other
 /// rows the train lane and left this child at normal priority, so every train row overtook it (the row took 424 to 589 s of which the
 /// build was 12 to 23 s): the row passes the run's priority to the child (`--priority train`), and a normal run passes nothing.
@@ -402,7 +445,7 @@ fn a_member_gate_with_train_priority_plans_the_golden_row_with_the_train_flag_an
     for (priority, want) in [(Priority::Train, true), (Priority::Normal, false)] {
         let mut f = facts();
         f.priority = priority;
-        f.goldens = Ok(reg.golden_due(&[file.to_string()], &BTreeSet::new()));
+        f.goldens = Ok(reg.row_due(&[file.to_string()], &BTreeSet::new()));
         let planned = plan_gates(&plan(), &change(&[file]), &f);
         let row = run_gates(&planned)
             .into_iter()
