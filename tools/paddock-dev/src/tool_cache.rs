@@ -163,7 +163,7 @@ fn parse_hold(name: &str) -> Option<(u32, i64, Option<&str>)> {
 }
 
 /// How old a hold of another namespace (or without one) must be before it is removed on its age alone: no run lasts a week.
-const FOREIGN_HOLD_MAX_AGE_MS: i64 = 7 * 24 * 3600 * 1000;
+pub(crate) const FOREIGN_HOLD_MAX_AGE_MS: i64 = 7 * 24 * 3600 * 1000;
 
 /// What [`sweep_holds`] did to a folder of holds.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -188,11 +188,21 @@ pub fn sweep_holds(dir: &Path) -> SweepReport {
         dir,
         &own_namespace(),
         &paddock_proc::ProcessId::recorded_presence,
+        // conformance: pid-liveness — the process table alone is the point: the recorded start is what a clock step breaks; a reused pid only keeps a record up to a week
+        &|pid| paddock_proc::presence(pid),
+        cfg!(target_os = "linux"),
         SystemTime::now(),
     )
 }
 
-fn sweep_with(dir: &Path, own: &str, presence: &dyn Fn(u32, i64) -> paddock_proc::Presence, now: SystemTime) -> SweepReport {
+fn sweep_with(
+    dir: &Path,
+    own: &str,
+    presence: &dyn Fn(u32, i64) -> paddock_proc::Presence,
+    alive: &dyn Fn(u32) -> paddock_proc::Presence,
+    linux: bool,
+    now: SystemTime,
+) -> SweepReport {
     let mut report = SweepReport::default();
     let Ok(entries) = std::fs::read_dir(dir) else { return report };
     let now_ms = now
@@ -205,7 +215,18 @@ fn sweep_with(dir: &Path, own: &str, presence: &dyn Fn(u32, i64) -> paddock_proc
             continue;
         };
         let verdict = if namespace == Some(own) && own != "0" {
-            presence(pid, written_ms)
+            // NEW-owned-records P10: on Linux a recorded start that says gone while the pid still runs may be a clock step (a container's
+            // small pids are always alive), so it counts only over a week.
+            match presence(pid, written_ms) {
+                paddock_proc::Presence::Gone
+                    if linux
+                        && alive(pid) != paddock_proc::Presence::Gone
+                        && now_ms.saturating_sub(written_ms) <= FOREIGN_HOLD_MAX_AGE_MS =>
+                {
+                    paddock_proc::Presence::Running
+                }
+                v => v,
+            }
         } else if now_ms.saturating_sub(written_ms) > FOREIGN_HOLD_MAX_AGE_MS {
             paddock_proc::Presence::Gone
         } else {
@@ -402,7 +423,15 @@ mod tests {
     const OWN: &str = "a1b2c3d4e5f6";
 
     fn sweep_as_own(dir: &Path) -> SweepReport {
-        sweep_with(dir, OWN, &paddock_proc::ProcessId::recorded_presence, SystemTime::now())
+        sweep_with(
+            dir,
+            OWN,
+            &paddock_proc::ProcessId::recorded_presence,
+            // conformance: pid-liveness — the process table alone is the point: the recorded start is what a clock step breaks; a reused pid only keeps a record up to a week
+            &|pid| paddock_proc::presence(pid),
+            cfg!(target_os = "linux"),
+            SystemTime::now(),
+        )
     }
 
     const DAY: Duration = Duration::from_secs(24 * 3600);
@@ -501,13 +530,48 @@ mod tests {
         }
     }
 
+    /// P10 (NEW-owned-records, E17): a hold of this namespace whose recorded start says gone while the pid is alive (a Linux clock step
+    /// moves the start of a live process) is kept for a week and counted live, removed over a week; off Linux the recorded start stays
+    /// the judge. Injected: the recorded look says gone, the plain look says running.
+    #[test]
+    fn a_recorded_start_that_says_gone_while_the_pid_runs_deletes_only_over_a_week_and_only_on_linux() {
+        let gone = |_: u32, _: i64| paddock_proc::Presence::Gone;
+        let running = |_: u32| paddock_proc::Presence::Running;
+        let run = |age: Duration, linux: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let name = hold_name("paddock-dev", 4242, age, Some(OWN));
+            std::fs::write(dir.path().join(&name), "").unwrap();
+            let r = sweep_with(dir.path(), OWN, &gone, &running, linux, SystemTime::now());
+            (r, dir.path().join(&name).exists())
+        };
+        let (r, kept) = run(6 * DAY, true);
+        assert!(kept && r.removed == 0 && r.live == 1, "Linux, under a week: kept and live: {r:?}");
+        let (r, kept) = run(8 * DAY, true);
+        assert!(!kept && r.removed == 1, "Linux, over a week: removed: {r:?}");
+        let (r, kept) = run(6 * DAY, false);
+        assert!(!kept && r.removed == 1, "off Linux: the recorded start judges as before: {r:?}");
+        // The pid really gone: removed at once on Linux too.
+        let dir = tempfile::tempdir().unwrap();
+        let name = hold_name("paddock-dev", 4242, DAY, Some(OWN));
+        std::fs::write(dir.path().join(&name), "").unwrap();
+        let r = sweep_with(dir.path(), OWN, &gone, &|_| paddock_proc::Presence::Gone, true, SystemTime::now());
+        assert!(r.removed == 1 && !dir.path().join(&name).exists(), "{r:?}");
+    }
+
     /// A process table that cannot be read says `Unknown`: the hold stays and is counted, never removed.
     #[test]
     fn a_hold_whose_run_cannot_be_checked_stays_and_is_counted() {
         let dir = tempfile::tempdir().unwrap();
         let name = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), Some(OWN));
         std::fs::write(dir.path().join(&name), "").unwrap();
-        let r = sweep_with(dir.path(), OWN, &|_, _| paddock_proc::Presence::Unknown, SystemTime::now());
+        let r = sweep_with(
+            dir.path(),
+            OWN,
+            &|_, _| paddock_proc::Presence::Unknown,
+            &|_| paddock_proc::Presence::Unknown,
+            true,
+            SystemTime::now(),
+        );
         assert_eq!(
             r,
             SweepReport {
@@ -540,7 +604,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let name = hold_name("paddock-dev", dead_pid(), 2 * DAY, Some(&there));
         std::fs::write(dir.path().join(&name), "").unwrap();
-        let r = sweep_with(dir.path(), &here, &|_, _| paddock_proc::Presence::Gone, SystemTime::now());
+        let r = sweep_with(
+            dir.path(),
+            &here,
+            &|_, _| paddock_proc::Presence::Gone,
+            &|_| paddock_proc::Presence::Gone,
+            true,
+            SystemTime::now(),
+        );
         assert_eq!(
             r,
             SweepReport {
@@ -575,7 +646,14 @@ mod tests {
         let old = hold_name("throttle", dead_pid(), 8 * DAY, Some("0"));
         touch_all(dir.path(), &[&young, &old]);
         // A presence that calls every pid gone: any judgement by pid would remove the young hold.
-        let r = sweep_with(dir.path(), "0", &|_, _| paddock_proc::Presence::Gone, SystemTime::now());
+        let r = sweep_with(
+            dir.path(),
+            "0",
+            &|_, _| paddock_proc::Presence::Gone,
+            &|_| paddock_proc::Presence::Gone,
+            true,
+            SystemTime::now(),
+        );
         assert_eq!(
             r,
             SweepReport {

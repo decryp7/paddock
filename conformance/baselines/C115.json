@@ -77,11 +77,6 @@
    "hash": "4cd41770280c6d94"
   },
   {
-   "file": "scripts/shell-demo/build-linux-arm64.sh",
-   "line": 37,
-   "hash": "bde95ebb929a6a61"
-  },
-  {
    "file": "scripts/vm-lock.sh",
    "line": 112,
    "hash": "32c58f509cf0fffe"

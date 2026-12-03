@@ -20,7 +20,8 @@
  "packages": {
   "apps/z/app/src-tauri": [
    "z"
-  ]
+  ],
+  "crates": []
  },
  "cargoOnly": [
   "app:z"

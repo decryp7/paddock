@@ -149,7 +149,7 @@ pub struct Facts {
     pub nextest_config: std::collections::BTreeMap<String, String>,
     /// The packages each workspace's change reaches, where [`Facts::test_filters`] narrows to them (absent: every package).
     pub reached: std::collections::BTreeMap<String, BTreeSet<String>>,
-    /// The ids of the golden entries of `docs/generators.toml` the change reaches ([`crate::generators::golden_due_in`]), or why they
+    /// The ids of the generator entries of `docs/generators.toml` the change reaches ([`crate::generators::row_due_in`]), or why they
     /// cannot be told (the `goldens` row is then not measured, never a pass).
     pub goldens: Result<Vec<String>, String>,
     /// The packages both the member and main changed, when `merge sync-member` asked (`--overlap-since`; [`super::overlap`]).
@@ -204,27 +204,6 @@ pub struct Change {
     /// list of files the caller gave (`--files`), which has no base to measure from.
     pub moved: bool,
 }
-
-/// The rows that do not depend on a workspace, as the pass record stores them (`known::write_record`): a record made by a tool with
-/// another set is refused, so a row added here is never skipped through an older pass. A test checks it against the planner.
-pub const ROW_SET: &[&str] = &[
-    "commit-lint",
-    "conformance",
-    "conformance-tests",
-    "dyno-wire-fixtures",
-    "gates-register",
-    "goldens",
-    "job-model",
-    "locks-guard",
-    "member-audits",
-    "moved-paths",
-    "pitwall-deny",
-    "pitwall-scripts",
-];
-
-/// The id prefixes of the rows planned per workspace : they
-/// are not in [`ROW_SET`], and the planner's test tells the fixed rows from these.
-pub const PER_WORKSPACE_PREFIXES: &[&str] = &["fmt ", "lockfile ", "clippy ", "clippy-windows ", "tests ", "overlap-tests "];
 
 /// Workspaces whose lints are not a push gate: they have a CI job of their own that is not part of a branch run.
 const OWN_JOB: &[&str] = &["/fuzz", "/templates/"];
@@ -379,15 +358,19 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             dependents.push(ws);
             continue;
         }
-        // An inactive app's own build checks (format, Clippy, the Windows lint) are left out and named; its lockfile row
-        // above still runs: Cargo.lock is a generated file and stays current (ER-40), in seconds.
+        // An inactive app's own build checks the row table marks `Skipped` (format) are left out and named; its lockfile row
+        // above still runs: Cargo.lock is a generated file and stays current (ER-40), in seconds. The Windows Clippy is `Runs` for an
+        // inactive app too (decision 218, 2026-12-02): CI's rule-54 throwaway run was the only place that saw its Windows-only errors;
+        // so is the host Clippy (decision 229, 2026-12-03), for the same reason on the host target.
         if let Some(app) = inactive_app(facts, &ws) {
-            for kind in ["fmt", "clippy", "clippy-windows"] {
+            for kind in crate::gate_rows::inactive_skipped_lint_kinds() {
                 out.push(Planned::Skip {
                     id: format!("{kind} {ws}"),
                     reason: inactive_reason(&app),
                 });
             }
+            out.push(host_clippy_row(&ws, all_features, facts));
+            out.push(windows_clippy_row(&ws, all_features, facts));
             continue;
         }
         out.push(Planned::Run(gate(
@@ -398,74 +381,25 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             0,
             "format your own files (`rustfmt --edition 2024 <file>`; never `cargo fmt --all` while others edit), then re-run `./dev check --pre-push`".to_string(),
         )));
-        let mut clippy: Vec<&str> = vec!["clippy", "--workspace", "--all-targets"];
-        if all_features {
-            clippy.push("--all-features");
-        }
-        clippy.extend(["--locked", "--", "-D", "warnings"]);
-        let mut g = gate(
-            format!("clippy {ws}"),
-            &ws,
-            "cargo",
-            &clippy,
-            2,
-            "fix the lints it printed (a Clippy that needs `--fix` runs on your own files only)".into(),
-        );
-        g.heavy = true;
-        // The build folder goes in as cargo configuration, never as `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target).
-        match (&facts.target_dir, &facts.kept_targets) {
-            (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, dir.trim_end_matches('/')),
-            (None, Some(k)) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}", k.trim_end_matches('/'), slug(&ws))),
-            (None, None) => {}
-        }
-        g.progress = super::progress::Progress::CargoJson;
-        g.build_dir = Some(build_dir(facts, &ws, None));
-        out.push(Planned::Run(g));
-        if all_features || facts.windows_clippy.contains(&ws) || WINDOWS_LINTED_TOOLS.contains(&ws.as_str()) {
-            let mut args: Vec<&str> = vec![
-                "xwin",
-                "clippy",
-                "--target",
-                "x86_64-pc-windows-msvc",
-                "--workspace",
-                "--all-targets",
-            ];
-            if all_features {
-                args.push("--all-features");
-            }
-            args.extend(["--locked", "--", "-D", "warnings"]);
-            let mut g = gate(
-                format!("clippy-windows {ws}"),
-                &ws,
-                "cargo",
-                &args,
-                3,
-                "an import or helper used only by a unix-gated test is dead code on Windows (lessons.md, \"Windows-only assumptions in tests\"): gate it with cfg too. If rustup says the target is not installed: `rustup target add x86_64-pc-windows-msvc --toolchain <the channel in rust-toolchain.toml>` (the pinned toolchain has no extra targets until you add one)".into(),
-            );
-            g.heavy = true;
-            g.need = Need::Tool("cargo-xwin".into());
-            match (&facts.target_dir, &facts.kept_targets) {
-                (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/xwin", dir.trim_end_matches('/'))),
-                (None, Some(k)) => {
-                    g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}/xwin", k.trim_end_matches('/'), slug(&ws)));
-                }
-                (None, None) => {}
-            }
-            g.progress = super::progress::Progress::CargoJson;
-            g.build_dir = Some(build_dir(facts, &ws, Some("xwin")));
-            out.push(Planned::Run(g));
-        } else {
-            out.push(Planned::Skip {
-                id: format!("clippy-windows {ws}"),
-                reason: windows_skip_reason(&ws),
-            });
-        }
+        out.push(host_clippy_row(&ws, all_features, facts));
+        out.push(windows_clippy_row(&ws, all_features, facts));
     }
     if workspaces(plan).is_empty() {
-        out.push(Planned::Skip {
-            id: "fmt, clippy, lockfiles".into(),
-            reason: "the change reaches no Cargo workspace".into(),
-        });
+        // A plan that reaches a project in full and names none of its workspaces says nothing about the reach: not measured, never a
+        // skip (ER-33; `dev` once planned `packages: {}` and this row said "Safe to push").
+        let whole = crate::plan::whole_reach_without_workspace(plan);
+        if whole.is_empty() {
+            out.push(Planned::Skip {
+                id: "fmt, clippy, lockfiles".into(),
+                reason: "the change reaches no Cargo workspace".into(),
+            });
+        } else {
+            out.push(Planned::NotMeasured {
+                id: "fmt, clippy, lockfiles".into(),
+                reason: format!("the plan reaches {} in full but names none of their Cargo workspaces", whole.join(", ")),
+                next: "run `./dev plan origin/main --explain` and report the plan (a planner fault, not a finding in your change); run fmt, Clippy and the tests of the touched workspaces yourself".into(),
+            });
+        }
     } else {
         out.push(Planned::Skip {
             id: "doctests".into(),
@@ -482,6 +416,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             ),
         });
     }
+    out.extend(inactive_windows_unreached(plan, facts));
     out.extend(active_apps_row(facts));
     out.push(conformance(facts));
     out.push(conformance_tests(plan, facts));
@@ -537,6 +472,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     }
     out.push(locks_guard(change, facts));
     out.push(moved_paths(change, facts));
+    out.push(merged_revert_intake(change, facts));
     // C100 (ADR 0060) on every push, like the conformance row (ER-41; ER-42: a hand list of its inputs missed apps/*/paddock.ci.json,
     // so that is not kept). Checks landed unwired on 2026-11-12 (four) and 2026-11-17 (C138). `./dev gates check` is CI's own command;
     // 5 to 8 s, in parallel with the conformance tests (docs/benchmarks.md, "C100 in the push gate"). It blocks from its first run:
@@ -585,13 +521,125 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out
 }
 
-/// The workspaces the member gate tests: every Cargo workspace with a changed file of its own (documentation aside), and
-/// `crates` when only `.cargo/` (which every build of it reads) changed. Pure.
+/// The host-target Clippy of a workspace (`cargo clippy`, `-D warnings`): the row of an active app, and of an inactive app the push
+/// reaches too (the row table's `Inactive::Runs`, decision 229). A heavy row through sccache that runs beside the others (rank 2).
+fn host_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Planned {
+    let mut clippy: Vec<&str> = vec!["clippy", "--workspace", "--all-targets"];
+    if all_features {
+        clippy.push("--all-features");
+    }
+    clippy.extend(["--locked", "--", "-D", "warnings"]);
+    let mut g = gate(
+        format!("clippy {ws}"),
+        ws,
+        "cargo",
+        &clippy,
+        2,
+        "fix the lints it printed (a Clippy that needs `--fix` runs on your own files only)".into(),
+    );
+    g.heavy = true;
+    // The build folder goes in as cargo configuration, never as `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target).
+    match (&facts.target_dir, &facts.kept_targets) {
+        (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, dir.trim_end_matches('/')),
+        (None, Some(k)) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}", k.trim_end_matches('/'), slug(ws))),
+        (None, None) => {}
+    }
+    g.progress = super::progress::Progress::CargoJson;
+    g.build_dir = Some(build_dir(facts, ws, None));
+    Planned::Run(g)
+}
+
+/// The Windows Clippy of a workspace (`cargo xwin clippy`, `-D warnings`), or the skip that says why it has none: it exists for `crates`,
+/// an app that opts in with `windowsClippy` and the developer tools of [`WINDOWS_LINTED_TOOLS`]. An inactive app's workspace gets it
+/// too (the row table's `Inactive::Runs`, decision 218). A heavy row through sccache that runs beside the others (rank 3).
+fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Planned {
+    if !(all_features || facts.windows_clippy.contains(ws) || WINDOWS_LINTED_TOOLS.contains(&ws)) {
+        return Planned::Skip {
+            id: format!("clippy-windows {ws}"),
+            reason: windows_skip_reason(ws),
+        };
+    }
+    let mut args: Vec<&str> = vec![
+        "xwin",
+        "clippy",
+        "--target",
+        "x86_64-pc-windows-msvc",
+        "--workspace",
+        "--all-targets",
+    ];
+    if all_features {
+        args.push("--all-features");
+    }
+    args.extend(["--locked", "--", "-D", "warnings"]);
+    let mut g = gate(
+        format!("clippy-windows {ws}"),
+        ws,
+        "cargo",
+        &args,
+        3,
+        "an import or helper used only by a unix-gated test is dead code on Windows (lessons.md, \"Windows-only assumptions in tests\"): gate it with cfg too. If rustup says the target is not installed: `rustup target add x86_64-pc-windows-msvc --toolchain <the channel in rust-toolchain.toml>` (the pinned toolchain has no extra targets until you add one)".into(),
+    );
+    g.heavy = true;
+    g.need = Need::Tool("cargo-xwin".into());
+    match (&facts.target_dir, &facts.kept_targets) {
+        (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/xwin", dir.trim_end_matches('/'))),
+        (None, Some(k)) => {
+            g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}/xwin", k.trim_end_matches('/'), slug(ws)));
+        }
+        (None, None) => {}
+    }
+    g.progress = super::progress::Progress::CargoJson;
+    g.build_dir = Some(build_dir(facts, ws, Some("xwin")));
+    Planned::Run(g)
+}
+
+/// The Windows Clippy rows of the inactive apps that opt in (`windowsClippy`) and that the push's own rows do not name: one that the
+/// plan does not reach is a skip with its reason, and when the plan lists no reach at all the row is NOT MEASURED, never a pass
+/// (ER-33; the same stance as the `tests` row). An app reached through dependencies only is in the aggregate `clippy dependents` skip.
+fn inactive_windows_unreached(plan: &Value, facts: &Facts) -> Vec<Planned> {
+    let listed = crate::plan::reached_workspaces(plan).listed;
+    let reached = workspaces(plan);
+    facts
+        .windows_clippy
+        .iter()
+        .filter(|ws| inactive_app(facts, ws).is_some() && is_gate_workspace(ws))
+        .filter_map(|ws| {
+            let id = format!("clippy-windows {ws}");
+            if !listed {
+                Some(Planned::NotMeasured {
+                    id,
+                    reason: "the planner gave no per-workspace package list, so it is unknown whether the push reaches this inactive app's Windows lint".into(),
+                    next: "run `./dev plan origin/main --explain` to see the plan's error, or run `cargo xwin clippy --target x86_64-pc-windows-msvc` in the app yourself; this is not a finding in your change".into(),
+                })
+            } else if reached.contains(ws) {
+                None
+            } else {
+                Some(Planned::Skip {
+                    id,
+                    reason: format!("the change does not reach {ws}, so its Windows Clippy has nothing to check (inactive apps are linted for Windows when reached)"),
+                })
+            }
+        })
+        .collect()
+}
+
+/// The workspaces the member gate tests: every Cargo workspace with a changed file of its own (documentation aside), `crates` when only
+/// `.cargo/` (which every build of it reads) changed, and every workspace the plan reaches in full. Pure.
 pub fn touched_workspaces(plan: &Value, change: &Change) -> BTreeSet<String> {
     let code: Vec<String> = change.files.iter().filter(|f| !docs_only(f)).cloned().collect();
     let mut out = own_workspaces(plan, &code);
     if workspaces(plan).iter().any(|w| w == "crates") && code.iter().any(|f| f.starts_with(".cargo/")) {
         out.insert("crates".into());
+    }
+    // A workspace the plan reaches in full (`Members::All`: a file outside it, such as `dev` or a register under `docs/`, that its tests
+    // read; the packages of one reached through Cargo alone are named) is tested whole, as CI runs it (ER-33, ER-8).
+    if !code.is_empty() {
+        let reach = crate::plan::reached_workspaces(plan);
+        out.extend(
+            workspaces(plan)
+                .into_iter()
+                .filter(|w| reach.members(w) == Some(crate::plan::Members::All)),
+        );
     }
     out
 }
@@ -1007,22 +1055,56 @@ fn moved_paths(change: &Change, facts: &Facts) -> Planned {
     )
 }
 
-/// The golden row (ER-21: three times in two days a change altered what a generated golden records, the push passed because it ran no
-/// golden test, and only a CI trial went red): `./dev gen check --only <ids>` for the golden entries of `docs/generators.toml` the change
-/// reaches ([`Facts::goldens`]; each entry declares its inputs, `golden = true`). Each runs its golden tests and, on a stale golden,
-/// prints the exact bless command from its `regenerate` line. A change that reaches none skips the row with the reason. Whatever
-/// changed (ER-41): the inputs are declared next to the golden, not guessed here. Blocking from the start, like the member audits: the
-/// golden tests are CI's own established tests, not a new check. Measured in docs/benchmarks.md, "Golden row in the push gate".
+/// The merged-revert-intake row (user decision 224, 2026-12-02; ER-21, train au): a merge in the pushed range that brings in a revert of
+/// a merge its own branch held took that work out (a branch merged two fixes, then main, which had reverted them). One `::warning::` per
+/// lost merge, from the reader the train merge check uses (`./dev merge intake-reverts`, one process for every pushed range). Whatever
+/// changed (ER-41): the class comes from history, not from files. Report-only until its first green run on the real tree is recorded
+/// (`merged_intake::REVIEW_BY`, review 2026-12-16): the command exits 0, so this row passes.
+fn merged_revert_intake(change: &Change, facts: &Facts) -> Planned {
+    if change.ranges.is_empty() {
+        return Planned::Skip {
+            id: "merged-revert-intake".into(),
+            reason: "no commit of its own since the base, so no merge to read".into(),
+        };
+    }
+    let mut args = strs(&["merge", "intake-reverts"]);
+    for r in &change.ranges {
+        args.extend(["--range".to_string(), r.clone()]);
+    }
+    dev_run(
+        facts,
+        Gate {
+            args,
+            ..gate(
+                "merged-revert-intake".into(),
+                "",
+                "",
+                &[],
+                0,
+                "read the warning it printed: a merge of this push brought in a revert of work this branch had merged; re-merge that branch or `git revert` the revert after the merge".into(),
+            )
+        },
+    )
+}
+
+/// The golden row, widened (ER-21: three times in two days a change altered what a generated golden records and only a CI trial went red;
+/// decision 228, 2026-12-03: the yank train regenerated 20 Cargo.lock files, THIRD_PARTY_NOTICES went stale and neither the push nor the
+/// member gate ran `gen check`): `./dev gen check --only <ids>` for the entries of `docs/generators.toml` the change reaches
+/// ([`Facts::goldens`]): lockfiles, notices, catalogues and goldens, only those the change touches, each by its declared inputs. A golden
+/// prints the exact bless command from its `regenerate` line, a stale generated file its regenerate command. A change that reaches none
+/// skips the row with the reason. The row keeps its id `goldens` (one mechanism, ER-22; the member gate's `sync-member` runs the same
+/// row). Whatever changed (ER-41): the inputs are declared next to the generator, not guessed here. Blocking from the start: `gen check` is
+/// CI's own check. Measured in docs/benchmarks.md, "Golden row in the push gate".
 fn goldens(facts: &Facts) -> Planned {
     match &facts.goldens {
         Err(why) => Planned::NotMeasured {
             id: "goldens".into(),
-            reason: format!("which goldens the change reaches could not be told: {why}"),
+            reason: format!("which generators the change reaches could not be told: {why}"),
             next: "run `./dev gen check --all` (it runs every generator and golden), or fix the cause above; this is not a finding in your change".into(),
         },
         Ok(ids) if ids.is_empty() => Planned::Skip {
             id: "goldens".into(),
-            reason: "no golden's declared inputs changed (the `golden = true` entries of docs/generators.toml and their paths)".into(),
+            reason: "no generator's declared inputs changed (the entries of docs/generators.toml: lockfiles, notices, catalogues and goldens, and their paths)".into(),
         },
         Ok(ids) => dev_run(
             facts,
@@ -1037,7 +1119,7 @@ fn goldens(facts: &Facts) -> Planned {
                         &[],
                         3,
                         format!(
-                            "a golden is stale: the line above names the test and its bless command (the `regenerate` of {} in docs/generators.toml); run it on your machine, review the diff and commit it with the change",
+                            "a generated file or golden is stale: the line above names it and its regenerate or bless command (the `regenerate` of {} in docs/generators.toml); run it on your machine, review the diff and commit it with the change",
                             ids.join(", ")
                         ),
                     )

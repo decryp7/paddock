@@ -7,7 +7,7 @@
 use paddock_dev::check::allow_list::Spec;
 use paddock_dev::check::c173::{ALLOW, C173};
 use paddock_dev::check::config::Config;
-use paddock_dev::check::finding::{Finding, Severity};
+use paddock_dev::check::finding::{BaseFinding, Finding, Severity};
 use paddock_dev::check::tree::Tree;
 use paddock_dev::check::{Ctx, RunOptions, registry, run_checks};
 use sha2::{Digest, Sha256};
@@ -68,10 +68,9 @@ fn gates(check: &str, by: &str, count: usize, digest: &str) -> String {
     )
 }
 
-/// One list: how to make its growing repository and run its check, what its growth finding says, and the exact keys it added.
+/// One list: how to make its growing repository and run its check, and the exact keys it added; its growth finding is told by its type.
 struct List {
     id: &'static str,
-    marker: &'static str,
     keys: &'static [&'static str],
     tree: fn() -> TempDir,
     run: fn(&Path) -> Vec<Finding>,
@@ -88,7 +87,7 @@ impl List {
         }
         (self.run)(d.path())
             .into_iter()
-            .filter(|f| f.message.contains(self.marker))
+            .filter(|f| f.base == Some(BaseFinding::Growth))
             .collect()
     }
 }
@@ -97,21 +96,18 @@ fn lists() -> Vec<List> {
     vec![
         List {
             id: "C139",
-            marker: "the exception list grew",
             keys: &["e2e/a.spec.ts\0paddock/e2e-ready-reads"],
             tree: c139_tree,
             run: c139_run,
         },
         List {
             id: "C173",
-            marker: "the allow list grew",
             keys: &["scripts/hidden.sh\0tooling file"],
             tree: c173_tree,
             run: c173_run,
         },
         List {
             id: "C53",
-            marker: "the baseline grew",
             keys: &["a.rs\0h2"],
             tree: c53_tree,
             run: c53_run,

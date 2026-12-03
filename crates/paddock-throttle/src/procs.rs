@@ -1,6 +1,11 @@
-//! The process table port and the liveness rule (rule 53, ADR 0033): a pid counts as the recorded process only when its OS
-//! start time is not later than the record's epoch (+ slack). Never a formatted start text, never the locale or the TZ.
+//! The process table port and the liveness rule (rule 53, ADR 0033; rule 105 (3)): a record is removed only when its writer is
+//! **gone**: its pid is gone, or the pid now has another OS start than the one the record stored. The comparison is OS to OS: the
+//! record's wall-clock epoch is never compared with a start (a stepped clock, a VM resume or an NTP step, puts the epoch before the
+//! very start the OS reports for the writer, and that comparison removed a live waiter's marker, ticket or drain marker). Never a
+//! formatted start text, never the locale or the TZ.
 
+use crate::record::RecordedStart;
+use paddock_proc::StartTime;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -23,27 +28,26 @@ pub trait Procs: Send + Sync {
     fn probe(&self, pid: u32) -> Presence;
 }
 
-/// Seconds a process may have started after the record's epoch and still be its writer (the record is written a moment
-/// after the process starts; clocks tick in whole seconds).
-pub const START_SLACK_SECS: u64 = 2;
-
-/// Whether the process recorded as `pid`, with a record written at `record_epoch` (None: unknown), is still the holder.
-/// A live pid is never called dead: unreadable start time, unknown epoch and EPERM all count as alive.
-pub fn pid_alive(procs: &dyn Procs, pid: u32, record_epoch: Option<u64>) -> bool {
-    match procs.probe(pid) {
-        Presence::Gone => false,
-        Presence::Present { start_micros: None } => true,
-        Presence::Present {
-            start_micros: Some(s),
-        } => match record_epoch {
-            None => true,
-            Some(e) => s / 1_000_000 <= e.saturating_add(START_SLACK_SECS),
-        },
+/// Whether the process that wrote a record is gone: nothing runs under `pid`, or its holder started at another time than the OS start the
+/// record stored for its writer (`recorded`), so the pid was handed on. Both starts come from the process table, so a stepped wall clock
+/// moves neither; the record's epoch is never read. A live pid whose start cannot be read, and a record that stored no start or the older
+/// text form, keep (rule 53, rule 105 (3)). Starts are compared with `paddock_proc::StartTime::is_near`, the shared rule (the
+/// clock's slack on Linux, where a start is derived from a boot time).
+pub fn is_gone(procs: &dyn Procs, pid: u32, recorded: RecordedStart) -> bool {
+    match (procs.probe(pid), recorded) {
+        (Presence::Gone, _) => true,
+        (
+            Presence::Present {
+                start_micros: Some(now),
+            },
+            RecordedStart::Os(then),
+        ) => !StartTime::from_micros(now).is_near(StartTime::from_micros(then)),
+        (Presence::Present { .. }, _) => false,
     }
 }
 
 /// The evidence behind a liveness decision, for the log.
-pub fn evidence(procs: &dyn Procs, pid: u32, record_epoch: Option<u64>) -> String {
+pub fn evidence(procs: &dyn Procs, pid: u32, recorded: RecordedStart) -> String {
     let seen = match procs.probe(pid) {
         Presence::Gone => "no such process".to_string(),
         Presence::Present { start_micros: None } => "present, start time unreadable".to_string(),
@@ -51,8 +55,7 @@ pub fn evidence(procs: &dyn Procs, pid: u32, record_epoch: Option<u64>) -> Strin
             start_micros: Some(s),
         } => format!("os start {s} us"),
     };
-    let ep = record_epoch.map_or("unknown".to_string(), |e| e.to_string());
-    format!("pid {pid}: {seen}; record epoch {ep} (+{START_SLACK_SECS} s slack)")
+    format!("pid {pid}: {seen}; recorded start {recorded:?}")
 }
 
 /// The real process table.
