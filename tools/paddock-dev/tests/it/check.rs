@@ -970,11 +970,16 @@ fn baseline_repo(edit: impl FnOnce(&mut Vec<Value>)) -> tempfile::TempDir {
     tree
 }
 
-fn baseline_findings(r: &paddock_dev::check::RunResult) -> Vec<String> {
-    r.findings
+fn baseline_findings(r: &paddock_dev::check::RunResult) -> Vec<&Finding> {
+    r.findings.iter().filter(|f| f.file == BASELINE).collect()
+}
+
+/// The findings of `found` that say the baseline grew, told by their type, never their text (ER-42).
+fn growth_of<'a>(found: &[&'a Finding]) -> Vec<&'a Finding> {
+    found
         .iter()
-        .filter(|f| f.file == BASELINE)
-        .map(|f| f.message.clone())
+        .copied()
+        .filter(|f| f.base == Some(paddock_dev::check::finding::BaseFinding::Growth))
         .collect()
 }
 
@@ -987,7 +992,8 @@ fn live_baseline_growth_equals_the_js_host_in_a_git_repository() {
     assert_eq!(got, want);
     let grew = baseline_findings(&r);
     assert_eq!(grew.len(), 1, "{grew:?}");
-    assert!(grew[0].contains("the baseline grew: 1 entry is"), "{grew:?}");
+    assert_eq!(growth_of(&grew).len(), 1, "{grew:?}");
+    assert!(grew[0].message.contains("the baseline grew: 1 entry is"), "{grew:?}");
 }
 
 /// The merge base lists the first site under another file (the code moved since): same hash, so not growth, on both hosts.
@@ -1010,13 +1016,13 @@ fn a_moved_site_is_not_growth_on_either_host_but_a_new_one_beside_it_is() {
         let want = crate::recorded::expect(&format!("c39-c53-baseline-{}", name.replace(' ', "-")), &got);
         assert_eq!(got, want, "{name}: the hosts agree");
         let msgs = baseline_findings(&r);
-        let grown: Vec<_> = msgs.iter().filter(|m| m.contains("the baseline grew")).collect();
+        let grown = growth_of(&msgs);
         assert_eq!(grown.len(), grew, "{name}: {msgs:?}");
         if grew == 1 {
-            assert!(grown[0].contains("the baseline grew: 1 entry is"), "{name}: {msgs:?}");
+            assert!(grown[0].message.contains("the baseline grew: 1 entry is"), "{name}: {msgs:?}");
         }
         assert!(
-            msgs.iter().any(|m| m.starts_with("moved: ")),
+            msgs.iter().any(|m| m.message.starts_with("moved: ")),
             "{name}: the move is reported as a warning: {msgs:?}"
         );
     }
@@ -1062,7 +1068,9 @@ fn a_scoped_run_over_the_baseline_catches_growth_and_reports_stale_as_not_measur
     let r = run_checks(&o, &legacy_registry()).unwrap();
     let c53 = r.runs.iter().find(|e| e.record.check == "C53").unwrap();
     assert!(
-        baseline_findings(&r).iter().any(|m| m.contains("the baseline grew: 1 entry is")),
+        growth_of(&baseline_findings(&r))
+            .iter()
+            .any(|m| m.message.contains("the baseline grew: 1 entry is")),
         "growth is caught: {:?}",
         r.findings
     );
@@ -1071,13 +1079,13 @@ fn a_scoped_run_over_the_baseline_catches_growth_and_reports_stale_as_not_measur
         "not measured",
         "the stale-entry half cannot be judged from a scoped run"
     );
-    assert!(
-        r.findings
-            .iter()
-            .any(|f| f.check == "C53" && f.message.contains("stale") && f.message.starts_with("not measured")),
-        "{:?}",
-        r.findings
-    );
+    let not_measured: Vec<_> = r
+        .findings
+        .iter()
+        .filter(|f| f.check == "C53" && f.outcome == Some(paddock_dev::check::outcome::Outcome::NotMeasured))
+        .collect();
+    // The wording the user reads: it is the stale-entry half that was not measured.
+    assert!(not_measured.iter().any(|f| f.message.contains("stale")), "{:?}", r.findings);
     // Not in scope: the baseline is left alone (as before): a scoped run on one Rust file says nothing about it.
     let mut other = options(tree.path());
     other.files = Some(vec!["crates/a/src/c53_good.rs".into()]);
@@ -1093,7 +1101,7 @@ fn an_invalid_baseline_fails_closed_with_one_error_on_both_hosts() {
         let r = run_checks(&options(tree.path()), &legacy_registry()).unwrap();
         let msgs = baseline_findings(&r);
         assert_eq!(msgs.len(), 1, "{bad}: {msgs:?}");
-        assert!(msgs[0].contains("is not JSON with a `sites` list"), "{msgs:?}");
+        assert!(msgs[0].message.contains("is not JSON with a `sites` list"), "{msgs:?}");
         {
             let got = crate::recorded::scrub(shared_part(&r.json()));
             let want = crate::recorded::expect(&format!("c39-c53-invalid-baseline-{i}"), &got);

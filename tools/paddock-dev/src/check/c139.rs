@@ -181,7 +181,8 @@ impl Check for C139 {
                             ),
                             format!("{FIX_GROW} {ask}"),
                         )
-                        .unwaivable(),
+                        .unwaivable()
+                        .as_base_growth(),
                         severity,
                     )),
                 },

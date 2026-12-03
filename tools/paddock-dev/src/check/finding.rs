@@ -57,8 +57,8 @@ pub struct Finding {
 /// What a finding about the base of a shrink-only list says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BaseFinding {
-    /// The list could not be compared with its merge base (a shallow checkout has no `HEAD^1`, a target ref is missing): about the
-    /// checkout.
+    /// The list could not be compared with its merge base, or the changes since it could not be read (a shallow checkout has no `HEAD^1`,
+    /// a target ref is missing): about the checkout.
     Note,
     /// The list has an entry the merge base lacks (a branch that adds the list or an entry): about the branch, for the user's approval (ER-46).
     Growth,
