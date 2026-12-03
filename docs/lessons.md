@@ -4907,6 +4907,20 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## docs/benchmarks.md conflicted on most trains: it takes the lessons merge driver, and the trial merge reads attributes (ER-44, 2026-12-03)
+Every branch appends a results section to docs/benchmarks.md (85 `##` sections, 3,889 lines), so two members of a train conflicted at the end of the
+file most of the time. User decision 232: keep both sides. Git's built-in `merge=union` (gitattributes: "take lines from both versions") needs no
+configuration, but it is not enough: on two appended sections it drops the blank line both sides added and glues the second heading to the first
+section's last line, the drop the lessons log lost four times (2026-11-21); `tests/it/benchmarks_merge.rs` keeps that as its control. So
+`/docs/benchmarks.md merge=lessons`, the driver that exists (`./dev merge lessons-driver`: git's union, then the blank line back), and no second one.
+Where the driver runs: `./dev merge member` and `sync-member` merge in the integrator's clone, whose `merge.lessons.driver` `./dev hooks install` sets
+(checked: set here); a clone without it conflicts, loud. The trial merge (`ci dispatch --trial`) is made by `git merge-tree` in the tool's own clone, which
+has no checkout and no configuration, so git read **no** `.gitattributes` there (measured: even `merge=union` conflicted in a bare clone) and docs/lessons.md
+and every file with a driver conflicted in trials. `ci_runs::trial::merge_tree_args` now passes `--attr-source <the tree merged onto>` (the branch cannot
+pick its own drivers) and names the tool's own driver with `-c` (`exe merge lessons-driver`). Union keeps both versions of a block that was corrected in
+place without a conflict: a results block that is edited, not appended, is re-read after a merge (as the lessons log is).
+**Rule: a file whose sections are only appended takes a merge driver that keeps the separator; every merge made outside a worktree reads attributes from an explicit tree.**
+
 ## One yanked crate turned `cargo deny` red on every branch: a yanked version is a warning on branches, an error on the nightly and tags (ER-33, ER-62, 2026-12-03)
 pin-project-lite 0.2.17 was yanked from crates.io, and `yanked = "deny"` in the deny.toml files made `cargo deny` fail on every branch, trial
 and train with no change in the code (the same class as the advisories of 2026-11-18, which the push hook already scopes by what a push changes).
