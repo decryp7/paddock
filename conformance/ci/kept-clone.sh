@@ -189,11 +189,16 @@ clean_clone() {
   if gq -C "$stable" rev-parse --verify -q HEAD >/dev/null; then g -C "$stable" reset -q --hard HEAD; fi
   g -C "$stable" clean -q -ffdx
 }
-# Depth 2: the commit and its first parent. The shrink-only checks of paddock-dev (baseline::merge_base) compare a list with HEAD^1 when HEAD is
-# its own merge base (a nightly on main); at depth 1 that parent is missing and the rule is "not enforced here" (nightlies 9578, 9661).
+# Depth 2: the commit and its first parent, and the same for origin/main. The shrink-only checks of paddock-dev (baseline::merge_base) compare a
+# list with the merge base of HEAD and origin/main, or with HEAD^1 where HEAD is main's tip (a nightly). The clone is made once and a fetch of a
+# commit by id never moves origin/main, so it stayed the tip of the day the clone was made, and at depth 1 there was no HEAD^1: the rule was
+# "not enforced here" (nightlies 9578, 9661). A main that cannot be fetched is a warning, never a failed job: the checks then say not measured.
 fetch_commit() {
   g -C "$stable" fetch -q --depth=2 --no-tags --filter=blob:none origin "$sha" &&
-    [ "$(g -C "$stable" rev-parse FETCH_HEAD)" = "$sha" ]
+    [ "$(g -C "$stable" rev-parse FETCH_HEAD)" = "$sha" ] || return 1
+  g -C "$stable" fetch -q --depth=2 --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main' ||
+    echo "::warning::kept-clone: origin/main was not refreshed, so the shrink-only checks may find no merge base. Next: read the git error above." >&2
+  return 0
 }
 checkout_commit() {
   sanitize &&
