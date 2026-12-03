@@ -29,6 +29,8 @@ import {
   type SuAccent,
   type SuDensity,
   type SuTheme,
+  PD_AXIS_TOOLTIP,
+  PD_LEGEND_LAYOUT,
 } from '@decryp7/paddock-ui';
 import { PdPathText } from '@decryp7/paddock-ui';
 import { PD_ICON_PATHS, PdGlyph, pdIconSvg, type PdIconName, PdStatusGlyph } from '@decryp7/paddock-ui/icons';
@@ -428,7 +430,8 @@ export class Gallery {
     const lineDefaults = { type: 'line', showSymbol: false, symbol: 'circle', symbolSize: 4, sampling: 'lttb', connectNulls: false, emphasis: { focus: 'series', lineStyle: { width: 2 } } };
     const option = {
       grid: [{ left: 8, right: 16, top: 32, bottom: lane.plotBottom, containLabel: true }, lane.grid],
-      legend: { data: ['CPU', 'Memory'] },
+      legend: { ...PD_LEGEND_LAYOUT, data: ['CPU', 'Memory'] },
+      tooltip: { ...PD_AXIS_TOOLTIP },
       xAxis: [{ type: 'time' }, lane.xAxis],
       yAxis: [{ type: 'value', min: 0, max: 100, interval: 50, axisLabel: { formatter: '{value}%' } }, lane.yAxis],
       // The theme carries look only: every series states its own colour and line defaults, and the threshold its own style.
