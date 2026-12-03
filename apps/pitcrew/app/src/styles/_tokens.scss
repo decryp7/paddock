@@ -65,43 +65,6 @@
   --control-height: 30px;
   --control-height-sm: 24px;
 
-  /* The shared chart component `pd-chart` (@decryp7/paddock-ui/chart) reads --pd-* tokens. Pitcrew keeps its own tokens; these
-     aliases name them for the chart. A var() here resolves on :root, where each theme sets its values, so both themes follow.
-     Colours 5 to 8 repeat 1 to 4: Pitcrew's options colour every series themselves and never draw more than four unnamed. */
-  --pd-font-sans: var(--font-sans);
-  --pd-text: var(--text);
-  --pd-text-muted: var(--text-2);
-  --pd-text-subtle: var(--text-3);
-  --pd-surface-1: var(--surface);
-  --pd-surface-2: var(--surface-2);
-  --pd-surface-3: var(--surface-3);
-  --pd-hairline: var(--border);
-  --pd-border-strong: var(--border-strong);
-  --pd-accent: var(--accent);
-  --pd-chart-1: var(--chart-1);
-  --pd-chart-2: var(--chart-2);
-  --pd-chart-3: var(--chart-3);
-  --pd-chart-4: var(--chart-4);
-  --pd-chart-5: var(--chart-1);
-  --pd-chart-6: var(--chart-2);
-  --pd-chart-7: var(--chart-3);
-  --pd-chart-8: var(--chart-4);
-  --pd-chart-neutral-bar: var(--chart-muted);
-  --pd-diverging-neg: var(--danger);
-  --pd-diverging-mid: var(--chart-faint);
-  --pd-diverging-pos: var(--success);
-  --pd-success: var(--success);
-  --pd-warning: var(--warning);
-  --pd-danger: var(--danger);
-  --pd-info: var(--info);
-  --pd-hover: var(--hover);
-  --pd-space-2: var(--space-2);
-  --pd-space-3: var(--space-3);
-  --pd-text-body: var(--text-md);
-  --pd-text-label: var(--text-sm);
-  --pd-weight-semibold: 600;
-  --pd-radius-control: var(--radius-sm);
-
 
 }
 
@@ -234,4 +197,41 @@
 /* macOS: the hidden title bar leaves the traffic lights over the top-left corner of the sidebar. */
 :root[data-platform='macos'] {
   --titlebar-inset: 28px;
+}
+
+/* The shared chart component `pd-chart` (@decryp7/paddock-ui/chart) reads --pd-* tokens. Pitcrew keeps its own tokens; these
+   aliases name them for the chart. The shared palette (ui/dist/paddock-ui/css/tokens.css, loaded before this file) is the one
+   source of the series colours 5 to 8 (user decision 246): they are not aliased here, so they come from it, per scheme. The
+   shared file sets the same names on :root[data-theme] and :root:not([data-theme=dark]) (more specific than a plain :root), so
+   the aliases use :root:root:root to win over it for everything Pitcrew keeps its own. */
+:root:root:root {
+  --pd-font-sans: var(--font-sans);
+  --pd-text: var(--text);
+  --pd-text-muted: var(--text-2);
+  --pd-text-subtle: var(--text-3);
+  --pd-surface-1: var(--surface);
+  --pd-surface-2: var(--surface-2);
+  --pd-surface-3: var(--surface-3);
+  --pd-hairline: var(--border);
+  --pd-border-strong: var(--border-strong);
+  --pd-accent: var(--accent);
+  --pd-chart-1: var(--chart-1);
+  --pd-chart-2: var(--chart-2);
+  --pd-chart-3: var(--chart-3);
+  --pd-chart-4: var(--chart-4);
+  --pd-chart-neutral-bar: var(--chart-muted);
+  --pd-diverging-neg: var(--danger);
+  --pd-diverging-mid: var(--chart-faint);
+  --pd-diverging-pos: var(--success);
+  --pd-success: var(--success);
+  --pd-warning: var(--warning);
+  --pd-danger: var(--danger);
+  --pd-info: var(--info);
+  --pd-hover: var(--hover);
+  --pd-space-2: var(--space-2);
+  --pd-space-3: var(--space-3);
+  --pd-text-body: var(--text-md);
+  --pd-text-label: var(--text-sm);
+  --pd-weight-semibold: 600;
+  --pd-radius-control: var(--radius-sm);
 }
