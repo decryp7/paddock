@@ -401,7 +401,8 @@ pub fn liveness_findings(ctx: &Ctx) -> LivenessRun {
                                 &base[..base.len().min(9)]
                             ),
                             format!("Remove the entries and fix the sites through a ProcessId. Growing the baseline needs the user's approval. {ask}"),
-                        ),
+                        )
+                        .as_base_growth(),
                         severity,
                     ));
                 }
