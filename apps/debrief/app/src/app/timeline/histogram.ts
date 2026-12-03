@@ -4,7 +4,7 @@
  * bucket's error and warning segments keep a minimum height when present, so a single error still shows.
  */
 import { Level, LEVELS } from '../core/api.types';
-import { HIST_VARS, OUTLINED_LEVELS, QUIET_EDGE_VAR } from '../shared/colors';
+import { HIST_VARS, OUTLINED_LEVELS } from '../shared/colors';
 
 /** Height of the drawing space in viewBox units; CSS scales it to `--hist-h`. */
 export const HIST_VB = 100;
@@ -21,12 +21,18 @@ export const MIN_BOX_OUTLINE_PX = 6;
 
 export interface HistPath {
   level: Level;
+  /** The bars, in view-box units (scaled to the plot by the SVG). */
   d: string;
   color: string;
-  /** The 1 px box outline of a quiet level (see `OUTLINED_LEVELS`) on bars wide enough for it, or null. */
-  outline: string | null;
-  /** Dense bars: one path of 1 px step lines along the stack tops in the outline colour (the line that carries the 3:1), or ''. */
-  edge: string;
+  /**
+   * The quiet outline of this level (see `OUTLINED_LEVELS`), or '' for another level: whole-pixel filled rectangles in the plot's own
+   * pixels, drawn by an unscaled SVG over the bars. A box ring on bars `MIN_BOX_OUTLINE_PX` wide or more; on thinner bars one step line
+   * along the tops of each run of buckets (the stack-top line of an area chart). Whole pixels, never a 1 px stroke through a scaled view
+   * box: Chromium antialiased such a stroke, `crispEdges` included, at some scales (a 48 px plot over the 100-unit view box).
+   */
+  line: string;
+  /** How `line` draws the outline: a box ring, a stack-top step line, or nothing. */
+  lineKind: 'box' | 'edge' | null;
 }
 
 export interface Histogram {
@@ -35,20 +41,29 @@ export interface Histogram {
   max: number;
 }
 
+/** A filled rectangle of whole pixels, as a path. */
+const rect = (x: number, y: number, w: number, h: number): string => (w > 0 && h > 0 ? `M${x} ${y}h${w}v${h}h${-w}z` : '');
+
 /**
- * The histogram of `buckets` (`[bucket][level index in LEVELS order]`). `plotPx` is the drawn width: where a bar is under
- * {@link MIN_BOX_OUTLINE_PX} wide, a quiet level gets one top-edge line instead of a box outline, so its pale fill stays visible.
+ * The histogram of `buckets` (`[bucket][level index in LEVELS order]`). `plotPx` and `heightPx` are the drawn size of the plot: where a
+ * bar is under {@link MIN_BOX_OUTLINE_PX} wide, a quiet level gets one stack-top line instead of a box outline, so its pale fill stays
+ * visible, and the outline is laid out on the plot's whole pixels.
  */
-export function histogramPaths(buckets: readonly (readonly number[])[], plotPx = 800): Histogram {
-  const barPx = (plotPx / Math.max(1, buckets.length)) * BAR;
+export function histogramPaths(buckets: readonly (readonly number[])[], plotPx = 800, heightPx = HIST_VB): Histogram {
+  const n = Math.max(1, buckets.length);
+  const barPx = (plotPx / n) * BAR;
   const boxed = barPx >= MIN_BOX_OUTLINE_PX;
+  const [sx, sy] = [plotPx / n, heightPx / HIST_VB];
+  const px = (v: number) => Math.round(v * sx);
+  /** The pixel row of a view-box height, inside the plot. */
+  const row = (v: number) => Math.max(0, Math.min(Math.round(heightPx) - 1, Math.floor(v * sy)));
   let max = 0;
   for (const b of buckets) max = Math.max(max, b.reduce((a, c) => a + c, 0));
   const scale = (HIST_VB - TOP_PAD) / Math.max(1, max);
   const parts = new Map<Level, string[]>(HIST_STACK.map((l) => [l, []]));
-  const edges = new Map<Level, string[]>(HIST_STACK.map((l) => [l, []]));
+  const lines = new Map<Level, string[]>(HIST_STACK.map((l) => [l, []]));
   const x0 = (1 - BAR) / 2;
-  /** The previous bucket's top of each level, while the level's edge runs on (null: the run ended). */
+  /** The pixel row of the previous bucket's top of each level, while its step line runs on (null: the run ended). */
   const last = new Map<Level, number | null>();
   buckets.forEach((b, x) => {
     let y = HIST_VB;
@@ -61,13 +76,26 @@ export function histogramPaths(buckets: readonly (readonly number[])[], plotPx =
       }
       y -= h;
       parts.get(level)?.push(`M${(x + x0).toFixed(2)} ${y.toFixed(2)}h${BAR}v${h.toFixed(2)}h-${BAR}z`);
-      // The edge of thin bars is one continuous step line along the tops of a run of buckets (the stack-top line of an area chart):
-      // separate caps a bar wide would cover only part of a pixel on bars under a pixel wide and be drawn at a share of their colour.
-      const top = y.toFixed(2);
-      edges.get(level)?.push(last.get(level) == null ? `M${x} ${top}H${x + 1}` : `V${top}H${x + 1}`);
-      last.set(level, y);
+      if (!OUTLINED_LEVELS.has(level)) continue;
+      const top = row(y);
+      if (boxed) {
+        // A 1 px ring on the bar's whole-pixel box: its top, bottom, left and right sides.
+        const [l, r, bottom] = [px(x + x0), Math.max(px(x + x0) + 1, px(x + x0 + BAR)), Math.max(top + 1, Math.round((y + h) * sy))];
+        lines.get(level)?.push(rect(l, top, r - l, 1), rect(l, bottom - 1, r - l, 1), rect(l, top, 1, bottom - top), rect(r - 1, top, 1, bottom - top));
+        continue;
+      }
+      // One step line along the tops of a run of buckets, whole buckets wide; a riser joins two tops at the bucket boundary.
+      const [l, r] = [px(x), Math.max(px(x) + 1, px(x + 1))];
+      lines.get(level)?.push(rect(l, top, r - l, 1));
+      const prev = last.get(level);
+      if (prev != null && prev !== top) lines.get(level)?.push(rect(l, Math.min(prev, top), 1, Math.abs(prev - top) + 1));
+      last.set(level, top);
     }
   });
-  const paths = HIST_STACK.map((level) => ({ level, d: parts.get(level)?.join('') ?? '', color: HIST_VARS[level], outline: boxed && OUTLINED_LEVELS.has(level) ? QUIET_EDGE_VAR : null, edge: !boxed && OUTLINED_LEVELS.has(level) ? (edges.get(level)?.join('') ?? '') : '' })).filter((p) => p.d);
+  const kind: HistPath['lineKind'] = boxed ? 'box' : 'edge';
+  const paths = HIST_STACK.map((level) => {
+    const outlined = OUTLINED_LEVELS.has(level);
+    return { level, d: parts.get(level)?.join('') ?? '', color: HIST_VARS[level], line: outlined ? (lines.get(level) ?? []).join('') : '', lineKind: outlined ? kind : null };
+  }).filter((p) => p.d);
   return { paths, max };
 }
