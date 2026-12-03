@@ -4907,6 +4907,18 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## 267 of 280 worktrees were never dropped; their build folders filled the disk (2026-12-03, feat/worktree-drop-after-landing, user decision 235, ER-2, ER-51, ER-21)
+Builders handed back locked worktrees and nobody dropped them after the train landed (a builder cannot: its branch lands later, by the
+integrator), and cleanup never removes a locked one. Agents also passed build folders of their own (`--config build.target-dir=
+<dev-targets>/<name>-<workspace>`), which have no owner record, so `drop` and `disk clean` never found them. vault-dev reached 72% and
+about 520 GiB was dropped by hand. Fix, one mechanism each: `./dev worktree clean --landed <train> --member <branch>...` is the last
+step of land-train (the integrator owns the exception to "cleanup never removes a locked worktree"; it keeps, with the reason, a
+worktree that is dirty, has a commit no remote has, is named by a stash, is not in the base or has a process inside), and
+`./dev worktree build-dir <workspace>` is the only documented way to get a build folder: it prints the folder and records it linked to
+the worktree (`kept_folders::record_owner`), so every drop removes it. The playbook's work-package skill is outside this repository and
+still says nothing about build folders; its hand-back needs no drop step because the landing step drops members.
+**Class: state a step creates but nobody ends (ER-51): the step that makes the state names who ends it, and a record links it.**
+
 ## docs/benchmarks.md conflicted on most trains: it takes the lessons merge driver, and the trial merge reads attributes (ER-44, 2026-12-03)
 Every branch appends a results section to docs/benchmarks.md (85 `##` sections, 3,889 lines), so two members of a train conflicted at the end of the
 file most of the time. User decision 232: keep both sides. Git's built-in `merge=union` (gitattributes: "take lines from both versions") needs no
