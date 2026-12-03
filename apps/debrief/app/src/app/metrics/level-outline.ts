@@ -41,6 +41,8 @@ export function applyLevelOutlines(option: EChartsCoreOption, plotPx: number): E
   const out: SeriesLike[] = [];
   const edges: SeriesLike[] = [];
   const names: string[] = [];
+  /** Legend entries of outlined series: the swatch shows the same outline as the bar, whichever way the bar draws it. */
+  const outlines = new Map<string, string>();
   for (const raw of list as SeriesLike[]) {
     const { debriefOutline, ...series } = raw;
     out.push(series);
@@ -51,6 +53,7 @@ export function applyLevelOutlines(option: EChartsCoreOption, plotPx: number): E
     points.forEach((p, i) => (sums[i] = (sums[i] ?? 0) + (p.y ?? 0)));
     totals.set(series.stack ?? series.name ?? '', sums);
     if (!debriefOutline) continue;
+    if (series.name) outlines.set(series.name, debriefOutline);
     const barPx = (plotPx / Math.max(1, points.length)) * BAR_SHARE;
     if (barPx >= MIN_BOX_OUTLINE_PX) {
       series.itemStyle = { ...series.itemStyle, borderColor: debriefOutline, borderWidth: 1 };
@@ -73,5 +76,11 @@ export function applyLevelOutlines(option: EChartsCoreOption, plotPx: number): E
     }
   }
   const legend = (option as { legend?: Record<string, unknown> }).legend;
-  return { ...option, series: [...out, ...edges], ...(legend && legend['data'] === undefined ? { legend: { ...legend, data: names } } : {}) } as EChartsCoreOption;
+  if (!legend) return { ...option, series: [...out, ...edges] } as EChartsCoreOption;
+  const entries = ((legend['data'] as unknown[] | undefined) ?? names).map((e) => (typeof e === 'string' ? { name: e } : (e as { name: string })));
+  const data = entries.map((e) => {
+    const outline = outlines.get(e.name);
+    return outline ? { ...e, itemStyle: { ...(e as { itemStyle?: object }).itemStyle, borderColor: outline, borderWidth: 1 } } : e;
+  });
+  return { ...option, series: [...out, ...edges], legend: { ...legend, data } } as EChartsCoreOption;
 }
