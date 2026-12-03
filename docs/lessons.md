@@ -4917,7 +4917,10 @@ live-pid fix; use only fixed OS facts for identity.**
 **Fix.** The raw number is reachable only as `StartTime::identity_bits()` (and made with `from_identity_bits`); every clock-time use goes through
 `wall_micros()`, equality and ordering use the trait impls. `paddock-service` held a calendar time in a `StartTime` (`start_time_of`); it is now a
 plain wall-micros `u64` (`wall_micros_of`). Persisted `registered_at` values keep their meaning (wall micros).
-**Test.** `start_time_typed::build_the_identity_and_the_wall_accessor_compile_and_the_old_micros_accessor_does_not` compiles two one-file programs
-against `paddock-proc` (doctests are off): the control uses both accessors and must build, the other asks `as_micros` and must be refused for that reason.
+**Test.** `start_time_typed::a_start_time_has_identity_bits_and_wall_micros_and_no_accessor_called_micros` uses method resolution (an inherent
+method beats a blanket trait's method of the same name; doctests are off, and a compile-fail run needs a second compiler): the old name resolves to a
+marker unless `StartTime` has an inherent `as_micros`, and the same probe on `identity_bits` and `wall_micros` is the positive control. With
+`as_micros` put back it fails. A first version that compiled a probe program against the rlibs failed on cargo's new build layout (the exact
+dependency rlibs are not findable), so it was dropped for this.
 **Class: a value whose meaning changed under an unchanged, plausible name (ER-21): earlier instance the Linux start-time fix above. The name now says
 what the number is, so the next misuse does not type-check.**
