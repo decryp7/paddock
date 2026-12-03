@@ -5,6 +5,7 @@
 ### Fixed
 
 - A volume that is mounted just as Dyno finishes listing the volumes is no longer missed until the next listing (up to several minutes): the event that arrives at that moment lists them once more.
+- Editing an IP list right after you cancelled the rebuild of the match index now rebuilds it, instead of being counted as covered by the rebuild you cancelled.
 
 ## [1.2.0] - 2026-11-21
 
