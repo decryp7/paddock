@@ -5,6 +5,7 @@ import { compile } from 'sass';
 import { cssRules } from '../../projects/paddock-ui/shell/src/theme/token-check';
 import { BUILT_IN_THEMES } from '../../../apps/debrief/app/src/app/theme/themes';
 import { resolveTokens } from '../../../apps/debrief/app/src/app/theme/theme-tokens';
+import { inkFor as glyphInk } from '../../../apps/debrief/app/src/app/markers/glyph-model';
 import { describe, expect, it } from 'vitest';
 import { contrast, deltaE, deltaE2000, lab, parseColor, simulate, type Cvd, type Rgba } from './color';
 import { ACCENTS, readRules, resolve, type Contrast, type Scheme, type Vars } from './css';
@@ -465,17 +466,26 @@ describe.each(SCHEMES.flatMap((s) => RAMPED.map((a) => [s, a] as const)))('count
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const MIN_MARK_CONTRAST = 3;
 /** Marks the apps draw with: the palette, the neutral bar and its alt tone, and the status colours. */
-const MARKS = ['--pd-chart-neutral-bar', '--pd-chart-neutral-bar-alt', '--pd-danger', '--pd-success', '--pd-warning', '--pd-info', ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => `--pd-chart-${i}`)];
+const SHARED_MARKS = ['--pd-chart-neutral-bar', '--pd-chart-neutral-bar-alt', '--pd-danger', '--pd-success', '--pd-warning', '--pd-info', ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => `--pd-chart-${i}`)];
 /** The surfaces a chart is drawn on: the card (surface-1) and its second surface. */
 const CHART_SURFACES = ['--pd-surface-1', '--pd-surface-2'];
+const MIN_LABEL_CONTRAST = 4.5;
+const MIN_PAIR_GAP = 1.3;
 
-interface AppCase {
-  scheme: string;
-  /** The app's tokens by name (with the leading `--`): its theme as the browser would compute it. */
-  tokens: Vars;
-  /** Marks and surfaces the app names for `pd-chart` (`--pd-*: var(--x)`), resolved through its tokens. */
-  aliases: Vars;
+/** What an app declares about its chart marks, measured together on every one of its surfaces. */
+interface AppMarks {
+  /** Marks drawn as solid fills or lines: 3:1 on the chart surfaces. Names resolve through the app's aliases, then its tokens, then the shared palette. */
+  marks: string[];
+  /** Marks whose fill may be under 3:1 because each is outlined: the outline colour is measured instead (3:1), and the fill still has to differ from its neighbours. */
+  outlined?: { marks: string[]; outline: string };
+  /** Marks that carry label text: the ink the app picks for each must be 4.5:1 on it. */
+  labelled?: { marks: string[]; ink: (fill: string) => string };
+  /** Marks that touch (stacked, or side by side): a luminance gap of 1.3:1 or more, or a different encoding (a hatch, an outline) named in `encoded`. */
+  pairs: { a: string; b: string; encoded?: string }[];
+  /** Marks that must recede: `quiet` has at most `loud`'s contrast on the surface divided by 1.3 (Information stays well below Warning). */
+  hierarchy?: { quiet: string; loud: string }[];
 }
+
 interface AppSurfaces {
   app: string;
   /** The stylesheet that declares the app's `--pd-*` aliases. */
@@ -483,6 +493,7 @@ interface AppSurfaces {
   /** Whether the app also loads the shared token file (tokens.css): marks it does not alias then come from the shared palette. */
   loadsShared: boolean;
   cases(): { name: string; scheme: Scheme; tokens: Vars }[];
+  chart: AppMarks;
 }
 
 const sassVars = (file: string, selector: string): Vars => cssRules(compile(join(REPO, file), { style: 'expanded', quietDeps: true, loadPaths: [join(REPO, 'node_modules')] }).css).get(selector) ?? {};
@@ -505,6 +516,14 @@ const APPS: AppSurfaces[] = [
       { name: 'light', scheme: 'light', tokens: sassVars('apps/pitcrew/app/src/styles/_tokens.scss', ':root') },
       { name: 'dark', scheme: 'dark', tokens: sassVars('apps/pitcrew/app/src/styles/_tokens.scss', ':root[data-theme=dark]') },
     ],
+    chart: {
+      marks: SHARED_MARKS,
+      pairs: [
+        { a: '--pd-chart-neutral-bar', b: '--pd-chart-neutral-bar-alt' },
+        { a: '--pd-chart-neutral-bar', b: '--pd-danger', encoded: 'the hatch on Failed' },
+        { a: '--pd-chart-neutral-bar-alt', b: '--pd-danger', encoded: 'the hatch on Failed' },
+      ],
+    },
   },
   {
     app: 'debrief',
@@ -514,6 +533,21 @@ const APPS: AppSurfaces[] = [
       BUILT_IN_THEMES.flatMap((theme) =>
         (['light', 'dark'] as const).map((scheme) => ({ name: `${theme.id} ${scheme}`, scheme, tokens: Object.fromEntries(Object.entries(resolveTokens(theme, scheme, 'comfortable')).map(([k, v]) => [`--${k}`, v])) })),
       ),
+    chart: {
+      // What Debrief draws: the four series colours and Other, the severe levels, and the status colours its aliases name.
+      marks: ['--pd-chart-neutral-bar', '--pd-danger', '--pd-success', '--pd-warning', '--pd-info', '--pd-chart-1', '--pd-chart-2', '--pd-chart-3', '--pd-chart-4', '--s-other', '--lvl-fatal', '--lvl-error', '--lvl-warn'],
+      // The quiet levels (Verbose, Debug, Information) keep their pale fills and are drawn with a 1 px outline.
+      outlined: { marks: ['--lvl-verbose', '--lvl-debug', '--hist-info'], outline: '--s-other' },
+      // Flame labels: the better of black and white (the glyph model's rule, which the flame uses) on every fill.
+      labelled: { marks: ['--s1', '--s2', '--s3', '--s4', '--s-other', '--lvl-error'], ink: (fill) => glyphInk(fill) },
+      pairs: [
+        { a: '--lvl-warn', b: '--hist-info' },
+        { a: '--hist-info', b: '--lvl-debug' },
+        { a: '--s3', b: '--s-other' },
+        { a: '--s4', b: '--s-other' },
+      ],
+      hierarchy: [{ quiet: '--hist-info', loud: '--lvl-warn' }],
+    },
   },
 ];
 
@@ -527,23 +561,66 @@ function resolveAlias(value: string, tokens: Vars, shared: Vars | null, depth = 
 
 describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
   const aliases = aliasesOf(appDef.aliasFile);
-  it.each(appDef.cases())(`$name: every mark is ${MIN_MARK_CONTRAST}:1 on the app's chart surfaces`, ({ scheme, tokens }) => {
-    const shared = appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null;
-    const get = (name: string): string | undefined => (aliases[name] === undefined ? shared?.[name] : resolveAlias(aliases[name]!, tokens, shared));
-    const measured: string[] = [];
+  const { chart } = appDef;
+  const measuredIn = (tokens: Vars, shared: Vars | null) => (name: string): string | undefined =>
+    aliases[name] !== undefined ? resolveAlias(aliases[name]!, tokens, shared) : tokens[name] !== undefined ? resolveAlias(tokens[name]!, tokens, shared) : shared?.[name];
+
+  it.each(appDef.cases())(`$name: marks are ${MIN_MARK_CONTRAST}:1 on the chart surfaces, outlines too`, ({ scheme, tokens }) => {
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
     const failing: string[] = [];
+    let measured = 0;
     for (const surfaceName of CHART_SURFACES) {
       const surface = get(surfaceName);
       if (!surface) throw new Error(`${appDef.app}: ${surfaceName} resolves to nothing (declare it in ${appDef.aliasFile})`);
-      for (const mark of MARKS) {
+      const names = [...chart.marks, ...(chart.outlined ? [chart.outlined.outline] : [])];
+      for (const mark of names) {
         const colour = get(mark);
         if (!colour) continue; // not drawn by this app (Debrief has no alt neutral: its charts do not draw outcome series)
+        measured += 1;
         const r = contrast(parseColor(colour), parseColor(surface));
-        measured.push(`${r.toFixed(2)}`);
         if (r < MIN_MARK_CONTRAST) failing.push(`${mark} ${colour} on ${surfaceName} ${surface}: ${r.toFixed(2)}`);
       }
     }
-    expect(measured.length, 'no mark was measured').toBeGreaterThan(0);
+    expect(measured, 'no mark was measured').toBeGreaterThan(0);
+    expect(failing).toEqual([]);
+  });
+
+  it.each(appDef.cases())(`$name: the label ink is ${MIN_LABEL_CONTRAST}:1 on every filled mark that carries a label`, ({ scheme, tokens }) => {
+    if (!chart.labelled) return;
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
+    const failing: string[] = [];
+    for (const mark of chart.labelled.marks) {
+      const fill = get(mark);
+      if (!fill) throw new Error(`${appDef.app}: labelled mark ${mark} resolves to nothing`);
+      const ink = chart.labelled.ink(fill);
+      const r = contrast(parseColor(ink), parseColor(fill));
+      if (r < MIN_LABEL_CONTRAST) failing.push(`${ink} on ${mark} ${fill}: ${r.toFixed(2)}`);
+    }
+    expect(failing).toEqual([]);
+  });
+
+  it.each(appDef.cases())(`$name: marks that touch differ by ${MIN_PAIR_GAP}:1 in luminance, or by a named encoding`, ({ scheme, tokens }) => {
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
+    const failing: string[] = [];
+    for (const { a, b, encoded } of chart.pairs) {
+      const [x, y] = [get(a), get(b)];
+      if (!x || !y) continue;
+      const r = contrast(parseColor(x), parseColor(y));
+      if (r < MIN_PAIR_GAP && !encoded) failing.push(`${a} ${x} against ${b} ${y}: ${r.toFixed(2)}`);
+    }
+    expect(failing).toEqual([]);
+  });
+
+  it.each(appDef.cases())('$name: a quiet mark stays well below its loud neighbour (the hierarchy)', ({ scheme, tokens }) => {
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
+    const surface = parseColor(get('--pd-surface-1') ?? '#000000');
+    const failing: string[] = [];
+    for (const { quiet, loud } of chart.hierarchy ?? []) {
+      const [q, l] = [get(quiet), get(loud)];
+      if (!q || !l) continue;
+      const [rq, rl] = [contrast(parseColor(q), surface), contrast(parseColor(l), surface)];
+      if (rq * MIN_PAIR_GAP > rl) failing.push(`${quiet} (${rq.toFixed(2)}) is not ${MIN_PAIR_GAP}x below ${loud} (${rl.toFixed(2)}) on the surface`);
+    }
     expect(failing).toEqual([]);
   });
 });
