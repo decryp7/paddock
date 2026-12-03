@@ -271,6 +271,30 @@ describe('EventsFeed', () => {
     expect(text(mount([]))).toContain('Nothing happened in this range');
   });
 
+  it('shows whole events only: the newest three, and a button for the rest', () => {
+    const items: FeedItem[] = Array.from({ length: 5 }, (_, n) => ({ key: `k${n}`, at: NOW - n * 60_000, runner: 'build-win', tone: 'danger', icon: 'x-octagon', title: `Event ${n}`, detail: 'Exited with code 1.' }));
+    const f = TestBed.createComponent(EventsFeed);
+    f.componentRef.setInput('items', items);
+    f.componentRef.setInput('now', NOW);
+    f.detectChanges();
+    const el = f.nativeElement as HTMLElement;
+    const more = () => el.querySelector<HTMLButtonElement>('[data-testid=feed-more]')!;
+    expect(el.querySelectorAll('li')).toHaveLength(3);
+    expect(text(more())).toBe('Show all 5 events');
+    expect(more().getAttribute('aria-expanded')).toBe('false');
+    more().click();
+    f.detectChanges();
+    expect(el.querySelectorAll('li')).toHaveLength(5);
+    expect(text(more())).toBe('Show fewer events');
+    expect(more().getAttribute('aria-expanded')).toBe('true');
+    expect(el.classList.contains('expanded')).toBe(true);
+  });
+
+  it('has no button when everything fits', () => {
+    const el = mount([{ key: 'a', at: NOW, runner: 'x', tone: 'success', icon: 'play', title: 'Resumed', detail: 'ok' }]);
+    expect(el.querySelector('[data-testid=feed-more]')).toBeNull();
+  });
+
   it('lists events with runner and relative time', () => {
     const el = mount([
       { key: 'a', at: NOW - 3_600_000, runner: 'build-win', tone: 'danger', icon: 'x-octagon', title: 'Crashed and restarted', detail: 'Exited with code 1.' },

@@ -1,3 +1,4 @@
+import { outcomeItemStyle } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { JobDay } from '../../core/api.types';
 import type { ChartTokens } from '../../core/theme.service';
@@ -93,10 +94,12 @@ function base(t: ChartTokens): EChartsCoreOption {
   };
 }
 
-function valueAxis(t: ChartTokens, format: (v: number) => string): EChartsCoreOption {
+/** A value axis. `interval` fixes the tick step (a chart with a fixed maximum uses a quarter of it, so the last tick is not squeezed against the one before it). */
+function valueAxis(t: ChartTokens, format: (v: number) => string, interval?: number): EChartsCoreOption {
   return {
     type: 'value',
     splitNumber: 3,
+    ...(interval === undefined ? {} : { interval }),
     axisLabel: { color: t.text3, formatter: format },
     splitLine: { lineStyle: { color: t.grid, width: 1 } },
     axisLine: { show: false },
@@ -141,9 +144,19 @@ const OUTCOMES = [
   { key: 'unknown', label: 'Outcome unknown' },
 ] as const;
 
-/** Jobs per day stacked by outcome. Each outcome is a status: it takes the shared status colour (success, danger) or a neutral, never a palette slot; the legend words say it too. */
+/**
+ * Jobs per day stacked by outcome, with the shared outcome encoding (`outcomeItemStyle`): succeeded the neutral bar colour, failed the
+ * danger colour hatched, cancelled the neutral dotted; a status never takes a palette slot and is never a green next to a red. The
+ * legend and the tooltip name every outcome ("Outcome unknown" too, in the faint colour).
+ */
 export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boolean, hourly = false): EChartsCoreOption {
-  const colors: Record<(typeof OUTCOMES)[number]['key'], string> = { success: t.success, failure: t.danger, cancelled: t.muted, unknown: t.faint };
+  const styles = {
+    success: outcomeItemStyle('succeeded', t),
+    failure: outcomeItemStyle('failed', t),
+    cancelled: outcomeItemStyle('cancelled', t),
+    unknown: { color: t.faint },
+  } satisfies Record<(typeof OUTCOMES)[number]['key'], { color: string; decal?: object }>;
+  const colors: Record<(typeof OUTCOMES)[number]['key'], string> = { success: styles.success.color, failure: styles.failure.color, cancelled: styles.cancelled.color, unknown: styles.unknown.color };
   const present = OUTCOMES.filter((o) => days.some((d) => d[o.key] > 0));
   const shown = present.length > 0 ? present : OUTCOMES.slice(0, 1);
   const top = days.map((d) => {
@@ -178,7 +191,7 @@ export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boole
       type: 'bar',
       stack: 'jobs',
       barMaxWidth: 24,
-      itemStyle: { color: colors[s.key], borderColor: t.surface, borderWidth: 1 },
+      itemStyle: { ...styles[s.key], borderColor: t.surface, borderWidth: 1 },
       emphasis: { focus: 'series' },
       data: days.map((d, di) => ({ value: d[s.key], itemStyle: top[di] === si ? { borderRadius: [4, 4, 0, 0] } : undefined })),
     })),
@@ -332,7 +345,7 @@ export function loadOption(points: LoadPoint[], format: (v: number) => string, m
       },
     },
     xAxis: timeAxis(t, hours),
-    yAxis: { ...valueAxis(t, format), min: 0, ...(max === undefined ? {} : { max }) },
+    yAxis: { ...valueAxis(t, format, max === undefined ? undefined : max / 4), min: 0, ...(max === undefined ? {} : { max }) },
     dataZoom: [{ type: 'inside', throttle: 50 }],
     series: [area('Runners', t.series[0], runners), area('Rest of machine', t.muted, rest)],
   };

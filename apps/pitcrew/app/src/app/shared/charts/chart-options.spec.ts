@@ -12,6 +12,7 @@ const t: ChartTokens = {
   grid: '#eee',
   axis: '#ddd',
   series: ['#0000ff', '#ff8800', '#00aa00', '#aaaa00', '#aa00aa', '#00aaaa', '#880000', '#888888'],
+  neutralBar: '#868f9d',
   muted: '#999',
   faint: '#ccc',
   success: '#0a0',
@@ -68,7 +69,7 @@ describe('jobsPerDayOption', () => {
     const days = [day(0, { success: 2, failure: 1 }), day(1, { success: 1 })];
     const o = jobsPerDayOption(days, t, false) as Opt;
     expect(o['series'].map((s: Opt) => s.name)).toEqual(['Succeeded', 'Failed']);
-    expect(o['series'][0].itemStyle.color).toBe(t.success);
+    expect(o['series'][0].itemStyle.color).toBe(t.neutralBar);
     expect(o['series'][1].itemStyle.color).toBe(t.danger);
     expect(o['series'][1].data[0].itemStyle).toEqual({ borderRadius: [4, 4, 0, 0] });
     expect(o['series'][0].data[1].itemStyle).toEqual({ borderRadius: [4, 4, 0, 0] });
@@ -204,13 +205,33 @@ describe('loadOption', () => {
   });
 });
 
-describe('status series never take a palette slot', () => {
-  it('colours Succeeded and Failed in Jobs per day with the status tokens, the words stay in the legend', () => {
+describe('outcome series never take a palette slot, and never a green next to a red', () => {
+  it('hatches Failed in the danger colour, keeps Succeeded the plain neutral bar and dots Cancelled, with the words in the legend', () => {
     const o = jobsPerDayOption([day(1, { success: 5, failure: 2, cancelled: 1, unknown: 1 })], t, false) as Opt;
-    const byName = new Map<string, string>(o.series.map((x: Opt) => [x.name, x.itemStyle.color]));
+    const byName = new Map<string, Opt>(o.series.map((x: Opt) => [x.name, x.itemStyle]));
     expect([...byName.keys()]).toEqual(['Succeeded', 'Failed', 'Cancelled', 'Outcome unknown']);
-    expect(byName.get('Succeeded')).toBe(t.success);
-    expect(byName.get('Failed')).toBe(t.danger);
-    for (const colour of byName.values()) expect(t.series).not.toContain(colour);
+    expect(byName.get('Failed').color).toBe(t.danger);
+    expect(byName.get('Failed').decal).toBeDefined();
+    expect(byName.get('Succeeded').color).toBe(t.neutralBar);
+    expect(byName.get('Succeeded').decal).toBeUndefined();
+    expect(byName.get('Succeeded').color).not.toBe(t.success);
+    expect(byName.get('Cancelled').color).toBe(t.neutralBar);
+    expect(byName.get('Cancelled').decal).toBeDefined();
+    expect(byName.get('Cancelled').decal).not.toEqual(byName.get('Failed').decal);
+    for (const { color } of byName.values()) expect(t.series).not.toContain(color);
+  });
+
+  it('names "Outcome unknown" in the tooltip when it occurs', () => {
+    const o = jobsPerDayOption([day(1, { success: 1, unknown: 2 })], t, false) as Opt;
+    expect(o.tooltip.formatter([{ dataIndex: 0 }])).toContain('Outcome unknown');
+  });
+});
+
+describe('loadOption axis', () => {
+  it('ticks a fixed maximum in even quarters, so no two labels crowd each other', () => {
+    const o = loadOption([], (v) => `${v}`, 100, t, 24) as Opt;
+    expect(o.yAxis.max).toBe(100);
+    expect(o.yAxis.interval).toBe(25);
+    expect((loadOption([], (v) => `${v}`, undefined, t, 24) as Opt).yAxis.interval).toBeUndefined();
   });
 });
