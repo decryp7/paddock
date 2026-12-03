@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `pd-chart`: what an app's own option needs (merge, first-draw animation, CSS height, events, contained failures)
+- New inputs: `merge` (live charts merge into the chart, series replaced by name), `animation` (`'first'`: only the first draw with data
+  animates; an app's own option never animates with reduced motion) and `height` may be `null` (the app's CSS sizes the box).
+- New outputs: `chartZoom`, `chartReady` (the live ECharts instance, for an app's own brush or context menu) and `chartDrawn`.
+- A library that fails to load or a draw that throws shows the chart's error with Retry (Retry loads again) instead of an unhandled
+  rejection; a box with no size is not resized to. `optionHasData(option)` is exported. Needed so Dyno, Debrief, Pitcrew, Pitwall and
+  Spotter can replace their own wrappers (user decision 239).
+
 ### `pd-chart`: a theme switch re-themes the live chart instead of creating it again
 - `pd-chart` keeps one ECharts instance for its life: an appearance change (`data-theme`, `data-accent`, `data-contrast`,
   `data-motion`, `data-density`) reads the tokens once and the instance takes the new option without drawing (`lazyUpdate`), then

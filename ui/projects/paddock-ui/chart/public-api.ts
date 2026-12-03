@@ -8,6 +8,7 @@
 export { PD_ECHARTS, PdChart, fakeEchartsLoader, reducedMotion, type PdChartInstance, type PdEchartsLib } from './src/chart';
 export {
   chartOption,
+  optionHasData,
   chartSummary,
   donutNarrowHeight,
   shares,

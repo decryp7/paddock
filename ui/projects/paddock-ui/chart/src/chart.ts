@@ -15,7 +15,7 @@ import {
 } from '@angular/core';
 import { createEchartsTheme, readPaddockTokens, registerPaddockTheme, type PaddockChartTokens } from '@decryp7/paddock-ui';
 import { PdStatusGlyph } from '@decryp7/paddock-ui/icons';
-import { chartOption, chartSummary, donutNarrowHeight, type PdChartSpec } from './options';
+import { chartOption, chartSummary, donutNarrowHeight, optionHasData, type PdChartSpec } from './options';
 
 /** The part of an ECharts instance `pd-chart` calls (`FakeChart` of the test kit has the same shape). */
 export interface PdChartInstance {
@@ -82,8 +82,8 @@ let nextId = 0;
     @if (showTitle()) {
       <h3 class="pd-title" data-testid="chart-title">{{ title() }}</h3>
     }
-    <div #surface class="pd-surface" role="img" [hidden]="state() !== 'ready'" [attr.aria-label]="label()" [attr.aria-describedby]="summaryId"></div>
-    @switch (state()) {
+    <div #surface class="pd-surface" role="img" [hidden]="shown() !== 'ready'" [attr.aria-label]="label()" [attr.aria-describedby]="summaryId"></div>
+    @switch (shown()) {
       @case ('loading') {
         <div class="pd-ghost" role="status" [attr.aria-label]="loadingText" data-testid="chart-loading">
           <div class="pd-ghost-bars" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
@@ -93,7 +93,7 @@ let nextId = 0;
       @case ('error') {
         <div class="pd-error" role="alert" data-testid="chart-error">
           <pd-status-glyph status="error" [size]="14" /><span>{{ errorText() || defaultError }}</span>
-          <button type="button" class="pd-retry" (click)="retry.emit()">{{ retryText }}</button>
+          <button type="button" class="pd-retry" (click)="onRetry()">{{ retryText }}</button>
         </div>
       }
     }
@@ -131,8 +131,15 @@ export class PdChart {
   readonly option = input<Record<string, unknown> | null>(null);
   /** The words for people who cannot see the chart (default: from the spec). */
   readonly summary = input<string | null>(null);
-  /** Height in pixels, title included. */
-  readonly height = input(240);
+  /** Height in pixels, title included; `null` leaves the height to the app's CSS (a box that fills its panel). */
+  readonly height = input<number | null>(240);
+  /** Live charts: new options are merged into the chart (series replaced by name) instead of drawn from scratch. */
+  readonly merge = input(false);
+  /**
+   * An app's own option animates every draw (`always`) or only the first draw that has data (`first`: a chart polled every
+   * few seconds would replay its entry animation on each poll). Reduced motion never animates an app's option.
+   */
+  readonly animation = input<'always' | 'first'>('always');
   /** Draws `label` (and the unit) as the chart's visible title; turn it off when the card around it already has one. */
   readonly showTitle = input(true);
   /** `loading` shows ghosted axes, `error` the message with Retry; the chart is drawn when `ready`. */
@@ -143,6 +150,12 @@ export class PdChart {
   readonly retry = output<void>();
   /** A series, slice or bar was clicked: ECharts' event, for the app's own handling. */
   readonly chartClick = output<unknown>();
+  /** The user zoomed or panned (wheel or drag). */
+  readonly chartZoom = output<void>();
+  /** The live ECharts instance, once per instance: for an app's own interaction (brush, context menu), which it adds through ECharts' API. */
+  readonly chartReady = output<PdChartInstance>();
+  /** After every draw (option or theme), for what an app arms again after ECharts replaced the model (a brush cursor). */
+  readonly chartDrawn = output<void>();
 
   protected readonly summaryId = `pd-chart-${++nextId}-summary`;
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
@@ -154,6 +167,11 @@ export class PdChart {
   private instance: PdChartInstance | null = null;
   private destroyed = false;
   private hidden = false;
+  /** Whether data was drawn once (the `first` animation). */
+  private drawnData = false;
+  /** The library or a draw failed: the chart shows its error with Retry instead of breaking the page. */
+  private readonly failed = signal(false);
+  protected readonly shown = computed<'ready' | 'loading' | 'error'>(() => (this.failed() ? 'error' : this.state()));
   /** The tokens the chart is drawn with; null until the library is loaded. */
   private readonly tokens = signal<PaddockChartTokens | null>(null);
   /** The tokens the instance's theme was built from: the effect re-themes it when {@link tokens} moves on. */
@@ -180,7 +198,8 @@ export class PdChart {
     const spec = this.spec();
     const titleRoom = this.showTitle() ? PdChart.TITLE_PX : 0;
     const needed = spec?.kind === 'donut' && !this.option() && this.narrow() ? titleRoom + donutNarrowHeight(Math.min(spec.x.length, 5)) : 0;
-    return Math.max(this.height(), needed);
+    const asked = this.height();
+    return asked === null && needed === 0 ? null : Math.max(asked ?? 0, needed);
   });
   protected readonly description = computed(() => {
     const spec = this.spec();
@@ -191,28 +210,36 @@ export class PdChart {
     if (raw) return raw;
     const [spec, tokens] = [this.spec(), this.tokens()];
     this.appearance();
-    return spec && tokens ? chartOption(spec, tokens, { animate: !reducedMotion(), narrow: this.narrow(), width: this.boxWidth(), height: this.hostHeight() - (this.showTitle() ? PdChart.TITLE_PX : 0) }) : null;
+    return spec && tokens ? chartOption(spec, tokens, { animate: !reducedMotion(), narrow: this.narrow(), width: this.boxWidth(), height: (this.hostHeight() ?? this.height() ?? 240) - (this.showTitle() ? PdChart.TITLE_PX : 0) }) : null;
   });
 
   constructor() {
     afterNextRender(() => void this.start());
     // The one side effect outside the signal graph: hand the theme and the option to the ECharts instance.
+    // effect-state: a draw error is an event of the ECharts instance, not derivable from the inputs; it shows the error with Retry.
     effect(() => {
       const option = this.resolved();
       const tokens = this.tokens();
-      const ready = this.state() === 'ready';
+      const ready = this.shown() === 'ready';
       this.generation();
       const instance = this.instance;
       if (!instance) return;
-      if (tokens && tokens !== this.themed) {
-        // An appearance change: the option goes in without drawing (lazyUpdate), then setTheme rebuilds the model over it with the
-        // new theme and draws once. Disposing and creating the chart again (as before) made a new canvas and context, replayed
-        // the first-draw animation and, for every chart on the page in one task, blocked WebKit for seconds.
-        if (option) instance.setOption(option, { notMerge: true, lazyUpdate: true });
-        instance.setTheme(createEchartsTheme(tokens));
-        this.themed = tokens;
-      } else if (option) {
-        instance.setOption(option, { notMerge: true });
+      try {
+        const drawn = option && this.option() ? this.motion(option) : option;
+        if (tokens && tokens !== this.themed) {
+          // An appearance change: the option goes in without drawing (lazyUpdate), then setTheme rebuilds the model over it with the
+          // new theme and draws once. Disposing and creating the chart again (as before) made a new canvas and context, replayed
+          // the first-draw animation and, for every chart on the page in one task, blocked WebKit for seconds.
+          if (drawn) instance.setOption(drawn, { notMerge: true, lazyUpdate: true });
+          instance.setTheme(createEchartsTheme(tokens));
+          this.themed = tokens;
+        } else if (drawn) {
+          instance.setOption(drawn, this.merge() ? { notMerge: false, replaceMerge: ['series'], lazyUpdate: true } : { notMerge: true });
+        }
+        if (drawn) this.chartDrawn.emit();
+      } catch (e) {
+        console.error('Chart failed to draw', e);
+        this.failed.set(true);
       }
       // A chart that was hidden (loading, error) has no size to follow: measure it when it is shown again.
       if (ready && this.hidden) instance.resize();
@@ -226,11 +253,32 @@ export class PdChart {
   }
 
   private async start(): Promise<void> {
-    const lib = await this.loader();
-    if (this.destroyed) return;
-    this.lib = lib;
-    this.create();
-    this.observe();
+    try {
+      const lib = await this.loader();
+      if (this.destroyed) return;
+      this.lib = lib;
+      this.create();
+      this.observe();
+    } catch (e) {
+      console.error('Chart could not start', e);
+      this.failed.set(true);
+    }
+  }
+
+  /** Retry: a chart that failed on its own loads again; the app hears of every Retry (its own `state="error"`). */
+  protected onRetry(): void {
+    if (this.failed()) {
+      this.failed.set(false);
+      if (!this.instance) void this.start();
+    }
+    this.retry.emit();
+  }
+
+  /** An app's own option: no animation with reduced motion, and with `first` only the first draw that has data animates. */
+  private motion(option: Record<string, unknown>): Record<string, unknown> {
+    const animate = !reducedMotion() && (this.animation() === 'always' || !this.drawnData);
+    if (optionHasData(option)) this.drawnData = true;
+    return reducedMotion() || this.animation() === 'first' ? { ...option, animation: animate } : option;
   }
 
   /** Creates the chart over the current tokens, once: an appearance change re-themes it ({@link retheme}). */
@@ -241,12 +289,14 @@ export class PdChart {
     const theme = registerPaddockTheme(lib, tokens);
     const instance = lib.init(this.surface().nativeElement, theme);
     instance.on('click', (e) => this.chartClick.emit(e));
+    instance.on('datazoom', () => this.chartZoom.emit());
     this.instance = instance;
     this.themed = tokens;
     const width = Math.round(this.host.getBoundingClientRect().width);
     if (width > 0) this.measured(width);
     this.tokens.set(tokens);
     this.generation.update((n) => n + 1);
+    this.chartReady.emit(instance);
   }
 
   /**
@@ -272,7 +322,9 @@ export class PdChart {
       const resize = new ResizeObserver((entries) => {
         const width = Math.round(entries[0]?.contentRect.width ?? 0);
         if (width > 0) this.measured(width);
-        this.instance?.resize();
+        const box = entries[0]?.contentRect;
+        // A box with no size (detached, or a panel's skeleton showing) would leave a 0 px canvas: wait for a real size.
+        if (!box || (box.width > 0 && box.height > 0)) this.instance?.resize();
       });
       resize.observe(this.host);
       this.destroyRef.onDestroy(() => resize.disconnect());
