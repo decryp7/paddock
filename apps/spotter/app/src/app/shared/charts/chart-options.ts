@@ -1,4 +1,4 @@
-import type { PaddockChartTokens } from '@decryp7/paddock-ui';
+import { PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT, type PaddockChartTokens } from '@decryp7/paddock-ui';
 import { outcomeCount, outcomeItemStyle } from '@decryp7/paddock-ui/chart';
 import type { Dashboard, WatchSummary } from '../../core/api.types';
 import { bucketLabel } from '../format';
@@ -52,7 +52,7 @@ export function releasesOption(d: Dashboard, accent: string, _series?: readonly 
   const unit = d.range === '1y' ? 'week' : 'day';
   return {
     grid: { ...GRID, left: 36, right: 8, top: 24, bottom: 24 },
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+    tooltip: { ...PD_AXIS_TOOLTIP, trigger: 'axis', axisPointer: { type: 'shadow' } },
     xAxis: { type: 'category', data: d.bucketsMs.map(bucketLabel), axisTick: { show: false } },
     yAxis: { type: 'value', minInterval: 1, min: 0, name: `Releases per ${unit}`, nameTextStyle: { align: 'left' } },
     series: [{ ...BAR, name: 'Releases', type: 'bar', data: releaseTotals(d), barMaxWidth: 18, itemStyle: { ...BAR_CORNERS, color: accent }, emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } } }],
@@ -94,8 +94,8 @@ export function reliabilityOption(d: Dashboard, c: OutcomeColors): Record<string
   const t = reliabilityTotals(d);
   return {
     grid: { ...GRID, left: 40, right: 8, top: 56, bottom: 28 },
-    legend: { top: 0, left: 0, data: ['Succeeded', 'Failed'] },
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+    legend: { ...PD_LEGEND_LAYOUT, top: 0, left: 0, data: ['Succeeded', 'Failed'] },
+    tooltip: { ...PD_AXIS_TOOLTIP, trigger: 'axis', axisPointer: { type: 'shadow' } },
     xAxis: { type: 'category', data: d.bucketsMs.map(bucketLabel), axisTick: { show: false } },
     yAxis: { type: 'value', minInterval: 1, min: 0, name: `Checks per ${unit}`, nameTextStyle: { align: 'left' } },
     series: [
@@ -139,8 +139,8 @@ export function downloadsOption(d: Dashboard, c: OutcomeColors): Record<string, 
       { ...GRID, left: 48, right: 8, top: 56, height: 96 },
       { ...GRID, left: 48, right: 8, top: 204, height: 80 },
     ],
-    legend: { top: 0, left: 0, data: ['Completed', 'Failed', 'Downloaded'] },
-    tooltip: { trigger: 'axis', axisPointer: { type: 'line', link: [{ xAxisIndex: 'all' }] } },
+    legend: { ...PD_LEGEND_LAYOUT, top: 0, left: 0, data: ['Completed', 'Failed', 'Downloaded'] },
+    tooltip: { ...PD_AXIS_TOOLTIP, trigger: 'axis', axisPointer: { type: 'line', link: [{ xAxisIndex: 'all' }] } },
     xAxis: [
       { type: 'category', gridIndex: 0, data: labels, axisTick: { show: false }, axisLabel: { show: false } },
       { type: 'category', gridIndex: 1, data: labels, axisTick: { show: false } },
