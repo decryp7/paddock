@@ -13,7 +13,12 @@ export interface ChartTokens {
   accentSoft: string;
   accent: string;
   series: string[];
+  /** The folded Other's neutral fill (`--s-other`); its bars also carry the surface-coloured hatch (`otherDecal`). */
   other: string;
+  /** The chart surface (`--bg-1`): the stripes of Other's hatch. */
+  surface: string;
+  /** The outline of the quiet levels' bars (`--hist-quiet-edge`). */
+  quietEdge: string;
   levels: Record<string, string>;
   markers: Record<string, string>;
   fontSans: string;
@@ -34,9 +39,11 @@ export function chartTokensOf(t: TokenSet): ChartTokens {
     accent: v('accent'),
     series: [v('s1'), v('s2'), v('s3'), v('s4')],
     other: v('s-other'),
+    surface: v('bg-1'),
+    quietEdge: v('hist-quiet-edge'),
     levels: {
-      Verbose: v('lvl-verbose'),
-      Debug: v('lvl-debug'),
+      Verbose: v('hist-verbose'),
+      Debug: v('hist-debug'),
       Information: v('hist-info'),
       Warning: v('lvl-warn'),
       Error: v('lvl-error'),

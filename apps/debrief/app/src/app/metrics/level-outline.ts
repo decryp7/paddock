@@ -15,7 +15,7 @@ interface SeriesLike {
   stack?: string;
   data?: unknown[];
   itemStyle?: Record<string, unknown>;
-  /** Set by the option builders on a quiet level's bars: the outline colour (`--s-other`). Removed here, ECharts never sees it. */
+  /** Set by the option builders on a quiet level's bars (the outline colour, `--hist-quiet-edge`) and on Other's (its own fill). Removed here, ECharts never sees it. */
   debriefOutline?: string;
   [key: string]: unknown;
 }
@@ -27,8 +27,8 @@ const pointOf = (d: unknown): Point => {
 };
 
 /**
- * Turns the quiet levels' outline flag into what is drawn at this width (the quiet levels' fills are pale and under 3:1, so each is
- * outlined, and a 1 px outline on a 3 px bar would cover the whole fill):
+ * Turns the outline flag into what is drawn at this width (the quiet levels' fills are pale and under 3:1, so each is outlined; Other is
+ * edged in its own colour so its hatch never breaks its outline; and a 1 px outline on a 3 px bar would cover the whole fill):
  * - a bar `MIN_BOX_OUTLINE_PX` wide or more gets a 1 px box outline;
  * - a thinner bar gets none, and the level gets one stack-top line instead (a line series through the tops of that level's segments,
  *   the usual area-chart practice): the line carries the 3:1 and the pale fill stays.

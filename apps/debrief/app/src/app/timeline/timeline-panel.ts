@@ -31,7 +31,7 @@ import { TimelineInstanceStore } from './timeline-instance.store';
 import { MainTimelineSource, TIMELINE_SOURCE, TimelineSource } from './timeline-source';
 import { LANE_DOTS, SourceColors } from '../sources/source-colors.store';
 import { buildLaneVms, DENSITY_VB, LABEL_W } from './timeline-lane-vm';
-import { OTHER_VAR } from '../shared/colors';
+import { QUIET_EDGE_VAR } from '../shared/colors';
 import { HIST_VB, histogramPaths } from './histogram';
 import { LanesEmpty, MarkerHover, MarkerMenu, TimelineLanes } from './timeline-lanes';
 import { TimelineHeader } from './timeline-header';
@@ -308,7 +308,7 @@ export class TimelinePanel {
   /** One path per level, the most severe on the baseline, scaled to the busiest bucket. */
   protected readonly hist = computed(() => histogramPaths(this.tl()?.histogram ?? [], this.plotWidth()));
   /** The stack-top line colour of the quiet levels on dense bars. */
-  protected readonly outlineColor = OTHER_VAR;
+  protected readonly outlineColor = QUIET_EDGE_VAR;
   protected readonly histMax = computed(() => formatCount(this.hist().max));
 
   protected readonly fatalLines = computed(() => this.lanes().flatMap((l) => l.markers.filter((m) => m.cluster.kind === 'fatal').map((m) => m.left)));

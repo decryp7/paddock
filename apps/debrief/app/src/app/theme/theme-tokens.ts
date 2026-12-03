@@ -103,6 +103,11 @@ export const COLOR_TOKENS = [
   'lane-border',
   'density',
   'hist-info',
+  /** Chart fills of the quiet levels Debug and Verbose: pale (under 3:1 in most themes), like `hist-info`, so the problem levels stay the loud marks. */
+  'hist-debug',
+  'hist-verbose',
+  /** The 1 px outline (or stack-top line) the quiet levels' bars carry: a recessive neutral, 3:1 on the chart surfaces and no louder than Warning. */
+  'hist-quiet-edge',
   'ring',
   'brush-fill',
   'brush-edge',

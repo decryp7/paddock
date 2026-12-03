@@ -14,6 +14,8 @@ const TOKENS: ChartTokens = {
   accent: '#00f',
   series: ['#1', '#2', '#3', '#4'],
   other: '#o',
+  surface: '#bg1',
+  quietEdge: '#qe',
   levels: { Verbose: '#v', Debug: '#d', Information: '#i', Warning: '#w', Error: '#e', Fatal: '#f' },
   markers: { start: '#s', stop: '#x' },
   fontSans: 'sans',
@@ -106,10 +108,10 @@ describe('historyOption', () => {
     expect(bars[0]?.data[0]).toEqual([1500, null]);
   });
 
-  it('flags the quiet levels (Information) for an outline in the neutral colour and leaves Error and Warning plain', () => {
+  it('flags the quiet levels (Information) for an outline in the quiet edge colour (not Other) and leaves Error and Warning plain', () => {
     const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { name: string; type: string; debriefOutline?: string }[] };
     const flag = (name: string) => option.series.find((x) => x.name === name)?.debriefOutline;
-    expect(flag('L:Information')).toBe(TOKENS.other);
+    expect(flag('L:Information')).toBe(TOKENS.quietEdge);
     expect(flag('L:Warning')).toBeUndefined();
     expect(flag('L:Error')).toBeUndefined();
   });

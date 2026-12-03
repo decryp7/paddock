@@ -4,7 +4,7 @@
  * bucket's error and warning segments keep a minimum height when present, so a single error still shows.
  */
 import { Level, LEVELS } from '../core/api.types';
-import { HIST_VARS, OUTLINED_LEVELS, OTHER_VAR } from '../shared/colors';
+import { HIST_VARS, OUTLINED_LEVELS, QUIET_EDGE_VAR } from '../shared/colors';
 
 /** Height of the drawing space in viewBox units; CSS scales it to `--hist-h`. */
 export const HIST_VB = 100;
@@ -60,6 +60,6 @@ export function histogramPaths(buckets: readonly (readonly number[])[], plotPx =
       edges.get(level)?.push(`M${(x + x0).toFixed(2)} ${y.toFixed(2)}h${BAR}`);
     }
   });
-  const paths = HIST_STACK.map((level) => ({ level, d: parts.get(level)?.join('') ?? '', color: HIST_VARS[level], outline: boxed && OUTLINED_LEVELS.has(level) ? OTHER_VAR : null, edge: !boxed && OUTLINED_LEVELS.has(level) ? (edges.get(level)?.join('') ?? '') : '' })).filter((p) => p.d);
+  const paths = HIST_STACK.map((level) => ({ level, d: parts.get(level)?.join('') ?? '', color: HIST_VARS[level], outline: boxed && OUTLINED_LEVELS.has(level) ? QUIET_EDGE_VAR : null, edge: !boxed && OUTLINED_LEVELS.has(level) ? (edges.get(level)?.join('') ?? '') : '' })).filter((p) => p.d);
   return { paths, max };
 }
