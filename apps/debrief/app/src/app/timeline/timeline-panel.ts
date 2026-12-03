@@ -91,6 +91,9 @@ function timelineSource(): TimelineSource {
               <svg class="hist" [attr.viewBox]="histViewBox()" preserveAspectRatio="none" aria-hidden="true">
                 @for (p of hist().paths; track p.level) {
                   <path [attr.d]="p.d" [style.fill]="p.color" [style.stroke]="p.outline" [style.stroke-width.px]="p.outline ? 1 : null" [attr.shape-rendering]="p.outline ? 'crispEdges' : null" vector-effect="non-scaling-stroke" [attr.data-level]="p.level" />
+                }
+                <!-- The stack-top lines over every fill: a thin segment of the level above must not cover the line below it. -->
+                @for (p of hist().paths; track p.level) {
                   @if (p.edge) {
                     <path class="edge" [attr.d]="p.edge" fill="none" [style.stroke]="outlineColor" style="stroke-width: 1px" shape-rendering="crispEdges" vector-effect="non-scaling-stroke" [attr.data-edge]="p.level" />
                   }
