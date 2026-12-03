@@ -9,6 +9,7 @@ Conventional Commits; one semver tag for the whole repo.
   (moved from Spotter's chart options; Spotter and Pitcrew use them). Succeeded is the neutral bar colour, failed the danger colour with
   a hatch, cancelled a second neutral tone, unknown hollow (surface fill, neutral outline): never a green next to a red, never colour
   alone, and every key shows on a 3 px segment and in the legend swatch. The default loader registers ECharts' aria component (decals).
+- `outcomeCount(n)`: a zero count is empty data (`null`), so the hollow outline and bar borders never draw a zero-height bar as a line.
 - New token `--pd-chart-neutral-bar-alt` (and `PaddockChartTokens.neutralBarAlt`). `--pd-chart-neutral-bar` changes: dark #5e6775 to
   #6b7482, light #868f9d to #7a8391, because the old values were under 3:1 on surface-2 (dark 2.92) and on Pitcrew's dark card (2.97).
   `npm run test:tokens` now measures the neutral marks on surface-1 to 3 and every chart mark on Pitcrew's cards (the cards an app
