@@ -105,7 +105,7 @@ describe('historyOption', () => {
     expect(bars[1]?.markArea).toBeUndefined();
     // Bucket centres on the x axis.
     // A zero is empty data: the outline of a quiet level would draw a zero-height bar as a line.
-    expect(bars[0]?.data[0]).toEqual([1500, null]);
+    expect(bars.find((x) => x.name === 'L:Error')?.data[0]).toEqual([1500, null]);
   });
 
   it('flags the quiet levels (Information) for an outline in the quiet edge colour (not Other) and leaves Error and Warning plain', () => {
