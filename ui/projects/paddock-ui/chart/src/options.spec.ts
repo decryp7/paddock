@@ -98,16 +98,40 @@ describe('chart options', () => {
     expect(o['series'][0].showSymbol).toBe(true);
   });
 
-  it('isolates a series on hover from four series on, because colour alone does not tell four lines apart', () => {
-    const many = (n: number) => opt({ kind: 'line', x: ['a', 'b'], series: Array.from({ length: n }, (_, i) => ({ name: `S${i}`, values: [1, 2] })) });
-    expect(many(3)['series'][0].emphasis).toBeUndefined();
-    expect(many(4)['series'].every((s: LooseOption) => s.emphasis?.focus === 'series')).toBe(true);
+  it('isolates a line on hover (as the theme used to, now stated by the option), and a bar from four series on', () => {
+    const many = (kind: 'line' | 'bar', n: number) => opt({ kind, x: ['a', 'b'], series: Array.from({ length: n }, (_, i) => ({ name: `S${i}`, values: [1, 2] })) });
+    expect(many('line', 1)['series'][0].emphasis).toEqual({ focus: 'series', lineStyle: { width: 2 } });
+    expect(many('bar', 3)['series'][0].emphasis).toEqual({ itemStyle: { opacity: 0.85 } });
+    expect(many('bar', 4)['series'].every((s: LooseOption) => s.emphasis?.focus === 'series')).toBe(true);
+  });
+
+  it('states every series default the theme used to supply: line sampling, gaps and symbols, bar radius and gap', () => {
+    const line = opt({ kind: 'line', x: ['a', 'b'], series: [{ name: 'A', values: [1, 2] }] })['series'][0];
+    expect(line).toMatchObject({ symbol: 'circle', sampling: 'lttb', connectNulls: false, smooth: false, lineStyle: { width: 1.5 } });
+    const bar = opt({ kind: 'bar', x: ['a', 'b'], series: [{ name: 'A', values: [1, 2] }] })['series'][0];
+    expect(bar).toMatchObject({ barCategoryGap: '25%', itemStyle: { borderRadius: [4, 4, 0, 0] } });
   });
 
   it('uses the accent for a lone series (the same blue in every chart) and the palette for several', () => {
     expect(opt(base)['series'][0].color).toBe('#5b9bff');
     const two = opt({ ...base, series: [{ name: 'A', values: [1, 2, 3] }, { name: 'B', values: [1, 2, 3] }] });
     expect(two['series'].map((s: LooseOption) => s.color)).toEqual(['#60aeeb', '#f3aa25']);
+  });
+
+  it('draws each time label once for data that starts and ends between two nice ticks (no label at a not-nice end)', async () => {
+    const [core, charts, components, renderers] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
+    core.use([charts.LineChart, components.GridComponent, renderers.SVGRenderer]);
+    const minute = 60_000;
+    const start = 30_000 * minute + 7_000;
+    const x = Array.from({ length: 31 }, (_, i) => start + i * 10_000);
+    const option = opt({ kind: 'line', x, series: [{ name: 'A', values: x.map((_, i) => i % 7) }], time: true });
+    const chart = core.init(null, undefined, { renderer: 'svg', ssr: true, width: 300, height: 160 });
+    chart.setOption({ ...option, animation: false, tooltip: undefined, legend: undefined });
+    const svg = chart.renderToSVGString();
+    chart.dispose();
+    const labels = [...svg.matchAll(/<text[^>]*>([^<]*:[^<]*)<\/text>/g)].map((m) => m[1]);
+    expect(labels.length).toBeGreaterThan(1);
+    expect(new Set(labels).size, labels.join(', ')).toBe(labels.length);
   });
 
   it('uses a time axis with value pairs for epoch x values, and zoom when asked', () => {

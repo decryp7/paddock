@@ -4,12 +4,27 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `FAILED_DECAL`)
+### Breaking: the ECharts theme carries look only
+- `createEchartsTheme` (and so `registerPaddockTheme` and `pd-chart`) no longer sets a palette (`color`), a layout (`grid`, whose
+  `containLabel: true` turned an app's grid insets into an outer box), series defaults (`line`, `bar`, `scatter`) or mark styles
+  (`markLine`, `visualMap`, `brush` colours). It keeps fonts, axis and label ink, split lines, the legend and the tooltip. A chart states
+  its own layout and marks: `pd-chart`'s option builder now states the line and bar defaults the theme supplied (1.5 px lines, `lttb`,
+  no gap bridging, circle symbols, hover isolation; bars with a 25% gap, 4 px top corners and a hover fade), and an app's own option
+  states its grid's `containLabel` and its series' look. A theme default silently overrode an app's own value three times. A spec fails if
+  the theme sets `grid`, `series`, a series type, `color` or a mark style.
+- The theme also sets no layout of the legend or the tooltip: no legend position, orientation or gap, no tooltip trigger,
+  confinement or pointer type (it keeps the legend's icon and text and the tooltip's frame, text and crosshair ink). A chart states
+  them; `PD_AXIS_TOOLTIP` (`{ trigger: 'axis', confine: true, axisPointer: { type: 'cross' } }`) and `PD_LEGEND_LAYOUT`
+  (`{ left: 0, top: 0, itemGap: 12 }`) are the layouts the theme used to set, to spread first into an option's own.
+
+### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `PD_OUTCOMES`, `FAILED_DECAL`, `failedDecal`)
 - `@decryp7/paddock-ui/chart` exports `outcomeItemStyle('succeeded' | 'failed' | 'cancelled' | 'unknown', colours)` and `FAILED_DECAL`
   (moved from Spotter's chart options; Spotter and Pitcrew use them). Succeeded is the neutral bar colour, failed the danger colour with
-  a hatch, cancelled a second neutral tone, unknown hollow (surface fill, neutral outline): never a green next to a red, never colour
+  a hatch of stripes in the surface colour (`failedDecal(surface)`; the stripes are 3:1 from the danger fill by construction, where a
+  translucent black hatch measured 2.1 to 2.7:1), cancelled a second neutral tone, unknown hollow (surface fill, neutral outline): never a green next to a red, never colour
   alone, and every key shows on a 3 px segment and in the legend swatch. The default loader registers ECharts' aria component (decals).
 - The shared ECharts theme no longer sets a bar colour (`bar.itemStyle.color`, which was the neutral bar colour): it overrode every series' own `color`, so an app's coloured bars (Debrief's level bars) all turned grey. A theme supplies the palette and never a mark colour; a spec draws a bar and a line through the real renderer and checks the series colour survives.
+- Test kit: `legendKeyStyle(option, name)` and `seriesMarkStyle(option, name)` (`@decryp7/paddock-ui/testing`) give the look of a legend swatch and of a bar (fill, border, decal) as ECharts builds them, so a spec can assert that a legend key repeats the drawn mark; `outcome.spec.ts` does so for every outcome.
 - `outcomeCount(n)`: a zero count is empty data (`null`), so the hollow outline and bar borders never draw a zero-height bar as a line.
 - New token `--pd-chart-neutral-bar-alt` (and `PaddockChartTokens.neutralBarAlt`). `--pd-chart-neutral-bar` changes: dark #5e6775 to
   #6b7482, light #868f9d to #7a8391, because the old values were under 3:1 on surface-2 (dark 2.92) and on Pitcrew's dark card (2.97).

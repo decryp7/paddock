@@ -1,5 +1,6 @@
+import { legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
 import { describe, expect, it } from 'vitest';
-import { FAILED_DECAL, outcomeCount, outcomeItemStyle, type PdOutcomeColors } from './outcome';
+import { FAILED_DECAL, failedDecal, outcomeCount, outcomeItemStyle, type PdOutcomeColors } from './outcome';
 
 const lum = (hex: string): number => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)) as [number, number, number];
@@ -13,7 +14,15 @@ describe('outcomeItemStyle', () => {
   it('hatches the failed series in the danger colour, so it never relies on colour alone', () => {
     const failed = outcomeItemStyle('failed', colours);
     expect(failed.color).toBe(colours.danger);
-    expect(failed.decal).toEqual(FAILED_DECAL);
+    expect(failed.decal).toEqual(failedDecal(colours.surface1));
+    expect(failed.decal).toMatchObject(FAILED_DECAL);
+  });
+
+  it('draws the hatch of Failed in the surface colour: the stripes are as far from the danger fill as the fill is from the surface (3:1)', () => {
+    const stripe = (outcomeItemStyle('failed', colours).decal as { color: string }).color;
+    expect(stripe).toBe(colours.surface1);
+    expect(ratio(stripe, colours.danger)).toBe(ratio(colours.surface1, colours.danger));
+    expect(ratio(stripe, colours.danger)).toBeGreaterThanOrEqual(3);
   });
 
   it('draws succeeded as the plain neutral bar, never a green next to the red', () => {
@@ -52,5 +61,23 @@ describe('outcomeCount', () => {
   it('never gives a negative or NaN count a bar', () => {
     expect(outcomeCount(-2)).toBeNull();
     expect(outcomeCount(Number.NaN)).toBeNull();
+  });
+});
+
+describe('the legend key repeats the drawn mark (fill, border, decal) of every outcome', () => {
+  const option = {
+    legend: { data: ['Succeeded', 'Failed', 'Cancelled', 'Unknown'] },
+    series: (['succeeded', 'failed', 'cancelled', 'unknown'] as const).map((o, i) => ({
+      type: 'bar',
+      name: ['Succeeded', 'Failed', 'Cancelled', 'Unknown'][i],
+      itemStyle: { borderColor: '#15171b', borderWidth: 1, ...outcomeItemStyle(o, colours) },
+    })),
+  };
+  it.each(['Succeeded', 'Failed', 'Cancelled', 'Unknown'])('%s: the swatch is the bar', (name) => {
+    expect(legendKeyStyle(option, name)).toEqual(seriesMarkStyle(option, name));
+  });
+  it('shows the hatch of Failed and the outline of the hollow Unknown in the swatch', () => {
+    expect(legendKeyStyle(option, 'Failed').decal).toEqual(failedDecal(colours.surface1));
+    expect(legendKeyStyle(option, 'Unknown')).toMatchObject({ color: colours.surface1, borderColor: colours.neutralBar, borderWidth: 1.5 });
   });
 });

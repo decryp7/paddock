@@ -22,7 +22,7 @@ export {
   type PdChartSpec,
   type PdSeriesColor,
 } from './src/options';
-export { FAILED_DECAL, outcomeCount, outcomeItemStyle, type PdOutcome, type PdOutcomeColors, type PdOutcomeStyle } from './src/outcome';
+export { FAILED_DECAL, failedDecal, outcomeCount, PD_OUTCOMES, outcomeItemStyle, type PdOutcome, type PdOutcomeColors, type PdOutcomeStyle } from './src/outcome';
 export { PdSunburst, PdSunburstCentre } from './src/sunburst';
 export {
   branchSlots,
