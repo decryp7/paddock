@@ -39,12 +39,25 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `add` also prints a WARNING (never a refusal) naming another locked worktree, its owner and the shared files when it changes files the new base
   carries or its branch has the same topic (`tools/paddock-dev/src/worktree/overlap.rs`).
   Never work in the main checkout; never `git stash`.
+- **A landed train drops its worktrees (user decision 235, 2026-12-03).** 267 of 280 worktrees were locked and never dropped, and
+  their build folders filled the disk (72%, about 520 GiB dropped by hand). The last step of landing a train is
+  `./dev worktree clean --landed <train> --member <branch>...` (land-train step 14), run by the integrator **from outside the train's
+  worktree** (a process inside keeps it). It drops the train's own worktree, every member's and their `sync/<member>/<sha>` ones,
+  with their recorded build folders and branches, once the train is in `--base` (`origin/main`). **This is the one exception to
+  "cleanup never removes a locked worktree" (ER-2):** only the integrator that owns the train's worktree (or the coordinator) may run
+  it, and only for the branches it names. Each is kept, listed with its reason, when it is dirty, has a commit no remote has, is named
+  by a stash, is not in the base or has a process inside; its lock is put back when git refuses. A builder does not drop its own
+  worktree after hand-back: its branch is a member, so the landing step does it (one mechanism, ER-22). `./dev worktree clean` without
+  `--landed` is unchanged: unlocked, merged, clean, unused ones only. `--dry-run` shows the plan.
 - **New rules take their number at landing (user, 2026-11-25).** A branch writes a new rule in docs/rules.md as `NEW-<slug>.` and
   cites it as `rule NEW-<slug>`; the train integrator assigns the next free number when the train lands and replaces every citation
   (a step of the land-train skill, which lives on `chore/playbook-skills` until train f lands). C31 refuses a repeated number and
   warns on a `NEW-` placeholder.
 - **Build folders.** One build folder per app per worktree, kept between tasks for the same app (reusing it is what makes
-  rebuilds fast). Pass it to cargo as `--config build.target-dir='<dir>'` (or `build.target-dir` in a `.cargo/config.toml`),
+  rebuilds fast). **Get the folder from `./dev worktree build-dir <workspace>`** (it prints `<dev-targets>/<worktree>-<hash>-<workspace>`
+  and records it with an owner record linked to your worktree, so `./dev worktree drop`, `clean` and `disk clean` remove it with the
+  worktree; a folder you name yourself has no record and nothing removes it, which is how about 520 GiB piled up, user decision 235):
+  `cargo ... --config build.target-dir="$(./dev worktree build-dir crates)"`. Pass it to cargo as `--config build.target-dir='<dir>'`,
   **never as `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR`**: sccache 0.19 puts every `CARGO_*` variable into its cache key, so
   the variable gives 0% hits across worktrees and the configuration gives about 82% (ADR 0014 §1; docs/benchmarks.md). The
   tools do this themselves (push gates, `./dev gen check`, `./dev`'s own build). Your own cargo calls need nothing in a fresh shell: `./dev sccache env`
@@ -99,7 +112,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   **only for a member with no green trial of its own on main** (a Linux trial with `--onto origin/main` on its current head, or on a head whose only differences are merges of main; user 2026-11-27).
   A member that has one runs sync-member and joins with `--no-trial "trial <run id> green on main"` (logged); members without one join on the static rows, and **one trial of the
   train tip** after they are merged covers them all (red: pull the member it points to, ER-8, and run it again). Where a member has its own trial, `./dev merge check --gates` reads it
-  (red blocks, running is not a pass; `--no-trial "<reason>"` skips it, logged). A train takes up to 8 ready members (user 2026-11-27, was 3 to 4); a red full run pulls the member its failure points to (ER-8) and the train runs again once. The final full CI run and `landing-held` are unchanged (ER-49).
+  (red blocks, running is not a pass; `--no-trial "<reason>"` skips it, logged). A train takes up to 12 ready members (user decision 251, 2026-12-03; was 8 from 2026-11-27, 3 to 4 before); a red full run pulls the member its failure points to (ER-8) and the train runs again once. The final full CI run and `landing-held` are unchanged (ER-49).
 - **Train merges are made by `./dev merge member` (user decision 100, 2026-11-27).** In the train's worktree: `./dev merge member <member-branch-or-sync-ref> [--reland <revert>]...`
   does the `git merge --no-ff` itself with the fixed subject `Merge <member> into <train>` and the trailers `Paddock-Member`, `Paddock-Sync-Ref` (a
   `sync/<member>/<sha>` ref was given), `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write and `Paddock-Reland`
@@ -186,7 +199,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   start no Docker, OrbStack or Fusion: there is no `clippy-linux`, `tests-linux` or `--warm-linux`. Linux Clippy (`-D warnings`),
   the Linux tests and the orphan guardian's acting tests as uid 65534 are CI's Linux jobs on the Linux runner (ci.yml: the crates job's
   "Orphan guardian as a user (Linux)" step, each app's Linux leg); the Windows Clippy runs here through xwin for `crates`, the apps that
-  opt in (`windowsClippy`, inactive apps too when the push reaches them: user decision 218, 2026-12-02; the rest of an inactive app's rows stay left out) and the developer tools `tools/paddock-dev` and `tools/throttle` (user, 2026-11-26: Windows-only dead code found
+  opt in (`windowsClippy`, inactive apps too when the push reaches them: user decision 218, 2026-12-02, and the same for their host-target Clippy, decision 229, 2026-12-03; the rest of an inactive app's rows stay left out) and the developer tools `tools/paddock-dev` and `tools/throttle` (user, 2026-11-26: Windows-only dead code found
   only by CI four times in a day), as heavy rows in parallel with the others and through sccache; Windows tests stay CI's. The register (`NOT_RUN` in
   `pre_push/gates.rs`) names them CI-owned.
   A builder may run its affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main`, never main or `train/*`; playbook ER-9 amendment, user 2026-11-27); locally only the fast static rows run.

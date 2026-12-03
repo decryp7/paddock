@@ -62,6 +62,8 @@ pub enum Untouched {
     Goldens,
     /// No commit of the branch's own since the base.
     OwnCommits,
+    /// No commit of the branch's own since the base, so there is no merge to read (the merged-revert-intake row).
+    NoMergeToRead,
 }
 
 /// A row this gate does not run in this shape of run.
@@ -123,8 +125,9 @@ impl SkipReason {
                 Untouched::DynoCore => "no file under apps/dyno/crates/dyno-core/src changed".into(),
                 Untouched::Manifests => "no Cargo.toml, Cargo.lock, hakari.toml or docs/shared-crate-features.toml changed".into(),
                 Untouched::Renames => "the push renames and deletes no file (git rename detection against the base)".into(),
-                Untouched::Goldens => "no golden's declared inputs changed (the `golden = true` entries of docs/generators.toml and their paths)".into(),
+                Untouched::Goldens => "no generator's declared inputs changed (the entries of docs/generators.toml: lockfiles, notices, catalogues and goldens, and their paths)".into(),
                 Untouched::OwnCommits => "no commit of its own since the base".into(),
+                Untouched::NoMergeToRead => "no commit of its own since the base, so no merge to read".into(),
             },
             SkipReason::NotHere(n) => match n {
                 NotHere::DoctestsOff => gates::DOCTESTS_OFF.into(),
@@ -248,6 +251,10 @@ mod tests {
             SkipReason::ProseOnly,
             SkipReason::InactiveApp("dyno".into()),
             SkipReason::Untouched(Untouched::Goldens),
+            SkipReason::Untouched(Untouched::NoMergeToRead),
+            SkipReason::NotReached(Unreached(Unreach::NoCargoWorkspace)),
+            SkipReason::NotReached(Unreached(Unreach::InactiveWindowsClippy("dyno".into()))),
+            SkipReason::NotHere(NotHere::NoWindowsLint("crates".into())),
             SkipReason::NotHere(NotHere::DoctestsOff),
             SkipReason::NotHere(NotHere::CiCoversDependents(vec!["crates".into()])),
         ];
@@ -257,5 +264,15 @@ mod tests {
             assert_eq!(row.skip, Some(r.clone()));
             assert_eq!(row.reason(), r.text());
         }
+    }
+
+    /// The texts train aw widened keep their words: the goldens row names every generator kind, the intake row says why it has no merge.
+    #[test]
+    fn the_texts_of_the_rows_train_aw_widened_say_what_they_check() {
+        let goldens = SkipReason::Untouched(Untouched::Goldens).text();
+        for word in ["lockfiles", "notices", "catalogues", "goldens"] {
+            assert!(goldens.contains(word), "{goldens}");
+        }
+        assert!(SkipReason::Untouched(Untouched::NoMergeToRead).text().contains("no merge to read"));
     }
 }

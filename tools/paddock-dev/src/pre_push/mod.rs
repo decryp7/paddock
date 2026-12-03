@@ -16,7 +16,7 @@
 //! Only the foundation and the active apps ([`crate::active_apps`], `docs/ci-active-apps.toml`) get their build checks: an inactive
 //! app's rows are shown as `inactive (docs/ci-active-apps.toml)` and counted apart, never as passed; the generators that write into
 //! its folder (its lockfile, Dyno's wire fixtures) still run (ER-40), and `--all-apps` runs every app's rows. The Windows Clippy of an app that
-//! opts in (`windowsClippy`) runs for an inactive app too when the push reaches it (decision 218; `gate_rows.rs`, `Inactive::Runs`).
+//! opts in (`windowsClippy`) and the host Clippy run for an inactive app too when the push reaches it (decisions 218 and 229; `gate_rows.rs`, `Inactive::Runs`).
 //!
 //! One table at the end: what ran, what was skipped and why, what could not be measured (ER-33: never a pass), and for each
 //! failure one line with its cause and the next step. Exit 0 all passed, accepted or skipped; 5 something failed; 6 only "not
@@ -572,7 +572,7 @@ fn command_in(
         .filter(|(_, f)| !f.trim().is_empty())
         .map(|(ws, _)| (ws.clone(), reach.narrowed_names(ws).unwrap_or_default()))
         .collect();
-    facts.goldens = crate::generators::golden_due_in(&work, &history, &graph, &change.files);
+    facts.goldens = crate::generators::row_due_in(&work, &history, &graph, &change.files);
     facts.overlap = match (&args.overlap_since, &change.base) {
         (None, _) => overlap::Overlap::NotAsked,
         (Some(_), None) => overlap::Overlap::Unknown("the change has no base to measure main's side from".into()),

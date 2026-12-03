@@ -4907,6 +4907,45 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## 267 of 280 worktrees were never dropped; their build folders filled the disk (2026-12-03, feat/worktree-drop-after-landing, user decision 235, ER-2, ER-51, ER-21)
+Builders handed back locked worktrees and nobody dropped them after the train landed (a builder cannot: its branch lands later, by the
+integrator), and cleanup never removes a locked one. Agents also passed build folders of their own (`--config build.target-dir=
+<dev-targets>/<name>-<workspace>`), which have no owner record, so `drop` and `disk clean` never found them. vault-dev reached 72% and
+about 520 GiB was dropped by hand. Fix, one mechanism each: `./dev worktree clean --landed <train> --member <branch>...` is the last
+step of land-train (the integrator owns the exception to "cleanup never removes a locked worktree"; it keeps, with the reason, a
+worktree that is dirty, has a commit no remote has, is named by a stash, is not in the base or has a process inside), and
+`./dev worktree build-dir <workspace>` is the only documented way to get a build folder: it prints the folder and records it linked to
+the worktree (`kept_folders::record_owner`), so every drop removes it. The playbook's work-package skill is outside this repository and
+still says nothing about build folders; its hand-back needs no drop step because the landing step drops members.
+**Class: state a step creates but nobody ends (ER-51): the step that makes the state names who ends it, and a record links it.**
+
+## docs/benchmarks.md conflicted on most trains: it takes the lessons merge driver, and the trial merge reads attributes (ER-44, 2026-12-03)
+Every branch appends a results section to docs/benchmarks.md (85 `##` sections, 3,889 lines), so two members of a train conflicted at the end of the
+file most of the time. User decision 232: keep both sides. Git's built-in `merge=union` (gitattributes: "take lines from both versions") needs no
+configuration, but it is not enough: on two appended sections it drops the blank line both sides added and glues the second heading to the first
+section's last line, the drop the lessons log lost four times (2026-11-21); `tests/it/benchmarks_merge.rs` keeps that as its control. So
+`/docs/benchmarks.md merge=lessons`, the driver that exists (`./dev merge lessons-driver`: git's union, then the blank line back), and no second one.
+Where the driver runs: `./dev merge member` and `sync-member` merge in the integrator's clone, whose `merge.lessons.driver` `./dev hooks install` sets
+(checked: set here); a clone without it conflicts, loud. The trial merge (`ci dispatch --trial`) is made by `git merge-tree` in the tool's own clone, which
+has no checkout and no configuration, so git read **no** `.gitattributes` there (measured: even `merge=union` conflicted in a bare clone) and docs/lessons.md
+and every file with a driver conflicted in trials. `ci_runs::trial::merge_tree_args` now passes `--attr-source <the tree merged onto>` (the branch cannot
+pick its own drivers) and names the tool's own driver with `-c` (`exe merge lessons-driver`). Union keeps both versions of a block that was corrected in
+place without a conflict: a results block that is edited, not appended, is re-read after a merge (as the lessons log is).
+**Rule: a file whose sections are only appended takes a merge driver that keeps the separator; every merge made outside a worktree reads attributes from an explicit tree.**
+
+## One yanked crate turned `cargo deny` red on every branch: a yanked version is a warning on branches, an error on the nightly and tags (ER-33, ER-62, 2026-12-03)
+pin-project-lite 0.2.17 was yanked from crates.io, and `yanked = "deny"` in the deny.toml files made `cargo deny` fail on every branch, trial
+and train with no change in the code (the same class as the advisories of 2026-11-18, which the push hook already scopes by what a push changes).
+A yanked version is a maintainer's withdrawal, not a vulnerability: it needs a `cargo update`, not a blocked branch, and the nightly and the
+release steps still have to refuse it. Fix (user decision 227): the deny.toml files keep `yanked = "deny"` (the strict policy every run gets by default,
+so a step that never asks stays strict); a branch, trial, train or push to main appends cargo-deny's own `--warn yanked`, chosen by
+`deny_policy::run_kind` from the event and the ref (`schedule`, a `refs/tags/` ref, `PLAN_FULL_OS`, `PLAN_RELEASE` are strict), not from a machine fact.
+CI steps write `cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}` (no workspace, no flag: strict); the push hook's row calls the same function.
+The first trial (run 9678) stayed red on the yanked crate in all three deny jobs because the steps asked for `$PADDOCK_DEV`, which those jobs do not export: the flag was empty, i.e. strict. The expression now falls back to the checkout's `./dev`, and `deny_flags.rs` runs the expression itself in bash against the real binary.
+`tests/it/deny_flags.rs` fails when a branch-capable deny step lacks the expression, when a deny.toml loosens `yanked`, or when a release-only
+workflow is no longer tag-started; the nightly audit (`./dev audit nightly`) reads deny.toml unchanged and keeps yanked an error.
+**Rule: a withdrawn dependency version is judged by the kind of run, by cargo-deny's own lint level from one function, never by filtering its text.**
+
 ## 2026-12-02: a recorded start that says gone is not proof on Linux (NEW-owned-records P10, E17)
 
 `ProcessId::recorded_presence` says `Gone` when the pid's holder started after the record's time. A forward clock step on Linux moves the

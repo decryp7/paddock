@@ -150,7 +150,7 @@ pub struct Facts {
     pub nextest_config: std::collections::BTreeMap<String, String>,
     /// The packages each workspace's change reaches, where [`Facts::test_filters`] narrows to them (absent: every package).
     pub reached: std::collections::BTreeMap<String, BTreeSet<String>>,
-    /// The ids of the golden entries of `docs/generators.toml` the change reaches ([`crate::generators::golden_due_in`]), or why they
+    /// The ids of the generator entries of `docs/generators.toml` the change reaches ([`crate::generators::row_due_in`]), or why they
     /// cannot be told (the `goldens` row is then not measured, never a pass).
     pub goldens: Result<Vec<String>, String>,
     /// The packages both the member and main changed, when `merge sync-member` asked (`--overlap-since`; [`super::overlap`]).
@@ -360,9 +360,10 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             dependents.push(ws);
             continue;
         }
-        // An inactive app's own build checks the row table marks `Skipped` (format, Clippy) are left out and named; its lockfile row
+        // An inactive app's own build checks the row table marks `Skipped` (format) are left out and named; its lockfile row
         // above still runs: Cargo.lock is a generated file and stays current (ER-40), in seconds. The Windows Clippy is `Runs` for an
-        // inactive app too (decision 218, 2026-12-02): CI's rule-54 throwaway run was the only place that saw its Windows-only errors.
+        // inactive app too (decision 218, 2026-12-02): CI's rule-54 throwaway run was the only place that saw its Windows-only errors;
+        // so is the host Clippy (decision 229, 2026-12-03), for the same reason on the host target.
         if let Some(app) = inactive_app(facts, &ws) {
             for kind in crate::gate_rows::inactive_skipped_lint_kinds() {
                 out.push(Planned::Skip {
@@ -370,6 +371,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
                     reason: SkipReason::InactiveApp(app.to_string()),
                 });
             }
+            out.push(host_clippy_row(&ws, all_features, facts));
             out.push(windows_clippy_row(&ws, all_features, facts));
             continue;
         }
@@ -381,29 +383,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             0,
             "format your own files (`rustfmt --edition 2024 <file>`; never `cargo fmt --all` while others edit), then re-run `./dev check --pre-push`".to_string(),
         )));
-        let mut clippy: Vec<&str> = vec!["clippy", "--workspace", "--all-targets"];
-        if all_features {
-            clippy.push("--all-features");
-        }
-        clippy.extend(["--locked", "--", "-D", "warnings"]);
-        let mut g = gate(
-            format!("clippy {ws}"),
-            &ws,
-            "cargo",
-            &clippy,
-            2,
-            "fix the lints it printed (a Clippy that needs `--fix` runs on your own files only)".into(),
-        );
-        g.heavy = true;
-        // The build folder goes in as cargo configuration, never as `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target).
-        match (&facts.target_dir, &facts.kept_targets) {
-            (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, dir.trim_end_matches('/')),
-            (None, Some(k)) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}", k.trim_end_matches('/'), slug(&ws))),
-            (None, None) => {}
-        }
-        g.progress = super::progress::Progress::CargoJson;
-        g.build_dir = Some(build_dir(facts, &ws, None));
-        out.push(Planned::Run(g));
+        out.push(host_clippy_row(&ws, all_features, facts));
         out.push(windows_clippy_row(&ws, all_features, facts));
     }
     if workspaces(plan).is_empty() {
@@ -480,6 +460,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     }
     out.push(locks_guard(change, facts));
     out.push(moved_paths(change, facts));
+    out.push(merged_revert_intake(change, facts));
     // C100 (ADR 0060) on every push, like the conformance row (ER-41; ER-42: a hand list of its inputs missed apps/*/paddock.ci.json,
     // so that is not kept). Checks landed unwired on 2026-11-12 (four) and 2026-11-17 (C138). `./dev gates check` is CI's own command;
     // 5 to 8 s, in parallel with the conformance tests (docs/benchmarks.md, "C100 in the push gate"). It blocks from its first run:
@@ -526,6 +507,34 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         });
     }
     out
+}
+
+/// The host-target Clippy of a workspace (`cargo clippy`, `-D warnings`): the row of an active app, and of an inactive app the push
+/// reaches too (the row table's `Inactive::Runs`, decision 229). A heavy row through sccache that runs beside the others (rank 2).
+fn host_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Planned {
+    let mut clippy: Vec<&str> = vec!["clippy", "--workspace", "--all-targets"];
+    if all_features {
+        clippy.push("--all-features");
+    }
+    clippy.extend(["--locked", "--", "-D", "warnings"]);
+    let mut g = gate(
+        format!("clippy {ws}"),
+        ws,
+        "cargo",
+        &clippy,
+        2,
+        "fix the lints it printed (a Clippy that needs `--fix` runs on your own files only)".into(),
+    );
+    g.heavy = true;
+    // The build folder goes in as cargo configuration, never as `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target).
+    match (&facts.target_dir, &facts.kept_targets) {
+        (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, dir.trim_end_matches('/')),
+        (None, Some(k)) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}", k.trim_end_matches('/'), slug(ws))),
+        (None, None) => {}
+    }
+    g.progress = super::progress::Progress::CargoJson;
+    g.build_dir = Some(build_dir(facts, ws, None));
+    Planned::Run(g)
 }
 
 /// The Windows Clippy of a workspace (`cargo xwin clippy`, `-D warnings`), or the skip that says why it has none: it exists for `crates`,
@@ -1025,17 +1034,51 @@ fn moved_paths(change: &Change, facts: &Facts) -> Planned {
     )
 }
 
-/// The golden row (ER-21: three times in two days a change altered what a generated golden records, the push passed because it ran no
-/// golden test, and only a CI trial went red): `./dev gen check --only <ids>` for the golden entries of `docs/generators.toml` the change
-/// reaches ([`Facts::goldens`]; each entry declares its inputs, `golden = true`). Each runs its golden tests and, on a stale golden,
-/// prints the exact bless command from its `regenerate` line. A change that reaches none skips the row with the reason. Whatever
-/// changed (ER-41): the inputs are declared next to the golden, not guessed here. Blocking from the start, like the member audits: the
-/// golden tests are CI's own established tests, not a new check. Measured in docs/benchmarks.md, "Golden row in the push gate".
+/// The merged-revert-intake row (user decision 224, 2026-12-02; ER-21, train au): a merge in the pushed range that brings in a revert of
+/// a merge its own branch held took that work out (a branch merged two fixes, then main, which had reverted them). One `::warning::` per
+/// lost merge, from the reader the train merge check uses (`./dev merge intake-reverts`, one process for every pushed range). Whatever
+/// changed (ER-41): the class comes from history, not from files. Report-only until its first green run on the real tree is recorded
+/// (`merged_intake::REVIEW_BY`, review 2026-12-16): the command exits 0, so this row passes.
+fn merged_revert_intake(change: &Change, facts: &Facts) -> Planned {
+    if change.ranges.is_empty() {
+        return Planned::Skip {
+            id: "merged-revert-intake".into(),
+            reason: SkipReason::Untouched(Untouched::NoMergeToRead),
+        };
+    }
+    let mut args = strs(&["merge", "intake-reverts"]);
+    for r in &change.ranges {
+        args.extend(["--range".to_string(), r.clone()]);
+    }
+    dev_run(
+        facts,
+        Gate {
+            args,
+            ..gate(
+                "merged-revert-intake".into(),
+                "",
+                "",
+                &[],
+                0,
+                "read the warning it printed: a merge of this push brought in a revert of work this branch had merged; re-merge that branch or `git revert` the revert after the merge".into(),
+            )
+        },
+    )
+}
+
+/// The golden row, widened (ER-21: three times in two days a change altered what a generated golden records and only a CI trial went red;
+/// decision 228, 2026-12-03: the yank train regenerated 20 Cargo.lock files, THIRD_PARTY_NOTICES went stale and neither the push nor the
+/// member gate ran `gen check`): `./dev gen check --only <ids>` for the entries of `docs/generators.toml` the change reaches
+/// ([`Facts::goldens`]): lockfiles, notices, catalogues and goldens, only those the change touches, each by its declared inputs. A golden
+/// prints the exact bless command from its `regenerate` line, a stale generated file its regenerate command. A change that reaches none
+/// skips the row with the reason. The row keeps its id `goldens` (one mechanism, ER-22; the member gate's `sync-member` runs the same
+/// row). Whatever changed (ER-41): the inputs are declared next to the generator, not guessed here. Blocking from the start: `gen check` is
+/// CI's own check. Measured in docs/benchmarks.md, "Golden row in the push gate".
 fn goldens(facts: &Facts) -> Planned {
     match &facts.goldens {
         Err(why) => Planned::NotMeasured {
             id: "goldens".into(),
-            reason: format!("which goldens the change reaches could not be told: {why}"),
+            reason: format!("which generators the change reaches could not be told: {why}"),
             next: "run `./dev gen check --all` (it runs every generator and golden), or fix the cause above; this is not a finding in your change".into(),
         },
         Ok(ids) if ids.is_empty() => Planned::Skip {
@@ -1055,7 +1098,7 @@ fn goldens(facts: &Facts) -> Planned {
                         &[],
                         3,
                         format!(
-                            "a golden is stale: the line above names the test and its bless command (the `regenerate` of {} in docs/generators.toml); run it on your machine, review the diff and commit it with the change",
+                            "a generated file or golden is stale: the line above names it and its regenerate or bless command (the `regenerate` of {} in docs/generators.toml); run it on your machine, review the diff and commit it with the change",
                             ids.join(", ")
                         ),
                     )
