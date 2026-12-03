@@ -1,4 +1,4 @@
-import { areaGradient, type PaddockChartTokens } from '@decryp7/paddock-ui';
+import { areaGradient, PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT, type PaddockChartTokens } from '@decryp7/paddock-ui';
 import { RING_MAX_SLICES, ringOrder } from './ring';
 
 /** The generic chart kinds of the family (plan X21); domain charts build their own option and use `pd-chart` to draw it. */
@@ -163,7 +163,7 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
   const formatX = spec.formatX ?? ((x: string | number) => defaultFormatX(x, spec.time));
   const legend = spec.legend ?? (spec.kind === 'donut' || spec.series.length > 1);
   const animation = { animation: drawing.animate, ...(drawing.animate ? {} : { animationDuration: 0, animationDurationUpdate: 0 }) };
-  const legendOption = { legend: { show: legend, left: 12, data: spec.kind === 'donut' ? spec.x.map(String) : spec.series.map((s) => s.name) } };
+  const legendOption = { legend: { ...PD_LEGEND_LAYOUT, show: legend, left: 12, data: spec.kind === 'donut' ? spec.x.map(String) : spec.series.map((s) => s.name) } };
 
   if (spec.kind === 'donut') {
     const parts = ringParts(spec);
@@ -183,6 +183,7 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
     return {
       ...animation,
       // Direct labels: every slice is named in the list beside (or under) the ring with its value and share, so colour is never the only key.
+      // The whole layout is stated here (the theme sets none): beside the ring, or centred under it when narrow.
       legend: {
         show: true,
         orient: 'vertical',
@@ -205,6 +206,7 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
       ],
       tooltip: {
         trigger: 'item',
+        confine: true,
         formatter: (p: { name: string; value: number; color: string }) => {
           const i = parts.findIndex((x) => x.name === p.name);
           return tooltipHtml(p.name, [{ color: p.color, name: withUnit(format(p.value), spec.unit), value: `${pct[i] ?? 0}%` }]);
@@ -270,7 +272,7 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
     ...animation,
     ...legendOption,
     tooltip: {
-      trigger: 'axis',
+      ...PD_AXIS_TOOLTIP,
       axisPointer: { type: bars ? 'shadow' : 'line' },
       formatter: (params: { axisValue: string | number; seriesName: string; value: unknown; color: string }[]) => {
         const first = params[0];
