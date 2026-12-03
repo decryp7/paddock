@@ -12,7 +12,8 @@
 //! 2. makes the clone (no checkout, `blob:none`, depth 1) when it is missing, broken, of another repository, marked by nobody, carries a
 //!    git config key this step did not write, or is larger than `PADDOCK_KEPT_CLONE_MAX_MIB` (default 3072); a tag run (`--fresh`) always
 //!    makes it again;
-//! 3. cleans a reused clone, fetches the exact commit, writes the profile's sparse patterns, checks the commit out and re-applies them;
+//! 3. cleans a reused clone, fetches the exact commit (depth 1, no blobs) and then the commits of it and of `main` (no trees: `origin/main`
+//!    and a merge base, as on the other OS), writes the profile's sparse patterns, checks the commit out and re-applies them;
 //! 4. verifies: HEAD is the commit, the tree has no change or stray file, no excluded path exists;
 //! 5. exports `PADDOCK_WORKSPACE` and, off Windows, leaves a link at the work folder.
 //!
@@ -1011,11 +1012,30 @@ impl Flow {
             ],
         )?;
         let head = self.kc.git(true, &["-C", &t, "rev-parse", "FETCH_HEAD"])?;
-        if head == self.sha {
-            Ok(())
-        } else {
-            Err(format!("FETCH_HEAD is {head}"))
+        if head != self.sha {
+            return Err(format!("FETCH_HEAD is {head}"));
         }
+        self.fetch_history()
+    }
+
+    /// The commits (no trees, no blobs: about 4 MiB for 10 000 commits) of the job's commit and of the server's `main`, and `main` as
+    /// `refs/remotes/origin/main`: what the Linux and Windows legs' full checkout has and a job reads (`git merge-base HEAD origin/main`,
+    /// the plan's base). The commit's own tree came with the depth-1 fetch above, which also cut its history at the commit, so the history
+    /// is fetched after it and unshallows; `main` is named by its full ref because the depth-1 clone's own `origin/main` is only its
+    /// creation-time snapshot of one commit. The refusal is the phase's: a clone that cannot tell its fork point is not held (ER-33).
+    fn fetch_history(&self) -> Result<(), String> {
+        let t = self.stable_text();
+        let shallow = self.kc.git(false, &["-C", &t, "rev-parse", "--is-shallow-repository"])? == "true";
+        let mut args = vec!["-C", &t, "fetch", "-q", "--no-tags", "--filter=tree:0"];
+        if shallow {
+            args.push("--unshallow");
+        }
+        args.extend(["origin", &self.sha, "+refs/heads/main:refs/remotes/origin/main"]);
+        self.kc.git(true, &args)?;
+        self.kc
+            .git(true, &["-C", &t, "merge-base", &self.sha, "refs/remotes/origin/main"])
+            .map(|_| ())
+            .map_err(|e| format!("{NAME}: no merge base of {} with origin/main ({e})", self.sha))
     }
 
     fn checkout(&self) -> Result<(), String> {
