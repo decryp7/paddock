@@ -21,6 +21,10 @@ describe('histogramPaths', () => {
     expect(info!.y).toBeCloseTo(4);
     expect(paths[0]?.color).toBe('var(--lvl-error)');
     expect(paths.find((p) => p.level === 'Information')?.color).toBe('var(--hist-info)');
+    // The quiet levels carry a 1 px outline (their fills are under 3:1 on the surface); the severe ones need none.
+    expect(paths.find((p) => p.level === 'Information')?.outline).toBe('var(--s-other)');
+    expect(paths.find((p) => p.level === 'Warning')?.outline).toBeNull();
+    expect(paths.find((p) => p.level === 'Error')?.outline).toBeNull();
   });
 
   it('keeps a single error visible next to a tall bucket', () => {

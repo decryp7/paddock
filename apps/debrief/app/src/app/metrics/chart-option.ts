@@ -1,6 +1,7 @@
 import type { EChartsCoreOption } from 'echarts/core';
-import { ChartData, ChartDef, ChartSeries, LEVELS } from '../core/api.types';
+import { ChartData, ChartDef, ChartSeries, Level, LEVELS } from '../core/api.types';
 import { formatDateTime, formatNumber } from '../core/format';
+import { levelOutline } from '../shared/colors';
 import { ChartTokens } from './chart-theme';
 
 // The pure part of a chart: its ECharts option from the engine's data. Kept apart from the `ChartCard` component so that
@@ -32,6 +33,8 @@ interface Prepared {
   color: string;
   points: [number, number | null][];
   other: boolean;
+  /** Set for a series split by level: the quiet levels get an outline. */
+  level?: Level;
 }
 
 /** Keeps the first four series in the validated palette and folds the rest into a neutral "Other". */
@@ -40,7 +43,7 @@ function prepare(def: ChartDef, series: ChartSeries[], t: ChartTokens): Prepared
   if (byLevel) {
     return LEVELS.map((l) => series.find((s) => s.key === l))
       .filter((s): s is ChartSeries => !!s)
-      .map((s) => ({ name: s.key, color: t.levels[s.key] ?? t.other, points: s.points, other: false }));
+      .map((s) => ({ name: s.key, color: t.levels[s.key] ?? t.other, points: s.points, other: false, level: s.key as Level }));
   }
   const named = series.slice(0, MAX_NAMED).map((s, i) => ({ name: s.key, color: t.series[i] ?? t.other, points: s.points, other: false }));
   const rest = series.slice(MAX_NAMED);
@@ -92,7 +95,7 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     barCategoryGap: '20%',
     color: p.color,
     lineStyle: isLine ? { width: p.other ? 1 : 2, opacity: p.other ? 0.6 : 1 } : undefined,
-    itemStyle: !isLine ? { borderRadius: stacked ? 0 : [2, 2, 0, 0] } : undefined,
+    itemStyle: !isLine ? { borderRadius: stacked ? 0 : [2, 2, 0, 0], ...(p.level ? levelOutline(p.level, t.other) : {}) } : undefined,
     emphasis: { focus: 'series' },
     endLabel: directLabels && !p.other ? { show: true, formatter: '{a}', color: t.text, fontSize: 10.5, fontFamily: t.fontMono } : undefined,
     labelLayout: directLabels && !p.other ? { moveOverlap: 'shiftY', hideOverlap: true } : undefined,

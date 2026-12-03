@@ -4,7 +4,7 @@
  * bucket's error and warning segments keep a minimum height when present, so a single error still shows.
  */
 import { Level, LEVELS } from '../core/api.types';
-import { HIST_VARS } from '../shared/colors';
+import { HIST_VARS, OUTLINED_LEVELS, OTHER_VAR } from '../shared/colors';
 
 /** Height of the drawing space in viewBox units; CSS scales it to `--hist-h`. */
 export const HIST_VB = 100;
@@ -21,6 +21,8 @@ export interface HistPath {
   level: Level;
   d: string;
   color: string;
+  /** The 1 px outline of a quiet level (see `OUTLINED_LEVELS`), or null. */
+  outline: string | null;
 }
 
 export interface Histogram {
@@ -47,6 +49,6 @@ export function histogramPaths(buckets: readonly (readonly number[])[]): Histogr
       parts.get(level)?.push(`M${(x + x0).toFixed(2)} ${y.toFixed(2)}h${BAR}v${h.toFixed(2)}h-${BAR}z`);
     }
   });
-  const paths = HIST_STACK.map((level) => ({ level, d: parts.get(level)?.join('') ?? '', color: HIST_VARS[level] })).filter((p) => p.d);
+  const paths = HIST_STACK.map((level) => ({ level, d: parts.get(level)?.join('') ?? '', color: HIST_VARS[level], outline: OUTLINED_LEVELS.has(level) ? OTHER_VAR : null })).filter((p) => p.d);
   return { paths, max };
 }

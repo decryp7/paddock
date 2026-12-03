@@ -114,6 +114,8 @@ export const COLOR_TOKENS = [
   'ann-warning-border',
   'ann-info',
   'ann-info-border',
+  /** The info annotation's colour, opaque (the border is a translucent version of it): the chart status colour `--pd-info`. */
+  'ann-info-accent',
   // Categorical palettes: chart series and sources
   's1',
   's2',

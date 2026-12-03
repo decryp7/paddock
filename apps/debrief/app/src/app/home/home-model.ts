@@ -8,6 +8,8 @@ import { HomeSummary, Level, LEVELS } from '../core/api.types';
 import { formatDateTime, formatNumber, TimeZoneMode } from '../core/format';
 import type { Breadcrumb } from '../core/activity/types';
 import type { ChartTokens } from '../metrics/chart-theme';
+import { levelOutline } from '../shared/colors';
+import { outcomeCount } from '@decryp7/paddock-ui/chart';
 
 /** The history buckets Home asks for. */
 export const HOME_BUCKETS = 60;
@@ -88,9 +90,10 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     barCategoryGap: '20%',
     color: t.levels[level],
     // Rounded data end on the top segment only.
-    itemStyle: { borderRadius: i === present.length - 1 ? [2, 2, 0, 0] : 0 },
+    itemStyle: { borderRadius: i === present.length - 1 ? [2, 2, 0, 0] : 0, ...levelOutline(level, t.other) },
     emphasis: { focus: 'series' },
-    data: summary.histogram.map((b, x) => [mid(x), b[LEVELS.indexOf(level)] ?? 0]),
+    // A zero is empty data: an outline would draw a zero-height bar as a line.
+    data: summary.histogram.map((b, x) => [mid(x), outcomeCount(b[LEVELS.indexOf(level)] ?? 0)]),
     markArea: i === 0 ? markArea : undefined,
   }));
   // Markers sit on their own lane under the plot, shape-coded, never as rules through the bars.

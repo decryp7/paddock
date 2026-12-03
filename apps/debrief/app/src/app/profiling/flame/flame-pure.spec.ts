@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FlameGraph, FlameRect, FrameDto } from '../../core/api.types';
+import { contrastRatio } from '../../markers/glyph-model';
 import { diffColor, FALLBACK_PALETTE, frameColor, inkFor, KIND_LABEL, KIND_SLOT, maxAbsDelta, mix, modulesByValue, PALETTE_TOKENS, resolvePalette, stickySlots } from './flame-colors';
 import { depthAt, DrawOptions, drawFlame, fitLabel, FLAME_ROW_H, FlameCtx, rowY } from './flame-draw';
 import { breadcrumbs, buildFlameModel, chainTo, extendFocus, FlameModel, flameKey, frameNamer, hitTest, topRects } from './flame-model';
@@ -289,6 +290,11 @@ describe('flame colours', () => {
     it('uses dark ink on light fills and light ink on dark fills', () => {
       expect(inkFor('#ffffff', p)).toBe(p.inkDark);
       expect(inkFor('#0b0d12', p)).toBe(p.inkLight);
+      // The fills the old fixed threshold got wrong: neither ink reached 4.5:1 on them.
+      for (const fill of ['#6f7a94', '#7d8592', '#78839e', '#6f747d']) {
+        const ink = inkFor(fill, p);
+        expect(contrastRatio(fill, ink), `${fill} with ${ink}`).toBeGreaterThanOrEqual(4.5);
+      }
       expect(inkFor('#f2545b', p)).toBe(p.inkDark);
     });
     it('exercises both linearisation branches', () => {

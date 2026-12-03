@@ -208,7 +208,7 @@ describe('ChartTheme', () => {
     expect(theme.tokens().text).toBe('#1a1c20');
     prefs.setTheme('console');
     expect(theme.tokens().accent).toBe('#5b47e8');
-    expect(theme.tokens().levels['Information']).toBe('#7283b5');
+    expect(theme.tokens().levels['Information']).toBe('#c4cbe0');
     expect(theme.tokens().markers['fatal']).toBe('#d02a8a');
     // A missing token reads as empty rather than throwing.
     expect(chartTokensOf({}).text).toBe('');
