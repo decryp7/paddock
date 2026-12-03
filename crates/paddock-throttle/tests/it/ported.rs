@@ -176,6 +176,7 @@ fn a_held_slot_whose_record_is_empty_or_unparsable_is_held_and_is_never_taken_ov
         );
         assert!(rig.breaks_log().is_empty(), "nothing is broken");
         drop(holder);
+        rig.await_slot_free(1, "the slot is free once the holder lets go");
         assert_eq!(acq.poll(), Poll::Held, "free the moment the holder lets go");
     }
 }
@@ -503,9 +504,7 @@ fn release_removes_our_record_and_frees_the_kernel_lock() {
     acq.release();
     assert!(!rig.lock_dir().exists());
     assert_eq!(rig.count(".plock."), 0);
-    paddock_testkit::lock::await_free("the kernel lock is free after the release", || {
-        paddock_throttle::slotfile::is_held(&rig.root().join("throttle-slot1.lock")).unwrap()
-    });
+    rig.await_slot_free(1, "the kernel lock is free after the release");
     assert!(a.h.log.has("released the lock"));
 }
 
