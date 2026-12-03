@@ -459,7 +459,7 @@ job	crates			unzip -q "$dl/$NAME.$EXT" -d "$dl"
 job	crates			{
 job	crates			} >> "$GITHUB_ENV"
 job	crates		crates	bash ../conformance/ci/kit.sh host guardian-as-user
-job	crates		crates	cargo deny check ${PADDOCK_DEV:+$("$PADDOCK_DEV" ci deny-flags
+job	crates		crates	cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags
 job	crates		crates	cargo fmt --all --check
 job	crates		crates	cargo hakari generate --diff
 job	crates		crates	cargo hakari manage-deps --dry-run

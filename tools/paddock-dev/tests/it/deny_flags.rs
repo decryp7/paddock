@@ -6,7 +6,7 @@ use paddock_dev::deny_policy::{RunKind, flags};
 use std::path::{Path, PathBuf};
 
 /// The expression every branch-capable step appends: nothing without the tool (strict), the tool's flags with it.
-const EXPRESSION: &str = "${PADDOCK_DEV:+$(\"$PADDOCK_DEV\" ci deny-flags)}";
+const EXPRESSION: &str = "${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}\" ci deny-flags)}";
 
 /// Workflows that run only on a release or tag, where a yanked crate must stay an error, and so keep the plain command.
 const RELEASE_ONLY: &[(&str, &str)] = &[
@@ -113,4 +113,46 @@ fn every_deny_toml_keeps_yanked_denied_so_a_strict_run_needs_no_flag() {
     }
     assert!(checked >= 10, "found {checked} deny.toml files");
     assert!(flags(RunKind::Strict).is_empty());
+}
+
+/// What the expression expands to in bash with this environment (the real binary under test; its notice goes to standard error).
+fn expand(vars: &[(&str, &str)]) -> String {
+    let mut cmd = paddock_testkit::TestCommand::new("bash");
+    cmd.args(["-c", &format!("echo {EXPRESSION}")]);
+    for (k, v) in vars {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim_end().to_string()
+}
+
+#[test]
+fn the_expression_expands_to_the_flags_of_the_runs_kind_and_nothing_without_a_workspace() {
+    let root = root();
+    let root = root.to_str().unwrap();
+    // A job that does not export PADDOCK_DEV (the trial's three deny jobs): the checkout's ./dev answers; here the binary under test.
+    let branch = [
+        ("GITHUB_WORKSPACE", root),
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF", "refs/heads/trial/x"),
+    ];
+    let with_tool: Vec<(&str, &str)> = branch.iter().copied().chain([("PADDOCK_DEV", crate::dev_bin::PATH)]).collect();
+    assert_eq!(expand(&with_tool), "--warn yanked");
+    let tag = [
+        ("GITHUB_WORKSPACE", root),
+        ("GITHUB_EVENT_NAME", "push"),
+        ("GITHUB_REF", "refs/tags/dyno-v1.0.0"),
+        ("PADDOCK_DEV", crate::dev_bin::PATH),
+    ];
+    assert_eq!(expand(&tag), "", "a tag run stays strict");
+    let nightly = [
+        ("GITHUB_WORKSPACE", root),
+        ("GITHUB_EVENT_NAME", "schedule"),
+        ("GITHUB_REF", "refs/heads/main"),
+        ("PADDOCK_DEV", crate::dev_bin::PATH),
+    ];
+    assert_eq!(expand(&nightly), "", "the nightly stays strict");
+    // Positive control: no workspace, no flag (strict), and the tool is not asked.
+    assert_eq!(expand(&[("PADDOCK_DEV", crate::dev_bin::PATH), ("GITHUB_REF", "refs/heads/x")]), "");
 }

@@ -218,7 +218,7 @@ runs:
           status=1; echo "::error::the graph's selection ($FILTER) selects no test of this workspace: the plan named a target that is not here. Next: check ./dev plan --ci's selection for this app"
         fi
         if [ "$gates" = true ]; then
-          if [ "$RUNNER_OS" = Linux ]; then step cargo deny --all-features --workspace check ${PADDOCK_DEV:+$("$PADDOCK_DEV" ci deny-flags)}; fi
+          if [ "$RUNNER_OS" = Linux ]; then step cargo deny --all-features --workspace check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}; fi
         fi
         exit $status
 

@@ -4896,7 +4896,8 @@ A yanked version is a maintainer's withdrawal, not a vulnerability: it needs a `
 release steps still have to refuse it. Fix (user decision 227): the deny.toml files keep `yanked = "deny"` (the strict policy every run gets by default,
 so a step that never asks stays strict); a branch, trial, train or push to main appends cargo-deny's own `--warn yanked`, chosen by
 `deny_policy::run_kind` from the event and the ref (`schedule`, a `refs/tags/` ref, `PLAN_FULL_OS`, `PLAN_RELEASE` are strict), not from a machine fact.
-CI steps write `cargo deny check ${PADDOCK_DEV:+$("$PADDOCK_DEV" ci deny-flags)}` (no tool, no flag: strict); the push hook's row calls the same function.
+CI steps write `cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}` (no workspace, no flag: strict); the push hook's row calls the same function.
+The first trial (run 9678) stayed red on the yanked crate in all three deny jobs because the steps asked for `$PADDOCK_DEV`, which those jobs do not export: the flag was empty, i.e. strict. The expression now falls back to the checkout's `./dev`, and `deny_flags.rs` runs the expression itself in bash against the real binary.
 `tests/it/deny_flags.rs` fails when a branch-capable deny step lacks the expression, when a deny.toml loosens `yanked`, or when a release-only
 workflow is no longer tag-started; the nightly audit (`./dev audit nightly`) reads deny.toml unchanged and keeps yanked an error.
 **Rule: a withdrawn dependency version is judged by the kind of run, by cargo-deny's own lint level from one function, never by filtering its text.**

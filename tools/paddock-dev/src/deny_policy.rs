@@ -8,7 +8,7 @@
 //!
 //! The kind comes from the run's event and ref, never from a machine fact (ER-62), the same signals as
 //! [`crate::plan_ci::full_os`] minus `PLAN_APP` (an app's own workflow runs on branches too). `dev ci deny-flags` prints the flags for
-//! the CI steps (`cargo deny check ${PADDOCK_DEV:+$("$PADDOCK_DEV" ci deny-flags)}`: with no tool the step stays strict); the push
+//! the CI steps (`cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}`: with no tool the step stays strict); the push
 //! hook's deny row calls [`flags`] directly with [`RunKind::Branch`].
 
 use clap::Args;
