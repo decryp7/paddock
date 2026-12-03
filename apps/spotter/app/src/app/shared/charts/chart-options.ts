@@ -4,6 +4,17 @@ import type { Dashboard, WatchSummary } from '../../core/api.types';
 import { bucketLabel } from '../format';
 
 /** One stacked series of the releases chart. */
+
+/**
+ * What these charts used to take from the paddock theme, stated here: the theme carries look only (fonts, ink, split lines, the
+ * tooltip and legend text) since a theme default overrode an app's own value three times. The insets are an outer box around the
+ * axis labels, bars keep a 25% gap and 4 px top corners and fade a little on hover, and the line is 1.5 px, sampled and symbol-free.
+ */
+const GRID = { containLabel: true } as const;
+const BAR = { barCategoryGap: '25%', emphasis: { itemStyle: { opacity: 0.85 } } } as const;
+const BAR_CORNERS = { borderRadius: [4, 4, 0, 0] } as const;
+const LINE = { symbol: 'circle', symbolSize: 4, sampling: 'lttb', connectNulls: false, smooth: false, emphasis: { focus: 'series', lineStyle: { width: 2 } } } as const;
+
 export interface ReleaseSeries {
   name: string;
   data: number[];
@@ -40,11 +51,11 @@ export function releaseTotals(d: Dashboard): number[] {
 export function releasesOption(d: Dashboard, accent: string, _series?: readonly ReleaseSeries[]): Record<string, unknown> {
   const unit = d.range === '1y' ? 'week' : 'day';
   return {
-    grid: { left: 36, right: 8, top: 24, bottom: 24 },
+    grid: { ...GRID, left: 36, right: 8, top: 24, bottom: 24 },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
     xAxis: { type: 'category', data: d.bucketsMs.map(bucketLabel), axisTick: { show: false } },
     yAxis: { type: 'value', minInterval: 1, min: 0, name: `Releases per ${unit}`, nameTextStyle: { align: 'left' } },
-    series: [{ name: 'Releases', type: 'bar', data: releaseTotals(d), barMaxWidth: 18, itemStyle: { color: accent }, emphasis: { focus: 'series' } }],
+    series: [{ ...BAR, name: 'Releases', type: 'bar', data: releaseTotals(d), barMaxWidth: 18, itemStyle: { ...BAR_CORNERS, color: accent }, emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } } }],
   };
 }
 
@@ -82,14 +93,14 @@ export function reliabilityOption(d: Dashboard, c: OutcomeColors): Record<string
   const unit = d.range === '1y' ? 'week' : 'day';
   const t = reliabilityTotals(d);
   return {
-    grid: { left: 40, right: 8, top: 56, bottom: 28 },
+    grid: { ...GRID, left: 40, right: 8, top: 56, bottom: 28 },
     legend: { top: 0, left: 0, data: ['Succeeded', 'Failed'] },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
     xAxis: { type: 'category', data: d.bucketsMs.map(bucketLabel), axisTick: { show: false } },
     yAxis: { type: 'value', minInterval: 1, min: 0, name: `Checks per ${unit}`, nameTextStyle: { align: 'left' } },
     series: [
-      { name: 'Succeeded', type: 'bar', stack: 'checks', data: t.succeeded.map(outcomeCount), barMaxWidth: 18, itemStyle: outcomeItemStyle('succeeded', c) },
-      { name: 'Failed', type: 'bar', stack: 'checks', data: t.failed.map(outcomeCount), barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
+      { ...BAR, name: 'Succeeded', type: 'bar', stack: 'checks', data: t.succeeded.map(outcomeCount), barMaxWidth: 18, itemStyle: { ...BAR_CORNERS, ...outcomeItemStyle('succeeded', c) } },
+      { ...BAR, name: 'Failed', type: 'bar', stack: 'checks', data: t.failed.map(outcomeCount), barMaxWidth: 18, itemStyle: { ...BAR_CORNERS, ...outcomeItemStyle('failed', c) } },
     ],
   };
 }
@@ -125,8 +136,8 @@ export function downloadsOption(d: Dashboard, c: OutcomeColors): Record<string, 
   const labels = d.bucketsMs.map(bucketLabel);
   return {
     grid: [
-      { left: 48, right: 8, top: 56, height: 96 },
-      { left: 48, right: 8, top: 204, height: 80 },
+      { ...GRID, left: 48, right: 8, top: 56, height: 96 },
+      { ...GRID, left: 48, right: 8, top: 204, height: 80 },
     ],
     legend: { top: 0, left: 0, data: ['Completed', 'Failed', 'Downloaded'] },
     tooltip: { trigger: 'axis', axisPointer: { type: 'line', link: [{ xAxisIndex: 'all' }] } },
@@ -139,9 +150,9 @@ export function downloadsOption(d: Dashboard, c: OutcomeColors): Record<string, 
       { type: 'value', gridIndex: 1, min: 0, splitNumber: 2, name: 'Downloaded (MiB)', nameTextStyle: { align: 'left' } },
     ],
     series: [
-      { name: 'Completed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.completed.map(outcomeCount), barMaxWidth: 18, itemStyle: { color: c.accent } },
-      { name: 'Failed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.failed.map(outcomeCount), barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
-      { name: 'Downloaded', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: t.mebibytes, lineStyle: { color: c.textMuted }, itemStyle: { color: c.textMuted }, showSymbol: false },
+      { ...BAR, name: 'Completed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.completed.map(outcomeCount), barMaxWidth: 18, itemStyle: { ...BAR_CORNERS, color: c.accent } },
+      { ...BAR, name: 'Failed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.failed.map(outcomeCount), barMaxWidth: 18, itemStyle: { ...BAR_CORNERS, ...outcomeItemStyle('failed', c) } },
+      { ...LINE, name: 'Downloaded', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: t.mebibytes, lineStyle: { width: 1.5, color: c.textMuted }, itemStyle: { color: c.textMuted }, showSymbol: false },
     ],
   };
 }

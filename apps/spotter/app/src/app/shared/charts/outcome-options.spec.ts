@@ -56,7 +56,7 @@ describe('reliability chart', () => {
     expect(o.yAxis).toMatchObject({ min: 0, name: 'Checks per day' });
     expect(o.series.map((s) => s.name)).toEqual(['Succeeded', 'Failed']);
     expect(new Set(o.series.map((s) => s.stack)).size).toBe(1);
-    expect(o.series[0]!.itemStyle).toEqual({ color: colors.neutralBar });
+    expect(o.series[0]!.itemStyle).toMatchObject({ color: colors.neutralBar });
     expect(o.series[1]!.itemStyle.color).toBe(colors.danger);
     expect(o.series[1]!.itemStyle.decal, 'failures are told apart by pattern, not only by colour').toBeDefined();
     expect((reliabilityOption({ ...d, range: '1y' }, colors) as { yAxis: { name: string } }).yAxis.name).toBe('Checks per week');
