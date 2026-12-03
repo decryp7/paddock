@@ -469,7 +469,7 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const MIN_MARK_CONTRAST = 3;
 /** Marks the apps draw with: the palette, the neutral bar and its alt tone, and the status colours. */
 const SHARED_MARKS = ['--pd-chart-neutral-bar', '--pd-chart-neutral-bar-alt', '--pd-danger', '--pd-success', '--pd-warning', '--pd-info', ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => `--pd-chart-${i}`)];
-/** The surfaces a chart is drawn on: the card (surface-1) and its second surface. */
+/** The surfaces a chart is drawn on: the card (surface-1) and its second surface (Debrief's measured list is beside `CHART_SURFACE_TOKEN`). */
 const CHART_SURFACES = ['--pd-surface-1', '--pd-surface-2'];
 const MIN_LABEL_CONTRAST = 4.5;
 const MIN_PAIR_GAP = 1.3;
