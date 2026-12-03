@@ -310,11 +310,11 @@ fn nothing_is_written_outside_the_worktree_and_the_build_folder() {
 
 #[test]
 fn the_config_keeps_awkward_paths_intact() {
-    let t = Path::new("/a b/\"q\"/t");
-    let text = render_config(t, Path::new("/l\\x"), Path::new("/p"));
+    let t = Path::new("a b/\"q\"/t");
+    let text = render_config(t, Path::new("l\\x"), Path::new("p"));
     let table: toml::Table = text.parse().unwrap();
-    assert_eq!(table["build"]["target-dir"].as_str().unwrap(), "/a b/\"q\"/t");
-    assert_eq!(table["env"]["DUCKDB_LIB_DIR"].as_str().unwrap(), "/l/x");
+    assert_eq!(table["build"]["target-dir"].as_str().unwrap(), "a b/\"q\"/t");
+    assert_eq!(table["env"]["DUCKDB_LIB_DIR"].as_str().unwrap(), "l/x");
 }
 
 #[test]
@@ -343,8 +343,8 @@ fn the_pin_is_read_from_the_script_ci_runs() {
 #[test]
 fn the_export_line_names_the_library_folder() {
     assert_eq!(
-        exported_lib_dir("export DUCKDB_LIB_DIR='/x/y' DUCKDB_INCLUDE_DIR='/x/y'\n"),
-        Some(PathBuf::from("/x/y"))
+        exported_lib_dir("export DUCKDB_LIB_DIR='x/y' DUCKDB_INCLUDE_DIR='x/y'\n"),
+        Some(PathBuf::from("x/y"))
     );
     assert_eq!(exported_lib_dir("nothing"), None);
     assert_eq!(exported_lib_dir("export DUCKDB_LIB_DIR=''"), None);
