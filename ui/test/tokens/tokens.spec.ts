@@ -1,8 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compile } from 'sass';
 import { cssRules } from '../../projects/paddock-ui/shell/src/theme/token-check';
+import { BUILT_IN_THEMES } from '../../../apps/debrief/app/src/app/theme/themes';
+import { resolveTokens } from '../../../apps/debrief/app/src/app/theme/theme-tokens';
 import { describe, expect, it } from 'vitest';
 import { contrast, deltaE, deltaE2000, lab, parseColor, simulate, type Cvd, type Rgba } from './color';
 import { ACCENTS, readRules, resolve, type Contrast, type Scheme, type Vars } from './css';
@@ -455,34 +457,108 @@ describe.each(SCHEMES.flatMap((s) => RAMPED.map((a) => [s, a] as const)))('count
 });
 
 /**
- * The cards some apps draw their charts on are their own colours, not the shared surfaces (Pitcrew keeps its tokens). Chart marks
- * are measured against those too: a token validated only on shared surfaces failed on Pitcrew's dark card (2.975:1).
+ * Chart marks on the surfaces an app really draws its charts on. A token validated only on the shared surfaces failed on Pitcrew's dark
+ * card (2.975:1), so every app that has its own chart-card surfaces is declared here, once, and its marks are measured on them in every
+ * scheme (and theme). An app that draws on the shared surfaces (Dyno, Spotter, Pitwall) is covered by the checks above.
+ * The completeness test below fails when an app with `pd-chart` charts has its own surface tokens but is not on this list.
  */
-const APP_SURFACES: { app: string; file: string; light: { selector: string; vars: string[] }; dark: { selector: string; vars: string[] } }[] = [
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const MIN_MARK_CONTRAST = 3;
+/** Marks the apps draw with: the palette, the neutral bar and its alt tone, and the status colours. */
+const MARKS = ['--pd-chart-neutral-bar', '--pd-chart-neutral-bar-alt', '--pd-danger', '--pd-success', '--pd-warning', '--pd-info', ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => `--pd-chart-${i}`)];
+/** The surfaces a chart is drawn on: the card (surface-1) and its second surface. */
+const CHART_SURFACES = ['--pd-surface-1', '--pd-surface-2'];
+
+interface AppCase {
+  scheme: string;
+  /** The app's tokens by name (with the leading `--`): its theme as the browser would compute it. */
+  tokens: Vars;
+  /** Marks and surfaces the app names for `pd-chart` (`--pd-*: var(--x)`), resolved through its tokens. */
+  aliases: Vars;
+}
+interface AppSurfaces {
+  app: string;
+  /** The stylesheet that declares the app's `--pd-*` aliases. */
+  aliasFile: string;
+  /** Whether the app also loads the shared token file (tokens.css): marks it does not alias then come from the shared palette. */
+  loadsShared: boolean;
+  cases(): { name: string; scheme: Scheme; tokens: Vars }[];
+}
+
+const sassVars = (file: string, selector: string): Vars => cssRules(compile(join(REPO, file), { style: 'expanded', quietDeps: true, loadPaths: [join(REPO, 'node_modules')] }).css).get(selector) ?? {};
+
+/** The alias declarations (`--pd-*`) of a stylesheet, from every rule that has them. */
+function aliasesOf(file: string): Vars {
+  const out: Vars = {};
+  for (const vars of cssRules(compile(join(REPO, file), { style: 'expanded', quietDeps: true, loadPaths: [join(REPO, 'node_modules')] }).css).values()) {
+    for (const [name, value] of Object.entries(vars)) if (name.startsWith('--pd-')) out[name] = value;
+  }
+  return out;
+}
+
+const APPS: AppSurfaces[] = [
   {
     app: 'pitcrew',
-    file: '../apps/pitcrew/app/src/styles/_tokens.scss',
-    light: { selector: ':root', vars: ['--surface', '--surface-2'] },
-    dark: { selector: ':root[data-theme=dark]', vars: ['--surface', '--surface-2'] },
+    aliasFile: 'apps/pitcrew/app/src/styles/_tokens.scss',
+    loadsShared: true,
+    cases: () => [
+      { name: 'light', scheme: 'light', tokens: sassVars('apps/pitcrew/app/src/styles/_tokens.scss', ':root') },
+      { name: 'dark', scheme: 'dark', tokens: sassVars('apps/pitcrew/app/src/styles/_tokens.scss', ':root[data-theme=dark]') },
+    ],
+  },
+  {
+    app: 'debrief',
+    aliasFile: 'apps/debrief/app/src/styles.scss',
+    loadsShared: false,
+    cases: () =>
+      BUILT_IN_THEMES.flatMap((theme) =>
+        (['light', 'dark'] as const).map((scheme) => ({ name: `${theme.id} ${scheme}`, scheme, tokens: Object.fromEntries(Object.entries(resolveTokens(theme, scheme, 'comfortable')).map(([k, v]) => [`--${k}`, v])) })),
+      ),
   },
 ];
-const MARKS = ['--pd-chart-neutral-bar', '--pd-chart-neutral-bar-alt', '--pd-danger', ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => `--pd-chart-${i}`)];
 
-describe.each(APP_SURFACES)('chart marks on the surfaces $app draws on', ({ app, file, light, dark }) => {
-  const own = cssRules(compile(join(dirname(fileURLToPath(import.meta.url)), '..', '..', file), { style: 'expanded', quietDeps: true }).css);
-  it.each(SCHEMES)(`%s: every mark is 3:1 on ${app}'s card and its second surface`, (scheme) => {
-    const shared = resolve(rules, scheme, 'pitcrew');
-    const where = scheme === 'dark' ? dark : light;
-    const surfaces = own.get(where.selector) ?? {};
+/** `var(--x)` resolved through `tokens` (to a colour), or the value itself. */
+function resolveAlias(value: string, tokens: Vars, shared: Vars | null, depth = 0): string | undefined {
+  const m = /^var\((--[\w-]+)\)$/.exec(value.trim());
+  if (!m) return value.trim();
+  const next = tokens[m[1]!] ?? shared?.[m[1]!];
+  return next === undefined || depth > 5 ? undefined : resolveAlias(next, tokens, shared, depth + 1);
+}
+
+describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
+  const aliases = aliasesOf(appDef.aliasFile);
+  it.each(appDef.cases())(`$name: every mark is ${MIN_MARK_CONTRAST}:1 on the app's chart surfaces`, ({ scheme, tokens }) => {
+    const shared = appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null;
+    const get = (name: string): string | undefined => (aliases[name] === undefined ? shared?.[name] : resolveAlias(aliases[name]!, tokens, shared));
+    const measured: string[] = [];
     const failing: string[] = [];
-    for (const name of where.vars) {
-      const surface = surfaces[name];
-      if (!surface) throw new Error(`${app}: ${name} is missing in ${where.selector}`);
+    for (const surfaceName of CHART_SURFACES) {
+      const surface = get(surfaceName);
+      if (!surface) throw new Error(`${appDef.app}: ${surfaceName} resolves to nothing (declare it in ${appDef.aliasFile})`);
       for (const mark of MARKS) {
-        const r = contrast(col(shared, mark), parseColor(surface));
-        if (r < 3) failing.push(`${mark} on ${name} ${surface}: ${r.toFixed(2)}`);
+        const colour = get(mark);
+        if (!colour) continue; // not drawn by this app (Debrief has no alt neutral: its charts do not draw outcome series)
+        const r = contrast(parseColor(colour), parseColor(surface));
+        measured.push(`${r.toFixed(2)}`);
+        if (r < MIN_MARK_CONTRAST) failing.push(`${mark} ${colour} on ${surfaceName} ${surface}: ${r.toFixed(2)}`);
       }
     }
+    expect(measured.length, 'no mark was measured').toBeGreaterThan(0);
     expect(failing).toEqual([]);
+  });
+});
+
+describe('every app with pd-chart charts and its own surface tokens is on the list', () => {
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'node_modules' ? [] : walk(join(dir, e.name))) : [join(dir, e.name)]));
+  const appDirs = readdirSync(join(REPO, 'apps'))
+    .map((a) => ({ app: a, src: join(REPO, 'apps', a, 'app', 'src') }))
+    .filter((a) => existsSync(a.src) && statSync(a.src).isDirectory());
+  const usesPdChart = (src: string): boolean => walk(src).some((f) => /\.(html|ts)$/.test(f) && !/\.spec\.ts$/.test(f) && readFileSync(f, 'utf8').includes('<pd-chart'));
+  const ownsSurfaces = (src: string): boolean => walk(src).some((f) => /\.s?css$/.test(f) && /^\s*--pd-surface-1\s*:/m.test(readFileSync(f, 'utf8')));
+
+  it('lists every such app, and lists none that does not draw pd-chart on its own surfaces', () => {
+    const needed = appDirs.filter((a) => usesPdChart(a.src) && ownsSurfaces(a.src)).map((a) => a.app).sort();
+    expect(APPS.map((a) => a.app).sort()).toEqual(needed);
   });
 });
