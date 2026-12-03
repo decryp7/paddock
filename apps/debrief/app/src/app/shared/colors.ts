@@ -25,6 +25,16 @@ export const LEVEL_CODES: Record<Level, string> = {
 /** Histogram fill per level: Information recedes so problems stand out. */
 export const HIST_VARS: Record<Level, string> = { ...LEVEL_VARS, Information: 'var(--hist-info)' };
 
+/**
+ * The quiet levels: their light fills (Information recedes by design) are under 3:1 on the chart surfaces, so each is also drawn with a
+ * 1 px outline in the neutral series colour (`--s-other`, 3:1 or more): the hollow technique, so a bar is a mark at 3:1 whatever its fill.
+ */
+export const OUTLINED_LEVELS: ReadonlySet<Level> = new Set<Level>(['Verbose', 'Debug', 'Information']);
+/** The outline of a level's bars in `outline` (a colour or `var(--s-other)`), or none for a level that needs none. */
+export function levelOutline(level: Level, outline: string): { borderColor: string; borderWidth: number } | undefined {
+  return OUTLINED_LEVELS.has(level) ? { borderColor: outline, borderWidth: 1 } : undefined;
+}
+
 export const MARKER_VARS: Record<string, string> = {
   start: 'var(--mk-start)',
   stop: 'var(--mk-stop)',

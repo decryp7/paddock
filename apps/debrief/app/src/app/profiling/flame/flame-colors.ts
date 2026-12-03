@@ -1,4 +1,5 @@
 import { FrameDto, FrameKind } from '../../core/api.types';
+import { inkFor as glyphInk } from '../../markers/glyph-model';
 import { FlameModel } from './flame-model';
 
 /** How rectangles are coloured. Identity is also in the labels and the legend, never colour alone. */
@@ -29,7 +30,7 @@ export const FALLBACK_PALETTE: FlamePalette = {
   more: '#f2545b',
   less: '#1795fa',
   neutral: '#5b6478',
-  inkDark: '#0b0d12',
+  inkDark: '#000000',
   inkLight: '#ffffff',
   outline: '#e3e6ee',
 };
@@ -117,16 +118,13 @@ export function diffColor(delta: number | undefined, maxAbs: number, p: FlamePal
   return mix(p.neutral, delta > 0 ? p.more : p.less, Math.min(1, Math.abs(delta) / maxAbs));
 }
 
-/** Label ink with enough contrast on `bg` (relative luminance threshold). */
+/**
+ * The label ink with the higher contrast on `bg`: the marker glyphs' black-or-white rule (`inkFor` of the glyph model, 4.58:1 or more on
+ * every fill), mapped to the palette's inks. A fixed luminance threshold left a band of fills under 4.5:1 with either ink.
+ */
 export function inkFor(bg: string, p: FlamePalette): string {
-  const c = parseHex(bg);
-  if (!c) return p.inkLight;
-  const [r = 0, g = 0, b = 0] = c.map((v) => {
-    const s = v / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  });
-  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return lum > 0.25 ? p.inkDark : p.inkLight;
+  if (!parseHex(bg)) return p.inkLight;
+  return glyphInk(`#${bg.trim().replace(/^#/, '').toLowerCase()}`) === '#000000' ? p.inkDark : p.inkLight;
 }
 
 /** Largest |delta| of the visible rectangles (the legend's scale end). */

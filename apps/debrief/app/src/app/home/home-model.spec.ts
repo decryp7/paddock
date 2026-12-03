@@ -102,7 +102,16 @@ describe('historyOption', () => {
     expect(bars[0]?.markArea?.data).toHaveLength(1);
     expect(bars[1]?.markArea).toBeUndefined();
     // Bucket centres on the x axis.
-    expect(bars[0]?.data[0]).toEqual([1500, 0]);
+    // A zero is empty data: the outline of a quiet level would draw a zero-height bar as a line.
+    expect(bars[0]?.data[0]).toEqual([1500, null]);
+  });
+
+  it('outlines the quiet levels (Information) at 1 px in the neutral colour and leaves Error and Warning plain', () => {
+    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { name: string; type: string; itemStyle?: { borderColor?: string; borderWidth?: number } }[] };
+    const style = (name: string) => option.series.find((x) => x.name === name)?.itemStyle;
+    expect(style('L:Information')).toMatchObject({ borderColor: TOKENS.other, borderWidth: 1 });
+    expect(style('L:Warning')?.borderColor).toBeUndefined();
+    expect(style('L:Error')?.borderColor).toBeUndefined();
   });
 
   it('has nothing to draw without timestamps or events', () => {
