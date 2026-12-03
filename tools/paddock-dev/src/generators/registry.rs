@@ -282,12 +282,13 @@ impl Registry {
         self.generators.iter().filter(|g| changed.iter().any(|p| g.marks(p))).collect()
     }
 
-    /// The ids of the golden entries a change makes due: those the hand paths mark and those in `graph_due` (what the model's `reads`
-    /// reach), in registry order.
-    pub fn golden_due(&self, changed: &[String], graph_due: &BTreeSet<String>) -> Vec<String> {
+    /// The ids of the generators the pre-push `goldens` row runs for a change (decision 228): every entry with an automatic check that the
+    /// hand paths mark or that is in `graph_due` (what the model's `reads` reach), in registry order. A `manual` entry has no check to run
+    /// (`gen check` names it by itself), so it is left out. Lockfiles, notices and goldens alike: the generators a change touches, only those.
+    pub fn row_due(&self, changed: &[String], graph_due: &BTreeSet<String>) -> Vec<String> {
         self.generators
             .iter()
-            .filter(|g| g.golden && (graph_due.contains(&g.id) || changed.iter().any(|p| g.marks(p))))
+            .filter(|g| g.manual.is_none() && (graph_due.contains(&g.id) || changed.iter().any(|p| g.marks(p))))
             .map(|g| g.id.clone())
             .collect()
     }

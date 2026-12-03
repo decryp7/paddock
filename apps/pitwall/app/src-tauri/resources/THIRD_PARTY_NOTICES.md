@@ -353,7 +353,7 @@ Licence expressions (packages):
 - phf_generator 0.13.1 — MIT [MIT-220]
 - phf_macros 0.13.1 — MIT [MIT-220]
 - phf_shared 0.13.1 — MIT [MIT-220]
-- pin-project-lite 0.2.17 — Apache-2.0 OR MIT [MIT-49]
+- pin-project-lite 0.2.19 — Apache-2.0 OR MIT [MIT-49]
 - piper 0.2.5 — MIT OR Apache-2.0 [MIT-49]
 - plist 1.10.3 — MIT [MIT-95]
 - png 0.18.1 — MIT OR Apache-2.0 [MIT-131]
@@ -5437,7 +5437,7 @@ Used by (80):
   dtoa 1.0.11, dyn-clone 1.0.20, endi 1.1.1, erased-serde 0.4.10, event-listener 5.4.2,
   event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.6.1, hermit-abi 0.5.3, itoa 1.0.18,
   lazy_static 1.5.1, linux-raw-sys 0.12.1, num_enum 0.7.6, num_enum_derive 0.7.6, once_cell 1.21.4,
-  ordered-stream 0.2.0, parking 2.2.1, pin-project-lite 0.2.17, piper 0.2.5, polling 3.11.0,
+  ordered-stream 0.2.0, parking 2.2.1, pin-project-lite 0.2.19, piper 0.2.5, polling 3.11.0,
   portable-atomic 1.15.0, portable-atomic-util 0.2.8, proc-macro-crate 1.3.1,
   proc-macro-crate 2.0.2, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47,
   rustc-hash 2.1.3, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.229,

@@ -25,9 +25,15 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// The `cargo deny` arguments of this scope.
+    /// The `cargo deny` arguments of this scope. A push is a branch run: a yanked crate is a warning, as in CI's branch, trial and
+    /// train runs (`crate::deny_policy`, user decision 227); the nightly and the tag runs keep it an error.
     pub fn args(&self) -> Vec<String> {
         let mut a: Vec<String> = ["deny", "--workspace", "check"].iter().map(|s| s.to_string()).collect();
+        a.extend(
+            crate::deny_policy::flags(crate::deny_policy::RunKind::Branch)
+                .iter()
+                .map(|s| s.to_string()),
+        );
         if matches!(self, Scope::WithoutAdvisories { .. }) {
             a.extend(["licenses", "bans", "sources"].iter().map(|s| s.to_string()));
         }
@@ -100,7 +106,7 @@ mod tests {
     fn the_scope_is_decided_by_the_change_and_names_its_reason() {
         let ws = "apps/pitwall";
         let skip = scope(&change(&["apps/pitwall/src/a.rs", "apps/dyno/Cargo.lock"], Some("b")), ws);
-        assert_eq!(skip.args().join(" "), "deny --workspace check licenses bans sources");
+        assert_eq!(skip.args().join(" "), "deny --workspace check --warn yanked licenses bans sources");
         assert!(skip.notice(ws).unwrap().contains("nightly"));
         for f in [
             "apps/pitwall/app/src-tauri/Cargo.lock",
@@ -110,7 +116,7 @@ mod tests {
             "apps/pitwall/app/.cargo/config.toml",
         ] {
             let all = scope(&change(&[f], Some("b")), ws);
-            assert_eq!(all.args().join(" "), "deny --workspace check", "{f}");
+            assert_eq!(all.args().join(" "), "deny --workspace check --warn yanked", "{f}");
             assert!(all.notice(ws).is_none(), "{f}");
         }
         // Positive control: no base, no skip.
