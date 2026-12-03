@@ -120,7 +120,7 @@ describe('buildOption', () => {
   });
 });
 
-@Component({ selector: 'debrief-host', imports: [EChart], template: `<debrief-echart [options]="opts()" (brushed)="got = $event" />` })
+@Component({ selector: 'debrief-host', imports: [EChart], template: `<debrief-echart label="Test chart" [options]="opts()" (brushed)="got = $event" />` })
 class Host {
   readonly opts = signal<EChartsCoreOption>({ series: [] });
   got: [number, number] | null = null;
@@ -130,6 +130,8 @@ describe('EChart', () => {
   beforeEach(() => (charts.instances.length = 0));
 
   it('initialises, updates, reports brushes and disposes', async () => {
+    // jsdom has no layout: a box with a size, so the chart follows it (pd-chart does not resize to a box with none).
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 300, height: 100 } as DOMRect);
     const fixture = TestBed.createComponent(Host);
     await settle(fixture);
     const c = at(charts.instances, 0);
@@ -186,7 +188,7 @@ describe('EChart', () => {
   });
 });
 
-@Component({ selector: 'debrief-menu-host', imports: [EChart], template: `<debrief-echart [options]="{ series: [] }" (pointMenu)="menus.push($event)" />` })
+@Component({ selector: 'debrief-menu-host', imports: [EChart], template: `<debrief-echart label="Test chart" [options]="{ series: [] }" (pointMenu)="menus.push($event)" />` })
 class MenuHost {
   readonly menus: ChartPointMenu[] = [];
 }
@@ -231,6 +233,17 @@ describe('ChartCard', () => {
     expect(text(fixture)).toContain('avg(cpu) (%) · per 1 min · split by MachineName, ProcessId');
     expect(charts.instances).toHaveLength(1);
     expect(text(fixture)).toContain('Fatal');
+  });
+
+  it('re-themes the one chart on a theme switch: it is not disposed and no new canvas is created', async () => {
+    await render(def({ id: 'cpu', y: 'avg(cpu)' }));
+    expect(charts.instances).toHaveLength(1);
+    document.documentElement.setAttribute('data-theme', 'dark-test');
+    await settle(undefined, 3);
+    document.documentElement.removeAttribute('data-theme');
+    expect(charts.instances).toHaveLength(1);
+    expect(at(charts.instances, 0).dispose).not.toHaveBeenCalled();
+    expect(at(charts.instances, 0).setTheme).toHaveBeenCalled();
   });
 
   it('shows empty and error states', async () => {
@@ -316,12 +329,12 @@ describe('ChartCard time cursor', () => {
     try {
       const backend = tinyBackend();
       const query = vi.spyOn(backend, 'queryChart');
-      const callbacks: (() => void)[] = [];
-      const observed = () => callbacks.forEach((cb) => cb());
+      const callbacks: ((entries: unknown[]) => void)[] = [];
+      const observed = () => callbacks.forEach((cb) => cb([]));
       vi.stubGlobal(
         'ResizeObserver',
         class {
-          constructor(cb: () => void) {
+          constructor(cb: (entries: unknown[]) => void) {
             callbacks.push(cb);
           }
           observe() {}
@@ -433,7 +446,7 @@ describe('MetricsView', () => {
   });
 });
 
-@Component({ selector: 'debrief-merge-host', imports: [EChart], template: `<debrief-echart [options]="opts()" [merge]="merge()" />` })
+@Component({ selector: 'debrief-merge-host', imports: [EChart], template: `<debrief-echart label="Test chart" [options]="opts()" [merge]="merge()" />` })
 class MergeHost {
   readonly opts = signal<EChartsCoreOption>({ series: [] });
   readonly merge = signal(false);

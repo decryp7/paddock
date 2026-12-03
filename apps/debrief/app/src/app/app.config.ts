@@ -53,6 +53,7 @@ import { provideStartupTimings } from './core/startup/startup-timings';
 import { provideRecovery } from './lifecycle/recovery';
 import { provideDebriefStatusItems } from './shell/status/status-items.contributions';
 import { provideDebriefMenus } from './shell/menu/menu.contributions';
+import { provideDebriefEcharts } from './metrics/echarts-init';
 import { provideDebriefThemes } from './theme/themes.contributions';
 import { provideDebriefSharedState } from './popout/shared-state.contributions';
 
@@ -60,6 +61,7 @@ export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
     provideNativeFeel(),
+    provideDebriefEcharts(),
     ...provideDebriefThemes(),
     ...provideDebriefSharedState(),
     provideLogger(),

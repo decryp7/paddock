@@ -298,6 +298,15 @@ describe('MonitorLiveCharts', () => {
     expect((option['series'] as Opt[]).map((s) => s['name'])).toEqual(MOCK_PROCESSES.map((p) => p.key));
   });
 
+  it('gives every chart its own accessible name, never a generic one (WCAG 2.2 AA, 1.1.1)', async () => {
+    const { fixture, start } = await setup();
+    await start();
+    const names = all(fixture, 'pd-chart [role=img]').map((n) => n.getAttribute('aria-label') ?? '');
+    expect(names).toHaveLength(PROCESS_METRICS);
+    expect(names.every((n) => n.trim() !== '' && n !== 'Chart')).toBe(true);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
   it('switches the window, pauses and follows', async () => {
     const { fixture, backend, start, store, workspace } = await setup();
     await start();

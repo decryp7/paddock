@@ -50,7 +50,7 @@ import { LatestRequest } from '../shared/latest-request';
       <div class="msg faint" i18n="@@metrics.chart.empty">No numeric values for {{ def().y }} in the current results.</div>
     } @else if (option(); as o) {
       <div class="plot" [debriefTimeCursor]="range()" [debriefTimeCursorLeft]="grid().left" [debriefTimeCursorRight]="grid().right">
-        <debrief-echart class="chart" [options]="o" [merge]="live.enabled()" (brushed)="brushed($event)" (pointMenu)="pointMenu($event)" />
+        <debrief-echart class="chart" [label]="chartName()" [options]="o" [merge]="live.enabled()" (brushed)="brushed($event)" (pointMenu)="pointMenu($event)" />
         <div
           class="hover-line"
           [debriefTimeCursorLine]="range()"
@@ -105,6 +105,8 @@ export class ChartCard {
   protected readonly loading = signal(false);
   protected readonly error = signal<string | null>(null);
 
+  /** The chart's accessible name: its title and what it measures, so two cards never share one. */
+  protected readonly chartName = computed(() => `${this.def().title}, ${this.subtitle()}`);
   protected readonly addLabel = computed(() => $localize`:@@metrics.chart.addToReport.aria:Add chart ${this.def().title}:title: to report`);
   protected readonly exportLabelPng = computed(() => $localize`:@@metrics.chart.exportPng.aria:Export chart ${this.def().title}:title: as PNG`);
   protected readonly exportLabelSvg = computed(() => $localize`:@@metrics.chart.exportSvg.aria:Export chart ${this.def().title}:title: as SVG`);
