@@ -22,6 +22,15 @@ impl ReachProof {
         if !crate::plan::reached_workspaces(plan).listed {
             return Err("the planner gave no per-workspace package list, so the workspaces the change reaches are unknown".into());
         }
+        // A plan that reaches a project in full and names none of its workspaces says nothing about the reach (`dev` once planned
+        // `packages: {}` beside `crates: true`): no proof, never a skip.
+        let whole = crate::plan::whole_reach_without_workspace(plan);
+        if !whole.is_empty() {
+            return Err(format!(
+                "the plan reaches {} in full but names none of their Cargo workspaces",
+                whole.join(", ")
+            ));
+        }
         Ok(ReachProof(()))
     }
 }
@@ -213,6 +222,22 @@ mod tests {
             ),
             "{row:?}"
         );
+    }
+
+    /// Covers `gates::plan_rows` and `gates::inactive_windows_unreached`, which both ask [`ReachProof::of`]: a plan that reaches a project
+    /// in full and names none of its workspaces (`dev` once planned `packages: {}` beside `crates: true`) names no reach, so it gives no
+    /// proof, the cause names the projects, and the row is not measured, never a skip (ER-33). Positive control: a narrowed project
+    /// (a graph record) and a plan that reaches no project are still sound plans.
+    #[test]
+    fn a_whole_reach_with_no_named_workspace_gives_no_proof() {
+        let broken = json!({"crates": true, "paddockDev": true, "apps": ["x"], "packages": {}});
+        let cause = ReachProof::of(&broken).unwrap_err();
+        assert!(cause.contains("crates, paddock-dev, app:x"), "{cause}");
+        let row = not_reached(&ReachProof::of(&broken), "x".into(), &NotReachedWhat::NoCargoWorkspace);
+        assert!(matches!(row, Planned::NotMeasured { .. }), "{row:?}");
+        let narrowed = json!({"crates": true, "apps": [], "packages": {}, "graph": {"crates": {"targets": []}}});
+        assert!(ReachProof::of(&narrowed).is_ok());
+        assert!(ReachProof::of(&json!({"crates": false, "apps": [], "packages": {}})).is_ok());
     }
 
     /// Every reason has a text and a code, and a skipped row keeps its reason (no bare skip).

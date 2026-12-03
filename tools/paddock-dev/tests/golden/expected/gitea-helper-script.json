@@ -11,7 +11,9 @@
  "paddockDev": false,
  "apps": [],
  "kinds": {},
- "packages": {},
+ "packages": {
+  "crates": []
+ },
  "cargoOnly": [],
  "why": {
   "c99": [

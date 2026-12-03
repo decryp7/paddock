@@ -593,13 +593,23 @@ fn inactive_windows_unreached(plan: &Value, facts: &Facts) -> Vec<Planned> {
         .collect()
 }
 
-/// The workspaces the member gate tests: every Cargo workspace with a changed file of its own (documentation aside), and
-/// `crates` when only `.cargo/` (which every build of it reads) changed. Pure.
+/// The workspaces the member gate tests: every Cargo workspace with a changed file of its own (documentation aside), `crates` when only
+/// `.cargo/` (which every build of it reads) changed, and every workspace the plan reaches in full. Pure.
 pub fn touched_workspaces(plan: &Value, change: &Change) -> BTreeSet<String> {
     let code: Vec<String> = change.files.iter().filter(|f| !docs_only(f)).cloned().collect();
     let mut out = own_workspaces(plan, &code);
     if workspaces(plan).iter().any(|w| w == "crates") && code.iter().any(|f| f.starts_with(".cargo/")) {
         out.insert("crates".into());
+    }
+    // A workspace the plan reaches in full (`Members::All`: a file outside it, such as `dev` or a register under `docs/`, that its tests
+    // read; the packages of one reached through Cargo alone are named) is tested whole, as CI runs it (ER-33, ER-8).
+    if !code.is_empty() {
+        let reach = crate::plan::reached_workspaces(plan);
+        out.extend(
+            workspaces(plan)
+                .into_iter()
+                .filter(|w| reach.members(w) == Some(crate::plan::Members::All)),
+        );
     }
     out
 }

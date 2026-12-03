@@ -23,6 +23,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// The most pages of the run list read (50 runs a page); a window that needs more is reported incomplete.
 pub const MAX_PAGES: u32 = 60;
 
+/// The most job lists read to find plan-only runs among the successful runs that are otherwise not read (one list a run, newest first; the
+/// server has no list of one workflow's jobs over many runs). The runs past it stay in the count and the report names them.
+pub const MAX_SUCCESS_JOB_LISTS: usize = 150;
+
 /// How a test got on the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -105,7 +109,7 @@ pub struct Report {
     pub since: String,
     /// The last day of the window.
     pub until: String,
-    /// The finished runs of the app in the window.
+    /// The finished runs of the app in the window, without the plan-only ones ([`Report::plan_only`]).
     pub runs: usize,
     /// Failed job logs read.
     pub logs_read: usize,
@@ -117,6 +121,8 @@ pub struct Report {
     pub never_ran: usize,
     /// Cancelled runs of the app's own workflows, whose jobs are not read.
     pub cancelled_not_read: usize,
+    /// Successful runs left out of `runs` because every job past `plan` was skipped: they say nothing about a test.
+    pub plan_only: usize,
     /// Where the app's settings were read from.
     pub config_source: String,
     /// What could not be measured, job by job.
@@ -164,6 +170,14 @@ fn is_failed(o: &JobOutcome) -> bool {
         JobOutcome::Failed | JobOutcome::Cancelled | JobOutcome::Unfinished | JobOutcome::Unknown(_) => true,
         JobOutcome::Passed | JobOutcome::Skipped => false,
     }
+}
+
+/// Whether a run's jobs show a plan-only run (decision 198): the `plan` job passed and every other job was skipped, so no test ran.
+/// Gitea marks such a run success (a skipped job does not fail it). A run with no `plan` job, a failed one or any job that ran is not.
+fn plan_only(jobs: &[TimedJob]) -> bool {
+    let is_plan = |j: &TimedJob| j.name == "plan";
+    jobs.iter().any(|j| is_plan(j) && j.outcome == JobOutcome::Passed)
+        && jobs.iter().filter(|j| !is_plan(j)).all(|j| j.outcome == JobOutcome::Skipped)
 }
 
 fn own_workflow(app: &str, file: &str) -> bool {
@@ -274,6 +288,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         non_test_failures: 0,
         never_ran: 0,
         cancelled_not_read: 0,
+        plan_only: 0,
         config_source: req.config_source.clone(),
         not_measured: Vec::new(),
         gaps: req.preconditions.clone(),
@@ -298,18 +313,43 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         }
     }
     let mut never_ran_jobs: BTreeSet<(u64, u64)> = BTreeSet::new();
+    let (mut job_lists, mut unchecked_success) = (0_usize, 0_usize);
     for run in finished {
         let own = own_workflow(app, run.workflow());
         let last = run.run_attempt;
         if own && run.conclusion == "success" && last == 1 {
-            report.runs += 1; // nothing failed, nothing to read
+            // Nothing failed, so there is no log to read; only whether anything ran past the plan is unknown. One job list a run, up to the
+            // budget; the runs past it are counted and named, never treated as checked.
+            if job_lists < MAX_SUCCESS_JOB_LISTS {
+                job_lists += 1;
+                // per-item: the server has no jobs-of-many-runs call; one list per successful run, at most MAX_SUCCESS_JOB_LISTS a window
+                match client.attempt_jobs(run.id, None) {
+                    Ok(Some(jobs)) if plan_only(&jobs) => {
+                        report.plan_only += 1;
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(e) => report.not_measured.push(NotMeasured {
+                        run: run.id,
+                        job: "(the job list of a successful run)".into(),
+                        why: format!("whether it ran anything past the plan could not be read: {e}"),
+                    }),
+                }
+            } else {
+                unchecked_success += 1;
+            }
+            report.runs += 1;
             continue;
         }
         let mut attempts: Vec<Vec<TimedJob>> = Vec::new();
         let mut unread = false;
+        let mut plan_only_run = false;
         for n in 1..=last {
             match client.attempt_jobs(run.id, (n < last).then_some(n)) {
-                Ok(Some(jobs)) => attempts.push(jobs.into_iter().filter(|j| own || app_job(app, &j.name)).collect()),
+                Ok(Some(jobs)) => {
+                    plan_only_run = n == last && run.conclusion == "success" && plan_only(&jobs);
+                    attempts.push(jobs.into_iter().filter(|j| own || app_job(app, &j.name)).collect())
+                }
                 Ok(None) => {
                     unread = true;
                     attempts.push(Vec::new());
@@ -332,6 +372,10 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         }
         if attempts.iter().all(Vec::is_empty) && !unread {
             continue; // a shared workflow's run with no job of this app
+        }
+        if plan_only_run {
+            report.plan_only += 1;
+            continue;
         }
         report.runs += 1;
         for (k, mine) in attempts.iter().enumerate() {
@@ -423,6 +467,11 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
                 }
             }
         }
+    }
+    if unchecked_success > 0 {
+        report.gaps.push(format!(
+            "{unchecked_success} successful run(s) not checked for plan-only (the budget is {MAX_SUCCESS_JOB_LISTS} job lists a window), so they stay in the run count"
+        ));
     }
     if report.never_ran > 0 {
         report.gaps.push(format!(
@@ -967,5 +1016,80 @@ mod tests {
                 .unwrap_err()
                 .contains("no run of a commit starting with deadbeef")
         );
+    }
+
+    /// Decision 198: a run whose jobs past `plan` were all skipped (Gitea marks it success) says nothing about a test, so it is not in the
+    /// denominator of any test's rate. Its job list is the only evidence, read for the runs that would otherwise not be read at all.
+    #[test]
+    fn a_plan_only_run_says_nothing_about_a_test_and_is_not_counted() {
+        let before = measure(&mut scenario());
+        let mut f = scenario();
+        let mut runs = f.take_runs();
+        runs.push(run(120, "dyno-release.yml", "success", "ppp", "2026-11-09T11:00:00+08:00"));
+        runs.push(run(121, "ci.yml", "success", "qqq", "2026-11-09T12:00:00+08:00"));
+        f.set_runs(runs);
+        // the app's own workflow: only the plan ran; the shared one: the app's jobs were skipped
+        f.json(
+            &jobs_url(120),
+            jobs(&[
+                (1201, "plan", "success"),
+                (1202, "test (macos)", "skipped"),
+                (1203, "bundle", "skipped"),
+            ]),
+        );
+        f.json(
+            &jobs_url(121),
+            jobs(&[(1211, "plan", "success"), (1212, "app dyno (ubuntu-latest)", "skipped")]),
+        );
+        let r = measure(&mut f);
+        assert_eq!(r.plan_only, 2, "{:?}", r.gaps);
+        assert_eq!(r.runs, before.runs, "the two plan-only runs are not runs of the app");
+        assert_eq!(row(&r, ONCE).runs, before.runs);
+        // a run whose plan job failed, or whose later jobs ran, is still a run
+        let mut g = scenario();
+        let mut runs = g.take_runs();
+        runs.push(run(122, "dyno-release.yml", "success", "rrr", "2026-11-09T11:00:00+08:00"));
+        g.set_runs(runs);
+        g.json(
+            &jobs_url(122),
+            jobs(&[(1221, "plan", "success"), (1222, "test (macos)", "success")]),
+        );
+        let r = measure(&mut g);
+        assert_eq!((r.plan_only, r.runs), (0, before.runs + 1));
+    }
+
+    /// Rule 85: the job lists read to find plan-only runs are bounded by a budget however long the window is, and the runs past it are named
+    /// as not checked (they stay in the count), never counted as checked.
+    #[test]
+    fn the_job_lists_read_for_plan_only_runs_stay_within_the_budget() {
+        let n = MAX_SUCCESS_JOB_LISTS + 40;
+        let mut f = Fake::default();
+        let ids: Vec<u64> = (0..n as u64).map(|i| 5000 - i).collect();
+        for (page, chunk) in ids.chunks(50).enumerate() {
+            let runs: Vec<Value> = chunk
+                .iter()
+                .map(|id| run(*id, "dyno-release.yml", "success", &format!("s{id}"), "2026-11-09T10:00:00+08:00"))
+                .collect();
+            f.json(
+                &format!("{API}/runs?limit=50&page={}", page + 1),
+                json!({"total_count": n, "workflow_runs": runs}),
+            );
+        }
+        for id in &ids {
+            f.json(
+                &jobs_url(*id),
+                jobs(&[(id * 10, "plan", "success"), (id * 10 + 1, "test (macos)", "success")]),
+            );
+        }
+        let r = measure(&mut f);
+        let lists = f.requested().iter().filter(|u| u.contains("/jobs?")).count();
+        assert_eq!(lists, MAX_SUCCESS_JOB_LISTS, "one job list per run up to the budget, none after");
+        assert_eq!(r.runs, n, "a run not checked stays in the count");
+        assert!(
+            r.gaps.iter().any(|g| g.contains("40 successful run(s) not checked for plan-only")),
+            "{:?}",
+            r.gaps
+        );
+        assert!(!r.complete());
     }
 }

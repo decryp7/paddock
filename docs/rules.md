@@ -623,3 +623,15 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     (user decision 197, 2026-12-01; ER-8, ER-33, ER-52). A skipped or not-measured row is not a pass. *Why:* a train's trial finds a platform-only failure
     too late to pull the member cheaply.
     Status: in force.
+
+## State that only its owner's clean exit removes (user decision 194, 2026-12-01)
+105. **A free lock or a dead pid proves that the holder is gone. It does not prove that the state is disposable**, and the
+question belongs to whoever knows what else wants the state (user decision 194, 2026-12-01; ADR NEW-owned-records; ER-21, ER-33, ER-51).
+So: (1) one process class sweeps, with a keep set that covers every instance; (2) mutual exclusion is a kernel lock on a file outside
+anything swept; (3) when a pid is alive, a sweep keeps, whatever the start time says; (4) a lock is taken settled (five checks, as
+`InstanceLock::claim`), a sweep takes one look or none, and a lock file is private to its account or not used; (5) an identity that crosses
+machines names the boot and the pid namespace, or it is judged by age only. C187 (report-only, review 2026-12-16) flags, in one function, a
+`remove_dir_all`, `remove_file` or `safe_remove` beside a judgement of a bare pid or a recorded start that is not `== Gone`, and
+`create_new(true)` on a name ending `.lock` or `.take`; a removal in the branch of an `if` that tests an age and no process is accepted (user, 2026-12-02, in chat, decision 217); a judgement made in another function is its documented blind spot. *Why:* eleven
+reproduced losses with one shape (docs/lessons.md, "State that only its owner's clean exit removes"): a sweep or a takeover removed what a
+live process still used, because the owner looked gone.
