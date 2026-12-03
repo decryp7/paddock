@@ -1,3 +1,4 @@
+import { legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
 import type { JobDay } from '../../core/api.types';
 import type { ChartTokens } from '../../core/theme.service';
 import { diskOption, durationOption, escapeHtml, jobsPerDayOption, loadOption, queueOption, sumJobDays, tooltipHtml } from './chart-options';
@@ -269,5 +270,16 @@ describe('jobsPerDayOption empty days', () => {
     expect(values('Succeeded')).toEqual([3, null, 4]);
     expect(values('Failed')).toEqual([null, 2, null]);
     expect(values('Outcome unknown')).toEqual([null, null, 1]);
+  });
+});
+
+describe('jobsPerDayOption legend keys', () => {
+  it('every legend swatch repeats its bar: fill, border and decal (the hatch of Failed, the outline of the hollow unknown)', () => {
+    const o = jobsPerDayOption([day(1, { success: 5, failure: 2, cancelled: 1, unknown: 1 })], t, false) as Opt;
+    for (const name of ['Succeeded', 'Failed', 'Cancelled', 'Outcome unknown']) {
+      expect(legendKeyStyle(o, name), name).toEqual(seriesMarkStyle(o, name));
+    }
+    expect(legendKeyStyle(o, 'Failed').decal).toBeDefined();
+    expect(legendKeyStyle(o, 'Outcome unknown')).toMatchObject({ color: t.surface, borderColor: t.neutralBar });
   });
 });
