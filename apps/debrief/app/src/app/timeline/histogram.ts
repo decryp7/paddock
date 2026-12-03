@@ -16,13 +16,17 @@ export const HIST_STACK: readonly Level[] = ['Fatal', 'Error', 'Warning', 'Infor
 const MIN_SEGMENT: Partial<Record<Level, number>> = { Fatal: 3, Error: 3, Warning: 2 };
 /** Bar width as a share of the bucket; the rest is the gap between bars. */
 const BAR = 0.76;
+/** A quiet level's box outline is drawn only on bars this wide on screen (px); a thinner bar would be all outline and lose its pale fill. */
+export const MIN_BOX_OUTLINE_PX = 6;
 
 export interface HistPath {
   level: Level;
   d: string;
   color: string;
-  /** The 1 px outline of a quiet level (see `OUTLINED_LEVELS`), or null. */
+  /** The 1 px box outline of a quiet level (see `OUTLINED_LEVELS`) on bars wide enough for it, or null. */
   outline: string | null;
+  /** Dense bars: one path of 1 px top-edge segments in the outline colour (the stack-top line that carries the 3:1), or ''. */
+  edge: string;
 }
 
 export interface Histogram {
@@ -31,12 +35,18 @@ export interface Histogram {
   max: number;
 }
 
-/** The histogram of `buckets` (`[bucket][level index in LEVELS order]`). */
-export function histogramPaths(buckets: readonly (readonly number[])[]): Histogram {
+/**
+ * The histogram of `buckets` (`[bucket][level index in LEVELS order]`). `plotPx` is the drawn width: where a bar is under
+ * {@link MIN_BOX_OUTLINE_PX} wide, a quiet level gets one top-edge line instead of a box outline, so its pale fill stays visible.
+ */
+export function histogramPaths(buckets: readonly (readonly number[])[], plotPx = 800): Histogram {
+  const barPx = (plotPx / Math.max(1, buckets.length)) * BAR;
+  const boxed = barPx >= MIN_BOX_OUTLINE_PX;
   let max = 0;
   for (const b of buckets) max = Math.max(max, b.reduce((a, c) => a + c, 0));
   const scale = (HIST_VB - TOP_PAD) / Math.max(1, max);
   const parts = new Map<Level, string[]>(HIST_STACK.map((l) => [l, []]));
+  const edges = new Map<Level, string[]>(HIST_STACK.map((l) => [l, []]));
   const x0 = (1 - BAR) / 2;
   buckets.forEach((b, x) => {
     let y = HIST_VB;
@@ -47,8 +57,9 @@ export function histogramPaths(buckets: readonly (readonly number[])[]): Histogr
       if (h <= 0) continue;
       y -= h;
       parts.get(level)?.push(`M${(x + x0).toFixed(2)} ${y.toFixed(2)}h${BAR}v${h.toFixed(2)}h-${BAR}z`);
+      edges.get(level)?.push(`M${(x + x0).toFixed(2)} ${y.toFixed(2)}h${BAR}`);
     }
   });
-  const paths = HIST_STACK.map((level) => ({ level, d: parts.get(level)?.join('') ?? '', color: HIST_VARS[level], outline: OUTLINED_LEVELS.has(level) ? OTHER_VAR : null })).filter((p) => p.d);
+  const paths = HIST_STACK.map((level) => ({ level, d: parts.get(level)?.join('') ?? '', color: HIST_VARS[level], outline: boxed && OUTLINED_LEVELS.has(level) ? OTHER_VAR : null, edge: !boxed && OUTLINED_LEVELS.has(level) ? (edges.get(level)?.join('') ?? '') : '' })).filter((p) => p.d);
   return { paths, max };
 }

@@ -1,6 +1,7 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, inject, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, output, signal } from '@angular/core';
 import { PdChart, type PdChartInstance } from '@decryp7/paddock-ui/chart';
 import type { ECharts, EChartsCoreOption } from 'echarts/core';
+import { applyLevelOutlines } from './level-outline';
 import { spreadLabels } from './label-spread';
 
 interface BrushEndEvent {
@@ -53,7 +54,7 @@ export function pointOf(value: unknown): { at: number; value: number | null } | 
   template: `<pd-chart
     [showTitle]="false"
     [height]="null"
-    [option]="options()"
+    [option]="chartOption()"
     [label]="label()"
     [merge]="merge()"
     (chartReady)="attach($event)"
@@ -87,7 +88,22 @@ export class EChart {
   /** The offsets last applied to the end labels; a re-render that computes the same ones is left alone (no loop). */
   private labelSig = '';
 
+  /** The drawn width of the chart (px), which decides how a quiet level is outlined (a box on wide bars, a top line on thin ones). */
+  private readonly width = signal(800);
+  /** `options` with the quiet levels' outline flag turned into what is drawn at this width. */
+  protected readonly chartOption = computed(() => applyLevelOutlines(this.options(), this.width()));
+
   constructor() {
+    const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver((entries) => {
+        const w = Math.round(entries[0]?.contentRect.width ?? 0);
+        // Whole 25 px steps: the outline only changes at a bar-width threshold, not on every pixel of a resize.
+        if (w > 0) this.width.set(Math.round(w / 25) * 25);
+      });
+      ro.observe(host);
+      inject(DestroyRef).onDestroy(() => ro.disconnect());
+    }
     inject(DestroyRef).onDestroy(() => {
       clearTimeout(this.spreadTimer);
       this.chart = null;
@@ -145,7 +161,7 @@ export class EChart {
 
   /** `pd-chart` drew the option (or took a new theme): arm brushing again and forget the label layout of the previous draw. */
   protected drawn(): void {
-    this.lastOptions = this.options();
+    this.lastOptions = this.chartOption();
     this.lastMerge = this.merge();
     this.labelSig = '';
     this.arm();

@@ -1,4 +1,4 @@
-import { HIST_STACK, HIST_VB, histogramPaths } from './histogram';
+import { HIST_STACK, HIST_VB, histogramPaths, MIN_BOX_OUTLINE_PX } from './histogram';
 
 /** [Verbose, Debug, Information, Warning, Error, Fatal] */
 const b = (info: number, warn = 0, error = 0, fatal = 0): number[] => [0, 0, info, warn, error, fatal];
@@ -43,5 +43,42 @@ describe('histogramPaths', () => {
     expect(histogramPaths([])).toEqual({ paths: [], max: 0 });
     expect(histogramPaths([b(0)]).paths).toEqual([]);
     expect(HIST_STACK[0]).toBe('Fatal');
+  });
+});
+
+describe('histogram outlines at the drawn bar width', () => {
+  const buckets = Array.from({ length: 300 }, (_, i) => b(5 + (i % 7), i % 11 === 0 ? 2 : 0));
+
+  it('draws no box stroke on dense bars (about 3 px at 1000 px for 300 buckets) and one top-edge line per quiet level instead', () => {
+    const { paths } = histogramPaths(buckets, 1000);
+    expect((1000 / 300) * 0.76).toBeLessThan(MIN_BOX_OUTLINE_PX);
+    const info = paths.find((p) => p.level === 'Information')!;
+    expect(info.outline, 'a box stroke would cover a 3 px fill').toBeNull();
+    // One 1 px segment per bar, each as wide as its bar, on the bar's top edge.
+    const tops = [...info.edge.matchAll(/M([\d.]+) ([\d.]+)h([\d.]+)/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), w: Number(m[3]) }));
+    const barTops = bars(info.d);
+    expect(tops).toHaveLength(barTops.length);
+    expect(tops.map((t) => t.y)).toEqual(barTops.map((t) => t.y));
+    expect(tops.map((t) => t.x)).toEqual(barTops.map((t) => t.x));
+    // The severe levels need neither.
+    for (const level of ['Warning', 'Error'] as const) {
+      const p = paths.find((x) => x.level === level);
+      if (p) expect([p.outline, p.edge]).toEqual([null, '']);
+    }
+  });
+
+  it('draws the box outline and no edge line on wide bars (6 px or more)', () => {
+    const { paths } = histogramPaths(buckets.slice(0, 40), 1000);
+    expect((1000 / 40) * 0.76).toBeGreaterThanOrEqual(MIN_BOX_OUTLINE_PX);
+    const info = paths.find((p) => p.level === 'Information')!;
+    expect(info.outline).toBe('var(--s-other)');
+    expect(info.edge).toBe('');
+  });
+
+  it('switches at the threshold: the same buckets are boxed when the plot is wide enough and edged when it is narrow', () => {
+    const wide = histogramPaths(buckets, 300 * (MIN_BOX_OUTLINE_PX / 0.76) + 1).paths.find((p) => p.level === 'Information')!;
+    const narrow = histogramPaths(buckets, 300 * (MIN_BOX_OUTLINE_PX / 0.76) - 5).paths.find((p) => p.level === 'Information')!;
+    expect([wide.outline !== null, wide.edge === '']).toEqual([true, true]);
+    expect([narrow.outline === null, narrow.edge !== '']).toEqual([true, true]);
   });
 });

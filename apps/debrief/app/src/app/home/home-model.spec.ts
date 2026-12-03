@@ -106,12 +106,12 @@ describe('historyOption', () => {
     expect(bars[0]?.data[0]).toEqual([1500, null]);
   });
 
-  it('outlines the quiet levels (Information) at 1 px in the neutral colour and leaves Error and Warning plain', () => {
-    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { name: string; type: string; itemStyle?: { borderColor?: string; borderWidth?: number } }[] };
-    const style = (name: string) => option.series.find((x) => x.name === name)?.itemStyle;
-    expect(style('L:Information')).toMatchObject({ borderColor: TOKENS.other, borderWidth: 1 });
-    expect(style('L:Warning')?.borderColor).toBeUndefined();
-    expect(style('L:Error')?.borderColor).toBeUndefined();
+  it('flags the quiet levels (Information) for an outline in the neutral colour and leaves Error and Warning plain', () => {
+    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { name: string; type: string; debriefOutline?: string }[] };
+    const flag = (name: string) => option.series.find((x) => x.name === name)?.debriefOutline;
+    expect(flag('L:Information')).toBe(TOKENS.other);
+    expect(flag('L:Warning')).toBeUndefined();
+    expect(flag('L:Error')).toBeUndefined();
   });
 
   it('has nothing to draw without timestamps or events', () => {
