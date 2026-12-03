@@ -471,6 +471,7 @@ const SHARED_MARKS = ['--pd-chart-neutral-bar', '--pd-chart-neutral-bar-alt', '-
 const CHART_SURFACES = ['--pd-surface-1', '--pd-surface-2'];
 const MIN_LABEL_CONTRAST = 4.5;
 const MIN_PAIR_GAP = 1.3;
+const MIN_CVD_DELTA_E = 20;
 
 /** What an app declares about its chart marks, measured together on every one of its surfaces. */
 interface AppMarks {
@@ -481,7 +482,9 @@ interface AppMarks {
   /** Marks that carry label text: the ink the app picks for each must be 4.5:1 on it. */
   labelled?: { marks: string[]; ink: (fill: string) => string };
   /** Marks that touch (stacked, or side by side): a luminance gap of 1.3:1 or more, or a different encoding (a hatch, an outline) named in `encoded`. */
-  pairs: { a: string; b: string; encoded?: string }[];
+  pairs: { a: string; b: string; encoded?: string; encodedIn?: string[] }[];
+  /** Marks that sit next to each other in order and must stay apart for every colour-vision deficiency: delta-E 2000 of 20 or more. */
+  cvdPairs?: { a: string; b: string }[];
   /** Marks that must recede: `quiet` has at most `loud`'s contrast on the surface divided by 1.3 (Information stays well below Warning). */
   hierarchy?: { quiet: string; loud: string }[];
 }
@@ -545,12 +548,16 @@ const APPS: AppSurfaces[] = [
         { a: '--lvl-warn', b: '--hist-info' },
         { a: '--hist-info', b: '--lvl-debug' },
         { a: '--lvl-debug', b: '--lvl-verbose' },
-        { a: '--s1', b: '--s-other' },
-        { a: '--s2', b: '--s-other' },
-        { a: '--s3', b: '--s-other' },
-        { a: '--s4', b: '--s-other' },
+        // Other is outlined in the text colour (a named encoding): in the high contrast dark theme the series luminances leave no
+        // neutral 1.3:1 from all four and 4.6:1 on every surface, so the gap is waived there only (the colour-vision check below is not).
+        { a: '--s1', b: '--s-other', encoded: 'the outline on Other', encodedIn: ['contrast dark'] },
+        { a: '--s2', b: '--s-other', encoded: 'the outline on Other', encodedIn: ['contrast dark'] },
+        { a: '--s3', b: '--s-other', encoded: 'the outline on Other', encodedIn: ['contrast dark'] },
+        { a: '--s4', b: '--s-other', encoded: 'the outline on Other', encodedIn: ['contrast dark'] },
       ],
       hierarchy: [{ quiet: '--hist-info', loud: '--lvl-warn' }],
+      // Other follows the last named series (series 4 when four are shown): the two stay apart under every deficiency.
+      cvdPairs: [{ a: '--s4', b: '--s-other' }],
     },
   },
 ];
@@ -603,14 +610,28 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
     expect(failing).toEqual([]);
   });
 
-  it.each(appDef.cases())(`$name: marks that touch differ by ${MIN_PAIR_GAP}:1 in luminance, or by a named encoding`, ({ scheme, tokens }) => {
+  it.each(appDef.cases())(`$name: marks that touch differ by ${MIN_PAIR_GAP}:1 in luminance, or by a named encoding`, ({ name, scheme, tokens }) => {
     const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
     const failing: string[] = [];
-    for (const { a, b, encoded } of chart.pairs) {
+    for (const { a, b, encoded, encodedIn } of chart.pairs) {
       const [x, y] = [get(a), get(b)];
       if (!x || !y) continue;
       const r = contrast(parseColor(x), parseColor(y));
-      if (r < MIN_PAIR_GAP && !encoded) failing.push(`${a} ${x} against ${b} ${y}: ${r.toFixed(2)}`);
+      const waived = encoded !== undefined && (encodedIn === undefined || encodedIn.includes(name));
+      if (r < MIN_PAIR_GAP && !waived) failing.push(`${a} ${x} against ${b} ${y}: ${r.toFixed(2)}`);
+    }
+    expect(failing).toEqual([]);
+  });
+
+  it.each(appDef.cases())(`$name: neighbours stay ${MIN_CVD_DELTA_E} delta-E apart under every colour-vision deficiency`, ({ scheme, tokens }) => {
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
+    const failing: string[] = [];
+    for (const { a, b } of chart.cvdPairs ?? []) {
+      const [x, y] = [get(a), get(b)];
+      if (!x || !y) continue;
+      const [cx, cy] = [parseColor(x), parseColor(y)];
+      const worst = Math.min(deltaE2000(cx, cy), ...(['deuteranopia', 'protanopia', 'tritanopia'] as Cvd[]).map((k) => deltaE2000(simulate(cx, k), simulate(cy, k))));
+      if (worst < MIN_CVD_DELTA_E) failing.push(`${a} ${x} against ${b} ${y}: delta-E ${worst.toFixed(1)}`);
     }
     expect(failing).toEqual([]);
   });
