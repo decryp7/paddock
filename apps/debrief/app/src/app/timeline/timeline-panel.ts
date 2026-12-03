@@ -31,6 +31,7 @@ import { TimelineInstanceStore } from './timeline-instance.store';
 import { MainTimelineSource, TIMELINE_SOURCE, TimelineSource } from './timeline-source';
 import { LANE_DOTS, SourceColors } from '../sources/source-colors.store';
 import { buildLaneVms, DENSITY_VB, LABEL_W } from './timeline-lane-vm';
+import { OTHER_VAR } from '../shared/colors';
 import { HIST_VB, histogramPaths } from './histogram';
 import { LanesEmpty, MarkerHover, MarkerMenu, TimelineLanes } from './timeline-lanes';
 import { TimelineHeader } from './timeline-header';
@@ -90,6 +91,9 @@ function timelineSource(): TimelineSource {
               <svg class="hist" [attr.viewBox]="histViewBox()" preserveAspectRatio="none" aria-hidden="true">
                 @for (p of hist().paths; track p.level) {
                   <path [attr.d]="p.d" [style.fill]="p.color" [style.stroke]="p.outline" [style.stroke-width.px]="p.outline ? 1 : null" vector-effect="non-scaling-stroke" [attr.data-level]="p.level" />
+                  @if (p.edge) {
+                    <path class="edge" [attr.d]="p.edge" fill="none" [style.stroke]="outlineColor" style="stroke-width: 1px" vector-effect="non-scaling-stroke" [attr.data-edge]="p.level" />
+                  }
                 }
               </svg>
             </div>
@@ -302,7 +306,9 @@ export class TimelinePanel {
   protected readonly densityViewBox = computed(() => `0 0 ${Math.max(1, this.tl()?.histogram.length ?? 1)} ${DENSITY_VB}`);
 
   /** One path per level, the most severe on the baseline, scaled to the busiest bucket. */
-  protected readonly hist = computed(() => histogramPaths(this.tl()?.histogram ?? []));
+  protected readonly hist = computed(() => histogramPaths(this.tl()?.histogram ?? [], this.plotWidth()));
+  /** The stack-top line colour of the quiet levels on dense bars. */
+  protected readonly outlineColor = OTHER_VAR;
   protected readonly histMax = computed(() => formatCount(this.hist().max));
 
   protected readonly fatalLines = computed(() => this.lanes().flatMap((l) => l.markers.filter((m) => m.cluster.kind === 'fatal').map((m) => m.left)));

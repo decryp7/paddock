@@ -30,9 +30,9 @@ export const HIST_VARS: Record<Level, string> = { ...LEVEL_VARS, Information: 'v
  * 1 px outline in the neutral series colour (`--s-other`, 3:1 or more): the hollow technique, so a bar is a mark at 3:1 whatever its fill.
  */
 export const OUTLINED_LEVELS: ReadonlySet<Level> = new Set<Level>(['Verbose', 'Debug', 'Information']);
-/** The outline of a level's bars in `outline` (a colour or `var(--s-other)`), or none for a level that needs none. */
-export function levelOutline(level: Level, outline: string): { borderColor: string; borderWidth: number } | undefined {
-  return OUTLINED_LEVELS.has(level) ? { borderColor: outline, borderWidth: 1 } : undefined;
+/** The outline colour a level's bars carry (`outline` for a quiet level, nothing for another): a flag the chart wrapper turns into a box outline or a stack-top line by bar width. */
+export function levelOutline(level: Level, outline: string): string | undefined {
+  return OUTLINED_LEVELS.has(level) ? outline : undefined;
 }
 
 export const MARKER_VARS: Record<string, string> = {

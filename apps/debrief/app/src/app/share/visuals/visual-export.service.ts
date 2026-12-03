@@ -1,3 +1,4 @@
+import { applyLevelOutlines } from '../../metrics/level-outline';
 import { inject, Injectable, InjectionToken } from '@angular/core';
 import type { ECharts, EChartsCoreOption } from 'echarts/core';
 import { WorkspaceStore } from '../../core/workspace.store';
@@ -167,7 +168,9 @@ export class VisualExportService {
   }
 
   exportChart(option: EChartsCoreOption, title: string, kind: VisualFormat): Promise<string | null> {
-    return this.save(kind, title, () => (kind === 'svg' ? this.chartSvg(option) : this.chartPng(option)));
+    // The quiet levels' outline flag becomes a box or a top line for the export's own width, as on screen.
+    const drawn = applyLevelOutlines(option, CHART_SIZE.width);
+    return this.save(kind, title, () => (kind === 'svg' ? this.chartSvg(drawn) : this.chartPng(drawn)));
   }
 
   exportTimeline(kind: VisualFormat): Promise<string | null> {
