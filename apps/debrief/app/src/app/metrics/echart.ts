@@ -67,7 +67,7 @@ export function pointOf(value: unknown): { at: number; value: number | null } | 
 export class EChart {
   readonly options = input.required<EChartsCoreOption>();
   /** What the chart shows, in words, for assistive technology. */
-  readonly label = input($localize`:@@metrics.echart.label:Chart`);
+  readonly label = input.required<string>();
   /**
    * Merge updates into the existing chart (`notMerge: false`, series replaced by name) instead of rebuilding it:
    * live charts update in place without flicker.

@@ -49,8 +49,8 @@ export function histogramOption(stats: NumericStats, t: ChartTokens): EChartsCor
           <p class="facts mono" i18n="@@analysis.fieldStats.facts">{{ count(s.count) }} events with the field · {{ count(s.missing) }} without · {{ count(s.distinct) }} distinct</p>
           @if (s.numeric; as n) {
             <h3 class="sec first" i18n="@@analysis.fieldStats.distribution">Distribution</h3>
-            <div class="chart" role="img" [attr.aria-label]="histogramLabel(targets.field(), num(n.min), num(n.max))">
-              <debrief-echart [options]="option()!" />
+            <div class="chart">
+              <debrief-echart [label]="histogramLabel(targets.field(), num(n.min), num(n.max))" [options]="option()!" />
             </div>
             <dl class="pcts mono">
               @for (p of percentiles(n); track p[0]) { <div><dt>{{ p[0] }}</dt><dd>{{ num(p[1]) }}</dd></div> }

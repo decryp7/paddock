@@ -120,7 +120,7 @@ describe('buildOption', () => {
   });
 });
 
-@Component({ selector: 'debrief-host', imports: [EChart], template: `<debrief-echart [options]="opts()" (brushed)="got = $event" />` })
+@Component({ selector: 'debrief-host', imports: [EChart], template: `<debrief-echart label="Test chart" [options]="opts()" (brushed)="got = $event" />` })
 class Host {
   readonly opts = signal<EChartsCoreOption>({ series: [] });
   got: [number, number] | null = null;
@@ -188,7 +188,7 @@ describe('EChart', () => {
   });
 });
 
-@Component({ selector: 'debrief-menu-host', imports: [EChart], template: `<debrief-echart [options]="{ series: [] }" (pointMenu)="menus.push($event)" />` })
+@Component({ selector: 'debrief-menu-host', imports: [EChart], template: `<debrief-echart label="Test chart" [options]="{ series: [] }" (pointMenu)="menus.push($event)" />` })
 class MenuHost {
   readonly menus: ChartPointMenu[] = [];
 }
@@ -446,7 +446,7 @@ describe('MetricsView', () => {
   });
 });
 
-@Component({ selector: 'debrief-merge-host', imports: [EChart], template: `<debrief-echart [options]="opts()" [merge]="merge()" />` })
+@Component({ selector: 'debrief-merge-host', imports: [EChart], template: `<debrief-echart label="Test chart" [options]="opts()" [merge]="merge()" />` })
 class MergeHost {
   readonly opts = signal<EChartsCoreOption>({ series: [] });
   readonly merge = signal(false);

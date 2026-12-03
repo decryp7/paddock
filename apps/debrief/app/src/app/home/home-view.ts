@@ -91,7 +91,7 @@ const VISIBLE_ROWS = 6;
             @if (option(); as o) {
               <section class="history" aria-labelledby="home-history">
                 <h3 id="home-history"><span i18n="@@home.view.history">Events over time</span> <span class="faint hint" i18n="@@home.view.historyHint">Click a bar to show that period, or drag across the chart to select a range.</span></h3>
-                <debrief-echart class="chart" data-testid="home-history" [options]="o" (plotClick)="selectBucket($event)" (brushed)="selectRange($event)" />
+                <debrief-echart class="chart" data-testid="home-history" [label]="historyLabel" [options]="o" (plotClick)="selectBucket($event)" (brushed)="selectRange($event)" />
               </section>
             }
           }
@@ -300,6 +300,7 @@ export class HomeView {
     const duration = unbreakable(formatDuration(s.to - s.from));
     return $localize`:@@home.view.span:${from}:from: → ${to}:to: (${duration}:duration:)`;
   });
+  protected readonly historyLabel = $localize`:@@home.view.historyChart:Events over time`;
   protected readonly option = computed(() => {
     const s = this.summary();
     if (!s) return null;
