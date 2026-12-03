@@ -193,8 +193,9 @@ jobs:
 
       - name: Upload criterion report
         if: always()
-        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        uses: ./.gitea/actions/upload-artifact
         with:
+          kind: record
           name: criterion-report
           path: apps/debrief/target/criterion
           if-no-files-found: warn

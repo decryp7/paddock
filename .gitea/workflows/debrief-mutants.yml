@@ -156,8 +156,9 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        uses: ./.gitea/actions/upload-artifact
         with:
+          kind: record
           name: mutants-out
           path: apps/debrief/mutants.out/
           if-no-files-found: ignore

@@ -352,8 +352,9 @@ jobs:
 
       - name: Test report (JUnit)
         if: always()
-        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        uses: ./.gitea/actions/upload-artifact
         with:
+          kind: record
           name: rust-tests-junit
           path: apps/debrief/target/nextest/ci/junit.xml
           if-no-files-found: ignore
@@ -787,8 +788,9 @@ jobs:
 
       - name: Upload Playwright report
         if: failure()
-        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        uses: ./.gitea/actions/upload-artifact
         with:
+          kind: record
           name: playwright-report-${{ matrix.shard }}
           path: apps/debrief/app/playwright-report
           if-no-files-found: ignore
@@ -1025,8 +1027,9 @@ jobs:
       # Screenshots and page sources of failed smoke tests (wdio.conf.ts `afterTest`).
       - name: Smoke test failures
         if: failure()
-        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        uses: ./.gitea/actions/upload-artifact
         with:
+          kind: record
           name: tauri-smoke-${{ runner.os }}
           path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app/e2e-tauri/.artifacts
           if-no-files-found: ignore
@@ -1059,8 +1062,9 @@ jobs:
 
       - name: Start-up timings
         if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/debrief-v')) && !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'Windows'
-        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        uses: ./.gitea/actions/upload-artifact
         with:
+          kind: record
           name: startup-timings-${{ runner.os }}
           path: ${{ runner.temp }}/startup-timings.json
           if-no-files-found: ignore
@@ -1353,8 +1357,9 @@ jobs:
           if [ -n "$stale" ]; then echo "::error::Installers from another version: $stale"; exit 1; fi
 
       # Gitea 28 lists only v4 artifacts: the Gitea fork of the v4 actions (docs/research/2026-11-ci-artifacts-v4.md).
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      - uses: ./.gitea/actions/upload-artifact
         with:
+          kind: essential
           name: debrief-${{ runner.os }}
           path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/dist/*
           if-no-files-found: error

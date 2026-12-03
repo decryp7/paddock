@@ -225,8 +225,9 @@ jobs:
       # artifacts (Gitea 28: routers/api/v1/repo/action.go), so this is the Gitea fork of the v4 action (docs/research/2026-11-ci-artifacts-v4.md). `retention-days` is escape::RETENTION_DAYS (a paddock-dev test ties them). A missing file is a warning: the commit is
       # then `not measured` at night, never clean.
       - name: Save the selection record
-        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        uses: ./.gitea/actions/upload-artifact
         with:
+          kind: record
           name: plan-record
           path: ${{ runner.temp }}/plan-record/record.json
           retention-days: 14
@@ -777,9 +778,10 @@ jobs:
 
       # The traces of failed tests (retain-on-failure, paddockTrace) and each failure's error context: nightly 9103's chart spec failed with
       # only its timeout in the log and nothing kept to show why.
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      - uses: ./.gitea/actions/upload-artifact
         if: failure()
         with:
+          kind: record
           name: e2e-webkit-results
           path: ui/.angular/playwright-results
           if-no-files-found: ignore
@@ -1010,9 +1012,10 @@ jobs:
         env:
           PADDOCK_REQUIRE_TEST_BROWSER: "1"
         run: ./dev ci run crates coverage
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      - uses: ./.gitea/actions/upload-artifact
         if: failure()
         with:
+          kind: record
           name: crates-lcov
           path: crates/lcov.info
           if-no-files-found: ignore
@@ -1254,9 +1257,10 @@ jobs:
           [ -s "$RUNNER_TEMP/nextest-crates.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
           "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache record --workspace crates --shared --filter "$LEG_FILTER" --log "$RUNNER_TEMP/nextest-crates.log"
 
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      - uses: ./.gitea/actions/upload-artifact
         if: failure() && runner.os == 'Windows'
         with:
+          kind: record
           name: chrome-logs-${{ runner.os }}
           path: ${{ runner.temp }}/chrome-logs
           if-no-files-found: ignore
@@ -1451,9 +1455,10 @@ jobs:
           e2e-shard: ${{ matrix.e2e_shard }}
 
       # The failure report of the app's browser tests (paddock.ci.json `e2eArtifacts`, a folder from the repo root); Gitea lists only v4 artifacts, so these are the Gitea fork of the v4 action.
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      - uses: ./.gitea/actions/upload-artifact
         if: failure() && matrix.e2e_artifacts != ''
         with:
+          kind: record
           name: ${{ matrix.app }}-${{ matrix.e2e_leg || 'ui' }}-results-${{ strategy.job-index }}
           path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ matrix.e2e_artifacts }}
           if-no-files-found: ignore

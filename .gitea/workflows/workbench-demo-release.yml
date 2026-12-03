@@ -176,8 +176,9 @@ jobs:
         if: runner.os == 'macOS'
         run: bash scripts/demo/verify-macos.sh workbench-demo
 
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      - uses: ./.gitea/actions/upload-artifact
         with:
+          kind: essential
           name: paddock-workbench-demo-${{ runner.os }}
           path: apps/workbench-demo/dist/*
           if-no-files-found: error

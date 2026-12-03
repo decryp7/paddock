@@ -92,8 +92,12 @@ jobs:
         run: |
           echo "- bench-previous cache: saved: $RESULT" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
+      # A record (user decision 242, 2026-12-03): nothing later reads it, so an artifact service that times out is no failed run. This template
+      # runs in the app's own repository, which has no checkout of Paddock's shared `upload-artifact` action, hence the direct step.
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         if: always()
+        continue-on-error: true
+        timeout-minutes: 5
         with:
           name: bench-results
           path: bench/*.results.json
