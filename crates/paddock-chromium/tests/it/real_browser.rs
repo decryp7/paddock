@@ -523,8 +523,9 @@ fn browser_gone(id: paddock_proc::ProcessId) -> bool {
 fn a_reused_pid_is_not_the_browser_that_ended() {
     let me =
         paddock_proc::ProcessId::of(std::process::id()).expect("this process has a start time");
-    let earlier =
-        paddock_proc::StartTime::from_micros(me.started().as_micros().saturating_sub(5_000_000));
+    let earlier = paddock_proc::StartTime::from_identity_bits(
+        me.started().identity_bits().saturating_sub(5_000_000),
+    );
     let ended_browser = paddock_proc::ProcessId::new(me.pid(), earlier);
     assert!(me.confirmed_running(), "the pid is held (by this test)");
     assert!(

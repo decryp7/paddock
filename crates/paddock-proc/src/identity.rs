@@ -15,19 +15,24 @@ use std::fmt;
 /// boot time `btime` plus the tick, moved with every step); the same process always gives the same value. Compare start times
 /// of one machine only; for a wall-clock question ask [`StartTime::wall_micros`] and compare "started after" with
 /// [`now`], never with a `SystemTime`.
+///
+/// The stored number is reachable only as [`StartTime::identity_bits`] (decision 237, 2026-12-03): it has no accessor called
+/// micros, so a caller cannot read it as a clock time by mistake, and a program that tries does not compile
+/// (`tests/it/start_time_typed.rs`). Equality, ordering and hashing compare the identity; a clock-time question goes through
+/// [`StartTime::wall_micros`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StartTime(u64);
 
 impl StartTime {
-    /// A start time of `micros` microseconds since the Unix epoch (tests and values recorded earlier).
-    pub const fn from_micros(micros: u64) -> StartTime {
-        StartTime(micros)
+    /// A start time from identity bits as [`StartTime::identity_bits`] gave them (a record written earlier, a test value).
+    pub const fn from_identity_bits(bits: u64) -> StartTime {
+        StartTime(bits)
     }
 
-    /// The value as stored: microseconds since the Unix epoch on Windows and macOS, the boot-relative identity value on Linux
-    /// (see [`StartTime`]). Keep it for records and comparing; use [`StartTime::wall_micros`] to show a time or compare
-    /// with a wall clock.
-    pub const fn as_micros(self) -> u64 {
+    /// The identity as stored, for records and comparing, never as a time: microseconds since the Unix epoch on Windows and
+    /// macOS, the boot-relative identity value on Linux (see [`StartTime`]). Use [`StartTime::wall_micros`] to show a time or
+    /// compare with a wall clock.
+    pub const fn identity_bits(self) -> u64 {
         self.0
     }
 
@@ -415,7 +420,7 @@ pub(crate) fn start_time_in(
     hz: u64,
 ) -> Option<StartTime> {
     let stat = std::fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
-    boot_start_micros(salt, parse_stat_start(&stat)?, hz).map(StartTime::from_micros)
+    boot_start_micros(salt, parse_stat_start(&stat)?, hz).map(StartTime::from_identity_bits)
 }
 
 /// Microseconds since the Unix epoch of a Linux start value (a value without the boot flag is already a wall-clock time and
@@ -438,7 +443,7 @@ mod tests {
     use crate::tree::Presence;
 
     const fn at(us: u64) -> StartTime {
-        StartTime::from_micros(us)
+        StartTime::from_identity_bits(us)
     }
 
     #[test]
@@ -499,7 +504,7 @@ mod tests {
         let off = |d: i64| {
             ProcessId::new(
                 me.pid(),
-                at(me.started().as_micros().saturating_add_signed(d)),
+                at(me.started().identity_bits().saturating_add_signed(d)),
             )
         };
         assert!(
@@ -585,7 +590,7 @@ mod tests {
         assert_eq!(holder(id, None), Holder::Gone);
         assert_eq!(holder(id, Some(at(9_000))), Holder::Other(at(9_000)));
         assert_ne!(id, ProcessId::new(4242, at(9_000)));
-        assert_eq!((id.pid(), id.started().as_micros()), (4242, 1_000));
+        assert_eq!((id.pid(), id.started().identity_bits()), (4242, 1_000));
         assert_eq!(id.to_string(), "pid 4242 (started at 1000 µs)");
     }
 
@@ -638,7 +643,7 @@ mod tests {
         assert!(
             !ProcessId::new(
                 me.pid(),
-                StartTime::from_micros(me.started().as_micros() + 1)
+                StartTime::from_identity_bits(me.started().identity_bits() + 1)
             )
             .confirmed_running()
         );
@@ -715,7 +720,7 @@ mod tests {
 
     /// The new start value of the same read, under a boot id.
     fn boot_start(boot_id: &str, ticks: u64) -> StartTime {
-        StartTime::from_micros(boot_start_micros(boot_salt_of(boot_id), ticks, 100).unwrap())
+        StartTime::from_identity_bits(boot_start_micros(boot_salt_of(boot_id), ticks, 100).unwrap())
     }
 
     #[test]
@@ -725,9 +730,12 @@ mod tests {
         let (ticks, hz) = (1_250, 100);
         let before = old_btime_start(1_700_000_000, ticks, hz);
         let after = old_btime_start(1_700_003_600, ticks, hz);
-        let old = ProcessId::new(77, StartTime::from_micros(before));
+        let old = ProcessId::new(77, StartTime::from_identity_bits(before));
         assert_eq!(
-            old.presence_given(Presence::Running, Some(StartTime::from_micros(after))),
+            old.presence_given(
+                Presence::Running,
+                Some(StartTime::from_identity_bits(after))
+            ),
             Presence::Gone,
             "the mechanism of the bug: a start derived from btime names a live process as another one after a clock step"
         );
@@ -806,7 +814,7 @@ mod tests {
 
     #[test]
     fn the_wall_clock_view_follows_a_step_while_the_start_stays() {
-        let start = boot_start("boot-a", 1_250).as_micros();
+        let start = boot_start("boot-a", 1_250).identity_bits();
         // 100 s after boot, the wall clock reads T; after a one-hour step it reads T + 3600 s.
         let t = 1_700_000_000_000_000;
         let wall = wall_from_boot(start, t, 100_000_000);
@@ -860,7 +868,7 @@ mod tests {
         let b = crate::sys::start_time(std::process::id()).expect("this process");
         assert_eq!(a, b);
         assert_eq!(
-            a.as_micros() & BOOT_FLAG,
+            a.identity_bits() & BOOT_FLAG,
             BOOT_FLAG,
             "{a:?} is a boot-relative value"
         );
@@ -875,7 +883,10 @@ mod tests {
             BOOT_FLAG,
             "the salt carries the flag"
         );
-        assert_eq!(crate::identity::now().as_micros() & BOOT_FLAG, BOOT_FLAG);
+        assert_eq!(
+            crate::identity::now().identity_bits() & BOOT_FLAG,
+            BOOT_FLAG
+        );
         assert!(
             a <= crate::identity::now(),
             "this process started before now"

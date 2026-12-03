@@ -482,7 +482,7 @@ mod tests {
         let get = |n: &str| values.iter().find(|v| v.name == n).and_then(|v| v.data.clone());
         let pid = get(OWNER_PID).and_then(|b| Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?)));
         let start = get(OWNER_START).and_then(|b| Some(u64::from_le_bytes(b.get(..8)?.try_into().ok()?)));
-        let owner = pid.zip(start).map(|(p, s)| ProcessId::new(p, StartTime::from_micros(s)));
+        let owner = pid.zip(start).map(|(p, s)| ProcessId::new(p, StartTime::from_identity_bits(s)));
         Some((owner, age))
     }
 
@@ -522,7 +522,7 @@ mod tests {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let me = ProcessId::of(std::process::id()).expect("this process has a start time");
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        format!("{PREFIX}{}-{}-{n}-{label}", me.pid(), me.started().as_micros())
+        format!("{PREFIX}{}-{}-{n}-{label}", me.pid(), me.started().identity_bits())
     }
 
     /// Creates the tree's root with the owner's pid and start time as values, so a later sweep knows whose it is.
@@ -531,7 +531,7 @@ mod tests {
         let root = create(&format!(r"Software\{name}"));
         let me = ProcessId::of(std::process::id()).expect("this process has a start time");
         set(&root, OWNER_PID, REG_DWORD, &me.pid().to_le_bytes());
-        set(&root, OWNER_START, REG_QWORD, &me.started().as_micros().to_le_bytes());
+        set(&root, OWNER_START, REG_QWORD, &me.started().identity_bits().to_le_bytes());
         tree
     }
 
@@ -650,7 +650,10 @@ mod tests {
     #[test]
     fn the_sweep_keeps_a_live_owners_tree_and_deletes_a_dead_ones() {
         let me = ProcessId::of(std::process::id()).unwrap();
-        let dead = ProcessId::new(me.pid(), StartTime::from_micros(me.started().as_micros() + 10_000_000_000));
+        let dead = ProcessId::new(
+            me.pid(),
+            StartTime::from_identity_bits(me.started().identity_bits() + 10_000_000_000),
+        );
         assert!(
             !sweepable(Some(me), Duration::from_secs(10 * 3600)),
             "a running owner's tree is never swept, however old"
@@ -671,7 +674,7 @@ mod tests {
         let _theirs = Tree(theirs.clone());
         let root = create(&format!(r"Software\{theirs}"));
         set(&root, OWNER_PID, REG_DWORD, &dead.pid().to_le_bytes());
-        set(&root, OWNER_START, REG_QWORD, &dead.started().as_micros().to_le_bytes());
+        set(&root, OWNER_START, REG_QWORD, &dead.started().identity_bits().to_le_bytes());
         sweep();
         assert!(owner_and_age(&mine).is_some(), "the live test's tree survived the sweep");
         assert!(owner_and_age(&theirs).is_none(), "the dead owner's tree was swept");

@@ -65,7 +65,7 @@ impl Procs for OsProcs {
             return Presence::Gone;
         }
         let id = paddock_proc::ProcessId::of(pid);
-        // Wall-clock micros: the record epoch it is compared with is wall time (on Linux `as_micros` is boot-relative).
+        // Wall-clock micros: the record epoch it is compared with is wall time (on Linux `identity_bits` is boot-relative).
         let start = id.map(|p| p.started().wall_micros());
         if !crate::probe::exists(pid) {
             return Presence::Gone;

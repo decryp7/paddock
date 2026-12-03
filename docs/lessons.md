@@ -4909,3 +4909,15 @@ compatibility before v1 (memory: no-backward-compat-before-v1); a live process o
 with the old derivation put back at `start_time_in` it fails ("a clock step turned a live process into another one").
 **Class: an identity derived from "now minus something" (ER-21): earlier instances `prune_instances-live-pid` (2026-12-02) and the throttle
 live-pid fix; use only fixed OS facts for identity.**
+
+## A start time read as a clock time compiled and failed only on Linux (2026-12-03, refactor/start-time-typed-wall, decision 237, ER-21, ER-33, ER-44)
+**Symptom.** After the Linux `StartTime` became an identity value (boot-relative ticks plus a boot-id tag), two callers that compared
+`as_micros()` with the wall clock (`paddock-throttle`'s `OsProcs::probe` and one test) were wrong on Linux only; Linux CI found them, review did not.
+**Root cause.** The accessor was still called `as_micros()` and returned a `u64`, so it looked like a time and type-checked everywhere.
+**Fix.** The raw number is reachable only as `StartTime::identity_bits()` (and made with `from_identity_bits`); every clock-time use goes through
+`wall_micros()`, equality and ordering use the trait impls. `paddock-service` held a calendar time in a `StartTime` (`start_time_of`); it is now a
+plain wall-micros `u64` (`wall_micros_of`). Persisted `registered_at` values keep their meaning (wall micros).
+**Test.** `start_time_typed::build_the_identity_and_the_wall_accessor_compile_and_the_old_micros_accessor_does_not` compiles two one-file programs
+against `paddock-proc` (doctests are off): the control uses both accessors and must build, the other asks `as_micros` and must be refused for that reason.
+**Class: a value whose meaning changed under an unchanged, plausible name (ER-21): earlier instance the Linux start-time fix above. The name now says
+what the number is, so the next misuse does not type-check.**
