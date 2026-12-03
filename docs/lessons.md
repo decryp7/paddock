@@ -469,6 +469,9 @@ that enforces it ([conformance-proposal.md](conformance-proposal.md)).
   `is_held`, `try_lock().is_err()` or the like. Report-only check C181 (`./dev conformance --only C181`) flags a direct read in
   an assertion; every site it found that day was converted. Lexical by design: a read bound to a name first, or a helper under
   another name, is not seen; a Mutex `try_lock` has no descriptor to copy and needs no wait (Dyno writes it as `lock_is_held`).
+  Seen again 2026-12-03 in the shape the check missed: `drop(holder)` then one `acq.poll()`, `try_hit` or `evict` (the product call reads the
+  lock once, correctly; the test judged it too early). C181 now reads the statement right after a `drop` of a lock guard for those calls; five
+  sites converted (throttle ported.rs and priority.rs, deps_cache tests).
 - A Node script's "am I the main module" check must compare real paths: Node gives `import.meta.url` the resolved path
   and leaves `process.argv[1]` as given, so through a symlink (a CI work folder linked to a stable one, `node_modules`)
   `import.meta.url === pathToFileURL(process.argv[1]).href` is false and the script exits 0 doing nothing (the Chrome for
@@ -4843,6 +4846,10 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class (ER-21).** A check that judges the repository reads the walk. The other checks that read `ctx.files()`: C39, C53 and its liveness, C120, C123, C131, C139,
   C141, C145, C154, C174, C175, C176, C177, C178, C179, C180, C181, C182, C184. None is changed here; each is exposed only where a host checkout holds an ignored file
   its patterns reach (a `.cargo/ci.toml`, a machine-written config).
+- **Closed for the class (user decision 196, 2026-12-01, fix/checks-tracked-files).** `Ctx::files` and `Ctx::tree_files` (and the JavaScript host's `tree.files()`) now
+  return the files git tracks; `Ctx::tracked_files` and the guard at C173 and C186 are deleted. A check whose input is an ignored or untracked file asks for
+  `Ctx::files_on_disk` (`tree.filesOnDisk()`) by that name; none does today (audit 2026-12-02: the walk already skipped `node_modules`, `dist`, `target`, `.angular`, `coverage` and test output; the only other ignored files it reaches in a built checkout are `ui/projects/paddock-ui/css/*.css`, `.cargo/ci.toml`, `.DS_Store` and the owner note, and no Rust or JS check names them). A `--files` run also reads the files it names, tracked or not, so a new file is judged when its
+  author names it; a git that cannot list a work tree is one `FILES` not-measured error. Test: `the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_name`.
 
 ## Readers took the graph plan's empty `packages` for "no Cargo workspace": the push gate's rows, then the overlap row (2026-11-30, fix/one-workspace-accessor, ER-21, ER-33, ER-44)
 
@@ -4858,6 +4865,24 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   `plan_cmd`, the overlap (`Members::intersect`) and `green.rs` (older recordings, `recorded_packages`) use it; `with_changed_workspaces` is deleted.
   `plan::tests::no_source_file_reads_the_plans_packages_outside_the_accessor` (a member audit) fails on a `plan["packages"]` read anywhere else, with a positive control.
 - **Rule.** The reach of a plan has one reader; a new reader of the plan's package lists calls it.
+
+## `./dev`'s toolchain lock lost a live owner: an `ps` that lists nothing, a start stamp in local time, two takers of one dead record (2026-12-02, fix/toolchain-lock-owner, ER-33, ER-44, decision 194)
+
+- **What happened.** The `mkdir` lock of a toolchain install (`toolchain_lock`) judged its owner by `kill -0` and the `ps -o lstart` text. Reproduced four times (case E11 of the reviewed ADR
+  NEW-owned-records): a live owner of another account (`kill -0` fails with EPERM) was judged gone; the same live owner read under another `TZ` was judged gone; two takers of one
+  dead record both ended with the lock (the second's `rm -rf` removed the first's folder). Each of the three lets two installs of one pin run in one `RUSTUP_HOME` and corrupt it.
+- **Fix.** A kernel lock (`perl` flock on descriptor 9 of `<lock>.flock`, 0600) in front of the `mkdir` lock; "live" is `kill -0` or `ps -p`, and a `ps` that cannot list this shell is
+  unknown, never gone; new records carry a line 3 (`flock` or `mkdir`) and a line 4 (where `/proc/<pid>/stat` is readable the boot id and the start ticks, field 22 counted after the last `)`, because procps lstart adds the ticks to btime and can move by a second for one live process; elsewhere the `ps` stamp under `TZ=UTC LC_ALL=C`; a line 4 of the other form is unknown and keeps the lock); the record is read again just before the `rm`;
+  `release` removes only its own record and closes descriptor 9 (so does every failed return). Tests: `tools/paddock-dev/tests/it/dev_toolchain_lock.rs`, each guard red when only it is deleted.
+- **Cause of the review findings (the primitive used without its contract).** In POSIX sh a failed redirection on `exec` ends a non-interactive shell (dash; macOS `sh` does not), so
+  the fallback is `command exec` inside an `if`, and its test runs under dash. A `ps` that exits 0 and lists nothing is not proof that a process is gone.
+- **Costs, accepted.** An `./dev` of an older commit ignores the kernel lock and judges by its local-time stamp: against it the exclusion is narrowed (re-read before the `rm`), not closed.
+  A leftover record of an older `./dev` (no line 4) whose pid was reused blocks up to `PADDOCK_DEV_TOOLCHAIN_TIMEOUT` (900 s) and then reports; its stamp is local time of an
+  unknown zone, so it is never judged on the stamp (the reading that never takes a live owner's lock). Without `perl` the lock is the `mkdir` lock alone, as before. Whether Git for
+  Windows' perl can lock an inherited descriptor is measured only in the CI trial; if not, Windows keeps the warning and the `mkdir` lock.
+- **Trial 9591 (red on all three OS).** (1) `mod dev_toolchain_lock` stood out of order in tests/it/main.rs (cargo fmt). (2) `wrapper::a_lock_of_a_gone_owner_or_of_a_reused_pid_...` planted an old two-line record with a live pid and expected a take-over, which the design refuses by rule: the reused-pid case now uses the new record (`flock`, or `mkdir` with the UTC stamp). (3) macOS: `command exec 9>>file` corrupts the memory of bash 3.2 (`/bin/sh`), which ended `./dev` by SIGSEGV, SIGBUS or SIGABRT later in the same run (status None at wrapper.rs:518; reproduced here as 139, 138 and 134). The open is now tried in a subshell, then `exec` plain. My tests had called the functions with no `set -eu` and no work after the lock, so they could not see it; the rig now runs under `set -eu` and `a_shell_that_took_the_lock_goes_on_running_to_its_own_exit` goes on running after the lock under sh and dash.
+- **Why the push did not run these tests.** A change to `dev` alone plans `packages: {}`, and the push gate skipped fmt, Clippy and the tests as "reaches no workspace"; docs/repo-graph.toml has no `[[input]]` whose files name `/dev` and reach `project:paddock-dev`, although wrapper.rs:55 and dev_toolchain_lock.rs read it (the fix is on another branch).
+- **Rule.** A lock's judge of "gone" needs a probe that has shown it can see (ER-33), and a shell fallback is tested under the shell that exits (dash).
 
 ## `prune_instances` read a live pid with a moved start time as a reused pid (2026-12-02, fix/prune-instances-live-pid, ER-11, ER-21, ER-44)
 
@@ -4888,3 +4913,158 @@ boot-seconds id of the first two commits of this branch), or an id that cannot b
 CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
+
+## A guard was proven on its helper, not at the call site that uses it (2026-12-02, docs/guard-call-site-rule, ER-11, ER-33)
+
+- **What happened.** Two review rounds of the pipe work on 2026-12-02 each found guards whose tests passed on a helper or a stand-in (`spawn_holding`,
+  `Guarded`, `Slots` without `Served`) while the production call site could be broken or unguarded and every test stayed green.
+- **Cause.** A test names what it exercises only by habit; a hand mutant put in the helper goes red in the helper's test and proves nothing about the caller.
+- **Fix.** Rule NEW-guard-call-site: the test's doc comment names the production call site it covers, and the mutant goes there; the review and work-package
+  skills carry the same line.
+- **Rule.** Break a guard once at its real call site; the named test must go red (ER-33).
+
+## Three priority tests read a just-released slot lock as held (2026-12-03, fix/throttle-priority-lock-flake, ER-12, ER-28, ER-44)
+
+- **What happened.** `a_killed_train_waiter_frees_the_queue`, `a_waiting_high_priority_run_takes_the_next_free_slot_before_a_normal_waiter_and_normal_goes_after` and
+  `a_normal_step_that_arrives_while_train_work_waits_queues_behind_it` (crates/paddock-throttle/tests/it/priority.rs) drop a real slot lock and expect the next poll to
+  say `Held`. 9 of 25 runs of the suite binary failed on main; 2 of 25 on a quieter machine at the start of this fix.
+- **Causes listed, each with what would rule it out.** (1) The lock fd is inherited by children (missing CLOEXEC): ruled out by `slotfile.rs` using `std` opens
+  (close-on-exec) and by the probe below, where clearing CLOEXEC made it far worse, so it was on. (2) A product race between `drop` and the probe: ruled out, the probe
+  with no concurrent spawn gave 0 of 40000 held-after-drop. (3) Two tests sharing a lock folder: ruled out, every test has its own temp folder. (4) A fork or spawn
+  from another test thread copying the descriptor table: confirmed, below.
+- **Cause.** flock(2): the lock belongs to the open file description, which `fork` and `posix_spawn` share with the child until `exec` closes the close-on-exec copy
+  (fcntl(2) F_SETFD/FD_CLOEXEC, posix_spawn(3)); other tests of the binary start processes at the same moment, so a freed slot reads held for that window. Probe (a
+  standalone program, release build, 4 threads spawning `/usr/bin/true`, 20000 take/drop/probe cycles, two repeats): no spawns 0 held and 0 blocked takes; with spawns
+  about 4.7% held after drop and 14% of the next takes blocked (CLOEXEC on); with CLOEXEC cleared 1.8% held and about 80% of next takes blocked. A positive control
+  (a probe while the lock is held must read held) ran in every cycle. The product is correct (the lock is not inherited past exec); `paddock-proc` already judges
+  a lock only after `HELD_CHECKS` observations for this reason.
+- **Fix.** The three tests run on `Rig::mem()` (no file descriptor, so nothing to copy); the lock rules on real files stay tested in slots.rs. No sleep, no longer timeout.
+- **Rule.** A test that frees a real OS lock and asserts the freed state at once either runs on the in-memory store or waits for the event that settles it (ER-12).
+
+## 267 of 280 worktrees were never dropped; their build folders filled the disk (2026-12-03, feat/worktree-drop-after-landing, user decision 235, ER-2, ER-51, ER-21)
+Builders handed back locked worktrees and nobody dropped them after the train landed (a builder cannot: its branch lands later, by the
+integrator), and cleanup never removes a locked one. Agents also passed build folders of their own (`--config build.target-dir=
+<dev-targets>/<name>-<workspace>`), which have no owner record, so `drop` and `disk clean` never found them. vault-dev reached 72% and
+about 520 GiB was dropped by hand. Fix, one mechanism each: `./dev worktree clean --landed <train> --member <branch>...` is the last
+step of land-train (the integrator owns the exception to "cleanup never removes a locked worktree"; it keeps, with the reason, a
+worktree that is dirty, has a commit no remote has, is named by a stash, is not in the base or has a process inside), and
+`./dev worktree build-dir <workspace>` is the only documented way to get a build folder: it prints the folder and records it linked to
+the worktree (`kept_folders::record_owner`), so every drop removes it. The playbook's work-package skill is outside this repository and
+still says nothing about build folders; its hand-back needs no drop step because the landing step drops members.
+**Class: state a step creates but nobody ends (ER-51): the step that makes the state names who ends it, and a record links it.**
+
+## docs/benchmarks.md conflicted on most trains: it takes the lessons merge driver, and the trial merge reads attributes (ER-44, 2026-12-03)
+Every branch appends a results section to docs/benchmarks.md (85 `##` sections, 3,889 lines), so two members of a train conflicted at the end of the
+file most of the time. User decision 232: keep both sides. Git's built-in `merge=union` (gitattributes: "take lines from both versions") needs no
+configuration, but it is not enough: on two appended sections it drops the blank line both sides added and glues the second heading to the first
+section's last line, the drop the lessons log lost four times (2026-11-21); `tests/it/benchmarks_merge.rs` keeps that as its control. So
+`/docs/benchmarks.md merge=lessons`, the driver that exists (`./dev merge lessons-driver`: git's union, then the blank line back), and no second one.
+Where the driver runs: `./dev merge member` and `sync-member` merge in the integrator's clone, whose `merge.lessons.driver` `./dev hooks install` sets
+(checked: set here); a clone without it conflicts, loud. The trial merge (`ci dispatch --trial`) is made by `git merge-tree` in the tool's own clone, which
+has no checkout and no configuration, so git read **no** `.gitattributes` there (measured: even `merge=union` conflicted in a bare clone) and docs/lessons.md
+and every file with a driver conflicted in trials. `ci_runs::trial::merge_tree_args` now passes `--attr-source <the tree merged onto>` (the branch cannot
+pick its own drivers) and names the tool's own driver with `-c` (`exe merge lessons-driver`). Union keeps both versions of a block that was corrected in
+place without a conflict: a results block that is edited, not appended, is re-read after a merge (as the lessons log is).
+**Rule: a file whose sections are only appended takes a merge driver that keeps the separator; every merge made outside a worktree reads attributes from an explicit tree.**
+
+## One yanked crate turned `cargo deny` red on every branch: a yanked version is a warning on branches, an error on the nightly and tags (ER-33, ER-62, 2026-12-03)
+pin-project-lite 0.2.17 was yanked from crates.io, and `yanked = "deny"` in the deny.toml files made `cargo deny` fail on every branch, trial
+and train with no change in the code (the same class as the advisories of 2026-11-18, which the push hook already scopes by what a push changes).
+A yanked version is a maintainer's withdrawal, not a vulnerability: it needs a `cargo update`, not a blocked branch, and the nightly and the
+release steps still have to refuse it. Fix (user decision 227): the deny.toml files keep `yanked = "deny"` (the strict policy every run gets by default,
+so a step that never asks stays strict); a branch, trial, train or push to main appends cargo-deny's own `--warn yanked`, chosen by
+`deny_policy::run_kind` from the event and the ref (`schedule`, a `refs/tags/` ref, `PLAN_FULL_OS`, `PLAN_RELEASE` are strict), not from a machine fact.
+CI steps write `cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}` (no workspace, no flag: strict); the push hook's row calls the same function.
+The first trial (run 9678) stayed red on the yanked crate in all three deny jobs because the steps asked for `$PADDOCK_DEV`, which those jobs do not export: the flag was empty, i.e. strict. The expression now falls back to the checkout's `./dev`, and `deny_flags.rs` runs the expression itself in bash against the real binary.
+`tests/it/deny_flags.rs` fails when a branch-capable deny step lacks the expression, when a deny.toml loosens `yanked`, or when a release-only
+workflow is no longer tag-started; the nightly audit (`./dev audit nightly`) reads deny.toml unchanged and keeps yanked an error.
+**Rule: a withdrawn dependency version is judged by the kind of run, by cargo-deny's own lint level from one function, never by filtering its text.**
+
+## 2026-12-02: a recorded start that says gone is not proof on Linux (NEW-owned-records P10, E17)
+
+`ProcessId::recorded_presence` says `Gone` when the pid's holder started after the record's time. A forward clock step on Linux moves the
+start of a live process past an older record, and in a container small pids are always alive, so a caller that DELETED on that verdict could
+remove the state of a running process (`tool_cache::sweep_with`, `heavy_install::sweep`, `pre_push::exec::prune_run_logs`; the others,
+`paddock-ipc` discovery and the `crates/` tests, only judge and delete nothing). Fix at each deleting call: on Linux, while
+`paddock_proc::presence(pid)` is not `Gone`, a record younger than `tool_cache::FOREIGN_HOLD_MAX_AGE_MS` (7 days, one place) is kept; older is
+removed, so files do not pile up. Kills stay exact; off Linux the recorded start judges as before. Each caller's look and the OS are injected,
+one pure test each ("running, started later": kept under a week, removed over it, unchanged off Linux).
+**Class: a delete judged by a clock-derived identity (ER-51): require the alive check or an age before removing.**
+
+## State that only its owner's clean exit removes: a sweep or a takeover judged the owner gone and removed what a live process used (2026-12-01, feat/owned-records-check, ER-21, ER-33, ER-51, decision 194)
+Eleven rows of one shape were reproduced by a test that failed on unfixed code (ADR NEW-owned-records, "Evidence"; macOS, the pid table, the clock
+or the interleaving injected, so each shows that the code loses the state, not how often). Landed or pending is read on `origin` at `b4bb34e2a`
+(`git branch -r --contains` and `git merge-base --is-ancestor <branch> origin/main`):
+- **E1, E2, E3, E5, E6 (Debrief).** A safe-mode start after a crash, `--new-instance`, `restart_app(safe_mode = true)`, `auto_clean_stores` and the over-7-days
+  extracted bundle each swept a store or source that a recovered session or a live separate instance had open. Fix: `fix/debrief-main-only-sweep`
+  (only the main instance sweeps; its keep set is the union over every instance). **Pending** (on origin, not in main). E4 (`restart_app` with `safe_mode = false`) was **not reproducible**.
+- **E7 (Debrief browser profile over 24 h in use).** Fix: `fix/debrief-profile-owner` (the profile's name carries its owner). **Pending.**
+- **E8 (debrief-agent lock).** An empty file taken over, two takers, a one-second start difference, a drop that removes another run's file. No branch yet:
+  the fix (a kernel lock, package P3) waits for the shared private claim of `fix/socket-live-owner`. **Pending, no branch.**
+- **E9 (throttle status row).** A killed queued child hid the row from the cap and the stall watch. Fix: `fix/throttle-dead-wait`. **Landed** (in train at, on main).
+- **E10 (sccache `start.lock`).** A start over two minutes lost its lock and the launcher started twice. Fix: `fix/sccache-start-lock`. **Landed** (in train at, on main).
+- **E11 (`./dev` toolchain lock).** Two takers, an unsignallable owner, a time-zone difference. Fix: `fix/toolchain-lock-owner`. **Pending.**
+- **E18 (sockets).** paddock-ipc and Pitcrew took a live owner's socket or folder. Fix: `fix/socket-live-owner` (an owner lock). **Pending.**
+- **E19 (tool holds).** One Linux pid-namespace inode on every kernel, so a hold named no machine. Fix: `fix/tool-hold-leak` (boot id plus namespace). **Landed** (on main).
+- Not in the eleven rows but the same class and on origin: `fix/prune-instances-live-pid` (E16, not measured) and `fix/etw-session-owner` (the ETW
+  session sweep, A9), both **pending**.
+
+**Cause.** A dead pid or a free lock was read as "nobody wants this state". It proves only that one holder is gone; whether another instance,
+a recovered session or an older binary still wants the state is known to whoever made it. Each site also judged by one look at a pid, or by a start time
+that moves, or took a file by existence alone.
+**Fix.** Per row, the branch above. The rule is `NEW-owned-records` in docs/rules.md: one process class sweeps with a keep set covering every instance;
+mutual exclusion is a kernel lock; a live pid keeps, whatever the start time says; a lock is taken settled and private to its account; an identity that
+crosses machines names the boot and the namespace. The guard against a new instance is **C187** (report-only, review 2026-12-16): a delete beside a
+bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a `.lock` or `.take` name, in one function. Approved report-only (user, 2026-12-02, in chat, decision 217); a removal by age alone is accepted. On the live tree it still reports three real `paddock-throttle` sites (`live_high_markers`, `queue` on a dead pid, `live_drain_marker`: lost priority, lost queue place, a drain after a clock step over 2 s), left for a later branch.
+**Class: state removed because its owner looked gone (ER-21, ER-51): the owner's identity is judged once, as `Gone`, or the state is kept.**
+
+## The macOS kept clone had no usable `origin/main`: C186's live test was red in three nightlies (2026-12-02, ci/kept-clone-has-main)
+- **What happened.** C186's live test ran `git merge-base HEAD origin/main` on the host legs and failed in nightly 9578, job 56989 (macOS
+  paddock-dev): "a shallow, sparse checkout with no `refs/remotes/origin/main`". Linux and Windows jobs never saw it: Linux runs a
+  whole-history `actions/checkout` (`fetch-depth: 0`), and the same test had earlier failed on the host legs for two other properties of
+  the reused kept clone (an ignored file a host job had written, nightly 9555, and a machine config file).
+- **Cause.** `kept-clone` brings the slot's clone to the job's commit with `fetch --depth=1 --filter=blob:none origin <sha>` and names no
+  branch, so the clone's `origin/main` is only what `clone --depth=1` took at creation (one commit, cut from its history), and a
+  depth-1 commit has no parent for `merge-base` to walk. Depth 1 was chosen for speed (ADR 0025: a job fetches only what changed). No test
+  of the produced checkout asked what a job asks of git.
+- **Fix.** The fetch phase now also fetches the commits (`--filter=tree:0`: no trees, no blobs, `--unshallow` when the clone is shallow)
+  of the job's commit and of `+refs/heads/main:refs/remotes/origin/main`, and refuses the phase when `git merge-base <sha> origin/main`
+  fails (ER-33: a clone that cannot tell its fork point is not held; the retry and the work-folder fallback apply). Rust and the shell
+  twin (`conformance/ci/kept-clone.sh`), held equal by `host_steps.rs`. Regression test
+  `kept_clone_has_the_servers_main_and_a_merge_base_with_it_for_a_branch_commit` (the parity fixture's `facts` now include the merge base).
+  Cost, measured: [docs/benchmarks.md](benchmarks.md#kept-clone-history-fetch-for-originmain-2026-12-02-cikept-clone-has-main).
+- **Rule of thumb.** A job's checkout is tested against what the job's tools read from it, not only against its tree. A speed-motivated
+  shallow or sparse checkout names which refs a job reads and fetches those.
+- **Class (ER-21).** The macOS or Windows host checkout differing from Linux's: the third instance in one test (the three red nightlies
+  above; the first two were properties of the reused clone's state, this one of its history). Proposed: the host legs' checkout
+  contract (a clean tree, no host-written files, `origin/main` with a merge base) is one conformance test of the produced clone.
+
+## A project reached in full named no workspace in the plan's `packages`: `./dev check --pre-push` said "Safe to push" for a `dev` change (2026-12-02, fix/empty-reach-is-everything, ER-21, ER-33, ER-44)
+
+- **What happened.** On fix/toolchain-lock-owner (5f875a959) `./dev check --pre-push --only fmt --base origin/main` was `0 passed, 1 skipped` ("the change
+  reaches no Cargo workspace") while `cargo fmt --check` was red; the branch's trial 9591 was then red on three OS. The branch changes the root file `dev`, which the
+  planner reaches through the `dev-wrapper` input (`project:paddock-dev`) and the CI job text, with no crate: `plan` answered `crates`, `paddockDev` and every
+  app as reached and `packages: {}`.
+- **First hypothesis, refuted.** The accessor reads an empty map as none (instance 2's accessor). It does so on purpose for a plan that reaches nothing (its
+  positive control); the other readers (`package_filter`, `plan_cmd`) read "not named" as "no narrowing" and stay safe. The wrong side is the planner: `packages` is
+  built from the reached *crates* only, so a project reached whole by a file that is no crate names no workspace, and "absent" and "reached in full" look the same.
+- **Cause.** `plan_graph::plan` wrote `packages` from `reached.crates` alone. A project the plan runs in full (`selection full` or a narrowing that fell back to
+  whole, no `graph.<id>` record) with no reached crate had no entry, and `plan::reached_workspaces` has one meaning for an entry with no names: "in full".
+  Probing every `[[input]]` row of docs/repo-graph.toml (one tracked file each, before the fix): 21 of 51 left at least one reached project's workspace out of the
+  plan (the toolchain, the root `package.json`, `.cargo/`, `dev`, nine registers under `docs/` that reach paddock-dev, `workflow-templates`,
+  `generated-bindings`, `shared-crate-features`, `icon-tools`, `e2e-guards`, `notices`, `templates`, `conformance-parity`, `ci-files-planner`); the first four
+  left out every workspace the plan reaches (crates, paddock-dev and nine apps). `plan_graph::whole` (the unowned-file answer, `all: true`) wrote `packages: {}` too.
+- **Fix.** The planner names the Cargo workspace of every project it runs in full (`plan_graph::primary_workspaces`: `crates`, `tools/paddock-dev` and each app's
+  contract workspace; a fixture, fuzz or research workspace has a job of its own or none) with an empty list, the accessor's "in full", when the plan names none of it (a workspace
+  that names packages keeps them). `whole()` names them all. After the fix the same probe leaves only pacenotes and sighter out, which have no
+  Cargo workspace. Three more changes follow: the input `paddock-dev-reads` (docs/repo-graph.toml) names the repository files paddock-dev's tests read that no input reached
+  paddock-dev with (`conformance/paddock.ci.json`, the parity corpus, the IPC endings corpus), found by `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev`
+  which derives the list from the tests' `repo_root().join(..)` reads; the root file `dev` already had its input (`dev-wrapper`). Two readers: `gates::touched_workspaces` also tests a workspace the plan reaches in full
+  (`Members::All`), as `.cargo/` already did for `crates`, because its tests read the file that changed (a register under `docs/`, `dev`); and, guard at the call, the push gate's "reaches no Cargo workspace" row
+  is `not measured` (never a skip) when `plan::whole_reach_without_workspace` finds a project reached in full and no workspace named.
+  Tests: `plan_reach::graph_*` (the exact shape, an apps shape, a control that reaches nothing), `a_whole_reach_with_no_named_workspace_is_not_measured_and_never_a_skip`
+  and `a_workspace_reached_in_full_is_tested_whole_though_no_file_of_its_own_changed`; the recorded plans of the fixture changed because the planner's answer was wrong.
+- **CI.** Run 9575 (train at) ran every job its plan flags named (c99, conformance, crate and paddock-dev on three OS, crates, eslint, icons, tools, ui): CI reads the
+  flags and `cargoOnly`, never `packages`, so the full runs were not short of a row. Only the local push gate and the member gate's rows were.
+- **Class (ER-21, third instance of "the planner's reach read as none").** Instances: 6909d89ac and the overlap row (one accessor), this one (a reach the planner
+  never wrote). The invariant is now in the planner: every project the plan runs in full names its workspaces.

@@ -75,7 +75,6 @@ The Linux runner runs 3 jobs at once (3 Linux slots, declared in `conformance/ci
 | debrief-bench | `3 14 * * *` | 22:03 | Linux | 5-13 min | 1 |
 | canary | `23 14 * * *` | 22:23 | Linux | 2-5 min | 1 (`max-parallel: 1`) |
 | debrief-corpus | `43 14 * * *` | 22:43 | Linux | 0-21 min | 1 |
-| service-smoke | `17 15 * * *` | 23:17 | macOS VM | about 22 min | 0 |
 | debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once; about 3 h at 2 at a time | 2 (`max-parallel: 2`), alone in its window |
 | nightly | `3 21 * * *` | 05:03 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; added to `mark` after the first green run (record run id: not yet) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
 | debrief | `3 0 * * 0` | Sunday 08:03 | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:03 + 123 min) and clear of 00:00-04:00; `tag-rehearsal` (09:03, disabled) would overlap it if enabled | uncapped (parallel jobs, 4 e2e shards) |
@@ -186,6 +185,10 @@ shared crate's manifest under `crates/`), measured from the same base as the res
 decides the arguments and the printed line). A push that skips them prints `advisories skipped` and names the nightly audit that covers
 them. A run with a file list the caller gave (`--files`) is not measured from the base, so it runs them (not measured never passes, ADR 0089). Reason: an outside advisory (lettre 0.11.23,
 2026-11-18) turned every push of every branch red, also those that touch no dependency.
+
+**A yanked crate (user decision 227, 2026-12-03).** The deny.toml files keep `yanked = "deny"`. A branch, a trial, a train and a push to main add
+cargo-deny's `--warn yanked` (`./dev ci deny-flags`, `tools/paddock-dev/src/deny_policy.rs`, the push hook's row too), so a yanked version is a warning there;
+the nightly (`schedule`, or `os_full`), a tag and a release run stay strict. `tests/it/deny_flags.rs` checks every deny step.
 
 **Fix items of a landing (ADR 0117 WP-4, ER-12).** A commit may land on a run that is green with fix items: red only through FLAKY tests of crates and
 apps its plan did not reach (`ci_runs/green.rs`, the one definition of green that `./dev ci verdict`, `./dev ci reuse`, the queue and the planner's base

@@ -24,7 +24,6 @@
 
 use super::allow_list::{self, Admit};
 use super::finding::Finding;
-use super::outcome::Outcome;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 
 /// The allow file: permanent entries and the shrink-only baseline.
@@ -78,27 +77,6 @@ pub fn is_tooling_file(path: &str) -> bool {
     EXTENSIONS.contains(&ext) && in_tooling_path(path) && !is_data_or_suite(path)
 }
 
-/// The files the run looks at that git tracks ([`Ctx::tracked_files`]); a git that cannot list is not measured.
-fn tracked(ctx: &Ctx) -> Result<Vec<String>, Box<Finding>> {
-    ctx.tracked_files().map_err(|(cmd, why)| {
-        Box::new(
-            Finding::error(
-                "C173",
-                RULE,
-                ALLOW,
-                1,
-                format!(
-                    "not measured: {cmd} failed ({}), so the tracked tooling files cannot be listed",
-                    why.trim()
-                ),
-                "Run it in the repository's work tree and fix what git says.",
-            )
-            .unwaivable()
-            .with_outcome(Outcome::NotMeasured),
-        )
-    })
-}
-
 /// The check.
 pub struct C173;
 
@@ -110,11 +88,7 @@ impl C173 {
             Err(broken) => return *broken,
         };
         let mut findings = Vec::new();
-        let files = match tracked(ctx) {
-            Ok(files) => files,
-            Err(f) => return allow.output(ctx, vec![*f]),
-        };
-        for f in files.iter().filter(|f| is_tooling_file(f)) {
+        for f in ctx.files().iter().filter(|f| is_tooling_file(f)) {
             if let Err(unread) = allow.read(ctx, f) {
                 findings.push(*unread);
                 continue;

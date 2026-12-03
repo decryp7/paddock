@@ -463,7 +463,7 @@ Licence expressions (packages):
 - phf_macros 0.13.1 — MIT [MIT-283]
 - phf_shared 0.13.1 — MIT [MIT-283]
 - pico-args 0.5.0 — MIT [MIT-89]
-- pin-project-lite 0.2.17 — Apache-2.0 OR MIT [MIT-63]
+- pin-project-lite 0.2.19 — Apache-2.0 OR MIT [MIT-63]
 - piper 0.2.5 — MIT OR Apache-2.0 [MIT-63]
 - plist 1.10.1 — MIT [MIT-120]
 - png 0.17.16 — MIT OR Apache-2.0 [MIT-159]
@@ -7313,7 +7313,7 @@ Used by (95):
   lexical-parse-float 1.0.6, lexical-parse-integer 1.0.6, lexical-util 1.0.7,
   lexical-write-float 1.0.6, lexical-write-integer 1.0.6, linux-raw-sys 0.12.1,
   minimal-lexical 0.2.1, num_enum 0.7.6, num_enum_derive 0.7.6, once_cell 1.21.4, oneshot 0.1.13,
-  ordered-stream 0.2.0, parking 2.2.1, pin-project-lite 0.2.17, piper 0.2.5, polling 3.11.0,
+  ordered-stream 0.2.0, parking 2.2.1, pin-project-lite 0.2.19, piper 0.2.5, polling 3.11.0,
   portable-atomic 1.15.0, portable-atomic-util 0.2.8, prettyplease 0.3.0, proc-macro-crate 1.3.1,
   proc-macro-crate 2.0.2, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47,
   ref-cast 1.0.27, ref-cast-impl 1.0.27, rhai 1.26.1, rustc-hash 2.1.3, rustix 1.1.6,
