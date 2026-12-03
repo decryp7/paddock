@@ -138,7 +138,7 @@ test.describe('dashboard', () => {
     await page.goto(url());
     await expect(page.getByRole('region', { name: 'CPU', exact: true })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Memory', exact: true })).toBeVisible();
-    await expect(page.locator('dy-chart canvas').first()).toBeVisible();
+    await expect(page.locator('pd-chart canvas').first()).toBeVisible();
     await page.getByRole('button', { name: 'Check now' }).click();
     await expect(page.getByText('A Rust build is using most of your CPU')).toBeVisible();
     await page.getByRole('radiogroup', { name: 'Range' }).getByRole('radio', { name: '7d' }).click();
@@ -149,7 +149,7 @@ test.describe('dashboard', () => {
     await page.goto('/?latency=0&gates#/');
     const history = page.getByRole('region', { name: 'History' });
     const range = history.getByRole('radiogroup', { name: 'Range' });
-    const drawn = history.locator('dy-chart canvas').first();
+    const drawn = history.locator('pd-chart canvas').first();
     await expect(drawn).toBeVisible();
     for (const label of ['7d', '30d', '24h']) {
       // Hold the answer: the panel shows its skeleton (the chart is detached) until the test lets the answer through.
@@ -390,7 +390,7 @@ test.describe('counters', () => {
     const charted = table.getByRole('row', { name: /Bytes Sent \(en0\)/ });
     await expect(charted).toBeVisible();
     await expect(page.getByRole('group', { name: 'Events on the timeline' })).toContainText('Network');
-    await expect(page.locator('dy-chart canvas').first()).toBeVisible();
+    await expect(page.locator('pd-chart canvas').first()).toBeVisible();
     await charted.getByRole('button', { name: 'Pin', exact: true }).click();
     await expect(page.getByText('Counter pinned')).toBeVisible();
     await charted.getByRole('button', { name: 'More actions' }).click();
