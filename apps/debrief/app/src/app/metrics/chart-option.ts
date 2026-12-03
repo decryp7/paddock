@@ -24,11 +24,13 @@ const MAX_NAMED = 4;
 export const CHART_GRID = { left: 56, top: 30, bottom: 28, right: 20, rightLabelled: 130 } as const;
 /** Buckets of a chart whose width is not known (not laid out). */
 export const CHART_DEFAULT_BUCKETS = 400;
+/** Blur of the surface-coloured halo of a named line over Other's lines (px). */
+export const HALO_BLUR_PX = 4;
 /**
- * Series z of the lines, bottom to top: Other's lines, the casings of the named lines, the named lines. Set on every line series (an
+ * Series z of the lines, bottom to top: Other's lines, then the named lines with their halos. Set on every line series (an
  * option key set to `undefined` is not ECharts' default of 2: it drew the named lines under Other's).
  */
-export const LINE_Z = { other: 1, casing: 2, named: 3 } as const;
+export const LINE_Z = { other: 1, named: 3 } as const;
 const OTHER = $localize`:@@metrics.chart.other:Other`;
 const LEGEND_PER_ROW = 4;
 const LEGEND_ROW_PX = 20;
@@ -89,6 +91,10 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     })),
   };
 
+  // Where Other's lines are drawn, each named line gets a halo in the surface colour (a canvas shadow of the line itself, the cartographic
+  // casing), so a named line is never lost in the grey bundle under it. One series per line: a second casing series would sit in the
+  // axis tooltip, and taking it out with its own `tooltip.show: false` stopped the axis tooltip of the whole chart.
+  const halo = isLine && prepared.some((p) => p.other);
   const series = prepared.map((p, i) => ({
     name: p.name,
     type: isLine ? 'line' : 'bar',
@@ -101,7 +107,7 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     color: p.color,
     // Other's lines are thin, unlabelled and drawn under the named ones (a lower z), at full opacity: a translucent line would fall under
     // 3:1 where it is drawn. Width and the direct labels tell the named lines from Other without colour.
-    lineStyle: isLine ? { width: p.other ? 1 : 2 } : undefined,
+    lineStyle: isLine ? { width: p.other ? 1 : 2, ...(halo && !p.other ? { shadowColor: t.surface, shadowBlur: HALO_BLUR_PX } : {}) } : undefined,
     ...(isLine ? { z: p.other ? LINE_Z.other : LINE_Z.named } : {}),
     // Other's bars carry the surface-coloured hatch (the cue that is not colour), and their legend key with them.
     itemStyle: !isLine ? { borderRadius: stacked ? 0 : [2, 2, 0, 0], ...(p.other ? { decal: otherDecal(t.surface) } : {}) } : undefined,
@@ -112,9 +118,6 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     labelLayout: directLabels && !p.other ? { moveOverlap: 'shiftY', hideOverlap: true } : undefined,
     markLine: i === 0 ? markLine : undefined,
   }));
-  // Where Other's lines are drawn, each named line gets a casing: a wider line in the surface colour, under the named lines and over
-  // Other's (`LINE_Z`), so a named line is never lost in the grey bundle (the cartographic casing). Same name: the legend and its toggle stay one.
-  const casings = isLine && prepared.some((p) => p.other) ? prepared.filter((p) => !p.other).map((p) => casingOf(p, t.surface)) : [];
   // The legend wraps (never pages); reserve a row of headroom per ~LEGEND_PER_ROW entries so it cannot overlap the plot.
   const legendRows = Math.max(1, Math.ceil(new Set(prepared.map((p) => p.name)).size / LEGEND_PER_ROW));
   const gridTop = CHART_GRID.top + (legendRows - 1) * LEGEND_ROW_PX;
@@ -166,29 +169,6 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     brush: { xAxisIndex: 0, brushType: 'lineX', brushMode: 'single', throttleType: 'debounce', brushStyle: { color: t.accentSoft, borderColor: t.accent, borderWidth: 1 }, outOfBrush: { colorAlpha: 1 } },
     // Brushing is armed programmatically (see EChart), not from toolbox buttons.
     toolbox: { show: false },
-    series: [...series, ...casings],
-  };
-}
-
-/** Width of a named line's casing (px): the 2 px line plus 1.5 px of surface on each side. */
-export const CASING_PX = 5;
-
-/** The casing of a named line (see `buildOption`): silent, out of the tooltip, never highlighted. */
-function casingOf(p: Prepared, surface: string) {
-  return {
-    name: p.name,
-    type: 'line',
-    data: p.points,
-    showSymbol: false,
-    connectNulls: false,
-    sampling: 'lttb',
-    color: surface,
-    lineStyle: { width: CASING_PX, color: surface },
-    z: LINE_Z.casing,
-    silent: true,
-    legendHoverLink: false,
-    tooltip: { show: false },
-    emphasis: { disabled: true },
-    animation: false,
+    series,
   };
 }

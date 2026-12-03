@@ -6,7 +6,7 @@ import { all, buttonByText, el, FakeDock, provideFakeDock, provideTinyBackend, s
 import { ChartData, ChartDef } from '../core/api.types';
 import { WorkspaceStore } from '../core/workspace.store';
 import { ChartCard } from './chart-card';
-import { buildOption, CASING_PX, LINE_Z, LIVE_UPDATE_MS, liveOption } from './chart-option';
+import { buildOption, HALO_BLUR_PX, LINE_Z, LIVE_UPDATE_MS, liveOption } from './chart-option';
 import { DebriefBackend } from '../core/backend';
 import { LiveTail } from '../workspace/live-tail';
 import { chartTokensOf, ChartTheme, ChartTokens } from './chart-theme';
@@ -93,28 +93,24 @@ describe('buildOption', () => {
   it('folds extra line series into thin neutral "Other" lines', () => {
     const o = buildOption(data(['a', 'b', 'c', 'd', 'e', 'f']), TOKENS, 'utc', new Map()) as Opt;
     const s = o['series'] as Opt[];
-    // The named lines, Other's lines, then one casing per named line (same name: one legend entry and toggle).
-    expect(s.map((x) => x['name'])).toEqual(['a', 'b', 'c', 'd', 'Other', 'Other', 'a', 'b', 'c', 'd']);
+    expect(s.map((x) => x['name'])).toEqual(['a', 'b', 'c', 'd', 'Other', 'Other']);
     expect(at(s, 4)['color']).toBe('#o');
     expect(at(s, 4)['lineStyle'].width).toBe(1);
     expect(at(s, 4)['endLabel']).toBeUndefined();
-    // Under the named lines, at full opacity (a translucent line would fall under 3:1 where it is drawn).
+    // Under the named lines, at full opacity (a translucent line would fall under 3:1 where it is drawn), and without a halo.
     expect(at(s, 4)['z']).toBe(LINE_Z.other);
     expect(at(s, 4)['lineStyle'].opacity).toBeUndefined();
+    expect(at(s, 4)['lineStyle'].shadowBlur).toBeUndefined();
     expect(at(s, 0)['z']).toBe(LINE_Z.named);
-    expect(LINE_Z.other).toBeLessThan(LINE_Z.casing);
-    expect(LINE_Z.casing).toBeLessThan(LINE_Z.named);
-    expect(at(s, 0)['lineStyle'].width).toBe(2);
-    // The casing: a wider line in the surface colour, under the named line and over Other's, silent and out of the tooltip.
-    const casing = at(s, 6);
-    expect(casing['lineStyle']).toEqual({ width: CASING_PX, color: TOKENS.surface });
-    expect([casing['z'], casing['silent'], casing['tooltip'].show, casing['endLabel']]).toEqual([LINE_Z.casing, true, false, undefined]);
-    expect(casing['data']).toBe(at(s, 0)['data']);
+    expect(LINE_Z.other).toBeLessThan(LINE_Z.named);
+    // A named line: 2 px, with a halo in the surface colour over Other's lines.
+    expect(at(s, 0)['lineStyle']).toEqual({ width: 2, shadowColor: TOKENS.surface, shadowBlur: HALO_BLUR_PX });
   });
 
-  it('draws no casing when no line folds into Other', () => {
+  it('draws no halo when no line folds into Other', () => {
     const s = (buildOption(data(['a', 'b']), TOKENS, 'utc', new Map()) as Opt)['series'] as Opt[];
     expect(s.map((x) => x['name'])).toEqual(['a', 'b']);
+    expect(at(s, 0)['lineStyle']).toEqual({ width: 2 });
   });
 
   it('sums extra bar series into one "Other" series', () => {
