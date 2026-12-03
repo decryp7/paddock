@@ -5,6 +5,8 @@ import {
   PADDOCK_THEME_LIGHT,
   areaGradient,
   createEchartsTheme,
+  PD_AXIS_TOOLTIP,
+  PD_LEGEND_LAYOUT,
   eventLaneFragment,
   registerPaddockTheme,
 } from './echarts/theme';
@@ -120,6 +122,21 @@ describe('createEchartsTheme carries look only', () => {
   }
 });
 
+describe('createEchartsTheme sets no layout of the legend or tooltip', () => {
+  // Where the legend sits and how the tooltip triggers are each chart's layout (a theme default overrode an app's value three times).
+  // The legend's icon and text and the tooltip's frame and text are look and stay.
+  for (const scheme of ['dark', 'light'] as const) {
+    it(`no legend position, orientation or gap, no tooltip trigger, confinement or pointer type (${scheme})`, () => {
+      const theme = createEchartsTheme(tokens(scheme)) as LooseOption;
+      const found: string[] = [];
+      for (const k of ['left', 'right', 'top', 'bottom', 'orient', 'itemGap', 'align', 'padding']) if (theme['legend'] && k in theme['legend']) found.push(`legend.${k}`);
+      for (const k of ['trigger', 'triggerOn', 'confine', 'position', 'alwaysShowContent']) if (theme['tooltip'] && k in theme['tooltip']) found.push(`tooltip.${k}`);
+      if (theme['tooltip']?.axisPointer && 'type' in theme['tooltip'].axisPointer) found.push('tooltip.axisPointer.type');
+      expect(found).toEqual([]);
+    });
+  }
+});
+
 describe('createEchartsTheme', () => {
   const theme = createEchartsTheme(tokens()) as LooseOption;
   it('has a transparent background and no palette (each chart colours its own series)', () => {
@@ -141,10 +158,11 @@ describe('createEchartsTheme', () => {
     expect(theme['animationDuration']).toBe(300);
     expect(theme['animationDurationUpdate']).toBe(0);
   });
-  it('the legend is top-left; the tooltip is surface-3 with a crosshair', () => {
-    expect(theme['legend'].left).toBe(0);
+  it('the tooltip is surface-3; the crosshair ink is the strong border; the layouts a chart states are exported', () => {
+    expect(PD_LEGEND_LAYOUT).toEqual({ left: 0, top: 0, itemGap: 12 });
+    expect(PD_AXIS_TOOLTIP).toEqual({ trigger: 'axis', confine: true, axisPointer: { type: 'cross' } });
     expect(theme['tooltip'].backgroundColor).toBe('#22262c');
-    expect(theme['tooltip'].axisPointer.type).toBe('cross');
+    expect(theme['tooltip'].axisPointer.lineStyle.color).toBe(tokens().borderStrong);
   });
   it('sets no mark colour: a series colour is the app’s own, the theme only supplies the palette (a theme default beat an app twice)', () => {
     const marks = (['bar', 'line', 'scatter', 'pie', 'candlestick', 'heatmap'] as const).flatMap((kind) => {
