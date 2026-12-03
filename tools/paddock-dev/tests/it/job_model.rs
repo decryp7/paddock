@@ -158,16 +158,21 @@ fn every_graded_job_of_ci_yml_ends_with_its_result_record() {
 #[allow(clippy::disallowed_methods)]
 fn the_job_record_action_uploads_through_the_pinned_fork_and_calls_the_command_it_has() {
     use paddock_ci_config::yaml::{Node, parse};
-    let ci = parse(&ci_text()).unwrap();
-    let plan_upload = ci
-        .get("jobs")
-        .and_then(|j| j.get("plan"))
-        .and_then(|p| p.get("steps"))
+    // The fork's pin lives in the shared upload action (user decision 242); the job-record action uses the same one.
+    let shared = parse(
+        &std::fs::read_to_string(root().join(".gitea/actions/upload-artifact/action.yml"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+    )
+    .unwrap();
+    let plan_upload = shared
+        .get("runs")
+        .and_then(|r| r.get("steps"))
         .map(Node::items)
         .unwrap_or_default()
         .iter()
         .find_map(|s| s.get_text("uses").filter(|u| u.starts_with("ChristopherHX/gitea-upload-artifact@")))
-        .expect("the plan job's upload step")
+        .expect("the shared upload action's upload step")
         .to_string();
     let text = std::fs::read_to_string(root().join(".gitea/actions/job-record/action.yml"))
         .unwrap()

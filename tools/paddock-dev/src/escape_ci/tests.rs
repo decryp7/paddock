@@ -218,8 +218,8 @@ fn a_zip_entry_is_read_stored_or_deflated_and_bounded() {
 
 use paddock_ci_config::yaml::{self, Node};
 
-/// The upload action's prefix: the Gitea fork of v4 (docs/research/2026-11-ci-artifacts-v4.md).
-const UPLOAD_ACTION: &str = "ChristopherHX/gitea-upload-artifact@";
+/// The shared upload action (user decision 242): the plan job uploads through it, as a `record`; the Gitea fork of the v4 action is pinned inside it.
+const UPLOAD_ACTION: &str = "./.gitea/actions/upload-artifact";
 
 /// What in a workflow gives write access to the repository or pushes a ref: a `contents: write` (or `write-all`) permission at any
 /// level, and a step that runs `git push` or `update-ref` (read through the YAML model, not by a text match, ER-42).
@@ -295,15 +295,22 @@ fn the_plan_job_uploads_the_record_as_the_runs_artifact_for_the_retention() {
     let with = uploads[0].get("with").expect("with");
     assert_eq!(with.get_text("name"), Some(ARTIFACT_NAME));
     assert_eq!(with.get_text("retention-days"), Some(RETENTION_DAYS.to_string().as_str()));
-    // The Gitea fork of the v4 action: the REST API lists only v4 artifacts, and upstream v4 refuses Gitea. One pin in the file (ER-26).
-    let pins: std::collections::BTreeSet<&str> = doc
-        .get("jobs")
-        .map(Node::entries)
+    // A record: a failed upload never fails the plan job (the nightly reads a missing record as not measured).
+    assert_eq!(with.get_text("kind"), Some("record"));
+    // The Gitea fork of the v4 action: the REST API lists only v4 artifacts, and upstream v4 refuses Gitea. One pin, inside the shared action (ER-26).
+    let action_text =
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/upload-artifact/action.yml"))
+            .unwrap()
+            .replace("\r\n", "\n");
+    let action = yaml::parse(&action_text).unwrap();
+    let pins: std::collections::BTreeSet<&str> = action
+        .get("runs")
+        .and_then(|r| r.get("steps"))
+        .map(Node::items)
         .unwrap_or_default()
         .iter()
-        .flat_map(|(_, j)| j.get("steps").map(Node::items).unwrap_or_default())
         .filter_map(|s| s.get_text("uses"))
-        .filter(|u| u.starts_with(UPLOAD_ACTION))
+        .filter(|u| u.starts_with("ChristopherHX/gitea-upload-artifact@"))
         .collect();
     assert_eq!(pins.len(), 1, "one pin of upload-artifact: {pins:?}");
     // The file it uploads is the one the plan step writes.
