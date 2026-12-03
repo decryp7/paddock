@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
+- `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side
+  is empty (both sides only added lines, kept ours then theirs, with a blank line before an entry heading). The same entry edited, a changed
+  heading or a delete beside an append stays a conflict. The per-file rules are one table (`append_driver::RULES`); `./dev hooks install` sets
+  `merge.append.driver` next to `merge.lessons.driver` and the trial's `merge-tree` names it too. `docs/lessons.md` and `docs/benchmarks.md`
+  keep the union driver.
+
 ### throttle: a ticket, marker or drain marker names its writer by OS start (rule 53, rule 105 (3); ER-21, ER-51)
 - A queue ticket, a high marker and a drain marker store the writer's OS start time (microseconds, from the process table) in line 2
   (was a formatted UTC text); `mark` stores the start of the pid it announces. `paddock_throttle::procs::is_gone(procs, pid, recorded)`
