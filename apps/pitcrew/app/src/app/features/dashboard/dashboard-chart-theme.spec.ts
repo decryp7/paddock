@@ -24,4 +24,16 @@ describe('DashboardPage charts on a theme switch', () => {
     expect(fake.instances.every((c) => !c.disposed)).toBe(true);
     expect(fake.instances.every((c) => c.themes.length >= 1)).toBe(true);
   });
+
+  it('gives each chart its own accessible name, never empty or generic (WCAG 2.2 AA, 1.1.1)', async () => {
+    localStorage.clear();
+    mock = makeMock();
+    TestBed.configureTestingModule({ providers: [...appProviders(mock), { provide: RegisterLauncher, useValue: { open: vi.fn() } }] });
+    const f = TestBed.createComponent(DashboardPage);
+    await settle(f, 6);
+    const names = [...(f.nativeElement as HTMLElement).querySelectorAll('pd-chart [role=img]')].map((n) => n.getAttribute('aria-label') ?? '');
+    expect(names.length).toBeGreaterThanOrEqual(5);
+    expect(names.every((n) => n.trim() !== '' && n !== 'Chart')).toBe(true);
+    expect(new Set(names).size).toBe(names.length);
+  });
 });

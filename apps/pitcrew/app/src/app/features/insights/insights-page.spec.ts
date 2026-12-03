@@ -46,6 +46,10 @@ describe('InsightsPage', () => {
     for (const r of rows) expect(text(r)).not.toMatch(/no change|—/);
     expect(text(el.querySelector('section[aria-labelledby="repos-title"] tbody'))).toMatch(/[↑↓] \d+ points?|$/);
     expect(el.querySelectorAll('section[aria-labelledby="repos-title"] pd-chart').length).toBe(rows.length);
+    // Each repository's chart has its own accessible name (WCAG 2.2 AA, 1.1.1), never empty or generic.
+    const names = [...el.querySelectorAll('section[aria-labelledby="repos-title"] pd-chart [role=img]')].map((n) => n.getAttribute('aria-label') ?? '');
+    expect(names.every((n) => n.trim() !== '' && n !== 'Chart')).toBe(true);
+    expect(new Set(names).size).toBe(names.length);
   });
 
   it('renders advice as list rows with one line and a Show link that expands the text', async () => {
