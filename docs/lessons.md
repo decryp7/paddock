@@ -4888,3 +4888,23 @@ boot-seconds id of the first two commits of this branch), or an id that cannot b
 CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
+
+## The monitor's tooltip was "dead" after Pause: the paddock theme's `grid.containLabel` moved Debrief's plot box (2026-12-03, fix/monitor-tooltip-after-redraw, ER-21, ER-28, ER-44)
+
+- **Symptom.** In the Process Monitor, the first hover after Pause got no tooltip (ECharts answered `hideTip`) in 12 of 12 runs, and the
+  e2e `tools-monitor-charts` failed about 2 in 20 while following. The chart had all its data and the same canvas.
+- **First hypotheses and what refuted them.** A lost tooltip state after a `notMerge` redraw (`TooltipView._lastDataByCoordSys`): the
+  global listener records (`axisPointer`, `itemTooltip`) were both set and no action was pending at the hover. Brush arming: the zrender
+  target at the pointer was none. A stale model: the axis' series were the model's own, 151 points each.
+- **Root cause.** `axisTrigger` dispatched `hideTip` because the point was outside the grid (`coordSys.containPoint` false). The CPU
+  multiple is 288 px wide; under `pd-chart` the paddock theme sets `grid.containLabel: true`, which makes Debrief's insets (left 56,
+  right 130, meant as the plot box, as on main where Debrief drew without a theme) an outer box that the axis labels must fit in. When
+  the window ends between minute ticks, ECharts 6 adds a label at the axis max (`scale/Time.js`), and the plot shrank from x 85..158 to
+  85..140.6: the hover at x 150 was outside. Measured: following, the plot width was 73 px exactly when the window ended on a minute
+  (tooltip shown, 7 of 10) and 55.6 px when it did not (no tooltip, 3 of 10); paused, the window always ended 2 s past a minute (10 of 10
+  no tooltip). The "dead for 3 to 5 s" was the window moving onto a minute.
+- **Fix.** `plotBoxGrids` in Debrief's chart host gives every grid that does not say otherwise `containLabel: false`: the insets are the
+  plot box again, whatever labels the axes draw (chart-card already placed its overlays by them).
+- **Class: a shared default silently changes an app's own option (third time on the pd-chart port; the second was the theme's bar
+  colour, 445477767).** Redesign proposed to the user: the theme carries look only (no layout or mark defaults), and the spec options
+  state their own layout.
