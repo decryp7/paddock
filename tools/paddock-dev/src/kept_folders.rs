@@ -85,19 +85,69 @@ impl Eviction {
     }
 }
 
-/// The recorded folders under `dev_targets` (directly, and inside the containers of [`crate::disk::config::DEFAULT_CONTAINERS`])
-/// whose owner record says they serve `worktree`: the build and scratch folders of that worktree. A folder with no record, with
-/// another worktree's link or of another kind is never named here.
+/// The folders that serve `worktree`: the recorded ones (directly under `dev_targets` and inside the containers of
+/// [`crate::disk::config::DEFAULT_CONTAINERS`]) whose owner record says so (kind build or scratch, `link` the worktree), and the
+/// ones named by [`worktree_key`] (`<container>/<key>` or `<key>`): that name carries a hash of the worktree's path, so it is the
+/// worktree's whatever its record says. A folder with no record, with another worktree's link or of another kind is never named
+/// here by its record; see [`lookalikes`] for what stays.
 pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
     let wanted = key(worktree);
     let containers: Vec<String> = crate::disk::config::DEFAULT_CONTAINERS.iter().map(|s| (*s).to_string()).collect();
-    crate::disk::scan::discover_in(&[dev_targets.to_path_buf()], &containers)
+    let mut out: Vec<PathBuf> = crate::disk::scan::discover_in(&[dev_targets.to_path_buf()], &containers)
         .into_iter()
         .filter_map(|f| f.record.map(|r| (f.path, r)))
         .filter(|(_, r)| matches!(r.kind, Kind::Build | Kind::Scratch) && !r.link.is_empty())
         .filter(|(_, r)| r.link == wanted || key(Path::new(&r.link)) == wanted)
         .map(|(p, _)| p)
-        .collect()
+        .collect();
+    let name = worktree_key(worktree);
+    for base in std::iter::once(dev_targets.to_path_buf()).chain(containers.iter().map(|c| dev_targets.join(c))) {
+        let p = base.join(&name);
+        if p.is_dir() && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The most lookalikes one report names.
+const MAX_LOOKALIKES: usize = 20;
+
+/// Folders directly under `dev_targets` (and its `build` folder) named like `worktree` (`<name>` or `<name>-...`) that no owner
+/// record links to it and that [`folders_of`] did not name: they may be its build folders (an agent's own `--config build.target-dir`),
+/// but nothing proves it, so a drop leaves them and says so (ER-27). At most [`MAX_LOOKALIKES`].
+pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)> {
+    let Some(name) = worktree
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+    else {
+        return Vec::new();
+    };
+    let named = folders_of(dev_targets, worktree);
+    let wanted = key(worktree);
+    let mut out = Vec::new();
+    for base in [dev_targets.to_path_buf(), dev_targets.join("build")] {
+        let Ok(rd) = std::fs::read_dir(&base) else { continue };
+        let mut names: Vec<_> = rd.filter_map(Result::ok).collect();
+        names.sort_by_key(std::fs::DirEntry::file_name);
+        for e in names {
+            let (p, n) = (e.path(), e.file_name().to_string_lossy().to_string());
+            if !p.is_dir() || named.contains(&p) || !(n == name || n.starts_with(&format!("{name}-"))) {
+                continue;
+            }
+            // A record that links another worktree makes it that one's; none or an empty link proves nothing.
+            let other = matches!(record::read(&p), Ok(Some(r)) if !r.link.is_empty() && r.link != wanted);
+            if other || out.len() >= MAX_LOOKALIKES {
+                continue;
+            }
+            out.push((
+                p,
+                format!("named like {name} but no owner record links it to this worktree, so it is not proven its; check it and remove it by hand"),
+            ));
+        }
+    }
+    out
 }
 
 /// What a drop of `worktree` would reclaim, removing nothing.
@@ -110,7 +160,7 @@ pub fn plan_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
                 path: p,
             })
             .collect(),
-        kept: Vec::new(),
+        kept: lookalikes(dev_targets, worktree),
     }
 }
 
@@ -125,12 +175,18 @@ pub fn evict_with(dev_targets: &Path, worktree: &Path, processes: crate::safe_re
     let mut out = Eviction::default();
     let roots = [dev_targets.to_path_buf()];
     for p in folders_of(dev_targets, worktree) {
+        // A folder found by its name only has no record of its own (the one on its workspace folder does not count): the name's
+        // hash proves it is this worktree's, so it takes the record the removal needs.
+        if !matches!(record::read(&p), Ok(Some(_))) {
+            let _ = record_owner(&p, "dev:keyed", worktree);
+        }
         let bytes = folder_size(&p, MEASURE_LIMIT).bytes;
         match crate::safe_remove::remove_with(&p, &roots, processes.clone()) {
             Ok(r) => out.removed.push(Evicted { path: r.path, bytes }),
             Err(why) => out.kept.push((p, why)),
         }
     }
+    out.kept.extend(lookalikes(dev_targets, worktree));
     out
 }
 
