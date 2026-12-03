@@ -386,11 +386,11 @@ test('chart: switching the theme draws the charts again with the new colours', a
     await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
     // The switch has taken effect before the picture is judged: a missed click and a slow redraw fail on different lines. Reading the
     // attribute needs the page's main thread, so it carries the same hang guard as the last wait (below).
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light', { timeout: 60_000 });
-    // The waits after the click are hang detectors of 60 s, not speed limits (ER-12; the speed is the measurement in docs/benchmarks.md,
-    // "Chart theme switch"). Cause of the limit, measured: before the fix, every chart was disposed and created again on a switch, and
-    // the CI Linux runner's WebKit blocked its main thread for more than 4.8 s (up to 6.1 s; nightly runs 9343, 9523, 9578, 9661), past
-    // the former 5 s poll. 60 s is ten times the longest block ever seen and below the test's 120 s; a switch that takes it is a hang.
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light', { timeout: 15_000 });
+    // The waits after the click are hang detectors of 15 s, not speed limits (ER-12; the speed is the measurement in docs/benchmarks.md,
+    // "Chart theme switch", and a return of the old re-creating is caught by the canvas count below). Cause of the limit, measured: on the
+    // CI Linux runner's WebKit the switch blocks the main thread for 379 ms (trial run 9681), so 15 s is about 40 times that; before the
+    // fix it blocked for up to 6.1 s (nightly runs 9343, 9523, 9578, 9661), and 15 s still clears that by more than twice.
     await expect
       .poll(
         async () => {
@@ -401,7 +401,7 @@ test('chart: switching the theme draws the charts again with the new colours', a
             reads.push(Date.now() - t);
           }
         },
-        { timeout: 60_000, message: 'the first chart is drawn again with the light colours' },
+        { timeout: 15_000, message: 'the first chart is drawn again with the light colours' },
       )
       .not.toBe(before);
     // The mechanism, not the time (ER-20 count guard): a switch re-themes the live charts and creates none again.

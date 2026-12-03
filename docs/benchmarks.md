@@ -3918,4 +3918,9 @@ waiting for its first event; 25 green runs at this load say nothing about the 1-
   style, then `offsetHeight`) on the 8,152-element gallery: recalculation 62 to 65 ms, layout 0 to 1 ms, the charts' observers and effects
   to the next frame 30 to 59 ms (after the fix). Every switch pays the recalculation once (the first `getPropertyValue` after the click
   took 70 ms, every later read under 1 ms in total), so token reads per chart are not forced recalculations; `measureText` was not called.
-- **Not measured here:** the Linux runner. Its numbers go in the next block, from the trial of this branch.
+- **The Linux runner (trial run 9681, job 58929, `reference apps in WebKit (Linux)` on d-gtr9, the `chart-theme-costs` line, one run):**
+  longest block 379 ms (before the fix more than 4.8 s and up to 6.1 s in nightly runs 9343, 9523, 9578 and 9661, when the test's 5 s
+  poll ran out), 0 canvases created, 87 canvas `font` sets, 35 `getComputedStyle` calls, `getPropertyValue` 209 ms in total (the style
+  recalculation), the first canvas read after the click 132 ms; the test passed in 14.4 s. On Linux the re-creating was most of the
+  cost (about 4.4 s or more of the block against 20 to 25% on the Mac), so making canvases and contexts there is far dearer than on the Mac.
+  The test's hang detectors after the click are 15 s, about 40 times the 379 ms.
