@@ -9,7 +9,7 @@
 //! The caller first runs `actions/checkout` sparse and partial (the bootstrap folders). This step then:
 //!
 //! 1. resolves the slot's kept folder (per slot, so concurrent jobs never share a clone);
-//! 2. makes the clone (no checkout, `blob:none`, depth 1) when it is missing, broken, of another repository, marked by nobody, carries a
+//! 2. makes the clone (no checkout, `blob:none`, depth 1; a job's fetch is depth 2 and refreshes `origin/main`) when it is missing, broken, of another repository, marked by nobody, carries a
 //!    git config key this step did not write, or is larger than `PADDOCK_KEPT_CLONE_MAX_MIB` (default 3072); a tag run (`--fresh`) always
 //!    makes it again;
 //! 3. cleans a reused clone, fetches the exact commit, writes the profile's sparse patterns, checks the commit out and re-applies them;
@@ -994,6 +994,10 @@ impl Flow {
         self.kc.git(true, &["-C", &t, "clean", "-q", "-ffdx"]).map(|_| ())
     }
 
+    /// Fetches the commit at depth 2 (it and its first parent) and refreshes `origin/main` the same way: the clone is made once and a fetch of a
+    /// commit by id never moves `origin/main`, so the base of the shrink-only checks (`baseline::merge_base`: the merge base of HEAD and
+    /// `origin/main`, else `HEAD^1`) was the tip of the day the clone was made, with no parent (nightlies 9578, 9661). A main that cannot be
+    /// fetched is a warning, never a failed job: the checks then report not measured.
     fn fetch(&self) -> Result<(), String> {
         let t = self.stable_text();
         self.kc.git(
@@ -1003,7 +1007,7 @@ impl Flow {
                 &t,
                 "fetch",
                 "-q",
-                "--depth=1",
+                "--depth=2",
                 "--no-tags",
                 "--filter=blob:none",
                 "origin",
@@ -1011,11 +1015,29 @@ impl Flow {
             ],
         )?;
         let head = self.kc.git(true, &["-C", &t, "rev-parse", "FETCH_HEAD"])?;
-        if head == self.sha {
-            Ok(())
-        } else {
-            Err(format!("FETCH_HEAD is {head}"))
+        if head != self.sha {
+            return Err(format!("FETCH_HEAD is {head}"));
         }
+        let main = self.kc.git(
+            true,
+            &[
+                "-C",
+                &t,
+                "fetch",
+                "-q",
+                "--depth=2",
+                "--no-tags",
+                "--filter=blob:none",
+                "origin",
+                "+refs/heads/main:refs/remotes/origin/main",
+            ],
+        );
+        if let Err(e) = main {
+            self.kc.note(format!(
+                "::warning::kept-clone: origin/main was not refreshed ({e}), so the shrink-only checks may find no merge base. Next: read the git error above."
+            ));
+        }
+        Ok(())
     }
 
     fn checkout(&self) -> Result<(), String> {

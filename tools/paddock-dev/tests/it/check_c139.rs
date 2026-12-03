@@ -2,6 +2,7 @@
 //! fixture trees (with and without git history) and on this working tree. The check's own test file: nothing in it is read as a spec.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::check::{has_node, js_findings, node, repo_root, skip};
+use paddock_dev::check::finding::BaseFinding;
 use paddock_dev::check::{RunOptions, registry, run_checks};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -169,7 +170,13 @@ fn c139_a_raised_count_is_growth_and_a_lowered_one_is_not() {
     let r = run_checks(&c139_options(grown.path(), "fixture", Some("main")), &registry()).unwrap();
     assert_eq!(r.findings.len(), 1);
     assert!(
-        r.findings[0].unwaivable && r.findings[0].message.contains("the exception list grew: 1 entry is"),
+        r.findings[0].unwaivable && r.findings[0].base == Some(BaseFinding::Growth),
+        "{:?}",
+        r.findings[0]
+    );
+    // The wording the user reads: what grew and by how much.
+    assert!(
+        r.findings[0].message.contains("the exception list grew: 1 entry is"),
         "{:?}",
         r.findings[0].message
     );
@@ -190,10 +197,12 @@ fn c139_a_new_exception_list_is_growth_however_many_entries_it_has() {
     );
     assert_eq!(r.findings[0].file, "apps/pitwall/app/eslint-suppressions.json");
     assert!(
-        r.findings[0].unwaivable && r.findings[0].message.contains("grew: 5 entries are"),
-        "{}",
-        r.findings[0].message
+        r.findings[0].unwaivable && r.findings[0].base == Some(BaseFinding::Growth),
+        "{:?}",
+        r.findings[0]
     );
+    // The wording the user reads: what grew and by how much.
+    assert!(r.findings[0].message.contains("grew: 5 entries are"), "{}", r.findings[0].message);
 }
 
 #[test]

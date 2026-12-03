@@ -4844,6 +4844,29 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   C141, C145, C154, C174, C175, C176, C177, C178, C179, C180, C181, C182, C184. None is changed here; each is exposed only where a host checkout holds an ignored file
   its patterns reach (a `.cargo/ci.toml`, a machine-written config).
 
+## A live check test forgot the "shrink-only rule is not enforced here" note: every test filtered it on its own (nightlies 9578 and 9661, 2026-12-03, refactor/live-check-base-notes, ER-21, ER-42, ER-44)
+
+- **What happened.** On a shallow checkout (the host runners' kept clone fetches depth 1) `baseline::merge_base` has no `HEAD^1` on main, so every baseline-type check reports
+  "<list>'s shrink-only rule is not enforced here". C186's live test did not filter that note and went red on nightlies 9578 and 9661; C173's live test and C186's fixture
+  tests each had their own `message.contains(...)` filter.
+- **Fix (user decision 225).** The finding carries a typed marker (`Finding::base`, `BaseFinding::Note` set by `baseline::unmeasured_finding` and `BaseFinding::Growth` by the allow list; not in the report JSON), and one test helper,
+  `check::split_base_findings` (`tests/it/check.rs`), splits a report into the findings about the base and the check's own findings; the per-test filters are gone. Test: a one-commit repository
+  with a machine in its code reports the note and the own finding apart, and a finding that only repeats the note's words stays the check's own. The host's kept clone (script and Rust port) fetches
+  depth 2 (the commit and its first parent) and refreshes `origin/main` the same way, because the clone is made once and `origin/main` was the tip of that day: the base the rule
+  computes there is `merge-base HEAD origin/main`, else `HEAD^1` (a separate `ci:` commit).
+- **Class (ER-21).** A message text re-matched by each reader: C173's live test, C186's fixture tests and then C186's live test (two nightlies). A new baseline-type check's live test uses the helper (AGENTS.md, "A new conformance check").
+
+## Tests filtered findings by their message text where a typed field should carry the fact (2026-12-03, refactor/check-tests-typed-filters, user decision 236, ER-21, ER-42, ER-44)
+
+- **What happened.** The class seen on 2026-12-03 in C173's live test, C186's fixture tests and live test (nightlies 9578 and 9661) and the "grew" match: a test decided which findings it counted by
+  `message.contains(..)`. The first fix (decision 225) typed the base notes only. An inventory of `tools/paddock-dev/tests` and the tests in `src` found 7 more selections of the same kind: C173's
+  "new non-Rust" and "grew" filters, the growth-approval test's marker, C183's "matches no tracked file", the CI job model's `plan_gitea::CI_JOBS` filter and its job-record and unreadable
+  filters, C100's "sunset rule" filters and the commit match of the date history test, and `recorded::normal`'s refused-finding match. C139, C53 and C155 built growth findings with no type, so a test could only read their words.
+- **Fix.** Reused the typed fields (`base`, `outcome`, `severity`); `BaseFinding::Growth` is now set at every growth finding (C53, C139, C155 as well as the allow list), `BaseFinding::Note` also on C183's
+  "moves could not be read"; `ci_job_model::Finding::part`, `gates::Finding::sunset` and `register::date_history_by_commit` are the new typed readers. One redundant filter (C178's) was deleted. Guard:
+  `tests/it/check_test_filters.rs` (a member audit, with a positive control); it was red on the 7 selections of the old tests before they were fixed.
+- **Class (ER-21).** Three instances were seen before the inventory (C173, C186 twice); the inventory found the rest. The guard keeps it checked; wording assertions are not selections and stay as they are.
+
 ## Readers took the graph plan's empty `packages` for "no Cargo workspace": the push gate's rows, then the overlap row (2026-11-30, fix/one-workspace-accessor, ER-21, ER-33, ER-44)
 
 - **What happened.** For a change to a crate's test files only, the graph plan says `crates: true` and narrows by test target (`graph.crates`), and its
