@@ -44,6 +44,27 @@ fn c181_reports_a_direct_read_as_a_warning() {
     assert_eq!((r.errors(), r.warnings()), (0, 1));
 }
 
+/// A read in the statement right after a lock guard is dropped: the acquirer's `poll` (a plant_holder guard) and the cache's single
+/// `try_lock` calls (`try_hit`, `evict`) are warnings at the read; the same through `await_free`, or after another statement, is clean.
+#[test]
+fn c181_reports_a_read_right_after_a_lock_guard_is_dropped() {
+    let red = "#[test]\nfn a() {\n    let holder = rig.plant_holder(\"x\");\n    drop(holder);\n    assert_eq!(acq.poll(), Poll::Held);\n}\n\
+               #[test]\nfn b() {\n    let builder = open();\n    builder.try_lock().unwrap();\n    drop(builder);\n    assert!(c.try_hit(k, m, &d).unwrap());\n}\n\
+               #[test]\nfn c() {\n    let holder = open();\n    holder.try_lock_shared().unwrap();\n    drop(holder);\n    c.evict(k).unwrap();\n}\n";
+    let green = "#[test]\nfn a() {\n    let holder = rig.plant_holder(\"x\");\n    drop(holder);\n    await_free(\"free\", || acq.poll() == Poll::Held);\n}\n\
+                 #[test]\nfn b() {\n    let tmp = make();\n    drop(tmp);\n    assert!(c.try_hit(k, m, &d).unwrap());\n}\n";
+    let tree = tree_of(&[("crates/x/tests/it/red.rs", red), ("crates/x/tests/it/green.rs", green)]);
+    let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
+    let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
+    assert_eq!(
+        got,
+        vec![("crates/x/tests/it/red.rs", 5), ("crates/x/tests/it/red.rs", 12), ("crates/x/tests/it/red.rs", 19)],
+        "{:?}",
+        r.findings
+    );
+    assert_eq!((r.errors(), r.warnings()), (0, 3));
+}
+
 /// The same expectation through the helper is clean.
 #[test]
 fn c181_passes_the_read_through_the_helper() {

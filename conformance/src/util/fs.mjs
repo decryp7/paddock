@@ -1,4 +1,5 @@
 // Read-only helpers over an app checkout. Paths are POSIX-style and relative to the root, so findings read the same everywhere.
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, normalize, relative, sep } from 'node:path';
 
@@ -41,14 +42,37 @@ export function existsExact(root, rel, dirs = new Map()) {
   return existsSync(at);
 }
 
-/** The inspected tree: lists files once, reads them on demand. */
+const gitIn = (root, args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
+
+/**
+ * The files of `onDisk` that git tracks when `root` is inside a work tree, else `onDisk` itself (a fixture folder). A work tree whose
+ * list git cannot give throws: a list that cannot confirm itself is not a list (ER-33).
+ */
+export function trackedOf(root, onDisk) {
+  let inside = false;
+  try {
+    inside = gitIn(root, ['rev-parse', '--is-inside-work-tree']).trim() === 'true';
+  } catch {
+    return onDisk;
+  }
+  if (!inside) return onDisk;
+  const tracked = new Set(gitIn(root, ['ls-files', '-z']).split('\0'));
+  return onDisk.filter((f) => tracked.has(f));
+}
+
+/**
+ * The inspected tree: lists files once, reads them on demand. `files()` is what git tracks (a file a machine adds to its checkout and git
+ * ignores is not judged, nightly 9555); a check whose input is such a file asks `filesOnDisk()` by that name.
+ */
 export function openTree(root) {
   let files = null;
+  let onDisk = null;
   const cache = new Map();
   const dirs = new Map();
   return {
     root,
-    files: () => (files ??= walk(root)),
+    files: () => (files ??= trackedOf(root, (onDisk ??= walk(root)))),
+    filesOnDisk: () => (onDisk ??= walk(root)),
     exists: (p) => existsExact(root, p, dirs),
     isDir: (p) => {
       try {

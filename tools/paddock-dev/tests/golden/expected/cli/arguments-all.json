@@ -30,7 +30,11 @@
     "ui"
    ]
   },
-  "packages": {},
+  "packages": {
+   "apps/x/app/src-tauri": [],
+   "apps/z/app/src-tauri": [],
+   "crates": []
+  },
   "cargoOnly": [],
   "why": {
    "app:x": [

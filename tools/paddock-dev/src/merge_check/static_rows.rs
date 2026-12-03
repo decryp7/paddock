@@ -10,43 +10,30 @@
 //! or could not look is NOT MEASURED, never a pass (ER-33). The escape is `--no-static "<reason>"`, logged like `--old-base-anyway`.
 
 use super::gates::{GateRun, run_pre_push_with};
+use crate::gate_rows as rows;
 use paddock_cli::Exit;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-/// The `--only` selectors: whole row names or a row's first word. `fmt`, `clippy` and `clippy-windows` are per workspace, and the plan
-/// keeps only the workspaces the change reaches. `fmt` is in because a formatting failure is the cheapest to find here and was the
-/// one static row train z's members lacked.
-pub const SELECTORS: &[&str] = &[
-    "fmt",
-    "conformance",
-    "gates-register",
-    "clippy",
-    "clippy-windows",
-    "goldens",
-    "overlap-tests",
-];
+/// The `--only` selectors: whole row names or a row's first word, read from the row table (`sync` of [`crate::gate_rows::ROWS`]).
+/// `fmt`, `clippy` and `clippy-windows` are per workspace, and the plan keeps only the workspaces the change reaches. `fmt` is in
+/// because a formatting failure is the cheapest to find here and was the one static row train z's members lacked.
+pub fn selectors() -> Vec<&'static str> {
+    rows::sync_selectors()
+}
 
 /// The arguments after `check --pre-push` for the rows: the train's lane of `throttle` (`--priority train`, so the rows go before
 /// normal waiters instead of waiting 50 minutes in the queue, train z), the selected rows and the member's fork point from main
 /// (`--overlap-since`, what the `overlap-tests` row measures main's side from).
 fn extra_args(since: &str) -> Vec<String> {
-    ["--priority", "train", "--only", &SELECTORS.join(","), "--overlap-since", since]
+    ["--priority", "train", "--only", &selectors().join(","), "--overlap-since", since]
         .map(String::from)
         .to_vec()
 }
 
-/// Rows that are always in the plan: a pass without both of them is not measured.
-const REQUIRED: &[&str] = &["conformance", "gates-register"];
-
-/// Rows that are always in the answer, passed or skipped with a reason (the `goldens` row skips when no golden's inputs changed, the
-/// `overlap-tests` row when the member and main share no package): an answer without one is not measured (ER-33), as a tool that
-/// dropped the row would otherwise read as a pass.
-const PRESENT: &[&str] = &["goldens", "overlap-tests"];
-
 /// Starts the static rows of a checkout against a base.
 pub trait StaticGates {
-    /// Runs `check --pre-push --only <SELECTORS> --base <base>` in `root`; `since` is the member's fork point from main, or why it could
+    /// Runs `check --pre-push --only <selectors()> --base <base>` in `root`; `since` is the member's fork point from main, or why it could
     /// not be found (not measured). An error is a failure to start.
     fn run(&self, root: &Path, base: &str, since: &Result<String, String>) -> Result<GateRun, String>;
 }
@@ -105,7 +92,7 @@ pub fn not_yet(train: &str) -> Step {
 pub fn interpret(answer: Result<GateRun, String>, base: &str) -> Step {
     let cmd = format!(
         "./dev check --pre-push --priority train --only {} --base {base}",
-        SELECTORS.join(",")
+        selectors().join(",")
     );
     let not_measured = |why: String, mut text: Vec<String>| {
         text.push(format!(
@@ -149,14 +136,12 @@ pub fn interpret(answer: Result<GateRun, String>, base: &str) -> Step {
     let broken = named(&|v| v == "broken");
     let failed = named(&|v| v == "failed");
     let unproven = named(&|v| matches!(v, "not measured" | "accepted"));
-    let missing: Vec<&str> = REQUIRED
-        .iter()
-        .copied()
+    let missing: Vec<&str> = rows::sync_required()
+        .into_iter()
         .filter(|r| !rows.iter().any(|(id, v)| id == r && v == "passed"))
         .chain(
-            PRESENT
-                .iter()
-                .copied()
+            rows::sync_present()
+                .into_iter()
                 .filter(|r| !rows.iter().any(|(id, _)| id.split(' ').next() == Some(*r))),
         )
         .collect();
@@ -240,22 +225,6 @@ mod tests {
         assert_eq!(program_for_tip(root, Some(stand_in)), Path::new("x/rows"));
     }
 
-    #[test]
-    fn the_rows_asked_are_rustfmt_conformance_the_gate_register_and_both_clippy_kinds() {
-        assert_eq!(
-            SELECTORS,
-            [
-                "fmt",
-                "conformance",
-                "gates-register",
-                "clippy",
-                "clippy-windows",
-                "goldens",
-                "overlap-tests"
-            ]
-        );
-    }
-
     /// The rows go through the train's lane of `throttle`: run outside it, they waited 50 minutes in a 20-entry queue on train z.
     #[test]
     fn the_rows_run_in_the_trains_lane_of_the_queue() {
@@ -263,7 +232,7 @@ mod tests {
         let at = args.iter().position(|a| a == "--priority").expect("--priority");
         assert_eq!(args[at + 1], "train", "{args:?}");
         let only = args.iter().position(|a| a == "--only").expect("--only");
-        assert_eq!(args[only + 1], SELECTORS.join(","), "{args:?}");
+        assert_eq!(args[only + 1], selectors().join(","), "{args:?}");
         let since = args.iter().position(|a| a == "--overlap-since").expect("--overlap-since");
         assert_eq!(args[since + 1], "abc123", "{args:?}");
     }
