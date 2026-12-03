@@ -17,6 +17,8 @@ export interface PaddockChartTokens {
   divergingMid: string;
   divergingPos: string;
   neutralBar: string;
+  /** A second neutral, 1.3:1 or more from `neutralBar` (a cancelled series beside a succeeded one). */
+  neutralBarAlt: string;
   success: string;
   warning: string;
   danger: string;
@@ -54,6 +56,7 @@ export function readPaddockTokens(el: Element = document.documentElement): Paddo
     divergingMid: read(style, '--pd-diverging-mid'),
     divergingPos: read(style, '--pd-diverging-pos'),
     neutralBar: read(style, '--pd-chart-neutral-bar'),
+    neutralBarAlt: read(style, '--pd-chart-neutral-bar-alt'),
     success: read(style, '--pd-success'),
     warning: read(style, '--pd-warning'),
     danger: read(style, '--pd-danger'),

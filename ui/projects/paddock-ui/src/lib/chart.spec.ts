@@ -31,6 +31,7 @@ const tokens = (scheme: 'dark' | 'light' = 'dark'): PaddockChartTokens => ({
   divergingMid: '#22262c',
   divergingPos: '#f3aa25',
   neutralBar: '#5e6775',
+  neutralBarAlt: '#8a93a1',
   success: '#3dd68c',
   warning: '#f2b84b',
   danger: '#ff6b6b',
