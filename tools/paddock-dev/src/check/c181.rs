@@ -68,7 +68,7 @@ pub struct Site {
 }
 
 /// Whether an attribute list marks test code: `#[test]` or a `#[cfg(..)]` that names `test` and no `not`.
-fn is_test_attr(attrs: &[syn::Attribute]) -> bool {
+pub(super) fn is_test_attr(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         if a.path().is_ident("test") {
             return true;
