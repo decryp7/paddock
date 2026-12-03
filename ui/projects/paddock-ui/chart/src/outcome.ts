@@ -1,10 +1,10 @@
 import type { PaddockChartTokens } from '@decryp7/paddock-ui';
 
 /** The outcome of a job, check or download as a chart series. */
-export type PdOutcome = 'succeeded' | 'failed' | 'cancelled';
+export type PdOutcome = 'succeeded' | 'failed' | 'cancelled' | 'unknown';
 
 /** The colours the outcome series use: a subset of the paddock chart tokens, so a spec can pass plain values. */
-export type PdOutcomeColors = Pick<PaddockChartTokens, 'neutralBar' | 'danger'>;
+export type PdOutcomeColors = Pick<PaddockChartTokens, 'neutralBar' | 'neutralBarAlt' | 'danger' | 'surface1'>;
 
 /**
  * Diagonal hatching for a failure series: failures are told apart from successes by pattern as well as colour, so the pair holds
@@ -12,21 +12,32 @@ export type PdOutcomeColors = Pick<PaddockChartTokens, 'neutralBar' | 'danger'>;
  */
 export const FAILED_DECAL = { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [2, 3], rotation: Math.PI / 4, color: 'rgba(0,0,0,0.45)' } as const;
 
-/** Dots for a cancelled series: the same neutral colour as a success, told apart by pattern. */
-export const CANCELLED_DECAL = { symbol: 'circle', symbolSize: 1.2, dashArrayX: [1, 0], dashArrayY: [3, 4], color: 'rgba(0,0,0,0.45)' } as const;
+/** The item style of an outcome series: what a bar and the legend swatch of that series are drawn with. */
+export interface PdOutcomeStyle {
+  color: string;
+  decal?: object;
+  borderColor?: string;
+  borderWidth?: number;
+}
 
 /**
- * The item style of an outcome series (user decision, review of Pitcrew's charts): a succeeded series is the neutral bar colour,
- * a failed one the danger colour hatched, a cancelled one the neutral colour dotted. A status never takes a palette slot, and
- * success is never a green next to a red (that pair fails colour-vision deficiency); words in the legend and tooltip name them too.
+ * The item style of an outcome series (review of Pitcrew's charts). A status never takes a palette slot and is never a green next
+ * to a red (that pair fails colour-vision deficiency). Every key is a mark the legend swatch shows too, and holds on a 3 px segment:
+ * - succeeded: the neutral bar colour, plain;
+ * - failed: the danger colour with a hatch;
+ * - cancelled: a second neutral tone (`neutralBarAlt`, 1.3:1 or more from the bar and 3:1 on the surfaces);
+ * - unknown: hollow, the surface colour inside a neutral outline.
+ * The words in the legend and the tooltip name them as well: a status is never colour alone.
  */
-export function outcomeItemStyle(outcome: PdOutcome, c: PdOutcomeColors): { color: string; decal?: object } {
+export function outcomeItemStyle(outcome: PdOutcome, c: PdOutcomeColors): PdOutcomeStyle {
   switch (outcome) {
     case 'succeeded':
       return { color: c.neutralBar };
     case 'failed':
       return { color: c.danger, decal: { ...FAILED_DECAL } };
     case 'cancelled':
-      return { color: c.neutralBar, decal: { ...CANCELLED_DECAL } };
+      return { color: c.neutralBarAlt };
+    case 'unknown':
+      return { color: c.surface1, borderColor: c.neutralBar, borderWidth: 1.5 };
   }
 }

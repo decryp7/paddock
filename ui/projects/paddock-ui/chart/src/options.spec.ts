@@ -1,6 +1,6 @@
 import type { PaddockChartTokens } from '@decryp7/paddock-ui';
 import { describe, expect, it } from 'vitest';
-import { chartOption, chartSummary, donutNarrowHeight, escapeHtml, seriesColor, shares, tooltipHtml, type PdChartSpec } from './options';
+import { chartOption, chartSummary, donutNarrowHeight, durationAxisInterval, escapeHtml, seriesColor, shares, tooltipHtml, type PdChartSpec } from './options';
 
 /** An ECharts option tree, inspected structurally by these specs. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the option tree is untyped JSON the specs walk by key
@@ -23,6 +23,7 @@ const tokens: PaddockChartTokens = {
   divergingMid: '#22262c',
   divergingPos: '#f3aa25',
   neutralBar: '#5e6775',
+  neutralBarAlt: '#8a93a1',
   success: '#3dd68c',
   warning: '#f2b84b',
   danger: '#ff6b6b',
@@ -194,5 +195,20 @@ describe('chart options', () => {
     expect(chartSummary({ kind: 'donut', x: ['Disk'], series: [{ name: 'Use', values: [0] }] })).toBe('Disk: 0');
     expect(chartSummary({ kind: 'donut', x: ['A', 'B', 'C', 'D', 'E', 'F'], series: [{ name: 'S', values: [1, 1, 1, 1, 1, 1] }] })).toContain('Other: 2 (33%)');
     expect(chartSummary({ kind: 'donut', x: ['A'], series: [] })).toBe('A: 0');
+  });
+});
+
+describe('durationAxisInterval', () => {
+  it('steps by whole seconds, minutes (1, 2, 5, 10, 15, 30) or hours, never by 500 s', () => {
+    expect(durationAxisInterval(33 * 60_000 + 20_000)).toBe(10 * 60_000);
+    expect(durationAxisInterval(100_000)).toBe(30_000);
+    expect(durationAxisInterval(4 * 60_000)).toBe(60_000);
+    expect(durationAxisInterval(80 * 60_000)).toBe(30 * 60_000);
+    expect(durationAxisInterval(10 * 3_600_000)).toBe(3 * 3_600_000);
+    expect(durationAxisInterval(0)).toBe(5_000);
+  });
+
+  it('gives at most the asked number of intervals while it can', () => {
+    for (const max of [20_000, 95_000, 600_000, 1_500_000, 7_000_000]) expect(max / durationAxisInterval(max)).toBeLessThanOrEqual(4);
   });
 });
