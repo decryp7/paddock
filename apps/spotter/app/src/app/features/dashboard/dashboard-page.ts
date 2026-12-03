@@ -5,7 +5,7 @@ import { RouterLink } from '@angular/router';
 import type { DashboardRange } from '../../core/api.types';
 import { BACKEND } from '../../core/backend';
 import { ThemeService } from '../../core/theme.service';
-import { Chart } from '../../shared/charts/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import {
   downloadCounts,
   downloadsOption,
@@ -39,7 +39,7 @@ const RANGES: { value: DashboardRange; label: string }[] = [
 /** The home page: what is new, every watch at a glance, the releases chart and the events feed. */
 @Component({
   selector: 'sp-dashboard-page',
-  imports: [RouterLink, MatIcon, Panel, Chart, Avatar, StatusDot, MenuButton, AgoPipe, AgoShortPipe, WhatsNew, EventsFeed, CadenceCards],
+  imports: [RouterLink, MatIcon, Panel, PdChart, Avatar, StatusDot, MenuButton, AgoPipe, AgoShortPipe, WhatsNew, EventsFeed, CadenceCards],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './dashboard-page.html',
   styleUrl: './dashboard-page.scss',
@@ -72,6 +72,7 @@ export class DashboardPage {
     const d = this.dashboard();
     return d ? releasesOption(d, this.series()) : {};
   });
+  protected readonly chartTitle = computed(() => `Releases per ${this.store.range() === '1y' ? 'week' : 'day'}`);
   protected readonly chartLabel = computed(() => {
     const d = this.dashboard();
     return d ? releaseChartSummary(d, this.series()) : '';
