@@ -212,7 +212,7 @@ export const CONTRAST: ThemeDef = {
       'cmp-b': '#b35900',
       s3: '#0000ff',
       s4: '#240561',
-      's-other': '#222222',
+      's-other': '#616161',
       'src-1': '#662200',
       'src-2': '#005566',
       'src-3': '#0000ff',
