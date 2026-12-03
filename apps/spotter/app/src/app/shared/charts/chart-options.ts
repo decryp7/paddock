@@ -1,5 +1,5 @@
 import type { PaddockChartTokens } from '@decryp7/paddock-ui';
-import { outcomeItemStyle } from '@decryp7/paddock-ui/chart';
+import { outcomeCount, outcomeItemStyle } from '@decryp7/paddock-ui/chart';
 import type { Dashboard, WatchSummary } from '../../core/api.types';
 import { bucketLabel } from '../format';
 
@@ -88,8 +88,8 @@ export function reliabilityOption(d: Dashboard, c: OutcomeColors): Record<string
     xAxis: { type: 'category', data: d.bucketsMs.map(bucketLabel), axisTick: { show: false } },
     yAxis: { type: 'value', minInterval: 1, min: 0, name: `Checks per ${unit}`, nameTextStyle: { align: 'left' } },
     series: [
-      { name: 'Succeeded', type: 'bar', stack: 'checks', data: t.succeeded, barMaxWidth: 18, itemStyle: outcomeItemStyle('succeeded', c) },
-      { name: 'Failed', type: 'bar', stack: 'checks', data: t.failed, barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
+      { name: 'Succeeded', type: 'bar', stack: 'checks', data: t.succeeded.map(outcomeCount), barMaxWidth: 18, itemStyle: outcomeItemStyle('succeeded', c) },
+      { name: 'Failed', type: 'bar', stack: 'checks', data: t.failed.map(outcomeCount), barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
     ],
   };
 }
@@ -139,8 +139,8 @@ export function downloadsOption(d: Dashboard, c: OutcomeColors): Record<string, 
       { type: 'value', gridIndex: 1, min: 0, splitNumber: 2, name: 'Downloaded (MiB)', nameTextStyle: { align: 'left' } },
     ],
     series: [
-      { name: 'Completed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.completed, barMaxWidth: 18, itemStyle: { color: c.accent } },
-      { name: 'Failed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.failed, barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
+      { name: 'Completed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.completed.map(outcomeCount), barMaxWidth: 18, itemStyle: { color: c.accent } },
+      { name: 'Failed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.failed.map(outcomeCount), barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
       { name: 'Downloaded', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: t.mebibytes, lineStyle: { color: c.textMuted }, itemStyle: { color: c.textMuted }, showSymbol: false },
     ],
   };

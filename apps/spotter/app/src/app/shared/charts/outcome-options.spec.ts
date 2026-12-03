@@ -61,6 +61,14 @@ describe('reliability chart', () => {
     expect((reliabilityOption({ ...d, range: '1y' }, colors) as { yAxis: { name: string } }).yAxis.name).toBe('Checks per week');
   });
 
+  it('draws no bar, and so no outline, for a day without checks or failures (a zero is empty data)', () => {
+    const o = reliabilityOption(d, colors) as { series: { name: string; data: (number | null)[] }[] };
+    const totals = reliabilityTotals(d);
+    expect(o.series[1]!.data).toEqual(totals.failed.map((n) => (n > 0 ? n : null)));
+    expect(o.series[1]!.data).toContain(null);
+    expect(o.series.flatMap((s) => s.data).filter((v) => v === 0)).toEqual([]);
+  });
+
   it('describes itself in words', () => {
     expect(reliabilitySummary(d)).toBe('Checks per day: 13 in total, 2 failed.');
     expect(reliabilitySummary({ ...d, range: '1y' })).toContain('per week');
