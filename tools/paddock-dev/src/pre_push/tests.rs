@@ -4126,14 +4126,85 @@ mod active_apps {
         assert!(inactive_apps(tempfile::tempdir().unwrap().path(), &apps, false).is_err());
     }
 
+    /// Decision 218 (2026-12-02): an inactive app that opted in with `windowsClippy` gets its Windows Clippy (cargo xwin, `-D warnings`)
+    /// in the push and the member gate, as a heavy row beside the others, while its format and host Clippy stay left out. Fails when the
+    /// row is skipped for an inactive app.
+    #[test]
+    fn an_inactive_apps_windows_clippy_runs_when_the_push_reaches_the_app() {
+        let planned = plan_gates(&plan(), &change(FILES), &off(&["dyno", "pitwall", "debrief"]));
+        for ws in ["apps/dyno", "apps/pitwall"] {
+            let g = *run_gates(&planned)
+                .iter()
+                .find(|g| g.id == format!("clippy-windows {ws}"))
+                .unwrap_or_else(|| panic!("clippy-windows {ws} is not planned for an inactive app: {planned:?}"));
+            assert!(g.heavy, "a heavy row (through the slot and sccache): {g:?}");
+            assert_eq!(g.need, Need::Tool("cargo-xwin".into()));
+            assert_eq!(&g.args[..3], ["xwin", "clippy", "--config"], "{:?}", g.args);
+            assert!(g.args.windows(3).any(|w| w == ["--", "-D", "warnings"]), "{:?}", g.args);
+            assert!(g.args.iter().any(|a| a == "x86_64-pc-windows-msvc"), "{:?}", g.args);
+            // The other lint rows stay left out and named.
+            for kind in ["fmt", "clippy"] {
+                assert!(skipped(&planned, &format!("{kind} {ws}")).is_some_and(|r| r.starts_with(&inactive_label())));
+            }
+        }
+        // A failing Windows lint of an inactive app fails the push: the row is a blocker, not an advisory.
+        let rows = run_all(
+            &planned,
+            &Fake {
+                fail: vec!["clippy-windows apps/dyno".into()],
+                ..Fake::default()
+            },
+            2,
+        );
+        assert_eq!(rows.iter().filter(|(_, r)| r.kind() == Kind::Failed).count(), 1, "{rows:?}");
+        // The row is part of the fast set the train runs first, and of the sync-member rows.
+        assert!(!crate::gate_rows::is_slow("clippy-windows apps/dyno"));
+        assert!(crate::gate_rows::sync_selectors().contains(&"clippy-windows"));
+    }
+
+    /// An app that opted in but is not reached by the push skips the row with its reason; a plan that lists no reach is not measured
+    /// (ER-33). An app that did not opt in keeps the contract's skip reason.
+    #[test]
+    fn an_inactive_app_the_push_does_not_reach_skips_the_windows_row_and_an_unplanned_reach_is_not_measured() {
+        let only_crates = change(&["crates/paddock-proc/src/lib.rs"]);
+        let crates_only = json!({"conformance": true, "apps": [], "packages": {"crates": ["paddock-proc"]}});
+        let planned = plan_gates(&crates_only, &only_crates, &off(&["dyno", "pitwall", "debrief"]));
+        for ws in ["apps/dyno", "apps/pitwall"] {
+            let id = format!("clippy-windows {ws}");
+            let reason = skipped(&planned, &id).unwrap_or_else(|| panic!("{id} not named: {planned:?}"));
+            assert!(reason.contains("does not reach"), "{reason}");
+            assert!(!reason.starts_with(&inactive_label()), "not the inactive label: {reason}");
+            assert!(!ids(&planned).contains(&id));
+        }
+        // No per-workspace package list: unknown reach, never a pass.
+        let unlisted = json!({"conformance": true, "apps": ["dyno"]});
+        let planned = plan_gates(&unlisted, &only_crates, &off(&["dyno", "pitwall", "debrief"]));
+        let nm = planned
+            .iter()
+            .filter(|p| matches!(p, Planned::NotMeasured { id, .. } if id.starts_with("clippy-windows apps/")))
+            .count();
+        assert_eq!(nm, 2, "{planned:?}");
+        // Positive control: an active app's unreached row is not named by this path (its own rows are planned as before).
+        let active = plan_gates(&crates_only, &only_crates, &off(&["debrief"]));
+        assert!(skipped(&active, "clippy-windows apps/dyno").is_none(), "{active:?}");
+        // An app with no windowsClippy keeps the contract's reason when it is reached.
+        let mut f = off(&["dyno", "pitwall", "debrief"]);
+        f.windows_clippy.remove("apps/dyno");
+        let planned = plan_gates(&plan(), &change(FILES), &f);
+        assert!(
+            skipped(&planned, "clippy-windows apps/dyno").is_some_and(|r| r.contains("windowsClippy")),
+            "{planned:?}"
+        );
+    }
+
     #[test]
     fn the_summary_counts_inactive_rows_apart_and_never_as_passed() {
         let planned = plan_gates(&plan(), &change(FILES), &off(&["dyno", "pitwall", "debrief"]));
         let rows = run_all(&planned, &Fake::default(), 2);
         let n = rows.iter().filter(|(_, r)| r.reason().starts_with(&inactive_label())).count();
-        // fmt, clippy and clippy-windows of apps/dyno and apps/pitwall, Pitwall's scripts and deny, and the member gate's host tests
-        // of both.
-        assert_eq!(n, 9, "{rows:?}");
+        // fmt and clippy of apps/dyno and apps/pitwall (their Windows Clippy runs, decision 218), Pitwall's scripts and deny, and the
+        // member gate's host tests of both.
+        assert_eq!(n, 7, "{rows:?}");
         let report = render("h", &rows);
         let last = report.text.lines().find(|l| l.starts_with("pre-push: ")).unwrap_or_default();
         assert!(last.contains(&format!(", {n} inactive (not checked")), "{last}");

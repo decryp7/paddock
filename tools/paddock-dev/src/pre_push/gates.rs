@@ -358,8 +358,9 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             dependents.push(ws);
             continue;
         }
-        // An inactive app's own build checks (format, Clippy, the Windows lint) are left out and named; its lockfile row
-        // above still runs: Cargo.lock is a generated file and stays current (ER-40), in seconds.
+        // An inactive app's own build checks the row table marks `Skipped` (format, Clippy) are left out and named; its lockfile row
+        // above still runs: Cargo.lock is a generated file and stays current (ER-40), in seconds. The Windows Clippy is `Runs` for an
+        // inactive app too (decision 218, 2026-12-02): CI's rule-54 throwaway run was the only place that saw its Windows-only errors.
         if let Some(app) = inactive_app(facts, &ws) {
             for kind in crate::gate_rows::inactive_skipped_lint_kinds() {
                 out.push(Planned::Skip {
@@ -367,6 +368,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
                     reason: inactive_reason(&app),
                 });
             }
+            out.push(windows_clippy_row(&ws, all_features, facts));
             continue;
         }
         out.push(Planned::Run(gate(
@@ -400,45 +402,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         g.progress = super::progress::Progress::CargoJson;
         g.build_dir = Some(build_dir(facts, &ws, None));
         out.push(Planned::Run(g));
-        if all_features || facts.windows_clippy.contains(&ws) || WINDOWS_LINTED_TOOLS.contains(&ws.as_str()) {
-            let mut args: Vec<&str> = vec![
-                "xwin",
-                "clippy",
-                "--target",
-                "x86_64-pc-windows-msvc",
-                "--workspace",
-                "--all-targets",
-            ];
-            if all_features {
-                args.push("--all-features");
-            }
-            args.extend(["--locked", "--", "-D", "warnings"]);
-            let mut g = gate(
-                format!("clippy-windows {ws}"),
-                &ws,
-                "cargo",
-                &args,
-                3,
-                "an import or helper used only by a unix-gated test is dead code on Windows (lessons.md, \"Windows-only assumptions in tests\"): gate it with cfg too. If rustup says the target is not installed: `rustup target add x86_64-pc-windows-msvc --toolchain <the channel in rust-toolchain.toml>` (the pinned toolchain has no extra targets until you add one)".into(),
-            );
-            g.heavy = true;
-            g.need = Need::Tool("cargo-xwin".into());
-            match (&facts.target_dir, &facts.kept_targets) {
-                (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/xwin", dir.trim_end_matches('/'))),
-                (None, Some(k)) => {
-                    g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}/xwin", k.trim_end_matches('/'), slug(&ws)));
-                }
-                (None, None) => {}
-            }
-            g.progress = super::progress::Progress::CargoJson;
-            g.build_dir = Some(build_dir(facts, &ws, Some("xwin")));
-            out.push(Planned::Run(g));
-        } else {
-            out.push(Planned::Skip {
-                id: format!("clippy-windows {ws}"),
-                reason: windows_skip_reason(&ws),
-            });
-        }
+        out.push(windows_clippy_row(&ws, all_features, facts));
     }
     if workspaces(plan).is_empty() {
         // A plan that reaches a project in full and names none of its workspaces says nothing about the reach: not measured, never a
@@ -472,6 +436,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             ),
         });
     }
+    out.extend(inactive_windows_unreached(plan, facts));
     out.extend(active_apps_row(facts));
     out.push(conformance(facts));
     out.push(conformance_tests(plan, facts));
@@ -573,6 +538,80 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         });
     }
     out
+}
+
+/// The Windows Clippy of a workspace (`cargo xwin clippy`, `-D warnings`), or the skip that says why it has none: it exists for `crates`,
+/// an app that opts in with `windowsClippy` and the developer tools of [`WINDOWS_LINTED_TOOLS`]. An inactive app's workspace gets it
+/// too (the row table's `Inactive::Runs`, decision 218). A heavy row through sccache that runs beside the others (rank 3).
+fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Planned {
+    if !(all_features || facts.windows_clippy.contains(ws) || WINDOWS_LINTED_TOOLS.contains(&ws)) {
+        return Planned::Skip {
+            id: format!("clippy-windows {ws}"),
+            reason: windows_skip_reason(ws),
+        };
+    }
+    let mut args: Vec<&str> = vec![
+        "xwin",
+        "clippy",
+        "--target",
+        "x86_64-pc-windows-msvc",
+        "--workspace",
+        "--all-targets",
+    ];
+    if all_features {
+        args.push("--all-features");
+    }
+    args.extend(["--locked", "--", "-D", "warnings"]);
+    let mut g = gate(
+        format!("clippy-windows {ws}"),
+        ws,
+        "cargo",
+        &args,
+        3,
+        "an import or helper used only by a unix-gated test is dead code on Windows (lessons.md, \"Windows-only assumptions in tests\"): gate it with cfg too. If rustup says the target is not installed: `rustup target add x86_64-pc-windows-msvc --toolchain <the channel in rust-toolchain.toml>` (the pinned toolchain has no extra targets until you add one)".into(),
+    );
+    g.heavy = true;
+    g.need = Need::Tool("cargo-xwin".into());
+    match (&facts.target_dir, &facts.kept_targets) {
+        (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/xwin", dir.trim_end_matches('/'))),
+        (None, Some(k)) => {
+            g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}/xwin", k.trim_end_matches('/'), slug(ws)));
+        }
+        (None, None) => {}
+    }
+    g.progress = super::progress::Progress::CargoJson;
+    g.build_dir = Some(build_dir(facts, ws, Some("xwin")));
+    Planned::Run(g)
+}
+
+/// The Windows Clippy rows of the inactive apps that opt in (`windowsClippy`) and that the push's own rows do not name: one that the
+/// plan does not reach is a skip with its reason, and when the plan lists no reach at all the row is NOT MEASURED, never a pass
+/// (ER-33; the same stance as the `tests` row). An app reached through dependencies only is in the aggregate `clippy dependents` skip.
+fn inactive_windows_unreached(plan: &Value, facts: &Facts) -> Vec<Planned> {
+    let listed = crate::plan::reached_workspaces(plan).listed;
+    let reached = workspaces(plan);
+    facts
+        .windows_clippy
+        .iter()
+        .filter(|ws| inactive_app(facts, ws).is_some() && is_gate_workspace(ws))
+        .filter_map(|ws| {
+            let id = format!("clippy-windows {ws}");
+            if !listed {
+                Some(Planned::NotMeasured {
+                    id,
+                    reason: "the planner gave no per-workspace package list, so it is unknown whether the push reaches this inactive app's Windows lint".into(),
+                    next: "run `./dev plan origin/main --explain` to see the plan's error, or run `cargo xwin clippy --target x86_64-pc-windows-msvc` in the app yourself; this is not a finding in your change".into(),
+                })
+            } else if reached.contains(ws) {
+                None
+            } else {
+                Some(Planned::Skip {
+                    id,
+                    reason: format!("the change does not reach {ws}, so its Windows Clippy has nothing to check (inactive apps are linted for Windows when reached)"),
+                })
+            }
+        })
+        .collect()
 }
 
 /// The workspaces the member gate tests: every Cargo workspace with a changed file of its own (documentation aside), `crates` when only
