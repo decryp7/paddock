@@ -1,5 +1,6 @@
 //! paddock-dev's integration tests, one binary (C37): the command line, the planner against its recorded answers, the
 //! `inputs.txt` list, the slot commands with the real binary, the CI kit's job-isolation.sh over it and the `./dev` wrapper.
+mod benchmarks_merge;
 mod build_cost;
 mod build_env;
 mod build_jobs;
@@ -23,10 +24,12 @@ mod ci_isolation;
 mod ci_isolation_windows;
 mod cli;
 mod contracts;
+mod deny_flags;
 mod dev_bin;
 mod dev_prebuild_job;
 mod dev_tool_publish;
 mod dev_tool_workflow;
+mod dev_toolchain_lock;
 mod doctests_off;
 mod dyno_check_bundle;
 mod dyno_release_units;
@@ -46,11 +49,13 @@ mod locks;
 mod locks_guard;
 mod member_audits;
 mod merge_check;
+mod merged_intake;
 mod os_scoped;
 mod os_watch_class;
 mod packages;
 mod parity_corpus;
 mod plan_graph_ci;
+mod plan_reach;
 mod pr;
 mod pre_push;
 mod recorded;

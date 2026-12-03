@@ -1024,6 +1024,28 @@ fn step_name() -> String {
 /// Deletes all but the newest `keep` run folders under `root` (each push run has its own log folder): a folder at a time, by exact
 /// path, through the one guarded remover. Best effort: a folder that cannot be removed stays.
 pub fn prune_run_logs(root: &Path, keep: usize) {
+    prune_run_logs_with(
+        root,
+        keep,
+        &paddock_proc::ProcessId::recorded_presence,
+        // conformance: pid-liveness — the process table alone is the point: the recorded start is what a clock step breaks; a reused pid only keeps a record up to a week
+        &|pid| paddock_proc::presence(pid),
+        cfg!(target_os = "linux"),
+        std::time::SystemTime::now(),
+    );
+}
+
+fn prune_run_logs_with(
+    root: &Path,
+    keep: usize,
+    recorded: &dyn Fn(u32, i64) -> paddock_proc::Presence,
+    alive: &dyn Fn(u32) -> paddock_proc::Presence,
+    linux: bool,
+    now: std::time::SystemTime,
+) {
+    let now_ms = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     // A folder whose owner (the pid that made it) still runs is a push in progress: never pruned, whatever its age.
     let owner_runs = |dir: &Path| -> bool {
         let file = dir.join("owner");
@@ -1037,7 +1059,11 @@ pub fn prune_run_logs(root: &Path, keep: usize) {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
         // Gone only when the process table says so; unreadable counts as running (never pruned on a failed read).
-        paddock_proc::ProcessId::recorded_presence(pid, written_ms) != paddock_proc::Presence::Gone
+        // NEW-owned-records P10: on Linux a recorded start that says gone while the pid runs may be a clock step: kept for a week.
+        recorded(pid, written_ms) != paddock_proc::Presence::Gone
+            || (linux
+                && alive(pid) != paddock_proc::Presence::Gone
+                && now_ms.saturating_sub(written_ms) <= crate::tool_cache::FOREIGN_HOLD_MAX_AGE_MS)
     };
     let Ok(read) = std::fs::read_dir(root) else { return };
     let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = read
@@ -2314,6 +2340,40 @@ exit $rc
                 left,
                 ["new-1", "new-2", "running-old"],
                 "the running push's folder stays, the others beyond the newest two go"
+            );
+        }
+
+        /// P10 (NEW-owned-records, E17): a run folder whose owner's recorded start says gone while its pid runs is kept for a week and
+        /// pruned over it, on Linux only. Injected: recorded says gone, the plain look says running.
+        #[test]
+        fn a_run_folder_whose_recorded_start_says_gone_while_the_pid_runs_is_pruned_only_over_a_week_on_linux() {
+            let gone = |_: u32, _: i64| paddock_proc::Presence::Gone;
+            let running = |_: u32| paddock_proc::Presence::Running;
+            let day = 24 * 3600;
+            let run = |age: u64, linux: bool, alive: &dyn Fn(u32) -> paddock_proc::Presence| {
+                let d = tempfile::tempdir().unwrap();
+                let old = d.path().join("old");
+                std::fs::create_dir(&old).unwrap();
+                std::fs::write(old.join("owner"), "4242\n").unwrap();
+                let at = std::time::SystemTime::now() - Duration::from_secs(age);
+                std::fs::File::open(&old).unwrap().set_modified(at).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(old.join("owner"))
+                    .unwrap()
+                    .set_modified(at)
+                    .unwrap();
+                let new = d.path().join("new");
+                std::fs::create_dir(&new).unwrap();
+                prune_run_logs_with(d.path(), 1, &gone, alive, linux, std::time::SystemTime::now());
+                old.exists()
+            };
+            assert!(run(6 * day, true, &running), "Linux, under a week: kept");
+            assert!(!run(8 * day, true, &running), "Linux, over a week: pruned");
+            assert!(!run(6 * day, false, &running), "off Linux: the recorded start judges as before");
+            assert!(
+                !run(day, true, &|_| paddock_proc::Presence::Gone),
+                "a pid really gone: pruned at once"
             );
         }
 
