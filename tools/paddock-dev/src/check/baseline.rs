@@ -436,9 +436,9 @@ mod tests {
         let local = unmeasured_finding(false, "CX", 21, "f.json", "the baseline", &no_base);
         assert_eq!((local.severity, local.unwaivable), (super::super::finding::Severity::Warn, false));
         // Typed, never the text (ER-42): both the warning and the CI error say they are about the base, not about the code.
-        assert!(local.base_note);
+        assert_eq!(local.base, Some(super::super::finding::BaseFinding::Note));
         let ci = unmeasured_finding(true, "CX", 21, "f.json", "the baseline", &no_base);
-        assert!(ci.base_note);
+        assert_eq!(ci.base, Some(super::super::finding::BaseFinding::Note));
         assert_eq!(
             (ci.severity, ci.unwaivable, ci.outcome),
             (

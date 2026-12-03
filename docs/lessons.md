@@ -4849,10 +4849,11 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **What happened.** On a shallow checkout (the host runners' kept clone fetches depth 1) `baseline::merge_base` has no `HEAD^1` on main, so every baseline-type check reports
   "<list>'s shrink-only rule is not enforced here". C186's live test did not filter that note and went red on nightlies 9578 and 9661; C173's live test and C186's fixture
   tests each had their own `message.contains(...)` filter.
-- **Fix (user decision 225).** The finding carries a typed marker (`Finding::base_note`, set by `baseline::unmeasured_finding`, not in the report JSON), and one test helper,
-  `check::split_base_notes` (`tests/it/check.rs`), splits a report into the base notes and the check's own findings; the per-test filters are gone. Test: a one-commit repository
-  with a machine in its code reports the note and the own finding apart, and a finding that only repeats the note's words stays the check's own. The host's kept clone fetches
-  depth 2 (the commit and its first parent), so the rule is measured on main (a separate `ci:` commit).
+- **Fix (user decision 225).** The finding carries a typed marker (`Finding::base`, `BaseFinding::Note` set by `baseline::unmeasured_finding` and `BaseFinding::Growth` by the allow list; not in the report JSON), and one test helper,
+  `check::split_base_findings` (`tests/it/check.rs`), splits a report into the findings about the base and the check's own findings; the per-test filters are gone. Test: a one-commit repository
+  with a machine in its code reports the note and the own finding apart, and a finding that only repeats the note's words stays the check's own. The host's kept clone (script and Rust port) fetches
+  depth 2 (the commit and its first parent) and refreshes `origin/main` the same way, because the clone is made once and `origin/main` was the tip of that day: the base the rule
+  computes there is `merge-base HEAD origin/main`, else `HEAD^1` (a separate `ci:` commit).
 - **Class (ER-21).** A message text re-matched by each reader: C173's live test, C186's fixture tests and then C186's live test (two nightlies). A new baseline-type check's live test uses the helper (AGENTS.md, "A new conformance check").
 
 ## Readers took the graph plan's empty `packages` for "no Cargo workspace": the push gate's rows, then the overlap row (2026-11-30, fix/one-workspace-accessor, ER-21, ER-33, ER-44)
