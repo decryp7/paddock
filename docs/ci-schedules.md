@@ -186,6 +186,10 @@ decides the arguments and the printed line). A push that skips them prints `advi
 them. A run with a file list the caller gave (`--files`) is not measured from the base, so it runs them (not measured never passes, ADR 0089). Reason: an outside advisory (lettre 0.11.23,
 2026-11-18) turned every push of every branch red, also those that touch no dependency.
 
+**A yanked crate (user decision 227, 2026-12-03).** The deny.toml files keep `yanked = "deny"`. A branch, a trial, a train and a push to main add
+cargo-deny's `--warn yanked` (`./dev ci deny-flags`, `tools/paddock-dev/src/deny_policy.rs`, the push hook's row too), so a yanked version is a warning there;
+the nightly (`schedule`, or `os_full`), a tag and a release run stay strict. `tests/it/deny_flags.rs` checks every deny step.
+
 **Fix items of a landing (ADR 0117 WP-4, ER-12).** A commit may land on a run that is green with fix items: red only through FLAKY tests of crates and
 apps its plan did not reach (`ci_runs/green.rs`, the one definition of green that `./dev ci verdict`, `./dev ci reuse`, the queue and the planner's base
 read). The queue writes each fix item (run, job, test, job page) to the pull requests before it fast-forwards, once whatever the number of ticks, and
