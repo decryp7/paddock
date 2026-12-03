@@ -2,7 +2,7 @@ import { afterNextRender, ChangeDetectionStrategy, Component, computed, DestroyR
 import { FlameGraph, FlameRect, FrameDto, MetricDto } from '../../core/api.types';
 import { formatMetric, formatPct, formatPp, measurementLabel } from '../profiling-format';
 import { buildFlameModel, chainTo, FlameModel, FlameOrientation, flameKey, hitTest, topRects } from './flame-model';
-import { ColorBy, diffColor, FALLBACK_PALETTE, FlamePalette, frameColor, KIND_LABEL, KIND_SLOT, maxAbsDelta, modulesByValue, resolvePalette, stickySlots } from './flame-colors';
+import { ColorBy, diffColor, FALLBACK_PALETTE, FlamePalette, frameColor, isOtherFrame, KIND_LABEL, KIND_SLOT, maxAbsDelta, modulesByValue, resolvePalette, stickySlots } from './flame-colors';
 import { depthAt, drawFlame, FLAME_ROW_H, FlameCtx, rowY } from './flame-draw';
 import { MeasurementTag, nextTagId } from '../profiling-shared';
 import { PdOwnedScroll } from '@decryp7/paddock-ui/scroll';
@@ -251,6 +251,13 @@ export class FlameChart {
     return frameColor(this.model().frames.get(r.frame), this.colorBy(), this.slots(), this.palette());
   }
 
+  /** Whether rectangle `i` is drawn in the neutral Other colour (not in the differential view, whose neutral is the middle of a labelled ramp). */
+  private isOther(i: number): boolean {
+    const r = this.model().rects[i];
+    if (!r || this.diff()) return false;
+    return isOtherFrame(this.model().frames.get(r.frame), this.colorBy(), this.slots());
+  }
+
   private draw(): void {
     const model = this.model();
     const width = this.width();
@@ -270,7 +277,7 @@ export class FlameChart {
     if (!ctx) return;
     ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
     untracked(() =>
-      drawFlame(ctx, model, { width, height, orientation: this.orientation(), color: (i) => this.colorOf(i), palette, dimUnmatched: search, current, hovered, font: '11px "JetBrains Mono", monospace' }),
+      drawFlame(ctx, model, { width, height, orientation: this.orientation(), color: (i) => this.colorOf(i), isOther: (i) => this.isOther(i), palette, dimUnmatched: search, current, hovered, font: '11px "JetBrains Mono", monospace' }),
     );
   }
 
