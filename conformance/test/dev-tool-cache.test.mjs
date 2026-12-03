@@ -317,6 +317,33 @@ test('a cache service that does not answer in time switches every cache step off
   assert.match(r.sum, /Actions cache service: NOT answering/);
 });
 
+test('a down service prints the evidence for the server-side fix: addresses, routes, host and port, curl timings, and no secret (user decision 242)', async () => {
+  const root = fixture();
+  const [url, close] = await service(204);
+  await close();
+  const port = new URL(url).port;
+  // A results address with a user, a token in the path and in the query: only host and port may appear.
+  const results = `http://user:SECRETPASS@127.0.0.1:${port}/twirp/TOKENPATH123?sig=QUERYSECRET`;
+  const r = await probe(root, { ACTIONS_CACHE_URL: url, ACTIONS_RESULTS_URL: results, ACTIONS_RUNTIME_TOKEN: 'RUNTIMETOKEN456' });
+  assert.equal(r.out.down, 'true');
+  assert.match(r.text, /::group::dev-tool-cache: why the runner's results server is down/);
+  assert.match(r.text, /job address:/);
+  assert.match(r.text, /routes:/);
+  assert.ok(r.text.includes(`ACTIONS_RESULTS_URL server: 127.0.0.1:${port}`), r.text);
+  assert.match(r.text, /curl timings: connect .*s, total .*s, http /);
+  assert.match(r.text, /::endgroup::/);
+  for (const secret of ['SECRETPASS', 'TOKENPATH123', 'QUERYSECRET', 'RUNTIMETOKEN456']) assert.ok(!r.text.includes(secret), `${secret} must not be printed`);
+});
+
+test('a service that answers prints no evidence block (positive control for the one above)', async () => {
+  const root = fixture();
+  const [url, close] = await service(204);
+  const r = await probe(root, { ACTIONS_CACHE_URL: url });
+  await close();
+  assert.equal(r.out.down, 'false');
+  assert.doesNotMatch(r.text, /::group::|curl timings/);
+});
+
 test('a service that accepts the connection and never answers is cut at the limit (the run 9180 stall)', async () => {
   const root = fixture();
   const server = createServer(() => { /* never answers */ });
