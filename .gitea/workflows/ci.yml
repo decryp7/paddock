@@ -438,7 +438,7 @@ jobs:
       - name: Deny
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
-        run: cargo deny check
+        run: cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
       # The kept build folder stays within its cap (this job's own folder only, after the builds).
       - uses: ./.gitea/actions/prune-build-folder
@@ -733,6 +733,12 @@ jobs:
       PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
       # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); other runs may download it.
       PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+      # CI names its ports (@decryp7/paddock-e2e refuses a default there), apart from the e2e shards' 4300-4312 and nightly.yml's 4330-4332; the job's
+      # two test steps share them (declared once).
+      PADDOCK_WEBKIT: "1"
+      PW_PORT: "4340"
+      SHELL_DEMO_PORT: "4341"
+      WORKBENCH_DEMO_PORT: "4342"
     defaults:
       run:
         working-directory: ui
@@ -760,16 +766,14 @@ jobs:
         working-directory: .
         run: npm ci
 
-      # CI names its ports (@decryp7/paddock-e2e refuses a default there), apart from the e2e shards' 4300-4312 and nightly.yml's 4330-4332.
       - name: Reference app checks in WebKit
-        env:
-          PADDOCK_WEBKIT: "1"
-          PW_PORT: "4340"
-          SHELL_DEMO_PORT: "4341"
-          WORKBENCH_DEMO_PORT: "4342"
         run: |
           npx playwright test --project=gallery-webkit --project=shell-demo-webkit --project=workbench-demo-webkit
-          npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
+
+      # Its own step: a red first suite must not hide the kit's own WebKit self-test (it ran after the first command under `bash -e`).
+      - name: Test kit self-test in WebKit
+        if: ${{ !cancelled() }}
+        run: npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
 
       # The traces of failed tests (retain-on-failure, paddockTrace) and each failure's error context: nightly 9103's chart spec failed with
       # only its timeout in the log and nothing kept to show why.
@@ -1698,7 +1702,7 @@ jobs:
       - name: heavy tool, deny
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
         working-directory: tools/throttle
-        run: cargo deny check
+        run: cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
       # The tool builds with a plain Rust toolchain: no GTK -sys crate may reach it through the shared crates (the workspace
       # hack once pulled gtk-sys into paddock-proc on x86_64 Linux, so `cargo install` of heavy needed GTK headers). The

@@ -30,6 +30,7 @@
   "apps/x/app/src-tauri": [
    "x"
   ],
+  "apps/z/app/src-tauri": [],
   "crates": [
    "fx-a",
    "fx-b"
