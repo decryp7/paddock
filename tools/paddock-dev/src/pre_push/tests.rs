@@ -3950,9 +3950,9 @@ fn the_merged_revert_intake_row_reads_every_pushed_range_and_skips_without_one()
     };
     let planned = plan_gates(&plan(), &none, &facts());
     assert!(
-        planned
-            .iter()
-            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "merged-revert-intake" && reason.text().contains("no commit of its own"))),
+        planned.iter().any(
+            |p| matches!(p, Planned::Skip { id, reason } if id == "merged-revert-intake" && reason.text().contains("no commit of its own"))
+        ),
         "{:?}",
         ids(&planned)
     );
