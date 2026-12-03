@@ -124,6 +124,34 @@ describe('createEchartsTheme', () => {
     expect(theme['tooltip'].backgroundColor).toBe('#22262c');
     expect(theme['tooltip'].axisPointer.type).toBe('cross');
   });
+  it('sets no mark colour: a series colour is the app’s own, the theme only supplies the palette (a theme default beat an app twice)', () => {
+    const marks = (['bar', 'line', 'scatter', 'pie', 'candlestick', 'heatmap'] as const).flatMap((kind) => {
+      const t = theme[kind] ?? {};
+      return [t.itemStyle, t.lineStyle, t.areaStyle].filter(Boolean).map((style) => ({ kind, style }));
+    });
+    for (const { kind, style } of marks) expect(Object.keys(style), `${kind}`).not.toContain('color');
+  });
+
+  it('draws a bar and a line series in their own colours through the real renderer, not a theme colour', async () => {
+    const [core, charts, components, renderers] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
+    core.use([charts.BarChart, charts.LineChart, components.GridComponent, renderers.SVGRenderer]);
+    core.registerTheme('own-colour-spec', theme);
+    const chart = core.init(null, 'own-colour-spec', { renderer: 'svg', ssr: true, width: 200, height: 120 });
+    chart.setOption({
+      animation: false,
+      xAxis: { type: 'category', data: ['a', 'b'] },
+      yAxis: { type: 'value' },
+      series: [
+        { type: 'bar', data: [3, 5], color: '#ff1493' },
+        { type: 'line', data: [2, 4], color: '#13c4ff', lineStyle: { color: '#13c4ff' } },
+      ],
+    });
+    const svg = chart.renderToSVGString();
+    chart.dispose();
+    expect(svg).toContain('#ff1493');
+    expect(svg).not.toContain(tokens().neutralBar);
+  });
+
   it('has no slider chrome by default', () => {
     expect(theme['dataZoom'].show).toBe(false);
   });
