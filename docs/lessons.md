@@ -4907,6 +4907,19 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## One yanked crate turned `cargo deny` red on every branch: a yanked version is a warning on branches, an error on the nightly and tags (ER-33, ER-62, 2026-12-03)
+pin-project-lite 0.2.17 was yanked from crates.io, and `yanked = "deny"` in the deny.toml files made `cargo deny` fail on every branch, trial
+and train with no change in the code (the same class as the advisories of 2026-11-18, which the push hook already scopes by what a push changes).
+A yanked version is a maintainer's withdrawal, not a vulnerability: it needs a `cargo update`, not a blocked branch, and the nightly and the
+release steps still have to refuse it. Fix (user decision 227): the deny.toml files keep `yanked = "deny"` (the strict policy every run gets by default,
+so a step that never asks stays strict); a branch, trial, train or push to main appends cargo-deny's own `--warn yanked`, chosen by
+`deny_policy::run_kind` from the event and the ref (`schedule`, a `refs/tags/` ref, `PLAN_FULL_OS`, `PLAN_RELEASE` are strict), not from a machine fact.
+CI steps write `cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}` (no workspace, no flag: strict); the push hook's row calls the same function.
+The first trial (run 9678) stayed red on the yanked crate in all three deny jobs because the steps asked for `$PADDOCK_DEV`, which those jobs do not export: the flag was empty, i.e. strict. The expression now falls back to the checkout's `./dev`, and `deny_flags.rs` runs the expression itself in bash against the real binary.
+`tests/it/deny_flags.rs` fails when a branch-capable deny step lacks the expression, when a deny.toml loosens `yanked`, or when a release-only
+workflow is no longer tag-started; the nightly audit (`./dev audit nightly`) reads deny.toml unchanged and keeps yanked an error.
+**Rule: a withdrawn dependency version is judged by the kind of run, by cargo-deny's own lint level from one function, never by filtering its text.**
+
 ## 2026-12-02: a recorded start that says gone is not proof on Linux (NEW-owned-records P10, E17)
 
 `ProcessId::recorded_presence` says `Gone` when the pid's holder started after the record's time. A forward clock step on Linux moves the
