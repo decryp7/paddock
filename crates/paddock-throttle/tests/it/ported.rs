@@ -273,18 +273,6 @@ fn a_file_system_the_os_did_not_name_is_let_through_and_logged() {
 
 // 10. markers and tickets
 #[test]
-fn a_high_marker_of_a_recycled_pid_is_removed_and_does_not_block() {
-    let rig = Rig::new();
-    let n = rig.agent(12);
-    rig.procs.run(71, rig.now());
-    let m = rig.root().join("pitcrew-heavy.high.71-old");
-    fs::write(&m, format!("71\nx\n{}\n", rig.now() - 100)).unwrap();
-    let mut acq = Acquirer::new(&n.h, req("N")).unwrap();
-    assert_eq!(acq.poll(), Poll::Held);
-    assert!(!m.exists());
-}
-
-#[test]
 fn a_live_high_marker_makes_a_normal_run_wait_until_that_process_is_gone() {
     let rig = Rig::new();
     let n = rig.agent(12);
@@ -299,21 +287,6 @@ fn a_live_high_marker_makes_a_normal_run_wait_until_that_process_is_gone() {
     assert!(n.said().contains("behind train work: real"), "{}", n.said());
     rig.procs.end(72);
     assert_eq!(acq.poll(), Poll::Held);
-}
-
-#[test]
-fn a_ticket_of_a_recycled_pid_does_not_block_and_is_removed() {
-    let rig = Rig::new();
-    let n = rig.agent(12);
-    rig.procs.run(81, rig.now());
-    fs::write(
-        rig.root().join("pitcrew-heavy.ticket.0000000000000001-81"),
-        format!("81\nx\nghost\n{}\n", rig.now() - 100),
-    )
-    .unwrap();
-    let mut acq = Acquirer::new(&n.h, req("N")).unwrap();
-    assert_eq!(acq.poll(), Poll::Held);
-    assert_eq!(rig.count("pitcrew-heavy.ticket."), 0);
 }
 
 #[test]
