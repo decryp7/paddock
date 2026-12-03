@@ -74,4 +74,16 @@ describe('dashboard reliability and downloads', () => {
     expect(charts.every((c) => !c.disposed)).toBe(true);
     expect(charts.every((c) => c.themes.length >= 1)).toBe(true);
   });
+
+  it('gives each of the three charts its own accessible name, never empty or generic (WCAG 2.2 AA, 1.1.1)', async () => {
+    const { f } = await make((d) => ({
+      ...d,
+      watches: d.watches.map((w, i) => ({ ...w, checks: w.checks.map(() => 3), failedChecks: w.failedChecks.map((_, j) => (i === 0 && j === 1 ? 2 : 0)) })),
+      downloads: d.downloads.map((b, i) => (i === 2 ? { count: 2, failed: 1, bytes: 5_000_000 } : b)),
+    }));
+    const names = [...(f.nativeElement as HTMLElement).querySelectorAll('pd-chart [role=img]')].map((n) => n.getAttribute('aria-label') ?? '');
+    expect(names).toHaveLength(3);
+    expect(names.every((n) => n.trim() !== '' && n !== 'Chart')).toBe(true);
+    expect(new Set(names).size).toBe(3);
+  });
 });
