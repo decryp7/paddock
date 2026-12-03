@@ -1,3 +1,4 @@
+import { PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT } from '@decryp7/paddock-ui';
 import type { EChartsCoreOption } from 'echarts/core';
 import { ChartData, ChartDef, ChartSeries, Level } from '../core/api.types';
 import { formatDateTime, formatNumber } from '../core/format';
@@ -101,6 +102,8 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     stack: stacked ? 'total' : undefined,
     data: p.points,
     showSymbol: false,
+    // The hover symbol and emphasis the paddock theme used to supply (it carries look only now, user decision 254).
+    ...(isLine ? { symbol: 'circle', symbolSize: 4, smooth: false } : {}),
     connectNulls: false,
     sampling: isLine ? 'lttb' : undefined,
     barCategoryGap: '20%',
@@ -113,7 +116,7 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     itemStyle: !isLine ? { borderRadius: stacked ? 0 : [2, 2, 0, 0], ...(p.other ? { decal: otherDecal(t.surface) } : {}) } : undefined,
     // A quiet level's pale fill gets the quiet edge; Other gets an edge in its own fill colour, so the hatch never breaks its outline.
     debriefOutline: !isLine ? (p.level ? levelOutline(p.level, t.quietEdge) : p.other ? t.other : undefined) : undefined,
-    emphasis: { focus: 'series' },
+    emphasis: isLine ? { focus: 'series', lineStyle: { width: 2 } } : { focus: 'series', itemStyle: { opacity: 0.85 } },
     endLabel: directLabels && !p.other ? { show: true, formatter: '{a}', color: t.text, fontSize: 10.5, fontFamily: t.fontMono } : undefined,
     labelLayout: directLabels && !p.other ? { moveOverlap: 'shiftY', hideOverlap: true } : undefined,
     markLine: i === 0 ? markLine : undefined,
@@ -126,7 +129,7 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     animation: false,
     textStyle: { fontFamily: t.fontSans, color: t.muted },
     grid: { left: CHART_GRID.left, right: directLabels ? CHART_GRID.rightLabelled : CHART_GRID.right, top: gridTop, bottom: CHART_GRID.bottom },
-    legend: {
+    legend: { ...PD_LEGEND_LAYOUT,
       type: 'plain',
       left: CHART_GRID.left,
       top: 0,
@@ -136,7 +139,7 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
       itemWidth: 14,
       itemHeight: isLine ? 3 : 8,
     },
-    tooltip: {
+    tooltip: { ...PD_AXIS_TOOLTIP,
       trigger: 'axis',
       backgroundColor: t.tooltipBg,
       borderColor: t.border,

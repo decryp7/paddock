@@ -3,6 +3,7 @@
  * history bucket and the recent-activity feed. Every number comes from the engine (`HomeSummary`); these only lay it
  * out.
  */
+import { PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT } from '@decryp7/paddock-ui';
 import type { EChartsCoreOption } from 'echarts/core';
 import { HomeSummary, Level, LEVELS } from '../core/api.types';
 import { formatDateTime, formatNumber, TimeZoneMode } from '../core/format';
@@ -92,7 +93,7 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     // Rounded data end on the top segment only.
     itemStyle: { borderRadius: i === present.length - 1 ? [2, 2, 0, 0] : 0 },
     debriefOutline: levelOutline(level, t.quietEdge),
-    emphasis: { focus: 'series' },
+    emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
     // A zero is empty data: an outline would draw a zero-height bar as a line.
     data: summary.histogram.map((b, x) => [mid(x), outcomeCount(b[LEVELS.indexOf(level)] ?? 0)]),
     markArea: i === 0 ? markArea : undefined,
@@ -104,6 +105,8 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     xAxisIndex: 1,
     yAxisIndex: 1,
     symbolSize: 9,
+    // A 1 px edge in the chart surface keeps touching markers apart (the paddock theme used to supply it).
+    itemStyle: { borderColor: t.surface, borderWidth: 1 },
     z: 4,
     data: summary.markers.map((m) => ({
       value: [m.ts, 0],
@@ -121,8 +124,8 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
       { left: 48, right: 16, top: 12 + Math.ceil(present.length / 4) * 20, bottom: 28 + laneH },
       { left: 48, right: 16, height: laneH, bottom: 4 },
     ],
-    legend: { type: 'plain', data: present.map((l) => labels.level(l)), left: 48, top: 0, right: 16, textStyle: { color: t.text, fontSize: 11 }, icon: 'rect', itemWidth: 12, itemHeight: 8 },
-    tooltip: {
+    legend: { ...PD_LEGEND_LAYOUT, type: 'plain', data: present.map((l) => labels.level(l)), left: 48, top: 0, right: 16, textStyle: { color: t.text, fontSize: 11 }, icon: 'rect', itemWidth: 12, itemHeight: 8 },
+    tooltip: { ...PD_AXIS_TOOLTIP,
       trigger: 'axis',
       backgroundColor: t.tooltipBg,
       borderColor: t.border,
