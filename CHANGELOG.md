@@ -4,10 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `FAILED_DECAL`)
+### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `FAILED_DECAL`, `failedDecal`)
 - `@decryp7/paddock-ui/chart` exports `outcomeItemStyle('succeeded' | 'failed' | 'cancelled' | 'unknown', colours)` and `FAILED_DECAL`
   (moved from Spotter's chart options; Spotter and Pitcrew use them). Succeeded is the neutral bar colour, failed the danger colour with
-  a hatch, cancelled a second neutral tone, unknown hollow (surface fill, neutral outline): never a green next to a red, never colour
+  a hatch of stripes in the surface colour (`failedDecal(surface)`; the stripes are 3:1 from the danger fill by construction, where a
+  translucent black hatch measured 2.1 to 2.7:1), cancelled a second neutral tone, unknown hollow (surface fill, neutral outline): never a green next to a red, never colour
   alone, and every key shows on a 3 px segment and in the legend swatch. The default loader registers ECharts' aria component (decals).
 - The shared ECharts theme no longer sets a bar colour (`bar.itemStyle.color`, which was the neutral bar colour): it overrode every series' own `color`, so an app's coloured bars (Debrief's level bars) all turned grey. A theme supplies the palette and never a mark colour; a spec draws a bar and a line through the real renderer and checks the series colour survives.
 - Test kit: `legendKeyStyle(option, name)` and `seriesMarkStyle(option, name)` (`@decryp7/paddock-ui/testing`) give the look of a legend swatch and of a bar (fill, border, decal) as ECharts builds them, so a spec can assert that a legend key repeats the drawn mark; `outcome.spec.ts` does so for every outcome.
