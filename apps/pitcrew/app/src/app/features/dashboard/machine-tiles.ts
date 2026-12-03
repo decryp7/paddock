@@ -12,7 +12,7 @@ interface Tile {
   sub: string;
   values: number[];
   max: number | undefined;
-  tone: 'chart-1' | 'chart-3' | 'chart-4' | 'warning';
+  tone: 'pd-chart-1' | 'pd-chart-3' | 'pd-chart-2' | 'warning';
 }
 
 /**
@@ -126,7 +126,7 @@ export class MachineTiles {
         sub: s.length ? `avg ${formatPermille(avg)} · peak ${formatPermille(peak)}` : 'No samples yet',
         values: run.map((x) => x.cpuPermille),
         max: 1000,
-        tone: 'chart-1',
+        tone: 'pd-chart-1',
       },
       {
         key: 'mem',
@@ -136,7 +136,7 @@ export class MachineTiles {
         sub: last ? `${formatPermille(memShare)} of ${formatBytes(last.memTotalBytes, 0)} · peak ${formatBytes(memPeak)}` : 'No samples yet',
         values: run.map((x) => x.memBytes),
         max: last?.memTotalBytes,
-        tone: 'chart-3',
+        tone: 'pd-chart-3',
       },
       {
         key: 'disk',
@@ -146,7 +146,7 @@ export class MachineTiles {
         sub: last ? `of ${formatBytes(last.diskTotalBytes, 0)} · ${formatPermille(freeShare)} free` : 'No samples yet',
         values: s.map((x) => x.diskFreeBytes),
         max: undefined,
-        tone: freeShare !== null && freeShare < 100 ? 'warning' : 'chart-4',
+        tone: freeShare !== null && freeShare < 100 ? 'warning' : 'pd-chart-2',
       },
     ];
   });

@@ -110,7 +110,7 @@ function shape(kind: MarkKind): MarkShape {
     .busy {
       top: 4px;
       bottom: 4px;
-      background: var(--chart-1);
+      background: var(--pd-chart-1);
       opacity: 0.85;
     }
     .mark {
@@ -197,7 +197,7 @@ function shape(kind: MarkKind): MarkShape {
     }
     .key.busy {
       position: static;
-      background: var(--chart-1);
+      background: var(--pd-chart-1);
     }
     .key-mark {
       display: inline-block;

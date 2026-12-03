@@ -209,8 +209,8 @@ export function durationOption(series: TimeSeries[], t: ChartTokens, hours: numb
       symbol: 'circle',
       symbolSize: 6,
       showSymbol: s.points.length <= 10,
-      lineStyle: { width: 2, color: t.series[i % 4] },
-      itemStyle: { color: t.series[i % 4], borderColor: t.surface, borderWidth: 2 },
+      lineStyle: { width: 2, color: t.series[i % t.series.length] },
+      itemStyle: { color: t.series[i % t.series.length], borderColor: t.surface, borderWidth: 2 },
       data: s.points.filter((p) => p[1] > 0),
     })),
   };
@@ -273,8 +273,8 @@ export function diskOption(series: TimeSeries[], cleanups: number[], t: ChartTok
       name: s.name,
       type: 'line',
       showSymbol: false,
-      lineStyle: { width: 2, color: t.series[i % 4] },
-      itemStyle: { color: t.series[i % 4] },
+      lineStyle: { width: 2, color: t.series[i % t.series.length] },
+      itemStyle: { color: t.series[i % t.series.length] },
       data: s.points,
       markLine:
         i === 0 && cleanups.length > 0

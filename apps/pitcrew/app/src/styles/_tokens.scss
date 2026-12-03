@@ -96,10 +96,6 @@
   --danger: #c22f1c;
   --neutral: #5b606b;
 
-  --chart-1: #2a78d6;
-  --chart-2: #eb6834;
-  --chart-3: #1baf7a;
-  --chart-4: #eda100;
   --chart-muted: #b9bcc5;
   --chart-faint: #dcdee3;
   --chart-grid: #ececf0;
@@ -141,10 +137,6 @@
   --danger: #ff7a6b;
   --neutral: #a3a7b1;
 
-  --chart-1: #3987e5;
-  --chart-2: #d95926;
-  --chart-3: #199e70;
-  --chart-4: #c98500;
   --chart-muted: #5a5e69;
   --chart-faint: #3a3d46;
   --chart-grid: #24262c;
@@ -201,7 +193,7 @@
 
 /* The shared chart component `pd-chart` (@decryp7/paddock-ui/chart) reads --pd-* tokens. Pitcrew keeps its own tokens; these
    aliases name them for the chart. The shared palette (ui/dist/paddock-ui/css/tokens.css, loaded before this file) is the one
-   source of the series colours 5 to 8 (user decision 246): they are not aliased here, so they come from it, per scheme. The
+   source of all eight series colours (user decisions 246 and 249): they are not aliased here, so they come from it, per scheme. The
    shared file sets the same names on :root[data-theme] and :root:not([data-theme=dark]) (more specific than a plain :root), so
    the aliases use :root:root:root to win over it for everything Pitcrew keeps its own. */
 :root:root:root {
@@ -215,10 +207,6 @@
   --pd-hairline: var(--border);
   --pd-border-strong: var(--border-strong);
   --pd-accent: var(--accent);
-  --pd-chart-1: var(--chart-1);
-  --pd-chart-2: var(--chart-2);
-  --pd-chart-3: var(--chart-3);
-  --pd-chart-4: var(--chart-4);
   --pd-chart-neutral-bar: var(--chart-muted);
   --pd-diverging-neg: var(--danger);
   --pd-diverging-mid: var(--chart-faint);

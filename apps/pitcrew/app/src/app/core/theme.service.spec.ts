@@ -59,7 +59,7 @@ describe('ThemeService', () => {
     const theme = TestBed.inject(ThemeService);
     const light = theme.chartTokens();
     expect(light.theme).toBe('light');
-    expect(light.series).toHaveLength(4);
+    expect(light.series).toHaveLength(8);
     theme.setPreference('dark');
     const dark = theme.chartTokens();
     expect(dark.theme).toBe('dark');

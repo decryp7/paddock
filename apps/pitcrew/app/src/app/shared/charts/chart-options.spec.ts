@@ -11,7 +11,7 @@ const t: ChartTokens = {
   surface: '#fff',
   grid: '#eee',
   axis: '#ddd',
-  series: ['#0000ff', '#ff8800', '#00aa00', '#aaaa00'],
+  series: ['#0000ff', '#ff8800', '#00aa00', '#aaaa00', '#aa00aa', '#00aaaa', '#880000', '#888888'],
   muted: '#999',
   faint: '#ccc',
   success: '#0a0',

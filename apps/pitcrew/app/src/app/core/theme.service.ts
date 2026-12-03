@@ -17,7 +17,8 @@ export interface ChartTokens {
   surface: string;
   grid: string;
   axis: string;
-  series: [string, string, string, string];
+  /** The shared palette's eight series colours (`--pd-chart-1` to `8`). */
+  series: [string, string, string, string, string, string, string, string];
   muted: string;
   faint: string;
   success: string;
@@ -79,12 +80,8 @@ export class ThemeService {
       surface: v('--surface', dark ? '#1b1c21' : '#ffffff'),
       grid: v('--chart-grid', dark ? '#24262c' : '#ececf0'),
       axis: v('--chart-axis', dark ? '#353841' : '#d2d3da'),
-      series: [
-        v('--chart-1', dark ? '#3987e5' : '#2a78d6'),
-        v('--chart-2', dark ? '#d95926' : '#eb6834'),
-        v('--chart-3', dark ? '#199e70' : '#1baf7a'),
-        v('--chart-4', dark ? '#c98500' : '#eda100'),
-      ],
+      // The shared palette (ui tokens.css, loaded before the app's styles) decides these; where it is not loaded (a unit test) they are empty.
+      series: [v('--pd-chart-1', ''), v('--pd-chart-2', ''), v('--pd-chart-3', ''), v('--pd-chart-4', ''), v('--pd-chart-5', ''), v('--pd-chart-6', ''), v('--pd-chart-7', ''), v('--pd-chart-8', '')],
       muted: v('--chart-muted', dark ? '#5a5e69' : '#b9bcc5'),
       faint: v('--chart-faint', dark ? '#3a3d46' : '#dcdee3'),
       success: v('--success', dark ? '#3fbfa3' : '#0b7563'),

@@ -71,10 +71,10 @@ import { PHASE_STEPS, phaseIndex, phaseLabel, rollbackReasonLabel } from '../lab
       background: var(--surface-3);
     }
     .done .bar {
-      background: var(--chart-1);
+      background: var(--pd-chart-1);
     }
     .current .bar {
-      background: linear-gradient(90deg, var(--chart-1), color-mix(in srgb, var(--chart-1) 35%, var(--surface-3)));
+      background: linear-gradient(90deg, var(--pd-chart-1), color-mix(in srgb, var(--pd-chart-1) 35%, var(--surface-3)));
       animation: pc-pulse 1.6s ease-in-out infinite;
     }
     .current .name {
