@@ -135,6 +135,8 @@ export class PdChart {
   readonly height = input<number | null>(240);
   /** Live charts: new options are merged into the chart (series replaced by name) instead of drawn from scratch. */
   readonly merge = input(false);
+  /** With `merge`: when this value changes (a new range, metric or dataset) the next draw replaces the chart instead of merging into it. */
+  readonly replaceKey = input<unknown>(null);
   /**
    * An app's own option animates every draw (`always`) or only the first draw that has data (`first`: a chart polled every
    * few seconds would replay its entry animation on each poll). Reduced motion never animates an app's option.
@@ -169,6 +171,8 @@ export class PdChart {
   private hidden = false;
   /** Whether data was drawn once (the `first` animation). */
   private drawnData = false;
+  /** The `replaceKey` the last draw was made under. */
+  private lastKey: unknown = null;
   /** The library or a draw failed: the chart shows its error with Retry instead of breaking the page. */
   private readonly failed = signal(false);
   protected readonly shown = computed<'ready' | 'loading' | 'error'>(() => (this.failed() ? 'error' : this.state()));
@@ -234,8 +238,10 @@ export class PdChart {
           instance.setTheme(createEchartsTheme(tokens));
           this.themed = tokens;
         } else if (drawn) {
-          instance.setOption(drawn, this.merge() ? { notMerge: false, replaceMerge: ['series'], lazyUpdate: true } : { notMerge: true });
+          const replace = this.replaceKey() !== this.lastKey;
+          instance.setOption(drawn, this.merge() && !replace ? { notMerge: false, replaceMerge: ['series'], lazyUpdate: true } : { notMerge: true });
         }
+        this.lastKey = this.replaceKey();
         if (drawn) this.chartDrawn.emit();
       } catch (e) {
         console.error('Chart failed to draw', e);

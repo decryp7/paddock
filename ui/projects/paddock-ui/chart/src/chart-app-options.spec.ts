@@ -13,12 +13,13 @@ const FILLED = { series: [{ type: 'line', data: [1, 2] }] };
 @Component({
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PdChart],
-  template: `<pd-chart label="Live" [option]="option()" [height]="height()" [merge]="merge()" [animation]="animation()" [showTitle]="false" (chartZoom)="zooms = zooms + 1" (chartReady)="ready.push($event)" (chartDrawn)="drawn = drawn + 1" (retry)="retried = retried + 1" />`,
+  template: `<pd-chart label="Live" [option]="option()" [height]="height()" [merge]="merge()" [replaceKey]="key()" [animation]="animation()" [showTitle]="false" (chartZoom)="zooms = zooms + 1" (chartReady)="ready.push($event)" (chartDrawn)="drawn = drawn + 1" (retry)="retried = retried + 1" />`,
 })
 class Host {
   readonly option = signal<Record<string, unknown> | null>(FILLED);
   readonly height = signal<number | null>(200);
   readonly merge = signal(false);
+  readonly key = signal('1h');
   readonly animation = signal<'always' | 'first'>('always');
   zooms = 0;
   drawn = 0;
@@ -62,6 +63,24 @@ describe('pd-chart with an app-built option', () => {
     chart.setOption = (o: unknown, opts?: unknown) => (calls.push(opts), set(o));
     f.componentInstance.merge.set(true);
     f.componentInstance.option.set({ series: [{ type: 'line', data: [1, 2, 3] }] });
+    await settle(f);
+    expect(calls.at(-1)).toEqual({ notMerge: false, replaceMerge: ['series'], lazyUpdate: true });
+  });
+
+  it('replaces instead of merging when the replace key changes (a new range), and merges again after', async () => {
+    const { f, fake } = await setup();
+    const chart = fake.instances[0]!;
+    const calls: unknown[] = [];
+    const set = chart.setOption.bind(chart);
+    chart.setOption = (o: unknown, opts?: unknown) => (calls.push(opts), set(o));
+    f.componentInstance.merge.set(true);
+    f.componentInstance.option.set({ series: [{ type: 'line', data: [1, 2, 3] }] });
+    await settle(f);
+    f.componentInstance.key.set('24h');
+    f.componentInstance.option.set({ series: [{ type: 'line', data: [4, 5] }] });
+    await settle(f);
+    expect(calls.at(-1)).toEqual({ notMerge: true });
+    f.componentInstance.option.set({ series: [{ type: 'line', data: [4, 5, 6] }] });
     await settle(f);
     expect(calls.at(-1)).toEqual({ notMerge: false, replaceMerge: ['series'], lazyUpdate: true });
   });

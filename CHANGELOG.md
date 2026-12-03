@@ -5,7 +5,7 @@ Conventional Commits; one semver tag for the whole repo.
 ## Unreleased
 
 ### `pd-chart`: what an app's own option needs (merge, first-draw animation, CSS height, events, contained failures)
-- New inputs: `merge` (live charts merge into the chart, series replaced by name), `animation` (`'first'`: only the first draw with data
+- New inputs: `merge` (live charts merge into the chart, series replaced by name; `replaceKey` makes the next draw replace when a range or dataset changes), `animation` (`'first'`: only the first draw with data
   animates; an app's own option never animates with reduced motion) and `height` may be `null` (the app's CSS sizes the box).
 - New outputs: `chartZoom`, `chartReady` (the live ECharts instance, for an app's own brush or context menu) and `chartDrawn`.
 - A library that fails to load or a draw that throws shows the chart's error with Retry (Retry loads again) instead of an unhandled
