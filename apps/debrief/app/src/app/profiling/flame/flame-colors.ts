@@ -1,7 +1,7 @@
 import { FrameDto, FrameKind } from '../../core/api.types';
 import { inkFor as glyphInk } from '../../markers/glyph-model';
 import { FlameModel } from './flame-model';
-import { OTHER_HATCH } from '../../shared/colors';
+import { CHART_SURFACE_TOKEN, OTHER_HATCH } from '../../shared/colors';
 
 /** How rectangles are coloured. Identity is also in the labels and the legend, never colour alone. */
 export type ColorBy = 'kind' | 'module';
@@ -24,7 +24,7 @@ export interface FlamePalette {
 }
 
 /** CSS tokens the palette reads (`resolvePalette`). */
-export const PALETTE_TOKENS = { slots: ['--s1', '--s2', '--s3', '--s4'], other: '--s-other', more: '--lvl-error', less: '--s1', neutral: '--s-other', outline: '--text', surface: '--bg-1' } as const;
+export const PALETTE_TOKENS = { slots: ['--s1', '--s2', '--s3', '--s4'], other: '--s-other', more: '--lvl-error', less: '--s1', neutral: '--s-other', outline: '--text', surface: `--${CHART_SURFACE_TOKEN}` } as const;
 
 /** Fallbacks (the dark theme's values) when tokens are unavailable, e.g. in tests. */
 export const FALLBACK_PALETTE: FlamePalette = {

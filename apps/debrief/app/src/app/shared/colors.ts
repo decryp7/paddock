@@ -4,6 +4,9 @@ import { Level } from '../core/api.types';
 export const SERIES_VARS = ['var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)'];
 export const OTHER_VAR = 'var(--s-other)';
 
+/** The token of the surface charts are drawn on (`--bg-1`): the stripes of Other's hatch and the casings of named lines are this colour. */
+export const CHART_SURFACE_TOKEN = 'bg-1';
+
 /**
  * The second cue of the folded "Other": a diagonal hatch of surface-coloured stripes over its neutral fill. The stripes are the chart
  * surface, so they differ from the fill exactly as much as the fill differs from the surface (3:1 or more), and they make Other recede:
