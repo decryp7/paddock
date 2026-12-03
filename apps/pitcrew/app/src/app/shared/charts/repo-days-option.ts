@@ -1,4 +1,4 @@
-import { outcomeItemStyle } from '@decryp7/paddock-ui/chart';
+import { outcomeCount, outcomeItemStyle } from '@decryp7/paddock-ui/chart';
 import { outcomeColors } from './chart-options';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { RepoDay } from '../../core/api.types';
@@ -12,7 +12,7 @@ export function repoDaysOption(days: readonly RepoDay[], t: ChartTokens): EChart
     silent: true,
     barCategoryGap: '25%',
     itemStyle,
-    data: days.map((d) => d[key]),
+    data: days.map((d) => outcomeCount(d[key])),
   });
   return {
     animation: false,

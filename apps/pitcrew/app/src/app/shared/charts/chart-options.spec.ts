@@ -261,3 +261,13 @@ describe('duration axes', () => {
     expect(q.yAxis.max).toBe(120_000);
   });
 });
+
+describe('jobsPerDayOption empty days', () => {
+  it('gives a day without that outcome empty data, not a bar of height 0', () => {
+    const o = jobsPerDayOption([day(1, { success: 3 }), day(2, { success: 0, failure: 2 }), day(3, { success: 4, failure: 0, unknown: 1 })], t, false) as Opt;
+    const values = (name: string): (number | null)[] => o.series.find((x: Opt) => x.name === name).data.map((p: Opt) => p.value);
+    expect(values('Succeeded')).toEqual([3, null, 4]);
+    expect(values('Failed')).toEqual([null, 2, null]);
+    expect(values('Outcome unknown')).toEqual([null, null, 1]);
+  });
+});

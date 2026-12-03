@@ -10,9 +10,10 @@ describe('repoDaysOption', () => {
         { start: 2, success: 0, failure: 3 },
       ],
       t,
-    ) as { series: { data: number[]; itemStyle: { color: string; decal?: object } }[]; xAxis: { show: boolean } };
+    ) as { series: { data: (number | null)[]; itemStyle: { color: string; decal?: object } }[]; xAxis: { show: boolean } };
+    // A zero is empty data, never a bar of height 0 (the outline would draw it as a line).
     expect(o.series.map((s) => s.data)).toEqual([
-      [4, 0],
+      [4, null],
       [1, 3],
     ]);
     expect(o.series.map((s) => s.itemStyle.color)).toEqual(['#868f9d', '#a00']);

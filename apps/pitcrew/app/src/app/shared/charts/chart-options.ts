@@ -1,4 +1,4 @@
-import { durationAxisInterval, outcomeItemStyle, type PdOutcomeColors } from '@decryp7/paddock-ui/chart';
+import { durationAxisInterval, outcomeCount, outcomeItemStyle, type PdOutcomeColors } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { JobDay } from '../../core/api.types';
 import type { ChartTokens } from '../../core/theme.service';
@@ -94,7 +94,6 @@ function base(t: ChartTokens): EChartsCoreOption {
   };
 }
 
-/** A value axis. `interval` fixes the tick step (a chart with a fixed maximum uses a quarter of it, so the last tick is not squeezed against the one before it). */
 /** The colours the shared outcome encoding needs, from Pitcrew's chart tokens. */
 export function outcomeColors(t: ChartTokens): PdOutcomeColors {
   return { neutralBar: t.neutralBar, neutralBarAlt: t.neutralBarAlt, danger: t.danger, surface1: t.surface };
@@ -109,6 +108,7 @@ function durationAxis(t: ChartTokens, maxMs: number): EChartsCoreOption {
   return { ...valueAxis(t, (v) => formatAxisDuration(v), interval), min: 0, max: Math.max(1, Math.ceil(maxMs / interval)) * interval };
 }
 
+/** A value axis. `interval` fixes the tick step (a chart with a fixed maximum uses a quarter of it, so the last tick is not squeezed against the one before it). */
 function valueAxis(t: ChartTokens, format: (v: number) => string, interval?: number): EChartsCoreOption {
   return {
     type: 'value',
@@ -209,7 +209,7 @@ export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boole
       barMaxWidth: 24,
       itemStyle: { borderColor: t.surface, borderWidth: 1, ...styles[s.key] },
       emphasis: { focus: 'series' },
-      data: days.map((d, di) => ({ value: d[s.key], itemStyle: top[di] === si ? { borderRadius: [4, 4, 0, 0] } : undefined })),
+      data: days.map((d, di) => ({ value: outcomeCount(d[s.key]), itemStyle: top[di] === si ? { borderRadius: [4, 4, 0, 0] } : undefined })),
     })),
   };
 }
