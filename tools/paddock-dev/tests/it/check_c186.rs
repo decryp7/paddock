@@ -136,14 +136,55 @@ fn live_c186_no_code_names_a_development_machine() {
         }
     });
     assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
-    // The one finding allowed is the allow list's growth against the merge base: the branch that adds the list has nothing to compare
-    // with and needs the user's approval for the inventory (ER-46); after it lands the base has the list and the report is empty.
-    let rest: Vec<_> = r
-        .findings
-        .iter()
-        .filter(|f| !(f.file == "conformance/c186-allow.json" && f.message.contains("grew")))
-        .collect();
+    let (_growth, rest) = split_growth(&r);
     assert!(rest.is_empty(), "a machine or an unlisted server in code: {rest:?}");
+}
+
+/// The allow list's findings about its base, and the rest (the check's own kinds). The base is another row's job: a branch that adds the list has
+/// nothing to compare with and needs the user's approval for the inventory (ER-46), and a checkout without the target ref (a shallow, sparse CI
+/// checkout on main, nightly 9578) cannot measure growth at all and says so, as a warning that is not a finding about the code.
+fn split_growth(
+    r: &paddock_dev::check::RunResult,
+) -> (
+    Vec<&paddock_dev::check::finding::Finding>,
+    Vec<&paddock_dev::check::finding::Finding>,
+) {
+    r.findings.iter().partition(|f| {
+        f.file == "conformance/c186-allow.json"
+            && (f.message.contains("grew") || f.message.contains("shrink-only rule is not enforced here"))
+    })
+}
+
+/// Nightly 9578 (job 56989): a checkout whose target ref is missing. The live test judges the machine and server kinds only; the missing base
+/// is reported as not measured at the list and is never a finding about code, and the run still has no error (report-only).
+#[test]
+fn c186_a_checkout_without_the_target_ref_reports_the_base_as_not_measured_and_nothing_about_code() {
+    let tree = tree_of(&[("conformance/c186-allow.json", "{\"allow\":[]}"), ("x/ok.rs", "fn main() {}\n")]);
+    git(tree.path(), &["init", "-q", "-b", "main"]);
+    git(tree.path(), &["add", "."]);
+    git(
+        tree.path(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    );
+    let o = RunOptions {
+        base_ref: None,
+        ..options(tree.path(), "fixture")
+    };
+    let r = run_checks(&o, &registry()).unwrap();
+    assert_eq!(r.errors(), 0, "{:?}", r.findings);
+    let (growth, rest) = split_growth(&r);
+    assert!(rest.is_empty(), "no finding about code: {rest:?}");
+    assert_eq!(growth.len(), 1, "the missing base is reported, not hidden: {:?}", r.findings);
+    assert!(growth[0].message.contains("not enforced here"), "{}", growth[0].message);
 }
 
 fn git(root: &Path, args: &[&str]) {

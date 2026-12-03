@@ -159,8 +159,8 @@ fn a_ci_job_marker_holds_normal_runs_past_the_push_gates_bound() {
     let n = rig.agent_with(12, cfg);
     rig.procs.run(81, rig.now() - 50);
     ci.h.mark("ci-s1", 81).unwrap();
+    // The job keeps running: the same process, so the same OS start the marker recorded.
     rig.clock.advance(Duration::from_secs(601));
-    rig.procs.run(81, rig.now() - 700);
     let mut acq = Acquirer::new(&n.h, req("N")).unwrap();
     assert_eq!(
         acq.poll(),
@@ -405,6 +405,7 @@ fn a_waiting_high_priority_run_takes_the_next_free_slot_before_a_normal_waiter_a
     let mut train = Acquirer::new(&h.h, req_high("T")).unwrap();
     assert_eq!(train.poll(), Poll::Waiting, "the slot is held");
     drop(holder);
+    rig.await_slot_free(1, "the slot is free once the holder lets go");
     assert_eq!(
         normal.poll(),
         Poll::Waiting,
@@ -466,6 +467,7 @@ fn a_killed_train_waiter_frees_the_queue() {
     rig.procs.end(13);
     assert_eq!(rig.count("pitcrew-heavy.high."), 1);
     drop(_holder);
+    rig.await_slot_free(1, "the slot is free once the holder lets go");
     assert_eq!(
         normal.poll(),
         Poll::Held,
