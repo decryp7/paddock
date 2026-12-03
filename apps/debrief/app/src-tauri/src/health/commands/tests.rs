@@ -138,21 +138,72 @@ fn an_error_names_a_service_outage_only_while_that_service_is_down() {
     assert_eq!(tool.cause, Some(crate::error::ServiceCause::Plugins));
 }
 
-/// The store worker binary of this build tree (`target/<profile>/debrief-store-worker`). It is Debrief's own worker:
-/// the installed app is never touched.
+/// What the real-worker test needs before it can say anything about the supervisor (ER-33): its precondition, judged apart from the test
+/// so a missing one is `not measured` and never a failure or a pass.
+#[derive(Debug, PartialEq, Eq)]
+enum Precondition {
+    /// The worker is built and libduckdb is there: run the test.
+    Ready,
+    /// CI: the worker is not built yet; the test builds it (`require` is set, so a missing build tool or library still fails).
+    BuildFirst,
+    /// A developer machine without the setup: the test measured nothing, and says why.
+    NotMeasured(String),
+}
+
+/// The variable CI sets so that a missing precondition fails the test instead of leaving it not measured (as
+/// `DEBRIEF_REQUIRE_TEST_BROWSER` does for the browser tests; a silent skip would hide a broken CI image).
+const REQUIRE_VAR: &str = "DEBRIEF_REQUIRE_STORE_WORKER";
+
+/// What the test has: the worker in `profile_dir`, and the libduckdb folder `lib_dir` (`DUCKDB_LIB_DIR`) with its library in it.
+/// With `require` (CI) a missing libduckdb panics and a missing worker is built; without it either is `NotMeasured`, naming
+/// `./dev debrief test-setup`, which makes both.
+fn worker_precondition(profile_dir: &std::path::Path, lib_dir: Option<&std::ffi::OsStr>, require: bool) -> Precondition {
+    let lib = format!("{}duckdb{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    let have_lib = lib_dir
+        .filter(|d| !d.is_empty())
+        .is_some_and(|d| std::path::Path::new(d).join(&lib).is_file());
+    if !have_lib {
+        let why = format!("libduckdb is missing ({lib} not found in DUCKDB_LIB_DIR={lib_dir:?})");
+        assert!(
+            !require,
+            "{REQUIRE_VAR} is set but {why}: fix the CI job's libduckdb step (scripts/ci/libduckdb-env.sh)"
+        );
+        return Precondition::NotMeasured(format!("{why}. Next: run `./dev debrief test-setup` in this worktree"));
+    }
+    let exe = profile_dir.join(format!("debrief-store-worker{}", std::env::consts::EXE_SUFFIX));
+    match (exe.is_file(), require) {
+        (true, _) => Precondition::Ready,
+        (false, true) => Precondition::BuildFirst,
+        (false, false) => Precondition::NotMeasured(format!(
+            "the store worker is not built ({} is missing). Next: run `./dev debrief test-setup` in this worktree",
+            exe.display()
+        )),
+    }
+}
+
+/// The store worker binary of this build tree (`target/<profile>/debrief-store-worker`), or `None` when the test is not measured. It is
+/// Debrief's own worker: the installed app is never touched.
 ///
 /// The workspace test build (`cargo nextest run --workspace`, as CI runs it) builds it for the worker crate's own tests,
 /// and it is used as it is. It used to be rebuilt here on every run: `cargo build -p debrief-store-worker` resolves
 /// features for that one package, unlike the workspace build, so it recompiled part of the dependency graph inside the
 /// test and swapped the binary under the other tests, and on a busy CI runner the test ran past nextest's five-minute
-/// limit. It is built only when it is missing (a
-/// `cargo test -p debrief-app` without a workspace build).
-fn built_store_worker() -> std::path::PathBuf {
+/// limit. In CI (`DEBRIEF_REQUIRE_STORE_WORKER`) it is built only when it is missing (a `cargo test -p debrief-app` without a workspace
+/// build); on a developer machine a missing worker or libduckdb is `not measured` (`./dev debrief test-setup` makes both).
+fn built_store_worker() -> Option<std::path::PathBuf> {
+    let profile_dir = paddock_testkit::cargo_layout::profile_dir();
+    let require = std::env::var_os(REQUIRE_VAR).is_some_and(|v| !v.is_empty() && v != "0");
+    match worker_precondition(&profile_dir, std::env::var_os("DUCKDB_LIB_DIR").as_deref(), require) {
+        Precondition::NotMeasured(why) => {
+            eprintln!("NOT MEASURED: the real store worker test measured nothing: {why}");
+            return None;
+        }
+        Precondition::Ready | Precondition::BuildFirst => {}
+    }
     // Before the look for a built worker: a warm run must judge the test's name as a cold one does (the build cost class).
     paddock_testkit::build_cost::charge("debrief-store-worker (cargo build)");
-    let profile_dir = paddock_testkit::cargo_layout::profile_dir();
     let release = profile_dir.file_name().is_some_and(|n| n == "release");
-    store_worker_in(&profile_dir, || {
+    Some(store_worker_in(&profile_dir, || {
         let mut build = paddock_testkit::TestCommand::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
         build.cargo_build().args(["build", "-q", "-p", "debrief-store-worker"]);
         if release {
@@ -160,7 +211,7 @@ fn built_store_worker() -> std::path::PathBuf {
         }
         let status = build.current_dir(env!("CARGO_MANIFEST_DIR")).status().expect("cargo runs");
         assert!(status.success(), "the store worker builds");
-    })
+    }))
 }
 
 /// The worker in `profile_dir`, running `build` only when it is not there.
@@ -195,6 +246,34 @@ fn the_real_worker_test_uses_the_built_worker_and_builds_one_only_when_it_is_mis
     assert_eq!(store_worker_in(&tmp.0, || panic!("an existing worker is never rebuilt")), exe);
 }
 
+#[test]
+fn a_missing_worker_or_libduckdb_is_not_measured_on_a_developer_machine_and_a_failure_in_ci() {
+    let tmp = crate::test_support::TempDir::new("health-worker-precondition");
+    let lib_name = format!("{}duckdb{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    let worker = tmp.0.join(format!("debrief-store-worker{}", std::env::consts::EXE_SUFFIX));
+    let lib_dir = tmp.0.join("lib");
+    std::fs::create_dir(&lib_dir).unwrap();
+    let lib = Some(lib_dir.as_os_str());
+    let not_measured = |p: Precondition| matches!(p, Precondition::NotMeasured(why) if why.contains("./dev debrief test-setup"));
+
+    // Nothing there: not measured, with the one command that makes it (never a failure, never a pass).
+    assert!(not_measured(worker_precondition(&tmp.0, None, false)));
+    assert!(not_measured(worker_precondition(&tmp.0, Some(std::ffi::OsStr::new("")), false)));
+    assert!(not_measured(worker_precondition(&tmp.0, lib, false)), "the folder holds no library");
+    std::fs::write(lib_dir.join(&lib_name), b"").unwrap();
+    assert!(not_measured(worker_precondition(&tmp.0, lib, false)), "no worker built");
+
+    // CI sets the variable: a missing worker is built by the test, and a missing library fails the test.
+    assert_eq!(worker_precondition(&tmp.0, lib, true), Precondition::BuildFirst);
+    let missing_lib = std::panic::catch_unwind(|| worker_precondition(std::path::Path::new("."), None, true));
+    assert!(missing_lib.is_err(), "{REQUIRE_VAR} set and libduckdb missing is a failure");
+
+    // Both there: the test runs, so a broken worker or supervisor still fails it (the precondition never hides a real failure).
+    std::fs::write(&worker, b"").unwrap();
+    assert_eq!(worker_precondition(&tmp.0, lib, false), Precondition::Ready);
+    assert_eq!(worker_precondition(&tmp.0, lib, true), Precondition::Ready);
+}
+
 fn process_is_alive(pid: u32) -> bool {
     let p = sysinfo::Pid::from_u32(pid);
     let mut sys = sysinfo::System::new().expect("a System");
@@ -224,13 +303,14 @@ impl Drop for StopOnDrop {
 fn build_a_real_store_worker_killed_over_and_over_is_quarantined_then_repair_restarts_it() {
     use crate::test_support::test_app_with_commands;
     use debrief_ipc::supervisor::ChildState;
+    // First: without the worker or libduckdb this measures nothing (not measured, or a failure in CI), before any setup is paid.
+    let Some(exe) = built_store_worker() else { return };
     let app = test_app_with_commands(None);
     let health = app.state::<Arc<Health>>().inner().clone();
     // A real worker process, started from this build tree and supervised like the app's.
     let tmp = crate::test_support::TempDir::new("health-real-worker");
     // The worker is freshly built: its first run is paid here (macOS holds it for far longer than the product's 15 s window), and
     // the test then waits until it connects or exits (`for_tests`, ADR 0071 row 2). `--self-test` loads the database library too.
-    let exe = built_store_worker();
     paddock_proc::warm_up(&exe, &["--self-test"]).unwrap_or_else(|e| panic!("{e}"));
     let mut cfg = debrief_store_client::WorkerConfig::for_tests(exe);
     cfg.supervisor.max_crashes = 3;
