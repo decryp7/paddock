@@ -102,7 +102,7 @@ fn tree_of(root: &Path, sha: &str) -> Option<String> {
 
 /// The tool's fixed row set as one string, stored in every record and compared when one is read.
 fn row_set() -> String {
-    super::gates::ROW_SET.join(",") + ","
+    crate::gate_rows::row_set().join(",") + ","
 }
 
 /// How many records a base chain may follow: a record measured from a branch's old commit counts through that commit's own record.

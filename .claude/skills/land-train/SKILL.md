@@ -23,4 +23,6 @@ Arguments: `$ARGUMENTS` (the train branch first, then its members). Work in the 
 12. Scope record: for a workflow whose scope producer has no first green run yet, `./dev ci scope-record --workflow <file> --run <id>` (docs/ci-scope-first-runs.toml).
 13. Reuse check: the push to main must reuse the train's verdict. Read the push run: `./dev ci reuse` logs `reuse=true` and no job starts. If a new full run starts, stop it and report why the verdict was not reused (ER-49).
 
-Report the train head, the run ids (failed rounds and the full run), pulled members, fix items and the reuse result.
+14. Drop the landed worktrees (user decision 235, 2026-12-03), once the push to main is reused and green: from a folder outside the train's worktree, `./dev worktree clean --landed <train-branch> --member <member-branch>... --dry-run`, then the same without `--dry-run`. It drops the train's worktree, every member's and the sync worktrees (`sync/<member>/<sha>`) with their recorded build folders and branches, locked or not (AGENTS.md, "A landed train drops its worktrees": the one exception to ER-2's "never a locked worktree"), and keeps with its reason any that is dirty, has an unpushed commit, a stash or a process inside, or whose tip is not in `origin/main`. Fetch first, so `origin/main` is the landed tip. Put what it kept in the report.
+
+Report the train head, the run ids (failed rounds and the full run), pulled members, fix items, the reuse result and the worktrees dropped and kept.

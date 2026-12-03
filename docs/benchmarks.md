@@ -151,6 +151,23 @@ uses it, results in
   need `MAX_AUTO_SLOTS` and a third `SLOT_LOAD_SHARE` entry in `crates/paddock-throttle/src/gate.rs` (lines 160 and 164), not a
   configuration line; the user decides.
 
+### 2026-12-02, the Windows Clippy of an inactive app in a push (feat/push-xwin-inactive-apps, user decision 218)
+
+- **Commit:** this branch, base 4d75d2277 (`refactor/gate-rows-one-table`). The `clippy-windows <ws>` row now runs for an app that opts in with `windowsClippy` while the app is inactive; `fmt` and `clippy` stay left out.
+- **Machine:** Mac mini M4 Pro, 14 cores, macOS 27.2, 1-minute load about 7 to 10 (other agents), so an indication only; debug build through sccache, `cargo xwin` with the warm Windows SDK cache.
+- **Command:** `./dev check --pre-push --no-reuse --files apps/dyno/crates/dyno-core/src/lib.rs --only clippy-windows` (one comment line appended to the file, reverted after each run); this is the one row a push that touches only Dyno adds.
+- **Runs:** 3, single.
+- **Numbers (row run time, seconds, 0.0 s queued each time):**
+
+  | Run | State of the worktree's xwin build folder | `clippy-windows apps/dyno` |
+  |---|---|---|
+  | 1 | cold (first run in this worktree) | 139.9 |
+  | 2 | warm, no source change | 0.5 |
+  | 3 | warm, one comment line added to `dyno-core/src/lib.rs` | 9.9 |
+
+- **Positive control:** a fixture app (one crate whose helper is used only by a `cfg(unix)` `main`) is green under `cargo clippy --locked --all-targets -- -D warnings` on the host and red under the row's own command (`cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`: "function `only_unix_calls_this` is never used"). Run by hand once; the standing tests plan the row and fail the push when it fails (a Windows SDK download is not a hermetic test, ER-14, and CI has no xwin).
+- **Notes:** a cold folder costs about 2.3 minutes once per worktree and app, then 0.5 to 10 s a push; `kept-folders.toml` already declares the xwin folder. Not measured: Pitwall's row, a push touching both apps, and a run on a loaded host.
+
 ### 2026-11-30, the git fixtures of the paddock-git reader tests (test/paddock-git-reader-fixture)
 
 - **Commit:** this branch, base f94b1f276. Rule 102 (`git_fixture::template`); the incident was Windows runs 9530 and 9532, where these tests went from 3 to 6 s to 20 to 60 s.
@@ -3954,3 +3971,39 @@ waiting for its first event; 25 green runs at this load say nothing about the 1-
   test. The ER-48 rule that fixes it is the layout file read on every host.
 - **After the fix (trial run 9538):** the Windows `crate` and `paddock-dev` jobs set `NEXTEST_TEST_THREADS=5` and `CARGO_BUILD_JOBS=5`, the macOS jobs 3 and 3, and no job prints "fleet layout is not held"; the Windows crate job ran 4534 tests.
 - **Not measured:** a repeat of the 16-thread runs.
+
+## C187 per run (2026-12-02, feat/owned-records-check, rule 105)
+What a run of the owned-records check costs, against the push gate's conformance run. Method: the live test `live_c187_the_real_tree_runs_and_blocks_nothing`
+(`cargo nextest run -E 'test(c187) | test(c181)'`, macOS, a loaded shared machine: one run, wall time, not interleaved, so a guide and not a
+claim, ER-28). Results:
+- C187 over the live tree (tree open, file list, 3933 tracked `.rs` files read, 412 of them parsed with `syn` because they hold one of the five words): 0.72 s.
+- C181, the comparable `syn` check over the same files, in the same run: 0.96 s.
+- Added to a push: one more check in the conformance row, which already reads every `.rs` file for C174 to C181; the text prefilter keeps the parse to 10.5% of the files.
+No other check is removed. It is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 of ADR NEW-owned-records, which no other check sees (PRINCIPLES, one in, one out).
+
+## Kept-clone history fetch for origin/main (2026-12-02, ci/kept-clone-has-main)
+
+- **Why measured:** the macOS and Windows kept clone is fetched at depth 1 for speed (ADR 0025); the fix adds a second fetch of commits only
+  (`--filter=tree:0`, `--unshallow`, the job's commit and `+refs/heads/main:refs/remotes/origin/main`) so `git merge-base HEAD origin/main`
+  works as on Linux. Does it keep the speed reasons?
+- **Commit:** base b4bb34e2a; the fetch of `fetch_history` in `tools/paddock-dev/src/ci_host/kept_clone.rs` and `conformance/ci/kept-clone.sh`.
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2.1; 1-minute load 17 to 30 (other agents' gates running), so the times are upper readings.
+- **Corpus:** a temporary bare copy of this repository (10 735 commits on main) as a `file://` origin with `uploadpack.allowFilter` and
+  `allowAnySHA1InWant`, as the kept-clone tests do, and temporary clones of it under the session scratch folder. The runner's own folders and
+  the Gitea server were not touched; a `file://` origin has no network time, so seconds are the server-side and local work only, and the
+  transfer is the pack size.
+- **Command:** per job, A: `git fetch -q --depth=1 --no-tags --filter=blob:none origin <sha>`; B: A, then
+  `git fetch -q --no-tags --filter=tree:0 [--unshallow] origin <sha> +refs/heads/main:refs/remotes/origin/main` and
+  `git merge-base <sha> refs/remotes/origin/main`. Five jobs in turn on one reused clone each (A and B alternating), the origin's `main` moved to the job's commit before each (20, 20, 15 then 5 commits apart).
+- **Runs:** one sequence, five jobs, plus an earlier two-job sequence that gave the same first-job numbers (history fetch 0.78 s and 0.81 s, 4.40 MiB).
+- **Numbers:**
+
+  | Measure | A (depth 1 only) | B (with history) |
+  |---|---|---|
+  | First job on a new clone: extra fetch | none | 1.2 to 1.4 s, 4.4 MiB (commits only) |
+  | Later jobs on the reused clone: extra fetch | none | 0.12 to 0.17 s |
+  | Later jobs: extra bytes in `.git` per job | none | about 10 to 20 KiB (the unshallow resends nothing it holds) |
+  | Clone size (pack) after five jobs | 0.9 MiB | 4.4 MiB |
+  | `git merge-base <sha> origin/main` | fails (no parent) | the fork point |
+
+- **Notes:** a tag run (`fresh: true`) and a clone remade over `PADDOCK_KEPT_CLONE_MAX_MIB` pay the first-job cost again (1 to 2 s, 4.4 MiB, growing about 0.4 MiB per 1 000 commits). Not measured: the transfer on the runner's network to Gitea, and the Windows runner. The run's own `fetch <sha>` phase line in the job log carries the real figure and now includes this fetch.

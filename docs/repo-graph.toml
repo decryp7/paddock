@@ -316,6 +316,15 @@ reaches = ["project:conformance"]
 adds = true
 
 [[input]]
+# Files outside paddock-dev that its tests read from the real repository (`repo_root().join(..)` in tests/it: the parity corpus, the
+# conformance contract C182, C183 and C186 parse, the IPC endings corpus). `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev` derives the
+# list from the test sources and plans each file; `adds`: the files keep their owner (conformance, crates).
+name = "paddock-dev-reads"
+files = ["conformance/test/parity-corpus/**", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**"]
+reaches = ["project:paddock-dev"]
+adds = true
+
+[[input]]
 name = "conformance-parity"
 files = ["conformance/src/**/*.mjs", "conformance/src/**/*.json", "conformance/bin/**/*.mjs", "conformance/bin/**/*.json", "conformance/baselines/**/*.mjs", "conformance/baselines/**/*.json"]
 reaches = ["project:paddock-dev"]

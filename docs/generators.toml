@@ -24,8 +24,9 @@
 #               without a path typed here (ADR 0117 §5, WP-7). `paths` then names only what no edge names (a lockfile, a data file).
 #               A node the model lacks makes the entry due on every change (fail closed) and is named in the warning.
 #   golden      `true` for an entry whose check is a golden test (a test that compares what code answers with a recorded file). The
-#               pre-push `goldens` row runs `gen check --only` for the golden entries a change reaches (their `paths`, and what `reads`
-#               derives), so a change that leaves a golden stale fails the push and not only a CI trial (ER-21). The `paths` of a golden
+#               pre-push `goldens` row runs `gen check --only` for the entries a change reaches (every entry with a `check`, golden or
+#               not: their `paths`, and what `reads` derives; decision 228), so a change that leaves a golden, a lockfile or the notices
+#               stale fails the push and the member gate and not only a CI trial (ER-21). The `paths` of a golden
 #               entry are its declared inputs: the code and data it reads and the test files themselves; a test (`tree_every_file_with_a_golden_test_...`
 #               in src/generators/tests.rs) fails when a file holding a golden test is marked by no golden entry. Default false.
 #   outputs     globs of the files it writes: what C116 matches generated files against. May be empty for a check only.

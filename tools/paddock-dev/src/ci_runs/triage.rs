@@ -982,6 +982,7 @@ mod tests {
             non_test_failures: 0,
             never_ran: 0,
             cancelled_not_read: 0,
+            plan_only: 0,
             config_source: String::new(),
             not_measured: Vec::new(),
             gaps: Vec::new(),
