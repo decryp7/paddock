@@ -12,6 +12,10 @@ Conventional Commits; one semver tag for the whole repo.
   no gap bridging, circle symbols, hover isolation; bars with a 25% gap, 4 px top corners and a hover fade), and an app's own option
   states its grid's `containLabel` and its series' look. A theme default silently overrode an app's own value three times. A spec fails if
   the theme sets `grid`, `series`, a series type, `color` or a mark style.
+- The theme also sets no layout of the legend or the tooltip: no legend position, orientation or gap, no tooltip trigger,
+  confinement or pointer type (it keeps the legend's icon and text and the tooltip's frame, text and crosshair ink). A chart states
+  them; `PD_AXIS_TOOLTIP` (`{ trigger: 'axis', confine: true, axisPointer: { type: 'cross' } }`) and `PD_LEGEND_LAYOUT`
+  (`{ left: 0, top: 0, itemGap: 12 }`) are the layouts the theme used to set, to spread first into an option's own.
 
 ### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `PD_OUTCOMES`, `FAILED_DECAL`, `failedDecal`)
 - `@decryp7/paddock-ui/chart` exports `outcomeItemStyle('succeeded' | 'failed' | 'cancelled' | 'unknown', colours)` and `FAILED_DECAL`
