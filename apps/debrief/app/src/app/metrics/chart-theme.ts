@@ -46,9 +46,9 @@ export function chartTokensOf(t: TokenSet): ChartTokens {
       Verbose: v('hist-verbose'),
       Debug: v('hist-debug'),
       Information: v('hist-info'),
-      Warning: v('lvl-warn'),
-      Error: v('lvl-error'),
-      Fatal: v('lvl-fatal'),
+      Warning: v('hist-warn'),
+      Error: v('hist-error'),
+      Fatal: v('hist-fatal'),
     },
     markers: {
       start: v('mk-start'),

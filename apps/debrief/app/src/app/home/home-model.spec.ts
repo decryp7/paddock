@@ -88,13 +88,13 @@ describe('bucketRange and bucketAt', () => {
 });
 
 describe('historyOption', () => {
-  it('stacks the levels present, most severe at the baseline, with anomalies on the first series and markers on their own lane', () => {
+  it('stacks the levels present in the one level order (quiet at the baseline), with anomalies on the first series and markers on their own lane', () => {
     const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as {
       series: { name: string; stack?: string; type: string; markLine?: unknown; markArea?: { data: unknown[] }; data: unknown[] }[];
       xAxis: { min: number; max: number }[];
     };
     const bars = option.series.filter((x) => x.type === 'bar');
-    expect(bars.map((x) => x.name)).toEqual(['L:Error', 'L:Warning', 'L:Information']);
+    expect(bars.map((x) => x.name)).toEqual(['L:Information', 'L:Warning', 'L:Error']);
     expect(new Set(bars.map((x) => x.stack))).toEqual(new Set(['events']));
     expect(option.xAxis[0]).toMatchObject({ min: 1000, max: 4000 });
     // Markers are shapes on a lane under the plot, never rules through the bars.

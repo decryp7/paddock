@@ -1,4 +1,5 @@
 import { HIST_STACK, HIST_VB, histogramPaths, MIN_BOX_OUTLINE_PX } from './histogram';
+import { LEVEL_STACK } from '../shared/colors';
 
 /** [Verbose, Debug, Information, Warning, Error, Fatal] */
 const b = (info: number, warn = 0, error = 0, fatal = 0): number[] => [0, 0, info, warn, error, fatal];
@@ -9,17 +10,18 @@ function bars(d: string): { x: number; y: number; h: number }[] {
 }
 
 describe('histogramPaths', () => {
-  it('scales to the busiest bucket and stacks the most severe level on the baseline', () => {
+  it('scales to the busiest bucket and stacks in the one level order: the quiet levels on the baseline, the problems on top', () => {
     const { paths, max } = histogramPaths([b(90, 10), b(0, 0, 5)]);
     expect(max).toBe(100);
-    expect(paths.map((p) => p.level)).toEqual(['Error', 'Warning', 'Information']);
+    expect(HIST_STACK).toBe(LEVEL_STACK);
+    expect(paths.map((p) => p.level)).toEqual(['Information', 'Warning', 'Error']);
     const [warn] = bars(paths.find((p) => p.level === 'Warning')!.d);
     const [info] = bars(paths.find((p) => p.level === 'Information')!.d);
-    // Warnings start at the baseline, info sits on top of them, the busiest bucket reaches the top padding.
-    expect(warn!.y + warn!.h).toBeCloseTo(HIST_VB);
-    expect(info!.y + info!.h).toBeCloseTo(warn!.y);
-    expect(info!.y).toBeCloseTo(4);
-    expect(paths[0]?.color).toBe('var(--lvl-error)');
+    // Information starts at the baseline, the warnings sit on top of it, the busiest bucket reaches the top padding.
+    expect(info!.y + info!.h).toBeCloseTo(HIST_VB);
+    expect(warn!.y + warn!.h).toBeCloseTo(info!.y);
+    expect(warn!.y).toBeCloseTo(4);
+    expect(paths.find((p) => p.level === 'Error')?.color).toBe('var(--hist-error)');
     expect(paths.find((p) => p.level === 'Information')?.color).toBe('var(--hist-info)');
     // The quiet levels carry a 1 px outline (their fills are under 3:1 on the surface); the severe ones need none.
     expect(paths.find((p) => p.level === 'Information')?.line).not.toBe('');
@@ -34,6 +36,15 @@ describe('histogramPaths', () => {
     expect(err!.x).toBeGreaterThan(1);
   });
 
+  it('keeps every problem level visible on top of the busiest bucket: the quiet levels give way to their minimums', () => {
+    const { paths } = histogramPaths([b(10_000, 1, 1, 1)]);
+    for (const level of ['Warning', 'Error', 'Fatal'] as const) {
+      const [seg] = bars(paths.find((p) => p.level === level)!.d);
+      expect(seg!.h, level).toBeGreaterThanOrEqual(2);
+      expect(seg!.y, level).toBeGreaterThanOrEqual(0);
+    }
+  });
+
   it('never draws above the top, even with minimum heights', () => {
     const { paths } = histogramPaths([b(0, 1, 1, 1)]);
     for (const p of paths) for (const bar of bars(p.d)) expect(bar.y).toBeGreaterThanOrEqual(0);
@@ -42,7 +53,7 @@ describe('histogramPaths', () => {
   it('is empty without events', () => {
     expect(histogramPaths([])).toEqual({ paths: [], max: 0 });
     expect(histogramPaths([b(0)]).paths).toEqual([]);
-    expect(HIST_STACK[0]).toBe('Fatal');
+    expect(HIST_STACK[0]).toBe('Verbose');
   });
 });
 
