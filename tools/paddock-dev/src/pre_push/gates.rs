@@ -205,27 +205,6 @@ pub struct Change {
     pub moved: bool,
 }
 
-/// The rows that do not depend on a workspace, as the pass record stores them (`known::write_record`): a record made by a tool with
-/// another set is refused, so a row added here is never skipped through an older pass. A test checks it against the planner.
-pub const ROW_SET: &[&str] = &[
-    "commit-lint",
-    "conformance",
-    "conformance-tests",
-    "dyno-wire-fixtures",
-    "gates-register",
-    "goldens",
-    "job-model",
-    "locks-guard",
-    "member-audits",
-    "moved-paths",
-    "pitwall-deny",
-    "pitwall-scripts",
-];
-
-/// The id prefixes of the rows planned per workspace : they
-/// are not in [`ROW_SET`], and the planner's test tells the fixed rows from these.
-pub const PER_WORKSPACE_PREFIXES: &[&str] = &["fmt ", "lockfile ", "clippy ", "clippy-windows ", "tests ", "overlap-tests "];
-
 /// Workspaces whose lints are not a push gate: they have a CI job of their own that is not part of a branch run.
 const OWN_JOB: &[&str] = &["/fuzz", "/templates/"];
 
@@ -382,7 +361,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         // An inactive app's own build checks (format, Clippy, the Windows lint) are left out and named; its lockfile row
         // above still runs: Cargo.lock is a generated file and stays current (ER-40), in seconds.
         if let Some(app) = inactive_app(facts, &ws) {
-            for kind in ["fmt", "clippy", "clippy-windows"] {
+            for kind in crate::gate_rows::inactive_skipped_lint_kinds() {
                 out.push(Planned::Skip {
                     id: format!("{kind} {ws}"),
                     reason: inactive_reason(&app),
