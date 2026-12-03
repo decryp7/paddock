@@ -361,6 +361,7 @@ job	crates			case "$RUNNER_OS-$(uname -m)" in
 job	crates			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
 job	crates			case "$TOTAL" in ''
 job	crates			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
+job	crates			case "record" in
 job	crates			chmod +x "$DEST/$BIN.part.$$"
 job	crates			continue
 job	crates			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
@@ -378,6 +379,7 @@ job	crates			echo "::error::rustup is not installed on this runner"
 job	crates			echo "::error::sccache $VERSION checksum mismatch for $T (got $GOT)"
 job	crates			echo "::error::sccache lane $PADDOCK_CI_SLOT was not held to the end of this job: $(printf '%s' "$out" | tr '\n' ' ')"
 job	crates			echo "::error::sccache-backend is redis but sccache-redis-endpoint is empty (set the Gitea variable SCCACHE_REDIS_ENDPOINT)"
+job	crates			echo "::error::upload-artifact 'crates-lcov': kind must be 'record' or 'essential', not 'record'; classify the upload (see this action's description)."
 job	crates			echo "::notice::no /sccache mount in this container; the compile cache lives and dies with the job."
 job	crates			echo "::notice::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."
 job	crates			echo "::notice::sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
