@@ -484,7 +484,7 @@ interface AppMarks {
   /** Marks that touch (stacked, or side by side): a luminance gap of 1.3:1 or more, or a different encoding (a hatch, an outline) named in `encoded`. */
   pairs: { a: string; b: string; encoded?: string; encodedIn?: string[] }[];
   /** Marks that sit next to each other in order and must stay apart for every colour-vision deficiency: delta-E 2000 of 20 or more. */
-  cvdPairs?: { a: string; b: string }[];
+  cvdPairs?: { a: string; b: string; encoded?: string; encodedIn?: string[] }[];
   /** Marks that must recede: `quiet` has at most `loud`'s contrast on the surface divided by 1.3 (Information stays well below Warning). */
   hierarchy?: { quiet: string; loud: string }[];
 }
@@ -510,6 +510,9 @@ function aliasesOf(file: string): Vars {
   }
   return out;
 }
+
+/** The second cue every renderer of Debrief's Other gives it (the waivers of the pairs below rest on it, and only on it). */
+const OTHER_CUE = 'the second cue on Other in each renderer (OTHER_RENDERERS)';
 
 const APPS: AppSurfaces[] = [
   {
@@ -548,16 +551,18 @@ const APPS: AppSurfaces[] = [
         { a: '--lvl-warn', b: '--hist-info' },
         { a: '--hist-info', b: '--lvl-debug' },
         { a: '--lvl-debug', b: '--lvl-verbose' },
-        // Other is outlined in the text colour (a named encoding): in the high contrast dark theme the series luminances leave no
-        // neutral 1.3:1 from all four and 4.6:1 on every surface, so the gap is waived there only (the colour-vision check below is not).
-        { a: '--s1', b: '--s-other', encoded: 'the outline on Other', encodedIn: ['contrast dark'] },
-        { a: '--s2', b: '--s-other', encoded: 'the outline on Other', encodedIn: ['contrast dark'] },
-        { a: '--s3', b: '--s-other', encoded: 'the outline on Other', encodedIn: ['contrast dark'] },
-        { a: '--s4', b: '--s-other', encoded: 'the outline on Other', encodedIn: ['contrast dark'] },
+        // Other carries a second cue in every renderer that draws it (OTHER_RENDERERS below): in the high contrast dark theme the series
+        // luminances leave no neutral 1.3:1 from all four and 4.6:1 on every surface, so the gap is waived there only.
+        { a: '--s1', b: '--s-other', encoded: OTHER_CUE, encodedIn: ['contrast dark'] },
+        { a: '--s2', b: '--s-other', encoded: OTHER_CUE, encodedIn: ['contrast dark'] },
+        { a: '--s3', b: '--s-other', encoded: OTHER_CUE, encodedIn: ['contrast dark'] },
+        { a: '--s4', b: '--s-other', encoded: OTHER_CUE, encodedIn: ['contrast dark'] },
       ],
       hierarchy: [{ quiet: '--hist-info', loud: '--lvl-warn' }],
       // Other follows the last named series (series 4 when four are shown): the two stay apart under every deficiency.
-      cvdPairs: [{ a: '--s4', b: '--s-other' }],
+      // and so do the first three; in the two high contrast themes no neutral reaches both the surface contrast and 20 delta-E from
+      // all four series, so there the pair is carried by the named second cue of each renderer (OTHER_RENDERERS below).
+      cvdPairs: ['--s1', '--s2', '--s3', '--s4'].map((a) => ({ a, b: '--s-other', encoded: OTHER_CUE, encodedIn: ['contrast light', 'contrast dark'] })),
     },
   },
 ];
@@ -623,12 +628,13 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
     expect(failing).toEqual([]);
   });
 
-  it.each(appDef.cases())(`$name: neighbours stay ${MIN_CVD_DELTA_E} delta-E apart under every colour-vision deficiency`, ({ scheme, tokens }) => {
+  it.each(appDef.cases())(`$name: neighbours stay ${MIN_CVD_DELTA_E} delta-E apart under every colour-vision deficiency, or by a named encoding`, ({ name, scheme, tokens }) => {
     const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
     const failing: string[] = [];
-    for (const { a, b } of chart.cvdPairs ?? []) {
+    for (const { a, b, encoded, encodedIn } of chart.cvdPairs ?? []) {
       const [x, y] = [get(a), get(b)];
       if (!x || !y) continue;
+      if (encoded !== undefined && (encodedIn === undefined || encodedIn.includes(name))) continue;
       const [cx, cy] = [parseColor(x), parseColor(y)];
       const worst = Math.min(deltaE2000(cx, cy), ...(['deuteranopia', 'protanopia', 'tritanopia'] as Cvd[]).map((k) => deltaE2000(simulate(cx, k), simulate(cy, k))));
       if (worst < MIN_CVD_DELTA_E) failing.push(`${a} ${x} against ${b} ${y}: delta-E ${worst.toFixed(1)}`);
@@ -662,5 +668,48 @@ describe('every app with pd-chart charts and its own surface tokens is on the li
   it('lists every such app, and lists none that does not draw pd-chart on its own surfaces', () => {
     const needed = appDirs.filter((a) => usesPdChart(a.src) && ownsSurfaces(a.src)).map((a) => a.app).sort();
     expect(APPS.map((a) => a.app).sort()).toEqual(needed);
+  });
+});
+
+/**
+ * Every place Debrief draws or reads the neutral Other colour (`--s-other`), and the second cue each gives it. The waivers of the
+ * contrast and colour-vision pairs above rest on these cues, so a new use must be named here, with its cue, before it can land.
+ * File paths are relative to `apps/debrief/app/src/`.
+ */
+const OTHER_RENDERERS: Record<string, string> = {
+  'app/theme/theme-tokens.ts': 'the token list: defines --s-other, draws nothing',
+  'app/metrics/chart-theme.ts': 'reads the token for the chart option builders below, draws nothing',
+  'app/metrics/chart-option.ts': 'ECharts bars: the folded Other series carries a 1 px outline in the muted ink; lines: Other is thin (1 px) and faint, never labelled',
+  'app/metrics/level-outline.ts': 'turns the outline flag into a box outline (wide bars) or a top edge (thin bars) and gives the legend key the outline',
+  'app/home/home-model.ts': 'level bars of the home view: the quiet levels carry the outline (levelOutline)',
+  'app/shared/colors.ts': 'OTHER_VAR: the outline colour of the quiet levels, itself the cue',
+  'app/timeline/histogram.ts': 'timeline histogram: the quiet levels are outlined (box on wide bars, top edge on thin ones)',
+  'app/timeline/timeline-panel.ts': 'timeline histogram outline colour (the cue of the quiet levels)',
+  'app/profiling/flame/flame-colors.ts': 'flame: frames of unknown kind or without a module slot; isOtherFrame names them',
+  'app/profiling/flame/flame-chart.ts': 'flame: legend swatch and frames in Other get an ink band along their lower edge (drawFlame, OTHER_BAND_PX)',
+  'app/tools/monitor/monitor-live-charts.ts': 'legend key of a monitor line without a palette slot: every legend entry is named in words beside the key',
+  'app/profile/extractor-editor.ts': 'a 28% tint behind a capture name that is already text: no mark',
+  'styles.scss': 'the --pd-chart-neutral-bar alias of the shared chart: Debrief draws no outcome bars, so it paints nothing today',
+};
+
+describe('every use of Debrief Other (--s-other) is named, with its second cue', () => {
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'node_modules' ? [] : walk(join(dir, e.name))) : [join(dir, e.name)]));
+  const SRC = join(REPO, 'apps', 'debrief', 'app', 'src');
+  const THEMES = join('app', 'theme', 'themes') + '/';
+  // The token itself, its one alias constant, and the resolved field (`t.other`, `p.other`, `palette().other`) the builders read.
+  const USE = /--s-other|'s-other'|\bOTHER_VAR\b|(?<![\w.])(?:t|p)\.other\b|palette\(\)\.other\b/;
+
+  it('lists exactly the files that name the token or read its resolved field', () => {
+    const used = walk(SRC)
+      .filter((f) => /\.(ts|scss|html)$/.test(f) && !/\.spec\.ts$/.test(f))
+      .map((f) => f.slice(SRC.length + 1).split('\\').join('/'))
+      .filter((f) => !f.startsWith(THEMES) && USE.test(readFileSync(join(SRC, f), 'utf8')))
+      .sort();
+    expect(used).toEqual(Object.keys(OTHER_RENDERERS).sort());
+  });
+
+  it('names a cue for every use', () => {
+    expect(Object.entries(OTHER_RENDERERS).filter(([, cue]) => cue.trim().length < 20)).toEqual([]);
   });
 });
