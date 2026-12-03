@@ -55,9 +55,11 @@ mod tests {
 
     #[test]
     fn the_folder_carries_the_worktree_key_and_the_workspace() {
-        let a = folder_for(Path::new("/t"), Path::new("/w/one"), "crates");
-        let b = folder_for(Path::new("/t"), Path::new("/w/two"), "crates");
+        let d = tempfile::tempdir().unwrap();
+        let (targets, one, two) = (d.path().join("t"), d.path().join("w/one"), d.path().join("w/two"));
+        let a = folder_for(&targets, &one, "crates");
+        let b = folder_for(&targets, &two, "crates");
         assert_ne!(a, b, "two worktrees never share a folder");
-        assert!(a.to_string_lossy().ends_with("-crates") && a.starts_with("/t"), "{a:?}");
+        assert!(a.to_string_lossy().ends_with("-crates") && a.starts_with(&targets), "{a:?}");
     }
 }
