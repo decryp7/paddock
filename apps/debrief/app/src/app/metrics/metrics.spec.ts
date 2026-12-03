@@ -90,6 +90,11 @@ describe('buildOption', () => {
     expect(o['yAxis'].axisLabel.formatter(2500)).toBe('2500');
   });
 
+  it('labels no window end on the time axis (ECharts 6 would label a mid-tick end beside the last real tick)', () => {
+    const o = buildOption(data(['a']), TOKENS, 'utc', new Map()) as Opt;
+    expect([o['xAxis'].axisLabel.showMinLabel, o['xAxis'].axisLabel.showMaxLabel]).toEqual([false, false]);
+  });
+
   it('folds extra line series into thin neutral "Other" lines', () => {
     const o = buildOption(data(['a', 'b', 'c', 'd', 'e', 'f']), TOKENS, 'utc', new Map()) as Opt;
     const s = o['series'] as Opt[];

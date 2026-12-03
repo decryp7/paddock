@@ -44,6 +44,21 @@ export function pointOf(value: unknown): { at: number; value: number | null } | 
 }
 
 /**
+ * Debrief's grid insets are the plot box, as in ECharts' default (`containLabel: false`): the axis labels sit in the insets, and
+ * code that places things over the plot (the chart card's overlays, the buckets per plot width) reads the same insets. The
+ * paddock theme `pd-chart` draws with sets `grid.containLabel: true`, which turns the insets into an outer box and fits the plot
+ * to whatever labels the axes draw: on a time axis whose window ends between two ticks, ECharts 6 also labels that end
+ * (`scale/Time.js` adds a tick at the extent's max) and the plot shrank to fit it, so the plot moved as the window moved and a
+ * pointer near its right end fell outside it (no tooltip). A grid that says `containLabel` itself keeps it.
+ */
+export function plotBoxGrids(option: EChartsCoreOption): EChartsCoreOption {
+  const grid = (option as { grid?: unknown }).grid;
+  if (grid === undefined || grid === null) return option;
+  const box = (g: unknown) => (g && typeof g === 'object' && !('containLabel' in g) ? { ...g, containLabel: false } : g);
+  return { ...option, grid: Array.isArray(grid) ? grid.map(box) : box(grid) };
+}
+
+/**
  * The chart host of Debrief: `pd-chart` owns the ECharts instance (theme, resize, option, failure and Retry); this adds what only
  * Debrief's time charts do on that instance: x-range brushing, right-clicks and clicks on the plot, and spreading the end labels.
  */
@@ -91,7 +106,7 @@ export class EChart {
   /** The drawn width of the chart (px), which decides how a quiet level is outlined (a box on wide bars, a top line on thin ones). */
   private readonly width = signal(800);
   /** `options` with the quiet levels' outline flag turned into what is drawn at this width. */
-  protected readonly chartOption = computed(() => applyLevelOutlines(this.options(), this.width()));
+  protected readonly chartOption = computed(() => applyLevelOutlines(plotBoxGrids(this.options()), this.width()));
 
   constructor() {
     const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;

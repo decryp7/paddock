@@ -156,6 +156,10 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
         fontFamily: t.fontMono,
         fontSize: 10,
         hideOverlap: true,
+        // ECharts 6 adds a tick at each end of a time window that ends between two nice ticks (scale/Time.js, a `notNice` tick) and
+        // labels it beside the nearest real tick label: a second "14:30". The window's ends are not labelled.
+        showMinLabel: false,
+        showMaxLabel: false,
         formatter: (v: number) => formatDateTime(v, tz).split(' ').slice(2).join(' ').slice(0, 5),
       },
       axisPointer: { label: { formatter: (p: { value: number }) => formatDateTime(p.value, tz, true) } },

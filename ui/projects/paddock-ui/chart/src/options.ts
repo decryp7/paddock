@@ -228,22 +228,42 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
   const series = spec.series.map((s, i) => {
     const color = seriesColor(t, s.color, i, only);
     // Four or more series are not told apart by colour alone: hovering one isolates it, and the tooltip names it.
-    const isolate = spec.series.length >= 4 ? { emphasis: { focus: 'series' } } : {};
-    const common = { name: s.name, color, itemStyle: { color }, ...isolate };
+    const isolate = spec.series.length >= 4;
+    const common = { name: s.name, color, itemStyle: { color } };
+    // Every mark default is stated here, never left to the theme (which carries look only: a theme default beat an app's value three times).
     switch (spec.kind) {
       case 'line':
       case 'area': {
         // A value with no neighbour (a gap on both sides) would draw nothing: it gets a marker so it is not lost.
         const lone = s.values.map((v, k) => v !== null && s.values[k - 1] == null && s.values[k + 1] == null);
-        const line = { ...common, data: points(s.values), type: 'line', showSymbol: true, symbolSize: (_v: unknown, p: { dataIndex: number }) => (lone[p.dataIndex] ? 6 : 0), lineStyle: { width: 1.5, color } };
+        const line = {
+          ...common,
+          data: points(s.values),
+          type: 'line',
+          showSymbol: true,
+          symbol: 'circle',
+          symbolSize: (_v: unknown, p: { dataIndex: number }) => (lone[p.dataIndex] ? 6 : 0),
+          sampling: 'lttb',
+          connectNulls: false,
+          smooth: false,
+          lineStyle: { width: 1.5, color },
+          emphasis: { focus: 'series', lineStyle: { width: 2 } },
+        };
         return spec.kind === 'area' ? { ...line, areaStyle: { color: areaGradient(color) } } : line;
       }
       case 'stackedBar': {
         const data = s.values.map((v, k) => ({ value: spec.time ? [spec.x[k], v] : v, itemStyle: { color, borderRadius: topOfStack[k] === i ? [4, 4, 0, 0] : 0 } }));
-        return { ...common, type: 'bar', stack: 'total', data };
+        return { ...common, type: 'bar', stack: 'total', barCategoryGap: '25%', emphasis: { ...(isolate ? { focus: 'series' } : {}), itemStyle: { opacity: 0.85 } }, data };
       }
       default:
-        return { ...common, data: points(s.values), type: 'bar' };
+        return {
+          ...common,
+          itemStyle: { color, borderRadius: [4, 4, 0, 0] },
+          data: points(s.values),
+          type: 'bar',
+          barCategoryGap: '25%',
+          emphasis: { ...(isolate ? { focus: 'series' } : {}), itemStyle: { opacity: 0.85 } },
+        };
     }
   });
   return {
@@ -264,6 +284,8 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
       },
     },
     grid: { top: legend ? 36 : 12, left: 12, right: 12, bottom: spec.zoom ? 28 : 8, containLabel: true },
+    // No min or max on the time axis: ECharts nices its extent to whole ticks, so it never labels a not-nice end beside the nearest
+    // tick (scale/Time.js adds such an end only to a fixed extent; Debrief's charts, which fix it, drop their end labels).
     xAxis: spec.time ? { type: 'time', axisLabel: { hideOverlap: true } } : { type: 'category', data: spec.x.map(String), boundaryGap: bars, axisLabel: { hideOverlap: true, formatter: (v: string) => formatX(v) } },
     yAxis: { type: 'value', min: bars || spec.kind === 'area' ? 0 : undefined, max: spec.max, axisLabel: { formatter: (v: number) => format(v) } },
     series,
