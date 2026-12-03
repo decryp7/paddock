@@ -47,19 +47,27 @@ describe('histogramPaths', () => {
 });
 
 describe('histogram outlines at the drawn bar width', () => {
+  it('breaks the step line where a level has no segment, and starts it again', () => {
+    const gap = [b(5, 0), b(0, 3), b(4, 0)];
+    const info = histogramPaths(gap, 10).paths.find((p) => p.level === 'Information')!;
+    expect(info.edge.match(/M/g)).toHaveLength(2);
+  });
+
   const buckets = Array.from({ length: 300 }, (_, i) => b(5 + (i % 7), i % 11 === 0 ? 2 : 0));
 
-  it('draws no box stroke on dense bars (about 3 px at 1000 px for 300 buckets) and one top-edge line per quiet level instead', () => {
+  it('draws no box stroke on dense bars (about 3 px at 1000 px for 300 buckets) and one stack-top step line per quiet level instead', () => {
     const { paths } = histogramPaths(buckets, 1000);
     expect((1000 / 300) * 0.76).toBeLessThan(MIN_BOX_OUTLINE_PX);
     const info = paths.find((p) => p.level === 'Information')!;
     expect(info.outline, 'a box stroke would cover a 3 px fill').toBeNull();
-    // One 1 px segment per bar, each as wide as its bar, on the bar's top edge.
-    const tops = [...info.edge.matchAll(/M([\d.]+) ([\d.]+)h([\d.]+)/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), w: Number(m[3]) }));
+    // One continuous step line along the bar tops (every bucket has Information here): a level at each bar's top height, across the
+    // whole bucket, so a bar under a pixel wide still gets a whole pixel of line.
+    expect(info.edge.match(/M/g)).toHaveLength(1);
+    const levels = [...info.edge.matchAll(/(?:M\d+ |V)([\d.]+)H(\d+)/g)].map((m) => ({ y: Number(m[1]), to: Number(m[2]) }));
     const barTops = bars(info.d);
-    expect(tops).toHaveLength(barTops.length);
-    expect(tops.map((t) => t.y)).toEqual(barTops.map((t) => t.y));
-    expect(tops.map((t) => t.x)).toEqual(barTops.map((t) => t.x));
+    expect(levels).toHaveLength(barTops.length);
+    expect(levels.map((t) => t.y)).toEqual(barTops.map((t) => t.y));
+    expect(levels.map((t) => t.to)).toEqual(barTops.map((_, i) => i + 1));
     // The severe levels need neither.
     for (const level of ['Warning', 'Error'] as const) {
       const p = paths.find((x) => x.level === level);

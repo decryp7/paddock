@@ -25,7 +25,7 @@ export interface HistPath {
   color: string;
   /** The 1 px box outline of a quiet level (see `OUTLINED_LEVELS`) on bars wide enough for it, or null. */
   outline: string | null;
-  /** Dense bars: one path of 1 px top-edge segments in the outline colour (the stack-top line that carries the 3:1), or ''. */
+  /** Dense bars: one path of 1 px step lines along the stack tops in the outline colour (the line that carries the 3:1), or ''. */
   edge: string;
 }
 
@@ -48,16 +48,24 @@ export function histogramPaths(buckets: readonly (readonly number[])[], plotPx =
   const parts = new Map<Level, string[]>(HIST_STACK.map((l) => [l, []]));
   const edges = new Map<Level, string[]>(HIST_STACK.map((l) => [l, []]));
   const x0 = (1 - BAR) / 2;
+  /** The previous bucket's top of each level, while the level's edge runs on (null: the run ended). */
+  const last = new Map<Level, number | null>();
   buckets.forEach((b, x) => {
     let y = HIST_VB;
     for (const level of HIST_STACK) {
       const count = b[LEVELS.indexOf(level)] ?? 0;
-      if (count <= 0) continue;
-      const h = Math.min(y, Math.max(count * scale, MIN_SEGMENT[level] ?? 0));
-      if (h <= 0) continue;
+      const h = count <= 0 ? 0 : Math.min(y, Math.max(count * scale, MIN_SEGMENT[level] ?? 0));
+      if (h <= 0) {
+        last.set(level, null);
+        continue;
+      }
       y -= h;
       parts.get(level)?.push(`M${(x + x0).toFixed(2)} ${y.toFixed(2)}h${BAR}v${h.toFixed(2)}h-${BAR}z`);
-      edges.get(level)?.push(`M${(x + x0).toFixed(2)} ${y.toFixed(2)}h${BAR}`);
+      // The edge of thin bars is one continuous step line along the tops of a run of buckets (the stack-top line of an area chart):
+      // separate caps a bar wide would cover only part of a pixel on bars under a pixel wide and be drawn at a share of their colour.
+      const top = y.toFixed(2);
+      edges.get(level)?.push(last.get(level) == null ? `M${x} ${top}H${x + 1}` : `V${top}H${x + 1}`);
+      last.set(level, y);
     }
   });
   const paths = HIST_STACK.map((level) => ({ level, d: parts.get(level)?.join('') ?? '', color: HIST_VARS[level], outline: boxed && OUTLINED_LEVELS.has(level) ? QUIET_EDGE_VAR : null, edge: !boxed && OUTLINED_LEVELS.has(level) ? (edges.get(level)?.join('') ?? '') : '' })).filter((p) => p.d);
