@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `FAILED_DECAL`)
+- `@decryp7/paddock-ui/chart` exports `outcomeItemStyle('succeeded' | 'failed' | 'cancelled', colours)`, `FAILED_DECAL` and `CANCELLED_DECAL`
+  (moved from Spotter's chart options; Spotter and Pitcrew use them). Succeeded is the neutral bar colour, failed the danger colour with
+  a hatch, cancelled the neutral colour dotted: never a green next to a red, and never colour alone. The default loader registers
+  ECharts' aria component, which draws the decals.
+
 ### `pd-chart`: what an app's own option needs (merge, first-draw animation, CSS height, events, contained failures)
 - New inputs: `merge` (live charts merge into the chart, series replaced by name; `replaceKey` makes the next draw replace when a range or dataset changes), `animation` (`'first'`: only the first draw with data
   animates; an app's own option never animates with reduced motion) and `height` may be `null` (the app's CSS sizes the box).
