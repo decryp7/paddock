@@ -90,9 +90,9 @@ function timelineSource(): TimelineSource {
             <div class="plot">
               <svg class="hist" [attr.viewBox]="histViewBox()" preserveAspectRatio="none" aria-hidden="true">
                 @for (p of hist().paths; track p.level) {
-                  <path [attr.d]="p.d" [style.fill]="p.color" [style.stroke]="p.outline" [style.stroke-width.px]="p.outline ? 1 : null" vector-effect="non-scaling-stroke" [attr.data-level]="p.level" />
+                  <path [attr.d]="p.d" [style.fill]="p.color" [style.stroke]="p.outline" [style.stroke-width.px]="p.outline ? 1 : null" [attr.shape-rendering]="p.outline ? 'crispEdges' : null" vector-effect="non-scaling-stroke" [attr.data-level]="p.level" />
                   @if (p.edge) {
-                    <path class="edge" [attr.d]="p.edge" fill="none" [style.stroke]="outlineColor" style="stroke-width: 1px" vector-effect="non-scaling-stroke" [attr.data-edge]="p.level" />
+                    <path class="edge" [attr.d]="p.edge" fill="none" [style.stroke]="outlineColor" style="stroke-width: 1px" shape-rendering="crispEdges" vector-effect="non-scaling-stroke" [attr.data-edge]="p.level" />
                   }
                 }
               </svg>
@@ -307,7 +307,10 @@ export class TimelinePanel {
 
   /** One path per level, the most severe on the baseline, scaled to the busiest bucket. */
   protected readonly hist = computed(() => histogramPaths(this.tl()?.histogram ?? [], this.plotWidth()));
-  /** The stack-top line colour of the quiet levels on dense bars. */
+  /**
+   * The stack-top line colour of the quiet levels on dense bars. The outline paths are drawn `crispEdges`: a 1 px line on a fractional
+   * position of the scaled view box was antialiased over two pixel rows, most of it under 3:1 at a device pixel ratio of 1.
+   */
   protected readonly outlineColor = QUIET_EDGE_VAR;
   protected readonly histMax = computed(() => formatCount(this.hist().max));
 
