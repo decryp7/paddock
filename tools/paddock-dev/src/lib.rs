@@ -73,6 +73,7 @@ pub mod disk;
 pub mod escape;
 pub mod escape_ci;
 pub mod full_tree;
+pub mod gate_rows;
 pub mod gates;
 pub mod generators;
 pub mod git;
