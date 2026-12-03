@@ -62,12 +62,6 @@
     font-size: var(--pd-text-caption);
   }
 }
-.chart {
-  height: 240px;
-  &.tall {
-    height: 340px;
-  }
-}
 .quiet {
   margin: 0;
   color: var(--pd-text-muted);

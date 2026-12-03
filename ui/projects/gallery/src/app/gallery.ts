@@ -22,6 +22,7 @@ import {
   type SuTrayMenuEntry,
   applyPaddockAppearance,
   areaGradient,
+  createEchartsTheme,
   eventLaneFragment,
   readPaddockTokens,
   registerPaddockTheme,
@@ -406,9 +407,10 @@ export class Gallery {
   private draw(): void {
     const el = this.chartEl().nativeElement;
     const tokens = readPaddockTokens();
-    const name = registerPaddockTheme(echarts, tokens);
-    this.chart?.dispose();
-    const chart = echarts.init(el, name, { renderer: 'canvas' });
+    // Created once; an appearance change re-themes the same instance (ECharts 6 setTheme, after the new option goes in without
+    // drawing), like pd-chart: a new instance per switch makes a new canvas and replays the first-draw animation.
+    const existing = this.chart;
+    const chart = existing ?? echarts.init(el, registerPaddockTheme(echarts, tokens), { renderer: 'canvas' });
     this.chart = chart;
     const t0 = Date.UTC(2026, 9, 22, 8, 0, 0);
     const times = CPU.map((_, i) => t0 + i * 15 * 60_000);
@@ -423,7 +425,7 @@ export class Gallery {
       1,
       { shapes: { throttle: 'triangle', cap: 'rect', release: 'circle' } },
     );
-    chart.setOption({
+    const option = {
       grid: [{ left: 8, right: 16, top: 32, bottom: lane.plotBottom, containLabel: true }, lane.grid],
       legend: { data: ['CPU', 'Memory'] },
       xAxis: [{ type: 'time' }, lane.xAxis],
@@ -440,6 +442,12 @@ export class Gallery {
         { name: 'Memory', type: 'line', data: MEM.map((v, i) => [times[i], v]) },
         lane.series,
       ],
-    });
+    };
+    if (!existing) {
+      chart.setOption(option);
+      return;
+    }
+    chart.setOption(option, { notMerge: true, lazyUpdate: true });
+    chart.setTheme(createEchartsTheme(tokens));
   }
 }

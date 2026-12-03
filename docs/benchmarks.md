@@ -3887,3 +3887,40 @@ waiting for its first event; 25 green runs at this load say nothing about the 1-
   test. The ER-48 rule that fixes it is the layout file read on every host.
 - **After the fix (trial run 9538):** the Windows `crate` and `paddock-dev` jobs set `NEXTEST_TEST_THREADS=5` and `CARGO_BUILD_JOBS=5`, the macOS jobs 3 and 3, and no job prints "fleet layout is not held"; the Windows crate job ran 4534 tests.
 - **Not measured:** a repeat of the 16-thread runs.
+
+## Chart theme switch: re-theme the live charts instead of creating them again (2026-12-03, fix/chart-theme-redraw-block)
+
+- **Why measured:** `ui/e2e/data.spec.ts` "chart: switching the theme draws the charts again with the new colours" was red in 5 of 6
+  nightlies (runs 9343, 9523, 9578, 9661): on the Linux runner's WebKit the gallery's main thread was blocked for more than 4.8 s (up to
+  6.1 s) after the switch. `pd-chart` disposed and created every chart again on an appearance change; it now keeps its instance and calls
+  ECharts 6 `setTheme` after a `lazyUpdate` `setOption`.
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, Playwright WebKit (`gallery-webkit`, 1280 x 900, one worker), other agents'
+  gates running (1-minute load 6 to 35). The Linux runner's numbers come from the `chart-theme-costs` line the test prints in every run.
+- **Command:** `./dev throttle -- env PADDOCK_WEBKIT=1 npx --prefix ui playwright test -c ui/playwright.config.ts --project=gallery-webkit
+  data.spec.ts -g "switching the theme" --repeat-each 5`, interleaved A/B: before (origin/main's `chart.ts` and `gallery.ts`), after,
+  before, after; `npm run build -w ui` before each block. Counts are from the switch on (`__pdCostsReset` before the click).
+- **Numbers:** "longest block" is the longest stretch a 10 ms timer did not run; the counts are calls during the switch.
+
+  | Block | Longest block, ms (5 runs) | Median | Canvases created | Canvas `font` sets | `getComputedStyle` | `getBoundingClientRect` | `clientWidth` |
+  |---|---|---|---|---|---|---|---|
+  | before 1 | 131, 130, 145, 136, 148 | 136 | 12 | 209 | 59 | 144 | 24 |
+  | after 1 | 166, 111, 104, 117, 100 | 111 | 0 | 97 | 33 | 111 | 0 |
+  | before 2 | 201, 128, 159, 144, 175 | 159 | 12 | 209 | 59 | 144 | 24 |
+  | after 2 | 110, 118, 122, 120, 107 | 118 | 0 | 97 | 33 | 111 | 0 |
+  | after 3 (the committed code) | 107, 111, 122, 120, 109 | 111 | 0 | 109 | 35 | 133 | 0 |
+
+  "after 1" and "after 2" ran a draft that also held the theme of a hidden (`loading`, `error`) chart until it was shown; the committed
+  code re-themes those two as before (the gallery's "four named charts, a loading and an error one" test counts their canvases), which
+  adds their `font`, `getBoundingClientRect` and computed-style calls. The before blocks fail the test's new guard (12 canvases), the
+  after blocks pass it.
+
+- **What the rest is:** the page's style recalculation after `data-theme` changes. A direct probe (set the attribute, read one computed
+  style, then `offsetHeight`) on the 8,152-element gallery: recalculation 62 to 65 ms, layout 0 to 1 ms, the charts' observers and effects
+  to the next frame 30 to 59 ms (after the fix). Every switch pays the recalculation once (the first `getPropertyValue` after the click
+  took 70 ms, every later read under 1 ms in total), so token reads per chart are not forced recalculations; `measureText` was not called.
+- **The Linux runner (trial run 9681, job 58929, `reference apps in WebKit (Linux)` on d-gtr9, the `chart-theme-costs` line, one run):**
+  longest block 379 ms (before the fix more than 4.8 s and up to 6.1 s in nightly runs 9343, 9523, 9578 and 9661, when the test's 5 s
+  poll ran out), 0 canvases created, 87 canvas `font` sets, 35 `getComputedStyle` calls, `getPropertyValue` 209 ms in total (the style
+  recalculation), the first canvas read after the click 132 ms; the test passed in 14.4 s. On Linux the re-creating was most of the
+  cost (about 4.4 s or more of the block against 20 to 25% on the Mac), so making canvases and contexts there is far dearer than on the Mac.
+  The test's hang detectors after the click are 15 s, about 40 times the 379 ms.

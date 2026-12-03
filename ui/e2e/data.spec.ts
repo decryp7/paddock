@@ -298,7 +298,67 @@ test('chart: the donut total is drawn in the middle of the ring, wide, narrow an
   }
 });
 
-test('chart: switching the theme draws the charts again with the new colours', async ({ page }) => {
+/**
+ * What the page spent in the calls a chart redraw makes, counted from `__pdCostsReset()` (or the page's first script): the totals per
+ * call, the canvases created and the longest stretch the main thread did not run a 10 ms timer. The test prints them on one
+ * `chart-theme-costs` line and attaches them, so a run on any machine says which call is slow (docs/benchmarks.md, "Chart theme switch").
+ */
+const COSTS_PROBE = () => {
+  const totals: Record<string, { calls: number; ms: number }> = {};
+  const now = () => performance.now();
+  const timed = (name: string, owner: object, key: string, kind: 'method' | 'getter' | 'setter') => {
+    const d = Object.getOwnPropertyDescriptor(owner, key);
+    const original = kind === 'method' ? d?.value : kind === 'getter' ? d?.get : d?.set;
+    if (typeof original !== 'function') return;
+    const wrapped = function (this: unknown, ...args: unknown[]) {
+      const t = now();
+      try {
+        return original.apply(this, args);
+      } finally {
+        const e = (totals[name] ??= { calls: 0, ms: 0 });
+        e.calls++;
+        e.ms += now() - t;
+      }
+    };
+    Object.defineProperty(owner, key, kind === 'method' ? { ...d, value: wrapped } : kind === 'getter' ? { ...d, get: wrapped } : { ...d, set: wrapped });
+  };
+  timed('getComputedStyle', window, 'getComputedStyle', 'method');
+  timed('getPropertyValue', CSSStyleDeclaration.prototype, 'getPropertyValue', 'method');
+  timed('getBoundingClientRect', Element.prototype, 'getBoundingClientRect', 'method');
+  timed('clientWidth', Element.prototype, 'clientWidth', 'getter');
+  timed('measureText', CanvasRenderingContext2D.prototype, 'measureText', 'method');
+  timed('fillText', CanvasRenderingContext2D.prototype, 'fillText', 'method');
+  // Setting a canvas font resolves it (fontconfig on Linux): the first set on each new context pays it.
+  timed('font', CanvasRenderingContext2D.prototype, 'font', 'setter');
+  // The first read of a computed style after the switch pays the style recalculation; `readPaddockTokens` starts with `colorScheme`.
+  for (const owner of [CSSStyleDeclaration.prototype, Object.getPrototypeOf(CSSStyleDeclaration.prototype) as object]) {
+    if (Object.getOwnPropertyDescriptor(owner, 'colorScheme')?.get) timed('colorScheme', owner, 'colorScheme', 'getter');
+  }
+  // A new canvas is a chart created again (ECharts makes one per instance).
+  const create = Document.prototype.createElement;
+  Document.prototype.createElement = function (this: Document, tag: string, opts?: ElementCreationOptions) {
+    if (String(tag).toLowerCase() === 'canvas') (totals['canvasCreated'] ??= { calls: 0, ms: 0 }).calls++;
+    return create.call(this, tag, opts);
+  } as typeof Document.prototype.createElement;
+  let longestBlockMs = 0;
+  let last = now();
+  setInterval(() => {
+    const t = now();
+    longestBlockMs = Math.max(longestBlockMs, t - last - 10);
+    last = t;
+  }, 10);
+  const w = window as unknown as { __pdCosts: () => unknown; __pdCostsReset: () => void };
+  w.__pdCosts = () => ({ totals, longestBlockMs: Math.round(longestBlockMs) });
+  // Counts from here on: the switch's own costs, not the first draw's.
+  w.__pdCostsReset = () => {
+    for (const k of Object.keys(totals)) delete totals[k];
+    longestBlockMs = 0;
+    last = now();
+  };
+};
+
+test('chart: switching the theme draws the charts again with the new colours', async ({ page }, testInfo) => {
+  await page.addInitScript(COSTS_PROBE);
   await open(page, 'dark');
   const canvas = page.locator('section[data-testid="chart"] pd-chart').first().locator('canvas');
   // The picture and the count of its inked pixels (an empty canvas has none: two blank reads agree and are not a drawn chart).
@@ -320,8 +380,42 @@ test('chart: switching the theme draws the charts again with the new colours', a
       return same;
     }, { message: 'the chart has drawn (inked pixels) and stopped drawing (two reads agree)' })
     .toBe(true);
-  await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
-  await expect.poll(async () => page.locator('section[data-testid="chart"] pd-chart').first().locator('canvas').evaluate((c) => (c as HTMLCanvasElement).toDataURL())).not.toBe(before);
+  const reads: number[] = [];
+  try {
+    await page.evaluate(() => (window as unknown as { __pdCostsReset?: () => void }).__pdCostsReset?.());
+    await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
+    // The switch has taken effect before the picture is judged: a missed click and a slow redraw fail on different lines. Reading the
+    // attribute needs the page's main thread, so it carries the same hang guard as the last wait (below).
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light', { timeout: 15_000 });
+    // The waits after the click are hang detectors of 15 s, not speed limits (ER-12; the speed is the measurement in docs/benchmarks.md,
+    // "Chart theme switch", and a return of the old re-creating is caught by the canvas count below). Cause of the limit, measured: on the
+    // CI Linux runner's WebKit the switch blocks the main thread for 379 ms (trial run 9681), so 15 s is about 40 times that; before the
+    // fix it blocked for up to 6.1 s (nightly runs 9343, 9523, 9578, 9661), and 15 s still clears that by more than twice.
+    await expect
+      .poll(
+        async () => {
+          const t = Date.now();
+          try {
+            return await canvas.evaluate((c) => (c as HTMLCanvasElement).toDataURL());
+          } finally {
+            reads.push(Date.now() - t);
+          }
+        },
+        { timeout: 15_000, message: 'the first chart is drawn again with the light colours' },
+      )
+      .not.toBe(before);
+    // The mechanism, not the time (ER-20 count guard): a switch re-themes the live charts and creates none again.
+    const created = await page.evaluate(() => (window as unknown as { __pdCosts: () => { totals: Record<string, { calls: number }> } }).__pdCosts().totals['canvasCreated']?.calls ?? 0);
+    expect(created, 'canvases created by the theme switch (a chart disposed and created again)').toBe(0);
+  } finally {
+    const costs = await page.evaluate(() => (window as unknown as { __pdCosts?: () => unknown }).__pdCosts?.()).catch((e: unknown) => ({ unreadable: String(e) }));
+    // One line in every run's log, green ones too: the CI runner's numbers for docs/benchmarks.md (ER-27).
+    console.log(`chart-theme-costs ${testInfo.project.name} ${JSON.stringify({ costs, readsMs: reads })}`);
+    await testInfo.attach('chart-theme-costs', {
+      body: JSON.stringify({ costs, readsMs: reads, longestReadMs: Math.max(0, ...reads) }, null, 2),
+      contentType: 'application/json',
+    });
+  }
 });
 
 test('forms: the error shows after the field was left, with the 14 px alert icon, and on submit', async ({ page }) => {

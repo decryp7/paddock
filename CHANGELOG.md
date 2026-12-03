@@ -4,6 +4,22 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `pd-chart`: what an app's own option needs (merge, first-draw animation, CSS height, events, contained failures)
+- New inputs: `merge` (live charts merge into the chart, series replaced by name; `replaceKey` makes the next draw replace when a range or dataset changes), `animation` (`'first'`: only the first draw with data
+  animates; an app's own option never animates with reduced motion) and `height` may be `null` (the app's CSS sizes the box).
+- New outputs: `chartZoom`, `chartReady` (the live ECharts instance, for an app's own brush or context menu) and `chartDrawn`.
+- A library that fails to load or a draw that throws shows the chart's error with Retry (Retry loads again) instead of an unhandled
+  rejection; a box with no size is not resized to. `optionHasData(option)` is exported. `PD_ECHARTS`' default is now a tree-shaken ECharts (the gallery's loader, moved here): the old default `import('echarts')` put the whole package, about 1 MB, into every app's build even when the app provided its own loader (Debrief's chunk went from 691 kB to 1.10 MB and failed its 1 MB budget). Needed so Dyno, Debrief, Pitcrew, Pitwall and
+  Spotter can replace their own wrappers (user decision 239).
+
+### `pd-chart`: a theme switch re-themes the live chart instead of creating it again
+- `pd-chart` keeps one ECharts instance for its life: an appearance change (`data-theme`, `data-accent`, `data-contrast`,
+  `data-motion`, `data-density`) reads the tokens once and the instance takes the new option without drawing (`lazyUpdate`), then
+  the new theme with ECharts 6's `setTheme`, which draws once. Before, every chart was disposed and created again (a new canvas and
+  context, the first-draw animation again) in one task, and the gallery's WebKit run on the Linux runner blocked for more than 4.8 s.
+- `PdChartInstance` gains `setTheme(theme)` (every ECharts 6 instance has it); the test kit's `FakeChart` records it in `themes`.
+- The gallery's own demo chart re-themes the same way. Measured: docs/benchmarks.md, "Chart theme switch".
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;

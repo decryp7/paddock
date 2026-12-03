@@ -270,3 +270,10 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
     ...(spec.zoom ? { dataZoom: [{ type: 'inside' }] } : {}),
   };
 }
+
+/** Whether an ECharts option draws any data: a series or a dataset with at least one point (a skeleton or an empty first draw does not count). */
+export function optionHasData(option: Record<string, unknown>): boolean {
+  const filled = (v: unknown): boolean => (Array.isArray(v) ? v.length > 0 : typeof v === 'object' && v !== null && filled((v as { source?: unknown }).source));
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v ? [v] : []);
+  return list(option['series']).some((s) => filled((s as { data?: unknown } | null)?.data)) || list(option['dataset']).some(filled);
+}
