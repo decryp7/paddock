@@ -1,3 +1,4 @@
+import { legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
 import type { Dashboard, WatchNumbers } from '../../core/api.types';
 import {
   downloadCounts,
@@ -67,6 +68,12 @@ describe('reliability chart', () => {
     expect(o.series[1]!.data).toEqual(totals.failed.map((n) => (n > 0 ? n : null)));
     expect(o.series[1]!.data).toContain(null);
     expect(o.series.flatMap((s) => s.data).filter((v) => v === 0)).toEqual([]);
+  });
+
+  it('the legend swatches repeat the bars (the neutral fill of Succeeded, the hatch of Failed)', () => {
+    const o = reliabilityOption(d, colors);
+    for (const name of ['Succeeded', 'Failed']) expect(legendKeyStyle(o, name), name).toEqual(seriesMarkStyle(o, name));
+    expect(legendKeyStyle(o, 'Failed').decal).toBeDefined();
   });
 
   it('describes itself in words', () => {
