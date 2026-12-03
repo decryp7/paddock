@@ -34,13 +34,25 @@ export interface PdEchartsLib {
 }
 
 /**
- * How `pd-chart` gets ECharts. The default imports `echarts` on first use (a lazy chunk, so the initial bundle stays small);
- * an app that wants a tree-shaken build provides its own loader over `echarts/core`, and specs provide
- * {@link fakeEchartsLoader} over the test kit's `FakeECharts`.
+ * A tree-shaken ECharts for `pd-chart`: only the charts and components its kinds use (the Line, Bar, Pie and Scatter charts; the
+ * Grid, Legend, Tooltip, DataZoom and Graphic components; the canvas renderer), loaded on first use as lazy chunks. An app whose own
+ * options need other chart types provides its own loader over `echarts/core`. Importing the whole `echarts` package here would put
+ * it, about 1 MB, into every app's build even when the app provides its own loader.
+ */
+async function loadTreeShakenEcharts(): Promise<PdEchartsLib> {
+  const [core, charts, components, renderers] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
+  core.use([charts.LineChart, charts.BarChart, charts.PieChart, charts.ScatterChart, components.GridComponent, components.LegendComponent, components.TooltipComponent, components.DataZoomComponent, components.GraphicComponent, renderers.CanvasRenderer]);
+  return core as unknown as PdEchartsLib;
+}
+
+/**
+ * How `pd-chart` gets ECharts. The default is the tree-shaken build above (lazy chunks, so the initial bundle stays small); an app
+ * that draws other chart types provides its own loader over `echarts/core`, and specs provide {@link fakeEchartsLoader} over the
+ * test kit's `FakeECharts`.
  */
 export const PD_ECHARTS = new InjectionToken<() => Promise<PdEchartsLib>>('PD_ECHARTS', {
   providedIn: 'root',
-  factory: () => async () => (await import('echarts')) as unknown as PdEchartsLib,
+  factory: () => loadTreeShakenEcharts,
 });
 
 /** A loader over `FakeECharts.init` (`new FakeECharts().init`) for specs: `{ provide: PD_ECHARTS, useValue: fakeEchartsLoader(fake.init) }`. */

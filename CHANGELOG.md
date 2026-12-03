@@ -9,7 +9,7 @@ Conventional Commits; one semver tag for the whole repo.
   animates; an app's own option never animates with reduced motion) and `height` may be `null` (the app's CSS sizes the box).
 - New outputs: `chartZoom`, `chartReady` (the live ECharts instance, for an app's own brush or context menu) and `chartDrawn`.
 - A library that fails to load or a draw that throws shows the chart's error with Retry (Retry loads again) instead of an unhandled
-  rejection; a box with no size is not resized to. `optionHasData(option)` is exported. Needed so Dyno, Debrief, Pitcrew, Pitwall and
+  rejection; a box with no size is not resized to. `optionHasData(option)` is exported. `PD_ECHARTS`' default is now a tree-shaken ECharts (the gallery's loader, moved here): the old default `import('echarts')` put the whole package, about 1 MB, into every app's build even when the app provided its own loader (Debrief's chunk went from 691 kB to 1.10 MB and failed its 1 MB budget). Needed so Dyno, Debrief, Pitcrew, Pitwall and
   Spotter can replace their own wrappers (user decision 239).
 
 ### `pd-chart`: a theme switch re-themes the live chart instead of creating it again
