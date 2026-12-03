@@ -7,9 +7,9 @@ import { BUILT_IN_THEMES } from '../../../apps/debrief/app/src/app/theme/themes'
 import { resolveTokens } from '../../../apps/debrief/app/src/app/theme/theme-tokens';
 import { inkFor as glyphInk } from '../../../apps/debrief/app/src/app/markers/glyph-model';
 import { CHART_SURFACE_TOKEN, OTHER_HATCH, otherDecal } from '../../../apps/debrief/app/src/app/shared/colors';
-import { FAILED_DECAL } from '../../projects/paddock-ui/chart/src/outcome';
+import { outcomeItemStyle } from '../../projects/paddock-ui/chart/src/outcome';
 import { describe, expect, it } from 'vitest';
-import { contrast, deltaE, deltaE2000, lab, over, parseColor, simulate, type Cvd, type Rgba } from './color';
+import { contrast, deltaE, deltaE2000, lab, parseColor, simulate, type Cvd, type Rgba } from './color';
 import { ACCENTS, readRules, resolve, type Contrast, type Scheme, type Vars } from './css';
 
 const rules = readRules();
@@ -488,11 +488,6 @@ interface Cue {
   colour: (get: Getter) => string | undefined;
   /** The marks the cue is drawn on or beside: it must be 3:1 against each. */
   borders: string[];
-  /**
-   * A cue known to measure under 3:1, with why and where it is fixed. The cue test then asserts that it is short, so the line has to go
-   * the day it is fixed; pairs that rest on it are listed as resting on a short cue, never passed silently.
-   */
-  shortBy?: string;
 }
 
 /** What an app declares about its chart marks, measured together on every one of its surfaces. */
@@ -559,14 +554,13 @@ const APPS: AppSurfaces[] = [
       cues: [
         {
           id: 'failed-hatch',
-          // FAILED_DECAL's ink composited over the danger fill it is drawn on.
+          // The stripes of the Failed hatch as the shared outcome style draws them (failedDecal: the chart surface colour) on the danger fill.
           colour: (get) => {
-            const fill = get('--pd-danger');
-            return fill ? cssOf(over(parseColor(FAILED_DECAL.color), parseColor(fill))) : undefined;
+            const [danger, surface1] = [get('--pd-danger'), get('--pd-surface-1')];
+            if (!danger || !surface1) return undefined;
+            return (outcomeItemStyle('failed', { neutralBar: '', neutralBarAlt: '', danger, surface1 }).decal as { color?: string } | undefined)?.color;
           },
           borders: ['--pd-danger'],
-          shortBy:
-            'FAILED_DECAL is black at 45% over the danger fill: 2.70:1 in light, 2.10:1 in dark (2026-12-03). Fix it in paddock-ui (outcome.ts, from feat/pd-chart-app-options; a surface-coloured stripe is 3:1 by construction), then delete this line.',
         },
       ],
       pairs: [
@@ -613,9 +607,6 @@ const APPS: AppSurfaces[] = [
     },
   },
 ];
-
-/** `#rrggbb` of an opaque colour. */
-const cssOf = (c: Rgba): string => `#${[c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
 
 /** `var(--x)` resolved through `tokens` (to a colour), or the value itself. */
 function resolveAlias(value: string, tokens: Vars, shared: Vars | null, depth = 0): string | undefined {
@@ -681,16 +672,12 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
   it.each(appDef.cases())(`$name: every cue a pair rests on is ${MIN_MARK_CONTRAST}:1 against what it borders, where it is drawn`, ({ scheme, tokens }) => {
     const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
     const failing: string[] = [];
-    const short: string[] = [];
     for (const cue of chart.cues ?? []) {
       const r = cueContrast(cue, get);
       if (r === null) throw new Error(`${appDef.app}: cue ${cue.id} or what it borders resolves to nothing: not measured`);
-      if (cue.shortBy !== undefined) short.push(`${cue.id} ${r.toFixed(2)}`);
-      else if (r < MIN_MARK_CONTRAST) failing.push(`${cue.id} ${cue.colour(get)} against ${cue.borders.join(', ')}: ${r.toFixed(2)}`);
+      if (r < MIN_MARK_CONTRAST) failing.push(`${cue.id} ${cue.colour(get)} against ${cue.borders.join(', ')}: ${r.toFixed(2)}`);
     }
     expect(failing).toEqual([]);
-    // A cue declared short must still be short: once it reaches 3:1 its `shortBy` line goes.
-    for (const entry of short) expect(Number(entry.split(' ').at(-1)), `${entry}: it now reaches ${MIN_MARK_CONTRAST}:1, delete its shortBy`).toBeLessThan(MIN_MARK_CONTRAST);
   });
 
   it.each(appDef.cases())(`$name: marks that touch differ by ${MIN_PAIR_GAP}:1 in luminance, or by a measured cue`, ({ scheme, tokens }) => {
@@ -702,7 +689,7 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
       const r = contrast(parseColor(x), parseColor(y));
       if (r >= MIN_PAIR_GAP) continue;
       const c = cue === undefined ? undefined : cueById(cue);
-      const held = c !== undefined && (c.shortBy !== undefined || (cueContrast(c, get) ?? 0) >= MIN_MARK_CONTRAST);
+      const held = c !== undefined && (cueContrast(c, get) ?? 0) >= MIN_MARK_CONTRAST;
       if (!held) failing.push(`${a} ${x} against ${b} ${y}: ${r.toFixed(2)}${cue ? `, and cue ${cue} is under ${MIN_MARK_CONTRAST}:1` : ''}`);
     }
     expect(failing).toEqual([]);
@@ -719,7 +706,7 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
       if (worst >= MIN_CVD_DELTA_E) continue;
       const c = cue === undefined ? undefined : cueById(cue);
       // A hatch is luminance against its fill, so it survives every deficiency as measured (3:1).
-      const held = c !== undefined && (c.shortBy !== undefined || (cueContrast(c, get) ?? 0) >= MIN_MARK_CONTRAST);
+      const held = c !== undefined && (cueContrast(c, get) ?? 0) >= MIN_MARK_CONTRAST;
       if (!held) failing.push(`${a} ${x} against ${b} ${y}: delta-E ${worst.toFixed(1)}`);
     }
     expect(failing).toEqual([]);

@@ -94,3 +94,60 @@ for (const theme of THEMES) {
     });
   }
 }
+
+/**
+ * The quiet outline as DRAWN: the 1 px stack-top line (thin bars) or box top (wide bars) of the Information bars must be painted at its
+ * token colour, not antialiased across two pixel rows at a share of it (which put most of it under 3:1 at a device pixel ratio of 1).
+ * For each bar top, the pixel column around it must hold a pixel within a few levels of `--hist-quiet-edge`; most bars must.
+ */
+const MIN_FULL_COLOUR_SHARE = 0.9;
+for (const scale of [1, 2] as const) {
+  test.describe(`at a device pixel ratio of ${scale}`, () => {
+    test.use({ deviceScaleFactor: scale });
+    for (const theme of ['calm', 'contrast'] as const) {
+      for (const scheme of ['light', 'dark'] as const) {
+        test(`${theme} ${scheme}: the quiet outline is painted at its full colour`, async ({ page }) => {
+          await themed(page, theme, scheme);
+          await openApp(page);
+          const svg = page.locator('debrief-timeline-panel svg.hist');
+          await expect(svg.locator('path[data-level="Information"]')).toBeVisible();
+          await expectNotMoving(svg, 'the histogram');
+          const { tops, edge } = await svg.evaluate((el) => {
+            const svgEl = el as unknown as SVGSVGElement;
+            const rect = svgEl.getBoundingClientRect();
+            const vb = svgEl.viewBox.baseVal;
+            const [sx, sy] = [rect.width / vb.width, rect.height / vb.height];
+            const d = svgEl.querySelector('path[data-level="Information"]')?.getAttribute('d') ?? '';
+            const tops = [...d.matchAll(/M([\d.]+) ([\d.]+)h([\d.]+)/g)].map((m) => ({ x: (Number(m[1]) + Number(m[3]) / 2) * sx, y: Number(m[2]) * sy }));
+            return { tops, edge: getComputedStyle(document.documentElement).getPropertyValue('--hist-quiet-edge').trim() };
+          });
+          expect(tops.length).toBeGreaterThan(10);
+          const png = (await svg.screenshot()).toString('base64');
+          const probe = await page.context().newPage();
+          const hits = await probe.evaluate(
+            async ({ b64, tops, edge, scale }) => {
+              const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+              const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+              const ctx = canvas.getContext('2d')!;
+              ctx.drawImage(bitmap, 0, 0);
+              const want = [1, 3, 5].map((i) => parseInt(edge.slice(i, i + 2), 16));
+              let full = 0;
+              for (const t of tops) {
+                const x = Math.floor(t.x * scale);
+                const y0 = Math.max(0, Math.floor(t.y * scale) - 2 * scale);
+                const column = ctx.getImageData(x, y0, 1, 5 * scale).data;
+                let found = false;
+                for (let i = 0; i < column.length; i += 4) if ([0, 1, 2].every((c) => Math.abs((column[i + c] ?? 0) - (want[c] ?? 0)) <= 4)) found = true;
+                if (found) full += 1;
+              }
+              return full;
+            },
+            { b64: png, tops, edge, scale },
+          );
+          await probe.close();
+          expect(hits / tops.length, `${hits} of ${tops.length} bar tops painted at ${edge}`).toBeGreaterThanOrEqual(MIN_FULL_COLOUR_SHARE);
+        });
+      }
+    }
+  });
+}
