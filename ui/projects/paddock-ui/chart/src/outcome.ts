@@ -1,7 +1,9 @@
 import type { PaddockChartTokens } from '@decryp7/paddock-ui';
 
+/** Every outcome of a job, check or download a chart series can show (the token test measures each pair of them). */
+export const PD_OUTCOMES = ['succeeded', 'failed', 'cancelled', 'unknown'] as const;
 /** The outcome of a job, check or download as a chart series. */
-export type PdOutcome = 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+export type PdOutcome = (typeof PD_OUTCOMES)[number];
 
 /** The colours the outcome series use: a subset of the paddock chart tokens, so a spec can pass plain values. */
 export type PdOutcomeColors = Pick<PaddockChartTokens, 'neutralBar' | 'neutralBarAlt' | 'danger' | 'surface1'>;
