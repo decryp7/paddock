@@ -1,3 +1,4 @@
+import { legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
 import type { EChartsCoreOption } from 'echarts/core';
 import { MIN_BOX_OUTLINE_PX } from '../timeline/histogram';
 import { applyLevelOutlines } from './level-outline';
@@ -16,8 +17,8 @@ interface S {
 const option = (points: number): EChartsCoreOption => ({
   legend: { top: 0 },
   series: [
-    { type: 'bar', name: 'Warning', stack: 'events', data: Array.from({ length: points }, (_, i) => [i * 1000, 2]) },
-    { type: 'bar', name: 'Information', stack: 'events', debriefOutline: '#667', data: Array.from({ length: points }, (_, i) => [i * 1000, i % 4 === 0 ? 0 : 5]) },
+    { type: 'bar', name: 'Warning', stack: 'events', itemStyle: { color: '#a60' }, data: Array.from({ length: points }, (_, i) => [i * 1000, 2]) },
+    { type: 'bar', name: 'Information', stack: 'events', debriefOutline: '#667', itemStyle: { color: '#dde' }, data: Array.from({ length: points }, (_, i) => [i * 1000, i % 4 === 0 ? 0 : 5]) },
   ],
 });
 const drawn = (o: EChartsCoreOption): S[] => (o as { series: S[] }).series;
@@ -41,7 +42,7 @@ describe('applyLevelOutlines at real bar widths', () => {
   it('draws the 1 px box outline and no line on bars 6 px wide or more', () => {
     expect(barPx(1100, 100)).toBeGreaterThanOrEqual(MIN_BOX_OUTLINE_PX);
     const series = drawn(applyLevelOutlines(option(100), 1100));
-    expect(series.find((s) => s.name === 'Information')?.itemStyle).toEqual({ borderColor: '#667', borderWidth: 1 });
+    expect(series.find((s) => s.name === 'Information')?.itemStyle).toEqual({ color: '#dde', borderColor: '#667', borderWidth: 1 });
     expect(series.some((s) => s.type === 'line')).toBe(false);
   });
 
@@ -55,9 +56,29 @@ describe('applyLevelOutlines at real bar widths', () => {
   });
 
   it('keeps the added lines out of the legend, and leaves an option without quiet levels untouched', () => {
-    const o = applyLevelOutlines(option(300), 1100) as { legend: { data: string[] } };
-    expect(o.legend.data).toEqual(['Warning', 'Information']);
+    const o = applyLevelOutlines(option(300), 1100) as { legend: { data: { name: string }[] } };
+    expect(o.legend.data.map((e) => e.name)).toEqual(['Warning', 'Information']);
     const plain: EChartsCoreOption = { series: [{ type: 'bar', name: 'Error', data: [[0, 1]] }] };
     expect(applyLevelOutlines(plain, 1100)).toBe(plain);
+  });
+
+  describe('the legend key repeats the drawn mark (fill and outline)', () => {
+    it('on wide bars the swatch is the bar: the same fill and the same box outline', () => {
+      const o = applyLevelOutlines(option(100), 1100);
+      expect(legendKeyStyle(o, 'Information')).toEqual(seriesMarkStyle(o, 'Information'));
+      expect(legendKeyStyle(o, 'Information')).toMatchObject({ borderColor: '#667', borderWidth: 1 });
+    });
+
+    it('on thin bars the bar has no border but the swatch keeps the outline the stack-top line draws', () => {
+      const o = applyLevelOutlines(option(300), 1100);
+      const edge = drawn(o).find((s) => s.type === 'line') as unknown as { lineStyle: { color: string; width: number } };
+      const key = legendKeyStyle(o, 'Information');
+      expect(key.borderColor, 'the swatch outline is the drawn top line').toBe(edge.lineStyle.color);
+      expect(key.borderWidth).toBe(edge.lineStyle.width);
+      expect(seriesMarkStyle(o, 'Information').borderColor).toBeUndefined();
+      // The fill of the swatch is the bar's fill, and a level without an outline gets no border.
+      expect(key.color).toBe(seriesMarkStyle(o, 'Information').color);
+      expect(legendKeyStyle(o, 'Warning').borderColor).toBeUndefined();
+    });
   });
 });

@@ -125,7 +125,7 @@ export const CONSOLE: ThemeDef = {
       'cmp-b': '#f0a030',
       s3: '#0a9068',
       s4: '#b16ec0',
-      's-other': '#a2a9ba',
+      's-other': '#c6cee3',
       'src-1': '#1795fa',
       'src-2': '#db551d',
       'src-3': '#0a9068',

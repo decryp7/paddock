@@ -96,7 +96,8 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     color: p.color,
     lineStyle: isLine ? { width: p.other ? 1 : 2, opacity: p.other ? 0.6 : 1 } : undefined,
     itemStyle: !isLine ? { borderRadius: stacked ? 0 : [2, 2, 0, 0] } : undefined,
-    debriefOutline: !isLine && p.level ? levelOutline(p.level, t.other) : undefined,
+    // A quiet level, or the folded "Other" (a neutral fill that cannot always keep 1.3:1 from every series colour): an outline tells it apart.
+    debriefOutline: !isLine ? (p.level ? levelOutline(p.level, t.other) : p.other ? t.text : undefined) : undefined,
     emphasis: { focus: 'series' },
     endLabel: directLabels && !p.other ? { show: true, formatter: '{a}', color: t.text, fontSize: 10.5, fontFamily: t.fontMono } : undefined,
     labelLayout: directLabels && !p.other ? { moveOverlap: 'shiftY', hideOverlap: true } : undefined,
