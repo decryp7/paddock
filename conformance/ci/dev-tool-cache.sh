@@ -56,14 +56,15 @@ diagnose_down() {
   echo "::group::dev-tool-cache: why the runner's results server is down (evidence for the server-side fix)"
   echo "job address: $( (hostname -I 2>/dev/null || ip -4 -o addr show 2>/dev/null | awk '{print $2, $4}') | tr '\n' ' ')"
   echo "routes:"
-  (ip route 2>/dev/null || route -n 2>/dev/null || netstat -rn 2>/dev/null || echo "(no ip, route or netstat in this job)") | head -n 20
+  # `sed -n 1,Np` reads to the end, so no writer gets SIGPIPE under pipefail (C180); the output is short and each command is bounded.
+  (ip route 2>/dev/null || route -n 2>/dev/null || netstat -rn 2>/dev/null || echo "(no ip, route or netstat in this job)") | sed -n '1,20p'
   for target in "ACTIONS_RESULTS_URL:$results" "ACTIONS_CACHE_URL:$cache"; do
     hp="$(host_port "${target#*:}")"
     if [ -z "$hp" ]; then echo "${target%%:*}: not set"; continue; fi
     echo "${target%%:*} server: $hp"
     if command -v curl >/dev/null 2>&1; then
       # No path and no credentials are sent: the request is the bare address, so the verbose log holds no token.
-      curl -sv -o /dev/null --connect-timeout "$max" -m "$max" -w 'curl timings: connect %{time_connect}s, total %{time_total}s, http %{http_code}\n' "http://$hp/" 2>&1 | head -n 25 || true
+      curl -sv -o /dev/null --connect-timeout "$max" -m "$max" -w 'curl timings: connect %{time_connect}s, total %{time_total}s, http %{http_code}\n' "http://$hp/" 2>&1 | sed -n '1,25p' || true
     else
       echo "(no curl in this job)"
     fi
