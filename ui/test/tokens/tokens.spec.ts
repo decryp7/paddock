@@ -6,8 +6,10 @@ import { cssRules } from '../../projects/paddock-ui/shell/src/theme/token-check'
 import { BUILT_IN_THEMES } from '../../../apps/debrief/app/src/app/theme/themes';
 import { resolveTokens } from '../../../apps/debrief/app/src/app/theme/theme-tokens';
 import { inkFor as glyphInk } from '../../../apps/debrief/app/src/app/markers/glyph-model';
+import { CHART_SURFACE_TOKEN, OTHER_HATCH, otherDecal } from '../../../apps/debrief/app/src/app/shared/colors';
+import { FAILED_DECAL } from '../../projects/paddock-ui/chart/src/outcome';
 import { describe, expect, it } from 'vitest';
-import { contrast, deltaE, deltaE2000, lab, parseColor, simulate, type Cvd, type Rgba } from './color';
+import { contrast, deltaE, deltaE2000, lab, over, parseColor, simulate, type Cvd, type Rgba } from './color';
 import { ACCENTS, readRules, resolve, type Contrast, type Scheme, type Vars } from './css';
 
 const rules = readRules();
@@ -473,20 +475,42 @@ const MIN_LABEL_CONTRAST = 4.5;
 const MIN_PAIR_GAP = 1.3;
 const MIN_CVD_DELTA_E = 20;
 
+/** How a cue reads the colours of a case: a token through the app's aliases, then its tokens, then the shared palette. */
+type Getter = (name: string) => string | undefined;
+
+/**
+ * A cue that is not colour (a hatch, a casing), which a pair below may rest on instead of a luminance gap. It counts only when it is
+ * drawn: its colour, read from the code that draws it, is measured against every colour it borders where it is drawn (3:1).
+ */
+interface Cue {
+  id: string;
+  /** The colour the cue is drawn in, in this case. */
+  colour: (get: Getter) => string | undefined;
+  /** The marks the cue is drawn on or beside: it must be 3:1 against each. */
+  borders: string[];
+  /**
+   * A cue known to measure under 3:1, with why and where it is fixed. The cue test then asserts that it is short, so the line has to go
+   * the day it is fixed; pairs that rest on it are listed as resting on a short cue, never passed silently.
+   */
+  shortBy?: string;
+}
+
 /** What an app declares about its chart marks, measured together on every one of its surfaces. */
 interface AppMarks {
   /** Marks drawn as solid fills or lines: 3:1 on the chart surfaces. Names resolve through the app's aliases, then its tokens, then the shared palette. */
   marks: string[];
-  /** Marks whose fill may be under 3:1 because each is outlined: the outline colour is measured instead (3:1), and the fill still has to differ from its neighbours. */
+  /** Marks whose fill may be under 3:1 because each is outlined: the outline colour is measured instead (3:1 on the surface it borders), and the fill still has to differ from its neighbours. */
   outlined?: { marks: string[]; outline: string };
   /** Marks that carry label text: the ink the app picks for each must be 4.5:1 on it. */
   labelled?: { marks: string[]; ink: (fill: string) => string };
-  /** Marks that touch (stacked, or side by side): a luminance gap of 1.3:1 or more, or a different encoding (a hatch, an outline) named in `encoded`. */
-  pairs: { a: string; b: string; encoded?: string; encodedIn?: string[] }[];
-  /** Marks that sit next to each other in order and must stay apart for every colour-vision deficiency: delta-E 2000 of 20 or more. */
-  cvdPairs?: { a: string; b: string; encoded?: string; encodedIn?: string[] }[];
-  /** Marks that must recede: `quiet` has at most `loud`'s contrast on the surface divided by 1.3 (Information stays well below Warning). */
-  hierarchy?: { quiet: string; loud: string }[];
+  /** The cues that are not colour, each measured where it is drawn (see `Cue`). */
+  cues?: Cue[];
+  /** Marks that touch (stacked, or side by side): a luminance gap of 1.3:1 or more, or a measured `cue`. */
+  pairs: { a: string; b: string; cue?: string }[];
+  /** Marks that sit next to each other in order and must stay apart for every colour-vision deficiency: delta-E 2000 of 20 or more, or a measured `cue`. */
+  cvdPairs?: { a: string; b: string; cue?: string }[];
+  /** Marks that must recede: `quiet`'s contrast on each chart surface, times `gap` (1.3 when absent), is at most `loud`'s. */
+  hierarchy?: { quiet: string; loud: string; gap?: number }[];
 }
 
 interface AppSurfaces {
@@ -511,8 +535,15 @@ function aliasesOf(file: string): Vars {
   return out;
 }
 
-/** The second cue every renderer of Debrief's Other gives it (the waivers of the pairs below rest on it, and only on it). */
-const OTHER_CUE = 'the second cue on Other in each renderer (OTHER_RENDERERS)';
+/** Debrief's Other hatch: the stripes are the chart surface token both renderers read (`CHART_SURFACE_TOKEN`), 2 px in 5. */
+const OTHER_HATCH_INK = `--${CHART_SURFACE_TOKEN}`;
+/** The problem levels: every quiet mark stays below each of them. */
+const PROBLEM_LEVELS = ['--lvl-warn', '--lvl-error', '--lvl-fatal'];
+/** The quiet levels' chart fills. */
+const QUIET_FILLS = ['--hist-info', '--hist-debug', '--hist-verbose'];
+const SERIES = ['--s1', '--s2', '--s3', '--s4'];
+/** Other's fill may be at most this much louder than the quietest named series (its contrast on the surface, as a factor). */
+const OTHER_NO_LOUDER_THAN = 1.05;
 
 const APPS: AppSurfaces[] = [
   {
@@ -525,10 +556,23 @@ const APPS: AppSurfaces[] = [
     ],
     chart: {
       marks: SHARED_MARKS,
+      cues: [
+        {
+          id: 'failed-hatch',
+          // FAILED_DECAL's ink composited over the danger fill it is drawn on.
+          colour: (get) => {
+            const fill = get('--pd-danger');
+            return fill ? cssOf(over(parseColor(FAILED_DECAL.color), parseColor(fill))) : undefined;
+          },
+          borders: ['--pd-danger'],
+          shortBy:
+            'FAILED_DECAL is black at 45% over the danger fill: 2.70:1 in light, 2.10:1 in dark (2026-12-03). Fix it in paddock-ui (outcome.ts, from feat/pd-chart-app-options; a surface-coloured stripe is 3:1 by construction), then delete this line.',
+        },
+      ],
       pairs: [
         { a: '--pd-chart-neutral-bar', b: '--pd-chart-neutral-bar-alt' },
-        { a: '--pd-chart-neutral-bar', b: '--pd-danger', encoded: 'the hatch on Failed' },
-        { a: '--pd-chart-neutral-bar-alt', b: '--pd-danger', encoded: 'the hatch on Failed' },
+        { a: '--pd-chart-neutral-bar', b: '--pd-danger', cue: 'failed-hatch' },
+        { a: '--pd-chart-neutral-bar-alt', b: '--pd-danger', cue: 'failed-hatch' },
       ],
     },
   },
@@ -541,31 +585,37 @@ const APPS: AppSurfaces[] = [
         (['light', 'dark'] as const).map((scheme) => ({ name: `${theme.id} ${scheme}`, scheme, minMark: theme.id === 'contrast' ? 4.5 : undefined, tokens: Object.fromEntries(Object.entries(resolveTokens(theme, scheme, 'comfortable')).map(([k, v]) => [`--${k}`, v])) })),
       ),
     chart: {
-      // What Debrief draws: the four series colours and Other, the severe levels, and the status colours its aliases name.
-      marks: ['--pd-chart-neutral-bar', '--pd-danger', '--pd-success', '--pd-warning', '--pd-info', '--pd-chart-1', '--pd-chart-2', '--pd-chart-3', '--pd-chart-4', '--s-other', '--lvl-fatal', '--lvl-error', '--lvl-warn'],
-      // The quiet levels (Verbose, Debug, Information) keep their pale fills and are drawn with a 1 px outline.
-      outlined: { marks: ['--lvl-verbose', '--lvl-debug', '--hist-info'], outline: '--s-other' },
+      // What Debrief draws as solid marks: the four series and Other, the problem levels, the quiet levels' outline, and the status colours its aliases name.
+      marks: ['--pd-chart-neutral-bar', '--pd-danger', '--pd-success', '--pd-warning', '--pd-info', '--pd-chart-1', '--pd-chart-2', '--pd-chart-3', '--pd-chart-4', '--s-other', ...PROBLEM_LEVELS],
+      // The quiet levels keep their pale fills and are drawn with a 1 px outline (a box, or a stack-top line on thin bars) in their own token.
+      outlined: { marks: QUIET_FILLS, outline: '--hist-quiet-edge' },
       // Flame labels: the better of black and white (the glyph model's rule, which the flame uses) on every fill.
-      labelled: { marks: ['--s1', '--s2', '--s3', '--s4', '--s-other', '--lvl-error'], ink: (fill) => glyphInk(fill) },
+      labelled: { marks: [...SERIES, '--s-other', '--lvl-error'], ink: (fill) => glyphInk(fill) },
+      cues: [{ id: 'other-hatch', colour: (get) => get(OTHER_HATCH_INK), borders: ['--s-other'] }],
       pairs: [
+        // The stacks of the level charts: Warning under Information, then Debug and Verbose.
         { a: '--lvl-warn', b: '--hist-info' },
-        { a: '--hist-info', b: '--lvl-debug' },
-        { a: '--lvl-debug', b: '--lvl-verbose' },
-        // Other carries a second cue in every renderer that draws it (OTHER_RENDERERS below): in the high contrast dark theme the series
-        // luminances leave no neutral 1.3:1 from all four and 4.6:1 on every surface, so the gap is waived there only.
-        { a: '--s1', b: '--s-other', encoded: OTHER_CUE, encodedIn: ['contrast dark'] },
-        { a: '--s2', b: '--s-other', encoded: OTHER_CUE, encodedIn: ['contrast dark'] },
-        { a: '--s3', b: '--s-other', encoded: OTHER_CUE, encodedIn: ['contrast dark'] },
-        { a: '--s4', b: '--s-other', encoded: OTHER_CUE, encodedIn: ['contrast dark'] },
+        { a: '--hist-info', b: '--hist-debug' },
+        { a: '--hist-debug', b: '--hist-verbose' },
+        // Other sits on the last named series; the hatch tells it from every series (a neutral 3:1 cannot keep a luminance gap from all four).
+        ...SERIES.map((a) => ({ a, b: '--s-other', cue: 'other-hatch' })),
       ],
-      hierarchy: [{ quiet: '--hist-info', loud: '--lvl-warn' }],
-      // Other follows the last named series (series 4 when four are shown): the two stay apart under every deficiency.
-      // and so do the first three; in the two high contrast themes no neutral reaches both the surface contrast and 20 delta-E from
-      // all four series, so there the pair is carried by the named second cue of each renderer (OTHER_RENDERERS below).
-      cvdPairs: ['--s1', '--s2', '--s3', '--s4'].map((a) => ({ a, b: '--s-other', encoded: OTHER_CUE, encodedIn: ['contrast light', 'contrast dark'] })),
+      cvdPairs: SERIES.map((a) => ({ a, b: '--s-other', cue: 'other-hatch' })),
+      hierarchy: [
+        // Problems stand out: every quiet fill stays well below every problem level, and the quiet outline is never louder than one.
+        ...QUIET_FILLS.flatMap((quiet) => PROBLEM_LEVELS.map((loud) => ({ quiet, loud }))),
+        ...PROBLEM_LEVELS.map((loud) => ({ quiet: '--hist-quiet-edge', loud, gap: 1 })),
+        // Named series stay dominant: Other's fill is the quietest mark, at most 5% over the quietest series (light series 3 sits at
+        // 3.06:1 on precision's second surface, where Other needs 3:1). Its hatch makes it quieter still; its mean is not measured, as a
+        // hatch's contrast reads louder than its mean.
+        ...SERIES.map((loud) => ({ quiet: '--s-other', loud, gap: 1 / OTHER_NO_LOUDER_THAN })),
+      ],
     },
   },
 ];
+
+/** `#rrggbb` of an opaque colour. */
+const cssOf = (c: Rgba): string => `#${[c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
 
 /** `var(--x)` resolved through `tokens` (to a colour), or the value itself. */
 function resolveAlias(value: string, tokens: Vars, shared: Vars | null, depth = 0): string | undefined {
@@ -615,44 +665,90 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
     expect(failing).toEqual([]);
   });
 
-  it.each(appDef.cases())(`$name: marks that touch differ by ${MIN_PAIR_GAP}:1 in luminance, or by a named encoding`, ({ name, scheme, tokens }) => {
+  /** The cue's contrast against the least distinct colour it borders in this case, or null when the cue or a border resolves to nothing. */
+  const cueContrast = (cue: Cue, get: Getter): number | null => {
+    const ink = cue.colour(get);
+    const borders = cue.borders.map(get);
+    if (!ink || borders.some((b) => !b)) return null;
+    return Math.min(...borders.map((b) => contrast(parseColor(ink), parseColor(b!))));
+  };
+  const cueById = (id: string): Cue => {
+    const cue = chart.cues?.find((c) => c.id === id);
+    if (!cue) throw new Error(`${appDef.app}: a pair rests on cue ${id}, which is not declared`);
+    return cue;
+  };
+
+  it.each(appDef.cases())(`$name: every cue a pair rests on is ${MIN_MARK_CONTRAST}:1 against what it borders, where it is drawn`, ({ scheme, tokens }) => {
     const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
     const failing: string[] = [];
-    for (const { a, b, encoded, encodedIn } of chart.pairs) {
+    const short: string[] = [];
+    for (const cue of chart.cues ?? []) {
+      const r = cueContrast(cue, get);
+      if (r === null) throw new Error(`${appDef.app}: cue ${cue.id} or what it borders resolves to nothing: not measured`);
+      if (cue.shortBy !== undefined) short.push(`${cue.id} ${r.toFixed(2)}`);
+      else if (r < MIN_MARK_CONTRAST) failing.push(`${cue.id} ${cue.colour(get)} against ${cue.borders.join(', ')}: ${r.toFixed(2)}`);
+    }
+    expect(failing).toEqual([]);
+    // A cue declared short must still be short: once it reaches 3:1 its `shortBy` line goes.
+    for (const entry of short) expect(Number(entry.split(' ').at(-1)), `${entry}: it now reaches ${MIN_MARK_CONTRAST}:1, delete its shortBy`).toBeLessThan(MIN_MARK_CONTRAST);
+  });
+
+  it.each(appDef.cases())(`$name: marks that touch differ by ${MIN_PAIR_GAP}:1 in luminance, or by a measured cue`, ({ scheme, tokens }) => {
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
+    const failing: string[] = [];
+    for (const { a, b, cue } of chart.pairs) {
       const [x, y] = [get(a), get(b)];
       if (!x || !y) continue;
       const r = contrast(parseColor(x), parseColor(y));
-      const waived = encoded !== undefined && (encodedIn === undefined || encodedIn.includes(name));
-      if (r < MIN_PAIR_GAP && !waived) failing.push(`${a} ${x} against ${b} ${y}: ${r.toFixed(2)}`);
+      if (r >= MIN_PAIR_GAP) continue;
+      const c = cue === undefined ? undefined : cueById(cue);
+      const held = c !== undefined && (c.shortBy !== undefined || (cueContrast(c, get) ?? 0) >= MIN_MARK_CONTRAST);
+      if (!held) failing.push(`${a} ${x} against ${b} ${y}: ${r.toFixed(2)}${cue ? `, and cue ${cue} is under ${MIN_MARK_CONTRAST}:1` : ''}`);
     }
     expect(failing).toEqual([]);
   });
 
-  it.each(appDef.cases())(`$name: neighbours stay ${MIN_CVD_DELTA_E} delta-E apart under every colour-vision deficiency, or by a named encoding`, ({ name, scheme, tokens }) => {
+  it.each(appDef.cases())(`$name: neighbours stay ${MIN_CVD_DELTA_E} delta-E apart under every colour-vision deficiency, or by a measured cue`, ({ scheme, tokens }) => {
     const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
     const failing: string[] = [];
-    for (const { a, b, encoded, encodedIn } of chart.cvdPairs ?? []) {
+    for (const { a, b, cue } of chart.cvdPairs ?? []) {
       const [x, y] = [get(a), get(b)];
       if (!x || !y) continue;
-      if (encoded !== undefined && (encodedIn === undefined || encodedIn.includes(name))) continue;
       const [cx, cy] = [parseColor(x), parseColor(y)];
       const worst = Math.min(deltaE2000(cx, cy), ...(['deuteranopia', 'protanopia', 'tritanopia'] as Cvd[]).map((k) => deltaE2000(simulate(cx, k), simulate(cy, k))));
-      if (worst < MIN_CVD_DELTA_E) failing.push(`${a} ${x} against ${b} ${y}: delta-E ${worst.toFixed(1)}`);
+      if (worst >= MIN_CVD_DELTA_E) continue;
+      const c = cue === undefined ? undefined : cueById(cue);
+      // A hatch is luminance against its fill, so it survives every deficiency as measured (3:1).
+      const held = c !== undefined && (c.shortBy !== undefined || (cueContrast(c, get) ?? 0) >= MIN_MARK_CONTRAST);
+      if (!held) failing.push(`${a} ${x} against ${b} ${y}: delta-E ${worst.toFixed(1)}`);
     }
     expect(failing).toEqual([]);
   });
 
-  it.each(appDef.cases())('$name: a quiet mark stays well below its loud neighbour (the hierarchy)', ({ scheme, tokens }) => {
+  it.each(appDef.cases())('$name: a quiet mark stays below its loud neighbour on every chart surface (the hierarchy)', ({ scheme, tokens }) => {
     const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
-    const surface = parseColor(get('--pd-surface-1') ?? '#000000');
     const failing: string[] = [];
-    for (const { quiet, loud } of chart.hierarchy ?? []) {
-      const [q, l] = [get(quiet), get(loud)];
-      if (!q || !l) continue;
-      const [rq, rl] = [contrast(parseColor(q), surface), contrast(parseColor(l), surface)];
-      if (rq * MIN_PAIR_GAP > rl) failing.push(`${quiet} (${rq.toFixed(2)}) is not ${MIN_PAIR_GAP}x below ${loud} (${rl.toFixed(2)}) on the surface`);
+    let measured = 0;
+    for (const surfaceName of CHART_SURFACES) {
+      const surface = parseColor(get(surfaceName) ?? '');
+      for (const { quiet, loud, gap = MIN_PAIR_GAP } of chart.hierarchy ?? []) {
+        const [q, l] = [get(quiet), get(loud)];
+        if (!q || !l) continue;
+        measured += 1;
+        const [rq, rl] = [contrast(parseColor(q), surface), contrast(parseColor(l), surface)];
+        if (rq * gap > rl) failing.push(`${quiet} (${rq.toFixed(2)}) is not ${gap.toFixed(2)}x below ${loud} (${rl.toFixed(2)}) on ${surfaceName}`);
+      }
     }
+    if (chart.hierarchy?.length) expect(measured, 'no hierarchy entry was measured').toBeGreaterThan(0);
     expect(failing).toEqual([]);
+  });
+});
+
+describe('Debrief draws Other\'s hatch in the colour its cue is measured in', () => {
+  it('the ECharts decal is OTHER_HATCH in the colour it is given (the chart surface), and the surface is a chart surface', () => {
+    expect(otherDecal('#123456')).toMatchObject({ color: '#123456', dashArrayY: [OTHER_HATCH.stripePx, OTHER_HATCH.gapPx], rotation: OTHER_HATCH.angle });
+    // The pd-chart aliases name bg-1 and bg-2 as the chart surfaces; the hatch's ink is the first.
+    expect(aliasesOf('apps/debrief/app/src/styles.scss')['--pd-surface-1']).toBe(`var(${OTHER_HATCH_INK})`);
   });
 });
 
@@ -672,22 +768,18 @@ describe('every app with pd-chart charts and its own surface tokens is on the li
 });
 
 /**
- * Every place Debrief draws or reads the neutral Other colour (`--s-other`), and the second cue each gives it. The waivers of the
- * contrast and colour-vision pairs above rest on these cues, so a new use must be named here, with its cue, before it can land.
+ * Every place Debrief draws or reads the neutral Other colour (`--s-other`), and the cue each gives it. The pairs above rest on the
+ * hatch (`other-hatch`, measured against the fill it is drawn on), so a new use must be named here, with its cue, before it can land.
  * File paths are relative to `apps/debrief/app/src/`.
  */
 const OTHER_RENDERERS: Record<string, string> = {
   'app/theme/theme-tokens.ts': 'the token list: defines --s-other, draws nothing',
   'app/metrics/chart-theme.ts': 'reads the token for the chart option builders below, draws nothing',
-  'app/metrics/chart-option.ts': 'ECharts bars: the folded Other series carries a 1 px outline in the muted ink; lines: Other is thin (1 px) and faint, never labelled',
-  'app/metrics/level-outline.ts': 'turns the outline flag into a box outline (wide bars) or a top edge (thin bars) and gives the legend key the outline',
-  'app/home/home-model.ts': 'level bars of the home view: the quiet levels carry the outline (levelOutline)',
-  'app/shared/colors.ts': 'OTHER_VAR: the outline colour of the quiet levels, itself the cue',
-  'app/timeline/histogram.ts': 'timeline histogram: the quiet levels are outlined (box on wide bars, top edge on thin ones)',
-  'app/timeline/timeline-panel.ts': 'timeline histogram outline colour (the cue of the quiet levels)',
-  'app/profiling/flame/flame-colors.ts': 'flame: frames of unknown kind or without a module slot; isOtherFrame names them',
-  'app/profiling/flame/flame-chart.ts': 'flame: legend swatch and frames in Other get an ink band along their lower edge (drawFlame, OTHER_BAND_PX)',
-  'app/tools/monitor/monitor-live-charts.ts': 'legend key of a monitor line without a palette slot: every legend entry is named in words beside the key',
+  'app/metrics/chart-option.ts': 'ECharts bars: the surface-coloured hatch (otherDecal) and an edge in its own fill; lines: 1 px, unlabelled, under the named lines, which get a surface halo',
+  'app/shared/colors.ts': 'OTHER_VAR, and OTHER_HATCH / otherDecal: the hatch every renderer of Other draws',
+  'app/profiling/flame/flame-colors.ts': 'flame: frames of unknown kind or without a module slot (isOtherFrame), and the hatched legend key (hatchedKey)',
+  'app/profiling/flame/flame-chart.ts': 'flame: Other frames get the surface-coloured hatch (drawFlame), their legend key the same hatch (hatchedKey)',
+  'app/tools/monitor/monitor-live-charts.ts': 'legend key of a monitor line without a palette slot: thin like the drawn Other line, every entry named in words beside the key',
   'app/profile/extractor-editor.ts': 'a 28% tint behind a capture name that is already text: no mark',
   'styles.scss': 'the --pd-chart-neutral-bar alias of the shared chart: Debrief draws no outcome bars, so it paints nothing today',
 };
