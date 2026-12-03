@@ -112,7 +112,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   **only for a member with no green trial of its own on main** (a Linux trial with `--onto origin/main` on its current head, or on a head whose only differences are merges of main; user 2026-11-27).
   A member that has one runs sync-member and joins with `--no-trial "trial <run id> green on main"` (logged); members without one join on the static rows, and **one trial of the
   train tip** after they are merged covers them all (red: pull the member it points to, ER-8, and run it again). Where a member has its own trial, `./dev merge check --gates` reads it
-  (red blocks, running is not a pass; `--no-trial "<reason>"` skips it, logged). A train takes up to 8 ready members (user 2026-11-27, was 3 to 4); a red full run pulls the member its failure points to (ER-8) and the train runs again once. The final full CI run and `landing-held` are unchanged (ER-49).
+  (red blocks, running is not a pass; `--no-trial "<reason>"` skips it, logged). A train takes up to 12 ready members (user decision 251, 2026-12-03; was 8 from 2026-11-27, 3 to 4 before); a red full run pulls the member its failure points to (ER-8) and the train runs again once. The final full CI run and `landing-held` are unchanged (ER-49).
 - **Train merges are made by `./dev merge member` (user decision 100, 2026-11-27).** In the train's worktree: `./dev merge member <member-branch-or-sync-ref> [--reland <revert>]...`
   does the `git merge --no-ff` itself with the fixed subject `Merge <member> into <train>` and the trailers `Paddock-Member`, `Paddock-Sync-Ref` (a
   `sync/<member>/<sha>` ref was given), `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write and `Paddock-Reland`
