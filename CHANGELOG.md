@@ -13,6 +13,10 @@ Conventional Commits; one semver tag for the whole repo.
   unreadable, and a record with no start or in the older text form, keep while the pid lives. `evidence` takes the recorded start;
   `START_SLACK_SECS` is gone; `record::RecordedStart` is new.
 
+### CI: `service-smoke.yml` and the Tart VM harness deleted (user decision 207, 2026-12-02)
+- The disabled workflow and the scripts only it ran are gone: `tools/macos-vm-smoke.sh`, `scripts/demo/check-agent-version.sh`, `scripts/shell-demo/` (the service and desktop smokes and the
+  Linux arm64 build) and their tests; their entries leave `conformance/c186-allow.json`, `tooling-files.json` and `baselines/C115.json`.
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;

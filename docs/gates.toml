@@ -270,15 +270,6 @@ since = 2026-11-08
 review_by = 2026-12-06
 approved = "coordinator"
 
-[[level]]
-id = "scripts/demo/check-agent-version.sh"
-level = "nightly"
-reason = "reads the built shell demo agent after the nightly service smoke: no branch run builds the agent bundle"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-review_by = 2026-12-06
-approved = "coordinator"
-
 [[not_gated]]
 id = "apps/debrief/app:check:dialog-weight"
 reason = "defined, but no reachable CI line runs this npm script or its command in the package folder"
