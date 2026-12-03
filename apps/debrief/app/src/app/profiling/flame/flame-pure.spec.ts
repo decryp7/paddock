@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FlameGraph, FlameRect, FrameDto } from '../../core/api.types';
 import { contrastRatio } from '../../markers/glyph-model';
-import { diffColor, FALLBACK_PALETTE, frameColor, inkFor, KIND_LABEL, KIND_SLOT, maxAbsDelta, mix, modulesByValue, PALETTE_TOKENS, resolvePalette, stickySlots } from './flame-colors';
-import { depthAt, DrawOptions, drawFlame, fitLabel, FLAME_ROW_H, FlameCtx, rowY } from './flame-draw';
+import { diffColor, FALLBACK_PALETTE, frameColor, inkFor, isOtherFrame, KIND_LABEL, KIND_SLOT, maxAbsDelta, mix, modulesByValue, PALETTE_TOKENS, resolvePalette, stickySlots } from './flame-colors';
+import { depthAt, DrawOptions, drawFlame, fitLabel, FLAME_ROW_H, FlameCtx, OTHER_BAND_PX, rowY } from './flame-draw';
 import { breadcrumbs, buildFlameModel, chainTo, extendFocus, FlameModel, flameKey, frameNamer, hitTest, topRects } from './flame-model';
 
 const fr = (id: number, patch: Partial<FrameDto> = {}): FrameDto => ({ id, name: `Ns.Type.f${id}`, module: null, file: null, line: null, kind: 'managed', isFramework: false, ...patch });
@@ -254,6 +254,15 @@ describe('flame colours', () => {
     });
   });
 
+  describe('isOtherFrame', () => {
+    const slots = new Map([['m', 2]]);
+    it('is true exactly where frameColor gives the neutral', () => {
+      for (const [frame, by] of [[undefined, 'kind'], [fr(1, { kind: 'unknown' }), 'kind'], [fr(1, { module: 'x' }), 'module'], [fr(1, { module: null }), 'module'], [fr(1, { kind: 'managed' }), 'kind'], [fr(1, { module: 'm' }), 'module']] as const) {
+        expect(isOtherFrame(frame, by, slots), `${by} ${JSON.stringify(frame)}`).toBe(frameColor(frame, by, slots, p) === p.other);
+      }
+    });
+  });
+
   describe('mix', () => {
     it('interpolates hex colours and clamps t', () => {
       expect(mix('#000000', '#ffffff', 0.5)).toBe('#808080');
@@ -364,6 +373,28 @@ describe('flame drawing', () => {
     expect(calls.filter((c) => c[0] === 'clip')).toHaveLength(2);
     expect(raw.globalAlpha).toBe(1);
     expect(calls.some((c) => c[0] === 'strokeRect')).toBe(false);
+  });
+
+  it('gives the neutral Other rectangles an ink band along their lower edge, even when they are one pixel wide (a cue that does not rely on hue)', () => {
+    const { ctx, calls } = fakeCtx();
+    const m = buildFlameModel(graph([rc(0, 0, 0, 1), rc(1, 1, 0, 0.5), rc(2, 1, 0.5, 0.001)], [fr(0, { name: 'Root' }), fr(1, { name: 'A.B.Child' }), fr(2, { name: 'Tiny' })]));
+    drawFlame(ctx, m, opts({ isOther: (i) => i >= 1 }));
+    const fills = calls.filter((c) => c[0] === 'fillRect');
+    // Three fills and two bands (rectangles 1 and 2), each OTHER_BAND_PX tall, flush with the lower edge of the row.
+    const bands = fills.filter((c) => c[4] === OTHER_BAND_PX);
+    expect(fills).toHaveLength(5);
+    expect(bands).toHaveLength(2);
+    expect(bands[0]![2]).toBe(FLAME_ROW_H + FLAME_ROW_H - 1 - OTHER_BAND_PX);
+    expect(bands[1]![3]).toBeGreaterThan(0);
+    // The band's ink contrasts with the fill (the same better-of-black-or-white rule the labels use).
+    expect(OTHER_BAND_PX).toBeGreaterThanOrEqual(3);
+  });
+
+  it('draws no band when nothing is Other', () => {
+    const { ctx, calls } = fakeCtx();
+    const m = buildFlameModel(graph([rc(0, 0, 0, 1)], [fr(0, { name: 'Root' })]));
+    drawFlame(ctx, m, opts({ isOther: () => false }));
+    expect(calls.filter((c) => c[0] === 'fillRect')).toHaveLength(1);
   });
 
   it('draws flame orientation with the root at the bottom', () => {

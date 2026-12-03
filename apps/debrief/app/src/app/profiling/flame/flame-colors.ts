@@ -86,10 +86,23 @@ export function modulesByValue(model: FlameModel): string[] {
   return [...sums.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([m]) => m);
 }
 
+/** The colour slot of a frame (0 to 3), or null when it folds into the neutral "Other" (unknown kind, or a module without a slot). */
+function slotOf(frame: FrameDto | undefined, by: ColorBy, slots: ReadonlyMap<string, number>): number | null {
+  if (!frame) return null;
+  return by === 'kind' ? KIND_SLOT[frame.kind] : frame.module !== null ? (slots.get(frame.module) ?? null) : null;
+}
+
 export function frameColor(frame: FrameDto | undefined, by: ColorBy, slots: ReadonlyMap<string, number>, p: FlamePalette): string {
-  if (!frame) return p.other;
-  const slot = by === 'kind' ? KIND_SLOT[frame.kind] : frame.module !== null ? (slots.get(frame.module) ?? null) : null;
+  const slot = slotOf(frame, by, slots);
   return slot === null ? p.other : p.slots[slot] ?? p.other;
+}
+
+/**
+ * Whether a frame is drawn in the neutral Other colour. Such a frame also carries a second cue, an ink band along its lower edge
+ * (`drawFlame`), because the neutral can sit close to a series colour under colour-vision deficiency and a narrow frame has no label.
+ */
+export function isOtherFrame(frame: FrameDto | undefined, by: ColorBy, slots: ReadonlyMap<string, number>): boolean {
+  return slotOf(frame, by, slots) === null;
 }
 
 function parseHex(hex: string): [number, number, number] | null {

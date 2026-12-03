@@ -104,8 +104,8 @@ describe('buildOption', () => {
       [0, 11],
       [60_000, null],
     ]);
-    // The folded Other is outlined in the text colour (a neutral fill cannot keep 1.3:1 from every series colour): flagged for the wrapper.
-    expect(at(s, 4)['debriefOutline']).toBe(TOKENS.text);
+    // The folded Other is outlined in the muted ink (a quiet second cue, not a highlight) (a neutral fill cannot keep 1.3:1 from every series colour): flagged for the wrapper.
+    expect(at(s, 4)['debriefOutline']).toBe(TOKENS.muted);
     expect(at(s, 0)['debriefOutline']).toBeUndefined();
     expect(at(s, 0)['stack']).toBe('total');
     expect(at(s, 0)['type']).toBe('bar');

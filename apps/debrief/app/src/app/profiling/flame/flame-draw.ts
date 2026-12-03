@@ -15,6 +15,8 @@ export type FlameCtx = Pick<CanvasRenderingContext2D, 'clearRect' | 'fillRect' |
 export const FLAME_ROW_H = 18;
 /** Gap between neighbouring rectangles (the surface shows through). */
 const GAP = 1;
+/** Height of the ink band along the lower edge of an Other rectangle (px). */
+export const OTHER_BAND_PX = 3;
 const MIN_LABEL_PX = 28;
 
 export interface DrawOptions {
@@ -22,6 +24,8 @@ export interface DrawOptions {
   height: number;
   orientation: FlameOrientation;
   color: (index: number) => string;
+  /** Whether a rectangle is drawn in the neutral Other colour: it gets a band along its lower edge, a cue that does not rely on hue. */
+  isOther?: (index: number) => boolean;
   palette: FlamePalette;
   /** A search is active: unmatched rectangles recede. */
   dimUnmatched: boolean;
@@ -70,6 +74,11 @@ export function drawFlame(ctx: FlameCtx, model: FlameModel, o: DrawOptions): voi
     ctx.globalAlpha = o.dimUnmatched && !r.matched ? 0.3 : 1;
     ctx.fillStyle = fill;
     ctx.fillRect(x, y, Math.max(0.5, w - GAP), FLAME_ROW_H - GAP);
+    if (o.isOther?.(i)) {
+      ctx.fillStyle = inkFor(fill, o.palette);
+      ctx.fillRect(x, y + FLAME_ROW_H - GAP - OTHER_BAND_PX, Math.max(0.5, w - GAP), OTHER_BAND_PX);
+      ctx.fillStyle = fill;
+    }
     if (w >= MIN_LABEL_PX) {
       const name = model.frames.get(r.frame)?.name ?? `#${r.frame}`;
       const label = fitLabel(ctx, shortName(name), w - 8);
