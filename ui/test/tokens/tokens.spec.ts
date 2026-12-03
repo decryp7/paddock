@@ -6,8 +6,8 @@ import { cssRules } from '../../projects/paddock-ui/shell/src/theme/token-check'
 import { BUILT_IN_THEMES } from '../../../apps/debrief/app/src/app/theme/themes';
 import { resolveTokens } from '../../../apps/debrief/app/src/app/theme/theme-tokens';
 import { inkFor as glyphInk } from '../../../apps/debrief/app/src/app/markers/glyph-model';
-import { CHART_SURFACE_TOKEN, OTHER_HATCH, otherDecal } from '../../../apps/debrief/app/src/app/shared/colors';
-import { outcomeItemStyle } from '../../projects/paddock-ui/chart/src/outcome';
+import { CHART_SURFACE_TOKEN, HIST_VARS, LEVEL_STACK, OTHER_HATCH, otherDecal, OUTLINED_LEVELS } from '../../../apps/debrief/app/src/app/shared/colors';
+import { outcomeItemStyle, PD_OUTCOMES, type PdOutcomeColors } from '../../projects/paddock-ui/chart/src/outcome';
 import { describe, expect, it } from 'vitest';
 import { contrast, deltaE, deltaE2000, lab, parseColor, simulate, type Cvd, type Rgba } from './color';
 import { ACCENTS, readRules, resolve, type Contrast, type Scheme, type Vars } from './css';
@@ -500,9 +500,12 @@ interface AppMarks {
   labelled?: { marks: string[]; ink: (fill: string) => string };
   /** The cues that are not colour, each measured where it is drawn (see `Cue`). */
   cues?: Cue[];
-  /** Marks that touch (stacked, or side by side): a luminance gap of 1.3:1 or more, or a measured `cue`. */
-  pairs: { a: string; b: string; cue?: string }[];
-  /** Marks that sit next to each other in order and must stay apart for every colour-vision deficiency: delta-E 2000 of 20 or more, or a measured `cue`. */
+  /** Marks that touch (stacked, or side by side): a luminance gap of `gap` (1.3:1 when absent) or more, or a measured `cue`. */
+  pairs: { a: string; b: string; cue?: string; gap?: number }[];
+  /**
+   * Marks that sit next to each other and must stay apart for every colour-vision deficiency: delta-E 2000 of 20 or more under each,
+   * or a luminance step of 1.3:1 (a lightness step every vision keeps), or a measured `cue`.
+   */
   cvdPairs?: { a: string; b: string; cue?: string }[];
   /** Marks that must recede: `quiet`'s contrast on each chart surface, times `gap` (1.3 when absent), is at most `loud`'s. */
   hierarchy?: { quiet: string; loud: string; gap?: number }[];
@@ -533,9 +536,25 @@ function aliasesOf(file: string): Vars {
 /** Debrief's Other hatch: the stripes are the chart surface token both renderers read (`CHART_SURFACE_TOKEN`), 2 px in 5. */
 const OTHER_HATCH_INK = `--${CHART_SURFACE_TOKEN}`;
 /** The problem levels: every quiet mark stays below each of them. */
-const PROBLEM_LEVELS = ['--lvl-warn', '--lvl-error', '--lvl-fatal'];
+/** The token a level chart fills a level with (`HIST_VARS`, which every level chart draws with). */
+const levelFill = (level: (typeof LEVEL_STACK)[number]): string => /^var\((--[\w-]+)\)$/.exec(HIST_VARS[level])?.[1] ?? HIST_VARS[level];
+/** Every pair of neighbours in the one stack order of Debrief's level charts (`LEVEL_STACK`), generated, never listed by hand. */
+const LEVEL_NEIGHBOURS = LEVEL_STACK.slice(1).map((level, i) => ({ a: levelFill(LEVEL_STACK[i]!), b: levelFill(level), problems: !OUTLINED_LEVELS.has(level) && !OUTLINED_LEVELS.has(LEVEL_STACK[i]!) }));
+/** Problem levels that touch in the stack keep a wider luminance step than the family's 1.3:1, so each reads apart at a glance in every vision. */
+const MIN_PROBLEM_GAP = 1.5;
+const PROBLEM_LEVELS = LEVEL_STACK.filter((l) => !OUTLINED_LEVELS.has(l)).map(levelFill);
 /** The quiet levels' chart fills. */
-const QUIET_FILLS = ['--hist-info', '--hist-debug', '--hist-verbose'];
+const QUIET_FILLS = LEVEL_STACK.filter((l) => OUTLINED_LEVELS.has(l)).map(levelFill);
+
+/** The token each outcome style names, when `outcomeItemStyle` is handed the token names as its colours (the accessor says what it draws). */
+const OUTCOME_TOKENS: PdOutcomeColors = { neutralBar: '--pd-chart-neutral-bar', neutralBarAlt: '--pd-chart-neutral-bar-alt', danger: '--pd-danger', surface1: '--pd-surface-1' };
+/** Every pair of outcomes (a chart may stack them in any order), generated from `PD_OUTCOMES`; a pair with the Failed hatch rests on it. */
+const OUTCOME_PAIRS = PD_OUTCOMES.flatMap((x, i) =>
+  PD_OUTCOMES.slice(i + 1).map((y) => {
+    const [sx, sy] = [outcomeItemStyle(x, OUTCOME_TOKENS), outcomeItemStyle(y, OUTCOME_TOKENS)];
+    return { a: sx.color, b: sy.color, ...(sx.decal || sy.decal ? { cue: 'failed-hatch' } : {}) };
+  }),
+);
 const SERIES = ['--s1', '--s2', '--s3', '--s4'];
 /** Other's fill may be at most this much louder than the quietest named series (its contrast on the surface, as a factor). */
 const OTHER_NO_LOUDER_THAN = 1.05;
@@ -563,11 +582,9 @@ const APPS: AppSurfaces[] = [
           borders: ['--pd-danger'],
         },
       ],
-      pairs: [
-        { a: '--pd-chart-neutral-bar', b: '--pd-chart-neutral-bar-alt' },
-        { a: '--pd-chart-neutral-bar', b: '--pd-danger', cue: 'failed-hatch' },
-        { a: '--pd-chart-neutral-bar-alt', b: '--pd-danger', cue: 'failed-hatch' },
-      ],
+      // The outcome stacks: every pair of outcomes, from the shared outcome style.
+      pairs: OUTCOME_PAIRS,
+      cvdPairs: OUTCOME_PAIRS,
     },
   },
   {
@@ -587,14 +604,12 @@ const APPS: AppSurfaces[] = [
       labelled: { marks: [...SERIES, '--s-other', '--lvl-error'], ink: (fill) => glyphInk(fill) },
       cues: [{ id: 'other-hatch', colour: (get) => get(OTHER_HATCH_INK), borders: ['--s-other'] }],
       pairs: [
-        // The stacks of the level charts: Warning under Information, then Debug and Verbose.
-        { a: '--lvl-warn', b: '--hist-info' },
-        { a: '--hist-info', b: '--hist-debug' },
-        { a: '--hist-debug', b: '--hist-verbose' },
+        // The level stack: every pair of neighbours in its one order, the problem levels with the wider step.
+        ...LEVEL_NEIGHBOURS.map(({ a, b, problems }) => ({ a, b, ...(problems ? { gap: MIN_PROBLEM_GAP } : {}) })),
         // Other sits on the last named series; the hatch tells it from every series (a neutral 3:1 cannot keep a luminance gap from all four).
         ...SERIES.map((a) => ({ a, b: '--s-other', cue: 'other-hatch' })),
       ],
-      cvdPairs: SERIES.map((a) => ({ a, b: '--s-other', cue: 'other-hatch' })),
+      cvdPairs: [...LEVEL_NEIGHBOURS.map(({ a, b }) => ({ a, b })), ...SERIES.map((a) => ({ a, b: '--s-other', cue: 'other-hatch' }))],
       hierarchy: [
         // Problems stand out: every quiet fill stays well below every problem level, and the quiet outline is never louder than one.
         ...QUIET_FILLS.flatMap((quiet) => PROBLEM_LEVELS.map((loud) => ({ quiet, loud }))),
@@ -680,17 +695,17 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
     expect(failing).toEqual([]);
   });
 
-  it.each(appDef.cases())(`$name: marks that touch differ by ${MIN_PAIR_GAP}:1 in luminance, or by a measured cue`, ({ scheme, tokens }) => {
+  it.each(appDef.cases())(`$name: marks that touch differ by ${MIN_PAIR_GAP}:1 in luminance (problem levels ${MIN_PROBLEM_GAP}:1), or by a measured cue`, ({ scheme, tokens }) => {
     const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
     const failing: string[] = [];
-    for (const { a, b, cue } of chart.pairs) {
+    for (const { a, b, cue, gap = MIN_PAIR_GAP } of chart.pairs) {
       const [x, y] = [get(a), get(b)];
-      if (!x || !y) continue;
+      if (!x || !y) throw new Error(`${appDef.app}: pair ${a} / ${b} resolves to nothing: not measured`);
       const r = contrast(parseColor(x), parseColor(y));
-      if (r >= MIN_PAIR_GAP) continue;
+      if (r >= gap) continue;
       const c = cue === undefined ? undefined : cueById(cue);
       const held = c !== undefined && (cueContrast(c, get) ?? 0) >= MIN_MARK_CONTRAST;
-      if (!held) failing.push(`${a} ${x} against ${b} ${y}: ${r.toFixed(2)}${cue ? `, and cue ${cue} is under ${MIN_MARK_CONTRAST}:1` : ''}`);
+      if (!held) failing.push(`${a} ${x} against ${b} ${y}: ${r.toFixed(2)} (needs ${gap})${cue ? `, and cue ${cue} is under ${MIN_MARK_CONTRAST}:1` : ''}`);
     }
     expect(failing).toEqual([]);
   });
@@ -700,14 +715,14 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
     const failing: string[] = [];
     for (const { a, b, cue } of chart.cvdPairs ?? []) {
       const [x, y] = [get(a), get(b)];
-      if (!x || !y) continue;
+      if (!x || !y) throw new Error(`${appDef.app}: pair ${a} / ${b} resolves to nothing: not measured`);
       const [cx, cy] = [parseColor(x), parseColor(y)];
       const worst = Math.min(deltaE2000(cx, cy), ...(['deuteranopia', 'protanopia', 'tritanopia'] as Cvd[]).map((k) => deltaE2000(simulate(cx, k), simulate(cy, k))));
-      if (worst >= MIN_CVD_DELTA_E) continue;
+      if (worst >= MIN_CVD_DELTA_E || contrast(cx, cy) >= MIN_PAIR_GAP) continue;
       const c = cue === undefined ? undefined : cueById(cue);
       // A hatch is luminance against its fill, so it survives every deficiency as measured (3:1).
       const held = c !== undefined && (cueContrast(c, get) ?? 0) >= MIN_MARK_CONTRAST;
-      if (!held) failing.push(`${a} ${x} against ${b} ${y}: delta-E ${worst.toFixed(1)}`);
+      if (!held) failing.push(`${a} ${x} against ${b} ${y}: delta-E ${worst.toFixed(1)}, luminance ${contrast(cx, cy).toFixed(2)}`);
     }
     expect(failing).toEqual([]);
   });
