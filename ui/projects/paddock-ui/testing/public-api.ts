@@ -21,5 +21,6 @@ export {
 } from './src/leaks';
 export { all, at, buttonByText, byText, manualFrames, must, one, press, text, typeInto } from './src/dom';
 export { until, type UntilOptions } from './src/until';
+export { legendKeyStyle, seriesMarkStyle, type KeyStyle } from './src/legend-key';
 export { FakeChart, FakeECharts } from './src/fake-chart';
 export { assertStatusGlyphs, statusGlyphRenderProblems } from './src/status-glyphs';

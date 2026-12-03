@@ -1,16 +1,25 @@
 import type { PaddockChartTokens } from '@decryp7/paddock-ui';
 
+/** Every outcome of a job, check or download a chart series can show (the token test measures each pair of them). */
+export const PD_OUTCOMES = ['succeeded', 'failed', 'cancelled', 'unknown'] as const;
 /** The outcome of a job, check or download as a chart series. */
-export type PdOutcome = 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+export type PdOutcome = (typeof PD_OUTCOMES)[number];
 
 /** The colours the outcome series use: a subset of the paddock chart tokens, so a spec can pass plain values. */
 export type PdOutcomeColors = Pick<PaddockChartTokens, 'neutralBar' | 'neutralBarAlt' | 'danger' | 'surface1'>;
 
 /**
- * Diagonal hatching for a failure series: failures are told apart from successes by pattern as well as colour, so the pair holds
- * for every colour-vision deficiency. Needs ECharts' aria component (`pd-chart`'s default build has it).
+ * The geometry of the hatch on a failure series: diagonal stripes 2 px in every 5 px. Failures are told apart from successes by pattern
+ * as well as colour, so the pair holds for every colour-vision deficiency. The stripes are drawn in the chart surface colour
+ * (`failedDecal`): they differ from the danger fill exactly as much as the fill differs from the surface, 3:1 by construction. A
+ * translucent black hatch measured only 2.1 to 2.7:1 against the fill.
  */
-export const FAILED_DECAL = { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [2, 3], rotation: Math.PI / 4, color: 'rgba(0,0,0,0.45)' } as const;
+export const FAILED_DECAL = { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [2, 3], rotation: Math.PI / 4 } as const;
+
+/** The decal of a failure series and its legend key: {@link FAILED_DECAL} in the chart surface colour `surface`. */
+export function failedDecal(surface: string): typeof FAILED_DECAL & { color: string } {
+  return { ...FAILED_DECAL, color: surface };
+}
 
 /** The item style of an outcome series: what a bar and the legend swatch of that series are drawn with. */
 export interface PdOutcomeStyle {
@@ -24,7 +33,7 @@ export interface PdOutcomeStyle {
  * The item style of an outcome series (review of Pitcrew's charts). A status never takes a palette slot and is never a green next
  * to a red (that pair fails colour-vision deficiency). Every key is a mark the legend swatch shows too, and holds on a 3 px segment:
  * - succeeded: the neutral bar colour, plain;
- * - failed: the danger colour with a hatch;
+ * - failed: the danger colour with a hatch of surface-coloured stripes;
  * - cancelled: a second neutral tone (`neutralBarAlt`, 1.3:1 or more from the bar and 3:1 on the surfaces);
  * - unknown: hollow, the surface colour inside a neutral outline.
  * The words in the legend and the tooltip name them as well: a status is never colour alone.
@@ -34,7 +43,7 @@ export function outcomeItemStyle(outcome: PdOutcome, c: PdOutcomeColors): PdOutc
     case 'succeeded':
       return { color: c.neutralBar };
     case 'failed':
-      return { color: c.danger, decal: { ...FAILED_DECAL } };
+      return { color: c.danger, decal: failedDecal(c.surface1) };
     case 'cancelled':
       return { color: c.neutralBarAlt };
     case 'unknown':
