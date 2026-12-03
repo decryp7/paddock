@@ -185,7 +185,10 @@
   --pd-diverging-neg: var(--pd-chart-1);
   --pd-diverging-mid: #22262c;
   --pd-diverging-pos: var(--pd-chart-2);
-  --pd-chart-neutral-bar: #5e6775;
+  /* Neutral marks are 3:1 on every surface the apps draw charts on (test/tokens measures surface-1 to 3 and Pitcrew's cards), */
+  /* and the alt tone differs from the bar by 1.3:1 or more: a second neutral (a cancelled series) that the legend shows too. */
+  --pd-chart-neutral-bar: #6b7482;
+  --pd-chart-neutral-bar-alt: #8a93a1;
   /* A meter's neutral fill (disk space, quotas): 3:1 on surface-1, -2 and -3, where a widget sits (ADR 0035). */
   --pd-meter-neutral: #7c8593;
   --pd-chart-grid: rgb(255 255 255 / 0.08);
@@ -242,7 +245,8 @@
   --pd-diverging-neg: var(--pd-chart-1);
   --pd-diverging-mid: #f0f2f5;
   --pd-diverging-pos: var(--pd-chart-2);
-  --pd-chart-neutral-bar: #868f9d;
+  --pd-chart-neutral-bar: #7a8391;
+  --pd-chart-neutral-bar-alt: #5a6270;
   --pd-meter-neutral: #6b7381;
   --pd-chart-grid: rgb(15 20 30 / 0.1);
 
