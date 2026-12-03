@@ -6,13 +6,15 @@ import type { ChartTokens } from '../../core/theme.service';
 
 /** Small stacked bars of jobs per day, neutral with failures hatched in the danger colour only: a sparkline-sized chart without axes or tooltips. */
 export function repoDaysOption(days: readonly RepoDay[], t: ChartTokens): EChartsCoreOption {
+  // Only the top of each day's stack is rounded, as in the jobs chart (the paddock theme used to round every segment).
+  const onTop = (d: RepoDay, key: 'success' | 'failure') => (key === 'failure' ? d.failure > 0 : d.failure <= 0 && d.success > 0);
   const bars = (key: 'success' | 'failure', itemStyle: object) => ({
     type: 'bar',
     stack: 'jobs',
     silent: true,
     barCategoryGap: '25%',
     itemStyle,
-    data: days.map((d) => outcomeCount(d[key])),
+    data: days.map((d) => (onTop(d, key) ? { value: outcomeCount(d[key]), itemStyle: { borderRadius: [4, 4, 0, 0] } } : outcomeCount(d[key]))),
   });
   return {
     animation: false,

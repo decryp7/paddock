@@ -9,6 +9,13 @@ import { formatAxisDuration, formatBytes, formatDay, formatDuration, formatHour,
  * for display, axis formats, colours. Chart text is escaped (ECharts writes tooltips as HTML).
  */
 
+/**
+ * What the lines used to take from the paddock theme, stated here (the theme carries look only since a theme default overrode an
+ * app's own value three times, user decision 254): sampled, gaps left open, straight, a 4 px circle on hover unless a series sets
+ * its own, and the hovered series in front with a 2 px stroke. Spread first, so a series' own keys win.
+ */
+const LINE = { symbol: 'circle', symbolSize: 4, sampling: 'lttb', connectNulls: false, smooth: false, emphasis: { focus: 'series', lineStyle: { width: 2 } } } as const;
+
 /** A named time series (`[time, value]` points). */
 export interface TimeSeries {
   name: string;
@@ -208,7 +215,7 @@ export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boole
       stack: 'jobs',
       barMaxWidth: 24,
       itemStyle: { borderColor: t.surface, borderWidth: 1, ...styles[s.key] },
-      emphasis: { focus: 'series' },
+      emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
       data: days.map((d, di) => ({ value: outcomeCount(d[s.key]), itemStyle: top[di] === si ? { borderRadius: [4, 4, 0, 0] } : undefined })),
     })),
   };
@@ -233,6 +240,7 @@ export function durationOption(series: TimeSeries[], t: ChartTokens, hours: numb
     yAxis: durationAxis(t, maxOf(series.flatMap((x) => x.points.map((p) => p[1])))),
     dataZoom: [{ type: 'inside', throttle: 50 }],
     series: series.map((s, i) => ({
+      ...LINE,
       name: s.name,
       type: 'line',
       symbol: 'circle',
@@ -263,6 +271,7 @@ export function queueOption(days: JobDay[], t: ChartTokens): EChartsCoreOption {
     yAxis: durationAxis(t, maxOf(days.map((d) => d.avgQueuedMs))),
     series: [
       {
+        ...LINE,
         name: 'Queue wait',
         type: 'line',
         connectNulls: false,
@@ -299,6 +308,7 @@ export function diskOption(series: TimeSeries[], cleanups: number[], t: ChartTok
     yAxis: valueAxis(t, (v) => formatBytes(v, 0)),
     dataZoom: [{ type: 'inside', throttle: 50 }],
     series: series.map((s, i) => ({
+      ...LINE,
       name: s.name,
       type: 'line',
       showSymbol: false,
@@ -335,6 +345,7 @@ export function loadOption(points: LoadPoint[], format: (v: number) => string, m
   const runners = points.map((p): [number, number] => [p.at, Math.min(p.runners, p.machine)]);
   const rest = points.map((p): [number, number] => [p.at, Math.max(0, p.machine - p.runners)]);
   const area = (name: string, color: string, data: [number, number][]) => ({
+    ...LINE,
     name,
     type: 'line',
     stack: 'load',
