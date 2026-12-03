@@ -6,7 +6,8 @@
 //! Doctests are off in this repository and a compile-fail test needs a second compiler run, so the test uses method resolution: an
 //! inherent method beats a trait method of the same name, so `start.as_micros()` below resolves to the blanket trait's marker
 //! exactly when `StartTime` has no inherent `as_micros`. Putting the old accessor back makes the call return a `u64` and the test fail.
-//! The same probe on `identity_bits` and `wall_micros` is the positive control (ER-33): it sees an inherent method when there is one.
+//! The calls of `identity_bits` and `wall_micros` have no fallback, so they must be inherent or the test does not compile, and the
+//! probe is shown to see an inherent method when there is one (ER-33): `is_missing` is false for them.
 
 use paddock_proc::StartTime;
 use std::any::{TypeId, type_name};
@@ -14,15 +15,9 @@ use std::any::{TypeId, type_name};
 /// What a name that `StartTime` does not have resolves to.
 struct NoSuchMethod;
 
-/// The fallback each probed name has for every type; an inherent method of the same name wins over it.
+/// The fallback `as_micros` has for every type; an inherent method of the same name wins over it.
 trait Fallback {
     fn as_micros(&self) -> NoSuchMethod {
-        NoSuchMethod
-    }
-    fn identity_bits(&self) -> NoSuchMethod {
-        NoSuchMethod
-    }
-    fn wall_micros(&self) -> NoSuchMethod {
         NoSuchMethod
     }
 }
@@ -36,7 +31,7 @@ fn is_missing<T: 'static>(_: &T) -> bool {
 fn a_start_time_has_identity_bits_and_wall_micros_and_no_accessor_called_micros() {
     let start = StartTime::from_identity_bits(7);
 
-    // The probe sees the two accessors that exist, with the types the callers rely on.
+    // The two accessors that exist, with the types the callers rely on; the probe says "present" for them.
     let identity = start.identity_bits();
     let wall = start.wall_micros();
     assert!(

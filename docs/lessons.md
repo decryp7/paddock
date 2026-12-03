@@ -4919,7 +4919,7 @@ live-pid fix; use only fixed OS facts for identity.**
 plain wall-micros `u64` (`wall_micros_of`). Persisted `registered_at` values keep their meaning (wall micros).
 **Test.** `start_time_typed::a_start_time_has_identity_bits_and_wall_micros_and_no_accessor_called_micros` uses method resolution (an inherent
 method beats a blanket trait's method of the same name; doctests are off, and a compile-fail run needs a second compiler): the old name resolves to a
-marker unless `StartTime` has an inherent `as_micros`, and the same probe on `identity_bits` and `wall_micros` is the positive control. With
+marker unless `StartTime` has an inherent `as_micros`, and the probe saying "present" for `identity_bits` and `wall_micros` is the positive control. With
 `as_micros` put back it fails. A first version that compiled a probe program against the rlibs failed on cargo's new build layout (the exact
 dependency rlibs are not findable), so it was dropped for this.
 **Class: a value whose meaning changed under an unchanged, plausible name (ER-21): earlier instance the Linux start-time fix above. The name now says
