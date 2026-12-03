@@ -191,6 +191,33 @@ pub(crate) fn node(driver: &str, env: &[(&str, String)]) -> String {
 // conformance: hang-guard
 pub(crate) const LIVE_STALL: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// A report's findings split into the findings about the base of a shrink-only list and the check's own findings: `(base, own)`.
+///
+/// A checkout with no merge base (a shallow nightly checkout has no `HEAD^1`, a missing target ref) cannot compare a baseline or allow list
+/// with it and says so as a finding about the checkout, not about the code (ER-21: C186 forgot to filter it and went red on nightlies 9578
+/// and 9661; C173 and others each filtered it on their own); a branch that adds the list or an entry has growth to show the user. A live or
+/// fixture test of a baseline-type check judges only `own`. The two kinds are told by the typed marker a finding carries
+/// (`Finding::base`, set by `baseline::unmeasured_finding` and the allow list), never by its message (ER-42). `base` stays in the result,
+/// so a test can still say the base was reported and not hidden.
+pub(crate) fn split_base_findings(
+    r: &paddock_dev::check::RunResult,
+) -> (
+    Vec<&paddock_dev::check::finding::Finding>,
+    Vec<&paddock_dev::check::finding::Finding>,
+) {
+    split_base_findings_of(&r.findings)
+}
+
+/// [`split_base_findings`] over findings a test already holds (a `CheckOutput`'s, say).
+pub(crate) fn split_base_findings_of(
+    findings: &[paddock_dev::check::finding::Finding],
+) -> (
+    Vec<&paddock_dev::check::finding::Finding>,
+    Vec<&paddock_dev::check::finding::Finding>,
+) {
+    findings.iter().partition(|f| f.base.is_some())
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a test spawns node, git or the built binary; it ends them itself"

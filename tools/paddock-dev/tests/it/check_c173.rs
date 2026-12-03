@@ -2,7 +2,7 @@
 //! planted `.sh` and a planted `.mjs` going red (ER-33), baseline growth going red, an allow-listed file passing, and this working
 //! tree holding no finding but the growth warning that goes away once the list is on the target branch.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{LIVE_STALL, repo_root};
+use super::check::{LIVE_STALL, repo_root, split_base_findings};
 use paddock_dev::check::allow_list::Spec;
 use paddock_dev::check::c173::{ALLOW, C173};
 use paddock_dev::check::config::Config;
@@ -284,10 +284,13 @@ fn live_c173_every_tooling_file_of_the_tree_is_named() {
         }
     });
     assert_eq!(r.errors(), 0, "{:?}", r.findings);
+    // The findings about the base (growth not measured here; the list's growth on a branch not yet on the target, a warning at the list) are
+    // told by their typed marker.
+    let (_notes, own) = split_base_findings(&r);
     assert!(
-        r.findings.iter().all(|f| f.severity == Severity::Warn
-            && (f.message.contains("the allow list grew") || f.message.contains("shrink-only rule is not enforced here"))),
-        "only the growth of a list not yet on the target branch, or growth not measured here, may be reported: {:?}",
+        own.iter()
+            .all(|f| f.severity == Severity::Warn && f.message.contains("the allow list grew")),
+        "only the growth of a list not yet on the target branch may be reported besides the base notes: {:?}",
         r.findings
     );
 }

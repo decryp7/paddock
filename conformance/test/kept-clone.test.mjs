@@ -141,6 +141,32 @@ test('kept-clone reuses the clone on the next job: a fetch of the new commit, an
   assert.equal(git(k, fx.root, 'status', '--porcelain', '--ignored'), '');
 });
 
+// The shrink-only checks of paddock-dev compare a list with the merge base of HEAD and origin/main, and with HEAD^1 where HEAD is main's tip
+// (`baseline::merge_base`; nightlies 9578 and 9661 had neither). A kept clone is made once and only fetches a commit by id, so its origin/main
+// stayed the tip of the day the clone was made. The job's fetch refreshes origin/main too, deep enough to hold the commit's first parent.
+test('kept-clone leaves a merge base for the shrink-only checks on a reused clone, and a plain depth-1 fetch of the commit does not', () => {
+  const fx = fixture();
+  const sha1 = git(fx.work, fx.root, 'rev-parse', 'HEAD');
+  const first = job(fx, sha1);
+  const k = first.stable();
+  for (const n of ['two', 'three', 'four']) { fx.put('crates/a/lib.rs', n); fx.commit(n); }
+  fx.put('crates/a/lib.rs', 'five');
+  const sha5 = fx.commit('five');
+  const second = job(fx, sha5);
+  assert.equal(second.status, 0, second.out);
+  const probe = (dir) => spawnSync('git', ['merge-base', 'HEAD', 'origin/main'], { cwd: dir, encoding: 'utf8', env: ENV(fx.root) });
+  const mb = probe(k);
+  assert.equal(mb.stdout.trim(), sha5, `HEAD is main's tip and its own merge base: ${mb.stderr}`);
+  assert.equal(git(k, fx.root, 'rev-parse', 'HEAD^1'), git(fx.work, fx.root, 'rev-parse', 'HEAD^1'), 'the first parent is there for baseline::merge_base');
+  // The positive control: the old behaviour (a clone made at depth 1, then a depth-1 fetch of the commit) has no merge base, so the probe can see the fault.
+  const old = join(fx.root, 'old-behaviour');
+  git(fx.root, fx.root, 'clone', '-q', '--no-checkout', '--no-tags', '--depth=1', '--filter=blob:none', `file://${fx.origin}`, old);
+  git(old, fx.root, 'update-ref', 'refs/remotes/origin/main', sha1);
+  git(old, fx.root, 'fetch', '-q', '--depth=1', '--no-tags', '--filter=blob:none', 'origin', sha5);
+  git(old, fx.root, '-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', sha5);
+  assert.notEqual(probe(old).status, 0, 'with the old behaviour there is no merge base');
+});
+
 test('kept-clone leaks nothing between branches: a file only the other branch has is gone, a run of another commit is exact', () => {
   const fx = fixture();
   const base = git(fx.work, fx.root, 'rev-parse', 'HEAD');
