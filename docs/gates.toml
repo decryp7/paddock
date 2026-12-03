@@ -320,6 +320,13 @@ since = 2026-11-08
 review_by = 2026-12-27
 approved = "coordinator"
 
+[[not_gated]]
+id = "action:upload-artifact"
+reason = "most of its callers upload a failure report under `if: failure()`, a condition the model cannot decide (C100 takes the worst caller); its plan-record and bundle callers run on every run, and a conformance test (tools/paddock-dev tests/it/artifact_uploads.rs) checks every caller and the action's own shape"
+owner = "user decision 242 (ci/artifact-upload-resilience)"
+since = 2026-12-03
+review_by = 2027-01-03
+
 [[ignored]]
 path = "apps/debrief/app/src-tauri/src/browser/live.rs"
 tests = ["live_search_every_engine_gives_results_or_a_recognised_hand_off"]
