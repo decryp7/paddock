@@ -199,6 +199,30 @@ fn the_gates_check_runs_on_every_push_whatever_changed_and_names_the_fix() {
     assert!(ids(&none).contains(&"gates-register".to_string()), "also for an empty change");
 }
 
+/// A plan that reaches a project in full and names none of its workspaces (`dev` once planned `packages: {}` beside `crates: true`)
+/// is not "the change reaches no Cargo workspace": the row is not measured, never a skip (ER-33). Positive control: a plan that
+/// reaches no project is still the skip, and a narrowed project (a graph record) is not a whole reach.
+#[test]
+fn a_whole_reach_with_no_named_workspace_is_not_measured_and_never_a_skip() {
+    let row = |plan: serde_json::Value| {
+        plan_gates(&plan, &change(&["dev"]), &facts())
+            .into_iter()
+            .find(|p| matches!(p, Planned::Skip { id, .. } | Planned::NotMeasured { id, .. } if id == "fmt, clippy, lockfiles"))
+            .expect("the row")
+    };
+    let broken = row(json!({"crates": true, "paddockDev": true, "apps": ["x"], "packages": {}}));
+    assert!(
+        matches!(&broken, Planned::NotMeasured { reason, .. } if reason.contains("crates, paddock-dev, app:x")),
+        "{broken:?}"
+    );
+    assert!(matches!(
+        row(json!({"crates": false, "apps": [], "packages": {}})),
+        Planned::Skip { .. }
+    ));
+    let narrowed = row(json!({"crates": true, "apps": [], "packages": {}, "graph": {"crates": {"targets": []}}}));
+    assert!(matches!(narrowed, Planned::Skip { .. }), "{narrowed:?}");
+}
+
 /// The rows `./dev` runs itself never start a test program as paddock-dev (train 14, runs 8245 and 8248: `gates check` started the
 /// unit-test harness, which ran every test named `gates` or `check` again inside the test that started it). In a test process the
 /// program is unknown, so the rows are not measured, with the reason; never a guessed `./dev`.
@@ -4301,6 +4325,37 @@ mod member_tests {
         f.test_filters
             .insert("crates".into(), "package(=paddock-proc) | package(=paddock-chromium)".into());
         f
+    }
+
+    /// A workspace the plan reaches in full (an empty package list: `dev` or a register under `docs/` that its tests read, no file of its own
+    /// changed) is tested whole; one reached through Cargo alone (named packages) is not, its own changed files decide (ER-33). Positive
+    /// control: the same change with the workspace named by packages plans no tests row for it.
+    #[test]
+    fn a_workspace_reached_in_full_is_tested_whole_though_no_file_of_its_own_changed() {
+        let mut dev = Facts {
+            member_gate: false,
+            ..facts()
+        };
+        dev.test_filters.insert("tools/paddock-dev".into(), String::new());
+        let whole = json!({"conformance": true, "apps": [], "packages": {"tools/paddock-dev": [], "crates": ["paddock-proc"]}});
+        let planned = plan_gates(&whole, &change(&["dev"]), &dev);
+        assert!(
+            ids(&planned).contains(&"tests tools/paddock-dev".to_string()),
+            "{:?}",
+            ids(&planned)
+        );
+        assert!(
+            !ids(&planned).contains(&"tests crates".to_string()),
+            "named packages only: {:?}",
+            ids(&planned)
+        );
+        let named = json!({"conformance": true, "apps": [], "packages": {"tools/paddock-dev": ["paddock-dev"]}});
+        let planned = plan_gates(&named, &change(&["dev"]), &dev);
+        assert!(
+            !ids(&planned).contains(&"tests tools/paddock-dev".to_string()),
+            "{:?}",
+            ids(&planned)
+        );
     }
 
     /// User decision 164 (2026-11-29): a developer's push runs the host tests of the workspaces it touches, narrowed to the packages the

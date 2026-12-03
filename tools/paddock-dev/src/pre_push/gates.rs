@@ -385,10 +385,21 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         out.push(windows_clippy_row(&ws, all_features, facts));
     }
     if workspaces(plan).is_empty() {
-        out.push(Planned::Skip {
-            id: "fmt, clippy, lockfiles".into(),
-            reason: "the change reaches no Cargo workspace".into(),
-        });
+        // A plan that reaches a project in full and names none of its workspaces says nothing about the reach: not measured, never a
+        // skip (ER-33; `dev` once planned `packages: {}` and this row said "Safe to push").
+        let whole = crate::plan::whole_reach_without_workspace(plan);
+        if whole.is_empty() {
+            out.push(Planned::Skip {
+                id: "fmt, clippy, lockfiles".into(),
+                reason: "the change reaches no Cargo workspace".into(),
+            });
+        } else {
+            out.push(Planned::NotMeasured {
+                id: "fmt, clippy, lockfiles".into(),
+                reason: format!("the plan reaches {} in full but names none of their Cargo workspaces", whole.join(", ")),
+                next: "run `./dev plan origin/main --explain` and report the plan (a planner fault, not a finding in your change); run fmt, Clippy and the tests of the touched workspaces yourself".into(),
+            });
+        }
     } else {
         out.push(Planned::Skip {
             id: "doctests".into(),
@@ -611,13 +622,23 @@ fn inactive_windows_unreached(plan: &Value, facts: &Facts) -> Vec<Planned> {
         .collect()
 }
 
-/// The workspaces the member gate tests: every Cargo workspace with a changed file of its own (documentation aside), and
-/// `crates` when only `.cargo/` (which every build of it reads) changed. Pure.
+/// The workspaces the member gate tests: every Cargo workspace with a changed file of its own (documentation aside), `crates` when only
+/// `.cargo/` (which every build of it reads) changed, and every workspace the plan reaches in full. Pure.
 pub fn touched_workspaces(plan: &Value, change: &Change) -> BTreeSet<String> {
     let code: Vec<String> = change.files.iter().filter(|f| !docs_only(f)).cloned().collect();
     let mut out = own_workspaces(plan, &code);
     if workspaces(plan).iter().any(|w| w == "crates") && code.iter().any(|f| f.starts_with(".cargo/")) {
         out.insert("crates".into());
+    }
+    // A workspace the plan reaches in full (`Members::All`: a file outside it, such as `dev` or a register under `docs/`, that its tests
+    // read; the packages of one reached through Cargo alone are named) is tested whole, as CI runs it (ER-33, ER-8).
+    if !code.is_empty() {
+        let reach = crate::plan::reached_workspaces(plan);
+        out.extend(
+            workspaces(plan)
+                .into_iter()
+                .filter(|w| reach.members(w) == Some(crate::plan::Members::All)),
+        );
     }
     out
 }
