@@ -64,13 +64,14 @@ struct Reread {
 
 impl Reread {
     /// Whether a read may start now (none runs and the last began at least `min_gap` ago); marks it running. A request that finds one
-    /// running is remembered for [`Reread::end`].
+    /// running is remembered for [`Reread::end`], unless its gap refuses it first: a request "at most once in `min_gap`" never causes
+    /// a read inside the gap, whether the read it follows has ended or not.
     fn begin(&mut self, min_gap: Duration) -> bool {
-        if self.running {
-            self.again = true;
+        if self.last.is_some_and(|t| t.elapsed() < min_gap) {
             return false;
         }
-        if self.last.is_some_and(|t| t.elapsed() < min_gap) {
+        if self.running {
+            self.again = true;
             return false;
         }
         self.running = true;
@@ -498,10 +499,26 @@ mod tests {
             !r.begin(Duration::ZERO),
             "one is running: nothing starts, the request is remembered"
         );
-        assert!(!r.begin(Duration::from_secs(30)), "also for a request with a gap");
         assert!(r.end(), "the read ended and a request came meanwhile: read again");
         assert!(!r.end(), "that was one more read, not one per request");
         assert!(r.begin(Duration::ZERO), "idle again: the next request starts a read");
+    }
+
+    /// Flaky in run 9602 (`asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds`): a request with
+    /// a gap that came while the read it follows was still running (it began a moment ago, inside the gap) was remembered, and a second
+    /// read ran, so "not more than every 30 seconds" held only when the first read had already ended. The gap is judged first; the
+    /// huge gap makes the test independent of the clock.
+    #[test]
+    fn a_request_inside_its_gap_is_not_remembered_by_a_running_read() {
+        let mut r = Reread::default();
+        assert!(r.begin(Duration::ZERO), "the first request starts a read");
+        assert!(!r.begin(Duration::from_secs(3600)), "the read began inside the gap");
+        assert!(!r.again, "a request the gap refuses asks for no more read");
+        assert!(!r.end(), "the read ends alone: no second read inside the gap");
+        // A request with no gap (a tool installed or removed) is still remembered while a read runs.
+        assert!(r.begin(Duration::ZERO));
+        assert!(!r.begin(Duration::ZERO));
+        assert!(r.end());
     }
 
     /// Dyno ADR 0034: the scheduled slow cycle goes through the same guard as a requested read. With a requested read running it does not
