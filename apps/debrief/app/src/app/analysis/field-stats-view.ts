@@ -1,3 +1,4 @@
+import { PD_AXIS_TOOLTIP } from '@decryp7/paddock-ui';
 import { ChangeDetectionStrategy, Component, computed, effect, inject, untracked } from '@angular/core';
 import type { EChartsCoreOption } from 'echarts/core';
 import { ChartTheme, ChartTokens } from '../metrics/chart-theme';
@@ -22,10 +23,11 @@ export function histogramOption(stats: NumericStats, t: ChartTokens): EChartsCor
     animation: false,
     textStyle: { color: t.muted, fontFamily: t.fontSans },
     grid: { left: 44, right: 12, top: 12, bottom: 28 },
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, backgroundColor: t.tooltipBg, borderColor: t.border, textStyle: { color: t.text } },
+    tooltip: { ...PD_AXIS_TOOLTIP, trigger: 'axis', axisPointer: { type: 'shadow' }, backgroundColor: t.tooltipBg, borderColor: t.border, textStyle: { color: t.text } },
     xAxis: { type: 'category', data: labels, axisLabel: { color: t.muted, hideOverlap: true }, axisLine: { lineStyle: { color: t.border } } },
     yAxis: { type: 'value', axisLabel: { color: t.muted }, splitLine: { lineStyle: { color: t.grid } } },
-    series: [{ type: 'bar', data: stats.histogram.map((b) => b.count), itemStyle: { color: t.series[0] }, barCategoryGap: '8%' }],
+    // The 4 px top corners and the hover fade the paddock theme used to supply (it carries look only now, user decision 254).
+    series: [{ type: 'bar', data: stats.histogram.map((b) => b.count), itemStyle: { color: t.series[0], borderRadius: [4, 4, 0, 0] }, emphasis: { itemStyle: { opacity: 0.85 } }, barCategoryGap: '8%' }],
   };
 }
 

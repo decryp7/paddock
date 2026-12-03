@@ -37,6 +37,8 @@ export {
   PADDOCK_THEME_LIGHT,
   areaGradient,
   createEchartsTheme,
+  PD_AXIS_TOOLTIP,
+  PD_LEGEND_LAYOUT,
   eventLaneFragment,
   registerPaddockTheme,
   type AreaGradient,
