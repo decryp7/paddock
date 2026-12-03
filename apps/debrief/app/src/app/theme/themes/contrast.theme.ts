@@ -124,7 +124,7 @@ export const CONTRAST: ThemeDef = {
       'cmp-a': '#56b4e9',
       'cmp-b': '#f0a030',
       s3: '#e8b37d',
-      s4: '#d6ffd6',
+      s4: '#e0ffe0',
       's-other': '#d8d8d8',
       'src-1': '#aa8f09',
       'src-2': '#f76eb3',
