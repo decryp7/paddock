@@ -4914,6 +4914,15 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## A guard was proven on its helper, not at the call site that uses it (2026-12-02, docs/guard-call-site-rule, ER-11, ER-33)
+
+- **What happened.** Two review rounds of the pipe work on 2026-12-02 each found guards whose tests passed on a helper or a stand-in (`spawn_holding`,
+  `Guarded`, `Slots` without `Served`) while the production call site could be broken or unguarded and every test stayed green.
+- **Cause.** A test names what it exercises only by habit; a hand mutant put in the helper goes red in the helper's test and proves nothing about the caller.
+- **Fix.** Rule NEW-guard-call-site: the test's doc comment names the production call site it covers, and the mutant goes there; the review and work-package
+  skills carry the same line.
+- **Rule.** Break a guard once at its real call site; the named test must go red (ER-33).
+
 ## Three priority tests read a just-released slot lock as held (2026-12-03, fix/throttle-priority-lock-flake, ER-12, ER-28, ER-44)
 
 - **What happened.** `a_killed_train_waiter_frees_the_queue`, `a_waiting_high_priority_run_takes_the_next_free_slot_before_a_normal_waiter_and_normal_goes_after` and
