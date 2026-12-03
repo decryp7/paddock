@@ -277,3 +277,18 @@ export function optionHasData(option: Record<string, unknown>): boolean {
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v ? [v] : []);
   return list(option['series']).some((s) => filled((s as { data?: unknown } | null)?.data)) || list(option['dataset']).some(filled);
 }
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+/** Tick steps of a duration axis: whole seconds, then whole minutes (1, 2, 5, 10, 15, 30), then whole hours. Every step divides the next unit evenly, so a label never reads "8 min 20s". */
+const DURATION_STEPS = [5, 10, 15, 30].map((n) => n * SECOND).concat([1, 2, 5, 10, 15, 30].map((n) => n * MINUTE), [1, 2, 3, 6, 12, 24].map((n) => n * HOUR));
+
+/**
+ * The tick step of a duration value axis from zero to `maxMs`: the smallest whole step (see {@link DURATION_STEPS}) that gives at most
+ * `ticks` intervals. A value axis left to ECharts picks 500 s steps, which no one reads; this one lands on the clock.
+ */
+export function durationAxisInterval(maxMs: number, ticks = 4): number {
+  const wanted = Math.max(maxMs, 0) / Math.max(1, ticks);
+  return DURATION_STEPS.find((step) => step >= wanted) ?? DURATION_STEPS[DURATION_STEPS.length - 1]!;
+}
