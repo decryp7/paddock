@@ -264,7 +264,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   the chart surfaces (4.5:1 in a high contrast theme), never louder than a named series, with a cue that is not colour. Bars and flame
   frames carry a diagonal hatch of surface-coloured stripes (2 px in every 5 px), so the stripes differ from the fill by the fill's own
   contrast and about two fifths of Other is the surface; the legend key repeats the hatch. Other's lines are 1 px under the named 2 px
-  lines, and where they are drawn each named line gets a 5 px casing in the surface colour, so a named line is never lost in the grey.
+  lines, and where they are drawn each named line gets a halo in the surface colour (a 4 px canvas shadow), so it is never lost in the grey.
   The quiet levels (Verbose, Debug, Information) are pale fills with a 1 px outline in their own neutral (3:1 on the surface it borders,
   never louder than Warning), as Grafana's bars with a fill opacity and a line width; the problem levels are solid. Other and the quiet
   outline are separate tokens. Common practice is a grey Other ordered last (Kibana Lens colours the grouped remainder grey) without a
