@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `pd-chart`: a theme switch re-themes the live chart instead of creating it again
+- `pd-chart` keeps one ECharts instance for its life: an appearance change (`data-theme`, `data-accent`, `data-contrast`,
+  `data-motion`, `data-density`) reads the tokens once and the instance takes the new option without drawing (`lazyUpdate`), then
+  the new theme with ECharts 6's `setTheme`, which draws once. Before, every chart was disposed and created again (a new canvas and
+  context, the first-draw animation again) in one task, and the gallery's WebKit run on the Linux runner blocked for more than 4.8 s.
+- `PdChartInstance` gains `setTheme(theme)` (every ECharts 6 instance has it); the test kit's `FakeChart` records it in `themes`.
+- The gallery's own demo chart re-themes the same way. Measured: docs/benchmarks.md, "Chart theme switch".
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;

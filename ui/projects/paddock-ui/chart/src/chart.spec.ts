@@ -143,15 +143,22 @@ describe('pd-chart', () => {
     expect(f.componentInstance.clicks).toEqual([{ name: 'B' }]);
   });
 
-  it('is created again with new colours when the theme changes, and the option follows', async () => {
+  it('takes the new colours on the same instance when the theme changes, and the option follows', async () => {
     const { f, fake } = await setup();
+    const reads = vi.spyOn(window, 'getComputedStyle');
     document.documentElement.setAttribute('data-motion', 'reduce');
     await new Promise((r) => setTimeout(r, 0));
     await settle(f);
-    expect(fake.instances.length).toBeGreaterThan(1);
-    expect(fake.instances[0]!.disposed).toBe(true);
-    const latest = fake.instances.at(-1)!;
-    expect((latest.lastOption as LooseOption)['animation']).toBe(false);
+    // One instance for the chart's life: a switch re-themes it (ECharts' setTheme), never disposes and creates it again (the
+    // gallery's WebKit run spent seconds re-creating every chart on a theme switch).
+    expect(fake.instances).toHaveLength(1);
+    const chart = fake.instances[0]!;
+    expect(chart.disposed).toBe(false);
+    expect(chart.themes).toHaveLength(1);
+    expect((chart.lastOption as LooseOption)['animation']).toBe(false);
+    // The tokens are read once per switch (one computed style), not once per series or element.
+    expect(reads).toHaveBeenCalledTimes(1);
+    reads.mockRestore();
   });
 
   it('resizes with its box and disposes with the component', async () => {
