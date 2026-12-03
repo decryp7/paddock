@@ -545,6 +545,8 @@ const APPS: AppSurfaces[] = [
         { a: '--lvl-warn', b: '--hist-info' },
         { a: '--hist-info', b: '--lvl-debug' },
         { a: '--lvl-debug', b: '--lvl-verbose' },
+        { a: '--s1', b: '--s-other' },
+        { a: '--s2', b: '--s-other' },
         { a: '--s3', b: '--s-other' },
         { a: '--s4', b: '--s-other' },
       ],
