@@ -4,6 +4,7 @@ import { formatDate } from '../../shared/format';
 import { ISSUE_KIND_LABEL } from '../../shared/labels';
 import type { Tone } from '../../shared/labels';
 import type { ThemeTokens } from '../../shared/tokens';
+import { BAR } from '../../shared/chart-marks';
 
 /** The engine's word for a rating. */
 export const STABILITY_LABEL: Record<Stability, string> = {
@@ -101,9 +102,10 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
   const last = daily.length - 1;
   return {
     animation: false,
-    grid: { left: 36, right: 8, top: 8, bottom: 22 },
+    grid: { left: 36, right: 8, top: 8, bottom: 22, containLabel: true },
     tooltip: {
       trigger: 'axis',
+      confine: true,
       axisPointer: { type: 'shadow' },
       backgroundColor: t.overlay,
       borderColor: t.border,
@@ -131,6 +133,7 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
     },
     series: [
       {
+        ...BAR,
         type: 'bar',
         barMaxWidth: 18,
         data: daily.map((d, i) => ({

@@ -2,6 +2,7 @@ import type { EChartsCoreOption } from 'echarts/core';
 import type { RecorderSample } from '../../core/api.types';
 import { formatBytes } from '../../shared/format';
 import type { ThemeTokens } from '../../shared/tokens';
+import { LINE } from '../../shared/chart-marks';
 
 const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
 const GIB = 1024 ** 3;
@@ -135,8 +136,9 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
   const labelEvery = Math.max(1, Math.round(n / 10));
 
   const top = (k: number) => PANEL_TOP + k * (TITLE_H + PLOT_H + GAP);
-  const grids = [0, 1, 2, 3].map((k) => ({ left: 52, right: 16, top: top(k) + TITLE_H, height: PLOT_H }));
-  grids.push({ left: 52, right: 16, top: top(4) + TITLE_H, height: HEAT_H });
+  // The insets are an outer box around the axis labels (containLabel), as the paddock theme used to set for every grid.
+  const grids = [0, 1, 2, 3].map((k) => ({ left: 52, right: 16, top: top(k) + TITLE_H, height: PLOT_H, containLabel: true }));
+  grids.push({ left: 52, right: 16, top: top(4) + TITLE_H, height: HEAT_H, containLabel: true });
 
   const axisText = { color: t.text3, fontFamily: FONT, fontSize: 11 };
   const xAxis = grids.map((_, g) => ({
@@ -188,6 +190,7 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
     z: 1,
   });
   const line = (name: string, g: number, data: number[], color: string, opts: { dashed?: boolean; area?: boolean } = {}) => ({
+    ...LINE,
     type: 'line' as const,
     name,
     xAxisIndex: g,
@@ -246,7 +249,8 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
         progressive: 0,
         emphasis: { disabled: true },
         itemStyle: { borderWidth: 0 },
-        markLine: { silent: true, symbol: 'none', animation: false, label: { show: false }, lineStyle: { color: t.accent, width: 1.5 }, data: [{ xAxis: Math.min(moment, n - 1) }] },
+        // The same solid moment line as the four panels above (the paddock theme used to dash this one).
+        markLine: { silent: true, symbol: 'none', animation: false, label: { show: false }, lineStyle: { color: t.accent, width: 1.5, type: 'solid' as const }, data: [{ xAxis: Math.min(moment, n - 1) }] },
       },
     ],
   };
