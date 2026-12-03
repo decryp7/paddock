@@ -1,4 +1,4 @@
-import { outcomeItemStyle } from '@decryp7/paddock-ui/chart';
+import { durationAxisInterval, outcomeItemStyle, type PdOutcomeColors } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { JobDay } from '../../core/api.types';
 import type { ChartTokens } from '../../core/theme.service';
@@ -95,6 +95,20 @@ function base(t: ChartTokens): EChartsCoreOption {
 }
 
 /** A value axis. `interval` fixes the tick step (a chart with a fixed maximum uses a quarter of it, so the last tick is not squeezed against the one before it). */
+/** The colours the shared outcome encoding needs, from Pitcrew's chart tokens. */
+export function outcomeColors(t: ChartTokens): PdOutcomeColors {
+  return { neutralBar: t.neutralBar, neutralBarAlt: t.neutralBarAlt, danger: t.danger, surface1: t.surface };
+}
+
+/** The largest value of a duration chart, to pick whole-minute ticks. */
+const maxOf = (values: (number | null)[]): number => values.reduce<number>((m, v) => Math.max(m, v ?? 0), 0);
+
+/** A duration axis from zero on whole-minute ticks (`durationAxisInterval`); the maximum is the next tick, so no label squeezes in above the last one. */
+function durationAxis(t: ChartTokens, maxMs: number): EChartsCoreOption {
+  const interval = durationAxisInterval(maxMs);
+  return { ...valueAxis(t, (v) => formatAxisDuration(v), interval), min: 0, max: Math.max(1, Math.ceil(maxMs / interval)) * interval };
+}
+
 function valueAxis(t: ChartTokens, format: (v: number) => string, interval?: number): EChartsCoreOption {
   return {
     type: 'value',
@@ -146,17 +160,19 @@ const OUTCOMES = [
 
 /**
  * Jobs per day stacked by outcome, with the shared outcome encoding (`outcomeItemStyle`): succeeded the neutral bar colour, failed the
- * danger colour hatched, cancelled the neutral dotted; a status never takes a palette slot and is never a green next to a red. The
- * legend and the tooltip name every outcome ("Outcome unknown" too, in the faint colour).
+ * danger colour hatched, cancelled the second neutral, unknown hollow; a status never takes a palette slot and is never a green next to
+ * a red. The legend swatches show the same keys and the tooltip names every outcome.
  */
 export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boolean, hourly = false): EChartsCoreOption {
+  const c = outcomeColors(t);
   const styles = {
-    success: outcomeItemStyle('succeeded', t),
-    failure: outcomeItemStyle('failed', t),
-    cancelled: outcomeItemStyle('cancelled', t),
-    unknown: { color: t.faint },
-  } satisfies Record<(typeof OUTCOMES)[number]['key'], { color: string; decal?: object }>;
-  const colors: Record<(typeof OUTCOMES)[number]['key'], string> = { success: styles.success.color, failure: styles.failure.color, cancelled: styles.cancelled.color, unknown: styles.unknown.color };
+    success: outcomeItemStyle('succeeded', c),
+    failure: outcomeItemStyle('failed', c),
+    cancelled: outcomeItemStyle('cancelled', c),
+    unknown: outcomeItemStyle('unknown', c),
+  } satisfies Record<(typeof OUTCOMES)[number]['key'], object>;
+  // The tooltip swatch is a plain colour: the hollow "unknown" shows its outline colour.
+  const colors: Record<(typeof OUTCOMES)[number]['key'], string> = { success: c.neutralBar, failure: c.danger, cancelled: c.neutralBarAlt, unknown: c.neutralBar };
   const present = OUTCOMES.filter((o) => days.some((d) => d[o.key] > 0));
   const shown = present.length > 0 ? present : OUTCOMES.slice(0, 1);
   const top = days.map((d) => {
@@ -191,7 +207,7 @@ export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boole
       type: 'bar',
       stack: 'jobs',
       barMaxWidth: 24,
-      itemStyle: { ...styles[s.key], borderColor: t.surface, borderWidth: 1 },
+      itemStyle: { borderColor: t.surface, borderWidth: 1, ...styles[s.key] },
       emphasis: { focus: 'series' },
       data: days.map((d, di) => ({ value: d[s.key], itemStyle: top[di] === si ? { borderRadius: [4, 4, 0, 0] } : undefined })),
     })),
@@ -214,7 +230,7 @@ export function durationOption(series: TimeSeries[], t: ChartTokens, hours: numb
         ),
     },
     xAxis: timeAxis(t, hours),
-    yAxis: valueAxis(t, (v) => formatAxisDuration(v)),
+    yAxis: durationAxis(t, maxOf(series.flatMap((x) => x.points.map((p) => p[1])))),
     dataZoom: [{ type: 'inside', throttle: 50 }],
     series: series.map((s, i) => ({
       name: s.name,
@@ -244,7 +260,7 @@ export function queueOption(days: JobDay[], t: ChartTokens): EChartsCoreOption {
       },
     },
     xAxis: timeAxis(t, days.length * 24),
-    yAxis: valueAxis(t, (v) => formatAxisDuration(v)),
+    yAxis: durationAxis(t, maxOf(days.map((d) => d.avgQueuedMs))),
     series: [
       {
         name: 'Queue wait',

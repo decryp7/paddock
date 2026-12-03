@@ -12,7 +12,8 @@ const t: ChartTokens = {
   grid: '#eee',
   axis: '#ddd',
   series: ['#0000ff', '#ff8800', '#00aa00', '#aaaa00', '#aa00aa', '#00aaaa', '#880000', '#888888'],
-  neutralBar: '#868f9d',
+  neutralBar: '#7a8391',
+  neutralBarAlt: '#5a6270',
   muted: '#999',
   faint: '#ccc',
   success: '#0a0',
@@ -205,8 +206,14 @@ describe('loadOption', () => {
   });
 });
 
+const lum = (hex: string): number => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const gap = (a: string, b: string): number => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+
 describe('outcome series never take a palette slot, and never a green next to a red', () => {
-  it('hatches Failed in the danger colour, keeps Succeeded the plain neutral bar and dots Cancelled, with the words in the legend', () => {
+  it('hatches Failed, keeps Succeeded the plain neutral bar, gives Cancelled the second neutral and Unknown a hollow outline', () => {
     const o = jobsPerDayOption([day(1, { success: 5, failure: 2, cancelled: 1, unknown: 1 })], t, false) as Opt;
     const byName = new Map<string, Opt>(o.series.map((x: Opt) => [x.name, x.itemStyle]));
     expect([...byName.keys()]).toEqual(['Succeeded', 'Failed', 'Cancelled', 'Outcome unknown']);
@@ -215,10 +222,18 @@ describe('outcome series never take a palette slot, and never a green next to a 
     expect(byName.get('Succeeded').color).toBe(t.neutralBar);
     expect(byName.get('Succeeded').decal).toBeUndefined();
     expect(byName.get('Succeeded').color).not.toBe(t.success);
-    expect(byName.get('Cancelled').color).toBe(t.neutralBar);
-    expect(byName.get('Cancelled').decal).toBeDefined();
-    expect(byName.get('Cancelled').decal).not.toEqual(byName.get('Failed').decal);
-    for (const { color } of byName.values()) expect(t.series).not.toContain(color);
+    expect(byName.get('Cancelled').color).toBe(t.neutralBarAlt);
+    expect(byName.get('Cancelled').decal).toBeUndefined();
+    expect(byName.get('Outcome unknown').color).toBe(t.surface);
+    expect(byName.get('Outcome unknown').borderColor).toBe(t.neutralBar);
+    for (const name of ['Succeeded', 'Failed', 'Cancelled']) expect(t.series).not.toContain(byName.get(name).color);
+  });
+
+  it('draws Cancelled and Succeeded in colours a measured 1.3:1 apart, so a 3 px segment and the legend swatch differ', () => {
+    const o = jobsPerDayOption([day(1, { success: 5, cancelled: 1 })], t, false) as Opt;
+    const [ok, cancelled] = [o.series[0].itemStyle.color as string, o.series[1].itemStyle.color as string];
+    expect(cancelled).not.toBe(ok);
+    expect(gap(ok, cancelled)).toBeGreaterThanOrEqual(1.3);
   });
 
   it('names "Outcome unknown" in the tooltip when it occurs', () => {
@@ -233,5 +248,16 @@ describe('loadOption axis', () => {
     expect(o.yAxis.max).toBe(100);
     expect(o.yAxis.interval).toBe(25);
     expect((loadOption([], (v) => `${v}`, undefined, t, 24) as Opt).yAxis.interval).toBeUndefined();
+  });
+});
+
+describe('duration axes', () => {
+  it('tick on whole minutes: 10 min steps for a 33 min maximum, not 500 s steps', () => {
+    const o = durationOption([{ name: 'a', points: [[1, 33 * 60_000 + 20_000]] }], t, 24) as Opt;
+    expect(o.yAxis.interval).toBe(10 * 60_000);
+    expect(o.yAxis.max).toBe(40 * 60_000);
+    const q = queueOption([day(1, { avgQueuedMs: 100_000 })], t) as Opt;
+    expect(q.yAxis.interval).toBe(30_000);
+    expect(q.yAxis.max).toBe(120_000);
   });
 });

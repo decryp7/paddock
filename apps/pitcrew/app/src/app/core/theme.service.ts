@@ -24,6 +24,8 @@ export interface ChartTokens {
   /** The shared status colours (`--pd-success`, `--pd-info`, `--pd-warning`, `--pd-danger`): a series that stands for a status takes these, never a palette slot. */
   /** The shared neutral bar colour (`--pd-chart-neutral-bar`): a succeeded or cancelled bar. */
   neutralBar: string;
+  /** A second neutral (`--pd-chart-neutral-bar-alt`), a cancelled series beside a succeeded one. */
+  neutralBarAlt: string;
   success: string;
   info: string;
   warning: string;
@@ -88,6 +90,7 @@ export class ThemeService {
       muted: v('--chart-muted', dark ? '#5a5e69' : '#b9bcc5'),
       faint: v('--chart-faint', dark ? '#3a3d46' : '#dcdee3'),
       neutralBar: v('--pd-chart-neutral-bar', ''),
+      neutralBarAlt: v('--pd-chart-neutral-bar-alt', ''),
       success: v('--pd-success', ''),
       info: v('--pd-info', ''),
       warning: v('--pd-warning', ''),

@@ -3,7 +3,7 @@ import { repoDaysOption } from './repo-days-option';
 
 describe('repoDaysOption', () => {
   it('stacks succeeded under failed jobs per day without axes', () => {
-    const t = { muted: '#888', neutralBar: '#868f9d', danger: '#a00', series: ['#00f', '#f80', '#0a0', '#aa0', '#a0a', '#0aa', '#800', '#777'] } as ChartTokens;
+    const t = { muted: '#888', neutralBar: '#868f9d', neutralBarAlt: '#5a6270', surface: '#fff', danger: '#a00', series: ['#00f', '#f80', '#0a0', '#aa0', '#a0a', '#0aa', '#800', '#777'] } as ChartTokens;
     const o = repoDaysOption(
       [
         { start: 1, success: 4, failure: 1 },
