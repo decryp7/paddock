@@ -9,11 +9,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-/** The append-only log: new sections are added, earlier ones are not rewritten. Only its git attribute is read here (conformance C145 reads its text;
- * the planner's declared inputs, docs/repo-graph.toml, list it). */
-const APPEND_ONLY = ['docs/lessons.md'];
+/** The append-only logs: new sections are added, earlier ones are not rewritten (docs/benchmarks.md since user decision 232, 2026-12-03). Only the git
+ * attribute is read here (conformance C145 reads the lessons text; the planner's declared inputs, docs/repo-graph.toml, list them). */
+const APPEND_ONLY = ['docs/lessons.md', 'docs/benchmarks.md'];
 /** Edited in place (a corrected results block): union would keep both versions silently. */
-const EDITED_IN_PLACE = ['docs/benchmarks.md', 'apps/dyno/docs/performance.md', 'docs/gates.toml'];
+const EDITED_IN_PLACE = ['apps/dyno/docs/performance.md', 'docs/gates.toml'];
 
 function git(cwd, ...args) {
   const r = spawnSync('git', args, {

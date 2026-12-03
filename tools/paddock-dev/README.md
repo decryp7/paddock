@@ -44,6 +44,8 @@ cleanup removes a locked one. Run it from any checkout of the repository (or pas
 - `worktree claim <path>` binds a locked worktree to the caller; refuses an unknown, unlocked or other-owned one.
   `reassign` (coordinator only) clears the entry and keeps the lock; `release` unlocks (the owner, or the coordinator);
   `drop` removes the caller's own worktree and refuses unpushed commits or uncommitted changes.
+- `worktree build-dir <workspace>` prints and records the build folder of the worktree you are in (removed by every drop);
+  `worktree clean --landed <train> --member <branch>...` is the landing step's drop of a landed train's locked worktrees (AGENTS.md).
 - `worktree list` (JSON: branch, lock note, claimed agent, lock age, merged, dirty, in use) and `worktree clean [--dry-run]`,
   which removes only worktrees that are unlocked, merged into `--base` (default `origin/main`), clean and with no process inside,
   with `git worktree remove` (never `rm`, never forced) and a branch delete that names the head it looked at. It does not remove

@@ -19,7 +19,7 @@
   ],
   "deny": [
     "cd crates",
-    "cargo deny check"
+    "cargo deny check ${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}\" ci deny-flags)}"
   ],
   "graph": {
     "smoke": {

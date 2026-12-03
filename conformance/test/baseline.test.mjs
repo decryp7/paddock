@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { openTree } from '../src/util/fs.mjs';
 import { baselineGrowth, enforceShrinkOnly, growthDigest, reconcile } from '../src/util/baseline.mjs';
 
 const gitWith = (base) => (args) => {
@@ -70,4 +75,38 @@ test('growth approval: the user\'s matching entry drops the additions; any other
   }
   // Without a check id nothing is read: the growth is returned as measured.
   assert.deepEqual(baselineGrowth({ ...opts(base, ['a', 'b']), register: gates('CX', 'user', 1, growthDigest(['b'])) }).added, ['b']);
+});
+
+const gitIn = (root, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: root, encoding: 'utf8' });
+const put = (root, files) => {
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), text);
+  }
+};
+
+test('the tree lists what git tracks; an ignored and an untracked file come only by filesOnDisk (decision 196)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'open-tree-'));
+  try {
+    put(root, { '.gitignore': '/ignored/\n', 't/a.txt': 'x', 'ignored/b.txt': 'x', 'u/c.txt': 'x' });
+    gitIn(root, 'init', '-q');
+    gitIn(root, 'add', '.gitignore', 't/a.txt');
+    const tree = openTree(root);
+    assert.deepEqual(tree.files(), ['.gitignore', 't/a.txt']);
+    assert.deepEqual(tree.filesOnDisk(), ['.gitignore', 'ignored/b.txt', 't/a.txt', 'u/c.txt']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a folder that is not a work tree lists what is on disk', () => {
+  const root = mkdtempSync(join(tmpdir(), 'open-tree-'));
+  try {
+    put(root, { 'a.txt': 'x', 'sub/b.txt': 'x' });
+    const tree = openTree(root);
+    assert.deepEqual(tree.files(), ['a.txt', 'sub/b.txt']);
+    assert.deepEqual(tree.filesOnDisk(), tree.files());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

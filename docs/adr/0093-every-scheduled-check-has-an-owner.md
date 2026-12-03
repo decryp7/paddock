@@ -71,6 +71,8 @@ scheduled runs yet; it is in the register from the start. With it there are 9 sc
 `debrief-bench`, `debrief-corpus`, `debrief-fuzz`, `debrief-mutants`, `debrief`, `dev-tool`, `nightly`,
 `service-smoke`); with this ADR's digest workflow, 10.
 
+*2026-12-02 (user decision 207): `service-smoke.yml` is deleted (it was disabled and cannot run safely); the register no longer lists it.*
+
 **The first `::error::` line is often not the error.** In job 34160 (`fuzz (shard 1)`, run 7861) the first lines
 containing `::error::` are script text echoed by the runner (line 220: `command -v rustup >/dev/null || { echo
 "::error::rustup is not installed ..."`; lines 245, 292, 317, 319, 810 the same shape). The real annotation is line 15084,
