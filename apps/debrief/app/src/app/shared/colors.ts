@@ -4,7 +4,14 @@ import { Level } from '../core/api.types';
 export const SERIES_VARS = ['var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)'];
 export const OTHER_VAR = 'var(--s-other)';
 
-/** The token of the surface charts are drawn on (`--bg-1`): the stripes of Other's hatch and the casings of named lines are this colour. */
+/**
+ * The token of the surface the stripes of Other's hatch and the halo of named lines are drawn in (`--bg-1`). It sets an ink, not the
+ * surfaces marks are measured on. Debrief draws its charts on bg-1 (the timeline histogram, the metrics cards, the flame graph) and on
+ * bg-2 (the timeline minimap, the process monitor's cards), measured 2026-12-03 in the calm theme, light and dark, by walking from every
+ * chart canvas and histogram SVG to the first ancestor with a background; the home tiles and the dashboard tiles set bg-2 in their
+ * styles. No chart sat on bg-0, bg-3, bg-hover, bg-active or bg-sel. The token test measures every mark on both (`--pd-surface-1`,
+ * `--pd-surface-2`), and the stripes against the fill they are drawn on, which holds on either surface.
+ */
 export const CHART_SURFACE_TOKEN = 'bg-1';
 
 /**
@@ -37,8 +44,25 @@ export const LEVEL_CODES: Record<Level, string> = {
   Fatal: 'FTL',
 };
 
-/** Chart fill per level: the quiet levels are pale so the problems (Warning, Error, Fatal) stand out. */
-export const HIST_VARS: Record<Level, string> = { ...LEVEL_VARS, Verbose: 'var(--hist-verbose)', Debug: 'var(--hist-debug)', Information: 'var(--hist-info)' };
+/**
+ * Chart fill per level: the quiet levels are pale so the problems (Warning, Error, Fatal) stand out, and neighbours in {@link LEVEL_STACK}
+ * differ in luminance, not only in hue (the problem levels by 1.5:1 or more).
+ */
+export const HIST_VARS: Record<Level, string> = {
+  Verbose: 'var(--hist-verbose)',
+  Debug: 'var(--hist-debug)',
+  Information: 'var(--hist-info)',
+  Warning: 'var(--hist-warn)',
+  Error: 'var(--hist-error)',
+  Fatal: 'var(--hist-fatal)',
+};
+
+/**
+ * The one stack order of every level chart (the timeline histogram, the metrics charts split by level, the home history), from the
+ * baseline: the quiet levels at the bottom and the problems on top, where the stack's outline is read. The token test measures every
+ * pair of neighbours in this order.
+ */
+export const LEVEL_STACK: readonly Level[] = ['Verbose', 'Debug', 'Information', 'Warning', 'Error', 'Fatal'];
 
 /** The outline of the quiet levels' bars (`--hist-quiet-edge`): its own token, apart from Other, so neither can make the other loud. */
 export const QUIET_EDGE_VAR = 'var(--hist-quiet-edge)';

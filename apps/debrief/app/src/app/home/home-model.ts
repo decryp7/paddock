@@ -8,7 +8,7 @@ import { HomeSummary, Level, LEVELS } from '../core/api.types';
 import { formatDateTime, formatNumber, TimeZoneMode } from '../core/format';
 import type { Breadcrumb } from '../core/activity/types';
 import type { ChartTokens } from '../metrics/chart-theme';
-import { levelOutline } from '../shared/colors';
+import { LEVEL_STACK, levelOutline } from '../shared/colors';
 import { outcomeCount } from '@decryp7/paddock-ui/chart';
 
 /** The history buckets Home asks for. */
@@ -56,8 +56,8 @@ function markerSymbol(kind: string): string {
   return 'circle';
 }
 
-/** Levels in the history chart's stack, from the baseline: the most severe at the bottom, never hidden by info. */
-const STACK: readonly Level[] = ['Fatal', 'Error', 'Warning', 'Information', 'Debug', 'Verbose'];
+/** Levels in the history chart's stack, from the baseline: the one order of every level chart. */
+const STACK: readonly Level[] = LEVEL_STACK;
 
 export interface HistoryLabels {
   level: (level: Level) => string;

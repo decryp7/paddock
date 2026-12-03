@@ -1,17 +1,17 @@
 /**
  * The events-per-bucket histogram above the lanes, as SVG paths (pure). One path per level, bars stacked from the
- * baseline with the most severe first, so errors sit on the axis and are never hidden behind a tall info bar; a
- * bucket's error and warning segments keep a minimum height when present, so a single error still shows.
+ * baseline in the one level order (`LEVEL_STACK`: the quiet levels at the bottom, the problems on top); a bucket's
+ * error and warning segments keep a minimum height when present, so a single error still shows on the top of its bar.
  */
 import { Level, LEVELS } from '../core/api.types';
-import { HIST_VARS, OUTLINED_LEVELS } from '../shared/colors';
+import { HIST_VARS, LEVEL_STACK, OUTLINED_LEVELS } from '../shared/colors';
 
 /** Height of the drawing space in viewBox units; CSS scales it to `--hist-h`. */
 export const HIST_VB = 100;
 /** Kept free above the busiest bucket (viewBox units). */
 const TOP_PAD = 4;
-/** Stack order from the baseline. */
-export const HIST_STACK: readonly Level[] = ['Fatal', 'Error', 'Warning', 'Information', 'Debug', 'Verbose'];
+/** Stack order from the baseline: the one order of every level chart ({@link LEVEL_STACK}). */
+export const HIST_STACK: readonly Level[] = LEVEL_STACK;
 /** Smallest segment drawn for a level that is present in a bucket (viewBox units). */
 const MIN_SEGMENT: Partial<Record<Level, number>> = { Fatal: 3, Error: 3, Warning: 2 };
 /** Bar width as a share of the bucket; the rest is the gap between bars. */
@@ -41,6 +41,31 @@ export interface Histogram {
   max: number;
 }
 
+/**
+ * The heights of one bucket's segments (view-box units): each level's share of the scale, and at least its minimum when present (a
+ * single error still shows). Where the minimums would push the stack over the top, the levels without one give way, so the problems on
+ * top of the stack always keep theirs.
+ */
+function segmentHeights(bucket: readonly number[], scale: number): Map<Level, number> {
+  const out = new Map<Level, number>();
+  let fixed = 0;
+  let free = 0;
+  for (const level of HIST_STACK) {
+    const count = bucket[LEVELS.indexOf(level)] ?? 0;
+    if (count <= 0) continue;
+    const h = Math.max(count * scale, MIN_SEGMENT[level] ?? 0);
+    out.set(level, h);
+    if (MIN_SEGMENT[level] !== undefined) fixed += h;
+    else free += h;
+  }
+  const room = HIST_VB - fixed;
+  if (free > room && free > 0) {
+    const shrink = Math.max(0, room) / free;
+    for (const [level, h] of out) if (MIN_SEGMENT[level] === undefined) out.set(level, h * shrink);
+  }
+  return out;
+}
+
 /** A filled rectangle of whole pixels, as a path. */
 const rect = (x: number, y: number, w: number, h: number): string => (w > 0 && h > 0 ? `M${x} ${y}h${w}v${h}h${-w}z` : '');
 
@@ -66,10 +91,10 @@ export function histogramPaths(buckets: readonly (readonly number[])[], plotPx =
   /** The pixel row of the previous bucket's top of each level, while its step line runs on (null: the run ended). */
   const last = new Map<Level, number | null>();
   buckets.forEach((b, x) => {
+    const heights = segmentHeights(b, scale);
     let y = HIST_VB;
     for (const level of HIST_STACK) {
-      const count = b[LEVELS.indexOf(level)] ?? 0;
-      const h = count <= 0 ? 0 : Math.min(y, Math.max(count * scale, MIN_SEGMENT[level] ?? 0));
+      const h = Math.min(y, heights.get(level) ?? 0);
       if (h <= 0) {
         last.set(level, null);
         continue;

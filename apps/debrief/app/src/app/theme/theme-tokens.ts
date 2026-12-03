@@ -108,6 +108,13 @@ export const COLOR_TOKENS = [
   'hist-verbose',
   /** The 1 px outline (or stack-top line) the quiet levels' bars carry: a recessive neutral, 3:1 on the chart surfaces and no louder than Warning. */
   'hist-quiet-edge',
+  /**
+   * Chart fills of the problem levels: the level colours stepped in lightness so that neighbours in the stack (Information, Warning,
+   * Error, Fatal) differ by 1.5:1 or more in luminance, which every colour vision keeps (the list keeps the lvl-* colours).
+   */
+  'hist-warn',
+  'hist-error',
+  'hist-fatal',
   'ring',
   'brush-fill',
   'brush-edge',

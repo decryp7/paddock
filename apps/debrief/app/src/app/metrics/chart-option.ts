@@ -1,7 +1,7 @@
 import type { EChartsCoreOption } from 'echarts/core';
-import { ChartData, ChartDef, ChartSeries, Level, LEVELS } from '../core/api.types';
+import { ChartData, ChartDef, ChartSeries, Level } from '../core/api.types';
 import { formatDateTime, formatNumber } from '../core/format';
-import { levelOutline, otherDecal } from '../shared/colors';
+import { LEVEL_STACK, levelOutline, otherDecal } from '../shared/colors';
 import { ChartTokens } from './chart-theme';
 
 // The pure part of a chart: its ECharts option from the engine's data. Kept apart from the `ChartCard` component so that
@@ -48,7 +48,7 @@ interface Prepared {
 function prepare(def: ChartDef, series: ChartSeries[], t: ChartTokens): Prepared[] {
   const byLevel = def.splitBy.length === 1 && def.splitBy[0] === '@level';
   if (byLevel) {
-    return LEVELS.map((l) => series.find((s) => s.key === l))
+    return LEVEL_STACK.map((l) => series.find((s) => s.key === l))
       .filter((s): s is ChartSeries => !!s)
       .map((s) => ({ name: s.key, color: t.levels[s.key] ?? t.other, points: s.points, other: false, level: s.key as Level }));
   }

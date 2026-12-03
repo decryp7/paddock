@@ -4,7 +4,7 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `FAILED_DECAL`, `failedDecal`)
+### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `PD_OUTCOMES`, `FAILED_DECAL`, `failedDecal`)
 - `@decryp7/paddock-ui/chart` exports `outcomeItemStyle('succeeded' | 'failed' | 'cancelled' | 'unknown', colours)` and `FAILED_DECAL`
   (moved from Spotter's chart options; Spotter and Pitcrew use them). Succeeded is the neutral bar colour, failed the danger colour with
   a hatch of stripes in the surface colour (`failedDecal(surface)`; the stripes are 3:1 from the danger fill by construction, where a
