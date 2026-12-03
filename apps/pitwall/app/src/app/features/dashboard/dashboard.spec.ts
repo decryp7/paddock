@@ -120,6 +120,14 @@ describe('Dashboard', () => {
     expect(FakeChart.all.every((c) => c.themes.length >= 1)).toBe(true);
   });
 
+  it('gives each chart its own accessible name, never empty or generic (WCAG 2.2 AA, 1.1.1)', async () => {
+    const { el } = await mount();
+    const names = Array.from(el.querySelectorAll('pd-chart [role=img]')).map((n) => n.getAttribute('aria-label') ?? '');
+    expect(names).toHaveLength(6);
+    expect(names.every((n) => n.trim() !== '' && n !== 'Chart')).toBe(true);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
   it('loads the 1 h history on init and draws the memory, throughput, latency and request charts', async () => {
     const { el, backend } = await mount();
     expect(el.querySelectorAll('pd-chart').length).toBe(6);
