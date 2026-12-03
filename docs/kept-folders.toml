@@ -235,13 +235,13 @@ sites = []
 
 [[entry]]
 id = "script-build-outputs"
-path = "apps/<app>/src-tauri/target, <repo>/target (scripts/demo/*.sh, tools/bootstrap.sh); /target inside a container (scripts/shell-demo/build-linux-arm64.sh)"
-shared_by = "the one checkout the script runs in; the container's own folder"
-key = "the checkout (the default is inside it) or the caller's CARGO_TARGET_DIR; a container dies with its run"
+path = "apps/<app>/src-tauri/target, <repo>/target (scripts/demo/*.sh, tools/bootstrap.sh)"
+shared_by = "the one checkout the script runs in"
+key = "the checkout (the default is inside it) or the caller's CARGO_TARGET_DIR"
 lock = "cargo's own lock; one script run at a time per checkout"
 owner = "the script"
 cap = "one build's outputs"
-eviction = "removed with the worktree; the container is removed by the script's trap"
+eviction = "removed with the worktree"
 sites = ["scripts/setup-dev.sh"]
 
 # Files that match a marker without creating a kept folder of their own: the resolvers, the readers and the helpers.

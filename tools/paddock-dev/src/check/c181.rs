@@ -20,6 +20,12 @@
 //! ever costs a missed site. A probe that a test *means* to read once (a control that a lock really is held by a live holder) goes
 //! through `await_held` too: a held reading needs no settling, but the one form keeps the check and the reader simple.
 //!
+//! Also a read in the statement right after a `drop(x)` of a lock guard (the shape of the three sites the first version missed,
+//! 2026-12-03): `x` is a lock guard when the same `fn` calls `x.try_lock*()` or `x.lock*()`, or binds it from a call named
+//! `plant_*`, `claim*`, `acquire*` or `try_lock*`; the read is a call named `poll`, `try_hit` or `evict` (an acquirer's poll, a cache's
+//! single `try_lock`) anywhere in the next statement, an assert or not, and not inside `await_*`. Each is one finding at the read.
+//! A product call is correct to read once; only the test that judges it right after the release is the site.
+//!
 //! **Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree**, recorded here and in
 //! docs/gates.toml (`[[report_only]]` C181). Lists only shrink (ER-46): no baseline file. Rust host only: born in Rust.
 
@@ -39,8 +45,14 @@ const READS: [&str; 5] = ["is_held", "is_held_now", "is_held_settled", "is_locke
 /// Methods that turn a take into a probe when they end a chain that started with `try_lock*`.
 const VERDICTS: [&str; 6] = ["is_err", "is_ok", "is_some", "is_none", "unwrap_err", "expect_err"];
 
+/// Calls that read a lock once through their own `try_lock`: a settled state is the caller's to wait for.
+const SINGLE_TRY: [&str; 3] = ["poll", "try_hit", "evict"];
+
+/// Call names that bind a lock guard in a `let`.
+const GUARD_MAKERS: [&str; 4] = ["plant_", "claim", "acquire", "try_lock"];
+
 /// Words a file must hold to be parsed at all.
-const WORDS: [&str; 4] = ["is_held", "is_locked", "is_free", "try_lock"];
+const WORDS: [&str; 5] = ["is_held", "is_locked", "is_free", "try_lock", "drop("];
 
 const FIX: &str = "Read the lock through the shared wait: `paddock_testkit::lock::await_free(\"<what>\", || <probe reads held>)` after a release, drop or exit, `await_held` for a holder; a just-released lock can read held for a moment (lessons.md, \"A just-released lock can look held\").";
 
@@ -156,10 +168,123 @@ impl<'ast> Visit<'ast> for Reads<'_> {
     }
 }
 
+/// The names in one `fn` that hold a lock guard.
+#[derive(Default)]
+struct GuardNames(std::collections::HashSet<String>);
+
+fn ident_of(e: &syn::Expr) -> Option<String> {
+    match e {
+        syn::Expr::Path(p) => p.path.get_ident().map(|i| i.to_string()),
+        syn::Expr::Paren(p) => ident_of(&p.expr),
+        _ => None,
+    }
+}
+
+/// Whether `e` holds a call whose name starts with one of [`GUARD_MAKERS`].
+fn makes_guard(e: &syn::Expr) -> bool {
+    struct F(bool);
+    impl<'ast> Visit<'ast> for F {
+        fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+            let n = m.method.to_string();
+            self.0 |= GUARD_MAKERS.iter().any(|g| n.starts_with(g));
+            syn::visit::visit_expr_method_call(self, m);
+        }
+        fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+            if let Some(n) = last_name(&c.func) {
+                self.0 |= GUARD_MAKERS.iter().any(|g| n.starts_with(g));
+            }
+            syn::visit::visit_expr_call(self, c);
+        }
+    }
+    let mut f = F(false);
+    f.visit_expr(e);
+    f.0
+}
+
+impl<'ast> Visit<'ast> for GuardNames {
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        let n = m.method.to_string();
+        if (n.starts_with("try_lock") || n.starts_with("lock"))
+            && let Some(x) = ident_of(&m.receiver)
+        {
+            self.0.insert(x);
+        }
+        syn::visit::visit_expr_method_call(self, m);
+    }
+
+    fn visit_local(&mut self, l: &'ast syn::Local) {
+        if let (syn::Pat::Ident(p), Some(init)) = (&l.pat, &l.init)
+            && makes_guard(&init.expr)
+        {
+            self.0.insert(p.ident.to_string());
+        }
+        syn::visit::visit_local(self, l);
+    }
+}
+
+fn guard_names(b: &syn::Block) -> std::collections::HashSet<String> {
+    let mut g = GuardNames::default();
+    g.visit_block(b);
+    g.0
+}
+
+/// The one-look reads ([`SINGLE_TRY`]) in a statement, not those given to an `await_*` helper.
+struct Singles<'a> {
+    function: &'a str,
+    guard: &'a str,
+    out: &'a mut Vec<Site>,
+}
+
+impl<'ast> Visit<'ast> for Singles<'_> {
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if last_name(&c.func).is_some_and(|n| n.starts_with("await_")) {
+            return;
+        }
+        syn::visit::visit_expr_call(self, c);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        let name = m.method.to_string();
+        if name.starts_with("await_") {
+            return;
+        }
+        if SINGLE_TRY.contains(&name.as_str()) {
+            self.out.push(Site {
+                line: m.method.span().start().line,
+                function: self.function.to_string(),
+                read: format!("drop({}) then {name}()", self.guard),
+            });
+        }
+        syn::visit::visit_expr_method_call(self, m);
+    }
+
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        let n = m.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
+        if let Some(k) = Walk::checked_args(&n)
+            && let Ok(args) = m.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)
+        {
+            for e in args.iter().take(k) {
+                self.visit_expr(e);
+            }
+        }
+    }
+}
+
+/// The guard `x` of a statement that is `drop(x);`, when `x` is in `guards`.
+fn dropped_guard<'a>(s: &syn::Stmt, guards: &'a std::collections::HashSet<String>) -> Option<&'a str> {
+    let syn::Stmt::Expr(syn::Expr::Call(c), _) = s else { return None };
+    if last_name(&c.func).as_deref() != Some("drop") || c.args.len() != 1 {
+        return None;
+    }
+    let x = ident_of(c.args.first()?)?;
+    guards.get(&x).map(String::as_str)
+}
+
 /// The walk over one file: it reads the asserts of test code.
 struct Walk {
     in_test: bool,
     functions: Vec<String>,
+    guards: Vec<std::collections::HashSet<String>>,
     sites: Vec<Site>,
 }
 
@@ -190,14 +315,37 @@ impl<'ast> Visit<'ast> for Walk {
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         self.functions.push(f.sig.ident.to_string());
+        self.guards.push(guard_names(&f.block));
         syn::visit::visit_item_fn(self, f);
+        self.guards.pop();
         self.functions.pop();
+    }
+
+    fn visit_block(&mut self, b: &'ast syn::Block) {
+        if self.in_test
+            && let Some(guards) = self.guards.last()
+        {
+            let function = self.functions.last().cloned().unwrap_or_default();
+            for pair in b.stmts.windows(2) {
+                if let Some(g) = dropped_guard(&pair[0], guards) {
+                    Singles {
+                        function: &function,
+                        guard: g,
+                        out: &mut self.sites,
+                    }
+                    .visit_stmt(&pair[1]);
+                }
+            }
+        }
+        syn::visit::visit_block(self, b);
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         let test = is_test_attr(&f.attrs);
         self.functions.push(f.sig.ident.to_string());
+        self.guards.push(guard_names(&f.block));
         self.with_test(test, |w| syn::visit::visit_impl_item_fn(w, f));
+        self.guards.pop();
         self.functions.pop();
     }
 
@@ -235,6 +383,7 @@ pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
     let mut w = Walk {
         in_test: test_file,
         functions: Vec::new(),
+        guards: Vec::new(),
         sites: Vec::new(),
     };
     w.visit_file(&file);
@@ -293,10 +442,20 @@ impl Check for C181 {
                     "crates/b/src/lib.rs",
                     "pub fn real() {\n    assert!(is_held(&p));\n}\n#[cfg(test)]\nmod t {\n    #[test]\n    fn b() {\n        assert!(is_held(&p));\n    }\n}\n",
                 ),
+                // Red: a read right after the drop of a lock guard: an acquirer's poll (5) and a cache's single try_lock call (9).
+                (
+                    "crates/d/tests/it/drops.rs",
+                    "#[test]\nfn d() {\n    let holder = rig.plant_holder(\"x\");\n    drop(holder);\n    assert_eq!(acq.poll(), Poll::Held);\n    let builder = f();\n    builder.try_lock().unwrap();\n    drop(builder);\n    assert!(c.try_hit(k).unwrap());\n}\n",
+                ),
                 // Green: the helper, a read bound to a name, production code and a message that names a read.
                 (
                     "crates/c/tests/it/ok.rs",
                     "#[test]\nfn c() {\n    paddock_testkit::lock::await_free(\"free\", || is_held(&p));\n    await_held(\"held\", || l.try_lock().is_err());\n    let held = is_held(&p);\n    assert!(done, \"{}\", is_held(&p));\n    assert!(evidence.is_held());\n}\n",
+                ),
+                // Green: the read after a drop goes through the helper, and a drop of a value that is no lock guard.
+                (
+                    "crates/e/tests/it/settled.rs",
+                    "#[test]\nfn e() {\n    let holder = rig.plant_holder(\"x\");\n    drop(holder);\n    await_free(\"free\", || acq.poll() == Poll::Held);\n    let tmp = make();\n    drop(tmp);\n    assert_eq!(acq.poll(), 1);\n}\n",
                 ),
             ],
             expect: vec![
@@ -305,6 +464,8 @@ impl Check for C181 {
                 ("crates/a/tests/it/locks.rs", 5),
                 ("crates/a/tests/it/locks.rs", 6),
                 ("crates/b/src/lib.rs", 8),
+                ("crates/d/tests/it/drops.rs", 5),
+                ("crates/d/tests/it/drops.rs", 9),
             ],
         }
     }
@@ -322,7 +483,7 @@ impl Check for C181 {
                     f,
                     s.line,
                     format!(
-                        "`{}` asserts on one direct lock-state read (`{}`): a just-released lock can read held for a moment",
+                        "`{}` reads a lock's state in one look (`{}`): a just-released lock can read held for a moment",
                         s.function, s.read
                     ),
                     FIX,
@@ -396,5 +557,36 @@ mod tests {
     #[test]
     fn a_file_that_does_not_parse_has_no_sites() {
         assert!(lines("fn t( { assert!(is_held(", true).is_empty());
+    }
+
+    #[test]
+    fn a_poll_asserted_right_after_a_lock_guard_is_dropped_is_a_site() {
+        let t = "fn t() {\n    let holder = rig.plant_holder(\"x\");\n    drop(holder);\n    assert_eq!(acq.poll(), Poll::Held, \"free\");\n}\n";
+        assert_eq!(lines(t, true), vec![(4, "drop(holder) then poll()".to_string())]);
+    }
+
+    #[test]
+    fn a_single_try_lock_cache_call_right_after_a_drop_is_a_site_asserted_or_not() {
+        let t = "fn t() {\n    let builder = open();\n    builder.try_lock().unwrap();\n    drop(builder);\n    assert!(c.try_hit(k, m, &b).unwrap());\n    let holder = open();\n    holder.try_lock_shared().unwrap();\n    drop(holder);\n    c.evict(k).unwrap();\n}\n";
+        let got: Vec<(usize, String)> = lines(t, true);
+        assert_eq!(
+            got,
+            vec![(5, "drop(builder) then try_hit()".to_string()), (9, "drop(holder) then evict()".to_string())]
+        );
+    }
+
+    #[test]
+    fn those_reads_do_not_misfire() {
+        // Not a lock guard; a statement between; the helper; production code; a read that is not right after the drop.
+        let t = "fn t() {\n    let tmp = make();\n    drop(tmp);\n    assert_eq!(acq.poll(), 1);\n    let holder = rig.plant_holder(\"x\");\n    drop(holder);\n    settle();\n    assert_eq!(acq.poll(), 1);\n    let h2 = rig.plant_holder(\"y\");\n    drop(h2);\n    await_free(\"f\", || probe());\n    acq.poll();\n}\n";
+        assert!(lines(t, true).is_empty(), "{:?}", lines(t, true));
+        let prod = "fn real() {\n    let holder = rig.plant_holder(\"x\");\n    drop(holder);\n    assert_eq!(acq.poll(), 1);\n}\n";
+        assert!(lines(prod, false).is_empty());
+    }
+
+    #[test]
+    fn a_read_given_to_the_helper_right_after_a_drop_is_not_a_site() {
+        let t = "fn t() {\n    let holder = rig.plant_holder(\"x\");\n    drop(holder);\n    await_free(\"f\", || acq.poll() == Poll::Held);\n}\n";
+        assert!(lines(t, true).is_empty());
     }
 }

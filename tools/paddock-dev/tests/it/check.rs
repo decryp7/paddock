@@ -1109,3 +1109,95 @@ fn an_invalid_baseline_fails_closed_with_one_error_on_both_hosts() {
         }
     }
 }
+
+/// Reports each file of `ctx.files()` as `tracked` and each file only on disk as `untracked`, so a test sees which list a run hands a check.
+struct Lister;
+
+impl Check for Lister {
+    fn id(&self) -> &'static str {
+        "C998"
+    }
+    fn rule(&self) -> u32 {
+        1
+    }
+    fn title(&self) -> &'static str {
+        "lister"
+    }
+    fn control(&self) -> Control {
+        Control {
+            files: vec![("c/a.rs", "x")],
+            expect: vec![("c/a.rs", 1)],
+        }
+    }
+    fn run(&self, ctx: &Ctx) -> CheckOutput {
+        let files = ctx.files();
+        let mut findings: Vec<Finding> = files.iter().map(|f| Finding::error("C998", 1, f, 1, "tracked", "none")).collect();
+        findings.extend(
+            ctx.files_on_disk()
+                .iter()
+                .filter(|f| !files.contains(f))
+                .map(|f| Finding::error("C998", 1, f, 1, "untracked", "none")),
+        );
+        CheckOutput {
+            findings,
+            probes: files.len(),
+            completed: true,
+            precondition: Precondition {
+                met: true,
+                detail: "the lister's input".into(),
+            },
+        }
+    }
+}
+
+fn lister_run(files: Option<Vec<String>>, root: &Path) -> Vec<(String, String)> {
+    let opts = RunOptions {
+        root: root.to_path_buf(),
+        config: paddock_dev::check::config::Config::bare("fixture"),
+        scope: None,
+        only: None,
+        files,
+        today: "2026-12-01".into(),
+        base_ref: Some("origin/main".into()),
+        ci: Some(false),
+    };
+    let registry: Vec<Box<dyn Check>> = vec![Box::new(Lister)];
+    let r = run_checks_in(&Tree::open(root), &opts, &registry).unwrap();
+    r.findings.iter().map(|f| (f.file.clone(), f.message.clone())).collect()
+}
+
+/// Decision 196: the list a check reads is what git tracks. An ignored and an untracked file are not in it (the walk still sees them, by the
+/// second function's name); a `--files` run reads the files it names, so a new file not yet added is judged when its author names it.
+#[test]
+fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_name() {
+    let d = tempfile::tempdir().unwrap();
+    for (rel, text) in [
+        (".gitignore", "/ignored/\n"),
+        ("t/a.rs", "x"),
+        ("ignored/b.rs", "x"),
+        ("u/c.rs", "x"),
+    ] {
+        let to = d.path().join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    git(d.path(), &["init", "-q", "-b", "main"]);
+    git(d.path(), &["add", ".gitignore", "t/a.rs"]);
+    let pair = |f: &str, m: &str| (f.to_string(), m.to_string());
+    let got = lister_run(None, d.path());
+    assert!(got.contains(&pair("t/a.rs", "tracked")), "{got:?}");
+    assert!(
+        !got.contains(&pair("ignored/b.rs", "tracked")),
+        "an ignored file is not tracked: {got:?}"
+    );
+    assert!(
+        !got.contains(&pair("u/c.rs", "tracked")),
+        "an untracked file is not tracked: {got:?}"
+    );
+    assert!(
+        got.contains(&pair("ignored/b.rs", "untracked")) && got.contains(&pair("u/c.rs", "untracked")),
+        "{got:?}"
+    );
+    let named = lister_run(Some(vec!["u/c.rs".into()]), d.path());
+    assert_eq!(named, vec![pair("u/c.rs", "tracked")], "a --files run reads the file it names");
+}
