@@ -1,0 +1,93 @@
+name: upload-artifact
+description: "The one artifact upload of the workflows (user decision 242, 2026-12-03; ER-22, ER-26, ER-27, ER-33). On 2026-12-03 Gitea artifact calls timed out (`Failed to CreateArtifact ... Request timeout`) in the plan job's record step (trial runs 9669, 9673, 9674: the plan had succeeded, every job after it was skipped) and in the Linux bundle jobs of dyno-release 9667 and pitwall-release 9672. Root cause (read-only investigation): the job container cannot open a TCP connection to the runner's own cache and results server (ACTIONS_RESULTS_URL), every attempt fails after 5.0 s (Node's connect timeout), and a job in that state stays in it for its whole life: retries inside the job cannot help, a re-run of the job does. The probe `conformance/ci/dev-tool-cache.sh probe` predicts it (down in 20 jobs, artifact timeouts in all 20); it sets PADDOCK_ACTIONS_CACHE_DOWN=1 and, when the server is down, prints the evidence for the server-side fix (the job's address and routes, the server's host and port, curl timings). Every upload names its `kind`. `record`: read only by tools or people (the plan's selection record, test reports, traces, crash reproducers, benchmark results); no later job needs it, so it never fails the job: skipped at once with one `::warning::` when the probe says the server is down, else one try whose failure is one `::warning::` naming the artifact and the next step; its readers say not measured when it is missing (ER-33). `essential`: a later job or the release needs it (the bundles and installers): with the server down it fails at once with one `::error::` (the job cannot reach the runner's results server; re-run the job), else one try (the pinned Gitea fork of the v4 action has no retry or timeout input, and a retry in the same job cannot help) and a failure is one `::error::` line giving the cause and the next step. The fork's pin lives only in this file (a test, `artifact_uploads`, checks every caller and the shape of this action). The caller passes everything as inputs (a composite action sees none of the workflow's context)."
+inputs:
+  name:
+    description: "The artifact's name, unique per job in the run."
+    required: true
+  path:
+    description: "What to upload (file, folder or glob)."
+    required: true
+  kind:
+    description: "`record` (no later job needs it: never fails the job) or `essential` (a later job or the release needs it: a failure fails the job). No default: every upload is classified."
+    required: true
+  retention-days:
+    description: "Days the server keeps it; 0 is the repository default."
+    default: "0"
+  if-no-files-found:
+    description: "`warn`, `error` or `ignore`, as the fork's input."
+    default: "warn"
+runs:
+  using: composite
+  steps:
+    - name: Check the kind
+      shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+        NAME: ${{ inputs.name }}
+      run: |
+        case "$KIND" in
+          record|essential) ;;
+          *) echo "::error::upload-artifact '$NAME': kind must be 'record' or 'essential', not '$KIND'; classify the upload (see this action's description)."; exit 1 ;;
+        esac
+
+    # Asks the runner's cache and results server once per job (the same probe dev-tool-cache and node-caches use; a job that has asked
+    # already repeats its answer). Linux container jobs only: the hosts have no such server. Never fails the job.
+    - name: Probe the runner's results server
+      if: runner.os == 'Linux' && env.PADDOCK_ACTIONS_CACHE_PROBED != '1'
+      shell: bash
+      run: bash "${{ github.action_path }}/../../../conformance/ci/dev-tool-cache.sh" probe
+
+    - name: Skip the record (the runner's results server is down)
+      if: inputs.kind == 'record' && env.PADDOCK_ACTIONS_CACHE_DOWN == '1'
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: |
+        echo "::warning::record artifact '$NAME' not uploaded: this job cannot reach the runner's results server (the probe above says it is down, and a job stays in that state), so the upload would only time out. The job goes on; nothing later needs the record and its readers say not measured. Next step: re-run the job if the record is needed."
+    - name: Upload the record
+      id: record
+      if: inputs.kind == 'record' && env.PADDOCK_ACTIONS_CACHE_DOWN != '1'
+      continue-on-error: true
+      timeout-minutes: 5
+      uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+    - name: Say that the record was not uploaded
+      if: inputs.kind == 'record' && steps.record.outcome == 'failure'
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: |
+        echo "::warning::record artifact '$NAME' was not uploaded (the artifact service failed or timed out, see the step above); the job goes on, nothing later needs it and its readers say not measured. Next step: re-run the job if the record is needed."
+
+    - name: Fail at once (the runner's results server is down)
+      if: inputs.kind == 'essential' && env.PADDOCK_ACTIONS_CACHE_DOWN == '1'
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: |
+        echo "::error::essential artifact '$NAME' cannot be uploaded: this job cannot reach the runner's results server (the probe says it is down; every attempt would time out after 5 s, and a job stays in that state). Next step: re-run the job; the evidence for the server-side fix is in the probe's output above."
+        exit 1
+    # The per-try timeout is a hang detector (the fork's own 5 tries need about 10 minutes before it gives up).
+    - name: Upload the artifact
+      id: essential
+      if: inputs.kind == 'essential' && env.PADDOCK_ACTIONS_CACHE_DOWN != '1'
+      continue-on-error: true
+      timeout-minutes: 30
+      uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+    - name: Say how the essential upload ended
+      if: inputs.kind == 'essential' && steps.essential.outcome == 'failure'
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: |
+        echo "::error::essential artifact '$NAME' was not uploaded: the artifact service timed out or refused it (see the step above; a timeout is a job that cannot reach the runner's results server). Next step: re-run the job; a retry inside the job cannot help."
+        exit 1

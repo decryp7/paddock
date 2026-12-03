@@ -9,7 +9,9 @@
 #   dev-tool-cache.sh summary <state> <saved> <verified> [<hit> <matched-key>]   the job-summary line (cache key, restore, save result)
 #   dev-tool-cache.sh probe               asks the Actions cache service once per job, with a short timeout, whether it answers (outputs: down);
 #                                         when it does not, PADDOCK_ACTIONS_CACHE_DOWN=1 goes to $GITHUB_ENV and every actions/cache step of the job
-#                                         (this action's and node-caches') is skipped, with one ::warning:: naming why. Never fails the job
+#                                         (this action's and node-caches', and the record and essential uploads of .gitea/actions/upload-artifact) is skipped or
+#                                         failed at once, with one ::warning:: naming why, and the evidence for the server-side fix is printed (job address, routes,
+#                                         the server's host and port, curl timings; never a path, token or the environment). Never fails the job
 #   dev-tool-cache.sh store-restore <hash>   the runner-local store first (user decision 109): copies /sccache/paddock-dev-tools/<hash>/ into the
 #                                         job's own tool folder (output: hit); `verify` still checks the copy for its hash. The store is written
 #                                         by `./dev ci dev-tool-store publish` (the plan job only; tools/paddock-dev/src/ci_dev_tool_store.rs)
@@ -44,6 +46,32 @@ store_dir() { printf '%s\n' "${PADDOCK_DEV_TOOL_STORE:-/sccache/paddock-dev-tool
 # the confirming lookup, 5 tries each, 171 s). One cheap lookup per job, as the sccache S3 health check does (curl --max-time 5): any HTTP
 # answer, a 404 or 204 included, means the service is there; no answer in time means every actions/cache step of the job is skipped. A job
 # without the service's address or without curl cannot ask: it is `not measured` and the steps run as before (ER-33).
+# The evidence for the server-side fix (user decision 242, 2026-12-03, ER-27): every artifact timeout of that day was a TCP connection from
+# the job container to the runner's cache and results server (ACTIONS_RESULTS_URL) that never opened (5.0 s, Node's connect timeout), and a
+# job in that state stays in it. Prints the job's addresses and routes, the server's host and port only (never the path, a user, a token or
+# the environment) and curl's timings. Every command is bounded by its own limit and a failure of any is only a printed line.
+host_port() { printf '%s\n' "$1" | sed -e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' -e 's#^[^/@]*@##' -e 's#[/?#].*$##'; }
+diagnose_down() {
+  local results="${ACTIONS_RESULTS_URL:-}" cache="${ACTIONS_CACHE_URL:-}" max="${PADDOCK_CACHE_PROBE_SECONDS:-5}" target hp
+  echo "::group::dev-tool-cache: why the runner's results server is down (evidence for the server-side fix)"
+  echo "job address: $( (hostname -I 2>/dev/null || ip -4 -o addr show 2>/dev/null | awk '{print $2, $4}') | tr '\n' ' ')"
+  echo "routes:"
+  # `sed -n 1,Np` reads to the end, so no writer gets SIGPIPE under pipefail (C180); the output is short and each command is bounded.
+  (ip route 2>/dev/null || route -n 2>/dev/null || netstat -rn 2>/dev/null || echo "(no ip, route or netstat in this job)") | sed -n '1,20p'
+  for target in "ACTIONS_RESULTS_URL:$results" "ACTIONS_CACHE_URL:$cache"; do
+    hp="$(host_port "${target#*:}")"
+    if [ -z "$hp" ]; then echo "${target%%:*}: not set"; continue; fi
+    echo "${target%%:*} server: $hp"
+    if command -v curl >/dev/null 2>&1; then
+      # No path and no credentials are sent: the request is the bare address, so the verbose log holds no token.
+      curl -sv -o /dev/null --connect-timeout "$max" -m "$max" -w 'curl timings: connect %{time_connect}s, total %{time_total}s, http %{http_code}\n' "http://$hp/" 2>&1 | sed -n '1,25p' || true
+    else
+      echo "(no curl in this job)"
+    fi
+  done
+  echo "::endgroup::"
+}
+
 cmd_probe() {
   [ "${PADDOCK_ACTIONS_CACHE_PROBED:-}" != 1 ] || { out down "${PADDOCK_ACTIONS_CACHE_DOWN:-0}"; return 0; }
   local url="${ACTIONS_CACHE_URL:-}" max="${PADDOCK_CACHE_PROBE_SECONDS:-5}" code
@@ -59,6 +87,7 @@ cmd_probe() {
     echo "::warning::dev-tool-cache: the Actions cache service ${url} did not answer within ${max} s, so every actions/cache step of this job is skipped (the ./dev tool comes from the runner store or is built, npm and Angular caches start cold). Next step: check the runner's cache server (act_runner cache, RustFS); the job goes on."
     if [ -n "${GITHUB_ENV:-}" ]; then echo "PADDOCK_ACTIONS_CACHE_DOWN=1" >> "$GITHUB_ENV"; fi
     echo "- Actions cache service: NOT answering within ${max} s; the job's cache steps were skipped" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    diagnose_down || true
     out down true
   else
     echo "dev-tool-cache: the Actions cache service answered (HTTP $code)."

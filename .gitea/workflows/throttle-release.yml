@@ -89,8 +89,9 @@ jobs:
           out="throttle-${VERSION}-${{ matrix.target }}"; case "$exe" in *.exe) out="$out.exe" ;; esac
           cp "target/${{ matrix.target }}/release/$exe" "../../dist/$out"
 
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      - uses: ./.gitea/actions/upload-artifact
         with:
+          kind: essential
           name: throttle-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
@@ -158,8 +159,9 @@ jobs:
           out="throttle-${VERSION}-${{ matrix.target }}"; case "$exe" in *.exe) out="$out.exe" ;; esac
           cp "target/${{ matrix.target }}/release/$exe" "../../dist/$out"
 
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      - uses: ./.gitea/actions/upload-artifact
         with:
+          kind: essential
           name: throttle-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error

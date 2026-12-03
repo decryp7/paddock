@@ -406,8 +406,9 @@ jobs:
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      - uses: ./.gitea/actions/upload-artifact
         with:
+          kind: essential
           name: ${{ inputs.app-id }}-${{ runner.os }}
           # Where tauri-bundle.sh wrote it: the stable checkout on a host (on Windows the work folder stays a separate clone).
           path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/dist/*
