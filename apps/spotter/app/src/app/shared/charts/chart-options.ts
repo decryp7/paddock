@@ -1,4 +1,5 @@
 import type { PaddockChartTokens } from '@decryp7/paddock-ui';
+import { outcomeItemStyle } from '@decryp7/paddock-ui/chart';
 import type { Dashboard, WatchSummary } from '../../core/api.types';
 import { bucketLabel } from '../format';
 
@@ -50,9 +51,6 @@ export function releasesOption(d: Dashboard, _series?: readonly ReleaseSeries[])
 /** The colours the reliability and downloads charts use (a subset of the paddock chart tokens, so tests can pass plain values). */
 export type OutcomeColors = Pick<PaddockChartTokens, 'neutralBar' | 'accent' | 'danger' | 'textMuted'>;
 
-/** Diagonal hatching for a failure series: failures are told apart from successes by pattern as well as colour (colour-vision safe). */
-const FAILED_DECAL = { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [2, 3], rotation: Math.PI / 4, color: 'rgba(0,0,0,0.45)' };
-
 const MIB = 1024 * 1024;
 
 /** Checks per bucket across every watch, split into the ones that worked and the ones that failed. */
@@ -90,8 +88,8 @@ export function reliabilityOption(d: Dashboard, c: OutcomeColors): Record<string
     xAxis: { type: 'category', data: d.bucketsMs.map(bucketLabel), axisTick: { show: false } },
     yAxis: { type: 'value', minInterval: 1, min: 0, name: `Checks per ${unit}`, nameTextStyle: { align: 'left' } },
     series: [
-      { name: 'Succeeded', type: 'bar', stack: 'checks', data: t.succeeded, barMaxWidth: 18, itemStyle: { color: c.neutralBar } },
-      { name: 'Failed', type: 'bar', stack: 'checks', data: t.failed, barMaxWidth: 18, itemStyle: { color: c.danger, decal: FAILED_DECAL } },
+      { name: 'Succeeded', type: 'bar', stack: 'checks', data: t.succeeded, barMaxWidth: 18, itemStyle: outcomeItemStyle('succeeded', c) },
+      { name: 'Failed', type: 'bar', stack: 'checks', data: t.failed, barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
     ],
   };
 }
@@ -142,7 +140,7 @@ export function downloadsOption(d: Dashboard, c: OutcomeColors): Record<string, 
     ],
     series: [
       { name: 'Completed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.completed, barMaxWidth: 18, itemStyle: { color: c.accent } },
-      { name: 'Failed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.failed, barMaxWidth: 18, itemStyle: { color: c.danger, decal: FAILED_DECAL } },
+      { name: 'Failed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.failed, barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
       { name: 'Downloaded', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: t.mebibytes, lineStyle: { color: c.textMuted }, itemStyle: { color: c.textMuted }, showSymbol: false },
     ],
   };
