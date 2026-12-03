@@ -6,7 +6,7 @@ import { all, buttonByText, el, FakeDock, provideFakeDock, provideTinyBackend, s
 import { ChartData, ChartDef } from '../core/api.types';
 import { WorkspaceStore } from '../core/workspace.store';
 import { ChartCard } from './chart-card';
-import { buildOption, LIVE_UPDATE_MS, liveOption } from './chart-option';
+import { buildOption, CASING_PX, LINE_Z, LIVE_UPDATE_MS, liveOption } from './chart-option';
 import { DebriefBackend } from '../core/backend';
 import { LiveTail } from '../workspace/live-tail';
 import { chartTokensOf, ChartTheme, ChartTokens } from './chart-theme';
@@ -17,6 +17,7 @@ import { ContextMenuService } from '../ui/context-menu.service';
 import { MetricsView } from './metrics-view';
 import { TimeCursor } from '../analysis/time-cursor';
 import { at, must } from '../../testing/must';
+import { otherDecal } from '../shared/colors';
 import { RESIZE_SETTLE_MS } from '../shared/bucket-count';
 
 // Through DI, not vi.mock('echarts/core'): with shared module graphs (isolate: false) a module mock only applies
@@ -38,6 +39,8 @@ const TOKENS: ChartTokens = {
   accent: '#00f',
   series: ['#1', '#2', '#3', '#4'],
   other: '#o',
+  surface: '#bg1',
+  quietEdge: '#qe',
   levels: { Verbose: '#v', Debug: '#d', Information: '#i', Warning: '#w', Error: '#e', Fatal: '#f' },
   markers: { start: '#s', stop: '#x', fatal: '#f' },
   fontSans: 'sans',
@@ -90,10 +93,28 @@ describe('buildOption', () => {
   it('folds extra line series into thin neutral "Other" lines', () => {
     const o = buildOption(data(['a', 'b', 'c', 'd', 'e', 'f']), TOKENS, 'utc', new Map()) as Opt;
     const s = o['series'] as Opt[];
-    expect(s.map((x) => x['name'])).toEqual(['a', 'b', 'c', 'd', 'Other', 'Other']);
+    // The named lines, Other's lines, then one casing per named line (same name: one legend entry and toggle).
+    expect(s.map((x) => x['name'])).toEqual(['a', 'b', 'c', 'd', 'Other', 'Other', 'a', 'b', 'c', 'd']);
     expect(at(s, 4)['color']).toBe('#o');
     expect(at(s, 4)['lineStyle'].width).toBe(1);
     expect(at(s, 4)['endLabel']).toBeUndefined();
+    // Under the named lines, at full opacity (a translucent line would fall under 3:1 where it is drawn).
+    expect(at(s, 4)['z']).toBe(LINE_Z.other);
+    expect(at(s, 4)['lineStyle'].opacity).toBeUndefined();
+    expect(at(s, 0)['z']).toBe(LINE_Z.named);
+    expect(LINE_Z.other).toBeLessThan(LINE_Z.casing);
+    expect(LINE_Z.casing).toBeLessThan(LINE_Z.named);
+    expect(at(s, 0)['lineStyle'].width).toBe(2);
+    // The casing: a wider line in the surface colour, under the named line and over Other's, silent and out of the tooltip.
+    const casing = at(s, 6);
+    expect(casing['lineStyle']).toEqual({ width: CASING_PX, color: TOKENS.surface });
+    expect([casing['z'], casing['silent'], casing['tooltip'].show, casing['endLabel']]).toEqual([LINE_Z.casing, true, false, undefined]);
+    expect(casing['data']).toBe(at(s, 0)['data']);
+  });
+
+  it('draws no casing when no line folds into Other', () => {
+    const s = (buildOption(data(['a', 'b']), TOKENS, 'utc', new Map()) as Opt)['series'] as Opt[];
+    expect(s.map((x) => x['name'])).toEqual(['a', 'b']);
   });
 
   it('sums extra bar series into one "Other" series', () => {
@@ -104,8 +125,12 @@ describe('buildOption', () => {
       [0, 11],
       [60_000, null],
     ]);
-    // The folded Other is outlined in the muted ink (a quiet second cue, not a highlight) (a neutral fill cannot keep 1.3:1 from every series colour): flagged for the wrapper.
-    expect(at(s, 4)['debriefOutline']).toBe(TOKENS.muted);
+    // The folded Other carries the surface-coloured hatch (its cue that is not colour), and an edge in its own fill so the hatch never
+    // breaks its outline; the named series carry neither.
+    expect(at(s, 4)['itemStyle'].decal).toEqual(otherDecal(TOKENS.surface));
+    expect(at(s, 4)['itemStyle'].decal.color).toBe(TOKENS.surface);
+    expect(at(s, 4)['debriefOutline']).toBe(TOKENS.other);
+    expect(at(s, 0)['itemStyle'].decal).toBeUndefined();
     expect(at(s, 0)['debriefOutline']).toBeUndefined();
     expect(at(s, 0)['stack']).toBe('total');
     expect(at(s, 0)['type']).toBe('bar');

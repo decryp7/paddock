@@ -1,13 +1,18 @@
 import { FlameModel, FlameOrientation } from './flame-model';
 import { FlamePalette, inkFor } from './flame-colors';
+import { OTHER_HATCH } from '../../shared/colors';
 import { shortName } from '../profiling-format';
 
 /** The part of CanvasRenderingContext2D the flame graph uses (tests pass a recorder). */
-export type FlameCtx = Pick<CanvasRenderingContext2D, 'clearRect' | 'fillRect' | 'strokeRect' | 'fillText' | 'measureText' | 'save' | 'restore' | 'beginPath' | 'rect' | 'clip'> & {
+export type FlameCtx = Pick<
+  CanvasRenderingContext2D,
+  'clearRect' | 'fillRect' | 'strokeRect' | 'fillText' | 'strokeText' | 'measureText' | 'save' | 'restore' | 'beginPath' | 'rect' | 'clip' | 'moveTo' | 'lineTo' | 'stroke'
+> & {
   fillStyle: string | CanvasGradient | CanvasPattern;
   strokeStyle: string | CanvasGradient | CanvasPattern;
   globalAlpha: number;
   lineWidth: number;
+  lineJoin: CanvasLineJoin;
   font: string;
   textBaseline: CanvasTextBaseline;
 };
@@ -15,8 +20,10 @@ export type FlameCtx = Pick<CanvasRenderingContext2D, 'clearRect' | 'fillRect' |
 export const FLAME_ROW_H = 18;
 /** Gap between neighbouring rectangles (the surface shows through). */
 const GAP = 1;
-/** Height of the ink band along the lower edge of an Other rectangle (px). */
-export const OTHER_BAND_PX = 3;
+/** Horizontal distance between two stripes of Other's hatch (px): the hatch's period across the stripes, along a row. */
+export const HATCH_STEP_PX = (OTHER_HATCH.stripePx + OTHER_HATCH.gapPx) / Math.sin(OTHER_HATCH.angle);
+/** Width of the halo in the frame's own fill that keeps a label on a hatched frame clear of the stripes (px). */
+const LABEL_HALO_PX = 4;
 const MIN_LABEL_PX = 28;
 
 export interface DrawOptions {
@@ -24,7 +31,7 @@ export interface DrawOptions {
   height: number;
   orientation: FlameOrientation;
   color: (index: number) => string;
-  /** Whether a rectangle is drawn in the neutral Other colour: it gets a band along its lower edge, a cue that does not rely on hue. */
+  /** Whether a rectangle is drawn in the neutral Other colour: it gets Other's hatch in the surface colour, a cue that does not rely on hue. */
   isOther?: (index: number) => boolean;
   palette: FlamePalette;
   /** A search is active: unmatched rectangles recede. */
@@ -59,6 +66,28 @@ export function fitLabel(ctx: Pick<FlameCtx, 'measureText'>, text: string, max: 
   return lo ? text.slice(0, lo) + '…' : '';
 }
 
+/**
+ * Other's hatch over the rectangle at (`x`, `y`): diagonal stripes {@link OTHER_HATCH} in `color` (the surface), clipped to the rectangle and
+ * anchored to the canvas, so neighbouring Other frames share one continuous hatch.
+ */
+function hatch(ctx: FlameCtx, x: number, y: number, w: number, h: number, color: string): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.beginPath();
+  // Each stripe runs from the upper left to the lower right at 45 degrees, as ECharts draws the decal of an Other bar; the first starts
+  // left of the rectangle by its height.
+  for (let sx = Math.floor((x - h) / HATCH_STEP_PX) * HATCH_STEP_PX; sx < x + w; sx += HATCH_STEP_PX) {
+    ctx.moveTo(sx, y);
+    ctx.lineTo(sx + h, y + h);
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = OTHER_HATCH.stripePx;
+  ctx.stroke();
+  ctx.restore();
+}
+
 /** Draws the rectangles with labels where they fit. */
 export function drawFlame(ctx: FlameCtx, model: FlameModel, o: DrawOptions): void {
   ctx.clearRect(0, 0, o.width, o.height);
@@ -74,11 +103,8 @@ export function drawFlame(ctx: FlameCtx, model: FlameModel, o: DrawOptions): voi
     ctx.globalAlpha = o.dimUnmatched && !r.matched ? 0.3 : 1;
     ctx.fillStyle = fill;
     ctx.fillRect(x, y, Math.max(0.5, w - GAP), FLAME_ROW_H - GAP);
-    if (o.isOther?.(i)) {
-      ctx.fillStyle = inkFor(fill, o.palette);
-      ctx.fillRect(x, y + FLAME_ROW_H - GAP - OTHER_BAND_PX, Math.max(0.5, w - GAP), OTHER_BAND_PX);
-      ctx.fillStyle = fill;
-    }
+    const other = o.isOther?.(i) ?? false;
+    if (other) hatch(ctx, x, y, Math.max(0.5, w - GAP), FLAME_ROW_H - GAP, o.palette.surface);
     if (w >= MIN_LABEL_PX) {
       const name = model.frames.get(r.frame)?.name ?? `#${r.frame}`;
       const label = fitLabel(ctx, shortName(name), w - 8);
@@ -87,6 +113,13 @@ export function drawFlame(ctx: FlameCtx, model: FlameModel, o: DrawOptions): voi
         ctx.beginPath();
         ctx.rect(x, y, w - GAP, FLAME_ROW_H);
         ctx.clip();
+        if (other) {
+          // A halo in the frame's fill: the label sits on its fill, never on a stripe (4.5:1 is measured against the fill).
+          ctx.strokeStyle = fill;
+          ctx.lineWidth = LABEL_HALO_PX;
+          ctx.lineJoin = 'round';
+          ctx.strokeText(label, x + 4, y + FLAME_ROW_H / 2);
+        }
         ctx.fillStyle = inkFor(fill, o.palette);
         ctx.fillText(label, x + 4, y + FLAME_ROW_H / 2);
         ctx.restore();

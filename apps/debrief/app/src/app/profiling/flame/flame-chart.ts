@@ -2,7 +2,7 @@ import { afterNextRender, ChangeDetectionStrategy, Component, computed, DestroyR
 import { FlameGraph, FlameRect, FrameDto, MetricDto } from '../../core/api.types';
 import { formatMetric, formatPct, formatPp, measurementLabel } from '../profiling-format';
 import { buildFlameModel, chainTo, FlameModel, FlameOrientation, flameKey, hitTest, topRects } from './flame-model';
-import { ColorBy, diffColor, FALLBACK_PALETTE, FlamePalette, frameColor, isOtherFrame, KIND_LABEL, KIND_SLOT, maxAbsDelta, modulesByValue, resolvePalette, stickySlots } from './flame-colors';
+import { ColorBy, diffColor, FALLBACK_PALETTE, FlamePalette, frameColor, hatchedKey, isOtherFrame, KIND_LABEL, KIND_SLOT, maxAbsDelta, modulesByValue, resolvePalette, stickySlots } from './flame-colors';
 import { depthAt, drawFlame, FLAME_ROW_H, FlameCtx, rowY } from './flame-draw';
 import { MeasurementTag, nextTagId } from '../profiling-shared';
 import { PdOwnedScroll } from '@decryp7/paddock-ui/scroll';
@@ -34,7 +34,7 @@ interface Tip {
         <span class="lg" i18n="@@profiling.flame.legend.same"><span class="sw" [style.background]="palette().neutral"></span>no change</span>
       } @else {
         @for (l of legend(); track l.label) {
-          <span class="lg"><span class="sw" [style.background]="l.color"></span>{{ l.label }}</span>
+          <span class="lg"><span class="sw" [style.background]="l.background"></span>{{ l.label }}</span>
         }
       }
       @if (graph(); as g) {
@@ -163,10 +163,10 @@ export class FlameChart {
   protected readonly legend = computed(() => {
     const p = this.palette();
     if (this.colorBy() === 'kind') {
-      return (['managed', 'native', 'kernel', 'unknown'] as const).map((k) => ({ label: KIND_LABEL[k], color: KIND_SLOT[k] === null ? p.other : p.slots[KIND_SLOT[k]!] }));
+      return (['managed', 'native', 'kernel', 'unknown'] as const).map((k) => ({ label: KIND_LABEL[k], background: KIND_SLOT[k] === null ? hatchedKey(p) : (p.slots[KIND_SLOT[k]!] ?? p.other) }));
     }
     const entries = [...this.slots().entries()].filter(([m]) => modulesByValue(this.model()).includes(m)).sort((a, b) => a[1] - b[1]);
-    return [...entries.map(([m, slot]) => ({ label: m, color: p.slots[slot] })), { label: $localize`:@@profiling.flame.otherModules:Other modules`, color: p.other }];
+    return [...entries.map(([m, slot]) => ({ label: m, background: p.slots[slot] ?? p.other })), { label: $localize`:@@profiling.flame.otherModules:Other modules`, background: hatchedKey(p) }];
   });
   protected readonly summary = computed(() => {
     const g = this.graph();

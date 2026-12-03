@@ -47,6 +47,8 @@ const TOKENS: ChartTokens = {
   accent: '#00f',
   series: DARK,
   other: '#5b6478',
+  surface: '#17181b',
+  quietEdge: '#626771',
   levels: {},
   markers: {},
   fontSans: 'sans',

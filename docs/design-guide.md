@@ -260,6 +260,15 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   tooltips are crosshair-synced, show time first, then series with colour chip, tabular values, max 8 rows.
 - **Bars** start at zero, 4 px top radius, gap 25%; **heatmaps** use the sequential ramp with a legend gradient.
   Donuts/gauges only for a bounded single value (health score); prefer a bar.
+- **Other and the quiet levels** (Debrief, 2026-12-03). The folded remainder "Other" is the quietest mark in its chart: a neutral 3:1 on
+  the chart surfaces (4.5:1 in a high contrast theme), never louder than a named series, with a cue that is not colour. Bars and flame
+  frames carry a diagonal hatch of surface-coloured stripes (2 px in every 5 px), so the stripes differ from the fill by the fill's own
+  contrast and about two fifths of Other is the surface; the legend key repeats the hatch. Other's lines are 1 px under the named 2 px
+  lines, and where they are drawn each named line gets a 5 px casing in the surface colour, so a named line is never lost in the grey.
+  The quiet levels (Verbose, Debug, Information) are pale fills with a 1 px outline in their own neutral (3:1 on the surface it borders,
+  never louder than Warning), as Grafana's bars with a fill opacity and a line width; the problem levels are solid. Other and the quiet
+  outline are separate tokens. Common practice is a grey Other ordered last (Kibana Lens colours the grouped remainder grey) without a
+  pattern; the hatch costs one ECharts decal. A waiver that rests on a cue measures the cue against what it borders (`ui/test/tokens/tokens.spec.ts`, held on `test/chart-mark-surfaces` until it lands).
 - Legends: top-left, 12 px, interactive (click toggles), omitted when one series. Titles state the finding or the
   metric + unit + window ("CPU, last 24 h").
 - **Empty chart**: keep axes ghosted at 40% opacity, centred message "No data for this period" + next step ("Widen to

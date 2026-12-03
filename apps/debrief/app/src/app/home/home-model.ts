@@ -91,7 +91,7 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     color: t.levels[level],
     // Rounded data end on the top segment only.
     itemStyle: { borderRadius: i === present.length - 1 ? [2, 2, 0, 0] : 0 },
-    debriefOutline: levelOutline(level, t.other),
+    debriefOutline: levelOutline(level, t.quietEdge),
     emphasis: { focus: 'series' },
     // A zero is empty data: an outline would draw a zero-height bar as a line.
     data: summary.histogram.map((b, x) => [mid(x), outcomeCount(b[LEVELS.indexOf(level)] ?? 0)]),

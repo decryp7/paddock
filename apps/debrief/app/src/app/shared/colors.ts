@@ -4,6 +4,18 @@ import { Level } from '../core/api.types';
 export const SERIES_VARS = ['var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)'];
 export const OTHER_VAR = 'var(--s-other)';
 
+/**
+ * The second cue of the folded "Other": a diagonal hatch of surface-coloured stripes over its neutral fill. The stripes are the chart
+ * surface, so they differ from the fill exactly as much as the fill differs from the surface (3:1 or more), and they make Other recede:
+ * about two fifths of its area is the surface. The same geometry is drawn by ECharts (`otherDecal`) and the flame graph's canvas.
+ */
+export const OTHER_HATCH = { stripePx: 2, gapPx: 3, angle: Math.PI / 4 } as const;
+
+/** The ECharts decal of an Other bar and its legend key: {@link OTHER_HATCH} in `surface` (the chart surface, `--bg-1`). */
+export function otherDecal(surface: string): { symbol: 'rect'; dashArrayX: number[]; dashArrayY: number[]; rotation: number; color: string } {
+  return { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [OTHER_HATCH.stripePx, OTHER_HATCH.gapPx], rotation: OTHER_HATCH.angle, color: surface };
+}
+
 export const LEVEL_VARS: Record<Level, string> = {
   Verbose: 'var(--lvl-verbose)',
   Debug: 'var(--lvl-debug)',
@@ -22,12 +34,16 @@ export const LEVEL_CODES: Record<Level, string> = {
   Fatal: 'FTL',
 };
 
-/** Histogram fill per level: Information recedes so problems stand out. */
-export const HIST_VARS: Record<Level, string> = { ...LEVEL_VARS, Information: 'var(--hist-info)' };
+/** Chart fill per level: the quiet levels are pale so the problems (Warning, Error, Fatal) stand out. */
+export const HIST_VARS: Record<Level, string> = { ...LEVEL_VARS, Verbose: 'var(--hist-verbose)', Debug: 'var(--hist-debug)', Information: 'var(--hist-info)' };
+
+/** The outline of the quiet levels' bars (`--hist-quiet-edge`): its own token, apart from Other, so neither can make the other loud. */
+export const QUIET_EDGE_VAR = 'var(--hist-quiet-edge)';
 
 /**
- * The quiet levels: their light fills (Information recedes by design) are under 3:1 on the chart surfaces, so each is also drawn with a
- * 1 px outline in the neutral series colour (`--s-other`, 3:1 or more): the hollow technique, so a bar is a mark at 3:1 whatever its fill.
+ * The quiet levels: their pale fills are under 3:1 on the chart surfaces, so each is also drawn with a 1 px outline in the quiet edge
+ * colour (`--hist-quiet-edge`, 3:1 on the surface it borders and no louder than Warning): the hollow technique, as Grafana's bars with a fill
+ * opacity and a line width, so a bar is a mark at 3:1 whatever its fill.
  */
 export const OUTLINED_LEVELS: ReadonlySet<Level> = new Set<Level>(['Verbose', 'Debug', 'Information']);
 /** The outline colour a level's bars carry (`outline` for a quiet level, nothing for another): a flag the chart wrapper turns into a box outline or a stack-top line by bar width. */

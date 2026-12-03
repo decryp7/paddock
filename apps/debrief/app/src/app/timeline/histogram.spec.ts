@@ -22,7 +22,7 @@ describe('histogramPaths', () => {
     expect(paths[0]?.color).toBe('var(--lvl-error)');
     expect(paths.find((p) => p.level === 'Information')?.color).toBe('var(--hist-info)');
     // The quiet levels carry a 1 px outline (their fills are under 3:1 on the surface); the severe ones need none.
-    expect(paths.find((p) => p.level === 'Information')?.outline).toBe('var(--s-other)');
+    expect(paths.find((p) => p.level === 'Information')?.outline).toBe('var(--hist-quiet-edge)');
     expect(paths.find((p) => p.level === 'Warning')?.outline).toBeNull();
     expect(paths.find((p) => p.level === 'Error')?.outline).toBeNull();
   });
@@ -71,7 +71,7 @@ describe('histogram outlines at the drawn bar width', () => {
     const { paths } = histogramPaths(buckets.slice(0, 40), 1000);
     expect((1000 / 40) * 0.76).toBeGreaterThanOrEqual(MIN_BOX_OUTLINE_PX);
     const info = paths.find((p) => p.level === 'Information')!;
-    expect(info.outline).toBe('var(--s-other)');
+    expect(info.outline).toBe('var(--hist-quiet-edge)');
     expect(info.edge).toBe('');
   });
 
