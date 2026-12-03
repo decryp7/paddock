@@ -1,4 +1,4 @@
-//! A record names its writer by the OS start time of its pid (rule 53, NEW-owned-records 3; ER-21, ER-51), read from the process table
+//! A record names its writer by the OS start time of its pid (rule 53, rule 105 (3); ER-21, ER-51), read from the process table
 //! when the record is written and compared with the table again when it is judged, OS to OS. The record's epoch is the wall clock and
 //! plays no part: a stepped clock (a VM resume, an NTP step) puts it before the very start the OS reports for the writer, and the old
 //! rule (start against epoch plus 2 s) removed a live waiter's marker, ticket or drain marker. A pid handed on to another process has

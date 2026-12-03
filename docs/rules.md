@@ -637,7 +637,7 @@ reproduced losses with one shape (docs/lessons.md, "State that only its owner's 
 live process still used, because the owner looked gone.
 
 ## Tests of guards (user decision 223, 2026-12-02)
-NEW-guard-call-site. **Every test of a guard names, in its doc comment, the production call site it covers, and a hand mutant of that guard goes at that
+106. **Every test of a guard names, in its doc comment, the production call site it covers, and a hand mutant of that guard goes at that
 site, not in a helper or a stand-in** (user decision 223, 2026-12-02; ER-11, ER-33). An author or reviewer proving a guard breaks the guard where
 production calls it and shows the named test going red; a test that passes with the call site broken covers only the helper. *Why:* two pipe review rounds
 on 2026-12-02 found guards proven only on helpers (`spawn_holding`, `Guarded`, `Slots` without `Served`) while the production call site was unguarded
@@ -645,7 +645,7 @@ on 2026-12-02 found guards proven only on helpers (`spawn_holding`, `Guarded`, `
 Status: in force.
 
 ## Guards (user decision 233, 2026-12-03)
-NEW-guard-decision. **A guard that decides one outcome from two or more rules is one pure decision over all of its inputs, and its test covers every
+107. **A guard that decides one outcome from two or more rules is one pure decision over all of its inputs, and its test covers every
 combination** (user, 2026-12-03, in chat: ADR NEW-guard-order, option B; ER-11, ER-21, ER-22, ER-33, ER-44). The rules are not a chain of early returns,
 at least one of which has a side effect: a `fn decide(facts) -> Decision` takes every input the rules read (taken under the one lock that orders them;
 a time or a count enters as the answer of its own rule, from an injected clock), destructures the facts struct without `..`, and is an exhaustive

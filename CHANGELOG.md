@@ -4,7 +4,7 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### throttle: a ticket, marker or drain marker names its writer by OS start (rule 53, NEW-owned-records 3; ER-21, ER-51)
+### throttle: a ticket, marker or drain marker names its writer by OS start (rule 53, rule 105 (3); ER-21, ER-51)
 - A queue ticket, a high marker and a drain marker store the writer's OS start time (microseconds, from the process table) in line 2
   (was a formatted UTC text); `mark` stores the start of the pid it announces. `paddock_throttle::procs::is_gone(procs, pid, recorded)`
   replaces `pid_alive(procs, pid, record_epoch)`: a record is removed when its pid is gone or the pid now has another OS start

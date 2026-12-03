@@ -120,7 +120,7 @@ down. That is option B below, about 1.0 agent-day.
 | | Option | Agent-days | What it leaves |
 |---|---|---|---|
 | A | **Cheapest.** Land instance 1b's branch; fix 2 and 3 after D2 and D3, each with one pair test | about 0.5 | precedence still implied by line order; the next guard written as a chain |
-| B | **Common practice (recommended).** Each in-class guard (1b, 2, 3) becomes a pure `decide(facts) -> Decision` with an exhaustive `match` and a hand-written table over every combination; rule NEW-guard-decision in docs/rules.md. A shared helper only on the rule of three: when a third table is written by hand, the third extracts the helper (rules 42, ER-22) | about 1.0 | a new chain is found only by a reader or by its failure |
+| B | **Common practice (recommended).** Each in-class guard (1b, 2, 3) becomes a pure `decide(facts) -> Decision` with an exhaustive `match` and a hand-written table over every combination; rule 107 in docs/rules.md. A shared helper only on the rule of three: when a third table is written by hand, the third extracts the helper (rules 42, ER-22) | about 1.0 | a new chain is found only by a reader or by its failure |
 | C | B, plus a shared `paddock_testkit::decision_table` helper now and a report-only check for the shape. **Kept only as an option: the check's recall is not measured** (below) | about 2.5 to 3 (1.5 to 2 beyond B), plus 0.5 to measure first | as B, with a heuristic finder of unknown recall |
 | D | loom (or a model checker) over every concurrent guard | rejected | a new dependency and test style for every centre; ADR 0025 shows a bounded check without it where a state machine needs one |
 | — | One line in review briefs | declined by the user (decision 230) | |
@@ -171,7 +171,7 @@ blocking with its list on main, or removed. No longer date is proposed.
    Above about 64 rows a test uses proptest (already a dev dependency). A guard fed by events in time also gets a test of each order of
    its events (ADR 0025 §4 style), written by hand while there are fewer than three such tests.
 
-3. **The rule**, written in docs/rules.md as `NEW-guard-decision.` (numbered at landing): "A guard that decides one outcome from two or
+3. **The rule**, written in docs/rules.md as `107.` (numbered at landing): "A guard that decides one outcome from two or
    more rules is one pure decision over all of its inputs, an exhaustive `match` with no catch-all over an input that has a rule of its
    own; its test covers every combination. A third such table written by hand extracts the shared helper." It refines rule 40 (ER-21).
 
@@ -185,7 +185,7 @@ blocking with its list on main, or removed. No longer date is proposed.
 ## What it removes (one in, one out)
 
 Removed: the one-instance rule line of the 2026-12-02 lesson ("A guard with a rate limit judges the limit before it remembers a request",
-on `fix/dyno-agent-disk-reread-race`), replaced by a pointer to NEW-guard-decision when both land. Nothing else is removed.
+on `fix/dyno-agent-disk-reread-race`), replaced by a pointer to rule 107 when both land. Nothing else is removed.
 
 Outcomes and replacements, not removals: `Reread`'s hand-written pair test becomes its table; instances 2 and 3 gain a written
 precedence. Added: one rule and three small tables. Option B adds no check, no register entry and no helper.
@@ -198,7 +198,7 @@ precedence. Added: one rule and three small tables. Option B adds no check, no r
 | WP-1 | Dyno: `Reread::begin` to `decide` with the four-row table; the test of the old order (red on `9df254216`'s order) kept as the failing-first proof (ER-11) | 0.25 | WP-0 |
 | WP-2 | `paddock-assistant` `Gate::wait` (2): a failing test for the chosen precedence first, then `decide` and its table; the apps that use `paddock-assistant` build in the same change (rules 42, 43) | 0.25 | D2 |
 | WP-3 | Debrief `LogWatch::poll` (3): `decide` and its table for the chosen behaviour | 0.25 | D3 |
-| WP-4 | Rule NEW-guard-decision in docs/rules.md, the lesson's class line, the pointer replacing the one-instance rule line | 0.25 | none |
+| WP-4 | Rule 107 in docs/rules.md, the lesson's class line, the pointer replacing the one-instance rule line | 0.25 | none |
 
 Total for B: about 1.0 agent-day. A: about 0.5. C: B plus 0.5 to measure a prototype, then about 1.0 for the check and 0.5 for the helper
 if the measurement holds, so 1.5 to 2 beyond B; that would need the user's yes (ER-37). These are estimates from reading.

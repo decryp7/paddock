@@ -4,7 +4,7 @@
 //! second waiter on the same target exits at once with the first one's pid and the next step. The file is removed when the
 //! waiter ends; a file whose process is proven gone (pid and start time, rule 53) is taken over. A holder that cannot be
 //! looked at counts as running, so a lock is never taken from a process that might still wait. The takeover itself is guarded
-//! by a kernel lock on a second file (rule NEW-owned-records, 2), never by that file's existence or age.
+//! by a kernel lock on a second file (rule 105 (2)), never by that file's existence or age.
 
 use paddock_proc::{Claim, InstanceLock, Presence, ProcessId, StartTime};
 use sha2::{Digest, Sha256};
@@ -248,7 +248,7 @@ mod tests {
     }
 
     /// A taker that is only paused (a sleeping laptop, a stopped process) still holds its takeover: another waiter must not take
-    /// the takeover file over for its age, or both remove the lock (rule NEW-owned-records 2; C187). The takeover is a kernel lock,
+    /// the takeover file over for its age, or both remove the lock (rule 105 (2); C187). The takeover is a kernel lock,
     /// held by the open file, so an old file whose holder lives is held.
     #[test]
     fn a_paused_taker_keeps_its_takeover_however_old_its_file_is() {

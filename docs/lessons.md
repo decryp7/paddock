@@ -4949,7 +4949,7 @@ machines; the rule covers a folder a person shares by mount or network.
   (`fix/debrief-logwatch-decide`, user D3: matches in the cooldown are dropped).
 - **Class: two or more rules on one decision whose order decides the outcome, with no test of the pair.** Instances: Dyno ADR 0034 item 12 (twice),
   `Gate::wait`, `LogWatch::poll`. Common practice: DMN's Unique hit policy, tokio's documented `select!` order, Rust's exhaustive `match`.
-- **Rule.** Rule NEW-guard-decision. The one-instance rule line of the 2026-12-02 lesson "The tool offer's at most once in 30 s re-read ran twice"
+- **Rule.** Rule 107. The one-instance rule line of the 2026-12-02 lesson "The tool offer's at most once in 30 s re-read ran twice"
   ("A guard with a rate limit judges the limit before it remembers a request") is replaced by a pointer to it when that lesson and this one are both on
   main (that lesson is on `fix/dyno-agent-disk-reread-race`, not on this branch's base).
 
@@ -4958,7 +4958,7 @@ machines; the rule covers a folder a person shares by mount or network.
 - **What happened.** Two review rounds of the pipe work on 2026-12-02 each found guards whose tests passed on a helper or a stand-in (`spawn_holding`,
   `Guarded`, `Slots` without `Served`) while the production call site could be broken or unguarded and every test stayed green.
 - **Cause.** A test names what it exercises only by habit; a hand mutant put in the helper goes red in the helper's test and proves nothing about the caller.
-- **Fix.** Rule NEW-guard-call-site: the test's doc comment names the production call site it covers, and the mutant goes there; the review and work-package
+- **Fix.** Rule 106: the test's doc comment names the production call site it covers, and the mutant goes there; the review and work-package
   skills carry the same line.
 - **Rule.** Break a guard once at its real call site; the named test must go red (ER-33).
 

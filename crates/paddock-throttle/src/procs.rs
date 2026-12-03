@@ -1,4 +1,4 @@
-//! The process table port and the liveness rule (rule 53, ADR 0033; rule NEW-owned-records, 3): a record is removed only when its writer is
+//! The process table port and the liveness rule (rule 53, ADR 0033; rule 105 (3)): a record is removed only when its writer is
 //! **gone**: its pid is gone, or the pid now has another OS start than the one the record stored. The comparison is OS to OS: the
 //! record's wall-clock epoch is never compared with a start (a stepped clock, a VM resume or an NTP step, puts the epoch before the
 //! very start the OS reports for the writer, and that comparison removed a live waiter's marker, ticket or drain marker). Never a
@@ -31,7 +31,7 @@ pub trait Procs: Send + Sync {
 /// Whether the process that wrote a record is gone: nothing runs under `pid`, or its holder started at another time than the OS start the
 /// record stored for its writer (`recorded`), so the pid was handed on. Both starts come from the process table, so a stepped wall clock
 /// moves neither; the record's epoch is never read. A live pid whose start cannot be read, and a record that stored no start or the older
-/// text form, keep (rule 53, NEW-owned-records 3). Starts are compared with `paddock_proc::StartTime::is_near`, the shared rule (the
+/// text form, keep (rule 53, rule 105 (3)). Starts are compared with `paddock_proc::StartTime::is_near`, the shared rule (the
 /// clock's slack on Linux, where a start is derived from a boot time).
 pub fn is_gone(procs: &dyn Procs, pid: u32, recorded: RecordedStart) -> bool {
     match (procs.probe(pid), recorded) {
