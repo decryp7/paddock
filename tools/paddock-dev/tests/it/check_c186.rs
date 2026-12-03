@@ -2,6 +2,7 @@
 //! tree with nothing to read and this working tree. Rust only: there is no JavaScript twin.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::check::{LIVE_STALL, repo_root, split_base_findings};
+use paddock_dev::check::outcome::Outcome;
 use paddock_dev::check::tree::Tree;
 use paddock_dev::check::{RunOptions, registry, run_checks, run_checks_in};
 use std::path::Path;
@@ -120,7 +121,11 @@ fn c186_without_code_is_not_measured() {
 fn c186_a_missing_allow_file_is_check_broken() {
     let tree = tree_of(&[("x/a.rs", "let a = 1;\n")]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
-    assert!(r.findings.iter().any(|f| f.message.contains("cannot look")), "{:?}", r.findings);
+    assert!(
+        r.findings.iter().any(|f| f.outcome == Some(Outcome::CheckBroken)),
+        "{:?}",
+        r.findings
+    );
 }
 
 /// This working tree: the check runs over every code file and never fails the run (report-only). After the ER-62 audit's fixes the
