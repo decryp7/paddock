@@ -72,7 +72,7 @@ export function createEchartsTheme(t: PaddockChartTokens): Record<string, unknow
       lineStyle: { width: 1.5 },
       emphasis: { focus: 'series', lineStyle: { width: 2 } },
     },
-    bar: { barCategoryGap: '25%', itemStyle: { borderRadius: [4, 4, 0, 0], color: t.neutralBar }, emphasis: { itemStyle: { opacity: 0.85 } } },
+    bar: { barCategoryGap: '25%', itemStyle: { borderRadius: [4, 4, 0, 0] }, emphasis: { itemStyle: { opacity: 0.85 } } },
     scatter: { symbolSize: 10, itemStyle: { borderColor: t.surface1, borderWidth: 1 } },
     legend: {
       left: 0,

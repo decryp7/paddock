@@ -4,6 +4,20 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `FAILED_DECAL`)
+- `@decryp7/paddock-ui/chart` exports `outcomeItemStyle('succeeded' | 'failed' | 'cancelled' | 'unknown', colours)` and `FAILED_DECAL`
+  (moved from Spotter's chart options; Spotter and Pitcrew use them). Succeeded is the neutral bar colour, failed the danger colour with
+  a hatch, cancelled a second neutral tone, unknown hollow (surface fill, neutral outline): never a green next to a red, never colour
+  alone, and every key shows on a 3 px segment and in the legend swatch. The default loader registers ECharts' aria component (decals).
+- The shared ECharts theme no longer sets a bar colour (`bar.itemStyle.color`, which was the neutral bar colour): it overrode every series' own `color`, so an app's coloured bars (Debrief's level bars) all turned grey. A theme supplies the palette and never a mark colour; a spec draws a bar and a line through the real renderer and checks the series colour survives.
+- `outcomeCount(n)`: a zero count is empty data (`null`), so the hollow outline and bar borders never draw a zero-height bar as a line.
+- New token `--pd-chart-neutral-bar-alt` (and `PaddockChartTokens.neutralBarAlt`). `--pd-chart-neutral-bar` changes: dark #5e6775 to
+  #6b7482, light #868f9d to #7a8391, because the old values were under 3:1 on surface-2 (dark 2.92) and on Pitcrew's dark card (2.97).
+  `npm run test:tokens` now measures the neutral marks on surface-1 to 3 and every chart mark on Pitcrew's cards (the cards an app
+  draws on that are not the shared surfaces), and that the alt tone is 1.3:1 from the bar.
+- `durationAxisInterval(maxMs)`: tick steps for a duration axis on whole seconds, minutes (1, 2, 5, 10, 15, 30) or hours, so an axis
+  never lands on 500 s steps; Pitcrew's duration and queue charts use it.
+
 ### `pd-chart`: what an app's own option needs (merge, first-draw animation, CSS height, events, contained failures)
 - New inputs: `merge` (live charts merge into the chart, series replaced by name; `replaceKey` makes the next draw replace when a range or dataset changes), `animation` (`'first'`: only the first draw with data
   animates; an app's own option never animates with reduced motion) and `height` may be `null` (the app's CSS sizes the box).

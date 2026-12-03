@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest';
+import { FAILED_DECAL, outcomeCount, outcomeItemStyle, type PdOutcomeColors } from './outcome';
+
+const lum = (hex: string): number => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const ratio = (a: string, b: string): number => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+
+const colours: PdOutcomeColors = { neutralBar: '#6b7482', neutralBarAlt: '#8a93a1', danger: '#ff6b6b', surface1: '#15171b' };
+
+describe('outcomeItemStyle', () => {
+  it('hatches the failed series in the danger colour, so it never relies on colour alone', () => {
+    const failed = outcomeItemStyle('failed', colours);
+    expect(failed.color).toBe(colours.danger);
+    expect(failed.decal).toEqual(FAILED_DECAL);
+  });
+
+  it('draws succeeded as the plain neutral bar, never a green next to the red', () => {
+    const ok = outcomeItemStyle('succeeded', colours);
+    expect(ok.color).toBe(colours.neutralBar);
+    expect(ok.decal).toBeUndefined();
+    expect(ok.color).not.toBe(outcomeItemStyle('failed', colours).color);
+    // A neutral has no hue: its channels are close together, unlike a success green.
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(ok.color.slice(i, i + 2), 16)) as [number, number, number];
+    expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThan(40);
+  });
+
+  it('tells cancelled from succeeded by colour, by a measured 1.3:1 luminance gap, so a 3 px segment and the legend swatch differ', () => {
+    const [ok, cancelled] = [outcomeItemStyle('succeeded', colours), outcomeItemStyle('cancelled', colours)];
+    expect(cancelled.color).not.toBe(ok.color);
+    expect(ratio(cancelled.color, ok.color)).toBeGreaterThanOrEqual(1.3);
+    expect(cancelled.decal).toBeUndefined();
+  });
+
+  it('draws unknown hollow: the surface inside a neutral outline, never a pale fill', () => {
+    const unknown = outcomeItemStyle('unknown', colours);
+    expect(unknown.color).toBe(colours.surface1);
+    expect(unknown.borderColor).toBe(colours.neutralBar);
+    expect(unknown.borderWidth).toBeGreaterThanOrEqual(1.5);
+    expect(ratio(unknown.borderColor!, unknown.color)).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('outcomeCount', () => {
+  it('turns a zero count into empty data, so no outline is drawn for a day without that outcome, and keeps a positive count', () => {
+    expect([0, 1, 5, 0].map(outcomeCount)).toEqual([null, 1, 5, null]);
+    expect(outcomeCount(0)).toBeNull();
+    expect(outcomeCount(3)).toBe(3);
+  });
+
+  it('never gives a negative or NaN count a bar', () => {
+    expect(outcomeCount(-2)).toBeNull();
+    expect(outcomeCount(Number.NaN)).toBeNull();
+  });
+});

@@ -1,4 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { compile } from 'sass';
+import { cssRules } from '../../projects/paddock-ui/shell/src/theme/token-check';
 import { describe, expect, it } from 'vitest';
 import { contrast, deltaE, deltaE2000, lab, parseColor, simulate, type Cvd, type Rgba } from './color';
 import { ACCENTS, readRules, resolve, type Contrast, type Scheme, type Vars } from './css';
@@ -116,8 +120,14 @@ describe.each(MODES)('contrast, %s, %s contrast', (scheme, mode) => {
     for (const n of ['--pd-diverging-neg', '--pd-diverging-pos']) expect(ratio(v, n, '--pd-surface-1')).toBeGreaterThanOrEqual(3);
   });
 
-  it('the chart neutral bar colour is 3:1 against surface-1', () => {
-    expect(ratio(v, '--pd-chart-neutral-bar', '--pd-surface-1')).toBeGreaterThanOrEqual(3);
+  it('the chart neutral marks (the bar, and the alt tone of a cancelled series) are 3:1 on every shared surface a chart is drawn on', () => {
+    for (const mark of ['--pd-chart-neutral-bar', '--pd-chart-neutral-bar-alt']) {
+      for (const s of ['--pd-surface-1', '--pd-surface-2', '--pd-surface-3']) expect(contrast(col(v, mark), col(v, s)), `${mark} on ${s}`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('the alt neutral differs from the neutral bar by 1.3:1 or more, so a cancelled segment and its legend swatch read apart from a succeeded one', () => {
+    expect(contrast(col(v, '--pd-chart-neutral-bar-alt'), col(v, '--pd-chart-neutral-bar'))).toBeGreaterThanOrEqual(1.3);
   });
 
   it('the meter neutral fill is 3:1 on every surface a meter sits on (ADR 0035)', () => {
@@ -441,5 +451,38 @@ describe.each(SCHEMES.flatMap((s) => RAMPED.map((a) => [s, a] as const)))('count
   it.each(['normal', ...CVDS] as const)(`every step is CIEDE2000 >= ${COUNT_MIN_DE00_WARNING} from the warning colour (the flagged hatch), %s`, (kind) => {
     const see = (c: Rgba): Rgba => (kind === 'normal' ? c : simulate(c, kind));
     for (const [i, c] of ramp.entries()) expect(deltaE2000(see(c), see(col(v, '--pd-warning'))), `step ${i + 1}`).toBeGreaterThanOrEqual(COUNT_MIN_DE00_WARNING);
+  });
+});
+
+/**
+ * The cards some apps draw their charts on are their own colours, not the shared surfaces (Pitcrew keeps its tokens). Chart marks
+ * are measured against those too: a token validated only on shared surfaces failed on Pitcrew's dark card (2.975:1).
+ */
+const APP_SURFACES: { app: string; file: string; light: { selector: string; vars: string[] }; dark: { selector: string; vars: string[] } }[] = [
+  {
+    app: 'pitcrew',
+    file: '../apps/pitcrew/app/src/styles/_tokens.scss',
+    light: { selector: ':root', vars: ['--surface', '--surface-2'] },
+    dark: { selector: ':root[data-theme=dark]', vars: ['--surface', '--surface-2'] },
+  },
+];
+const MARKS = ['--pd-chart-neutral-bar', '--pd-chart-neutral-bar-alt', '--pd-danger', ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => `--pd-chart-${i}`)];
+
+describe.each(APP_SURFACES)('chart marks on the surfaces $app draws on', ({ app, file, light, dark }) => {
+  const own = cssRules(compile(join(dirname(fileURLToPath(import.meta.url)), '..', '..', file), { style: 'expanded', quietDeps: true }).css);
+  it.each(SCHEMES)(`%s: every mark is 3:1 on ${app}'s card and its second surface`, (scheme) => {
+    const shared = resolve(rules, scheme, 'pitcrew');
+    const where = scheme === 'dark' ? dark : light;
+    const surfaces = own.get(where.selector) ?? {};
+    const failing: string[] = [];
+    for (const name of where.vars) {
+      const surface = surfaces[name];
+      if (!surface) throw new Error(`${app}: ${name} is missing in ${where.selector}`);
+      for (const mark of MARKS) {
+        const r = contrast(col(shared, mark), parseColor(surface));
+        if (r < 3) failing.push(`${mark} on ${name} ${surface}: ${r.toFixed(2)}`);
+      }
+    }
+    expect(failing).toEqual([]);
   });
 });

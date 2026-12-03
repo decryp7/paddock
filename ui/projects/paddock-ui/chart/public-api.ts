@@ -8,6 +8,7 @@
 export { PD_ECHARTS, PdChart, fakeEchartsLoader, reducedMotion, type PdChartInstance, type PdEchartsLib } from './src/chart';
 export {
   chartOption,
+  durationAxisInterval,
   optionHasData,
   chartSummary,
   donutNarrowHeight,
@@ -21,6 +22,7 @@ export {
   type PdChartSpec,
   type PdSeriesColor,
 } from './src/options';
+export { FAILED_DECAL, outcomeCount, outcomeItemStyle, type PdOutcome, type PdOutcomeColors, type PdOutcomeStyle } from './src/outcome';
 export { PdSunburst, PdSunburstCentre } from './src/sunburst';
 export {
   branchSlots,
