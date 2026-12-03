@@ -130,6 +130,8 @@ describe('EChart', () => {
   beforeEach(() => (charts.instances.length = 0));
 
   it('initialises, updates, reports brushes and disposes', async () => {
+    // jsdom has no layout: a box with a size, so the chart follows it (pd-chart does not resize to a box with none).
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 300, height: 100 } as DOMRect);
     const fixture = TestBed.createComponent(Host);
     await settle(fixture);
     const c = at(charts.instances, 0);
@@ -233,6 +235,17 @@ describe('ChartCard', () => {
     expect(text(fixture)).toContain('Fatal');
   });
 
+  it('re-themes the one chart on a theme switch: it is not disposed and no new canvas is created', async () => {
+    await render(def({ id: 'cpu', y: 'avg(cpu)' }));
+    expect(charts.instances).toHaveLength(1);
+    document.documentElement.setAttribute('data-theme', 'dark-test');
+    await settle(undefined, 3);
+    document.documentElement.removeAttribute('data-theme');
+    expect(charts.instances).toHaveLength(1);
+    expect(at(charts.instances, 0).dispose).not.toHaveBeenCalled();
+    expect(at(charts.instances, 0).setTheme).toHaveBeenCalled();
+  });
+
   it('shows empty and error states', async () => {
     const empty = await render(def({ id: 'x', y: 'avg(nothing)', splitBy: [] }), false);
     expect(text(empty.fixture)).toContain('No numeric values for avg(nothing)');
@@ -316,12 +329,12 @@ describe('ChartCard time cursor', () => {
     try {
       const backend = tinyBackend();
       const query = vi.spyOn(backend, 'queryChart');
-      const callbacks: (() => void)[] = [];
-      const observed = () => callbacks.forEach((cb) => cb());
+      const callbacks: ((entries: unknown[]) => void)[] = [];
+      const observed = () => callbacks.forEach((cb) => cb([]));
       vi.stubGlobal(
         'ResizeObserver',
         class {
-          constructor(cb: () => void) {
+          constructor(cb: (entries: unknown[]) => void) {
             callbacks.push(cb);
           }
           observe() {}
