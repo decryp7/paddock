@@ -84,6 +84,50 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-03, a test step that grows its threads when it is left alone (perf/throttle-dynamic-share, user decision 253)
+
+- **Question:** throttle gives an admitted step `cores / share` test threads (`gate::step_threads`), fixed at admission. Would a step
+  that took 7 of 14 threads gain enough, once the other step ends, to be worth building a "grow when alone" share?
+- **Commit:** origin/main 785f69c95 (no code change; this branch only records the result).
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2, other agents' gates running (not a quiet machine).
+- **Common practice:** the GNU make jobserver hands out tokens a client may take more of while it runs
+  ([POSIX jobserver](https://www.gnu.org/software/make/manual/html_node/POSIX-Jobserver.html): "To obtain an extra slot you must read a
+  single character from the jobserver"); cargo and rustc use that protocol for compiler processes and build scripts, capped by `-j`
+  ([build scripts, jobserver](https://doc.rust-lang.org/cargo/reference/build-scripts.html#jobserver),
+  [`build.jobs`](https://doc.rust-lang.org/cargo/reference/config.html#buildjobs)); rustc's parallel front end (`-Z threads`) also
+  takes jobserver tokens but is nightly-only ([parallel rustc](https://blog.rust-lang.org/2023/11/09/parallel-rustc/)). The test runners
+  take a fixed count at start: nextest's `-j/--test-threads` and `NEXTEST_TEST_THREADS` ([running](https://nexte.st/docs/running/);
+  no jobserver client, the only tracker hit is [#27](https://github.com/nextest-rs/nextest/issues/27)) and libtest's `--test-threads`
+  ([tests](https://doc.rust-lang.org/rustc/tests/index.html)). So only a build phase could grow mid-run, and Paddock's steps cap build
+  jobs at `CORES_PER_SLOT = 2` whatever their share; a test phase cannot.
+- **How often a shared step runs alone:** throttle's own logs, 2026-11-26 to 2026-12-03 (181 h, 7,408 slot-lane steps), replayed
+  machine-wide (`command started` to `command ended`, slot and quick lanes; scripts in the agent's scratch folder, not kept). Test steps
+  (`nextest`, `cargo test` or `ci test-cache run`) with share 2 ran 46.8 h, of which 18.9 h (40 %) with no other heavy step; 338 nextest
+  steps were admitted with nothing else running but share 2 (the load rule allowed 2). Share-1 test steps (28.4 h) already had 14 threads.
+  Per push or member gate with such a step (282 gates over 300 s): gate span median 491 s, mean 836 s; its share-2 test steps ran alone
+  median 124 s, mean 142 s, of which test execution (nextest's `Summary` time, median 0.99 of the step) mean 82 s; that is 9.8 % of all
+  gate time.
+- **A/B, the step alone at 7 against 14 test threads:** `cargo nextest run --profile ci --locked --no-fail-fast -j <7|14>` in
+  `tools/paddock-dev` (3,321 tests, debug, binaries prebuilt and not rebuilt), each run its own `./dev throttle` step, started only under
+  a 5-minute load of 12 and ended if it passed 20 (3 runs at 14 ended so and are not counted). Interleaved 7, 14, 14, 7, 7; wall and
+  CPU (user + sys) from `/usr/bin/time -l`; "other step" is the time another throttle step ran beside it.
+
+  | Run | Test threads | Wall s | CPU s | Load 1/5/15 at start | Other step beside it |
+  |---|---|---|---|---|---|
+  | 1 | 7 | 396.2 | 1,719 | 9.7 / 10.8 / 10.6 | 61 % |
+  | 2 | 14 | 256.5 | 1,730 | 3.7 / 11.1 / 13.3 | 20 % |
+  | 3 | 14 | 254.5 | 1,716 | 5.6 / 11.5 / 13.4 | 67 % |
+  | 4 | 7 | 347.0 | 1,666 | 4.5 / 11.8 / 13.5 | 100 % |
+  | 5 | 7 | 347.2 | 1,653 | 3.6 / 10.0 / 12.4 | 92 % |
+
+  14 threads took 26 to 36 % less wall time than 7 (254 to 257 s against 347 to 396 s) for 0 to 5 % more CPU.
+- **Gain per gate (an upper bound):** the alone test execution of a gate (mean 82 s) times 26 to 36 % is 21 to 30 s a gate, 2.5 to 3.5 %
+  of gate time (9.8 % x 26 to 36 %); a train of 8 members saves at most 3 to 4 minutes of summed member-gate time, less where its gates
+  overlap. It is the ideal: nextest cannot take threads mid-run, so a real build would get less.
+- **Reading:** under the 5 % bar of the brief; not built, no ADR. Not measured: a quiet machine (every run had another step beside it for
+  20 to 100 % of its time, so these are indications), a second workspace (`crates`), the CI runners (they do not run throttle's shared
+  slots), and two steps of 14 threads at once (oversubscription instead of a share).
+
 ### 2026-11-30, the git fixtures of the paddock-git reader tests (test/paddock-git-reader-fixture)
 
 - **Commit:** this branch, base f94b1f276. Rule 102 (`git_fixture::template`); the incident was Windows runs 9530 and 9532, where these tests went from 3 to 6 s to 20 to 60 s.
