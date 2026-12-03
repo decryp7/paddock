@@ -48,10 +48,20 @@ pub struct Finding {
     where_first: bool,
     /// The reason of a comment at the finding's site that waives it: the host counts it as waived (with `expires` "inline"), not as a finding.
     pub inline_waiver: Option<String>,
-    /// The note that a shrink-only list could not be compared with its merge base (a shallow checkout has no `HEAD^1`, a target ref is
-    /// missing): about the checkout, never about the code the check judges. A typed marker, so a test or a reader separates the notes from a
-    /// check's own findings without reading message text (ER-42, `check::split_base_notes` in the tests). Not part of the report JSON.
-    pub base_note: bool,
+    /// Set on a finding about the base of a shrink-only list, never about the code the check judges ([`BaseFinding`]). A typed marker, so a
+    /// test or a reader separates these from a check's own findings without reading message text (ER-42, `check::split_base_findings` in
+    /// the tests). Not part of the report JSON.
+    pub base: Option<BaseFinding>,
+}
+
+/// What a finding about the base of a shrink-only list says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BaseFinding {
+    /// The list could not be compared with its merge base (a shallow checkout has no `HEAD^1`, a target ref is missing): about the
+    /// checkout.
+    Note,
+    /// The list has an entry the merge base lacks (a branch that adds the list or an entry): about the branch, for the user's approval (ER-46).
+    Growth,
 }
 
 impl Finding {
@@ -69,7 +79,7 @@ impl Finding {
             outcome: None,
             where_first: false,
             inline_waiver: None,
-            base_note: false,
+            base: None,
         }
     }
 
@@ -103,9 +113,15 @@ impl Finding {
         self
     }
 
-    /// Marks the finding as a note about the base of a shrink-only list ([`Finding::base_note`]).
+    /// Marks the finding as a note that the base of a shrink-only list could not be read ([`BaseFinding::Note`]).
     pub fn as_base_note(mut self) -> Finding {
-        self.base_note = true;
+        self.base = Some(BaseFinding::Note);
+        self
+    }
+
+    /// Marks the finding as the growth of a shrink-only list against its base ([`BaseFinding::Growth`]).
+    pub fn as_base_growth(mut self) -> Finding {
+        self.base = Some(BaseFinding::Growth);
         self
     }
 
