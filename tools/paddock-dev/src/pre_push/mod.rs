@@ -15,7 +15,8 @@
 //! dependencies are CI's (ER-9 overlap). Linux checks are CI's Linux jobs: no VM or container starts here (user, 2026-11-26).
 //! Only the foundation and the active apps ([`crate::active_apps`], `docs/ci-active-apps.toml`) get their build checks: an inactive
 //! app's rows are shown as `inactive (docs/ci-active-apps.toml)` and counted apart, never as passed; the generators that write into
-//! its folder (its lockfile, Dyno's wire fixtures) still run (ER-40), and `--all-apps` runs every app's rows.
+//! its folder (its lockfile, Dyno's wire fixtures) still run (ER-40), and `--all-apps` runs every app's rows. The Windows Clippy of an app that
+//! opts in (`windowsClippy`) runs for an inactive app too when the push reaches it (decision 218; `gate_rows.rs`, `Inactive::Runs`).
 //!
 //! One table at the end: what ran, what was skipped and why, what could not be measured (ER-33: never a pass), and for each
 //! failure one line with its cause and the next step. Exit 0 all passed, accepted or skipped; 5 something failed; 6 only "not
@@ -49,6 +50,7 @@ pub mod overlap;
 pub mod push_shape;
 pub mod reuse;
 pub mod row_timings;
+pub mod skip;
 pub mod train_split;
 
 use crate::git::{git_text, state_dir};
@@ -1260,11 +1262,7 @@ fn select_rows(planned: Vec<gates::Planned>, only: &[String]) -> Result<Vec<gate
     // A bare selector that names a known row kind (a fixed row or the first word of a per-workspace one) but matches no planned row is a
     // row nothing reaches (a docs-only change plans no `clippy` row): a skip with the reason, never an error. A plan with no rows at
     // all is a broken plan, and a typo or a whole name that matches nothing is still an error.
-    let kinds: Vec<String> = gates::ROW_SET
-        .iter()
-        .map(|s| s.to_string())
-        .chain(gates::PER_WORKSPACE_PREFIXES.iter().map(|p| p.trim().to_string()))
-        .collect();
+    let kinds: Vec<String> = crate::gate_rows::kind_names().iter().map(|s| s.to_string()).collect();
     let (unmatched, absent): (Vec<&String>, Vec<&String>) = only
         .iter()
         .filter(|w| !planned.iter().any(|p| hit(w, p)))
@@ -1273,7 +1271,7 @@ fn select_rows(planned: Vec<gates::Planned>, only: &[String]) -> Result<Vec<gate
         .iter()
         .map(|w| gates::Planned::Skip {
             id: (*w).clone(),
-            reason: format!("this change plans no `{w}` row: nothing it touches reaches one"),
+            reason: skip::SkipReason::NotHere(skip::NotHere::NoRowPlanned((*w).clone())),
         })
         .collect();
     if !unmatched.is_empty() {
@@ -1304,8 +1302,9 @@ fn dry_run(planned: &[gates::Planned]) -> Report {
                 data.push(json!({"id": g.id, "action": "run", "command": g.rerun(), "heavy": g.heavy}));
             }
             gates::Planned::Skip { id, reason } => {
-                text.push_str(&format!("skip  {id:<34} {reason}\n"));
-                data.push(json!({"id": id, "action": "skip", "reason": reason}));
+                let reason_text = reason.text();
+                text.push_str(&format!("skip  {id:<34} {reason_text}\n"));
+                data.push(json!({"id": id, "action": "skip", "reason": reason_text, "skip_reason": reason.code()}));
             }
             gates::Planned::NotMeasured { id, reason, .. } => {
                 text.push_str(&format!("NOT MEASURED {id:<31} {reason}\n"));
@@ -1335,7 +1334,6 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
     let mut text = format!("{head}\n");
     let (mut ok, mut fail, mut skip, mut unmeasured, mut broken, mut accepted) = (0, 0, 0, 0, 0, 0);
     // An inactive app's rows (gates::inactive_reason) are counted apart from passes and from other skips: they checked nothing.
-    let inactive_label = gates::inactive_label();
     let mut inactive = 0;
     let mut data = Vec::new();
     let mut ended: Vec<String> = Vec::new();
@@ -1350,7 +1348,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
                     None => (format!("ok            {id:<34} {}", both(id, v.secs)), "passed"),
                 }
             }
-            Kind::Skipped if reason.starts_with(&inactive_label) => {
+            Kind::Skipped if v.skip.as_ref().is_some_and(skip::SkipReason::is_inactive_app) => {
                 inactive += 1;
                 (format!("inactive      {id:<34} {reason}"), "inactive")
             }
@@ -1395,6 +1393,9 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         text.push_str(&line);
         text.push('\n');
         let mut row = json!({"id": id, "verdict": kind});
+        if let Some(s) = &v.skip {
+            row["skip_reason"] = json!(s.code());
+        }
         // The cause and the step's log beside the verdict (ER-27): a reader that prints only the verdict (merge sync-member) cannot say
         // why a row failed, which left a failed `gates-register` with no reason on train z.
         if !matches!(v.kind(), Kind::Passed | Kind::Skipped) {

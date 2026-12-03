@@ -9,7 +9,7 @@
 //! | `Reservation` (only check-id blobs) | none | no | all |
 //! | `DeleteOnly` (no commit is sent) | none | no | all |
 //! | `Main` (any line names `refs/heads/main`) | full | yes | none |
-//! | `Scratch` (`sync/*`, `trial/sync/*` only) | fast rows | no | [`SCRATCH_SKIPPED`] |
+//! | `Scratch` (`sync/*`, `trial/sync/*` only) | fast rows | no | [`rows::scratch_leaves`] |
 //! | `Branch` (anything else) | full | no | none |
 //!
 //! A `Scratch` push (user decision 171, 2026-11-29) skips the slow rows (`member-audits` and the host tests) because the train's
@@ -18,13 +18,11 @@
 
 use super::gates::Planned;
 use super::main_guard::MAIN_REF;
-use super::train_split::is_slow;
+use super::skip::{NotHere, SkipReason};
+use crate::gate_rows as rows;
 
 /// The remote refs `./dev merge sync-member` creates for the integrator's trial: the sync tip and the trial of it.
 pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/"];
-
-/// Rows besides the host tests ([`is_slow`]) that a scratch push leaves to the train's member gate.
-pub const SCRATCH_SKIPPED: &[&str] = &["member-audits"];
 
 /// The prefix of the check-id reservation refs (blobs, no commit).
 const RESERVATION_PREFIX: &str = "refs/paddock/check-ids/";
@@ -116,7 +114,7 @@ pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
 
 /// Whether a scratch push leaves the row `id` to the train's member gate.
 pub fn skipped_row(id: &str) -> bool {
-    is_slow(id) || SCRATCH_SKIPPED.contains(&id)
+    rows::scratch_leaves(id)
 }
 
 /// `planned` with the rows a scratch push leaves out turned into skips that say why; the other rows as they were. Returns how many
@@ -130,7 +128,7 @@ pub fn skip_for_scratch(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
                 n += 1;
                 Planned::Skip {
                     id: g.id,
-                    reason: "a push to a scratch ref (sync/*, trial/sync/*) leaves the slow rows to the train's member gate, which runs them on the merged tree, and to the full green run landing needs (user decision 171, 2026-11-29; ER-49)".into(),
+                    reason: SkipReason::NotHere(NotHere::ScratchPush),
                 }
             }
             other => other,
