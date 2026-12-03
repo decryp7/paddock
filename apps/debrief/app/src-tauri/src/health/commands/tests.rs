@@ -181,6 +181,13 @@ fn worker_precondition(profile_dir: &std::path::Path, lib_dir: Option<&std::ffi:
     }
 }
 
+/// The libduckdb folder: `DUCKDB_LIB_DIR` of the test's environment (CI sets it), else the one this build was linked against.
+/// nextest does not hand cargo's `[env]` (`.cargo/dev-test.toml`, written by `./dev debrief test-setup`) to the tests it runs, while
+/// cargo hands it to the compiler, so the build-time value is the fallback (found by running the test under nextest, 2026-12-03).
+fn duckdb_lib_dir() -> Option<std::ffi::OsString> {
+    std::env::var_os("DUCKDB_LIB_DIR").or_else(|| option_env!("DUCKDB_LIB_DIR").map(std::ffi::OsString::from))
+}
+
 /// The store worker binary of this build tree (`target/<profile>/debrief-store-worker`), or `None` when the test is not measured. It is
 /// Debrief's own worker: the installed app is never touched.
 ///
@@ -193,7 +200,7 @@ fn worker_precondition(profile_dir: &std::path::Path, lib_dir: Option<&std::ffi:
 fn built_store_worker() -> Option<std::path::PathBuf> {
     let profile_dir = paddock_testkit::cargo_layout::profile_dir();
     let require = std::env::var_os(REQUIRE_VAR).is_some_and(|v| !v.is_empty() && v != "0");
-    match worker_precondition(&profile_dir, std::env::var_os("DUCKDB_LIB_DIR").as_deref(), require) {
+    match worker_precondition(&profile_dir, duckdb_lib_dir().as_deref(), require) {
         Precondition::NotMeasured(why) => {
             eprintln!("NOT MEASURED: the real store worker test measured nothing: {why}");
             return None;
