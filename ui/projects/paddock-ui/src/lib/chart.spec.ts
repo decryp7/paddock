@@ -92,10 +92,38 @@ describe('readPaddockTokens', () => {
   });
 });
 
+describe('createEchartsTheme carries look only', () => {
+  // Three times a shared theme default silently overrode an app's own value: a bar colour twice (445477767), then grid.containLabel,
+  // which turned Debrief's grid insets into an outer box. The theme states fonts, ink, split lines and the tooltip and legend text;
+  // every layout, series, mark style and colour is the chart's own option.
+  const SERIES_TYPES = ['line', 'bar', 'scatter', 'pie', 'candlestick', 'heatmap', 'boxplot', 'effectScatter', 'funnel', 'gauge', 'graph', 'map', 'parallel', 'radar', 'sankey', 'sunburst', 'themeRiver', 'tree', 'treemap', 'lines', 'pictorialBar', 'custom'];
+  const MARKS = ['markLine', 'markPoint', 'markArea'];
+  const MARK_STYLES = ['itemStyle', 'lineStyle', 'areaStyle'];
+  for (const scheme of ['dark', 'light'] as const) {
+    it(`sets no grid, series, colour or mark style (${scheme})`, () => {
+      const theme = createEchartsTheme(tokens(scheme)) as LooseOption;
+      const found: string[] = [];
+      for (const key of ['grid', 'series', 'color', ...SERIES_TYPES, ...MARKS, 'visualMap']) if (key in theme) found.push(key);
+      // A mark style anywhere but under an axis' split line or the tooltip's pointer (those are look: split lines and the crosshair).
+      const walk = (node: unknown, path: string[]): void => {
+        if (!node || typeof node !== 'object' || Array.isArray(node)) return;
+        for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+          const here = [...path, k];
+          const allowed = here.includes('splitLine') || here.includes('axisPointer') || here.includes('axisLine');
+          if (MARK_STYLES.includes(k) && !allowed) found.push(here.join('.'));
+          walk(v, here);
+        }
+      };
+      walk(theme, []);
+      expect(found).toEqual([]);
+    });
+  }
+});
+
 describe('createEchartsTheme', () => {
   const theme = createEchartsTheme(tokens()) as LooseOption;
-  it('uses the Paddock palette in stable order and a transparent background', () => {
-    expect(theme['color']).toEqual(tokens().palette);
+  it('has a transparent background and no palette (each chart colours its own series)', () => {
+    expect(theme['color']).toBeUndefined();
     expect(theme['backgroundColor']).toBe('transparent');
     expect(theme['darkMode']).toBe(true);
     expect((createEchartsTheme(tokens('light')) as LooseOption)['darkMode']).toBe(false);
@@ -109,17 +137,11 @@ describe('createEchartsTheme', () => {
     expect(theme['categoryAxis'].splitLine.show).toBe(false);
     expect(theme['valueAxis'].axisLabel.fontSize).toBe(11);
   });
-  it('lines are 1.5 px, symbol-free, gap-honest and sampled; live updates do not animate', () => {
-    expect(theme['line'].lineStyle.width).toBe(1.5);
-    expect(theme['line'].showSymbol).toBe(false);
-    expect(theme['line'].connectNulls).toBe(false);
-    expect(theme['line'].sampling).toBe('lttb');
+  it('animates the first draw only; live updates do not animate', () => {
     expect(theme['animationDuration']).toBe(300);
     expect(theme['animationDurationUpdate']).toBe(0);
   });
-  it('bars have a 4 px top radius and a 25% gap; legend is top-left; tooltip is surface-3 with a crosshair', () => {
-    expect(theme['bar'].itemStyle.borderRadius).toEqual([4, 4, 0, 0]);
-    expect(theme['bar'].barCategoryGap).toBe('25%');
+  it('the legend is top-left; the tooltip is surface-3 with a crosshair', () => {
     expect(theme['legend'].left).toBe(0);
     expect(theme['tooltip'].backgroundColor).toBe('#22262c');
     expect(theme['tooltip'].axisPointer.type).toBe('cross');
