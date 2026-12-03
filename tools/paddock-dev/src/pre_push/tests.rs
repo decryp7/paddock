@@ -3679,7 +3679,7 @@ mod deny_row {
         );
         let calls = std::fs::read_to_string(d.path().join("calls")).unwrap();
         assert!(
-            calls.contains("deny --workspace check licenses bans sources") && !calls.contains("advisories"),
+            calls.contains("deny --workspace check --warn yanked licenses bans sources") && !calls.contains("advisories"),
             "{calls}"
         );
         // Positive control: the same push with a licence violation is red.
@@ -3705,7 +3705,9 @@ mod deny_row {
             std::fs::write(d.path().join("adv"), "").unwrap();
             let (row, _) = push(d.path(), &[file], Some("origin/main"));
             assert_eq!(row.kind(), Kind::Failed, "{file}: {row:?}");
-            assert!(std::fs::read_to_string(d.path().join("calls")).unwrap().lines().last().unwrap() == "deny --workspace check");
+            assert!(
+                std::fs::read_to_string(d.path().join("calls")).unwrap().lines().last().unwrap() == "deny --workspace check --warn yanked"
+            );
         }
     }
 
@@ -3722,8 +3724,11 @@ mod deny_row {
     fn the_next_step_names_the_command_that_ran() {
         let d = tempfile::tempdir().unwrap();
         for (file, want) in [
-            ("apps/pitwall/src/a.rs", "cargo deny --workspace check licenses bans sources"),
-            ("apps/pitwall/Cargo.lock", "cargo deny --workspace check`"),
+            (
+                "apps/pitwall/src/a.rs",
+                "cargo deny --workspace check --warn yanked licenses bans sources",
+            ),
+            ("apps/pitwall/Cargo.lock", "cargo deny --workspace check --warn yanked`"),
         ] {
             let (_, planned) = push(d.path(), &[file], Some("origin/main"));
             let g = run_gates(&planned).into_iter().find(|g| g.id.starts_with("pitwall-deny")).unwrap();

@@ -1,8 +1,8 @@
 use crate::{
     audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host, ci_isolation,
-    ci_job_model, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, deps_cache, disk, gates, generators, heavy_cmd, heavy_install,
-    hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd,
-    pr, pre_push, queue, release_isolation, slots, test_cache, test_features, wait, worktree,
+    ci_job_model, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, deny_policy, deps_cache, disk, gates, generators, heavy_cmd,
+    heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate,
+    places, plan_cmd, pr, pre_push, queue, release_isolation, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -448,6 +448,9 @@ enum CiCommand {
     /// reserved_ram_mb, rustc_mb, cores, test_threads; `-` where the class sets none). What conformance/ci/build-jobs.sh reads; one
     /// `::error::` line and exit 1 when the file cannot be read.
     Fleet(ci_fleet::FleetArgs),
+    /// The extra `cargo deny check` options of this run's kind (user decision 227, 2026-12-03): `--warn yanked` on a branch, trial, train or push
+    /// to main, nothing on the nightly, a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0.
+    DenyFlags(deny_policy::DenyFlagsArgs),
     /// PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page (the port of conformance/ci/build-env.mjs): appended to
     /// $GITHUB_ENV and printed. Never fails.
     BuildEnv(ci_build_env::BuildEnvArgs),
@@ -791,6 +794,12 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         return ci_build_jobs::run(a, out, err);
     }
     if let Command::Ci {
+        command: CiCommand::DenyFlags(_),
+    } = &cli.command
+    {
+        return deny_policy::run(out, err);
+    }
+    if let Command::Ci {
         command: CiCommand::Fleet(a),
     } = &cli.command
     {
@@ -892,6 +901,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::BuildJobs(_),
         } => Err(CliError::failure("`ci build-jobs` was dispatched through the report path.")),
+        Command::Ci {
+            command: CiCommand::DenyFlags(_),
+        } => Err(CliError::failure("`ci deny-flags` was dispatched through the report path.")),
         Command::Ci {
             command: CiCommand::Fleet(_),
         } => Err(CliError::failure("`ci fleet` was dispatched through the report path.")),
