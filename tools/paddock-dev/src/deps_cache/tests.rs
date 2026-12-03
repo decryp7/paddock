@@ -285,6 +285,10 @@ fn eviction_never_removes_the_entry_just_used_or_one_that_is_locked() {
     );
     assert!(d.path().join("cache/node-modules-held").is_dir(), "a locked entry stays");
     drop(holder);
+    // evict reads the lock once by design; the test waits until the dropped handle reads free (lessons.md, "A just-released lock can look held").
+    paddock_testkit::lock::await_free("the entry's lock is free once its holder lets go", || {
+        paddock_proc::is_held_now(&d.path().join("cache/node-modules-held.lock"))
+    });
     c.evict("node-modules-fresh").unwrap();
     assert!(!d.path().join("cache/node-modules-held").exists(), "once free it goes");
     assert!(d.path().join("cache/node-modules-fresh").is_dir());
@@ -305,6 +309,9 @@ fn try_hit_never_waits_and_never_builds() {
     assert!(!c.try_hit("node-modules-k", MARK, &b).unwrap());
     assert!(!b.join("node_modules").exists());
     drop(builder);
+    paddock_testkit::lock::await_free("the entry's lock is free once its builder lets go", || {
+        paddock_proc::is_held_now(&d.path().join("cache/node-modules-k.lock"))
+    });
     assert!(c.try_hit("node-modules-k", MARK, &b).unwrap());
     assert!(b.join("node_modules/pkg/index.js").is_file());
 }

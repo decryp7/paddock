@@ -191,6 +191,33 @@ pub(crate) fn node(driver: &str, env: &[(&str, String)]) -> String {
 // conformance: hang-guard
 pub(crate) const LIVE_STALL: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// A report's findings split into the findings about the base of a shrink-only list and the check's own findings: `(base, own)`.
+///
+/// A checkout with no merge base (a shallow nightly checkout has no `HEAD^1`, a missing target ref) cannot compare a baseline or allow list
+/// with it and says so as a finding about the checkout, not about the code (ER-21: C186 forgot to filter it and went red on nightlies 9578
+/// and 9661; C173 and others each filtered it on their own); a branch that adds the list or an entry has growth to show the user. A live or
+/// fixture test of a baseline-type check judges only `own`. The two kinds are told by the typed marker a finding carries
+/// (`Finding::base`, set by `baseline::unmeasured_finding` and the allow list), never by its message (ER-42). `base` stays in the result,
+/// so a test can still say the base was reported and not hidden.
+pub(crate) fn split_base_findings(
+    r: &paddock_dev::check::RunResult,
+) -> (
+    Vec<&paddock_dev::check::finding::Finding>,
+    Vec<&paddock_dev::check::finding::Finding>,
+) {
+    split_base_findings_of(&r.findings)
+}
+
+/// [`split_base_findings`] over findings a test already holds (a `CheckOutput`'s, say).
+pub(crate) fn split_base_findings_of(
+    findings: &[paddock_dev::check::finding::Finding],
+) -> (
+    Vec<&paddock_dev::check::finding::Finding>,
+    Vec<&paddock_dev::check::finding::Finding>,
+) {
+    findings.iter().partition(|f| f.base.is_some())
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a test spawns node, git or the built binary; it ends them itself"
@@ -943,11 +970,16 @@ fn baseline_repo(edit: impl FnOnce(&mut Vec<Value>)) -> tempfile::TempDir {
     tree
 }
 
-fn baseline_findings(r: &paddock_dev::check::RunResult) -> Vec<String> {
-    r.findings
+fn baseline_findings(r: &paddock_dev::check::RunResult) -> Vec<&Finding> {
+    r.findings.iter().filter(|f| f.file == BASELINE).collect()
+}
+
+/// The findings of `found` that say the baseline grew, told by their type, never their text (ER-42).
+fn growth_of<'a>(found: &[&'a Finding]) -> Vec<&'a Finding> {
+    found
         .iter()
-        .filter(|f| f.file == BASELINE)
-        .map(|f| f.message.clone())
+        .copied()
+        .filter(|f| f.base == Some(paddock_dev::check::finding::BaseFinding::Growth))
         .collect()
 }
 
@@ -960,7 +992,8 @@ fn live_baseline_growth_equals_the_js_host_in_a_git_repository() {
     assert_eq!(got, want);
     let grew = baseline_findings(&r);
     assert_eq!(grew.len(), 1, "{grew:?}");
-    assert!(grew[0].contains("the baseline grew: 1 entry is"), "{grew:?}");
+    assert_eq!(growth_of(&grew).len(), 1, "{grew:?}");
+    assert!(grew[0].message.contains("the baseline grew: 1 entry is"), "{grew:?}");
 }
 
 /// The merge base lists the first site under another file (the code moved since): same hash, so not growth, on both hosts.
@@ -983,13 +1016,13 @@ fn a_moved_site_is_not_growth_on_either_host_but_a_new_one_beside_it_is() {
         let want = crate::recorded::expect(&format!("c39-c53-baseline-{}", name.replace(' ', "-")), &got);
         assert_eq!(got, want, "{name}: the hosts agree");
         let msgs = baseline_findings(&r);
-        let grown: Vec<_> = msgs.iter().filter(|m| m.contains("the baseline grew")).collect();
+        let grown = growth_of(&msgs);
         assert_eq!(grown.len(), grew, "{name}: {msgs:?}");
         if grew == 1 {
-            assert!(grown[0].contains("the baseline grew: 1 entry is"), "{name}: {msgs:?}");
+            assert!(grown[0].message.contains("the baseline grew: 1 entry is"), "{name}: {msgs:?}");
         }
         assert!(
-            msgs.iter().any(|m| m.starts_with("moved: ")),
+            msgs.iter().any(|m| m.message.starts_with("moved: ")),
             "{name}: the move is reported as a warning: {msgs:?}"
         );
     }
@@ -1035,7 +1068,9 @@ fn a_scoped_run_over_the_baseline_catches_growth_and_reports_stale_as_not_measur
     let r = run_checks(&o, &legacy_registry()).unwrap();
     let c53 = r.runs.iter().find(|e| e.record.check == "C53").unwrap();
     assert!(
-        baseline_findings(&r).iter().any(|m| m.contains("the baseline grew: 1 entry is")),
+        growth_of(&baseline_findings(&r))
+            .iter()
+            .any(|m| m.message.contains("the baseline grew: 1 entry is")),
         "growth is caught: {:?}",
         r.findings
     );
@@ -1044,13 +1079,13 @@ fn a_scoped_run_over_the_baseline_catches_growth_and_reports_stale_as_not_measur
         "not measured",
         "the stale-entry half cannot be judged from a scoped run"
     );
-    assert!(
-        r.findings
-            .iter()
-            .any(|f| f.check == "C53" && f.message.contains("stale") && f.message.starts_with("not measured")),
-        "{:?}",
-        r.findings
-    );
+    let not_measured: Vec<_> = r
+        .findings
+        .iter()
+        .filter(|f| f.check == "C53" && f.outcome == Some(paddock_dev::check::outcome::Outcome::NotMeasured))
+        .collect();
+    // The wording the user reads: it is the stale-entry half that was not measured.
+    assert!(not_measured.iter().any(|f| f.message.contains("stale")), "{:?}", r.findings);
     // Not in scope: the baseline is left alone (as before): a scoped run on one Rust file says nothing about it.
     let mut other = options(tree.path());
     other.files = Some(vec!["crates/a/src/c53_good.rs".into()]);
@@ -1066,11 +1101,103 @@ fn an_invalid_baseline_fails_closed_with_one_error_on_both_hosts() {
         let r = run_checks(&options(tree.path()), &legacy_registry()).unwrap();
         let msgs = baseline_findings(&r);
         assert_eq!(msgs.len(), 1, "{bad}: {msgs:?}");
-        assert!(msgs[0].contains("is not JSON with a `sites` list"), "{msgs:?}");
+        assert!(msgs[0].message.contains("is not JSON with a `sites` list"), "{msgs:?}");
         {
             let got = crate::recorded::scrub(shared_part(&r.json()));
             let want = crate::recorded::expect(&format!("c39-c53-invalid-baseline-{i}"), &got);
             assert_eq!(got, want, "{bad}");
         }
     }
+}
+
+/// Reports each file of `ctx.files()` as `tracked` and each file only on disk as `untracked`, so a test sees which list a run hands a check.
+struct Lister;
+
+impl Check for Lister {
+    fn id(&self) -> &'static str {
+        "C998"
+    }
+    fn rule(&self) -> u32 {
+        1
+    }
+    fn title(&self) -> &'static str {
+        "lister"
+    }
+    fn control(&self) -> Control {
+        Control {
+            files: vec![("c/a.rs", "x")],
+            expect: vec![("c/a.rs", 1)],
+        }
+    }
+    fn run(&self, ctx: &Ctx) -> CheckOutput {
+        let files = ctx.files();
+        let mut findings: Vec<Finding> = files.iter().map(|f| Finding::error("C998", 1, f, 1, "tracked", "none")).collect();
+        findings.extend(
+            ctx.files_on_disk()
+                .iter()
+                .filter(|f| !files.contains(f))
+                .map(|f| Finding::error("C998", 1, f, 1, "untracked", "none")),
+        );
+        CheckOutput {
+            findings,
+            probes: files.len(),
+            completed: true,
+            precondition: Precondition {
+                met: true,
+                detail: "the lister's input".into(),
+            },
+        }
+    }
+}
+
+fn lister_run(files: Option<Vec<String>>, root: &Path) -> Vec<(String, String)> {
+    let opts = RunOptions {
+        root: root.to_path_buf(),
+        config: paddock_dev::check::config::Config::bare("fixture"),
+        scope: None,
+        only: None,
+        files,
+        today: "2026-12-01".into(),
+        base_ref: Some("origin/main".into()),
+        ci: Some(false),
+    };
+    let registry: Vec<Box<dyn Check>> = vec![Box::new(Lister)];
+    let r = run_checks_in(&Tree::open(root), &opts, &registry).unwrap();
+    r.findings.iter().map(|f| (f.file.clone(), f.message.clone())).collect()
+}
+
+/// Decision 196: the list a check reads is what git tracks. An ignored and an untracked file are not in it (the walk still sees them, by the
+/// second function's name); a `--files` run reads the files it names, so a new file not yet added is judged when its author names it.
+#[test]
+fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_name() {
+    let d = tempfile::tempdir().unwrap();
+    for (rel, text) in [
+        (".gitignore", "/ignored/\n"),
+        ("t/a.rs", "x"),
+        ("ignored/b.rs", "x"),
+        ("u/c.rs", "x"),
+    ] {
+        let to = d.path().join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    git(d.path(), &["init", "-q", "-b", "main"]);
+    git(d.path(), &["add", ".gitignore", "t/a.rs"]);
+    let pair = |f: &str, m: &str| (f.to_string(), m.to_string());
+    let got = lister_run(None, d.path());
+    assert!(got.contains(&pair("t/a.rs", "tracked")), "{got:?}");
+    assert!(
+        !got.contains(&pair("ignored/b.rs", "tracked")),
+        "an ignored file is not tracked: {got:?}"
+    );
+    assert!(
+        !got.contains(&pair("u/c.rs", "tracked")),
+        "an untracked file is not tracked: {got:?}"
+    );
+    assert!(
+        got.contains(&pair("ignored/b.rs", "untracked")) && got.contains(&pair("u/c.rs", "untracked")),
+        "{got:?}"
+    );
+    let named = lister_run(Some(vec!["u/c.rs".into()]), d.path());
+    assert_eq!(named, vec![pair("u/c.rs", "tracked")], "a --files run reads the file it names");
 }
