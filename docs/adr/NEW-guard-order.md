@@ -1,10 +1,11 @@
 # NEW. A guard that decides one outcome from several rules is one pure decision over all of them, and every combination is tested
 
-- Status: **Proposed** 2026-12-03, revision 2. Every decision below is **Proposed: researcher**; none is approved. User decision 230
-  (2026-12-03, in chat) asks for this redesign ADR and declines the cheap option "one line in review briefs"; it sets the scope only and
-  approves no design decision. Revision 1 (`03f9966ab`) was judged "not yet" by an independent review (relayed by the coordinator,
-  2026-12-03): one row was false, the instances mixed three classes, and the proposed check was not measured. This revision fixes that.
-  The number is assigned at landing (the `NEW-` rule of AGENTS.md).
+- Status: **Accepted** (user, 2026-12-03, in chat; user decision 233): D1 option B, D2 Stop wins in `Gate::wait`, D3 the Debrief log
+  trigger keeps dropping matches during its cooldown. D5 is not decided here (coordinator). Proposed 2026-12-03, revision 2; user decision
+  230 (2026-12-03, in chat) asked for this redesign ADR and declined the cheap option "one line in review briefs". Revision 1 (`03f9966ab`)
+  was judged "not yet" by an independent review (relayed by the coordinator, 2026-12-03): one row was false, the instances mixed three
+  classes, and the proposed check was not measured; revision 2 fixes that. The number is assigned at landing (the `NEW-` rule of AGENTS.md).
+  Work: WP-1 `fix/dyno-reread-decide`, WP-2 `fix/assistant-gate-stop-wins`, WP-3 `fix/debrief-logwatch-decide`, WP-4 `docs/rule-guard-decision`.
 - Related: Dyno ADR [0034](../../apps/dyno/docs/adr/0034-newer-only-state.md) (newer-only state; item 12 is the first instance, and its
   decision 3 is where the lost wake-ups below belong), Dyno ADR [0025](../../apps/dyno/docs/adr/0025-supervisor-state-machine.md) §4
   (table-driven transitions, the family's own precedent), ADR [0091](0091-design-documents-pin-their-evidence.md), ADR
@@ -206,9 +207,9 @@ if the measurement holds, so 1.5 to 2 beyond B; that would need the user's yes (
 
 | # | Question | Recommended | Who |
 |---|---|---|---|
-| D1 | Option A, B or C | **B** (common practice, about 1.0 agent-day). C only after its measurement, and then 1.5 to 2 days beyond B needs a yes | user |
-| D2 | `Gate::wait` (2): when Stop and a choice meet, which wins? | Stop: a stopped turn never runs a tool and stores no Always allow | user (behaviour of the assistant) |
-| D3 | Debrief log trigger (3): matches in the cooldown are dropped (today) or fire once after it | keep today's behaviour, written as the decision and tabled | user (behaviour of an alert) |
+| D1 | Option A, B or C | **B** (common practice, about 1.0 agent-day). C only after its measurement, and then 1.5 to 2 days beyond B needs a yes | user: **B** (2026-12-03, in chat) |
+| D2 | `Gate::wait` (2): when Stop and a choice meet, which wins? | Stop: a stopped turn never runs a tool and stores no Always allow | user: **Stop** (2026-12-03, in chat) |
+| D3 | Debrief log trigger (3): matches in the cooldown are dropped (today) or fire once after it | keep today's behaviour, written as the decision and tabled | user: **keep dropping** (2026-12-03, in chat) |
 | D5 | The lost wake-ups (Dyno disk relist, Debrief live flush, row 4) | fixed as Dyno ADR 0034 instances, each with a seam test, about 1 agent-day | coordinator |
 
 (D4 of revision 1, the check's scope and date, is gone with the check.)

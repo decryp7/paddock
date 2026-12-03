@@ -4914,6 +4914,23 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## A guard of several rules is one pure decision, tested over every combination (ADR NEW-guard-order, user decision 233, 2026-12-03, ER-11, ER-21, ER-44)
+
+- **What happened.** Dyno's re-read guard (`Reread::begin`) was fixed twice: `9df254216` put "remember a request that meets a running read" before the
+  gap rule and made run 9602 flaky; `7500f273d` put the gap first. Each order was wrong for one combination (running and no gap, running and inside
+  the gap), and neither fix had a test over all four. Reading the repository found two more guards whose precedence nobody had written down:
+  `paddock-assistant` `Gate::wait` (a late choice beat Stop) and Debrief `LogWatch::poll` (matches in the cooldown are consumed).
+- **Root cause.** Several rules guarded one decision as a chain of early returns, one with a side effect, so the first match won and its side effect fired
+  before the later rules were seen. Each rule had its own test and the pair had none; cargo-mutants does not reorder statements or early returns.
+- **Fix.** Each guard is a pure `decide(facts) -> Decision` with an exhaustive `match` and a hand-written table of every combination: the Dyno
+  re-read guard (`fix/dyno-reread-decide`), `Gate::wait` (`fix/assistant-gate-stop-wins`, user D2: Stop wins) and `LogWatch::poll`
+  (`fix/debrief-logwatch-decide`, user D3: matches in the cooldown are dropped).
+- **Class: two or more rules on one decision whose order decides the outcome, with no test of the pair.** Instances: Dyno ADR 0034 item 12 (twice),
+  `Gate::wait`, `LogWatch::poll`. Common practice: DMN's Unique hit policy, tokio's documented `select!` order, Rust's exhaustive `match`.
+- **Rule.** Rule NEW-guard-decision. The one-instance rule line of the 2026-12-02 lesson "The tool offer's at most once in 30 s re-read ran twice"
+  ("A guard with a rate limit judges the limit before it remembers a request") is replaced by a pointer to it when that lesson and this one are both on
+  main (that lesson is on `fix/dyno-agent-disk-reread-race`, not on this branch's base).
+
 ## A guard was proven on its helper, not at the call site that uses it (2026-12-02, docs/guard-call-site-rule, ER-11, ER-33)
 
 - **What happened.** Two review rounds of the pipe work on 2026-12-02 each found guards whose tests passed on a helper or a stand-in (`spawn_holding`,
