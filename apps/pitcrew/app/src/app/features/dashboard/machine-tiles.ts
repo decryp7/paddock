@@ -12,7 +12,7 @@ interface Tile {
   sub: string;
   values: number[];
   max: number | undefined;
-  tone: 'pd-chart-1' | 'pd-chart-3' | 'pd-chart-2' | 'warning';
+  tone: 'pd-chart-1' | 'pd-chart-3' | 'pd-chart-2' | 'pd-warning';
 }
 
 /**
@@ -146,7 +146,7 @@ export class MachineTiles {
         sub: last ? `of ${formatBytes(last.diskTotalBytes, 0)} · ${formatPermille(freeShare)} free` : 'No samples yet',
         values: s.map((x) => x.diskFreeBytes),
         max: undefined,
-        tone: freeShare !== null && freeShare < 100 ? 'warning' : 'pd-chart-2',
+        tone: freeShare !== null && freeShare < 100 ? 'pd-warning' : 'pd-chart-2',
       },
     ];
   });

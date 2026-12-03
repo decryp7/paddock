@@ -68,8 +68,8 @@ describe('jobsPerDayOption', () => {
     const days = [day(0, { success: 2, failure: 1 }), day(1, { success: 1 })];
     const o = jobsPerDayOption(days, t, false) as Opt;
     expect(o['series'].map((s: Opt) => s.name)).toEqual(['Succeeded', 'Failed']);
-    expect(o['series'][0].itemStyle.color).toBe(t.series[0]);
-    expect(o['series'][1].itemStyle.color).toBe(t.series[1]);
+    expect(o['series'][0].itemStyle.color).toBe(t.success);
+    expect(o['series'][1].itemStyle.color).toBe(t.danger);
     expect(o['series'][1].data[0].itemStyle).toEqual({ borderRadius: [4, 4, 0, 0] });
     expect(o['series'][0].data[1].itemStyle).toEqual({ borderRadius: [4, 4, 0, 0] });
     expect(o['series'][0].data[0].itemStyle).toBeUndefined();
@@ -201,5 +201,16 @@ describe('loadOption', () => {
     expect(html).toContain('800u');
     expect(o['tooltip'].formatter([])).toContain('Machine');
     expect(o['yAxis'].axisLabel.formatter(5)).toBe('5u');
+  });
+});
+
+describe('status series never take a palette slot', () => {
+  it('colours Succeeded and Failed in Jobs per day with the status tokens, the words stay in the legend', () => {
+    const o = jobsPerDayOption([day(1, { success: 5, failure: 2, cancelled: 1, unknown: 1 })], t, false) as Opt;
+    const byName = new Map<string, string>(o.series.map((x: Opt) => [x.name, x.itemStyle.color]));
+    expect([...byName.keys()]).toEqual(['Succeeded', 'Failed', 'Cancelled', 'Outcome unknown']);
+    expect(byName.get('Succeeded')).toBe(t.success);
+    expect(byName.get('Failed')).toBe(t.danger);
+    for (const colour of byName.values()) expect(t.series).not.toContain(colour);
   });
 });

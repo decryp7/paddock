@@ -141,9 +141,9 @@ const OUTCOMES = [
   { key: 'unknown', label: 'Outcome unknown' },
 ] as const;
 
-/** Jobs per day stacked by outcome. Outcomes: blue (succeeded) and orange (failed) stay apart under every CVD. */
+/** Jobs per day stacked by outcome. Each outcome is a status: it takes the shared status colour (success, danger) or a neutral, never a palette slot; the legend words say it too. */
 export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boolean, hourly = false): EChartsCoreOption {
-  const colors: Record<(typeof OUTCOMES)[number]['key'], string> = { success: t.series[0], failure: t.series[1], cancelled: t.muted, unknown: t.faint };
+  const colors: Record<(typeof OUTCOMES)[number]['key'], string> = { success: t.success, failure: t.danger, cancelled: t.muted, unknown: t.faint };
   const present = OUTCOMES.filter((o) => days.some((d) => d[o.key] > 0));
   const shown = present.length > 0 ? present : OUTCOMES.slice(0, 1);
   const top = days.map((d) => {

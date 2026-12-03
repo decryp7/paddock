@@ -252,7 +252,7 @@ describe('MachineTiles', () => {
     const low = { ...sample(1), diskFreeBytes: 10 * 1024 ** 3 };
     const el = mount([low], service(null));
     const spark = el.querySelectorAll('pc-sparkline')[2] as HTMLElement;
-    expect(spark.style.color).toContain('--warning');
+    expect(spark.style.color).toContain('--pd-warning');
   });
 });
 
