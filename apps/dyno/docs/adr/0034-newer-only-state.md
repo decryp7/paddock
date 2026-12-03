@@ -103,7 +103,7 @@ here. Each was found by reading, then shown with a seam test that fails on main'
 
 | # | Where | What was lost | Fix | Seam test |
 | --- | --- | --- | --- | --- |
-| 13 | `DiskCentre::refresh_in_background_for` (`disk/centre.rs`) | an OS event between the loop's `relist_again.swap(false)` and `refreshing.store(false)` set `relist_again` and returned; the loop had ended | the start and the decision to end take one lock (`Relist::begin`, `Relist::end`) | `relist_loop`'s `before_end`: `an_event_that_arrives_as_a_listing_ends_is_listed` |
+| 13 | `DiskCentre::refresh_in_background_for` (`disk/centre.rs`) | an OS event between the loop's `relist_again.swap(false)` and `refreshing.store(false)` set `relist_again` and returned; the loop had ended | the start and the decision to end take one lock (`paddock_jobs::SingleFlight`: `ask` and `end`, user decision 240) | `relist_loop`'s `before_end`: `an_event_that_arrives_as_a_listing_ends_is_listed` |
 | 14 | `JobCentre::start` with `IntelCentre::coalesce_into_running` (`jobs.rs`, `intel_centre.rs`) | a start coalesced into a rebuild whose job was already cancelled was told it was covered; the loop's end lets `cancelled` win over `dirty`, so the edit was not indexed | a build in its loop carries its job's cancel token, and a cancelled build covers nothing | `rebuild_hooked`'s `before_end`: `a_cancelled_rebuild_does_not_cover_a_start` |
 
 A start coalesced into a rebuild before its job is cancelled goes with that job: it was answered with the job, and the Jobs view shows it
