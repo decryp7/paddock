@@ -5,7 +5,7 @@ import type { ActivityReply, FinishedJob } from '../../core/api.types';
 import { ClockService } from '../../core/clock.service';
 import { ThemeService } from '../../core/theme.service';
 import { RegisterLauncher } from '../../layout/register-launcher';
-import { Chart } from '../../shared/charts/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { diskOption, durationOption, jobsPerDayOption, loadOption, queueOption, sumJobDays } from '../../shared/charts/chart-options';
 import { formatBytes, formatDateTime, formatPermille, plural } from '../../shared/format';
 import { outcomeLook } from '../../shared/labels';
@@ -22,7 +22,7 @@ import { RunnerTile } from './runner-tile';
 /** The home screen: live runner tiles, the machine, history charts and the events feed. */
 @Component({
   selector: 'pc-dashboard-page',
-  imports: [MatIcon, RouterLink, RunnerTile, MachineTiles, Chart, Timeline, EventsFeed, LoadState, EmptyState],
+  imports: [MatIcon, RouterLink, RunnerTile, MachineTiles, PdChart, Timeline, EventsFeed, LoadState, EmptyState],
   providers: [DashboardStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './dashboard-page.html',

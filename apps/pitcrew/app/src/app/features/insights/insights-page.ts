@@ -3,7 +3,7 @@ import { MatIcon } from '@angular/material/icon';
 import { RouterLink } from '@angular/router';
 import type { RepoInsight } from '../../core/api.types';
 import { ThemeService } from '../../core/theme.service';
-import { Chart } from '../../shared/charts/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { repoDaysOption } from '../../shared/charts/repo-days-option';
 import { formatCount, formatDuration, formatPermille, plural } from '../../shared/format';
 import { EmptyState } from '../../shared/ui/empty-state';
@@ -14,7 +14,7 @@ import { INSIGHTS_DAYS, InsightsStore, type InsightsDays } from './insights.stor
 /** How workflows run on the runners: advice, queue times, success per repository, slow and flaky jobs, runner load. */
 @Component({
   selector: 'pc-insights-page',
-  imports: [RouterLink, MatIcon, Chart, LoadState, EmptyState],
+  imports: [RouterLink, MatIcon, PdChart, LoadState, EmptyState],
   providers: [InsightsStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './insights-page.html',

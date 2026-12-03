@@ -45,7 +45,7 @@ describe('InsightsPage', () => {
     expect(rows.length).toBeGreaterThan(0);
     for (const r of rows) expect(text(r)).not.toMatch(/no change|—/);
     expect(text(el.querySelector('section[aria-labelledby="repos-title"] tbody'))).toMatch(/[↑↓] \d+ points?|$/);
-    expect(el.querySelectorAll('section[aria-labelledby="repos-title"] pc-chart').length).toBe(rows.length);
+    expect(el.querySelectorAll('section[aria-labelledby="repos-title"] pd-chart').length).toBe(rows.length);
   });
 
   it('renders advice as list rows with one line and a Show link that expands the text', async () => {
