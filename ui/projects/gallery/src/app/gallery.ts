@@ -425,21 +425,30 @@ export class Gallery {
       1,
       { shapes: { throttle: 'triangle', cap: 'rect', release: 'circle' } },
     );
+    const lineDefaults = { type: 'line', showSymbol: false, symbol: 'circle', symbolSize: 4, sampling: 'lttb', connectNulls: false, emphasis: { focus: 'series', lineStyle: { width: 2 } } };
     const option = {
       grid: [{ left: 8, right: 16, top: 32, bottom: lane.plotBottom, containLabel: true }, lane.grid],
       legend: { data: ['CPU', 'Memory'] },
       xAxis: [{ type: 'time' }, lane.xAxis],
       yAxis: [{ type: 'value', min: 0, max: 100, interval: 50, axisLabel: { formatter: '{value}%' } }, lane.yAxis],
+      // The theme carries look only: every series states its own colour and line defaults, and the threshold its own style.
       series: [
         {
+          ...lineDefaults,
           name: 'CPU',
-          type: 'line',
+          color: tokens.palette[0],
           data: CPU.map((v, i) => [times[i], v]),
           areaStyle: { color: areaGradient(tokens.palette[0] as string) },
           lineStyle: { width: 2 },
-          markLine: { silent: true, data: [{ yAxis: 90, label: { formatter: 'limit 90%' } }] },
+          markLine: {
+            silent: true,
+            symbol: 'none',
+            lineStyle: { color: tokens.textSubtle, width: 1, type: [4, 3] },
+            label: { color: tokens.textMuted, fontSize: 11, position: 'insideEndTop' },
+            data: [{ yAxis: 90, label: { formatter: 'limit 90%' } }],
+          },
         },
-        { name: 'Memory', type: 'line', data: MEM.map((v, i) => [times[i], v]) },
+        { ...lineDefaults, name: 'Memory', color: tokens.palette[1], lineStyle: { width: 1.5 }, data: MEM.map((v, i) => [times[i], v]) },
         lane.series,
       ],
     };

@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Breaking: the ECharts theme carries look only
+- `createEchartsTheme` (and so `registerPaddockTheme` and `pd-chart`) no longer sets a palette (`color`), a layout (`grid`, whose
+  `containLabel: true` turned an app's grid insets into an outer box), series defaults (`line`, `bar`, `scatter`) or mark styles
+  (`markLine`, `visualMap`, `brush` colours). It keeps fonts, axis and label ink, split lines, the legend and the tooltip. A chart states
+  its own layout and marks: `pd-chart`'s option builder now states the line and bar defaults the theme supplied (1.5 px lines, `lttb`,
+  no gap bridging, circle symbols, hover isolation; bars with a 25% gap, 4 px top corners and a hover fade), and an app's own option
+  states its grid's `containLabel` and its series' look. A theme default silently overrode an app's own value three times. A spec fails if
+  the theme sets `grid`, `series`, a series type, `color` or a mark style.
+
 ### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `PD_OUTCOMES`, `FAILED_DECAL`, `failedDecal`)
 - `@decryp7/paddock-ui/chart` exports `outcomeItemStyle('succeeded' | 'failed' | 'cancelled' | 'unknown', colours)` and `FAILED_DECAL`
   (moved from Spotter's chart options; Spotter and Pitcrew use them). Succeeded is the neutral bar colour, failed the danger colour with
