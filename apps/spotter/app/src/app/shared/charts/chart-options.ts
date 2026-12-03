@@ -49,7 +49,7 @@ export function releasesOption(d: Dashboard, _series?: readonly ReleaseSeries[])
 }
 
 /** The colours the reliability and downloads charts use (a subset of the paddock chart tokens, so tests can pass plain values). */
-export type OutcomeColors = Pick<PaddockChartTokens, 'neutralBar' | 'accent' | 'danger' | 'textMuted'>;
+export type OutcomeColors = Pick<PaddockChartTokens, 'neutralBar' | 'neutralBarAlt' | 'surface1' | 'accent' | 'danger' | 'textMuted'>;
 
 const MIB = 1024 * 1024;
 

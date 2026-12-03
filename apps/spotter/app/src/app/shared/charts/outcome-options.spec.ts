@@ -11,7 +11,7 @@ import {
   type OutcomeColors,
 } from './chart-options';
 
-const colors: OutcomeColors = { neutralBar: '#5e6775', accent: '#2cc4b0', danger: '#ff6b6b', textMuted: '#999999' };
+const colors: OutcomeColors = { neutralBar: '#5e6775', neutralBarAlt: '#8a93a1', surface1: '#15171b', accent: '#2cc4b0', danger: '#ff6b6b', textMuted: '#999999' };
 const num = (id: string, checks: number[], failedChecks: number[]): WatchNumbers => ({
   watchId: id,
   averageIntervalMs: null,
