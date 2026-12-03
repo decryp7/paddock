@@ -1,3 +1,4 @@
+import { legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
 import { describe, expect, it } from 'vitest';
 import { FAILED_DECAL, outcomeCount, outcomeItemStyle, type PdOutcomeColors } from './outcome';
 
@@ -52,5 +53,23 @@ describe('outcomeCount', () => {
   it('never gives a negative or NaN count a bar', () => {
     expect(outcomeCount(-2)).toBeNull();
     expect(outcomeCount(Number.NaN)).toBeNull();
+  });
+});
+
+describe('the legend key repeats the drawn mark (fill, border, decal) of every outcome', () => {
+  const option = {
+    legend: { data: ['Succeeded', 'Failed', 'Cancelled', 'Unknown'] },
+    series: (['succeeded', 'failed', 'cancelled', 'unknown'] as const).map((o, i) => ({
+      type: 'bar',
+      name: ['Succeeded', 'Failed', 'Cancelled', 'Unknown'][i],
+      itemStyle: { borderColor: '#15171b', borderWidth: 1, ...outcomeItemStyle(o, colours) },
+    })),
+  };
+  it.each(['Succeeded', 'Failed', 'Cancelled', 'Unknown'])('%s: the swatch is the bar', (name) => {
+    expect(legendKeyStyle(option, name)).toEqual(seriesMarkStyle(option, name));
+  });
+  it('shows the hatch of Failed and the outline of the hollow Unknown in the swatch', () => {
+    expect(legendKeyStyle(option, 'Failed').decal).toEqual(FAILED_DECAL);
+    expect(legendKeyStyle(option, 'Unknown')).toMatchObject({ color: colours.surface1, borderColor: colours.neutralBar, borderWidth: 1.5 });
   });
 });
