@@ -358,9 +358,10 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             dependents.push(ws);
             continue;
         }
-        // An inactive app's own build checks the row table marks `Skipped` (format, Clippy) are left out and named; its lockfile row
+        // An inactive app's own build checks the row table marks `Skipped` (format) are left out and named; its lockfile row
         // above still runs: Cargo.lock is a generated file and stays current (ER-40), in seconds. The Windows Clippy is `Runs` for an
-        // inactive app too (decision 218, 2026-12-02): CI's rule-54 throwaway run was the only place that saw its Windows-only errors.
+        // inactive app too (decision 218, 2026-12-02): CI's rule-54 throwaway run was the only place that saw its Windows-only errors;
+        // so is the host Clippy (decision 229, 2026-12-03), for the same reason on the host target.
         if let Some(app) = inactive_app(facts, &ws) {
             for kind in crate::gate_rows::inactive_skipped_lint_kinds() {
                 out.push(Planned::Skip {
@@ -368,6 +369,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
                     reason: inactive_reason(&app),
                 });
             }
+            out.push(host_clippy_row(&ws, all_features, facts));
             out.push(windows_clippy_row(&ws, all_features, facts));
             continue;
         }
@@ -379,29 +381,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             0,
             "format your own files (`rustfmt --edition 2024 <file>`; never `cargo fmt --all` while others edit), then re-run `./dev check --pre-push`".to_string(),
         )));
-        let mut clippy: Vec<&str> = vec!["clippy", "--workspace", "--all-targets"];
-        if all_features {
-            clippy.push("--all-features");
-        }
-        clippy.extend(["--locked", "--", "-D", "warnings"]);
-        let mut g = gate(
-            format!("clippy {ws}"),
-            &ws,
-            "cargo",
-            &clippy,
-            2,
-            "fix the lints it printed (a Clippy that needs `--fix` runs on your own files only)".into(),
-        );
-        g.heavy = true;
-        // The build folder goes in as cargo configuration, never as `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target).
-        match (&facts.target_dir, &facts.kept_targets) {
-            (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, dir.trim_end_matches('/')),
-            (None, Some(k)) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}", k.trim_end_matches('/'), slug(&ws))),
-            (None, None) => {}
-        }
-        g.progress = super::progress::Progress::CargoJson;
-        g.build_dir = Some(build_dir(facts, &ws, None));
-        out.push(Planned::Run(g));
+        out.push(host_clippy_row(&ws, all_features, facts));
         out.push(windows_clippy_row(&ws, all_features, facts));
     }
     if workspaces(plan).is_empty() {
@@ -538,6 +518,34 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         });
     }
     out
+}
+
+/// The host-target Clippy of a workspace (`cargo clippy`, `-D warnings`): the row of an active app, and of an inactive app the push
+/// reaches too (the row table's `Inactive::Runs`, decision 229). A heavy row through sccache that runs beside the others (rank 2).
+fn host_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Planned {
+    let mut clippy: Vec<&str> = vec!["clippy", "--workspace", "--all-targets"];
+    if all_features {
+        clippy.push("--all-features");
+    }
+    clippy.extend(["--locked", "--", "-D", "warnings"]);
+    let mut g = gate(
+        format!("clippy {ws}"),
+        ws,
+        "cargo",
+        &clippy,
+        2,
+        "fix the lints it printed (a Clippy that needs `--fix` runs on your own files only)".into(),
+    );
+    g.heavy = true;
+    // The build folder goes in as cargo configuration, never as `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target).
+    match (&facts.target_dir, &facts.kept_targets) {
+        (Some(dir), _) => g.args = cargo_target::with_target_dir(&g.args, dir.trim_end_matches('/')),
+        (None, Some(k)) => g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}", k.trim_end_matches('/'), slug(ws))),
+        (None, None) => {}
+    }
+    g.progress = super::progress::Progress::CargoJson;
+    g.build_dir = Some(build_dir(facts, ws, None));
+    Planned::Run(g)
 }
 
 /// The Windows Clippy of a workspace (`cargo xwin clippy`, `-D warnings`), or the skip that says why it has none: it exists for `crates`,
