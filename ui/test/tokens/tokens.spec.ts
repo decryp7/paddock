@@ -492,7 +492,8 @@ interface AppSurfaces {
   aliasFile: string;
   /** Whether the app also loads the shared token file (tokens.css): marks it does not alias then come from the shared palette. */
   loadsShared: boolean;
-  cases(): { name: string; scheme: Scheme; tokens: Vars }[];
+  /** `minMark`: a stricter floor for the marks of a case (the high contrast theme promises 4.5:1 for marks). */
+  cases(): { name: string; scheme: Scheme; tokens: Vars; minMark?: number }[];
   chart: AppMarks;
 }
 
@@ -531,7 +532,7 @@ const APPS: AppSurfaces[] = [
     loadsShared: false,
     cases: () =>
       BUILT_IN_THEMES.flatMap((theme) =>
-        (['light', 'dark'] as const).map((scheme) => ({ name: `${theme.id} ${scheme}`, scheme, tokens: Object.fromEntries(Object.entries(resolveTokens(theme, scheme, 'comfortable')).map(([k, v]) => [`--${k}`, v])) })),
+        (['light', 'dark'] as const).map((scheme) => ({ name: `${theme.id} ${scheme}`, scheme, minMark: theme.id === 'contrast' ? 4.5 : undefined, tokens: Object.fromEntries(Object.entries(resolveTokens(theme, scheme, 'comfortable')).map(([k, v]) => [`--${k}`, v])) })),
       ),
     chart: {
       // What Debrief draws: the four series colours and Other, the severe levels, and the status colours its aliases name.
@@ -543,6 +544,7 @@ const APPS: AppSurfaces[] = [
       pairs: [
         { a: '--lvl-warn', b: '--hist-info' },
         { a: '--hist-info', b: '--lvl-debug' },
+        { a: '--lvl-debug', b: '--lvl-verbose' },
         { a: '--s3', b: '--s-other' },
         { a: '--s4', b: '--s-other' },
       ],
@@ -565,7 +567,7 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
   const measuredIn = (tokens: Vars, shared: Vars | null) => (name: string): string | undefined =>
     aliases[name] !== undefined ? resolveAlias(aliases[name]!, tokens, shared) : tokens[name] !== undefined ? resolveAlias(tokens[name]!, tokens, shared) : shared?.[name];
 
-  it.each(appDef.cases())(`$name: marks are ${MIN_MARK_CONTRAST}:1 on the chart surfaces, outlines too`, ({ scheme, tokens }) => {
+  it.each(appDef.cases())(`$name: marks are ${MIN_MARK_CONTRAST}:1 on the chart surfaces (4.5:1 in the high contrast theme), outlines too`, ({ scheme, tokens, minMark }) => {
     const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
     const failing: string[] = [];
     let measured = 0;
@@ -578,7 +580,7 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
         if (!colour) continue; // not drawn by this app (Debrief has no alt neutral: its charts do not draw outcome series)
         measured += 1;
         const r = contrast(parseColor(colour), parseColor(surface));
-        if (r < MIN_MARK_CONTRAST) failing.push(`${mark} ${colour} on ${surfaceName} ${surface}: ${r.toFixed(2)}`);
+        if (r < (minMark ?? MIN_MARK_CONTRAST)) failing.push(`${mark} ${colour} on ${surfaceName} ${surface}: ${r.toFixed(2)}`);
       }
     }
     expect(measured, 'no mark was measured').toBeGreaterThan(0);
