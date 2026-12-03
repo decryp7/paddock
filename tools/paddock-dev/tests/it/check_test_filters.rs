@@ -91,6 +91,7 @@ fn call_span(text: &str, open: usize) -> &str {
 /// The 1-based line numbers of the selections of `text` that read a finding's message text and carry no allow comment.
 fn message_filters(text: &str) -> Vec<usize> {
     let (direct, listed) = (message_test(), list_text_test());
+    let message_list = Regex::new(r"\b(msgs|messages)\b").unwrap();
     let lines: Vec<&str> = text.lines().collect();
     let line_of = |at: usize| text[..at].bytes().filter(|c| *c == b'\n').count();
     let mut out = Vec::new();
@@ -102,7 +103,7 @@ fn message_filters(text: &str) -> Vec<usize> {
             from = at + needle.len();
             let span = call_span(text, at + needle.len() - 1);
             let receiver_line = &text[text[..at].rfind('\n').map_or(0, |n| n + 1)..at];
-            let over_messages = Regex::new(r"\b(msgs|messages)\b").unwrap().is_match(receiver_line);
+            let over_messages = message_list.is_match(receiver_line);
             if !(direct.is_match(span) || (over_messages && listed.is_match(span))) {
                 continue;
             }
