@@ -59,6 +59,7 @@ export function benchmarkChart(rows: BenchRow[], t: ThemeTokens): EChartsCoreOpt
     yAxisIndex: gridIndex,
     data,
     barMaxWidth: 14,
+    barCategoryGap: '25%',
     itemStyle: { color, borderRadius: [0, 4, 4, 0] },
     label: { show: true, position: 'right', color: t.text2, fontSize: 11, formatter: (p: { value: number }) => fmt(p.value) },
     emphasis: { disabled: true },
@@ -68,6 +69,7 @@ export function benchmarkChart(rows: BenchRow[], t: ThemeTokens): EChartsCoreOpt
     textStyle: { fontFamily: FONT, color: t.text2 },
     tooltip: {
       trigger: 'axis',
+      confine: true,
       axisPointer: { type: 'shadow', shadowStyle: { color: `${t.text3}14` } },
       backgroundColor: t.tooltipBg,
       borderWidth: 0,
@@ -85,8 +87,8 @@ export function benchmarkChart(rows: BenchRow[], t: ThemeTokens): EChartsCoreOpt
       { text: 'Time to first token, ms', subtext: 'lower is better', left: '58%', top: 0, itemGap: 2, textStyle: { fontSize: 11, fontWeight: 500, color: t.text2 }, subtextStyle: { fontSize: 11, color: t.text3 } },
     ],
     grid: [
-      { left: LABEL_W, right: '48%', top: 44, bottom: 22 },
-      { left: '58%', right: 40, top: 44, bottom: 22 },
+      { left: LABEL_W, right: '48%', top: 44, bottom: 22, containLabel: true },
+      { left: '58%', right: 40, top: 44, bottom: 22, containLabel: true },
     ],
     xAxis: [value(0), value(1)],
     yAxis: [category(0, true), category(1, false)],
