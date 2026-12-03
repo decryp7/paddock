@@ -1,11 +1,12 @@
 import { type PdChartInstance, type PdEchartsLib, PD_ECHARTS } from '@decryp7/paddock-ui/chart';
-import { BarChart, LineChart, ScatterChart } from 'echarts/charts';
+import { BarChart, CustomChart, LineChart, ScatterChart } from 'echarts/charts';
 import { BrushComponent, DataZoomComponent, GraphicComponent, GridComponent, LegendComponent, MarkAreaComponent, MarkLineComponent, ToolboxComponent, TooltipComponent } from 'echarts/components';
 import { init, registerTheme, use } from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
 
 // Brushing always adds a toolbox to the option (ECharts' brush preprocessor), so it must be registered; charts hide it.
-use([LineChart, BarChart, ScatterChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, GraphicComponent, MarkLineComponent, MarkAreaComponent, BrushComponent, ToolboxComponent, CanvasRenderer]);
+// CustomChart draws the pixel-snapped outlines of the quiet levels and of Other (level-outline.ts).
+use([LineChart, BarChart, ScatterChart, CustomChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, GraphicComponent, MarkLineComponent, MarkAreaComponent, BrushComponent, ToolboxComponent, CanvasRenderer]);
 
 /** What `pd-chart` draws with: ECharts with the chart types Debrief uses registered (the off-screen export imports this module too). */
 export function loadEcharts(): Promise<PdEchartsLib> {

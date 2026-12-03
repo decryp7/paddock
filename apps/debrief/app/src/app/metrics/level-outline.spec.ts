@@ -1,7 +1,7 @@
 import { legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
 import type { EChartsCoreOption } from 'echarts/core';
 import { MIN_BOX_OUTLINE_PX } from '../timeline/histogram';
-import { applyLevelOutlines } from './level-outline';
+import { applyLevelOutlines, outlineShape, type OutlineApi } from './level-outline';
 
 interface S {
   type: string;
@@ -12,6 +12,7 @@ interface S {
   debriefOutline?: string;
   tooltip?: { show: boolean };
   silent?: boolean;
+  renderItem?: (params: unknown, api: OutlineApi) => unknown;
 }
 
 const option = (points: number): EChartsCoreOption => ({
@@ -25,60 +26,73 @@ const drawn = (o: EChartsCoreOption): S[] => (o as { series: S[] }).series;
 const barPx = (plot: number, points: number) => (plot / points) * 0.8;
 
 describe('applyLevelOutlines at real bar widths', () => {
-  it('draws no box stroke on 3 px bars (300 points in 1100 px) and a stack-top line instead', () => {
-    expect(barPx(1100, 300)).toBeLessThan(MIN_BOX_OUTLINE_PX);
+  /** A fake custom-series api: x in ms maps to px at `pxPerMs` plus an offset; y maps to 100 - y * 4 (a half pixel off the grid). */
+  const api = (row: number[], pxPerMs: number, offset = 0.37): OutlineApi => ({
+    value: (dim) => row[dim] ?? NaN,
+    coord: ([x, y]) => [x * pxPerMs + offset, 100.5 - y * 4],
+    size: ([dx]) => [dx * pxPerMs],
+  });
+
+  it('outlines a quiet level with one silent custom series, out of the tooltip, and never a box stroke on the bar itself', () => {
     const series = drawn(applyLevelOutlines(option(300), 1100));
     const info = series.find((s) => s.name === 'Information')!;
-    expect(info.itemStyle?.borderWidth, 'a box stroke would cover the fill').toBeUndefined();
+    expect(info.itemStyle?.borderWidth, 'the bar itself draws no stroke').toBeUndefined();
     expect(info.debriefOutline, 'the flag never reaches ECharts').toBeUndefined();
-    const edge = series.find((s) => s.type === 'line')!;
-    expect(edge.name).toBe('Information (top edge)');
-    // The line sits on the top of the stack (Warning 2 + Information 5), and has a gap where Information has no segment.
-    expect(edge.data.slice(0, 5)).toEqual([[0, null], [1000, 7], [2000, 7], [3000, 7], [4000, null]]);
-    expect(edge.silent).toBe(true);
-    expect(edge.tooltip).toEqual({ show: false });
+    const outline = series.find((s) => s.type === 'custom')!;
+    expect(outline.name).toBe('Information (outline)');
+    expect([outline.silent, outline.tooltip]).toEqual([true, { show: false }]);
+    // [x, segment bottom, segment top] on the stack (Warning 2 under Information 5); no segment where Information is 0.
+    expect(outline.data.slice(0, 2)).toEqual([[0, 2, 2], [1000, 2, 7]]);
   });
 
-  it('draws the 1 px box outline and no line on bars 6 px wide or more', () => {
+  it('draws a 1 px cap on the segment top of a thin bar, on whole pixels (full colour, not antialiased)', () => {
+    const outline = drawn(applyLevelOutlines(option(300), 1100)).find((s) => s.type === 'custom')!;
+    const shape = outline.renderItem!(null, api([1000, 2, 7], 0.003)) as { shape: { x: number; y: number; width: number; height: number }; style: { fill: string } };
+    expect(shape.style.fill).toBe('#667');
+    expect(shape.shape.height).toBe(1);
+    for (const v of [shape.shape.x, shape.shape.y, shape.shape.width]) expect(Number.isInteger(v), `${v} is on the pixel grid`).toBe(true);
+    // No segment, no cap.
+    expect(outline.renderItem!(null, api([0, 2, 2], 0.003))).toBeNull();
+  });
+
+  it('strokes a 1 px box on bars 6 px wide or more, on the half pixel inside whole-pixel edges', () => {
     expect(barPx(1100, 100)).toBeGreaterThanOrEqual(MIN_BOX_OUTLINE_PX);
     const series = drawn(applyLevelOutlines(option(100), 1100));
-    expect(series.find((s) => s.name === 'Information')?.itemStyle).toEqual({ color: '#dde', borderColor: '#667', borderWidth: 1 });
-    expect(series.some((s) => s.type === 'line')).toBe(false);
+    expect(series.find((s) => s.name === 'Information')?.itemStyle).toEqual({ color: '#dde' });
+    const outline = series.find((s) => s.type === 'custom')!;
+    const box = outline.renderItem!(null, api([1000, 2, 7], 0.011)) as { shape: { x: number; y: number; width: number; height: number }; style: { stroke: string; lineWidth: number; fill: string } };
+    expect(box.style).toEqual({ fill: 'none', stroke: '#667', lineWidth: 1 });
+    expect([box.shape.x % 1, box.shape.y % 1]).toEqual([0.5, 0.5]);
+    expect([Number.isInteger(box.shape.width), Number.isInteger(box.shape.height)]).toEqual([true, true]);
   });
 
-  it('flips at the threshold for the same data', () => {
+  it('flips from cap to box at the threshold for the same data', () => {
     const points = 200;
-    const wide = drawn(applyLevelOutlines(option(points), (points * MIN_BOX_OUTLINE_PX) / 0.8 + 1));
-    const narrow = drawn(applyLevelOutlines(option(points), (points * MIN_BOX_OUTLINE_PX) / 0.8 - 5));
-    expect([wide.some((s) => s.type === 'line'), narrow.some((s) => s.type === 'line')]).toEqual([false, true]);
-    expect(wide.find((s) => s.name === 'Information')?.itemStyle?.borderWidth).toBe(1);
-    expect(narrow.find((s) => s.name === 'Information')?.itemStyle?.borderWidth).toBeUndefined();
+    const shapeAt = (plot: number) => (drawn(applyLevelOutlines(option(points), plot)).find((s) => s.type === 'custom')!.renderItem!(null, api([1000, 2, 7], plot / points / 1000)) as { style: { stroke?: string } }).style.stroke;
+    expect(shapeAt((points * MIN_BOX_OUTLINE_PX) / 0.8 + 1)).toBe('#667');
+    expect(shapeAt((points * MIN_BOX_OUTLINE_PX) / 0.8 - 5)).toBeUndefined();
   });
 
-  it('keeps the added lines out of the legend, and leaves an option without quiet levels untouched', () => {
+  it('outlineShape: a segment under a pixel tall is a box of height 0, drawn as one whole-pixel row', () => {
+    const box = outlineShape(api([1000, 2, 2.05], 0.011), 1000, '#667', true)!;
+    expect(box.shape.height).toBe(0);
+    expect(box.shape.y % 1).toBe(0.5);
+  });
+
+  it('keeps the added outlines out of the legend, and leaves an option without quiet levels untouched', () => {
     const o = applyLevelOutlines(option(300), 1100) as { legend: { data: { name: string }[] } };
     expect(o.legend.data.map((e) => e.name)).toEqual(['Warning', 'Information']);
     const plain: EChartsCoreOption = { series: [{ type: 'bar', name: 'Error', data: [[0, 1]] }] };
     expect(applyLevelOutlines(plain, 1100)).toBe(plain);
   });
 
-  describe('the legend key repeats the drawn mark (fill and outline)', () => {
-    it('on wide bars the swatch is the bar: the same fill and the same box outline', () => {
-      const o = applyLevelOutlines(option(100), 1100);
-      expect(legendKeyStyle(o, 'Information')).toEqual(seriesMarkStyle(o, 'Information'));
-      expect(legendKeyStyle(o, 'Information')).toMatchObject({ borderColor: '#667', borderWidth: 1 });
-    });
-
-    it('on thin bars the bar has no border but the swatch keeps the outline the stack-top line draws', () => {
-      const o = applyLevelOutlines(option(300), 1100);
-      const edge = drawn(o).find((s) => s.type === 'line') as unknown as { lineStyle: { color: string; width: number } };
+  it('the legend key of an outlined series shows the outline (the bar draws its outline through the custom series)', () => {
+    for (const points of [100, 300]) {
+      const o = applyLevelOutlines(option(points), 1100);
       const key = legendKeyStyle(o, 'Information');
-      expect(key.borderColor, 'the swatch outline is the drawn top line').toBe(edge.lineStyle.color);
-      expect(key.borderWidth).toBe(edge.lineStyle.width);
-      expect(seriesMarkStyle(o, 'Information').borderColor).toBeUndefined();
-      // The fill of the swatch is the bar's fill, and a level without an outline gets no border.
+      expect(key).toMatchObject({ borderColor: '#667', borderWidth: 1 });
       expect(key.color).toBe(seriesMarkStyle(o, 'Information').color);
       expect(legendKeyStyle(o, 'Warning').borderColor).toBeUndefined();
-    });
+    }
   });
 });

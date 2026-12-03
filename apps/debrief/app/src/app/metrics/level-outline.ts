@@ -20,67 +20,109 @@ interface SeriesLike {
   [key: string]: unknown;
 }
 
+/** The part of ECharts' custom-series API the outline draws with. */
+export interface OutlineApi {
+  value(dim: number): number;
+  coord(value: [number, number]): number[];
+  size(value: [number, number]): number[];
+}
+
+/** What the outline draws for one bar segment: a stroked box (wide bars) or a filled 1 px cap on the segment top (thin bars). */
+export interface OutlineShape {
+  type: 'rect';
+  shape: { x: number; y: number; width: number; height: number };
+  style: { fill: string; stroke?: string; lineWidth?: number };
+}
+
 const pointOf = (d: unknown): Point => {
   if (Array.isArray(d)) return { x: d[0], y: typeof d[1] === 'number' ? d[1] : null };
   if (typeof d === 'number') return { x: undefined, y: d };
   return { x: undefined, y: null };
 };
 
+/** The smallest step between consecutive x values (the bucket), or 0 when there is none. */
+function bucketOf(points: Point[]): number {
+  let step = 0;
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = [points[i - 1]?.x, points[i]?.x];
+    if (typeof a === 'number' && typeof b === 'number' && b > a) step = step === 0 ? b - a : Math.min(step, b - a);
+  }
+  return step;
+}
+
+/**
+ * The outline of one bar segment, snapped to the pixel grid so its 1 px line is drawn at the full outline colour, not antialiased
+ * across two pixel rows at a share of it (at a device pixel ratio of 1 most of an unsnapped 1 px line fell under 3:1). A box is
+ * stroked on the half pixel inside whole-pixel edges; a cap is a filled whole-pixel row. Pure: specs pass a fake `api`.
+ */
+export function outlineShape(api: OutlineApi, bucket: number, colour: string, boxed: boolean): OutlineShape | null {
+  const [ts, bottom, top] = [api.value(0), api.value(1), api.value(2)];
+  if (!(top > bottom) || !Number.isFinite(ts)) return null;
+  const [cx = 0, yTop = 0] = api.coord([ts, top]);
+  const [, yBottom = 0] = api.coord([ts, bottom]);
+  const width = (api.size([bucket, 0])[0] ?? 0) * BAR_SHARE;
+  const x0 = Math.round(cx - width / 2);
+  const x1 = Math.max(x0 + 1, Math.round(cx + width / 2));
+  const yT = Math.round(yTop);
+  if (boxed) {
+    const yB = Math.max(yT + 1, Math.round(yBottom));
+    return { type: 'rect', shape: { x: x0 + 0.5, y: yT + 0.5, width: x1 - x0 - 1, height: yB - yT - 1 }, style: { fill: 'none', stroke: colour, lineWidth: 1 } };
+  }
+  return { type: 'rect', shape: { x: x0, y: yT, width: x1 - x0, height: 1 }, style: { fill: colour } };
+}
+
 /**
  * Turns the outline flag into what is drawn at this width (the quiet levels' fills are pale and under 3:1, so each is outlined; Other is
- * edged in its own colour so its hatch never breaks its outline; and a 1 px outline on a 3 px bar would cover the whole fill):
+ * edged in its own colour so its hatch never breaks its outline):
  * - a bar `MIN_BOX_OUTLINE_PX` wide or more gets a 1 px box outline;
- * - a thinner bar gets none, and the level gets one stack-top line instead (a line series through the tops of that level's segments,
- *   the usual area-chart practice): the line carries the 3:1 and the pale fill stays.
- * The added line series are silent, out of the tooltip and out of the legend (the legend lists the bar series only).
+ * - a thinner bar gets a 1 px cap on the top of its segment instead (a box would cover the whole fill): the cap carries the 3:1 and
+ *   the pale fill stays.
+ * Both are drawn by one silent custom series per outlined series, snapped to the pixel grid (`outlineShape`); they are out of the
+ * tooltip and out of the legend (the legend lists the bar series only, and an outlined series' legend key shows the outline).
  */
 export function applyLevelOutlines(option: EChartsCoreOption, plotPx: number): EChartsCoreOption {
   const list = (option as { series?: unknown }).series;
   if (!Array.isArray(list) || !list.some((s) => (s as SeriesLike).debriefOutline)) return option;
   const totals = new Map<string, number[]>();
   const out: SeriesLike[] = [];
-  const edges: SeriesLike[] = [];
+  const outlines: SeriesLike[] = [];
   const names: string[] = [];
-  /** Legend entries of outlined series: the swatch shows the same outline as the bar, whichever way the bar draws it. */
-  const outlines = new Map<string, string>();
+  /** Legend entries of outlined series: the swatch shows the same outline as the bar. */
+  const keyed = new Map<string, string>();
   for (const raw of list as SeriesLike[]) {
     const { debriefOutline, ...series } = raw;
     out.push(series);
     if (series.name) names.push(series.name);
     if (series.type !== 'bar' || !Array.isArray(series.data)) continue;
     const points = series.data.map(pointOf);
-    const sums = totals.get(series.stack ?? series.name ?? '') ?? points.map(() => 0);
-    points.forEach((p, i) => (sums[i] = (sums[i] ?? 0) + (p.y ?? 0)));
-    totals.set(series.stack ?? series.name ?? '', sums);
+    const key = series.stack ?? series.name ?? '';
+    const below = totals.get(key) ?? points.map(() => 0);
+    const above = points.map((p, i) => (below[i] ?? 0) + (p.y ?? 0));
+    totals.set(key, above);
     if (!debriefOutline) continue;
-    if (series.name) outlines.set(series.name, debriefOutline);
-    const barPx = (plotPx / Math.max(1, points.length)) * BAR_SHARE;
-    if (barPx >= MIN_BOX_OUTLINE_PX) {
-      series.itemStyle = { ...series.itemStyle, borderColor: debriefOutline, borderWidth: 1 };
-    } else {
-      edges.push({
-        type: 'line',
-        name: `${series.name ?? ''} (top edge)`,
-        step: 'middle',
-        showSymbol: false,
-        silent: true,
-        animation: false,
-        legendHoverLink: false,
-        tooltip: { show: false },
-        lineStyle: { color: debriefOutline, width: 1 },
-        itemStyle: { color: debriefOutline },
-        z: 4,
-        // Where this level has no segment there is no edge (a gap, not a line along the stack below).
-        data: points.map((p, i) => [p.x, (p.y ?? 0) > 0 ? sums[i] : null]),
-      });
-    }
+    if (series.name) keyed.set(series.name, debriefOutline);
+    const boxed = (plotPx / Math.max(1, points.length)) * BAR_SHARE >= MIN_BOX_OUTLINE_PX;
+    const bucket = bucketOf(points);
+    outlines.push({
+      type: 'custom',
+      name: `${series.name ?? ''} (outline)`,
+      silent: true,
+      animation: false,
+      legendHoverLink: false,
+      tooltip: { show: false },
+      z: 4,
+      encode: { x: 0, y: [1, 2] },
+      // [x, segment bottom, segment top]: where this series has no segment the two are equal and nothing is drawn.
+      data: points.map((p, i) => [p.x, below[i] ?? 0, (p.y ?? 0) > 0 ? (above[i] ?? 0) : (below[i] ?? 0)]),
+      renderItem: (_params: unknown, api: OutlineApi) => outlineShape(api, bucket, debriefOutline, boxed),
+    });
   }
   const legend = (option as { legend?: Record<string, unknown> }).legend;
-  if (!legend) return { ...option, series: [...out, ...edges] } as EChartsCoreOption;
+  if (!legend) return { ...option, series: [...out, ...outlines] } as EChartsCoreOption;
   const entries = ((legend['data'] as unknown[] | undefined) ?? names).map((e) => (typeof e === 'string' ? { name: e } : (e as { name: string })));
   const data = entries.map((e) => {
-    const outline = outlines.get(e.name);
+    const outline = keyed.get(e.name);
     return outline ? { ...e, itemStyle: { ...(e as { itemStyle?: object }).itemStyle, borderColor: outline, borderWidth: 1 } } : e;
   });
-  return { ...option, series: [...out, ...edges], legend: { ...legend, data } } as EChartsCoreOption;
+  return { ...option, series: [...out, ...outlines], legend: { ...legend, data } } as EChartsCoreOption;
 }
