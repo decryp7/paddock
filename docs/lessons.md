@@ -4939,27 +4939,6 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
-## A Linux start time moved with the wall clock: a live pid read as a reused one (2026-12-03, fix/proc-linux-start-boot-ticks, ER-11, ER-21, ER-28, ER-44, rule 53)
-**Symptom.** Two reads of one live process's start, taken across a wall-clock step of more than about a second, differed, so `StartTime::is_near` and
-`holder` called it another process and a live pid read as reused (the same shape as `prune_instances` and the throttle live-pid fix).
-**First hypothesis, refuted.** "The start is read wrong": it is not; field 22 of `/proc/<pid>/stat` is exact. The value built from it was not stable.
-**Root cause.** `paddock_proc` made the Linux start from `btime` (`/proc/stat`, whole seconds since the Epoch) plus the tick. proc(5) says `btime`
-is the boot time in seconds since the Epoch, so it is derived from the wall clock and moves with every step, and each process read it once
-(`OnceLock`), so processes that read it before and after a step disagreed. Field 22 is "the time the process started after system boot" in clock
-ticks, which no step moves ([proc(5)](https://man7.org/linux/man-pages/man5/proc.5.html)). macOS `p_starttime` and the Windows creation `FILETIME` are
-set once at creation and read raw, so they were never affected.
-**Fix.** The Linux `StartTime` is the raw tick in microseconds since boot, with bit 63 set (told from a wall time) and 15 bits of the boot id
-(`/proc/sys/kernel/random/boot_id`) above it, so it never matches across a reboot. "Started after" comparisons use `identity::now()`, which is
-`CLOCK_BOOTTIME` plus the same bits. A wall-clock question (a record's mtime, a time another program reported, a display) asks
-`StartTime::wall_micros()`, which counts back from now on the current clocks. Persisted `as_micros()` values keep working as identity values.
-**Records of the old format** (wall-clock micros on Linux) are not read as the new value: they compare as another process. No backward
-compatibility before v1 (memory: no-backward-compat-before-v1); a live process of an old record reads as gone once, after the upgrade.
-**Why the logs did not show it.** The comparison logs only the two numbers (`started at N µs`); neither says which clock they count from.
-**Test.** `a_stepped_boot_time_does_not_change_the_identity_read_from_proc` reads a fake `/proc` whose `btime` moves and whose tick does not;
-with the old derivation put back at `start_time_in` it fails ("a clock step turned a live process into another one").
-**Class: an identity derived from "now minus something" (ER-21): earlier instances `prune_instances-live-pid` (2026-12-02) and the throttle
-live-pid fix; use only fixed OS facts for identity.**
-
 ## The tool offer's "at most once in 30 s" re-read ran twice when the first read was still running (run 9602, 2026-12-02, fix/dyno-agent-disk-reread-race, ER-11, ER-12, ER-28)
 
 - **What happened.** `dyno-agent::agent asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds` failed once and

@@ -458,8 +458,9 @@ fn owner_of(name: &str) -> Option<(u32, Option<StartTime>)> {
     Some((pid, started))
 }
 
-/// A look at the owner a profile's name gives: by identity when the name has the start time (within the reading's rounding, so a
-/// live owner's folder is never taken for a dead one's), else by pid. `Unknown` when the process table cannot be read.
+/// A look at the owner a profile's name gives: by identity when the name has the start time (within the clock's slack: on
+/// Linux two processes can read a start time a second apart, and a live owner's folder must never be taken for a dead
+/// one's), else by pid. `Unknown` when the process table cannot be read.
 fn owner_presence(pid: u32, started: Option<StartTime>) -> paddock_proc::Presence {
     match started {
         Some(s) => ProcessId::new(pid, s).presence_near(),

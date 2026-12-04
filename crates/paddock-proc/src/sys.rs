@@ -676,64 +676,31 @@ pub(crate) fn listing_clock() -> crate::StartTime {
     crate::identity::now()
 }
 
-/// When `pid` started: its start tick (`/proc/<pid>/stat`) as a boot-relative value that no wall-clock step moves
-/// ([`crate::StartTime`]), or `None` when there is no such process.
+/// When `pid` started: the boot time plus its start tick (`/proc/<pid>/stat`), or `None` when there is no such process.
 #[cfg(target_os = "linux")]
 pub fn start_time(pid: u32) -> Option<crate::StartTime> {
-    // SAFETY: sysconf takes an integer and has no preconditions.
-    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    crate::identity::start_time_in(std::path::Path::new("/proc"), pid, boot_salt(), hz)
+    let ticks = crate::identity::parse_stat_start(
+        &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?,
+    )?;
+    start_from_ticks(ticks)
 }
 
-/// The start time of a process that started `ticks` clock ticks after boot (field 22 of `/proc/<pid>/stat`, proc(5)).
+/// The start time of a process that started `ticks` clock ticks after boot (field 22 of `/proc/<pid>/stat`).
 #[cfg(target_os = "linux")]
 fn start_from_ticks(ticks: u64) -> Option<crate::StartTime> {
+    use crate::identity::{micros_from_ticks, parse_btime};
+    use std::sync::OnceLock;
+    static BOOT: OnceLock<Option<u64>> = OnceLock::new();
+    let boot = (*BOOT.get_or_init(|| {
+        let b = std::fs::read_to_string("/proc/stat").ok().and_then(|t| parse_btime(&t));
+        if b.is_none() {
+            log::warn!("The boot time could not be read from /proc/stat: no process can be identified, so none is ended by pid");
+        }
+        b
+    }))?;
     // SAFETY: sysconf takes an integer and has no preconditions.
     let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    crate::identity::boot_start_micros(boot_salt(), ticks, hz).map(crate::StartTime::from_micros)
-}
-
-/// The top bits of every start time of this boot: the boot id (`/proc/sys/kernel/random/boot_id`), read once. With one
-/// warning, when it cannot be read: start times then still never move with the clock, they only cannot tell a reboot.
-#[cfg(target_os = "linux")]
-pub(crate) fn boot_salt() -> u64 {
-    use std::sync::OnceLock;
-    static SALT: OnceLock<u64> = OnceLock::new();
-    *SALT.get_or_init(|| match std::fs::read_to_string("/proc/sys/kernel/random/boot_id") {
-        Ok(id) if !id.trim().is_empty() => crate::identity::boot_salt_of(&id),
-        _ => {
-            log::warn!("The boot id could not be read from /proc/sys/kernel/random/boot_id: a start time cannot tell a reboot");
-            crate::identity::boot_salt_of("")
-        }
-    })
-}
-
-/// Microseconds since boot on `CLOCK_BOOTTIME`, the clock the start ticks count (it keeps counting in suspend).
-#[cfg(target_os = "linux")]
-pub(crate) fn boottime_micros() -> Option<u64> {
-    let mut t = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: one writable timespec; clock_gettime has no other preconditions.
-    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut t) } != 0 {
-        return None;
-    }
-    u64::try_from(t.tv_sec)
-        .ok()?
-        .checked_mul(1_000_000)?
-        .checked_add(u64::try_from(t.tv_nsec).ok()? / 1000)
-}
-
-/// The wall clock (µs since the Unix epoch) and the time since boot (µs), read together.
-#[cfg(target_os = "linux")]
-pub(crate) fn clocks_now() -> Option<(u64, u64)> {
-    let boot = boottime_micros()?;
-    let wall = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| u64::try_from(d.as_micros()).ok())?;
-    Some((wall, boot))
+    micros_from_ticks(boot, ticks, hz).map(crate::StartTime::from_micros)
 }
 
 /// Sends `signal` to `id` if its pid still belongs to it, through a pidfd (Linux 5.3 and later): the pidfd is opened first and names one
