@@ -56,6 +56,18 @@ per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/build_dir.rs"]
 
 [[entry]]
+id = "test-tmp"
+path = "<dev-targets>/tt/<8 hex digits of the worktree key>"
+shared_by = "one worktree: the test and build runs it starts through `./dev throttle` and the push gates (a throw-away push worktree uses the invoking worktree's folder)"
+key = "the worktree: the 8 hex digits of kept_folders::worktree_key (a hash of its resolved path), short on purpose (a socket path in $TMPDIR is capped at 104 bytes on macOS; a folder over kept_folders::TEST_TMP_MAX_LEN is refused); the owner record's link names the worktree"
+lock = "none needed: tests make their own uniquely named temp folders inside it (tempfile), and one worktree's runs share only what they themselves create"
+owner = "dev:test-tmp (owner record kind build, link = the worktree)"
+cap = "none per folder: tests remove their own temp folders; a leftover is bounded by the worktree's life and the disk thresholds of ./dev disk check (warns under 200 GiB free, refuses a heavy step under 50 GiB)"
+eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean finds it once the worktree is gone (container tt)"
+per_worktree = true
+sites = ["tools/paddock-dev/src/kept_folders.rs"]
+
+[[entry]]
 id = "gen-check-legacy"
 path = "<dev-targets>/gen-check/<workspace> (no worktree in the name)"
 shared_by = "nobody: the shared folders every worktree's gen check used before a8bf00c14 (dd1eb47af)"

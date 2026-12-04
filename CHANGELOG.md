@@ -17,6 +17,13 @@ Conventional Commits; one semver tag for the whole repo.
 - The disabled workflow and the scripts only it ran are gone: `tools/macos-vm-smoke.sh`, `scripts/demo/check-agent-version.sh`, `scripts/shell-demo/` (the service and desktop smokes and the
   Linux arm64 build) and their tests; their entries leave `conformance/c186-allow.json`, `tooling-files.json` and `baselines/C115.json`.
 
+### `paddock-jobs`: `SingleFlight`, the single-flight guard of a background loop (user decision 240, 2026-12-03; Dyno ADR 0034, decision 3)
+- New `paddock_jobs::SingleFlight<P, S>` and `Answer`: one lock holds the start of a loop, a request that meets a running loop (kept, newest
+  payload `P` wins) and the decision to end or to run once more, so a request cannot arrive between the loop's last look and its end.
+  `ask` starts or remembers; `ask_with(request, rule)` takes a pure rule over the state `S` and `running` (a rule that refuses comes before the
+  one that remembers, in one hold: ADR NEW-guard-order); `end` / `end_with` decide the end; `abandon` frees the guard when the loop's thread did
+  not start. Tests: every order of requests and pass boundaries, with the two-step end as a positive control.
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;

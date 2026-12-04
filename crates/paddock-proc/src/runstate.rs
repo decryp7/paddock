@@ -112,7 +112,7 @@ mod tests {
     use super::*;
 
     fn id(started: u64) -> ProcessId {
-        ProcessId::new(42, StartTime::from_micros(started))
+        ProcessId::new(42, StartTime::from_identity_bits(started))
     }
     fn stat(state: char, start: u64) -> String {
         format!(
@@ -120,7 +120,7 @@ mod tests {
         )
     }
     fn at(ticks: u64) -> Option<StartTime> {
-        Some(StartTime::from_micros(ticks * 10))
+        Some(StartTime::from_identity_bits(ticks * 10))
     }
 
     #[test]
@@ -191,7 +191,7 @@ mod tests {
         let me = id(5);
         let sample = |started: Option<u64>, stopped| CpuSample {
             micros: 1,
-            started: started.map(StartTime::from_micros),
+            started: started.map(StartTime::from_identity_bits),
             stopped,
         };
         let never = || -> Option<StartTime> { panic!("the sample carried the identity") };
@@ -211,7 +211,7 @@ mod tests {
             from_sample(me, Some(sample(Some(6), Some(true))), never),
             RunState::Exited
         );
-        let same = || Some(StartTime::from_micros(5));
+        let same = || Some(StartTime::from_identity_bits(5));
         assert_eq!(
             from_sample(me, Some(sample(None, Some(true))), same),
             RunState::Stopped
@@ -227,7 +227,7 @@ mod tests {
         );
         assert_eq!(from_sample(me, None, || None), RunState::Exited);
         assert_eq!(
-            from_sample(me, None, || Some(StartTime::from_micros(9))),
+            from_sample(me, None, || Some(StartTime::from_identity_bits(9))),
             RunState::Exited
         );
     }

@@ -18,6 +18,7 @@
 
 use super::gates::Planned;
 use super::main_guard::MAIN_REF;
+use super::skip::{NotHere, SkipReason};
 use crate::gate_rows as rows;
 
 /// The remote refs `./dev merge sync-member` creates for the integrator's trial: the sync tip and the trial of it.
@@ -127,7 +128,7 @@ pub fn skip_for_scratch(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
                 n += 1;
                 Planned::Skip {
                     id: g.id,
-                    reason: "a push to a scratch ref (sync/*, trial/sync/*) leaves the slow rows to the train's member gate, which runs them on the merged tree, and to the full green run landing needs (user decision 171, 2026-11-29; ER-49)".into(),
+                    reason: SkipReason::NotHere(NotHere::ScratchPush),
                 }
             }
             other => other,
