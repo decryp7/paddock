@@ -182,6 +182,26 @@ tauri::Builder::default()
   --features tauri --test it tauri::generated`): `jobs-commands.ts` (`JOBS_COMMANDS`, `JobsCommand`) and `jobs-fixtures.ts`
   (one snapshot of every shape, written by the real reporter, decoded by the UI's specs).
 
+## `paddock_jobs::SingleFlight` (Dyno ADR 0034, decision 3)
+
+A background loop that runs once at a time and once more for a request that came while it ran. The guard takes the start, the request and the
+decision to end under one lock, so a request between the loop's last look and its end is served, never lost.
+
+```rust
+use paddock_jobs::{Answer, SingleFlight};
+let flight = SingleFlight::<()>::new();                 // P = the request's payload (Debrief: the newest session), () when none
+if flight.ask(()) == Answer::Start {                    // Remember: a running loop serves it; Refuse only from a rule of yours
+    loop {
+        work();
+        if flight.end().is_none() { break }             // Some(p): a request came meanwhile, run once more for p
+    }
+}   // thread did not start: flight.abandon()
+```
+
+- State the rules need under the same lock (a re-read gap) is `S`, read and changed in `ask_with(request, |state, running| Answer)` and
+  `end_with(|state, kept| own_request)`; the rule is a pure function of its facts.
+- Do not keep a `running` flag and an `again` flag of your own: that is the pair this type replaces (docs/known-copies.toml has no entry for it).
+
 ## `paddock_jobs::time` (plan X20)
 
 One clock for the family (Rule 40 fix for tests that asserted wall-clock limits, lessons "Tests that measure the wall
@@ -1700,8 +1720,7 @@ service.repair(&cancel)?;                       // the Repair button (never depe
 - **The shell demo's agent** (crate `apps/shell-demo/src-tauri/agent`, binary `shell-demo-agent`): a heartbeat-only
   per-user agent, bundled as Tauri's `externalBin` (`agent/sidecar.mjs` builds it per target triple in
   `beforeBuildCommand`; the bundle check starts it from the built app with `--self-test`, rule 23), with its generated
-  plist and NSIS hooks, so the page, the health entry and
-  `scripts/shell-demo/smoke-service-update.sh` (build N, then N+1; disposable Macs only, rule 7) have something real.
+  plist and NSIS hooks, so the page and the health entry have something real.
 - Not here: Task Scheduler entries (no app uses them).
 
 ## `paddock-setup` (family ADR 0053, plan S2 and S3)
