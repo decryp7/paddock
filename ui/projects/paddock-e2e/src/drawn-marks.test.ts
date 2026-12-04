@@ -60,7 +60,7 @@ function chart(segs: Seg[], o: { dpr?: number; ground?: Rgb; expected?: number }
     height: s.h,
     border: s.gap ? 1 : 0,
   }));
-  return { layout: { name: 'fixture', dpr, bars, expected: o.expected ?? segs.length, horizontal: 0 }, px: { width: W, height: H, data } };
+  return { layout: { name: 'fixture', dpr, bars, expected: o.expected ?? segs.length, barSeries: 1, horizontal: 0 }, px: { width: W, height: H, data } };
 }
 
 const check = (c: { layout: ChartLayout; px: Pixels }) => layoutProblems(c.layout, c.px);

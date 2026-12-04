@@ -96,7 +96,10 @@ export { expectListFiltered, expectMenuAnchoredTo, expectOverlayAlignedWith, exp
 export { pauseLive, resumeLive, withLivePaused, clickWithLivePaused } from './live-page.ts';
 export { clickThatClosesItsPage, untilItsPageCloses } from './close-click.ts';
 export {
+  chartGround,
   chartLayout,
+  controlProblems,
+  DRAWN_CONTROLS,
   chartPixels,
   drawnChartProblems,
   drawnContrast,
@@ -112,6 +115,8 @@ export {
   type BarRepaint,
   type ChartFilter,
   type ChartLayout,
+  type DrawnChartsReport,
+  type DrawnControl,
   type DrawnMarkOptions,
   type DrawnMarkReport,
   type LaidBar,
