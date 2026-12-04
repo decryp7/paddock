@@ -5127,13 +5127,13 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21, third instance of "the planner's reach read as none").** Instances: 6909d89ac and the overlap row (one accessor), this one (a reach the planner
   never wrote). The invariant is now in the planner: every project the plan runs in full names its workspaces.
 
-## Cues that passed their token checks failed as drawn (2026-12-03, docs/rule-rendered-review, rule NEW-rendered-review, ER-23, ER-33, decision 252)
+## Cues that passed their token checks failed as drawn (2026-12-03, docs/rule-rendered-review, rule 108, ER-23, ER-33, decision 252)
 - **What happened.** Three cues in the charts passed the token checks and failed on screen: Debrief's Other outline, the Failed hatch (measured
   2.1 to 2.7:1 against what it borders) and a 1 px outline that Chromium blurred at a 48 px height. A fourth gap: contrast-light Warning and Error were
   never compared, because the colour-vision pair list held only the pairs a change touched.
 - **Cause.** The reviews and checks read tokens and code, not the drawn pixels, and compared a cue with its own token pair rather than with the
   mark it borders on the surface it is drawn on. The pair list was kept by hand and followed the change, not the drawn order.
-- **Fix.** Rule NEW-rendered-review: the review judges the rendered screen first at each theme and pixel ratio; every cue and every touching pair is
+- **Fix.** Rule 108: the review judges the rendered screen first at each theme and pixel ratio; every cue and every touching pair is
   measured as drawn on every surface; a check limited to what a change touched does not count; the pair list is generated from the drawn order. The
   reviewer role carries the same line.
 - **Rule of thumb.** A cue is what the eye sees against its neighbour, so it is measured there, never from its token alone.
