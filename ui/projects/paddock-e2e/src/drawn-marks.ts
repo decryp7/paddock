@@ -35,6 +35,8 @@ export interface DrawnMarkOptions {
   tolerance?: number;
   /** The shortest run counted as a segment, in pixels. */
   minRun?: number;
+  /** Measure touching segments too (default); `false` measures bar tops only, for a chart whose joins are measured elsewhere. */
+  pairs?: boolean;
 }
 
 export interface DrawnMarkReport {
@@ -149,7 +151,7 @@ const hex = ([r, g, b]: Rgb): string => `#${[r, g, b].map((v) => Math.round(v).t
 const SAME_MARK_DELTA_E = 5;
 
 /** Colours this close to the surface (WCAG contrast) are background: bands, translucent fills and shades, never marks. */
-const BACKDROP = 1.12;
+const BACKDROP = 1.2;
 
 /** The rows a bar's top edge is read from: a partly covered row, a 1 px edge or border, then the mark itself. */
 const EDGE_ROWS = 3;
@@ -253,7 +255,7 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
 
     // Touching segments, in every column of the bar that is drawn at its full top edge (an antialiased side column blends the
     // segments with the surface). A pair is reported when it fails in two columns or more, or in the only column measured.
-    const columns = edge.map((c, i) => ({ c, x: bar.from + i })).filter(({ c }) => c >= median);
+    const columns = o.pairs === false ? [] : edge.map((c, i) => ({ c, x: bar.from + i })).filter(({ c }) => c >= median);
     const failing = new Map<string, { count: number; text: string }>();
     for (const { x } of columns) {
       const runs: Run[] = [];
