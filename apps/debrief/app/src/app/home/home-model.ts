@@ -10,7 +10,7 @@ import { formatDateTime, formatNumber, TimeZoneMode } from '../core/format';
 import type { Breadcrumb } from '../core/activity/types';
 import type { ChartTokens } from '../metrics/chart-theme';
 import { LEVEL_STACK, levelOutline } from '../shared/colors';
-import { outcomeCount, stackCorners, stackTops } from '@decryp7/paddock-ui/chart';
+import { outcomeCount, stackCorners, stackSeparatorSeries, stackTops } from '@decryp7/paddock-ui/chart';
 
 /** The history buckets Home asks for. */
 export const HOME_BUCKETS = 60;
@@ -153,7 +153,8 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     ],
     brush: { xAxisIndex: [0, 1], brushType: 'lineX', brushMode: 'single', throttleType: 'debounce', brushStyle: { color: t.accentSoft, borderColor: t.accent, borderWidth: 1 }, outOfBrush: { colorAlpha: 1 } },
     toolbox: { show: false },
-    series: summary.markers.length ? [...series, markers] : series,
+    // The level segments never touch: a 1 px gap in the chart surface at every join (stackSeparatorSeries, user decision 267).
+    series: [...series, ...stackSeparatorSeries(series, t.surface), ...(summary.markers.length ? [markers] : [])],
   };
 }
 
