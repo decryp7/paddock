@@ -417,6 +417,26 @@ other (different lock files), so the move is made once, at a quiet moment, as it
 - **Rust:** `cargo nextest run` (each app's `.config/nextest.toml`: one test per core but one, slow-test warnings after
   30 s, and a `ci` profile without retries that stops a test after its 60 s budget, waivers in the file with a reason, because a flaky test is fixed rather than retried, with a JUnit report).
   Doctests are off everywhere (`[lib] doctest = false`; crates/README.md, "Doctests"): doc examples are text, behaviour is in unit tests.
+- **Debrief's host tests: `./dev debrief test-setup` (user decision 245, 2026-12-03).** Before `cargo nextest` passes in `apps/debrief`
+  the worktree needs the pinned libduckdb, the plugins binary (`DEBRIEF_PLUGINS`) and the store worker. Run the command once in your
+  worktree and again after a pin or a dependency change; it is idempotent, and everything below is what CI's `rust tests` job does:
+  - libduckdb: the version `crates/debrief-store-duck/scripts/fetch-libduckdb.sh` pins (the script CI runs, with its pinned SHA-256 per
+    platform), into `<build folder>/libduckdb/<version>/<asset>/`; a verified copy whose header says the pinned version is used as it
+    is (no network), another version or an unfinished fetch is fetched again;
+  - `cargo build -p debrief-store-worker -p debrief-plugins` in `apps/debrief`, through `./dev throttle`'s heavy slot, into the
+    worktree's recorded build folder (`./dev worktree build-dir debrief`, so `worktree drop` removes it with the worktree; no new kept
+    folder). A build that cannot have anything to do is not queued for the heavy slot (a queue measured 1293 s for a no-op build): a
+    stamp in the build folder, dated just before the last good build started, lets it be skipped only while both binaries exist, the
+    stamp names the same library and packages, and no file of `apps/debrief`, `crates/`, `Cargo.lock` or `rust-toolchain.toml` is newer
+    (cargo's own mtime test); no stamp, an unreadable input or any doubt builds;
+  - `apps/debrief/.cargo/dev-test.toml` (git-ignored, included last by the committed `.cargo/config.toml`): `build.target-dir`,
+    `DUCKDB_LIB_DIR`, `DUCKDB_INCLUDE_DIR` and `DEBRIEF_PLUGINS`, so a plain `cargo nextest run` in `apps/debrief` works in any shell. A
+    variable already set in the environment wins over the file. `--print` prints the three variables as `KEY=value` lines and writes no
+    file. Nothing outside the worktree and its build folder is written (HOME and the primary checkout are never touched).
+
+  Without it the real store worker test (`health::commands::tests::build_a_real_store_worker_...`) reports `NOT MEASURED` on stderr
+  with this command as the next step and passes; with `DEBRIEF_REQUIRE_STORE_WORKER=1` (set in debrief.yml's two test jobs) a missing
+  libduckdb fails it and a missing worker is built by the test, as before (ER-33).
 - **One integration-test binary per crate:** `tests/it/main.rs` declares one module per test file (`mod pool;` for
   `tests/it/pool.rs`), shared helpers in `tests/it/common/` or `tests/it/support/`. Linking one binary per file cost more
   than running the tests (Debrief went from 239 test binaries to 99). A new test file is a new `mod` line, never a new

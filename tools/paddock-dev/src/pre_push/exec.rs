@@ -5,6 +5,7 @@
 use super::budget::{Slot, Timing, hang_limit, parse_throttle_timing, with_throttle_flags};
 use super::gates::{Gate, Need, Planned};
 use super::progress::{Counter, Progress, with_cargo_json, without_json};
+use super::skip::SkipReason;
 use super::stacks;
 use super::watchdog::{Observation, StepInfo, StepWatch, Stuck, WATCH_POLL, Watchdog, phase_line, stuck_how};
 use crate::ci_tool::{Output, ToolCall, tail};
@@ -174,6 +175,8 @@ pub struct Row {
     pub reused: Option<super::reuse::Reused>,
     /// The file that holds the whole output of the step, when it ran (ER-27: the JSON reader names it beside the cause).
     pub log: Option<String>,
+    /// Why the row was skipped: set for a skipped row and only for one (`Row::skipped` takes nothing but a [`SkipReason`]).
+    pub skip: Option<SkipReason>,
 }
 
 /// The kind of a row, for the table and its JSON.
@@ -210,6 +213,7 @@ impl Row {
             first_panic: None,
             reused: None,
             log: None,
+            skip: None,
         }
     }
 
@@ -257,8 +261,15 @@ impl Row {
     }
 
     /// The change does not reach it.
-    pub fn skipped(reason: impl Into<String>) -> Row {
-        Row::plain(Outcome::NotApplicable(Reason::new(reason)), 0.0, String::new(), String::new())
+    pub fn skipped(reason: SkipReason) -> Row {
+        let mut r = Row::plain(
+            Outcome::NotApplicable(Reason::new(reason.text())),
+            0.0,
+            String::new(),
+            String::new(),
+        );
+        r.skip = Some(reason);
+        r
     }
 
     /// It could not look: nothing is proven.
