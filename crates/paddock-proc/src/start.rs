@@ -738,7 +738,7 @@ mod tests {
         let me = ProcessId::of(std::process::id()).unwrap();
         assert_eq!(liveness_of(me, Some(info.clone())), Liveness::Exited(info));
         assert_eq!(liveness_of(me, None), Liveness::Running);
-        let gone = ProcessId::new(me.pid(), crate::StartTime::from_identity_bits(1));
+        let gone = ProcessId::new(me.pid(), crate::StartTime::from_micros(1));
         assert_eq!(
             liveness_of(gone, None),
             Liveness::Running,
@@ -1027,7 +1027,7 @@ mod tests {
     fn tree_cpu_reads_the_own_tree_and_a_gone_process_is_unavailable() {
         let me = ProcessId::of(std::process::id()).expect("own identity");
         assert!(matches!(tree_cpu(me), Cpu::Used(_)));
-        let gone = ProcessId::new(std::process::id(), crate::StartTime::from_identity_bits(1));
+        let gone = ProcessId::new(std::process::id(), crate::StartTime::from_micros(1));
         assert_eq!(tree_cpu(gone), Cpu::Unavailable);
     }
 

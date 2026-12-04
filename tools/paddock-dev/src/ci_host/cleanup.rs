@@ -103,7 +103,7 @@ impl Procs for OsProcs<'_> {
             return parse_table(&ran.stdout)
                 .into_iter()
                 .map(|(pid, cmd, line)| Proc {
-                    id: ProcessId::new(pid, StartTime::from_identity_bits(0)),
+                    id: ProcessId::new(pid, StartTime::from_micros(0)),
                     cmd,
                     line,
                 })
@@ -290,7 +290,7 @@ mod tests {
         fn new(lines: &[&str]) -> Fake {
             let table = parse_table(&lines.join("\n"))
                 .into_iter()
-                .map(|(pid, cmd, line)| (ProcessId::new(pid, StartTime::from_identity_bits(100)), cmd, line))
+                .map(|(pid, cmd, line)| (ProcessId::new(pid, StartTime::from_micros(100)), cmd, line))
                 .collect();
             Fake {
                 table: RefCell::new(table),
@@ -316,7 +316,7 @@ mod tests {
             // The listing is taken; now the pids change hands.
             for (id, _, _) in self.table.borrow_mut().iter_mut() {
                 if self.handed_on.contains(&id.pid()) {
-                    *id = ProcessId::new(id.pid(), StartTime::from_identity_bits(200));
+                    *id = ProcessId::new(id.pid(), StartTime::from_micros(200));
                 }
             }
             seen
@@ -557,7 +557,7 @@ mod tests {
         let procs = OsProcs { env: &env };
         let id = ProcessId::of(child.id()).unwrap();
         // The same pid with another start time: what a pid handed on to a later process looks like to the identity check.
-        let stale = ProcessId::new(id.pid(), StartTime::from_identity_bits(id.started().identity_bits() + 5_000_000));
+        let stale = ProcessId::new(id.pid(), StartTime::from_micros(id.started().as_micros() + 5_000_000));
         assert!(!procs.end(stale), "a stale identity ends nothing");
         assert!(child.try_wait().unwrap().is_none(), "the process that holds the pid runs on");
         assert!(procs.end(id));

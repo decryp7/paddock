@@ -8,7 +8,7 @@ use crate::backend::{Backend, Job};
 use crate::port::RegisterError;
 use crate::start_wait::{StartObservation, StartVerdict, StartWatch};
 use paddock_health::Clock;
-use paddock_proc::ProcessId;
+use paddock_proc::{ProcessId, StartTime};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -271,9 +271,8 @@ pub struct Stepper {
     judged_polls: u32,
     /// The job was seen running, apart from an old build's that answers, on some look of this cycle's wait.
     saw_running: bool,
-    /// When the last register began, in wall-clock microseconds since the Unix epoch ([`wall_micros_of`]; the executor's clock); a
-    /// process that started before it is an old build's. A calendar time, never a `StartTime` (an identity on Linux).
-    registered_at: Option<u64>,
+    /// When the last register began (the executor's clock); a process that started before it is an old build's.
+    registered_at: Option<StartTime>,
     /// The answering process of the previous look; a new one settles only when two looks name it.
     seen: Option<ProcessId>,
 }
@@ -298,7 +297,7 @@ impl Stepper {
     }
 
     /// The executor tells when it began a register, so a later look can tell a new process from a lingering one.
-    pub fn registered_at(&mut self, at: u64) {
+    pub fn registered_at(&mut self, at: StartTime) {
         self.registered_at = Some(at);
         self.seen = None;
     }
@@ -310,7 +309,7 @@ impl Stepper {
         let (Some(p), Some(at)) = (process, self.registered_at) else {
             return true;
         };
-        if p.started().wall_micros() < at {
+        if p.started().wall_micros() < at.as_micros() {
             self.seen = None;
             return false;
         }
@@ -608,10 +607,15 @@ pub fn replace(
     replace_bounded(b, answers, &bounds, t, None, &mut || {}, &mut || true, say)
 }
 
-/// A calendar time in microseconds since the Unix epoch, the unit of [`paddock_proc::StartTime::wall_micros`] (what `registered_at` is compared with).
-pub fn wall_micros_of(t: std::time::SystemTime) -> u64 {
+/// The wall clock as a process start time (microseconds since the Unix epoch).
+pub fn wall_clock() -> StartTime {
+    start_time_of(std::time::SystemTime::now())
+}
+
+/// A calendar time as a process start time (microseconds since the Unix epoch).
+pub fn start_time_of(t: std::time::SystemTime) -> StartTime {
     let t = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    u64::try_from(t.as_micros()).unwrap_or(u64::MAX)
+    StartTime::from_micros(u64::try_from(t.as_micros()).unwrap_or(u64::MAX))
 }
 
 /// How far a replace may go.
@@ -627,7 +631,7 @@ pub struct Bounds<'a> {
     /// Nothing is registered and no job is held: register without removing anything first.
     pub register_only: bool,
     /// The clock of the waits (how long the OS has been given) and of `registered_at`, whose calendar reading is stamped in
-    /// the units of [`paddock_proc::StartTime::wall_micros`] ([`wall_micros_of`]). A model passes one that stands still, so no system clock is
+    /// the units of a process start time ([`start_time_of`]). A model passes one that stands still, so no system clock is
     /// read in its hot loop.
     pub clock: &'a dyn Clock,
 }
@@ -651,7 +655,7 @@ pub fn replace_bounded<'w>(
         return RepairOutcome::Cancelled;
     }
     let mut stepper = Stepper::new(t, bounds.allowed);
-    let at = wall_micros_of(bounds.clock.wall());
+    let at = start_time_of(bounds.clock.wall());
     let mut next = if let Some(result) = b.replace_in_one_step() {
         stepper.registered_at(at);
         match result {
@@ -734,7 +738,7 @@ pub fn replace_bounded<'w>(
                 OsResult::Paused
             }
             Action::Register => {
-                stepper.registered_at(wall_micros_of(bounds.clock.wall()));
+                stepper.registered_at(start_time_of(bounds.clock.wall()));
                 match b.register() {
                     Ok(_) => OsResult::RegisterOk,
                     Err(e) => OsResult::RegisterErr(e),
@@ -1041,7 +1045,6 @@ mod tests {
 
     use super::*;
     use crate::backend::{Capabilities, Inspection, Mechanism};
-    use paddock_proc::StartTime;
 
     /// A scripted backend: the job is refused for `refused_for` checks, lingers for `lingers` gone-checks after each
     /// eviction, and the service answers after `answers_after` asks.
@@ -1421,7 +1424,7 @@ mod tests {
     // ---- which process answers (rule 53): an old build's job that lingers never settles a new version ----
     const REGISTERED: u64 = 100;
     fn proc(pid: u32, started: u64) -> ProcessId {
-        ProcessId::new(pid, StartTime::from_identity_bits(started))
+        ProcessId::new(pid, StartTime::from_micros(started))
     }
     fn answered_by(process: Option<ProcessId>) -> OsResult {
         OsResult::Looked {
@@ -1436,7 +1439,7 @@ mod tests {
     fn waiting_after_register() -> Stepper {
         let mut s = Stepper::new(&Timings::default(), 4);
         s.start_register_only();
-        s.registered_at(REGISTERED);
+        s.registered_at(StartTime::from_micros(REGISTERED));
         s.next(OsResult::RegisterOk);
         s.next(settled(Job::NotRunning, false));
         s
@@ -2191,7 +2194,7 @@ mod tests {
     fn up() -> Vec<crate::backend::StartFacts> {
         vec![crate::backend::StartFacts {
             job: Job::Running,
-            pid: Some(ProcessId::new(7, StartTime::from_identity_bits(1))),
+            pid: Some(ProcessId::new(7, StartTime::from_micros(1))),
             runs: Some(1),
             ..crate::backend::StartFacts::unknown()
         }]
@@ -2278,8 +2281,9 @@ mod tests {
             "each look is judged, the one the service answers at included"
         );
         assert!(s.paused > t.start_wait, "{:?}", s.paused);
-        assert!(w.polled.iter().all(|o| !o.answers
-            && o.facts.pid == Some(ProcessId::new(7, StartTime::from_identity_bits(1)))));
+        assert!(w.polled.iter().all(
+            |o| !o.answers && o.facts.pid == Some(ProcessId::new(7, StartTime::from_micros(1)))
+        ));
         assert!(said.iter().any(|m| m.contains("answers again")));
     }
 

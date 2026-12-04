@@ -309,7 +309,7 @@ fn peer_that_goes(
     let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
     let hint = Discovery {
         pid: me.pid(),
-        started_us: me.started().identity_bits(),
+        started_us: me.started().as_micros(),
         port: listener.local_addr().unwrap().port(),
         app: "Demo".into(),
         version: "1".into(),
@@ -645,7 +645,7 @@ fn the_bridge_says_the_app_is_not_open_when_its_port_cannot_be_reached() {
     let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
     let hint = Discovery {
         pid: me.pid(),
-        started_us: me.started().identity_bits(),
+        started_us: me.started().as_micros(),
         port: 0,
         app: "Demo".into(),
         version: "1".into(),

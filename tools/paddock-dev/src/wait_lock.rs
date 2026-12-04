@@ -56,7 +56,7 @@ fn parse(text: &str) -> Option<ProcessId> {
     let mut it = text.split_whitespace();
     let pid = it.next()?.parse().ok()?;
     let start = it.next()?.parse().ok()?;
-    Some(ProcessId::new(pid, StartTime::from_identity_bits(start)))
+    Some(ProcessId::new(pid, StartTime::from_micros(start)))
 }
 
 fn older_than(path: &Path, d: Duration) -> bool {
@@ -87,7 +87,7 @@ fn create_atomic(path: &Path, content: &str) -> std::io::Result<()> {
 pub fn acquire(locks: &Locks<'_>, target: &str) -> Result<WaitLock, LockError> {
     std::fs::create_dir_all(&locks.dir).map_err(|e| LockError::Io(format!("{}: {e}", locks.dir.display())))?;
     let path = locks.dir.join(file_name(target));
-    let mine = format!("{} {}\n{target}\n", locks.me.pid(), locks.me.started().identity_bits());
+    let mine = format!("{} {}\n{target}\n", locks.me.pid(), locks.me.started().as_micros());
     let held = |pid| LockError::Held { pid, path: path.clone() };
     for _ in 0..2 {
         match create_atomic(&path, &mine) {
@@ -142,7 +142,7 @@ mod tests {
     use super::*;
 
     fn me(pid: u32) -> ProcessId {
-        ProcessId::new(pid, StartTime::from_identity_bits(1_000 + pid as u64))
+        ProcessId::new(pid, StartTime::from_micros(1_000 + pid as u64))
     }
 
     #[test]

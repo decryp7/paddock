@@ -179,7 +179,7 @@ mod tests {
             pid,
             parent: Some(parent),
             rss: 1,
-            started: started.map(StartTime::from_identity_bits),
+            started: started.map(StartTime::from_micros),
             is_thread: false,
         }))
     }

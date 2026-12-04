@@ -213,14 +213,14 @@ fn lock() -> MutexGuard<'static, Option<Running>> {
 
 /// `<pid> <start µs>`.
 fn identity_text(id: ProcessId) -> String {
-    format!("{} {}", id.pid(), id.started().identity_bits())
+    format!("{} {}", id.pid(), id.started().as_micros())
 }
 
 fn parse_identity(s: &str) -> Option<ProcessId> {
     let (pid, start) = s.trim().split_once(' ')?;
     Some(ProcessId::new(
         pid.parse().ok()?,
-        crate::StartTime::from_identity_bits(start.parse().ok()?),
+        crate::StartTime::from_micros(start.parse().ok()?),
     ))
 }
 
@@ -708,7 +708,7 @@ pub(crate) fn parse(line: &str) -> Option<Line> {
                 group: g.parse().ok()?,
                 keeper: ProcessId::new(
                     k.parse().ok()?,
-                    crate::StartTime::from_identity_bits(s.parse().ok()?),
+                    crate::StartTime::from_micros(s.parse().ok()?),
                 ),
                 folder,
             }))
@@ -1029,7 +1029,7 @@ fn serve(input: impl BufRead) -> i32 {
     else {
         let mut ends = OsEnds {
             log,
-            owner: ProcessId::new(0, crate::StartTime::from_identity_bits(0)),
+            owner: ProcessId::new(0, crate::StartTime::from_micros(0)),
             cat: None,
         };
         ends.log(&format!("refused to serve: {OWNER_ENV} names no owner"));

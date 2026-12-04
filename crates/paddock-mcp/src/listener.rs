@@ -55,7 +55,7 @@ impl Discovery {
     fn writer_alive_by(&self, look: &dyn Fn(ProcessId) -> paddock_proc::Presence) -> bool {
         writer_runs(look(ProcessId::new(
             self.pid,
-            StartTime::from_identity_bits(self.started_us),
+            StartTime::from_micros(self.started_us),
         )))
     }
 }
@@ -209,7 +209,7 @@ impl Listener {
         })?;
         let hint_value = Discovery {
             pid: me.pid(),
-            started_us: me.started().identity_bits(),
+            started_us: me.started().as_micros(),
             port,
             app: self.app.clone(),
             version: self.version.clone(),
@@ -277,7 +277,7 @@ mod writer_tests {
         let d = discovery();
         assert!(d.writer_alive_by(&|id| {
             assert_eq!(
-                (id.pid(), id.started().identity_bits()),
+                (id.pid(), id.started().as_micros()),
                 (4242, 1_700_000_000_000_000)
             );
             Presence::Running

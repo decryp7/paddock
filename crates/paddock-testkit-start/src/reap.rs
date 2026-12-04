@@ -77,8 +77,7 @@ impl Reaper {
         // Linux counts a start time from a boot time in whole seconds, so a process started just after this can read up to about a
         // second earlier: one second of slack. The token and the folders are random and made after this, so the slack can only admit
         // a process of this user in one of the reaper's groups.
-        let created =
-            StartTime::from_identity_bits(own::now().identity_bits().saturating_sub(1_000_000));
+        let created = StartTime::from_micros(own::now().as_micros().saturating_sub(1_000_000));
         let token = token();
         let unit = {
             let mut unit = Unit::new(created, std::process::id());

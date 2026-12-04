@@ -8,6 +8,5 @@ mod owner;
 mod run_state;
 mod scope;
 mod self_test;
-mod start_time_typed;
 mod starts;
 mod text_busy;

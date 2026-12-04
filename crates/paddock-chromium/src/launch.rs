@@ -438,7 +438,7 @@ fn unique_dir(base: &Path) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let started = me().map_or(0, |m| m.started().identity_bits());
+    let started = me().map_or(0, |m| m.started().as_micros());
     base.join(format!(
         "{PROFILE_PREFIX}{}-s{started}-{n}-{k}",
         std::process::id()
@@ -454,7 +454,7 @@ fn owner_of(name: &str) -> Option<(u32, Option<StartTime>)> {
         .and_then(|p| p.strip_prefix('s'))
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|s| *s != 0)
-        .map(StartTime::from_identity_bits);
+        .map(StartTime::from_micros);
     Some((pid, started))
 }
 

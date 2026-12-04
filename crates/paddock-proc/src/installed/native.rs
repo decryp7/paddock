@@ -154,10 +154,7 @@ impl RmSession {
                         | u64::from(i.Process.ProcessStartTime.dwLowDateTime);
                     let started = crate::identity::micros_from_filetime(ft)?;
                     Some(RmProcess {
-                        id: ProcessId::new(
-                            i.Process.dwProcessId,
-                            StartTime::from_identity_bits(started),
-                        ),
+                        id: ProcessId::new(i.Process.dwProcessId, StartTime::from_micros(started)),
                         session: (i.TSSessionId != RM_INVALID_TS_SESSION).then_some(i.TSSessionId),
                         name: from_wide(&i.strAppName),
                         image: image_name_of(i.Process.dwProcessId),
@@ -486,7 +483,7 @@ pub fn stop_all_here(dir: &Path, images: &[String], bounds: &Bounds) -> StopRepo
     )]
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let own = ProcessId::of(std::process::id())
-        .unwrap_or_else(|| ProcessId::new(std::process::id(), StartTime::from_identity_bits(0)));
+        .unwrap_or_else(|| ProcessId::new(std::process::id(), StartTime::from_micros(0)));
     let own_image = std::env::current_exe().ok();
     let own_session = own_session_id();
     let spare = ancestors_of(own);

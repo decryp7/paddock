@@ -20,7 +20,7 @@ const MB: u64 = 1 << 20;
 
 /// When each process started (µs): the stranger and its child long before Chrome and the helper.
 fn started(pid: u32) -> StartTime {
-    StartTime::from_identity_bits(match pid {
+    StartTime::from_micros(match pid {
         STRANGER => 50,
         STRANGER_CHILD => 60,
         p => u64::from(p),

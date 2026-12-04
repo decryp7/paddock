@@ -80,7 +80,7 @@ mod tests {
     fn reused(id: paddock_proc::ProcessId) -> paddock_proc::ProcessId {
         paddock_proc::ProcessId::new(
             id.pid(),
-            paddock_proc::StartTime::from_identity_bits(id.started().identity_bits().saturating_sub(3_600_000_000)),
+            paddock_proc::StartTime::from_micros(id.started().as_micros().saturating_sub(3_600_000_000)),
         )
     }
 
@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(OsTerminator.ask(id), Ok(Asked::Delivered));
         child.0.wait().unwrap();
         // A pid nobody holds is an error, not a panic.
-        let nobody = |pid| paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_identity_bits(1_000_000));
+        let nobody = |pid| paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_micros(1_000_000));
         assert!(OsTerminator.ask(nobody(i32::MAX as u32)).is_err());
         assert_eq!(OsTerminator.end(nobody(i32::MAX as u32)), paddock_proc::Ending::Gone);
         assert!(OsTerminator.ask(nobody(u32::MAX)).is_err(), "out of range");

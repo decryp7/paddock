@@ -131,7 +131,7 @@ impl Probe {
                 let p = sys.process(Pid::from_u32(info.pid));
                 // The exact start the OS gives for this pid now (rule 53): the identity a later stop compares again before it
                 // signals. sysinfo's whole seconds are not used for identity.
-                let started = paddock_proc::ProcessId::of(info.pid).map(|id| id.started().identity_bits());
+                let started = paddock_proc::ProcessId::of(info.pid).map(|id| id.started().as_micros());
                 ProcessMeta {
                     pid: info.pid,
                     ppid: info.ppid,
@@ -388,7 +388,7 @@ mod tests {
             pid,
             parent: Some(parent),
             rss: 1,
-            started: Some(StartTime::from_identity_bits(started)),
+            started: Some(StartTime::from_micros(started)),
             is_thread: false,
         };
         let runner = 10;
@@ -645,13 +645,13 @@ mod seen_tests {
     fn a_held_identity_is_the_same_process_only_by_its_exact_start() {
         let me = ProcessId::of(std::process::id()).unwrap();
         assert_eq!(seen_from(me.presence()), Seen::Same);
-        let micros = me.started().identity_bits();
+        let micros = me.started().as_micros();
         for off in [1_000_000, 1] {
-            let other = ProcessId::new(me.pid(), StartTime::from_identity_bits(micros + off));
+            let other = ProcessId::new(me.pid(), StartTime::from_micros(micros + off));
             assert_eq!(seen_from(other.presence()), Seen::Gone, "{off} µs off is another process");
         }
         assert_eq!(
-            seen_from(ProcessId::new(u32::MAX, StartTime::from_identity_bits(micros)).presence()),
+            seen_from(ProcessId::new(u32::MAX, StartTime::from_micros(micros)).presence()),
             Seen::Gone
         );
     }

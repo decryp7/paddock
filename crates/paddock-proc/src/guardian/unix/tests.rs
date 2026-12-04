@@ -161,7 +161,7 @@ impl Ends for Script {
 }
 
 fn add(group: u32, folder: Option<&str>) -> String {
-    let keeper = ProcessId::new(group + 1, crate::StartTime::from_identity_bits(77));
+    let keeper = ProcessId::new(group + 1, crate::StartTime::from_micros(77));
     format!("{}\n", add_line(group, keeper, folder.map(Path::new)))
 }
 
@@ -171,7 +171,7 @@ fn lines_round_trip_and_odd_ones_are_refused() {
         parse(add(10, Some("/tmp/a b\n%")).trim_end_matches('\n')),
         Some(Line::Add(Guarded {
             group: 10,
-            keeper: ProcessId::new(11, crate::StartTime::from_identity_bits(77)),
+            keeper: ProcessId::new(11, crate::StartTime::from_micros(77)),
             folder: Some(PathBuf::from("/tmp/a b\n%")),
         }))
     );
@@ -222,7 +222,7 @@ fn the_owner_sends_a_whole_line_in_one_write() {
     let long = "/x".repeat(2000);
     let line = add_line(
         7,
-        ProcessId::new(8, crate::StartTime::from_identity_bits(9)),
+        ProcessId::new(8, crate::StartTime::from_micros(9)),
         Some(Path::new(&long)),
     );
     send(&mut w, &line).unwrap();
@@ -293,7 +293,7 @@ fn only_a_canonical_folder_with_the_owners_marker_is_removed() {
     let other = marked(
         d.path(),
         "other",
-        ProcessId::new(owner.pid(), crate::StartTime::from_identity_bits(1)),
+        ProcessId::new(owner.pid(), crate::StartTime::from_micros(1)),
     );
     assert!(removable(&other, owner, None).is_err());
     // Through a link: the link itself, and a path that goes through one.
@@ -542,7 +542,7 @@ fn guard_owner_process() {
         // Its identity, read while it is alive and this owner still holds it: the guardian ends the child as soon as the owner is
         // dead, so a reader that looks the pid up afterwards finds nothing (CI runs 9225 and 9238, macOS).
         let id = ProcessId::of(s.id().unwrap()).unwrap();
-        println!("child {} {}", id.pid(), id.started().identity_bits());
+        println!("child {} {}", id.pid(), id.started().as_micros());
         // SAFETY: raise takes a signal number; SIGKILL ends this process at once, so none of its clean-up runs.
         unsafe { libc::raise(libc::SIGKILL) };
     }
@@ -765,7 +765,7 @@ fn an_owner_killed_the_moment_its_guarded_spawn_returns_leaves_no_child() {
         if let ["child", pid, started] = line.split_whitespace().collect::<Vec<_>>()[..] {
             ids.push(ProcessId::new(
                 pid.parse().unwrap(),
-                crate::StartTime::from_identity_bits(started.parse().unwrap()),
+                crate::StartTime::from_micros(started.parse().unwrap()),
             ));
         }
     }
@@ -1100,7 +1100,7 @@ fn an_owner_killed_while_its_guardian_starts_has_started_no_child() {
     let token = format!(
         "gate-{}-{}",
         std::process::id(),
-        crate::own::now().identity_bits()
+        crate::own::now().as_micros()
     );
     let mut owner = crate::command(std::env::current_exe().unwrap())
         .args([GATE_OWNER_TEST, "--exact", "--nocapture"])
@@ -1124,9 +1124,8 @@ fn an_owner_killed_while_its_guardian_starts_has_started_no_child() {
     owner.kill().unwrap();
     owner.wait().unwrap();
     std::fs::write(&gate, b"").unwrap();
-    let since = crate::StartTime::from_identity_bits(
-        owner_id.started().identity_bits().saturating_sub(1_000_000),
-    );
+    let since =
+        crate::StartTime::from_micros(owner_id.started().as_micros().saturating_sub(1_000_000));
     let mut unit = crate::own::Unit::new(since, std::process::id());
     unit.set_marker(GATE_MARK, &token);
     let left: Vec<ProcessId> = crate::own::members(&unit.look(), &unit)
@@ -1195,7 +1194,7 @@ fn an_owner_killed_right_after_its_child_exists_leaves_no_child() {
     let token = format!(
         "hold-{}-{}",
         std::process::id(),
-        crate::own::now().identity_bits()
+        crate::own::now().as_micros()
     );
     let mut owner = crate::command(std::env::current_exe().unwrap())
         .args([HOLD_OWNER_TEST, "--exact", "--nocapture"])
@@ -1221,9 +1220,8 @@ fn an_owner_killed_right_after_its_child_exists_leaves_no_child() {
     }
     owner.kill().unwrap();
     owner.wait().unwrap();
-    let since = crate::StartTime::from_identity_bits(
-        owner_id.started().identity_bits().saturating_sub(1_000_000),
-    );
+    let since =
+        crate::StartTime::from_micros(owner_id.started().as_micros().saturating_sub(1_000_000));
     let mut unit = crate::own::Unit::new(since, std::process::id());
     unit.set_marker(GATE_MARK, &token);
     let marked = || -> Vec<ProcessId> {
@@ -1382,7 +1380,7 @@ fn a_released_guarded_child_is_never_signalled_as_a_group() {
     );
     let stranger = ProcessId::new(
         id.pid(),
-        crate::StartTime::from_identity_bits(id.started().identity_bits() + 1),
+        crate::StartTime::from_micros(id.started().as_micros() + 1),
     );
     crate::tree::kill_tree_on(&rec, stranger, false, None);
     assert_eq!(

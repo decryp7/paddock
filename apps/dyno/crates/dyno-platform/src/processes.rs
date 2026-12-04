@@ -479,7 +479,7 @@ mod tests {
             pid,
             parent: Some(parent),
             rss: 1,
-            started: Some(StartTime::from_identity_bits(started)),
+            started: Some(StartTime::from_micros(started)),
             is_thread: false,
         };
         // 10 holds a pid an earlier process (gone) had; 20 is that process's orphan, 30 is 10's own child, 40 is 30's.

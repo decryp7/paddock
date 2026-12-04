@@ -461,7 +461,7 @@ mod tests {
         let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
         let hint = Discovery {
             pid: me.pid(),
-            started_us: me.started().identity_bits(),
+            started_us: me.started().as_micros(),
             port: listener.local_addr().unwrap().port(),
             app: "Demo".into(),
             version: "1".into(),

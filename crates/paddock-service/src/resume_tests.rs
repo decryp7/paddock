@@ -1642,7 +1642,7 @@ fn put_job_processes(sys: &FakeSystem) {
     for (pid, started) in [(SERVICE_PID, 1_000), (OTHER_PID, 2_000)] {
         sys.put_process(paddock_proc::ProcessId::new(
             pid,
-            paddock_proc::StartTime::from_identity_bits(started),
+            paddock_proc::StartTime::from_micros(started),
         ));
     }
 }

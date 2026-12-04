@@ -777,7 +777,7 @@ impl Backend for SimBackend {
             pid: running.then(|| {
                 paddock_proc::ProcessId::new(
                     1000 + w.job_ver as u32,
-                    paddock_proc::StartTime::from_identity_bits(1),
+                    paddock_proc::StartTime::from_micros(1),
                 )
             }),
             runs: Some(if w.resp == Resp::Looping {
@@ -807,7 +807,7 @@ impl Backend for SimBackend {
         let started = if w.job_ver == w.owner { u64::MAX } else { 1 };
         Some(paddock_proc::ProcessId::new(
             pid,
-            paddock_proc::StartTime::from_identity_bits(started),
+            paddock_proc::StartTime::from_micros(started),
         ))
     }
     fn pause(&mut self, how_long: Duration) {

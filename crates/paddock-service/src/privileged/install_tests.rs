@@ -1268,7 +1268,7 @@ fn a_program_the_os_will_not_delete_while_it_runs_is_left_and_the_registration_s
 fn helper_process() -> paddock_proc::ProcessId {
     paddock_proc::ProcessId::new(
         4242,
-        paddock_proc::StartTime::from_identity_bits(1_700_000_000_000_000),
+        paddock_proc::StartTime::from_micros(1_700_000_000_000_000),
     )
 }
 

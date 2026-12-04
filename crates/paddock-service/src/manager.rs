@@ -497,9 +497,9 @@ impl Manager {
                         Some(removing)
                     }
                     Step::Registering => {
-                        if let Err(e) = record
-                            .set_registered_at(Some(crate::repair::wall_micros_of(clock.wall())))
-                        {
+                        if let Err(e) = record.set_registered_at(Some(
+                            crate::repair::start_time_of(clock.wall()).as_micros(),
+                        )) {
                             log::warn!(error:% = e; "the time of the register call could not be recorded");
                         }
                         if free_register {

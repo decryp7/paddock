@@ -437,7 +437,7 @@ pub(crate) mod tests {
         KILLED.lock().unwrap().push(id.pid());
     }
     fn id(pid: u32) -> Option<paddock_proc::ProcessId> {
-        Some(paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_identity_bits(1)))
+        Some(paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_micros(1)))
     }
 
     #[test]

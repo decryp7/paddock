@@ -308,7 +308,7 @@ mod tests {
 
     /// A process by identity: the same pid at another start time is another process.
     fn proc(pid: u32) -> ProcessId {
-        ProcessId::new(pid, StartTime::from_identity_bits(1))
+        ProcessId::new(pid, StartTime::from_micros(1))
     }
     use paddock_proc::RunState;
 
@@ -734,7 +734,7 @@ mod tests {
     fn the_same_pid_at_another_start_time_is_another_process() {
         let mut w = StartWait::new();
         let mut o = running(5);
-        o.facts.pid = Some(ProcessId::new(7, StartTime::from_identity_bits(1)));
+        o.facts.pid = Some(ProcessId::new(7, StartTime::from_micros(1)));
         // 15 idle polls of one process, 15 of a process that got the same pid after a restart: each is under the idle patience.
         for i in 0..15 {
             assert!(
@@ -742,7 +742,7 @@ mod tests {
                 "first {i}"
             );
         }
-        o.facts.pid = Some(ProcessId::new(7, StartTime::from_identity_bits(2)));
+        o.facts.pid = Some(ProcessId::new(7, StartTime::from_micros(2)));
         for i in 0..15 {
             assert!(
                 !matches!(w.observe(&o), StartVerdict::Failed(_)),
