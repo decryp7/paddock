@@ -1,4 +1,4 @@
-import { outcomeCount, outcomeItemStyle } from '@decryp7/paddock-ui/chart';
+import { outcomeCount, outcomeItemStyle, stackCorners, stackTops } from '@decryp7/paddock-ui/chart';
 import { outcomeColors } from './chart-options';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { RepoDay } from '../../core/api.types';
@@ -6,13 +6,16 @@ import type { ChartTokens } from '../../core/theme.service';
 
 /** Small stacked bars of jobs per day, neutral with failures hatched in the danger colour only: a sparkline-sized chart without axes or tooltips. */
 export function repoDaysOption(days: readonly RepoDay[], t: ChartTokens): EChartsCoreOption {
-  const bars = (key: 'success' | 'failure', itemStyle: object) => ({
+  // Only the top of each day's stack is rounded (stackCorners, the family rule, as in the jobs chart).
+  const tops = stackTops([days.map((d) => d.success), days.map((d) => d.failure)]);
+  const bars = (key: 'success' | 'failure', s: number, itemStyle: object, extra: object = {}) => ({
     type: 'bar',
     stack: 'jobs',
     silent: true,
     barCategoryGap: '25%',
     itemStyle,
-    data: days.map((d) => outcomeCount(d[key])),
+    ...extra,
+    data: days.map((d, k) => (tops[k] === s ? { value: outcomeCount(d[key]), itemStyle: { borderRadius: stackCorners(tops, s, k) } } : outcomeCount(d[key]))),
   });
   return {
     animation: false,
@@ -20,6 +23,7 @@ export function repoDaysOption(days: readonly RepoDay[], t: ChartTokens): EChart
     xAxis: { type: 'category', show: false, data: days.map((d) => d.start) },
     yAxis: { type: 'value', show: false },
     tooltip: { show: false },
-    series: [bars('success', outcomeItemStyle('succeeded', outcomeColors(t))), bars('failure', outcomeItemStyle('failed', outcomeColors(t)))],
+    // A failure is at least 3 px tall: under that its hatch drew 1 to 2 px tips with holes.
+    series: [bars('success', 0, outcomeItemStyle('succeeded', outcomeColors(t))), bars('failure', 1, outcomeItemStyle('failed', outcomeColors(t)), { barMinHeight: 3 })],
   };
 }

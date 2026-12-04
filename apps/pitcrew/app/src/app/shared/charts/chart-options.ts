@@ -1,4 +1,4 @@
-import { durationAxisInterval, outcomeCount, outcomeItemStyle, type PdOutcomeColors } from '@decryp7/paddock-ui/chart';
+import { durationAxisInterval, outcomeCount, outcomeItemStyle, stackCorners, stackTops, type PdOutcomeColors } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { JobDay } from '../../core/api.types';
 import type { ChartTokens } from '../../core/theme.service';
@@ -8,6 +8,13 @@ import { formatAxisDuration, formatBytes, formatDay, formatDuration, formatHour,
  * Pure builders of ECharts options from what the backend returned and the theme's chart tokens. Shaping only: sums
  * for display, axis formats, colours. Chart text is escaped (ECharts writes tooltips as HTML).
  */
+
+/**
+ * What the lines used to take from the paddock theme, stated here (the theme carries look only since a theme default overrode an
+ * app's own value three times, user decision 254): sampled, gaps left open, straight, a 4 px circle on hover unless a series sets
+ * its own, and the hovered series in front with a 2 px stroke. Spread first, so a series' own keys win.
+ */
+const LINE = { symbol: 'circle', symbolSize: 4, sampling: 'lttb', connectNulls: false, smooth: false, emphasis: { focus: 'series', lineStyle: { width: 2 } } } as const;
 
 /** A named time series (`[time, value]` points). */
 export interface TimeSeries {
@@ -175,10 +182,8 @@ export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boole
   const colors: Record<(typeof OUTCOMES)[number]['key'], string> = { success: c.neutralBar, failure: c.danger, cancelled: c.neutralBarAlt, unknown: c.neutralBar };
   const present = OUTCOMES.filter((o) => days.some((d) => d[o.key] > 0));
   const shown = present.length > 0 ? present : OUTCOMES.slice(0, 1);
-  const top = days.map((d) => {
-    for (let i = shown.length - 1; i >= 0; i--) if (d[shown[i]!.key] > 0) return i;
-    return -1;
-  });
+  // Only the top of each day's stack is rounded (stackCorners, the family rule).
+  const tops = stackTops(shown.map((s) => days.map((d) => d[s.key])));
   const o = base(t);
   return {
     ...o,
@@ -208,8 +213,8 @@ export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boole
       stack: 'jobs',
       barMaxWidth: 24,
       itemStyle: { borderColor: t.surface, borderWidth: 1, ...styles[s.key] },
-      emphasis: { focus: 'series' },
-      data: days.map((d, di) => ({ value: outcomeCount(d[s.key]), itemStyle: top[di] === si ? { borderRadius: [4, 4, 0, 0] } : undefined })),
+      emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
+      data: days.map((d, di) => ({ value: outcomeCount(d[s.key]), itemStyle: { borderRadius: stackCorners(tops, si, di) } })),
     })),
   };
 }
@@ -233,6 +238,7 @@ export function durationOption(series: TimeSeries[], t: ChartTokens, hours: numb
     yAxis: durationAxis(t, maxOf(series.flatMap((x) => x.points.map((p) => p[1])))),
     dataZoom: [{ type: 'inside', throttle: 50 }],
     series: series.map((s, i) => ({
+      ...LINE,
       name: s.name,
       type: 'line',
       symbol: 'circle',
@@ -263,6 +269,7 @@ export function queueOption(days: JobDay[], t: ChartTokens): EChartsCoreOption {
     yAxis: durationAxis(t, maxOf(days.map((d) => d.avgQueuedMs))),
     series: [
       {
+        ...LINE,
         name: 'Queue wait',
         type: 'line',
         connectNulls: false,
@@ -299,6 +306,7 @@ export function diskOption(series: TimeSeries[], cleanups: number[], t: ChartTok
     yAxis: valueAxis(t, (v) => formatBytes(v, 0)),
     dataZoom: [{ type: 'inside', throttle: 50 }],
     series: series.map((s, i) => ({
+      ...LINE,
       name: s.name,
       type: 'line',
       showSymbol: false,
@@ -311,7 +319,8 @@ export function diskOption(series: TimeSeries[], cleanups: number[], t: ChartTok
               silent: true,
               symbol: 'none',
               label: { show: false },
-              lineStyle: { color: t.muted, width: 1, type: 'solid' },
+              // A cleanup line is a mark: the 3:1 neutral (the muted text colour was 1.9:1 as a line on the light card).
+              lineStyle: { color: t.neutralBar, width: 1, type: 'solid' },
               data: cleanups.map((x) => ({ xAxis: x })),
             }
           : undefined,
@@ -334,14 +343,15 @@ export function loadOption(points: LoadPoint[], format: (v: number) => string, m
   const o = base(t);
   const runners = points.map((p): [number, number] => [p.at, Math.min(p.runners, p.machine)]);
   const rest = points.map((p): [number, number] => [p.at, Math.max(0, p.machine - p.runners)]);
-  const area = (name: string, color: string, data: [number, number][]) => ({
+  const area = (name: string, color: string, data: [number, number][], fill = color) => ({
+    ...LINE,
     name,
     type: 'line',
     stack: 'load',
     showSymbol: false,
     lineStyle: { width: 1.5, color },
     itemStyle: { color },
-    areaStyle: { color, opacity: 0.35 },
+    areaStyle: { color: fill, opacity: 0.35 },
     data,
   });
   return {
@@ -355,7 +365,7 @@ export function loadOption(points: LoadPoint[], format: (v: number) => string, m
         const other = params.find((p) => p.seriesName === 'Rest of machine')?.value[1] ?? 0;
         return tooltipHtml(hours <= 24 ? formatTime(at) : `${formatShortDate(at)} ${formatTime(at)}`, [
           { color: t.series[0], label: 'Runners', value: format(run) },
-          { color: t.muted, label: 'Rest of machine', value: format(other) },
+          { color: t.neutralBar, label: 'Rest of machine', value: format(other) },
           { color: t.text3, label: 'Machine', value: format(run + other) },
         ]);
       },
@@ -363,6 +373,7 @@ export function loadOption(points: LoadPoint[], format: (v: number) => string, m
     xAxis: timeAxis(t, hours),
     yAxis: { ...valueAxis(t, format, max === undefined ? undefined : max / 4), min: 0, ...(max === undefined ? {} : { max }) },
     dataZoom: [{ type: 'inside', throttle: 50 }],
-    series: [area('Runners', t.series[0], runners), area('Rest of machine', t.muted, rest)],
+    // The rest of the machine is a 3:1 neutral line (the neutral bar token; the muted text colour was 1.9:1 as a line) over a pale fill.
+    series: [area('Runners', t.series[0], runners), area('Rest of machine', t.neutralBar, rest, t.muted)],
   };
 }

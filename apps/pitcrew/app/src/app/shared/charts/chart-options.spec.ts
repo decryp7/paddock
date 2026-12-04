@@ -1,3 +1,4 @@
+import { legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
 import type { JobDay } from '../../core/api.types';
 import type { ChartTokens } from '../../core/theme.service';
 import { diskOption, durationOption, escapeHtml, jobsPerDayOption, loadOption, queueOption, sumJobDays, tooltipHtml } from './chart-options';
@@ -74,7 +75,7 @@ describe('jobsPerDayOption', () => {
     expect(o['series'][1].itemStyle.color).toBe(t.danger);
     expect(o['series'][1].data[0].itemStyle).toEqual({ borderRadius: [4, 4, 0, 0] });
     expect(o['series'][0].data[1].itemStyle).toEqual({ borderRadius: [4, 4, 0, 0] });
-    expect(o['series'][0].data[0].itemStyle).toBeUndefined();
+    expect(o['series'][0].data[0].itemStyle, 'square under the failures: no corner on a join').toEqual({ borderRadius: 0 });
     expect(o['dataZoom']).toEqual([]);
     expect(o['grid'].bottom).toBe(8);
   });
@@ -158,6 +159,7 @@ describe('diskOption', () => {
   it('marks cleanups on the first series only', () => {
     const o = diskOption(series, [500, 800], t, 24) as Opt;
     expect(o['series'][0].markLine.data).toEqual([{ xAxis: 500 }, { xAxis: 800 }]);
+    expect(o['series'][0].markLine.lineStyle.color, 'a cleanup line is a mark: the 3:1 neutral').toBe(t.neutralBar);
     expect(o['series'][1].markLine).toBeUndefined();
     expect(o['legend'].show).toBe(true);
     const none = diskOption([series[0]!], [], t, 24) as Opt;
@@ -187,7 +189,10 @@ describe('loadOption', () => {
     expect(o['series'][1].data).toEqual([[0, 500], [1000, 0]]);
     expect(o['series'][0].stack).toBe(o['series'][1].stack);
     expect(o['series'][0].lineStyle.color).toBe(t.series[0]);
-    expect(o['series'][1].lineStyle.color).toBe(t.muted);
+    // The rest of the machine is a 3:1 neutral line (the neutral bar token) over a pale fill: its edge is a mark, its fill a backdrop.
+    expect(o['series'][1].lineStyle.color).toBe(t.neutralBar);
+    expect(o['series'][1].itemStyle.color, 'the legend key and tooltip swatch are the line').toBe(t.neutralBar);
+    expect(o['series'][1].areaStyle.color).toBe(t.muted);
     expect(o['yAxis'].max).toBe(1000);
     expect(o['legend'].show).toBe(true);
   });
@@ -269,5 +274,16 @@ describe('jobsPerDayOption empty days', () => {
     expect(values('Succeeded')).toEqual([3, null, 4]);
     expect(values('Failed')).toEqual([null, 2, null]);
     expect(values('Outcome unknown')).toEqual([null, null, 1]);
+  });
+});
+
+describe('jobsPerDayOption legend keys', () => {
+  it('every legend swatch repeats its bar: fill, border and decal (the hatch of Failed, the outline of the hollow unknown)', () => {
+    const o = jobsPerDayOption([day(1, { success: 5, failure: 2, cancelled: 1, unknown: 1 })], t, false) as Opt;
+    for (const name of ['Succeeded', 'Failed', 'Cancelled', 'Outcome unknown']) {
+      expect(legendKeyStyle(o, name), name).toEqual(seriesMarkStyle(o, name));
+    }
+    expect(legendKeyStyle(o, 'Failed').decal).toBeDefined();
+    expect(legendKeyStyle(o, 'Outcome unknown')).toMatchObject({ color: t.surface, borderColor: t.neutralBar });
   });
 });
