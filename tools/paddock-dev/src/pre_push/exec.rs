@@ -934,6 +934,9 @@ pub struct RealExec {
     /// The state folder of this checkout (`<git common dir>/paddock-pre-push`): the history and the build-folder locks live in it. Given
     /// by the caller, never derived from the logs folder (review P2-2: a test's logs folder gave a lock file in `$TMPDIR`).
     pub state: PathBuf,
+    /// The `TMPDIR` of the heavy rows (tests and builds): the invoking worktree's folder on the dev volume
+    /// ([`crate::kept_folders::test_tmp`]); `None` in CI or when it could not be made (the rows keep the caller's).
+    pub test_tmp: Option<PathBuf>,
 }
 
 /// The caller's variables a row that runs CI's own tests ([`Gate::ci_env`]) gets: CI's job environment ([`crate::ci_run::job_env`],
@@ -1058,6 +1061,9 @@ impl RealExec {
         // go first (the run's agent name differs every run, so it cannot be the key). An older heavy ignores the variable.
         if gate.heavy {
             call = call.env("THROTTLE_ROW", &gate.id);
+            if let Some(t) = &self.test_tmp {
+                call = call.env("TMPDIR", t.to_string_lossy().to_string());
+            }
         }
         for (k, v) in &gate.env {
             call = call.env(k, v);
@@ -1959,6 +1965,7 @@ exit $rc
                 watchdog: Arc::new(crate::pre_push::watchdog::Never),
                 row_cap: ROW_CAP,
                 state: dir.join("state"),
+                test_tmp: None,
             }
         }
 
@@ -2042,6 +2049,26 @@ exit $rc
             };
             let row = decide(&g, &ex, &test_subject());
             assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
+        }
+
+        /// WP-1 (fseventsd churn): a heavy row's child gets the worktree's test temp folder as `TMPDIR`; a row that is not heavy keeps the
+        /// caller's (the control: the variable reaches only the rows that run tests and builds).
+        #[test]
+        fn a_heavy_rows_child_gets_the_worktrees_test_temp_folder_as_tmpdir() {
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = real(d.path(), &d.path().join("lock"));
+            let tmp = d.path().join("test-tmp/wt-1");
+            ex.test_tmp = Some(tmp.clone());
+            ex.env.insert("TMPDIR".into(), "/callers/tmp".into());
+            let heavy = gate("tests crates", &format!(r#"test "$TMPDIR" = '{}'"#, tmp.display()));
+            assert!(heavy.heavy, "the gate helper makes heavy rows");
+            let row = decide(&heavy, &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
+            let light = Gate {
+                heavy: false,
+                ..gate("fmt crates", r#"test "$TMPDIR" = /callers/tmp"#)
+            };
+            assert_eq!(decide(&light, &ex, &test_subject()).kind(), Kind::Passed);
         }
 
         /// The member gate's test rows take CI's job environment ([`crate::ci_run::job_env`], what `ci run` gives a contract line), not
@@ -2401,6 +2428,7 @@ exit $rc
                 watchdog: Arc::new(crate::pre_push::watchdog::Never),
                 row_cap: ROW_CAP,
                 state: d.join("state"),
+                test_tmp: None,
             }
         }
 
@@ -2719,6 +2747,7 @@ exit $rc
                 watchdog: Arc::new(crate::pre_push::watchdog::Never),
                 row_cap: ROW_CAP,
                 state: ex.state.clone(),
+                test_tmp: ex.test_tmp.clone(),
             };
             assert!(decide(&g, &ex2, &test_subject()).kind() == Kind::Passed);
         }

@@ -3713,6 +3713,7 @@ mod deny_row {
             watchdog: Arc::new(crate::pre_push::watchdog::Never),
             row_cap: crate::throttle::ROW_CAP,
             state: d.join("state"),
+            test_tmp: None,
         }
     }
 
