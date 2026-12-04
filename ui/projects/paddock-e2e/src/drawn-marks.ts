@@ -296,6 +296,9 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
         const between = runs.slice(a.i + 1, b.i);
         if (between.some((r) => isSurface(r.colour))) continue; // a hatch or a gap: not a join
         if (hatched(a.i) || hatched(b.i)) continue; // a hatched segment is told apart by its pattern
+        // A pattern drawn too thin to keep its surface-coloured stripes (a hatch on a 1 to 2 px bar) alternates two shades: one mark.
+        const repeats = (i: number, c: Rgb) => [i - 2, i + 2].some((j) => runs[j] !== undefined && same(runs[j]!.colour, c));
+        if (repeats(a.i, a.colour) || repeats(b.i, b.colour)) continue;
         if (between.some((r) => drawnContrast(r.colour, a.colour) >= minMark && drawnContrast(r.colour, b.colour) >= minMark)) continue; // a separator
         const lost = VISIONS.filter((v) => {
           const [sa, sb] = [seenBy(a.colour, v), seenBy(b.colour, v)];
