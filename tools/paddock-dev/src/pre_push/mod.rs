@@ -167,7 +167,7 @@ fn stale_trees(names: &[String], alive: &dyn Fn(u32, u64) -> bool) -> Vec<String
 /// Whether the run that made a worktree may still be running: its pid is alive with a start time near the recorded one. A start time
 /// that could not be read (0) or a process table that cannot be read counts as running: the folder is kept (rule 53).
 fn run_may_be_alive(pid: u32, start_micros: u64) -> bool {
-    start_micros == 0 || paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_micros(start_micros)).may_be_alive()
+    start_micros == 0 || paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_identity_bits(start_micros)).may_be_alive()
 }
 
 /// Removes the throw-away worktrees of runs that were killed (a second Ctrl+C, a crash, a power cut). Only our own: the entries of
@@ -266,7 +266,7 @@ impl Detached {
     /// `git worktree add --detach --lock` of `sha` under `trees`, with the main checkout's `node_modules` linked in (conformance needs it).
     fn new(main: &Path, trees: &Path, sha: &str) -> Result<Detached, CliError> {
         let pid = std::process::id();
-        let start = paddock_proc::ProcessId::of(pid).map_or(0, |p| p.started().as_micros());
+        let start = paddock_proc::ProcessId::of(pid).map_or(0, |p| p.started().identity_bits());
         let path = trees.join(tree_name(pid, start, sha));
         std::fs::create_dir_all(trees).map_err(|e| CliError::failure(format!("{} cannot be created: {e}.", trees.display())))?;
         let p = path.to_string_lossy().to_string();
@@ -528,6 +528,11 @@ fn command_in(
         )),
         row_cap: ROW_CAP,
         state: state.clone(),
+        // The user's own worktree (not the throw-away one of a pushed commit, whose folder would be new every run).
+        test_tmp: crate::kept_folders::test_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
+            notes.push(format!("::warning::{why}: the rows keep the caller's TMPDIR"));
+            None
+        }),
     };
     let queue_stall = queue_stall(&env);
     let history = GitHistory::new(&work, GIT_TIMEOUT);

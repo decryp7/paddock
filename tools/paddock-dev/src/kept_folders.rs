@@ -60,6 +60,58 @@ pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), Stri
     record::write(dir, &r)
 }
 
+/// The container under the dev-targets folder that holds each worktree's test temp folder ([`test_tmp`]). Short on purpose: a Unix
+/// socket path is capped at 104 bytes on macOS (`sun_path`), and .NET's diagnostic socket, `debrief-ipc`'s tests and others put theirs
+/// in `$TMPDIR` (`dotnet-diagnostic-<pid>-<time>-socket` is about 40 bytes). The first long folder
+/// (`<dev-targets>/test-tmp/<worktree name>-<hash>`) failed `debrief-ipc`'s `a_failing_step_after_making_the_folder_removes_it_again`
+/// and the .NET real-runtime test.
+pub const TEST_TMP_CONTAINER: &str = "tt";
+
+/// The longest test temp folder, in bytes, that leaves room for the longest socket name in `$TMPDIR` (about 40 bytes) under the
+/// 104-byte `sun_path` cap, a separator and the terminating NUL. A longer one is refused ([`test_tmp`] says so), never used.
+pub const TEST_TMP_MAX_LEN: usize = 60;
+
+/// The test temp folder of `worktree`: `<dev-targets>/tt/<8 hex digits of the worktree key>` (pure; [`test_tmp`] makes it). Only the
+/// hash of [`worktree_key`] names it, to stay short; the owner record's `link` names the worktree, so a drop finds it.
+pub fn test_tmp_folder(dev_targets: &Path, worktree: &Path) -> PathBuf {
+    let key = worktree_key(worktree);
+    let hash = key.rsplit('-').next().unwrap_or(&key);
+    dev_targets.join(TEST_TMP_CONTAINER).join(hash)
+}
+
+/// Whether `env` is a CI job's: the runner's per-job `TMPDIR` is its own and stays (`job-tmpdir`, docs/lessons.md).
+fn in_ci(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let set = |k: &str| env(k).is_some_and(|v| !v.is_empty());
+    set("PADDOCK_JOB_TEMP") || set("GITEA_ACTIONS") || set("CI")
+}
+
+/// The folder a test run started by `./dev throttle` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI (it keeps
+/// its own), else the worktree's folder under the dev-targets folder, made with its owner record so `./dev worktree drop` removes it
+/// with the worktree (docs/kept-folders.toml entry `test-tmp`; research note fseventsd-growth-2026-11-30, WP-1: fixtures in the
+/// per-user temp folder were about a fifth of fseventsd's events, on the volume Time Machine backs up).
+pub fn test_tmp(worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, String> {
+    test_tmp_capped(worktree, env, TEST_TMP_MAX_LEN)
+}
+
+/// [`test_tmp`] with the folder's length cap given (a test's own folders are longer than a real dev-targets folder).
+fn test_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_len: usize) -> Result<Option<PathBuf>, String> {
+    if in_ci(env) {
+        return Ok(None);
+    }
+    let targets = crate::places::dev_targets(worktree, env).map_err(|e| format!("no dev-targets folder for the test temp folder: {e}"))?;
+    let dir = test_tmp_folder(&targets, worktree);
+    if dir.as_os_str().len() > max_len {
+        return Err(format!(
+            "the test temp folder {} is {} bytes, over the {max_len} that keep a socket path under macOS's 104-byte limit; \
+             point paddock.worktreeRoot or PADDOCK_DEV_TARGETS at a shorter folder",
+            dir.display(),
+            dir.as_os_str().len()
+        ));
+    }
+    record_owner(&dir, "dev:test-tmp", worktree)?;
+    Ok(Some(dir))
+}
+
 /// One folder a drop removed (or would remove).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evicted {

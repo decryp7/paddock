@@ -2,6 +2,8 @@
 //! client says hello, asks for the status, subscribes and gets a pushed status.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+mod common;
+
 use pitcrew_core::protocol::{read_frame, write_frame, Request, Response, ServiceEvent, PROTOCOL_VERSION};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -36,6 +38,7 @@ fn a_client_talks_to_the_running_service() {
     let scratch = paddock_testkit::canonical_tempdir();
     // A short name: the Unix socket of the service lives in this folder (the length limit of a socket path).
     let data = scratch.join("pt");
+    common::assert_invented(&data, &data);
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join("pitcrew.toml"), "schema_version = 1\n").unwrap();
     let host = pitcrew_service::host::Host::start(data.clone(), |e| panic!("the IPC server failed: {e}")).unwrap();
@@ -85,4 +88,19 @@ fn a_client_talks_to_the_running_service() {
     }
     drop((c, sub));
     host.stop();
+}
+
+/// The guard of every service test refuses the installed Pitcrew's folder and anything inside it, and lets an invented folder by.
+#[test]
+fn the_invented_guard_refuses_the_installed_folder_and_what_is_inside_it() {
+    use paddock_testkit::path::abs;
+    let installed = abs(["x", "ProgramData", "Pitcrew"]);
+    let refused = |folder: std::path::PathBuf| {
+        std::panic::catch_unwind(|| common::assert_invented_against(&folder, &folder, Some(&installed))).is_err()
+    };
+    assert!(refused(installed.clone()));
+    assert!(refused(abs(["X", "programdata", "pitcrew"])));
+    assert!(refused(installed.join("runners").join("a")));
+    assert!(!refused(abs(["x", "ProgramData", "Pitcrew-test"])));
+    assert!(!refused(abs(["tmp", "pt"])));
 }

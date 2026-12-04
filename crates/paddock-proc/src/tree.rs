@@ -750,7 +750,7 @@ mod port_tests {
     use std::sync::Mutex;
 
     const fn at(us: u64) -> StartTime {
-        StartTime::from_micros(us)
+        StartTime::from_identity_bits(us)
     }
 
     /// A process table the test drives: `on_group_end` runs when the root's group is ended, the moment the OS hands the
@@ -1295,7 +1295,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_process_table_is_not_a_process_that_was_gone() {
-        let id = ProcessId::new(4242, StartTime::from_micros(1));
+        let id = ProcessId::new(4242, StartTime::from_identity_bits(1));
         assert_eq!(
             terminate_by(id, Duration::ZERO, &|_| Presence::Unknown, &|_| false),
             Terminated::Unknown
@@ -1308,7 +1308,7 @@ mod tests {
 
     #[test]
     fn a_table_that_becomes_unreadable_during_the_grace_period_is_not_a_graceful_stop() {
-        let id = ProcessId::new(4242, StartTime::from_micros(1));
+        let id = ProcessId::new(4242, StartTime::from_identity_bits(1));
         let looks = std::cell::Cell::new(0);
         let look = |_: ProcessId| {
             looks.set(looks.get() + 1);
@@ -1327,7 +1327,7 @@ mod tests {
     /// A dying process is for a moment listed nowhere yet still answers: one unknown look inside the grace is not the answer.
     #[test]
     fn an_unknown_look_that_clears_inside_the_grace_period_is_still_a_graceful_stop() {
-        let id = ProcessId::new(4242, StartTime::from_micros(1));
+        let id = ProcessId::new(4242, StartTime::from_identity_bits(1));
         let looks = std::cell::Cell::new(0);
         let look = |_: ProcessId| {
             looks.set(looks.get() + 1);
@@ -1347,7 +1347,7 @@ mod tests {
     /// process is judged by a look taken after it, and is never ended on an assumed Running.
     #[test]
     fn a_request_that_outlasts_the_grace_period_is_followed_by_a_real_look_before_any_kill() {
-        let id = ProcessId::new(4242, StartTime::from_micros(1));
+        let id = ProcessId::new(4242, StartTime::from_identity_bits(1));
         let after = |second: Presence| {
             let looks = std::cell::Cell::new(0);
             let look = move |_: ProcessId| {
@@ -1374,7 +1374,7 @@ mod tests {
 
     #[test]
     fn a_process_seen_gone_during_the_grace_period_stopped_gracefully() {
-        let id = ProcessId::new(4242, StartTime::from_micros(1));
+        let id = ProcessId::new(4242, StartTime::from_identity_bits(1));
         let looks = std::cell::Cell::new(0);
         let look = |_: ProcessId| {
             looks.set(looks.get() + 1);
@@ -1465,7 +1465,7 @@ mod tests {
         });
         assert!(gone, "a polite process stops when asked");
         // A pid that was handed on is not signalled, and a process that is gone cannot be killed.
-        let other = ProcessId::new(id.pid(), crate::StartTime::from_micros(1));
+        let other = ProcessId::new(id.pid(), crate::StartTime::from_identity_bits(1));
         assert!(!ask_checked(other).1);
         let mut c = child(Mode::Polite);
         c.stdout(Stdio::piped());
@@ -1569,10 +1569,16 @@ mod tests {
         let root = s.process().unwrap();
         let grand = ProcessId::of(grand.unwrap()).unwrap();
         assert!(descendants_of(root).contains(&grand));
-        assert!(descendants_of(ProcessId::new(u32::MAX - 1, StartTime::from_micros(1))).is_empty());
+        assert!(
+            descendants_of(ProcessId::new(
+                u32::MAX - 1,
+                StartTime::from_identity_bits(1)
+            ))
+            .is_empty()
+        );
         let stale = ProcessId::new(
             grand.pid(),
-            StartTime::from_micros(grand.started().as_micros() + 1),
+            StartTime::from_identity_bits(grand.started().identity_bits() + 1),
         );
         assert_eq!(
             end(stale),
