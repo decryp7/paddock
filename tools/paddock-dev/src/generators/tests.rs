@@ -934,11 +934,7 @@ mod auto_setup {
     impl Runner for Shell {
         fn run(&self, dir: &Path, argv: &[String], _limit: std::time::Duration, spec: &super::super::run::Spec) -> Ran {
             self.started.lock().unwrap().push((argv.join(" "), spec.heavy));
-            let out = std::process::Command::new(&argv[0])
-                .args(&argv[1..])
-                .current_dir(dir)
-                .output()
-                .unwrap();
+            let out = paddock_proc::command(&argv[0]).args(&argv[1..]).current_dir(dir).output().unwrap();
             Ran::Exited {
                 code: out.status.code(),
                 tail: String::from_utf8_lossy(&out.stderr).trim().to_string(),
