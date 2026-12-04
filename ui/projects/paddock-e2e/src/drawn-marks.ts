@@ -8,7 +8,7 @@ import type { Locator, Page } from '@playwright/test';
  * says exactly which pixels to sample:
  *
  * - **Bar tops**: the top segment of every bar (a bar alone, or the last segment of a stack) is sampled on its first full row inside
- *   its border (or on its own drawn edge), across its inner columns; at least 80% of the columns (`EDGE_PERCENTILE`) reach `minMark`
+ *   its border (or on its own drawn edge), across its inner columns less its rounded corners; at least 80% of the columns (`EDGE_PERCENTILE`) reach `minMark`
  *   against what it is drawn on, sampled just above it (3:1, WCAG 1.4.11; 4.5:1 in a high contrast theme). Each bar is judged on its
  *   own, never as a median across bars.
  * - **Joins**: where two segments of one stack touch, the rows of the join show the gap (user decisions 267 and 269): a row closer to
@@ -42,6 +42,8 @@ export interface LaidBar {
   border: number;
   /** The width of its border in CSS pixels when the border is its own drawn edge (Failed's danger edge, Unknown's outline), else 0. */
   edge?: number;
+  /** The radius of its top corners in CSS pixels (a stack's top segment is rounded): those columns are left out of its top edge. */
+  radius?: number;
 }
 
 /** A chart's laid-out bars and how many bars its data holds. */
@@ -282,8 +284,10 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     // while a marker crossing a few columns does not decide it.
     if (g.x1 < g.x0 || g.bottom < g.top) problems.push(`${layout.name}: ${label(top)} is too small to draw any fill inside its border (${top.width.toFixed(1)} x ${top.height.toFixed(1)} px)`);
     else {
+      // Rounded top corners are left out: their columns curve away from the top row. A bar narrower than its corners keeps its middle.
+      const cut = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       const cols: number[] = [];
-      for (let x = g.x0; x <= g.x1; x += 1) {
+      for (let x = Math.ceil(g.x0 + cut); x <= Math.floor(g.x1 - cut); x += 1) {
         let best = 0;
         for (let y = g.band; y <= g.top; y += 1) {
           const c = at(x, y);
@@ -374,7 +378,9 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         const [border, edge] = s.get('pdStackGap') ? [stroke, 0] : [0, stroke];
         const [y, height] = l.height < 0 ? [l.y + l.height, -l.height] : [l.y, l.height];
         const [x, width] = l.width < 0 ? [l.x + l.width, -l.width] : [l.x, l.width];
-        bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge });
+        const corners = data.getItemModel(k).get(['itemStyle', 'borderRadius']);
+        const radius = Array.isArray(corners) ? Math.max(Number(corners[0]) || 0, Number(corners[1]) || 0) : Number(corners) || 0;
+        bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge, radius });
       }
     });
     return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal };
