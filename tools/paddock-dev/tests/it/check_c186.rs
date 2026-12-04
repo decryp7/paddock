@@ -1,7 +1,8 @@
 //! C186 (code, workflows and checks name no development machine, ER-62): the Rust host over fixture trees, the positive control, a
 //! tree with nothing to read and this working tree. Rust only: there is no JavaScript twin.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{LIVE_STALL, repo_root};
+use super::check::{LIVE_STALL, repo_root, split_base_findings};
+use paddock_dev::check::outcome::Outcome;
 use paddock_dev::check::tree::Tree;
 use paddock_dev::check::{RunOptions, registry, run_checks, run_checks_in};
 use std::path::Path;
@@ -120,7 +121,11 @@ fn c186_without_code_is_not_measured() {
 fn c186_a_missing_allow_file_is_check_broken() {
     let tree = tree_of(&[("x/a.rs", "let a = 1;\n")]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
-    assert!(r.findings.iter().any(|f| f.message.contains("cannot look")), "{:?}", r.findings);
+    assert!(
+        r.findings.iter().any(|f| f.outcome == Some(Outcome::CheckBroken)),
+        "{:?}",
+        r.findings
+    );
 }
 
 /// This working tree: the check runs over every code file and never fails the run (report-only). After the ER-62 audit's fixes the
@@ -136,14 +141,112 @@ fn live_c186_no_code_names_a_development_machine() {
         }
     });
     assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
-    // The one finding allowed is the allow list's growth against the merge base: the branch that adds the list has nothing to compare
-    // with and needs the user's approval for the inventory (ER-46); after it lands the base has the list and the report is empty.
-    let rest: Vec<_> = r
-        .findings
-        .iter()
-        .filter(|f| !(f.file == "conformance/c186-allow.json" && f.message.contains("grew")))
-        .collect();
+    let (_growth, rest) = split_growth(&r);
     assert!(rest.is_empty(), "a machine or an unlisted server in code: {rest:?}");
+}
+
+/// The allow list's findings about its base, and the rest (the check's own kinds). The base is another row's job: a branch that adds the list has
+/// nothing to compare with and needs the user's approval for the inventory (ER-46), and a checkout without a merge base (a shallow, sparse CI
+/// checkout on main, nightlies 9578 and 9661) cannot measure growth at all and says so, as a note that is not a finding about the code
+/// (`check::split_base_findings`, told by the typed marker `Finding::base`).
+fn split_growth(
+    r: &paddock_dev::check::RunResult,
+) -> (
+    Vec<&paddock_dev::check::finding::Finding>,
+    Vec<&paddock_dev::check::finding::Finding>,
+) {
+    split_base_findings(r)
+}
+
+/// Nightly 9578 (job 56989): a checkout whose target ref is missing. The live test judges the machine and server kinds only; the missing base
+/// is reported as not measured at the list and is never a finding about code, and the run still has no error (report-only).
+#[test]
+fn c186_a_checkout_without_the_target_ref_reports_the_base_as_not_measured_and_nothing_about_code() {
+    let tree = tree_of(&[("conformance/c186-allow.json", "{\"allow\":[]}"), ("x/ok.rs", "fn main() {}\n")]);
+    git(tree.path(), &["init", "-q", "-b", "main"]);
+    git(tree.path(), &["add", "."]);
+    git(
+        tree.path(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    );
+    let o = RunOptions {
+        base_ref: None,
+        ..options(tree.path(), "fixture")
+    };
+    let r = run_checks(&o, &registry()).unwrap();
+    assert_eq!(r.errors(), 0, "{:?}", r.findings);
+    let (growth, rest) = split_growth(&r);
+    assert!(rest.is_empty(), "no finding about code: {rest:?}");
+    assert_eq!(growth.len(), 1, "the missing base is reported, not hidden: {:?}", r.findings);
+    assert_eq!(
+        growth[0].base,
+        Some(paddock_dev::check::finding::BaseFinding::Note),
+        "{:?}",
+        growth[0]
+    );
+}
+
+/// Nightly 9661: a one-commit checkout (no merge base) whose code ALSO names a machine. The shared split puts the base note apart and
+/// leaves the check's own finding, so a live test cannot be red for the note and cannot be green over the finding. The positive control:
+/// a finding that only repeats the note's words is not a note (the marker is typed, never the text, ER-42).
+#[test]
+fn c186_with_no_merge_base_the_note_is_split_off_and_the_own_finding_stays() {
+    let tree = tree_of(&[
+        ("conformance/c186-allow.json", "{\"allow\":[]}"),
+        ("x/bad.rs", "const R: &str = \"/Volumes/vault-dev/x\";\n"),
+    ]);
+    git(tree.path(), &["init", "-q", "-b", "main"]);
+    git(tree.path(), &["add", "."]);
+    git(
+        tree.path(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "only",
+        ],
+    );
+    let o = RunOptions {
+        base_ref: None,
+        ..options(tree.path(), "fixture")
+    };
+    let r = run_checks(&o, &registry()).unwrap();
+    let (notes, own) = split_base_findings(&r);
+    assert_eq!(notes.len(), 1, "{:?}", r.findings);
+    assert!(
+        notes[0].message.contains("shrink-only rule is not enforced here"),
+        "{}",
+        notes[0].message
+    );
+    let got: Vec<(&str, usize)> = own.iter().map(|f| (f.file.as_str(), f.line)).collect();
+    assert_eq!(got, vec![("x/bad.rs", 1)], "the check's own finding is reported: {:?}", r.findings);
+    let lookalike = paddock_dev::check::finding::Finding::warn(
+        "C186",
+        62,
+        "x/bad.rs",
+        1,
+        "the baseline's shrink-only rule is not enforced here: copied words",
+        "none",
+    );
+    let both = [lookalike];
+    let (notes, own) = super::check::split_base_findings_of(&both);
+    assert!(
+        (notes.len(), own.len()) == (0, 1),
+        "a finding that only reads like the note stays the check's own"
+    );
 }
 
 fn git(root: &Path, args: &[&str]) {
@@ -169,12 +272,8 @@ fn c186_reads_the_files_git_tracks_and_not_an_ignored_or_untracked_one() {
         &["add", ".gitignore", "conformance/c186-allow.json", "tracked/bad.toml"],
     );
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
-    // (a repository with no commit has no merge base, so the allow list's growth guard says so about its own file: not this test's question)
-    let got: Vec<(&str, usize)> = r
-        .findings
-        .iter()
-        .filter(|f| f.file != "conformance/c186-allow.json")
-        .map(|f| (f.file.as_str(), f.line))
-        .collect();
+    // (a repository with no commit has no merge base, so the allow list's growth guard says so about its own file: a base note, not this test's question)
+    let (_notes, own) = split_base_findings(&r);
+    let got: Vec<(&str, usize)> = own.iter().map(|f| (f.file.as_str(), f.line)).collect();
     assert_eq!(got, vec![("tracked/bad.toml", 2)], "{:?}", r.findings);
 }

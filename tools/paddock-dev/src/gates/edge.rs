@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn git_reads_the_trailers_so_a_line_in_prose_or_in_a_subject_approves_nothing() {
-        use crate::gates::register::date_history;
+        use crate::gates::register::date_history_by_commit;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let init = [
@@ -482,11 +482,11 @@ mod tests {
             git_c(&["commit", "-q", "-am", subject, "-m", body]);
         }
         let h = register_history(root, "main").unwrap();
-        let problems = date_history(&h);
+        let problems = date_history_by_commit(&h);
         let flagged: Vec<&str> = h
             .iter()
             .map(|v| v.sha.as_str())
-            .filter(|sha| problems.iter().any(|p| p.message.contains(&sha[..9])))
+            .filter(|sha| problems.iter().any(|(commit, _)| commit == sha))
             .collect();
         let shas = Real.run("git", &["log", "--reverse", "--format=%H"], root, None).unwrap();
         let shas: Vec<&str> = shas.lines().collect();

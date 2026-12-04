@@ -1902,18 +1902,38 @@ fn a_lock_of_a_gone_owner_or_of_a_reused_pid_is_taken_over_whatever_its_age() {
         c.wait().unwrap();
         pid
     };
-    for (pid, stamp) in [
-        (dead, "Mon Jan 1 00:00:00 2001".to_string()),
-        (me, "Mon Jan 1 00:00:00 2001".to_string()),
-    ] {
+    // The record of an older ./dev (two lines) names a pid that is gone; a pid that runs is never taken on its local-time stamp alone
+    // (dev_toolchain_lock.rs). A pid reused by another process is told apart by the new record's lines: `flock` (the kernel lock is
+    // ours) or the UTC stamp (`mkdir`, with the /proc form pinned off so the `ps` form is the one on every OS).
+    let old_stamp = "Mon Jan 1 00:00:00 2001";
+    let cases: [(Vec<String>, &str); 3] = [
+        (vec![dead.to_string(), old_stamp.into()], "a gone owner"),
+        (
+            vec![me.to_string(), old_stamp.into(), "flock".into(), old_stamp.into()],
+            "a reused pid under a free kernel lock",
+        ),
+        (
+            vec![me.to_string(), old_stamp.into(), "mkdir".into(), old_stamp.into()],
+            "a reused pid by its UTC stamp",
+        ),
+    ];
+    for (lines, what) in cases {
         let f = Fixture::new();
         let scratch = tempfile::tempdir().unwrap();
         let (_, log) = rustup_without_toolchain(&f, Rustup::Installs);
-        install_lock(&f, pid, &stamp);
-        let (code, _, err) = run_wrapper(&f, &scratch.path().join("home"), &[("PADDOCK_DEV_DOWNLOAD", "0".to_string())]);
-        assert_eq!(code, 0, "pid {pid}: {err}");
-        assert!(err.contains("taking it over"), "{err}");
-        assert!(std::fs::read_to_string(log).unwrap().contains("toolchain install"));
+        let lock = install_lock(&f, 0, "");
+        std::fs::write(lock.join("owner"), format!("{}\n", lines.join("\n"))).unwrap();
+        let (code, _, err) = run_wrapper(
+            &f,
+            &scratch.path().join("home"),
+            &[
+                ("PADDOCK_DEV_DOWNLOAD", "0".to_string()),
+                ("PADDOCK_DEV_PROC_ROOT", scratch.path().join("no-proc").display().to_string()),
+            ],
+        );
+        assert_eq!(code, 0, "{what}: {err}");
+        assert!(err.contains("taking it over"), "{what}: {err}");
+        assert!(std::fs::read_to_string(log).unwrap().contains("toolchain install"), "{what}");
     }
 }
 
