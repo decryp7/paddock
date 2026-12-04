@@ -4,6 +4,19 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### throttle: a ticket, marker or drain marker names its writer by OS start (rule 53, rule 105 (3); ER-21, ER-51)
+- A queue ticket, a high marker and a drain marker store the writer's OS start time (microseconds, from the process table) in line 2
+  (was a formatted UTC text); `mark` stores the start of the pid it announces. `paddock_throttle::procs::is_gone(procs, pid, recorded)`
+  replaces `pid_alive(procs, pid, record_epoch)`: a record is removed when its pid is gone or the pid now has another OS start
+  (`paddock_proc::StartTime::is_near`), never by comparing a start with the record's wall-clock epoch. A clock step used to remove a
+  live waiter's priority, queue place or drain; a pid handed on to another process still loses its record. A live pid whose start is
+  unreadable, and a record with no start or in the older text form, keep while the pid lives. `evidence` takes the recorded start;
+  `START_SLACK_SECS` is gone; `record::RecordedStart` is new.
+
+### CI: `service-smoke.yml` and the Tart VM harness deleted (user decision 207, 2026-12-02)
+- The disabled workflow and the scripts only it ran are gone: `tools/macos-vm-smoke.sh`, `scripts/demo/check-agent-version.sh`, `scripts/shell-demo/` (the service and desktop smokes and the
+  Linux arm64 build) and their tests; their entries leave `conformance/c186-allow.json`, `tooling-files.json` and `baselines/C115.json`.
+
 ### `paddock-jobs`: `SingleFlight`, the single-flight guard of a background loop (user decision 240, 2026-12-03; Dyno ADR 0034, decision 3)
 - New `paddock_jobs::SingleFlight<P, S>` and `Answer`: one lock holds the start of a loop, a request that meets a running loop (kept, newest
   payload `P` wins) and the decision to end or to run once more, so a request cannot arrive between the loop's last look and its end.
