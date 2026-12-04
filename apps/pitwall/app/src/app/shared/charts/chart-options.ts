@@ -1,4 +1,4 @@
-import { stackCorners, stackTops } from '@decryp7/paddock-ui/chart';
+import { outcomeItemStyle, stackCorners, stackTops } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { HistoryPoint, HistoryRange, KeyedSeries, PitwallEvent, ReleaseReason, UsageSeries } from '../../core/api.types';
 import { bytes, clock, compact, date, rate } from '../format';
@@ -391,7 +391,8 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
   const at = series.starts;
   const pts = (values: number[]) => values.map((v, i) => [at[i] ?? 0, v] as [number, number]);
   const unit = metric === 'memory' ? (v: number) => bytes(v) : (v: number) => (metric === 'tokens' ? `${compact(v)} tokens` : `${Math.round(v)} requests`);
-  type Entry = { name: string; color: string; values: number[] };
+  type Entry = { name: string; color: string; values: number[]; style?: object };
+  const outcomes = { neutralBar: t.neutralBar, neutralBarAlt: t.neutralBarAlt, danger: t.bad, surface1: t.surface };
   let entries: Entry[];
   if (split === 'kind') {
     const tot = series.total;
@@ -403,8 +404,10 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
           ]
         : metric === 'requests'
           ? [
-              { name: 'Successful', color: seriesColor(t, 0), values: tot.map((c) => c.requests - c.errors) },
-              { name: 'Errors', color: t.bad, values: tot.map((c) => c.errors) },
+              // Outcomes, never a palette pair: Errors over Successful was red on blue at 1.06:1 in luminance. Successful is the neutral
+              // bar, Errors the danger colour with the surface-coloured failure hatch (the bars and their legend keys).
+              { name: 'Successful', color: t.neutralBar, values: tot.map((c) => c.requests - c.errors), style: outcomeItemStyle('succeeded', outcomes) },
+              { name: 'Errors', color: t.bad, values: tot.map((c) => c.errors), style: outcomeItemStyle('failed', outcomes) },
             ]
           : [{ name: 'Peak memory', color: seriesColor(t, 0), values: tot.map((c) => c.peakMemoryBytes) }];
   } else {
@@ -435,7 +438,7 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
             barMaxWidth: wide > 1 ? 14 : 10,
             barCategoryGap: '25%',
             data: pts(e.values).map((value, k) => ({ value, itemStyle: { borderRadius: stackCorners(usageTops, i, k, 2) } })),
-            itemStyle: { color: e.color, borderColor: t.surface, borderWidth: 0.5 },
+            itemStyle: { color: e.color, borderColor: t.surface, borderWidth: 0.5, ...e.style },
             emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
           }
         : line(e.name, e.color, pts(e.values), { step: 'end', smooth: false, ...(entries.length === 1 ? area(e.color) : {}) }),
