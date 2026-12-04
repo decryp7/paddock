@@ -2058,15 +2058,6 @@ fn guardian() -> Step {
     }
 }
 
-/// bash before 4.4 (macOS ships 3.2) fails `"${as_user[@]}"` of an empty array under `set -u`: the script is for the Linux image (bash 5).
-fn bash_too_old_for_the_script() -> bool {
-    let out = TestCommand::new("bash")
-        .args(["-c", "echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().unwrap_or(0) < 404
-}
-
 /// The Rust command alone on a fixture (the checks of its own output).
 fn guardian_rust(setup: &dyn Fn(&Fx)) -> Seen {
     let fx = fixture();
@@ -2079,21 +2070,13 @@ fn guardian_broken_build(fx: &Fx) {
     fx.shim("cargo", |a| a.stderr("error[E0425]: nothing here").exit(101));
 }
 
-/// The script against the command on the same three fixtures. On a bash older than 4.4 the shell side cannot run, so the case is not
-/// measured: it returns early with the reason printed (an env-gated test in the gate register, like the repo's other environment-gated
-/// tests) unless `PADDOCK_REQUIRE_SHELL_PARITY` is set, which turns "not measured" into a failure (a Linux leg sets it).
+/// The script against the command on the same three fixtures. Linux only (ER-52): the script is for the Linux image (bash 5; bash before
+/// 4.4, as macOS ships 3.2, fails `"${as_user[@]}"` of an empty array under `set -u`), so the test runs where the script runs: the
+/// Linux leg of the `paddock-dev` job in `.gitea/workflows/ci.yml` (`runs-on: ${{ matrix.os }}` with the `paddock-ci` container) compiles
+/// and runs this binary. It has no early return, so it can never pass unmeasured (ER-33).
+#[cfg(target_os = "linux")]
 #[test]
 fn guardian_as_user_matches_the_shell() {
-    if bash_too_old_for_the_script() {
-        assert!(
-            std::env::var_os("PADDOCK_REQUIRE_SHELL_PARITY").is_none(),
-            "NOT MEASURED: bash is older than 4.4 and PADDOCK_REQUIRE_SHELL_PARITY demands the shell side"
-        );
-        eprintln!(
-            "NOT MEASURED: guardian-as-user.sh parity (bash < 4.4: empty-array expansion under set -u); set PADDOCK_REQUIRE_SHELL_PARITY=1 to fail instead"
-        );
-        return;
-    }
     same(&|fx| guardian_machine(fx, 0), &guardian());
     same(&|fx| guardian_machine(fx, 3), &guardian());
     same(&guardian_broken_build, &guardian());
