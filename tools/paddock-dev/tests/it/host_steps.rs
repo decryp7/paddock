@@ -1185,6 +1185,13 @@ fn kept_facts(fx: &Fx) -> Vec<String> {
                 .filter(|m| !m.is_empty())
                 .unwrap_or("none".into())
         ),
+        // The commit's first parent: what `baseline::merge_base` reads where HEAD is main's tip (`none` when git cannot say).
+        format!(
+            "facts: first parent of HEAD {}",
+            Some(q(&["rev-parse", "--verify", "-q", "HEAD^1"]).trim().to_string())
+                .filter(|m| !m.is_empty())
+                .unwrap_or("none".into())
+        ),
         format!("facts: remote {}", q(&["config", "remote.origin.url"]).trim()),
     ]
 }
@@ -1329,6 +1336,55 @@ fn kept_clone_has_the_servers_main_and_a_merge_base_with_it_for_a_branch_commit(
         "merge-base HEAD origin/main is the fork point {fork}: {:?}",
         seen.tree
     );
+}
+
+/// A job on main's own tip (a nightly of main): HEAD is its own merge base with `origin/main`, so the shrink-only checks
+/// (`baseline::merge_base`) take `HEAD^1`. The reused clone has the first parent after several commits landed since it was made, and the
+/// merge base is the tip. Control: a plain depth-1 clone of the same origin has no `HEAD^1`, so the probe can see the fault (nightlies 9578
+/// and 9661 reported "shrink-only rule is not enforced here" for that).
+#[test]
+fn kept_clone_has_the_first_parent_of_main_tip_after_a_reused_clone_and_several_landings() {
+    let step = kept_step("macOS", "lean", vec![]);
+    let tip = std::sync::Mutex::new((String::new(), String::new()));
+    let seen = kept_twice(
+        &step,
+        &|fx| {
+            let repo = fx.p("work-repo");
+            kept_commit(fx, "crates/a/lib.rs", "two", "two");
+            kept_commit(fx, "crates/a/lib.rs", "three", "three");
+            kept_commit(fx, "crates/a/lib.rs", "four", "four");
+            let head = kept_commit(fx, "crates/a/lib.rs", "five", "five");
+            let parent = git(fx, &repo, &["rev-parse", "HEAD^1"]);
+            *tip.lock().unwrap() = (head, parent);
+        },
+        &step,
+    );
+    let (head, parent) = tip.lock().unwrap().clone();
+    assert_eq!(seen.code, 0, "{seen:?}");
+    assert!(
+        seen.tree.contains(&format!("facts: merge-base with origin/main {head}")),
+        "HEAD is main's tip and its own merge base: {:?}",
+        seen.tree
+    );
+    assert!(
+        seen.tree.contains(&format!("facts: first parent of HEAD {parent}")),
+        "the first parent is there for baseline::merge_base: {:?}",
+        seen.tree
+    );
+    // The positive control: the old behaviour (a depth-1 clone of the commit) has no first parent.
+    let fx = fixture();
+    kept_fixture(&fx);
+    kept_commit(&fx, "crates/a/lib.rs", "two", "two");
+    let url = format!("file://{}", paddock_testkit::path::text(fx.p("origin.git")));
+    git(&fx, &fx.root(), &["clone", "-q", "--depth=1", "--no-tags", &url, "shallow"]);
+    let old = paddock_proc::command("git")
+        .args(["rev-parse", "--verify", "-q", "HEAD^1"])
+        .current_dir(fx.p("shallow"))
+        .env("HOME", fx.p("home"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(!old.status.success(), "a depth-1 clone has no first parent");
 }
 
 // The kept clone is made again, never reused, when it is foreign, unmarked, too big, broken or locked, and on a tag run. One test per

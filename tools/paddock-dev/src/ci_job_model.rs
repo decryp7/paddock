@@ -67,17 +67,36 @@ pub struct CheckArgs {
     pub strict: bool,
 }
 
+/// Which part of the check a finding comes from: a typed marker, so a test counts or ignores a kind of finding without reading its message
+/// (ER-42). Not part of the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// `ci.yml` or an input file cannot be read or does not model: the check could not look.
+    Unreadable,
+    /// A job's conventions: its need, its `rerun_jobs` gate, the restore of the dev tool.
+    Conventions,
+    /// The result record of the jobs and the `job-record` action.
+    Record,
+    /// The rendered job names.
+    Names,
+    /// The bridge to `plan_gitea::CI_JOBS`, while that table exists.
+    Bridge,
+}
+
 /// One thing the check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
+    /// Which part of the check found it.
+    pub part: Part,
     /// The job, when the finding belongs to one.
     pub job: Option<String>,
     /// What is wrong and what to do.
     pub message: String,
 }
 
-fn finding(job: Option<&str>, message: impl Into<String>) -> Finding {
+fn finding(part: Part, job: Option<&str>, message: impl Into<String>) -> Finding {
     Finding {
+        part,
         job: job.map(str::to_string),
         message: message.into(),
     }
@@ -185,6 +204,7 @@ fn conventions(model: &JobModel, out: &mut Vec<Finding>) {
         // plan nor its `rerun_jobs` gate; the restore of the dev tool below still holds.
         if !job.optional && job.needs != ["plan"] {
             out.push(finding(
+                Part::Conventions,
                 Some(&job.id),
                 format!(
                     "job {} must `needs: [plan]` (it needs {:?}): the plan's outputs and `rerun_jobs` come from it",
@@ -193,7 +213,7 @@ fn conventions(model: &JobModel, out: &mut Vec<Finding>) {
             ));
         }
         if !job.optional && !job.asks_rerun_jobs {
-            out.push(finding(
+            out.push(finding(Part::Conventions,
                 Some(&job.id),
                 format!(
                     "job {}'s `if:` must run it when `rerun_jobs` names it and not when `rerun_jobs` names only another job: a failed-only round would run it whole or never (copy the `contains(fromJSON(needs.plan.outputs.rerun_jobs ...), '{}')` clause of a sibling job)",
@@ -202,7 +222,7 @@ fn conventions(model: &JobModel, out: &mut Vec<Finding>) {
             ));
         }
         if !job.tool_cache_before_first_dev {
-            out.push(finding(
+            out.push(finding(Part::Conventions,
                 Some(&job.id),
                 format!(
                     "job {} runs `./dev` before the dev tool is restored: put `uses: ./.gitea/actions/dev-tool-cache` (or an action that starts with it) before its first `./dev` step",
@@ -218,16 +238,16 @@ fn conventions(model: &JobModel, out: &mut Vec<Finding>) {
 fn result_record(job: &jobs::Job, out: &mut Vec<Finding>) {
     let id = &job.id;
     match &job.result_record {
-        None => out.push(finding(
+        None => out.push(finding(Part::Record,
             Some(id),
             format!("job {id} must end with `uses: ./.gitea/actions/job-record` (`if: always()`, `job-name` = its `name:`): without its result record a lost report cannot be proven (user decision 172)"),
         )),
         Some(r) => {
             if !r.always {
-                out.push(finding(Some(id), format!("job {id}'s result record step must run `if: always()`: a failed job writes it too")));
+                out.push(finding(Part::Record,Some(id), format!("job {id}'s result record step must run `if: always()`: a failed job writes it too")));
             }
             if r.job_name.as_deref() != Some(job.name.as_str()) {
-                out.push(finding(
+                out.push(finding(Part::Record,
                     Some(id),
                     format!(
                         "job {id}'s result record `job-name` is {:?} but its `name:` is {:?}: the reader looks the record up by the job's name, so they must be equal",
@@ -250,6 +270,7 @@ fn names(model: &JobModel, out: &mut Vec<Finding>) {
         };
         if let Err(e) = expected_of(model, &all_outputs(), &planned) {
             out.push(finding(
+                Part::Names,
                 None,
                 format!("render is not injective or a name cannot be listed (legs: {}): {e}", shape.name),
             ));
@@ -259,7 +280,7 @@ fn names(model: &JobModel, out: &mut Vec<Finding>) {
     for job in &model.jobs {
         for key in matrix_keys(&job.name) {
             if !LEG_KEYS.contains(&key.as_str()) {
-                out.push(finding(
+                out.push(finding(Part::Names,
                     Some(&job.id),
                     format!("the name of job {} reads matrix.{key}, which the scope line does not keep (run_scope::LEG_KEYS): a rerun leg would rename the job; add the key there", job.id),
                 ));
@@ -287,11 +308,11 @@ pub fn findings(workflow: &str, inputs: &str, actions: &BTreeMap<String, String>
     let mut out = Vec::new();
     let tool_cache_actions = match jobs::tool_cache_actions(actions) {
         Ok(t) => t,
-        Err(e) => return vec![finding(None, format!("the action files cannot be read: {e}"))],
+        Err(e) => return vec![finding(Part::Unreadable, None, format!("the action files cannot be read: {e}"))],
     };
     let projects = match crate::repo_inputs::ci_jobs(inputs) {
         Ok(p) => p,
-        Err(e) => return vec![finding(None, e)],
+        Err(e) => return vec![finding(Part::Unreadable, None, e)],
     };
     let model = match jobs::model(
         workflow,
@@ -304,7 +325,13 @@ pub fn findings(workflow: &str, inputs: &str, actions: &BTreeMap<String, String>
         Err(problems) => {
             return problems
                 .iter()
-                .map(|p| finding(p.job.as_deref(), format!("ci.yml does not model (line {}): {}", p.line, p.message)))
+                .map(|p| {
+                    finding(
+                        Part::Unreadable,
+                        p.job.as_deref(),
+                        format!("ci.yml does not model (line {}): {}", p.line, p.message),
+                    )
+                })
                 .collect();
         }
     };
@@ -323,6 +350,7 @@ pub fn findings(workflow: &str, inputs: &str, actions: &BTreeMap<String, String>
 fn record_action(actions: &BTreeMap<String, String>, out: &mut Vec<Finding>) {
     let Some(text) = actions.get("job-record") else {
         out.push(finding(
+            Part::Record,
             None,
             "the `job-record` action file (.gitea/actions/job-record/action.yml) is missing: the result record cannot be checked",
         ));
@@ -330,19 +358,26 @@ fn record_action(actions: &BTreeMap<String, String>, out: &mut Vec<Finding>) {
     };
     let doc = match paddock_ci_config::yaml::parse(text) {
         Ok(d) => d,
-        Err(e) => return out.push(finding(None, format!("the `job-record` action file cannot be read: {e}"))),
+        Err(e) => {
+            return out.push(finding(
+                Part::Record,
+                None,
+                format!("the `job-record` action file cannot be read: {e}"),
+            ));
+        }
     };
     let steps = doc.get("runs").and_then(|r| r.get("steps")).map(|s| s.items()).unwrap_or_default();
     for step in steps.iter().filter(|s| s.get_text("uses").is_some()) {
         let uses = step.get_text("uses").unwrap_or_default();
         if step.get_text("continue-on-error") != Some("true") {
             out.push(finding(
+                Part::Record,
                 None,
                 format!("the `job-record` action's step `uses: {uses}` must be `continue-on-error: true`: the record never fails the job"),
             ));
         }
         if step.get_text("timeout-minutes").is_none() {
-            out.push(finding(None, format!("the `job-record` action's step `uses: {uses}` must have a `timeout-minutes`: a dead artifact service must cost seconds, not minutes")));
+            out.push(finding(Part::Record,None, format!("the `job-record` action's step `uses: {uses}` must have a `timeout-minutes`: a dead artifact service must cost seconds, not minutes")));
         }
     }
 }
@@ -353,12 +388,14 @@ fn bridge(model: &JobModel, out: &mut Vec<Finding>) {
     let modelled: BTreeSet<&str> = model.jobs.iter().map(|j| j.id.as_str()).collect();
     for j in modelled.difference(&table) {
         out.push(finding(
+            Part::Bridge,
             Some(j),
             format!("job {j} is in ci.yml but not in plan_gitea::CI_JOBS (until ADR 0117 D12 both name the jobs)"),
         ));
     }
     for j in table.difference(&modelled) {
         out.push(finding(
+            Part::Bridge,
             Some(j),
             format!("plan_gitea::CI_JOBS names job {j}, which ci.yml does not have"),
         ));
@@ -367,7 +404,7 @@ fn bridge(model: &JobModel, out: &mut Vec<Finding>) {
         let Some(m) = model.job(job) else { continue };
         let want: BTreeSet<String> = want.iter().map(|p| p.to_string()).collect();
         if m.projects != want {
-            out.push(finding(
+            out.push(finding(Part::Bridge,
                 Some(job),
                 format!("job {job} runs for {:?} by ci.yml's conditions and [ci.jobs], and for {want:?} by plan_gitea::CI_JOBS: make them equal", m.projects),
             ));
@@ -489,7 +526,7 @@ mod tests {
         // the bridge compares with the real CI_JOBS, which names more jobs than the toy workflow: leave it out of these tests' reading
         findings(workflow, inputs, &actions())
             .into_iter()
-            .filter(|f| !f.message.contains("plan_gitea::CI_JOBS"))
+            .filter(|f| f.part != Part::Bridge)
             .collect()
     }
 
@@ -587,7 +624,7 @@ mod tests {
             files.insert("job-record".into(), action.into());
             findings(&good(), INPUTS, &files)
                 .into_iter()
-                .filter(|f| !f.message.contains("plan_gitea::CI_JOBS"))
+                .filter(|f| f.part != Part::Bridge)
                 .collect::<Vec<Finding>>()
         };
         assert_eq!(with(RECORD), Vec::<Finding>::new());
@@ -617,7 +654,7 @@ mod tests {
             1,
         );
         let found = run(&wf, INPUTS);
-        assert!(!found.iter().any(|f| f.message.contains("job-record")), "{found:?}");
+        assert!(!found.iter().any(|f| f.part == Part::Record), "{found:?}");
     }
 
     /// Positive control: a job without the rerun gate.
@@ -673,7 +710,7 @@ mod tests {
         );
         let found: Vec<Finding> = findings(&through, INPUTS, &files)
             .into_iter()
-            .filter(|f| !f.message.contains("CI_JOBS"))
+            .filter(|f| f.part != Part::Bridge)
             .collect();
         assert_eq!(
             found,

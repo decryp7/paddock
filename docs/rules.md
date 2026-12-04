@@ -559,7 +559,7 @@ Amendments of the same date, no new number: the member gate runs each member's a
 merge check (`./dev merge check`) refuses a member whose base is older than main: the stale-base check, being made blocking on
 `ci/old-base-block` (report-only until it lands). A refused member merges main, re-runs `./dev merge check --gates` on the result and
 is offered again. After merging main (or the train) into the member, `./dev merge sync-member <train>` runs the fast static rows
-(rustfmt, conformance, the gate register, Clippy and Windows Clippy of the touched workspaces, the goldens the change reaches, and `overlap-tests`: the host tests of the packages the member and main both changed since the member forked, in the train lane of the queue) on that sync tip and ends non-zero on a failing
+(the rows `tools/paddock-dev/src/gate_rows.rs` marks `sync`, among them `overlap-tests`: the host tests of the packages the member and main both changed since the member forked, in the train lane of the queue) on that sync tip and ends non-zero on a failing
 or unmeasured row; fix it on the member and re-sync. `--no-static "<reason>"` is the logged escape. Once the rows pass it dispatches the member's own narrowed CI run on the train
 (`ci dispatch ci.yml --trial`, the plan's affected jobs on its Linux and Windows legs; the integrator's sync-member pushes the sync tip as the new ref
 `sync/<member>/<short sha>` first) and prints the run id, **only for a member with no green trial of its own on main** (user 2026-11-27): a Linux trial with
@@ -567,7 +567,7 @@ or unmeasured row; fix it on the member and re-sync. `--no-static "<reason>"` is
 `--no-trial "trial <run id> green on main"` (logged). Members without one join on the fast static rows alone, and **one trial of the train tip covers them
 all**, dispatched after they are merged (`./dev ci dispatch ci.yml --ref <train>`). If that batched trial is red, the member it points to is pulled (ER-8) and the
 trial runs again. A later `./dev merge check --gates` reads a member's own trial through the verdict reader when there is one: a red trial blocks the
-member, a running one is not a pass. A train takes up to 8 ready members (user 2026-11-27, was 3 to 4); a red full run pulls the member its failure points to (ER-8) and the train runs again once. The final full CI run on the exact head and `landing-held` are unchanged (ER-49). *Why (trial):* members that passed
+member, a running one is not a pass. A train takes up to 12 ready members (user decision 251, 2026-12-03; was 8 from 2026-11-27, 3 to 4 before); a red full run pulls the member its failure points to (ER-8) and the train runs again once. The final full CI run on the exact head and `landing-held` are unchanged (ER-49). *Why (trial):* members that passed
 on the Mac failed only on Windows or Linux CI in three trains. *Why (batched, user 2026-11-27):* on train y per-member trials on a moving train
 went red on other members' defects and proved little, at about 30 minutes each; train z merged 8 members in about 40 minutes with one trial of the tip, against about 90 minutes for one-by-one trials. *Why (overlap-tests, user, 2026-11-28, in chat):* three times a member was green alone and merged with main without a textual conflict, but broke on the combined tree (the retry layer's removed `backoff_ms` field, the sccache warm-label test without a port, the test cache's `Candidate.blind` field), and only the train's run or a compile of the sync tip showed it; where both sides changed the same package is where that happens, so exactly those packages' tests run on the sync tip (ER-21, ER-53). *Why:* on 2026-11-25 five members were pulled from trains i, k and m because their base was older than main (see
 [lessons.md](lessons.md#members-on-an-old-base-were-pulled-from-trains-i-k-and-m-2026-11-25)).
@@ -635,3 +635,34 @@ machines names the boot and the pid namespace, or it is judged by age only. C187
 `create_new(true)` on a name ending `.lock` or `.take`; a removal in the branch of an `if` that tests an age and no process is accepted (user, 2026-12-02, in chat, decision 217); a judgement made in another function is its documented blind spot. *Why:* eleven
 reproduced losses with one shape (docs/lessons.md, "State that only its owner's clean exit removes"): a sweep or a takeover removed what a
 live process still used, because the owner looked gone.
+
+## Tests of guards (user decision 223, 2026-12-02)
+106. **Every test of a guard names, in its doc comment, the production call site it covers, and a hand mutant of that guard goes at that
+site, not in a helper or a stand-in** (user decision 223, 2026-12-02; ER-11, ER-33). An author or reviewer proving a guard breaks the guard where
+production calls it and shows the named test going red; a test that passes with the call site broken covers only the helper. *Why:* two pipe review rounds
+on 2026-12-02 found guards proven only on helpers (`spawn_holding`, `Guarded`, `Slots` without `Served`) while the production call site was unguarded
+([lessons.md](lessons.md#a-guard-was-proven-on-its-helper-not-at-the-call-site-that-uses-it-2026-12-02-er-11-er-33)).
+Status: in force.
+
+## Guards (user decision 233, 2026-12-03)
+107. **A guard that decides one outcome from two or more rules is one pure decision over all of its inputs, and its test covers every
+combination** (user, 2026-12-03, in chat: ADR NEW-guard-order, option B; ER-11, ER-21, ER-22, ER-33, ER-44). The rules are not a chain of early returns,
+at least one of which has a side effect: a `fn decide(facts) -> Decision` takes every input the rules read (taken under the one lock that orders them;
+a time or a count enters as the answer of its own rule, from an injected clock), destructures the facts struct without `..`, and is an exhaustive
+`match` with no catch-all over every input that has a rule of its own, so a new input or rule does not compile until each combination has an answer.
+It changes nothing; the caller applies the side effects of the variant it got. The test is a table written by hand with one row per combination, so the
+pair is visible in review; above about 64 rows it uses proptest. A shared helper is built only on the third hand-written table (rules 42, ER-22), not
+before. *Why:* each rule was right alone and had its test, but their order decided the outcome for one combination nobody tested: the Dyno re-read guard
+was fixed twice, each time in one order that was wrong for one combination (run 9602), and two more guards (`Gate::wait`, `LogWatch::poll`) had an
+unwritten precedence; mutation testing does not reorder early returns. Status: in force (option B only; no check and no helper until the third table).
+
+## Visual and chart reviews (user decision 252, 2026-12-03)
+NEW-rendered-review. **A visual or chart review judges the rendered screen first, and measures every cue against what it borders as drawn**
+(user decision 252, 2026-12-03, in chat; ER-23, ER-33). (1) The review looks at screenshots or drawn pixels at each theme and pixel ratio the UI
+ships, and reads tokens or code only to explain what it sees. (2) Every cue a design relies on (outline, hatch, edge, marker) and every pair of marks
+that touch on screen (adjacent stack segments, a line over a fill) is measured against what it borders, as drawn, on every surface the chart is
+actually drawn on. (3) A check limited to the pairs or surfaces a change touched does not count. (4) The pair list is generated from the drawn
+order, never kept by hand. *Why:* on 2026-12-03 three cues passed their token checks and failed as drawn (Debrief's Other outline, the Failed hatch
+at 2.1 to 2.7:1, and a 1 px outline that Chromium blurred at a 48 px height), and contrast-light Warning and Error were never compared because the
+colour-vision pair list held only the pairs a change touched (docs/lessons.md, "Cues that passed their token checks failed as drawn").
+Status: in force.

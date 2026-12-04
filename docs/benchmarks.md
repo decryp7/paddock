@@ -128,6 +128,90 @@ uses it, results in
   20 to 100 % of its time, so these are indications), a second workspace (`crates`), the CI runners (they do not run throttle's shared
   slots), and two steps of 14 threads at once (oversubscription instead of a share).
 
+### 2026-12-03, three heavy slots against two on the shared Mac (docs/bench-heavy-slots, user decision 219)
+
+- **Commit:** 7ce037363 (origin/main). A = 2 slots, B = 3 slots, the same throttle binary for both.
+- **Machine (read at run time):** Mac16,11, Apple M4 Pro, 14 cores (10 performance, 4 efficiency), 64 GiB, macOS 27.2.1 (26B131);
+  cargo 1.100.0, cargo-nextest 0.9.152.
+- **Load:** every run started at a 1-minute load under 3, a 5-minute load under 8 (series 2; under 12 in series 1) and no step in the
+  shared queue. No run was fully quiet: other agents' push gates and UI tests ran through the shared queue during 12 of the 13 runs (the
+  overlap column below, read from the shared queue's log). B3 and A5 are left out: the 5-minute load passed the 11.9 brake (`gate.rs`
+  `SLOT_LOAD_SHARE`), so B3 ran one step at a time and A5's third step waited 388 s. W1 was a warm-up.
+- **Build:** debug, no sccache for the measured steps (`RUSTC_WRAPPER=` set empty), build folders warmed once before the series.
+- **The knob:** `THROTTLE_SLOTS` accepts 1..64 but `gate::allowed_slots` never goes above `MAX_AUTO_SLOTS` (2), so the documented knob
+  cannot give 3. B needed a scratch build of `tools/throttle` with `MAX_AUTO_SLOTS = 3` and `SLOT_LOAD_SHARE = [0.85, 0.85]` (the same brake
+  for the third slot). Not committed. Both arms used that binary with `THROTTLE_SLOTS=2` or `3` and a private `THROTTLE_DIR`, so the
+  benchmark held no shared slot.
+- **Workload (per run, in this order, 1 s apart):** `touch crates/*/src/lib.rs tools/paddock-dev/src/lib.rs`, then three steps, each
+  `throttle run` with its own build folder: (1) `cargo nextest run --profile ci --workspace --all-features --locked --no-fail-fast` in
+  `crates` (5627 tests); (2) the same without `--workspace --all-features` in `tools/paddock-dev` (3262 tests); (3) `./dev gen check
+  --only planner-golden,ci-host-golden,hakari,shared-crate-features,rust-check-lists`. throttle set the threads (`step_threads`): A
+  `NEXTEST_TEST_THREADS=7`, B `4`, `CARGO_BUILD_JOBS=2` in both (checked in each run's throttle log).
+- **Measures:** total wall until all three steps ended; each step's queue and run seconds from `THROTTLE_STATUS_FILE`; CPU (user + sys)
+  per step from `/usr/bin/time -l`; every 5 s the load average, `memory_pressure -Q` free share, `vm.swapusage` and the compressor's pages.
+- **Runs:** 13 runs in two series, interleaved: W1 A1 B1 A2 B2 A3 B3, then B4 A4 B5 A5 B6 A6. 5 valid runs each.
+- **Per run** (queue / run seconds; CPU is all three steps):
+
+  | Run | Slots | Total wall (s) | crates tests | paddock-dev tests | gen check | CPU (s) | Load at start (1/5/15) | 1-min load mean / peak | Min free memory | Other agents' steps overlapping |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | A1 | 2 | 381 | 0 / 108 | 0 / 380 | 106 / 81 | 2309 | 2.9 / 9.5 / 9.7 | 19.1 / 54.0 | 90 % | none |
+  | B1 | 3 | 533 | 0 / 146 | 0 / 532 | 0 / 61 | 2249 | 2.7 / 11.4 / 11.8 | 10.7 / 25.5 | 89 % | 13 steps, 123 s |
+  | A2 | 2 | 395 | 0 / 106 | 0 / 393 | 106 / 85 | 2329 | 2.7 / 5.4 / 8.5 | 18.2 / 46.1 | 89 % | 1 step, 6 s |
+  | B2 | 3 | 532 | 0 / 146 | 0 / 531 | 0 / 63 | 2242 | 3.0 / 9.1 / 10.5 | 10.1 / 20.6 | 89 % | 12 steps, 140 s |
+  | A3 | 2 | 439 | 0 / 115 | 0 / 438 | 117 / 112 | 2353 | 2.9 / 7.2 / 9.3 | 25.9 / 58.0 | 89 % | 15 steps, 248 s |
+  | B3 | 3 | 539 | left out: brake, one step at a time | | | 2423 | 13.6 / 16.0 / 15.2 | 37.9 / 83.7 | 89 % | 6 steps, 532 s |
+  | B4 | 3 | 547 | 0 / 155 | 0 / 546 | 0 / 66 | 2263 | 2.9 / 7.1 / 14.0 | 14.3 / 31.5 | 89 % | 9 steps, 370 s |
+  | A4 | 2 | 390 | 0 / 117 | 0 / 389 | 117 / 85 | 2330 | 2.5 / 7.2 / 11.6 | 19.6 / 46.5 | 88 % | 10 steps, 214 s |
+  | B5 | 3 | 570 | 0 / 153 | 0 / 569 | 0 / 63 | 2302 | 2.7 / 5.1 / 8.5 | 14.2 / 22.3 | 88 % | 6 steps, 107 s |
+  | A5 | 2 | 440 | left out: brake, gen queued 388 s | | | 2362 | 2.9 / 4.8 / 6.8 | 16.3 / 33.3 | 88 % | 6 steps, 144 s |
+  | B6 | 3 | 572 | 0 / 150 | 0 / 571 | 0 / 61 | 2280 | 2.3 / 8.0 / 9.2 | 14.1 / 28.9 | 85 % | 13 steps, 245 s |
+  | A6 | 2 | 384 | 0 / 108 | 0 / 383 | 106 / 81 | 2310 | 2.7 / 6.0 / 8.7 | 17.1 / 46.2 | 87 % | 7 steps, 12 s |
+
+- **Numbers (medians of the 5 valid runs each; range in brackets):**
+
+  | Measure | A: 2 slots | B: 3 slots | Verdict |
+  |---|---|---|---|
+  | Total wall | 390 s (381 to 439) | 547 s (532 to 572) | B 40 % slower; the ranges do not overlap |
+  | Total wall, the 3 least-overlapped runs | 384 s (A1, A6, A2) | 533 s (B5, B1, B2) | same |
+  | paddock-dev tests, run | 389 s | 546 s | 4 test threads against 7 |
+  | crates tests, run | 108 s | 150 s | |
+  | gen check, queue / run | 106 / 85 s | 0 / 63 s | B starts it at once and ends it 2 min sooner |
+  | CPU, all three steps | 2329 s | 2263 s | 3 % less in B: the same work, not contention |
+  | 1-minute load, mean / peak | 19.1 / 46.5 | 14.1 / 25.5 | B leaves cores idle |
+  | Memory free, lowest | 87 % | 85 % | never short; swap used stayed at 1 MB; compressor 2.7 to 4.2 GiB |
+
+- **Memory measure:** system-wide (`memory_pressure` free share, `vm.swapusage`, compressor pages); no per-process footprint.
+- **Notes:** the wall time is the longest step's, and that step is slower with three slots: throttle gives each step `cores / n` test
+  threads when it is admitted (`gate::step_threads`), and the share does not grow when the other steps end. In B the crates tests and the
+  gen check ended after 150 s and 63 s, and the paddock-dev tests then ran alone on 4 threads of 14 for about 400 s (mean load 14 against
+  19). The same CPU in a longer wall is idle cores, not contention. Other agents' steps do not explain the gap: A3 and A4, with 214 to
+  248 s of overlap, were 9 to 58 s slower than A1; the B runs were 150 to 190 s slower with 107 to 370 s of overlap, and B5 (107 s) was
+  among the slowest. This matches the 2026-11-25 measurement
+  ([Concurrent push-gate test rows](#concurrent-push-gate-test-rows-on-the-shared-mac-2026-11-25-featheavy-two-slots-when-idle-base-4284e23d5)):
+  three at once finished fewer gates an hour than two. Not measured: a continuous queue (where a freed slot is taken at once), Windows
+  and Linux, and a mix of steps of equal length. Raw output: the run folders under `<dev-targets>/bench-heavy-slots/runs` (not kept).
+- **Recommendation: keep 2 slots** (`MAX_AUTO_SLOTS = 2`). ER-48 would allow 3 here (3 x 4 test threads = 12 of 14 cores, 3 x 2 build
+  jobs, memory never below 85 % free of 64 GiB), but on this mix 3 slots were 40 % slower end to end for the same CPU. Raising it would
+  need `MAX_AUTO_SLOTS` and a third `SLOT_LOAD_SHARE` entry in `crates/paddock-throttle/src/gate.rs` (lines 160 and 164), not a
+  configuration line; the user decides.
+
+### 2026-12-02, the Windows Clippy of an inactive app in a push (feat/push-xwin-inactive-apps, user decision 218)
+
+- **Commit:** this branch, base 4d75d2277 (`refactor/gate-rows-one-table`). The `clippy-windows <ws>` row now runs for an app that opts in with `windowsClippy` while the app is inactive; `fmt` and `clippy` stay left out.
+- **Machine:** Mac mini M4 Pro, 14 cores, macOS 27.2, 1-minute load about 7 to 10 (other agents), so an indication only; debug build through sccache, `cargo xwin` with the warm Windows SDK cache.
+- **Command:** `./dev check --pre-push --no-reuse --files apps/dyno/crates/dyno-core/src/lib.rs --only clippy-windows` (one comment line appended to the file, reverted after each run); this is the one row a push that touches only Dyno adds.
+- **Runs:** 3, single.
+- **Numbers (row run time, seconds, 0.0 s queued each time):**
+
+  | Run | State of the worktree's xwin build folder | `clippy-windows apps/dyno` |
+  |---|---|---|
+  | 1 | cold (first run in this worktree) | 139.9 |
+  | 2 | warm, no source change | 0.5 |
+  | 3 | warm, one comment line added to `dyno-core/src/lib.rs` | 9.9 |
+
+- **Positive control:** a fixture app (one crate whose helper is used only by a `cfg(unix)` `main`) is green under `cargo clippy --locked --all-targets -- -D warnings` on the host and red under the row's own command (`cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`: "function `only_unix_calls_this` is never used"). Run by hand once; the standing tests plan the row and fail the push when it fails (a Windows SDK download is not a hermetic test, ER-14, and CI has no xwin).
+- **Notes:** a cold folder costs about 2.3 minutes once per worktree and app, then 0.5 to 10 s a push; `kept-folders.toml` already declares the xwin folder. Not measured: Pitwall's row, a push touching both apps, and a run on a loaded host.
+
 ### 2026-11-30, the git fixtures of the paddock-git reader tests (test/paddock-git-reader-fixture)
 
 - **Commit:** this branch, base f94b1f276. Rule 102 (`git_fixture::template`); the incident was Windows runs 9530 and 9532, where these tests went from 3 to 6 s to 20 to 60 s.
