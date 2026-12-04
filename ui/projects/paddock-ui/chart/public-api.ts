@@ -23,7 +23,17 @@ export {
   type PdSeriesColor,
 } from './src/options';
 export { FAILED_DECAL, failedDecal, outcomeCount, PD_OUTCOMES, outcomeItemStyle, type PdOutcome, type PdOutcomeColors, type PdOutcomeStyle } from './src/outcome';
-export { PD_BAR_RADIUS, stackCorners, stackTops } from './src/stack';
+export {
+  PD_BAR_RADIUS,
+  SEPARATOR_MIN_PX,
+  separatorDrawn,
+  separatorShape,
+  stackCorners,
+  stackSeparatorSeries,
+  stackTops,
+  type SeparatorApi,
+  type SeparatorShape,
+} from './src/stack';
 export { PdSunburst, PdSunburstCentre } from './src/sunburst';
 export {
   branchSlots,
