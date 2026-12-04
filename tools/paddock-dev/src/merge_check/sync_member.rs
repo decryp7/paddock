@@ -436,9 +436,8 @@ mod tests {
         }))
     }
 
-    #[allow(clippy::disallowed_methods)]
     fn git_in(dir: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git")
+        let out = crate::git_env::git()
             .args([
                 "-c",
                 "user.name=t",
@@ -454,9 +453,8 @@ mod tests {
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
-    #[allow(clippy::disallowed_methods)]
     fn git_out(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+        let out = crate::git_env::git().args(args).current_dir(dir).output().unwrap();
         assert!(out.status.success(), "git {args:?}");
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }

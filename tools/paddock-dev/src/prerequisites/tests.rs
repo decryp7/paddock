@@ -451,9 +451,8 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-#[allow(clippy::disallowed_methods)]
 fn git_in(dir: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
+    let out = crate::git_env::git()
         .args([
             "-c",
             "user.name=t",

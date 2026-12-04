@@ -174,7 +174,7 @@ impl Host for Real {
         let mut words = command.split_whitespace();
         let program = match words.next() {
             // This binary, not the worktree's `./dev` script: the script may first build paddock-dev for a tree that has none yet.
-            Some("./dev") => std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?,
+            Some("./dev") => crate::tool_cache::self_exe().map_err(|e| format!("cannot find this program: {e}"))?,
             Some("npm") => PathBuf::from("npm"),
             _ => return Err(format!("`{command}` is neither a `./dev` command nor an `npm run` script")),
         };
