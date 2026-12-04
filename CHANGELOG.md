@@ -17,6 +17,22 @@ Conventional Commits; one semver tag for the whole repo.
   them; `PD_AXIS_TOOLTIP` (`{ trigger: 'axis', confine: true, axisPointer: { type: 'cross' } }`) and `PD_LEGEND_LAYOUT`
   (`{ left: 0, top: 0, itemGap: 12 }`) are the layouts the theme used to set, to spread first into an option's own.
 
+### `pd-chart`: stack corners, outcome series and the grid rule
+- `stackTops` and `stackCorners` (and `PD_BAR_RADIUS`) in `@decryp7/paddock-ui/chart`: the one rule for stacked bars in every app. Only
+  the top segment of each stack has rounded top corners; a corner on every segment notched the joins (Spotter), one on the last
+  series alone left square tops where it was empty. `pd-chart`'s stacked bars use it.
+- A `pd-chart` series may name its outcome (`outcome: 'failed'`): it is drawn with `outcomeItemStyle` (the failure hatch on the bars
+  and the legend key, zeros as empty data), and its `color` is ignored. The gallery's "Outcome per day" uses it; Failed was told by
+  colour alone there.
+- `gridLayoutProblems` and `plotBoxes` in `@decryp7/paddock-ui/testing` lay an option out with the real ECharts and check the family's
+  grid rule (design guide, section 7): every plot wider and taller than zero, no `containLabel` in a chart of several grids, and equal
+  left and right edges for grids whose x axes are drawn as one. Each app's specs run it on its multi-grid options.
+- `drawnMarkProblems`, `drawnChartProblems`, `chartPixels` and `waitChartsSettled` in `@decryp7/paddock-e2e`: what a bar chart draws,
+  measured on its pixels (decisions 250 and 252, for every app's charts). Every bar's top edge reaches 3:1 on the surface in the median
+  column of the bar, and touching segments stay apart in every vision (a luminance step or a CIEDE2000 on the drawn colours as each
+  vision sees them), unless a separator line or a hatch tells them apart. Its colour maths are a registered copy of paddock-ui's
+  (`colour-maths` in docs/known-copies.toml), checked against it by its unit test.
+
 ### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `PD_OUTCOMES`, `FAILED_DECAL`, `failedDecal`)
 - `@decryp7/paddock-ui/chart` exports `outcomeItemStyle('succeeded' | 'failed' | 'cancelled' | 'unknown', colours)` and `FAILED_DECAL`
   (moved from Spotter's chart options; Spotter and Pitcrew use them). Succeeded is the neutral bar colour, failed the danger colour with

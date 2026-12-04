@@ -1602,3 +1602,18 @@ adr = "0123"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "The nightly's `installers (<App>, ...)` jobs are matched by their display name. They run only in the nightly and are never reused, so the scope line carries no name for them (ADR 0123 §3, out of scope on purpose); the match leaves when the nightly's installer jobs are written into the line or the nightly is split by app."
+
+[[mechanism]]
+id = "colour-maths"
+title = "Colour maths: WCAG contrast, Machado colour-vision simulation, CIEDE2000"
+canonical = "@decryp7/paddock-ui"
+paths = ["ui/projects/paddock-ui/shell/src/theme/color.ts"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["ui/projects/paddock-e2e/src/drawn-marks.ts"]
+  symbols = ["item:drawnContrast", "item:seenBy", "item:lab", "item:drawnDeltaE", "item:MATRICES"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The drawn-mark check of @decryp7/paddock-e2e measures chart pixels in Playwright, outside the Angular build: the published e2e package cannot import paddock-ui's sources. drawn-marks.test.ts checks the copy against color.ts on every run. It leaves when the colour maths move into a small framework-free package both can depend on."
