@@ -1,4 +1,4 @@
-//! C188: a `NOT MEASURED` print in Rust test code goes through `paddock_testkit::not_measured` (rule NEW-not-measured, build decision 255,
+//! C188: a `NOT MEASURED` print in Rust test code goes through `paddock_testkit::not_measured` (rule 109, build decision 255,
 //! 2026-12-04; ER-33, ER-21, ER-22). nextest has no "not measured" state: a test that prints `NOT MEASURED` and returns early passes, and the
 //! gates count it as a pass. Two such tests ran on that path with nobody noticing (the store-worker test after `./dev debrief test-setup`;
 //! Debrief's real-browser tests without a pinned browser): only the run time, 0.03 s instead of 1.4 s, gave one away. The one fix is the
@@ -21,8 +21,8 @@ use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use paddock_repo_graph::model::os::is_test_file;
 
-/// The rule field: the rule is `NEW-not-measured` until the train numbers it, so the field is 0 and the message names the rule.
-const RULE: u32 = 0;
+/// The rule field: docs/rules.md rule 109.
+const RULE: u32 = 109;
 
 /// The kit's file: the one place that prints the line.
 const MODULE_FILE: &str = "crates/paddock-testkit/src/not_measured.rs";
@@ -32,7 +32,7 @@ const WORD: &str = concat!("NOT ", "MEASURED");
 
 const PRINTS: [&str; 6] = ["println!", "eprintln!", "print!", "eprint!", "writeln!", "write!"];
 
-const FIX: &str = "Rule NEW-not-measured: call `paddock_testkit::not_measured!(reason, next_step)` instead (it prints the line, records the test for its gate and returns): the gate then reports the row `not measured`, never passed (ER-33).";
+const FIX: &str = "Rule 109: call `paddock_testkit::not_measured!(reason, next_step)` instead (it prints the line, records the test for its gate and returns): the gate then reports the row `not measured`, never passed (ER-33).";
 
 /// The 1-based lines of test code in `text` that print the not-measured word without the kit. `test_file`: the whole file is test code.
 pub fn scan(text: &str, test_file: bool) -> Vec<usize> {
