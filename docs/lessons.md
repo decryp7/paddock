@@ -4260,6 +4260,9 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
   writes a waiter lock into the repository's own `.git/paddock/waits` (read-only there; a test that writes into the real repository,
   ER-45), and `host_steps::guardian_as_user_matches_the_shell` compares a printed duration (`1 s` against `0 s`, ER-12). Both are open
   fix items; until they are fixed, the Linux row of a paddock-dev member fails on them.
+  **Closed for the second (2026-12-04, branch test/guardian-shell-linux-only, ER-12, ER-33, ER-52):** the printed durations are masked by
+  `host_steps::norm` (`norm_masks_the_run_time_in_the_guardians_failure_line`), and the test is now `#[cfg(target_os = "linux")]` with no early
+  return (it passed unmeasured on a bash older than 4.4); the `paddock-dev` job's Linux leg runs it. The first (the `.git/paddock/waits` write) is not part of that change.
 - **Class (ER-21).** First instance of a stale container view; the read-only mount finding is an instance of "a test writes outside its
   own folder" (ER-45).
 
