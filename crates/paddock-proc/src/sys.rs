@@ -549,7 +549,7 @@ pub(crate) fn creation_time(h: windows_sys::Win32::Foundation::HANDLE) -> Option
         return None;
     }
     let ft = (u64::from(t[0].dwHighDateTime) << 32) | u64::from(t[0].dwLowDateTime);
-    crate::identity::micros_from_filetime(ft).map(crate::StartTime::from_micros)
+    crate::identity::micros_from_filetime(ft).map(crate::StartTime::from_identity_bits)
 }
 
 /// Ends `id` if its pid still belongs to it: the check and the kill go through one process handle, which keeps the process
@@ -626,7 +626,7 @@ pub(crate) fn start_from_kinfo(
     secs.checked_mul(1_000_000)?
         .checked_add(micros)
         .filter(|&t| t > 0)
-        .map(crate::StartTime::from_micros)
+        .map(crate::StartTime::from_identity_bits)
 }
 
 /// One read of `pid` for the process table: its start time and its parent, both from one `/proc/<pid>/stat` read, so they
@@ -666,7 +666,7 @@ pub(crate) fn listing_clock() -> crate::StartTime {
     // SAFETY: one writable FILETIME; the call cannot fail.
     unsafe { GetSystemTimeAsFileTime(&raw mut t) };
     let ft = (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-    crate::StartTime::from_micros(crate::identity::micros_from_filetime(ft).unwrap_or(0))
+    crate::StartTime::from_identity_bits(crate::identity::micros_from_filetime(ft).unwrap_or(0))
 }
 
 /// The clock a process list is read against (macOS start times are the precise wall clock; Linux takes the parent from the
@@ -676,31 +676,65 @@ pub(crate) fn listing_clock() -> crate::StartTime {
     crate::identity::now()
 }
 
-/// When `pid` started: the boot time plus its start tick (`/proc/<pid>/stat`), or `None` when there is no such process.
+/// When `pid` started: its start tick (`/proc/<pid>/stat`) as a boot-relative value that no wall-clock step moves
+/// ([`crate::StartTime`]), or `None` when there is no such process.
 #[cfg(target_os = "linux")]
 pub fn start_time(pid: u32) -> Option<crate::StartTime> {
-    let ticks = crate::identity::parse_stat_start(
-        &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?,
-    )?;
-    start_from_ticks(ticks)
-}
-
-/// The start time of a process that started `ticks` clock ticks after boot (field 22 of `/proc/<pid>/stat`).
-#[cfg(target_os = "linux")]
-fn start_from_ticks(ticks: u64) -> Option<crate::StartTime> {
-    use crate::identity::{micros_from_ticks, parse_btime};
-    use std::sync::OnceLock;
-    static BOOT: OnceLock<Option<u64>> = OnceLock::new();
-    let boot = (*BOOT.get_or_init(|| {
-        let b = std::fs::read_to_string("/proc/stat").ok().and_then(|t| parse_btime(&t));
-        if b.is_none() {
-            log::warn!("The boot time could not be read from /proc/stat: no process can be identified, so none is ended by pid");
-        }
-        b
-    }))?;
     // SAFETY: sysconf takes an integer and has no preconditions.
     let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    micros_from_ticks(boot, ticks, hz).map(crate::StartTime::from_micros)
+    crate::identity::start_time_in(std::path::Path::new("/proc"), pid, boot_salt(), hz)
+}
+
+/// The start time of a process that started `ticks` clock ticks after boot (field 22 of `/proc/<pid>/stat`, proc(5)).
+#[cfg(target_os = "linux")]
+fn start_from_ticks(ticks: u64) -> Option<crate::StartTime> {
+    // SAFETY: sysconf takes an integer and has no preconditions.
+    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    crate::identity::boot_start_micros(boot_salt(), ticks, hz)
+        .map(crate::StartTime::from_identity_bits)
+}
+
+/// The top bits of every start time of this boot: the boot id (`/proc/sys/kernel/random/boot_id`), read once. With one
+/// warning, when it cannot be read: start times then still never move with the clock, they only cannot tell a reboot.
+#[cfg(target_os = "linux")]
+pub(crate) fn boot_salt() -> u64 {
+    use std::sync::OnceLock;
+    static SALT: OnceLock<u64> = OnceLock::new();
+    *SALT.get_or_init(|| match std::fs::read_to_string("/proc/sys/kernel/random/boot_id") {
+        Ok(id) if !id.trim().is_empty() => crate::identity::boot_salt_of(&id),
+        _ => {
+            log::warn!("The boot id could not be read from /proc/sys/kernel/random/boot_id: a start time cannot tell a reboot");
+            crate::identity::boot_salt_of("")
+        }
+    })
+}
+
+/// Microseconds since boot on `CLOCK_BOOTTIME`, the clock the start ticks count (it keeps counting in suspend).
+#[cfg(target_os = "linux")]
+pub(crate) fn boottime_micros() -> Option<u64> {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: one writable timespec; clock_gettime has no other preconditions.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut t) } != 0 {
+        return None;
+    }
+    u64::try_from(t.tv_sec)
+        .ok()?
+        .checked_mul(1_000_000)?
+        .checked_add(u64::try_from(t.tv_nsec).ok()? / 1000)
+}
+
+/// The wall clock (µs since the Unix epoch) and the time since boot (µs), read together.
+#[cfg(target_os = "linux")]
+pub(crate) fn clocks_now() -> Option<(u64, u64)> {
+    let boot = boottime_micros()?;
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_micros()).ok())?;
+    Some((wall, boot))
 }
 
 /// Sends `signal` to `id` if its pid still belongs to it, through a pidfd (Linux 5.3 and later): the pidfd is opened first and names one
@@ -758,7 +792,7 @@ pub fn start_time(pid: u32) -> Option<crate::StartTime> {
         ProcessRefreshKind::nothing(),
     );
     sys.process(id)
-        .map(|p| crate::StartTime::from_micros(p.start_time().saturating_mul(1_000_000)))
+        .map(|p| crate::StartTime::from_identity_bits(p.start_time().saturating_mul(1_000_000)))
 }
 
 /// The private working set of `pid` in bytes (the part of the working set that is not shared with other processes), or
@@ -860,7 +894,7 @@ mod tests {
         buf[0] = 1_700_000_000;
         buf[1] = 250_000 | (0xdead_u64 << 32);
         assert_eq!(
-            start_from_kinfo(0, 648, &buf).map(crate::StartTime::as_micros),
+            start_from_kinfo(0, 648, &buf).map(crate::StartTime::identity_bits),
             Some(1_700_000_000_250_000)
         );
         assert_eq!(start_from_kinfo(-1, 648, &buf), None, "the call failed");
@@ -872,7 +906,7 @@ mod tests {
             "a negative start"
         );
         let me = std::process::id();
-        let ours = start_time(me).unwrap().as_micros();
+        let ours = start_time(me).unwrap().identity_bits();
         let mut sys = sysinfo::System::new().expect("a System");
         let pid = sysinfo::Pid::from_u32(me);
         sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
@@ -1018,7 +1052,8 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
     };
     Some(crate::usage::CpuSample {
         micros: task_micros(task, numer, denom),
-        started: Some(crate::StartTime::from_micros(started)).filter(|t| t.as_micros() > 0),
+        started: Some(crate::StartTime::from_identity_bits(started))
+            .filter(|t| t.identity_bits() > 0),
         stopped,
     })
 }
@@ -1064,7 +1099,7 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
         Some(crate::usage::CpuSample {
             micros: ft(&t[2]).saturating_add(ft(&t[3])) / 10,
             started: crate::identity::micros_from_filetime(ft(&t[0]))
-                .map(crate::StartTime::from_micros),
+                .map(crate::StartTime::from_identity_bits),
             stopped: None,
         })
     }

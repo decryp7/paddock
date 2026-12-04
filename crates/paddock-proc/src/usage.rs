@@ -764,7 +764,7 @@ mod tests {
                 reads: 0.into(),
                 tables: 0.into(),
                 mute: false,
-                child_start: Some(StartTime::from_micros(2)),
+                child_start: Some(StartTime::from_identity_bits(2)),
             }
         }
     }
@@ -782,7 +782,7 @@ mod tests {
         fn started(&self, pid: u32) -> Option<StartTime> {
             (1..=3)
                 .contains(&pid)
-                .then(|| StartTime::from_micros(u64::from(pid)))
+                .then(|| StartTime::from_identity_bits(u64::from(pid)))
         }
         fn cpu_sample(&self, pid: u32) -> Option<CpuSample> {
             self.reads.set(self.reads.get() + 1);
@@ -809,20 +809,20 @@ mod tests {
     #[test]
     fn tree_cpu_time_sums_the_tree_one_pid_at_a_time_and_by_identity() {
         let src = Fake::new();
-        let root = ProcessId::new(1, StartTime::from_micros(1));
+        let root = ProcessId::new(1, StartTime::from_identity_bits(1));
         assert_eq!(
             tree_cpu_time_from(&src, root),
             Some(std::time::Duration::from_millis(60))
         );
         assert_eq!(src.reads.get(), 3, "one read per process of the tree");
         assert_eq!(src.tables.get(), 0, "never the whole table");
-        let other = ProcessId::new(1, StartTime::from_micros(99));
+        let other = ProcessId::new(1, StartTime::from_identity_bits(99));
         assert_eq!(
             tree_cpu_time_from(&src, other),
             None,
             "a pid held by someone else is not that process"
         );
-        let gone = ProcessId::new(7, StartTime::from_micros(7));
+        let gone = ProcessId::new(7, StartTime::from_identity_bits(7));
         assert_eq!(tree_cpu_time_from(&src, gone), None);
         // The fake's other answers, which the memory walk uses.
         assert_eq!(tree_memory_from(&src, root), 6);
@@ -831,11 +831,11 @@ mod tests {
 
     #[test]
     fn a_reading_from_another_process_than_the_expected_one_counts_nothing() {
-        let root = ProcessId::new(1, StartTime::from_micros(1));
+        let root = ProcessId::new(1, StartTime::from_identity_bits(1));
         let ms = std::time::Duration::from_millis;
         assert_eq!(tree_cpu_time_from(&Fake::new(), root), Some(ms(60)));
         let handed = Fake {
-            child_start: Some(StartTime::from_micros(99)),
+            child_start: Some(StartTime::from_identity_bits(99)),
             ..Fake::new()
         };
         assert_eq!(
@@ -852,7 +852,7 @@ mod tests {
             Some(ms(60)),
             "no start in the sample: accepted, as documented"
         );
-        let wrong_root = ProcessId::new(2, StartTime::from_micros(2));
+        let wrong_root = ProcessId::new(2, StartTime::from_identity_bits(2));
         assert_eq!(
             tree_cpu_time_from(&handed, wrong_root),
             None,
@@ -866,7 +866,7 @@ mod tests {
             mute: true,
             ..Fake::new()
         };
-        let root = ProcessId::new(1, StartTime::from_micros(1));
+        let root = ProcessId::new(1, StartTime::from_identity_bits(1));
         assert_eq!(tree_cpu_time_from(&mute, root), None);
         assert_eq!(tree_cpu_time_of(&mute, &[1, 2]), None);
         assert_eq!(mute.cpu_micros(1), None);
@@ -894,13 +894,13 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             pid,
             parent,
             rss,
-            started: Some(StartTime::from_micros(u64::from(pid))),
+            started: Some(StartTime::from_identity_bits(u64::from(pid))),
             is_thread,
         }
     }
 
     fn id(pid: u32) -> ProcessId {
-        ProcessId::new(pid, StartTime::from_micros(u64::from(pid)))
+        ProcessId::new(pid, StartTime::from_identity_bits(u64::from(pid)))
     }
 
     fn pids(mut v: Vec<ProcessId>) -> Vec<u32> {
@@ -923,7 +923,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             }
         }
         assert!(tree_cpu_time(me).unwrap() > before, "{x}");
-        let gone = ProcessId::new(std::process::id(), StartTime::from_micros(1));
+        let gone = ProcessId::new(std::process::id(), StartTime::from_identity_bits(1));
         assert_eq!(
             tree_cpu_time(gone),
             None,
@@ -1013,7 +1013,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             pid,
             parent: Some(parent),
             rss: 1,
-            started: started.map(StartTime::from_micros),
+            started: started.map(StartTime::from_identity_bits),
             is_thread: false,
         }
     }
@@ -1056,7 +1056,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         );
         assert_eq!(parent_of(&table, 42), None, "a pid not in the table");
         // The same answer as the tree walk.
-        let root = ProcessId::new(10, StartTime::from_micros(100));
+        let root = ProcessId::new(10, StartTime::from_identity_bits(100));
         assert_eq!(pids(descendants(&table, root)), vec![11, 12]);
     }
 
@@ -1064,7 +1064,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
     /// the orphan of an earlier holder of that pid, not a child, and must not be counted or ended with the tree.
     #[test]
     fn a_child_older_than_its_parent_is_a_stranger() {
-        let root = ProcessId::new(10, StartTime::from_micros(100));
+        let root = ProcessId::new(10, StartTime::from_identity_bits(100));
         let table = table_from([
             row(10, 1, Some(100)),
             row(11, 10, Some(200)),
@@ -1083,7 +1083,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
 
     #[test]
     fn a_gone_root_keeps_only_the_orphans_older_than_the_new_holder_of_its_pid() {
-        let root = ProcessId::new(10, StartTime::from_micros(100));
+        let root = ProcessId::new(10, StartTime::from_identity_bits(100));
         let table = table_from([
             row(10, 1, Some(500)),
             row(11, 10, Some(200)),
@@ -1156,7 +1156,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         fn started(&self, pid: u32) -> Option<StartTime> {
             self.tree
                 .contains_key(&pid)
-                .then(|| StartTime::from_micros(u64::from(pid)))
+                .then(|| StartTime::from_identity_bits(u64::from(pid)))
         }
         fn table(&self) -> Table {
             self.table_reads.set(self.table_reads.get() + 1);
@@ -1227,7 +1227,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         // 5 lists 3 as a child, but 3 started before 5: not 5's child.
         let src = Counting::new(&[(5, &[3, 7], 10), (3, &[], 100), (7, &[], 1)]);
         assert_eq!(tree_memory_from(&src, id(5)), 11);
-        let replaced = ProcessId::new(5, StartTime::from_micros(4));
+        let replaced = ProcessId::new(5, StartTime::from_identity_bits(4));
         assert_eq!(
             tree_memory_from(&src, replaced),
             0,
@@ -1258,7 +1258,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
                 // pid 1 is itself at the first look and someone else (started later) at the second.
                 let n = self.asked.get();
                 self.asked.set(n + 1);
-                Some(StartTime::from_micros(if pid == 1 && n > 0 {
+                Some(StartTime::from_identity_bits(if pid == 1 && n > 0 {
                     99
                 } else {
                     u64::from(pid)
@@ -1292,7 +1292,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             }
             fn started(&self, pid: u32) -> Option<StartTime> {
                 // 3 started after the scan (at 50): its pid was handed on.
-                Some(StartTime::from_micros(if pid == 3 {
+                Some(StartTime::from_identity_bits(if pid == 3 {
                     60
                 } else {
                     u64::from(pid)
@@ -1302,7 +1302,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
                 Table::new()
             }
             fn listed_by(&self) -> Option<StartTime> {
-                Some(StartTime::from_micros(50))
+                Some(StartTime::from_identity_bits(50))
             }
         }
         assert_eq!(
@@ -1449,7 +1449,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
     /// identity then named two processes, the tree walk took the stranger as the root's child, and `kill_tree` ended it.
     #[test]
     fn a_pid_handed_on_between_the_list_and_its_start_time_is_not_a_child() {
-        let at = |us: u64| StartTime::from_micros(us);
+        let at = |us: u64| StartTime::from_identity_bits(us);
         let root = ProcessId::new(10, at(100));
         let listed = |pid, parent| Listed {
             pid,
@@ -1559,10 +1559,10 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             }
             fn started(&self, pid: u32) -> Option<StartTime> {
                 match pid {
-                    1 => Some(StartTime::from_micros(100)),
-                    2 => Some(StartTime::from_micros(200)),
-                    3 => Some(StartTime::from_micros(50)),
-                    5 => Some(StartTime::from_micros(100)),
+                    1 => Some(StartTime::from_identity_bits(100)),
+                    2 => Some(StartTime::from_identity_bits(200)),
+                    3 => Some(StartTime::from_identity_bits(50)),
+                    5 => Some(StartTime::from_identity_bits(100)),
                     _ => None,
                 }
             }
@@ -1570,7 +1570,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
                 Table::new()
             }
         }
-        let parent = ProcessId::new(1, StartTime::from_micros(100));
+        let parent = ProcessId::new(1, StartTime::from_identity_bits(100));
         // 2 started after 1; 3 is an orphan of an earlier holder of the pid; 4 has ended; 5 started on the same tick (allowed).
         let kids: Vec<u32> = Reused
             .children(parent)
@@ -1579,11 +1579,11 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             .collect();
         assert_eq!(kids, vec![2, 5]);
         // A parent whose pid names another process now (another start time) has no children of its own.
-        let handed_on = ProcessId::new(1, StartTime::from_micros(99));
+        let handed_on = ProcessId::new(1, StartTime::from_identity_bits(99));
         assert!(Reused.children(handed_on).is_empty());
         assert!(
             Reused
-                .children(ProcessId::new(9, StartTime::from_micros(1)))
+                .children(ProcessId::new(9, StartTime::from_identity_bits(1)))
                 .is_empty()
         );
     }
@@ -1646,7 +1646,10 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         // A pid that names no process has no children.
         assert!(
             OsSource::default()
-                .children(ProcessId::new(u32::MAX - 1, StartTime::from_micros(0)))
+                .children(ProcessId::new(
+                    u32::MAX - 1,
+                    StartTime::from_identity_bits(0)
+                ))
                 .is_empty()
         );
         assert!(tree_memory(me) >= process_memory(pid).unwrap());

@@ -283,7 +283,7 @@ fn no_doctest_row_is_planned_and_the_doctests_row_says_they_are_off() {
         let reason = planned
             .iter()
             .find_map(|p| match p {
-                Planned::Skip { id, reason } if id == "doctests" => Some(reason.clone()),
+                Planned::Skip { id, reason } if id == "doctests" => Some(reason.text()),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no doctests row: {planned:?}"));
@@ -376,7 +376,7 @@ fn a_change_to_a_file_a_golden_reads_plans_the_golden_row_and_any_other_change_s
     assert!(
         planned
             .iter()
-            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "goldens" && reason.contains("golden"))),
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "goldens" && reason.text().contains("golden"))),
         "{:?}",
         ids(&planned)
     );
@@ -427,7 +427,7 @@ fn a_change_to_a_lockfile_plans_the_generator_row_with_its_lockfile_and_notices_
     let planned = plan_gates(&plan(), &change(&["docs/x.md"]), &f);
     assert!(
         planned.iter().any(
-            |p| matches!(p, Planned::Skip { id, reason } if id == "goldens" && reason.contains("generator") && reason.contains("docs/generators.toml"))
+            |p| matches!(p, Planned::Skip { id, reason } if id == "goldens" && reason.text().contains("generator") && reason.text().contains("docs/generators.toml"))
         ),
         "{:?}",
         ids(&planned)
@@ -525,7 +525,7 @@ fn the_locks_guard_row_runs_for_a_manifest_a_lockfile_the_hack_config_or_the_pin
     assert!(
         planned
             .iter()
-            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "locks-guard" && reason.contains("Cargo.toml"))),
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "locks-guard" && reason.text().contains("Cargo.toml"))),
         "{:?}",
         ids(&planned)
     );
@@ -569,9 +569,15 @@ fn what_the_change_does_not_reach_is_skipped_with_a_reason() {
         run.iter().all(|r| crate::gate_rows::row_set().contains(&r.as_str())),
         "a docs change plans only fixed rows: {run:?}"
     );
-    let skipped: Vec<&String> = planned
+    let skipped: Vec<String> = planned
         .iter()
-        .filter_map(|p| if let Planned::Skip { reason, .. } = p { Some(reason) } else { None })
+        .filter_map(|p| {
+            if let Planned::Skip { reason, .. } = p {
+                Some(reason.text())
+            } else {
+                None
+            }
+        })
         .collect();
     assert!(skipped.len() >= 5 && skipped.iter().all(|r| !r.is_empty()), "{skipped:?}");
     // An app-only change: Windows only where CI lints it.
@@ -643,7 +649,7 @@ fn the_windows_lint_runs_for_paddock_dev_and_throttle_when_the_plan_reaches_them
     let app = planned
         .iter()
         .find_map(|g| match g {
-            Planned::Skip { id, reason } if id == "clippy-windows apps/debrief" => Some(reason.clone()),
+            Planned::Skip { id, reason } if id == "clippy-windows apps/debrief" => Some(reason.text()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no Windows skip for debrief: {planned:?}"));
@@ -891,7 +897,7 @@ fn a_developers_push_runs_the_member_audits_when_a_change_reaches_what_they_read
         assert!(
             planned
                 .iter()
-                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "member-audits" && reason.contains("no audit reads"))),
+                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "member-audits" && reason.text().contains("no audit reads"))),
             "skipped with its reason: {planned:?}"
         );
     }
@@ -948,7 +954,7 @@ fn the_job_model_row_runs_in_the_member_gate_whatever_changed_and_a_developers_p
     );
     assert!(
         off.iter()
-            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "job-model" && reason.contains("--member-gate"))),
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "job-model" && reason.text().contains("--member-gate"))),
         "{off:?}"
     );
 }
@@ -1498,7 +1504,7 @@ fn only_workspaces_with_a_changed_file_of_their_own_are_linted() {
         .iter()
         .find_map(|p| {
             if let Planned::Skip { id, reason } = p {
-                (id == "clippy dependents").then_some(reason.clone())
+                (id == "clippy dependents").then_some(reason.text())
             } else {
                 None
             }
@@ -3175,6 +3181,7 @@ fn heavy_gate(id: &str, rank: u8) -> Planned {
         build_dir: None,
         ci_env: false,
         children_queue: false,
+        reads_not_measured: false,
     })
 }
 
@@ -3915,9 +3922,9 @@ fn the_moved_paths_row_runs_only_when_the_push_moves_or_deletes_a_file() {
     assert!(row.next.contains("C183"), "{}", row.next);
     let planned = plan_gates(&plan(), &change(&["docs/x.md"]), &facts());
     assert!(
-        planned
-            .iter()
-            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "moved-paths" && reason.contains("renames and deletes no file"))),
+        planned.iter().any(
+            |p| matches!(p, Planned::Skip { id, reason } if id == "moved-paths" && reason.text().contains("renames and deletes no file"))
+        ),
         "{:?}",
         ids(&planned)
     );
@@ -3944,9 +3951,9 @@ fn the_merged_revert_intake_row_reads_every_pushed_range_and_skips_without_one()
     };
     let planned = plan_gates(&plan(), &none, &facts());
     assert!(
-        planned
-            .iter()
-            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "merged-revert-intake" && reason.contains("no commit of its own"))),
+        planned.iter().any(
+            |p| matches!(p, Planned::Skip { id, reason } if id == "merged-revert-intake" && reason.text().contains("no commit of its own"))
+        ),
         "{:?}",
         ids(&planned)
     );
@@ -4004,7 +4011,7 @@ mod only_selection {
             .iter()
             .map(|id| Planned::Skip {
                 id: (*id).into(),
-                reason: "not reached".into(),
+                reason: crate::pre_push::skip::SkipReason::DocsOnly,
             })
             .collect()
     }
@@ -4043,7 +4050,7 @@ mod only_selection {
             .collect();
         assert_eq!(ids, ["fmt", "tests", "overlap-tests"]);
         let reason = match &got[1] {
-            Planned::Skip { reason, .. } => reason.clone(),
+            Planned::Skip { reason, .. } => reason.text(),
             _ => unreachable!(),
         };
         assert!(reason.contains("no `tests` row") && reason.contains("nothing"), "{reason}");
@@ -4085,9 +4092,9 @@ mod active_apps {
 
     const FILES: &[&str] = &["crates/paddock-proc/src/lib.rs", "apps/dyno/src/a.rs", "apps/pitwall/src/a.rs"];
 
-    fn skipped<'a>(planned: &'a [Planned], id: &str) -> Option<&'a str> {
+    fn skipped(planned: &[Planned], id: &str) -> Option<String> {
         planned.iter().find_map(|p| match p {
-            Planned::Skip { id: i, reason } if i == id => Some(reason.as_str()),
+            Planned::Skip { id: i, reason } if i == id => Some(reason.text()),
             _ => None,
         })
     }
@@ -4107,10 +4114,7 @@ mod active_apps {
             assert!(ran.contains(&format!("lockfile {ws}")), "{ran:?}");
         }
         assert_eq!(inactive_label(), "inactive (docs/ci-active-apps.toml)");
-        assert_eq!(
-            skipped(&planned, "pitwall-scripts, pitwall-deny"),
-            Some(inactive_reason("pitwall").as_str())
-        );
+        assert_eq!(skipped(&planned, "pitwall-scripts, pitwall-deny"), Some(inactive_reason("pitwall")));
         assert!(!ran.iter().any(|r| r.starts_with("pitwall-")), "{ran:?}");
     }
 
@@ -4435,6 +4439,28 @@ mod member_tests {
         );
     }
 
+    /// ER-33, build decision 255: every row that runs nextest (`tests <ws>`, the developer's push and the member gate alike; `overlap-tests <ws>`
+    /// is built by the same `tests_gate`) reads the not-measured file; a row of another kind does not. Delete the flag in `tests_gate` and this goes red (call site, rule 106: `gates::tests_gate`).
+    #[test]
+    fn every_nextest_row_reads_the_not_measured_file_and_no_other_row_does() {
+        let mut facts = Facts {
+            member_gate: false,
+            ..member()
+        };
+        facts
+            .test_filters
+            .insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
+        let planned = plan_gates(&plan2(), &change(&["tools/paddock-dev/src/check/c141.rs"]), &facts);
+        let rows = run_gates(&planned);
+        let tests: Vec<_> = rows.iter().filter(|g| g.id.starts_with("tests ")).collect();
+        assert!(!tests.is_empty(), "the control: a tests row is planned: {:?}", ids(&planned));
+        assert!(tests.iter().all(|g| g.reads_not_measured), "{tests:?}");
+        assert!(
+            rows.iter().filter(|g| !g.id.starts_with("tests ")).all(|g| !g.reads_not_measured),
+            "only the nextest rows read it"
+        );
+    }
+
     /// User decision 164 (2026-11-29): a developer's push runs the host tests of the workspaces it touches, narrowed to the packages the
     /// plan reaches, through the same row builder as the member gate (`ci test-cache run`, so a trusted pass record is reused).
     /// A docs-only change skips them with the reason. The positive control: the member gate plans the same row for the same change.
@@ -4481,7 +4507,7 @@ mod member_tests {
         assert!(!ids(&docs).iter().any(|i| i.starts_with("tests")), "{:?}", ids(&docs));
         assert!(
             docs.iter()
-                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "tests" && reason.contains("documentation"))),
+                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "tests" && reason.text().contains("documentation"))),
             "{docs:?}"
         );
         let planned = plan_gates(&plan2(), &change(&["crates/paddock-proc/README.md"]), &member());
@@ -4568,7 +4594,7 @@ mod member_tests {
         assert!(
             planned
                 .iter()
-                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "tests apps/dyno" && *reason == inactive_reason("dyno"))),
+                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "tests apps/dyno" && reason.text() == inactive_reason("dyno"))),
             "{planned:?}"
         );
         assert!(ids(&planned).contains(&"tests crates".to_string()));
@@ -4591,7 +4617,7 @@ mod member_tests {
             let ran = ids(&planned).contains(&id);
             let skipped = planned
                 .iter()
-                .any(|p| matches!(p, Planned::Skip { id: i, reason } if *i == id && *reason == inactive_reason("dyno")));
+                .any(|p| matches!(p, Planned::Skip { id: i, reason } if *i == id && reason.text() == inactive_reason("dyno")));
             match k.inactive {
                 Inactive::Runs => assert!(ran, "{id} runs for an inactive app: {planned:?}"),
                 Inactive::Skipped => assert!(skipped && !ran, "{id} is named inactive and never run: {planned:?}"),
@@ -4803,7 +4829,7 @@ fn disjoint_packages_skip_the_overlap_tests_with_the_reason() {
         &with_overlap(super::overlap::Overlap::Packages(Default::default())),
     );
     assert!(
-        matches!(overlap_rows(&planned).as_slice(), [Planned::Skip { id, reason }] if id == "overlap-tests" && reason.contains("disjoint")),
+        matches!(overlap_rows(&planned).as_slice(), [Planned::Skip { id, reason }] if id == "overlap-tests" && reason.text().contains("disjoint")),
         "{:?}",
         ids(&planned)
     );
@@ -4828,7 +4854,7 @@ fn an_overlap_that_cannot_be_told_is_not_measured_never_a_skip() {
 #[test]
 fn a_push_skips_the_overlap_tests_and_the_row_needs_no_member_gate() {
     let planned = plan_gates(&plan(), &change(&["crates/paddock-proc/src/lib.rs"]), &facts());
-    assert!(matches!(overlap_rows(&planned).as_slice(), [Planned::Skip { reason, .. }] if reason.contains("sync-member")));
+    assert!(matches!(overlap_rows(&planned).as_slice(), [Planned::Skip { reason, .. }] if reason.text().contains("sync-member")));
     let f = Facts {
         member_gate: false,
         ..with_overlap(overlap_of("crates", &["paddock-proc"]))
@@ -4887,5 +4913,100 @@ fn a_crates_test_file_only_change_plans_the_fmt_and_clippy_rows_of_its_workspace
     let got = ids(&plan_gates(&plan, &change(&files), &facts()));
     for row in ["fmt crates", "clippy crates", "lockfile crates"] {
         assert!(got.iter().any(|i| i == row), "{row} missing: {got:?}");
+    }
+}
+
+/// Decision 221 (2026-12-02; ER-33): a plan that names no reach never ends in "Safe to push", in any shape of run.
+mod no_reach_is_never_safe {
+    use super::*;
+    use crate::pre_push::overlap::Overlap;
+
+    /// What a run would print if every planned gate ran and passed: a plan row that is a skip or not measured stays one.
+    fn table(plan: &serde_json::Value, f: &Facts) -> (String, Exit, Vec<(String, Row)>) {
+        let done = Done {
+            success: true,
+            how: "exit 0".into(),
+            tail: String::new(),
+            log: None,
+            timing: None,
+            ending: crate::pre_push::exec::Ending::Exited,
+        };
+        let rows: Vec<(String, Row)> = plan_gates(plan, &change(&["tools/paddock-dev/src/lib.rs"]), f)
+            .into_iter()
+            .map(|p| match p {
+                Planned::Run(g) => (g.id.clone(), Row::from_run(&g.id, &test_subject(), &done, "", 0.1)),
+                Planned::Skip { id, reason } => (id, Row::skipped(reason.clone())),
+                Planned::NotMeasured { id, reason, next } => (id, Row::not_measured(reason, next)),
+                Planned::Broken { id, cause, next } => (id, Row::broken(cause, next)),
+            })
+            .collect();
+        let r = render("head", &rows);
+        (r.text, r.exit, rows)
+    }
+
+    /// The shapes of run: the push, the member gate and `merge sync-member` (the overlap rows asked for).
+    fn shapes() -> Vec<(&'static str, Facts)> {
+        let base = facts();
+        let mk = |member_gate: bool, overlap: Overlap| Facts {
+            member_gate,
+            overlap,
+            ..base.clone()
+        };
+        vec![
+            ("push", mk(false, Overlap::NotAsked)),
+            ("member gate", mk(true, Overlap::NotAsked)),
+            ("sync-member", mk(false, Overlap::Packages(Default::default()))),
+            ("sync-member member gate", mk(true, Overlap::Packages(Default::default()))),
+        ]
+    }
+
+    /// Covers the call sites in `gates::plan_rows` (no Cargo workspace), `gates::member_tests` and `gates::inactive_windows_unreached`.
+    #[test]
+    fn a_plan_with_no_reach_never_prints_safe_to_push_in_any_shape_of_run() {
+        let plans = [
+            json!({"conformance": false, "apps": []}),
+            json!({"conformance": true, "apps": ["dyno"]}),
+            json!({"error": "the planner could not read the repository"}),
+            json!(null),
+        ];
+        for (shape, f) in shapes() {
+            for plan in &plans {
+                let (text, exit, rows) = table(plan, &f);
+                assert!(!text.contains("Safe to push"), "{shape}, plan {plan}: {text}");
+                assert!(
+                    rows.iter().any(|(_, r)| r.kind() == Kind::NotMeasured),
+                    "{shape}, plan {plan}: some row reads not measured: {:?}",
+                    rows.iter().map(|(i, r)| (i.clone(), r.kind())).collect::<Vec<_>>()
+                );
+                assert_eq!(exit, Exit::NotMeasured, "{shape}, plan {plan}");
+            }
+        }
+    }
+
+    /// Covers the call site `gates::plan_rows` (the "no Cargo workspace" row) and `gates::inactive_windows_unreached`: a row decided by
+    /// the plan's reach is not measured, never a skip, when the plan names none. Before decision 221 the first of them was a skip.
+    #[test]
+    fn a_reach_decided_row_is_not_measured_when_the_plan_names_no_reach() {
+        let plan = json!({"conformance": true, "apps": ["dyno"]});
+        for (shape, f) in shapes() {
+            let (_, _, rows) = table(&plan, &f);
+            let kind = rows.iter().find(|(id, _)| id == "fmt, clippy, lockfiles").map(|(_, r)| r.kind());
+            assert_eq!(kind, Some(Kind::NotMeasured), "{shape}");
+        }
+    }
+
+    /// Positive control: the same shapes with a plan that names its reach (one workspace, one package) can print "Safe to push", so
+    /// the test above sees the difference between a named reach and a missing one.
+    #[test]
+    fn a_plan_that_names_its_reach_can_be_safe_to_push() {
+        let plan = json!({"conformance": false, "apps": [], "packages": {"tools/paddock-dev": ["paddock-dev"]}});
+        let (text, exit, _) = table(
+            &plan,
+            &Facts {
+                member_gate: false,
+                ..facts()
+            },
+        );
+        assert!(text.contains("Safe to push") && exit == Exit::Ok, "{text}");
     }
 }

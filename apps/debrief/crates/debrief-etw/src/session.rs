@@ -212,7 +212,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(1);
 /// When process `pid` started, in microseconds (`paddock_proc`'s one reading of a start, the same value on every read), or
 /// `None` when the process cannot be looked at (an unreadable start keeps a session, never ends it).
 pub fn process_start_micros(pid: u32) -> Option<u64> {
-    paddock_proc::ProcessId::of(pid).map(|id| id.started().as_micros())
+    paddock_proc::ProcessId::of(pid).map(|id| id.started().identity_bits())
 }
 
 /// A unique session name: `<prefix><debrief pid>-s<its start, µs>-<target>-<n>` (no `-s` part when the start cannot be read).

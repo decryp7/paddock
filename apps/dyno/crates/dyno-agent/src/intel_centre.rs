@@ -26,7 +26,7 @@ use dyno_core::jobs::JobSpec;
 use dyno_core::newer::NewerSlot;
 use paddock_download::schedule::next_allowed;
 use paddock_jobs::time::Clock;
-use paddock_jobs::{JobContext, JobError, Phase};
+use paddock_jobs::{CancelToken, JobContext, JobError, Phase};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
@@ -106,31 +106,48 @@ pub struct HomeInfo {
 
 #[derive(Default)]
 struct RebuildState {
-    /// How many builds are between their start and the decision to end.
-    looping: u32,
-    /// A job start asked the running build to cover it.
+    /// The builds between their start and the decision to end, each with its number and its job's cancel token: a cancelled build is
+    /// ending and covers no new request.
+    looping: Vec<(u64, CancelToken)>,
+    /// The number of the next build that enters its loop.
+    next: u64,
+    /// A job start asked a running build to cover it.
     dirty: bool,
+}
+
+impl RebuildState {
+    /// Counts the build `id` out; when it was the last one, a request it was asked to cover goes with it (the job it was answered with
+    /// was cancelled), so the next build does not build twice for it.
+    fn leave(&mut self, id: u64) {
+        self.looping.retain(|(i, _)| *i != id);
+        if self.looping.is_empty() {
+            self.dirty = false;
+        }
+    }
 }
 
 /// A build counted as in its loop; counted out when dropped (an early error or a panic), or by the normal end under the lock.
 struct RebuildLoop<'a> {
     state: &'a Mutex<RebuildState>,
+    id: u64,
     /// Counted out already, under the lock, by the decision to end.
     left: bool,
 }
 
 impl<'a> RebuildLoop<'a> {
-    fn enter(state: &'a Mutex<RebuildState>) -> RebuildLoop<'a> {
-        lock(state).looping += 1;
-        RebuildLoop { state, left: false }
+    fn enter(state: &'a Mutex<RebuildState>, cancel: &CancelToken) -> RebuildLoop<'a> {
+        let mut s = lock(state);
+        let id = s.next;
+        s.next += 1;
+        s.looping.push((id, cancel.clone()));
+        RebuildLoop { state, id, left: false }
     }
 }
 
 impl Drop for RebuildLoop<'_> {
     fn drop(&mut self) {
         if !self.left {
-            let mut state = lock(self.state);
-            state.looping = state.looping.saturating_sub(1);
+            lock(self.state).leave(self.id);
         }
     }
 }
@@ -331,7 +348,7 @@ impl IntelCentre {
         // revision than the installed one. The decision to end is made under the same lock a job start asks under
         // ([`coalesce_into_running`](Self::coalesce_into_running)), so a request is covered or starts a job of its own, never lost
         // between the last look and the end of the job (Dyno ADR 0034).
-        let mut in_loop = RebuildLoop::enter(&self.rebuild_state);
+        let mut in_loop = RebuildLoop::enter(&self.rebuild_state, ctx.cancel_token());
         let mut pass = 0;
         loop {
             let revision = lock(&self.lists).revision;
@@ -342,7 +359,7 @@ impl IntelCentre {
             let moved = lock(&self.lists).revision != revision;
             if (!moved && !state.dirty) || ctx.cancel_token().is_cancelled() {
                 // Leaving: counted out under the lock, so a request that comes after this finds no running build.
-                state.looping -= 1;
+                state.leave(in_loop.id);
                 in_loop.left = true;
                 return Ok(());
             }
@@ -351,11 +368,12 @@ impl IntelCentre {
         }
     }
 
-    /// Asks the running rebuild to cover a rebuild that was just asked for: true when a build is in its loop (it builds again before it
-    /// ends), false when none is, and the caller must start a job of its own.
+    /// Asks the running rebuild to cover a rebuild that was just asked for: true when a build whose job is not cancelled is in its loop
+    /// (it builds again before it ends), false when none is, and the caller must start a job of its own. A cancelled build is ending: the
+    /// loop's end lets `cancelled` win over `dirty`, so it covers nothing (Dyno ADR 0034).
     pub fn coalesce_into_running(&self) -> bool {
         let mut state = lock(&self.rebuild_state);
-        if state.looping == 0 {
+        if !state.looping.iter().any(|(_, cancel)| !cancel.is_cancelled()) {
             return false;
         }
         state.dirty = true;
@@ -787,6 +805,27 @@ mod tests {
             .unwrap();
         assert_eq!(passes.get(), 2, "the covered request made it build once more");
         assert!(!r.centre.coalesce_into_running(), "it ended: a start must make a job of its own");
+    }
+
+    /// Dyno ADR 0034 (decision 3): a rebuild whose job was cancelled is ending, so it does not cover a start that comes after the cancel:
+    /// the start makes a job of its own, and the edit it is for is indexed. A start that came before the cancel is cancelled with the job
+    /// it was answered with, which the Jobs view shows.
+    #[test]
+    fn a_cancelled_rebuild_does_not_cover_a_start() {
+        let r = rig(vec![]);
+        add_manual(&r.centre, "A", "8.8.8.8");
+        let job = ctx();
+        let covered = std::cell::Cell::new(None);
+        r.centre
+            .rebuild_hooked(&job, &|_| {}, &|| {
+                if covered.get().is_none() {
+                    job.cancel_token().cancel();
+                    covered.set(Some(r.centre.coalesce_into_running()));
+                }
+            })
+            .unwrap();
+        assert_eq!(covered.get(), Some(false), "a cancelled build does not cover the start");
+        assert!(!r.centre.coalesce_into_running(), "it ended: a start makes a job of its own");
     }
 
     /// Dyno ADR 0034: an index of an older revision does not replace an installed newer one.

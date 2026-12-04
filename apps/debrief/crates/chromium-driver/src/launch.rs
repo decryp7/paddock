@@ -246,7 +246,7 @@ pub const PROFILE_PREFIX: &str = "chromium-driver-";
 /// a random part. The owner is read back by [`profile_owner`]; one definition for the writer and the reader (ER-22).
 fn profile_name_start() -> String {
     let pid = std::process::id();
-    let start = paddock_proc::ProcessId::of(pid).map_or(0, |id| id.started().as_micros());
+    let start = paddock_proc::ProcessId::of(pid).map_or(0, |id| id.started().identity_bits());
     format!("{PROFILE_PREFIX}{pid}-s{start}-")
 }
 
