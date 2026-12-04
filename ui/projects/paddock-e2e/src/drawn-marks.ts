@@ -150,8 +150,9 @@ const hex = ([r, g, b]: Rgb): string => `#${[r, g, b].map((v) => Math.round(v).t
 /** Two runs closer than this (CIEDE2000) are shades of one mark (its edge drawn over its antialiased fill), never two marks. */
 const SAME_MARK_DELTA_E = 5;
 
-/** Colours this close to the surface (WCAG contrast) are background: bands, translucent fills and shades, never marks. */
-const BACKDROP = 1.2;
+/** Colours this close to the surface (WCAG contrast) are background: bands, translucent fills and shades. A fill that faint is never a
+ * mark on its own (a quiet level is outlined, and its outline is the mark measured). */
+const BACKDROP = 1.3;
 
 /** The rows a bar's top edge is read from: a partly covered row, a 1 px edge or border, then the mark itself. */
 const EDGE_ROWS = 3;
