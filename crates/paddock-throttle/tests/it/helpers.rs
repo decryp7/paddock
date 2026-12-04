@@ -179,6 +179,15 @@ impl Rig {
             .collect()
     }
 
+    /// Waits until slot `n`'s kernel lock reads free, through the shared wait (lessons.md, "A just-released lock can look held"): a test
+    /// that dropped a holder calls it before the next poll, so that poll does not judge a descriptor a spawning child still copies.
+    pub fn await_slot_free(&self, n: u32, what: &str) {
+        let path = self.root().join(format!("throttle-slot{n}.lock"));
+        paddock_testkit::lock::await_free(what, || {
+            paddock_throttle::slotfile::is_held(&path).unwrap()
+        });
+    }
+
     /// The info record of slot 1: there while a holder holds the slot, gone after a clean release.
     pub fn lock_dir(&self) -> PathBuf {
         self.root().join("throttle-slot1.info")

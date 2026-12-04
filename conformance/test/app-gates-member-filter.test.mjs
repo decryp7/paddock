@@ -105,7 +105,8 @@ test('a rerun of failed tests checks each named test before it runs them, and a 
   assert.match(broken.stdout, /::error::rerun-check: cargo nextest list failed/);
   assert.equal(runs(broken).length, 0);
   // Positive control: a full run (no rerun) neither lists nor checks.
-  assert.ok(!run({}).calls.some((c) => c.startsWith('dev ')));
+  // (The deny step's `dev ci deny-flags` is a `dev` call of every gates run, not a rerun check.)
+  assert.ok(!run({}).calls.some((c) => c.startsWith('dev ci rerun-check')));
 });
 
 test("the graph's filterset (graph-filter) that selects no test in either half fails, never passes (review round 2 P2-2)", () => {
