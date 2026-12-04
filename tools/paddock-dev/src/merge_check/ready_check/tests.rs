@@ -39,6 +39,8 @@ fn commit(d: &Path, files: &[(&str, &str)], subject: &str) {
 /// textually and no longer builds), `old` (`base` itself: already in main).
 struct Fixture {
     dir: tempfile::TempDir,
+    /// The test's own dev-targets folder (its worktree root is `wt` below it), removed with the value.
+    _targets: tempfile::TempDir,
     wt_root: PathBuf,
 }
 
@@ -61,23 +63,15 @@ fn repo() -> Fixture {
     });
     let dir = tempfile::tempdir().unwrap();
     copy_tree(&t, dir.path());
-    let wt_root = dir
-        .path()
-        .join("..")
-        .join(format!("rc-{}", dir.path().file_name().unwrap().to_string_lossy()));
     // The worktree root and its parent (the dev-targets folder) are the test's own, outside the repository.
-    let wt_root = wt_root.join("dev-targets").join("wt");
+    let targets = tempfile::tempdir().unwrap();
+    let wt_root = targets.path().join("wt");
     std::fs::create_dir_all(&wt_root).unwrap();
     git(dir.path(), &["config", "paddock.worktreeRoot", &wt_root.display().to_string()]);
-    Fixture { dir, wt_root }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        // The test's own folder next to the fixture (ER-51: only what it made).
-        if let Some(top) = self.wt_root.parent().and_then(Path::parent) {
-            let _ = std::fs::remove_dir_all(top);
-        }
+    Fixture {
+        dir,
+        _targets: targets,
+        wt_root,
     }
 }
 

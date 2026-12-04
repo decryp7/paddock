@@ -93,6 +93,7 @@ impl<'a> Scratch<'a> {
         };
         // Undo the merge and the rows' files: the worktree tool refuses a checkout with an unpushed commit or an uncommitted file.
         let git = Git::new(&self.path);
+        // conformance: scoped-cleanup — the checkout is this command's own scratch worktree (made and owned by it), never a shared one
         let undone = git.text(&["reset", "--hard", &self.base]).and_then(|_| git.text(&["clean", "-fd"]));
         self.starts += git.starts();
         undone.map_err(|e| left(first_line(&e.to_string())))?;
