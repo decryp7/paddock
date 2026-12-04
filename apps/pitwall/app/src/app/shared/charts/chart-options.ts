@@ -1,4 +1,4 @@
-import { outcomeItemStyle, stackCorners, stackTops } from '@decryp7/paddock-ui/chart';
+import { outcomeItemStyle, stackCorners, stackSeparatorSeries, stackTops } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { HistoryPoint, HistoryRange, KeyedSeries, PitwallEvent, ReleaseReason, UsageSeries } from '../../core/api.types';
 import { bytes, clock, compact, date, rate } from '../format';
@@ -12,6 +12,8 @@ import { seriesColor, type ThemeTokens } from '../theme-tokens';
  */
 
 const GB = 1024 ** 3;
+/** A stack's series with its separator gaps in the card colour (stackSeparatorSeries, user decision 267): touching segments never touch. */
+const withGaps = (series: Record<string, unknown>[], surface: string): Record<string, unknown>[] => [...series, ...(stackSeparatorSeries(series, surface) as Record<string, unknown>[])];
 /** The left inset of a chart of several grids: room for the widest y label ("128 GB", "1.2k") and its 8 px gap. */
 const Y_LABELS = 52;
 const FONT = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif";
@@ -361,7 +363,7 @@ export function stackedRequestsChart(points: HistoryPoint[], series: KeyedSeries
     xAxis: timeAxis(t, range),
     yAxis: valueAxis(t, 0, (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}`)),
     dataZoom: [{ type: 'inside', filterMode: 'none' }],
-    series: folded.map((s, i) => ({
+    series: withGaps(folded.map((s, i) => ({
       name: s.key,
       type: 'bar',
       stack: 'requests',
@@ -369,9 +371,9 @@ export function stackedRequestsChart(points: HistoryPoint[], series: KeyedSeries
       barCategoryGap: '25%',
       // Only the top of each stack is rounded (stackCorners, the family rule): where the last key is empty, the one under it.
       data: s.values.map((v, k) => ({ value: [at[k] ?? 0, v], itemStyle: { borderRadius: stackCorners(requestTops, i, k, 2) } })),
-      itemStyle: { color: seriesColor(t, i), borderColor: t.surface, borderWidth: 0.5 },
+      itemStyle: { color: seriesColor(t, i) }, // the gaps between segments are the separator series' (a 0.5 px border blended away)
       emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
-    })),
+    })), t.surface),
   };
 }
 
@@ -429,7 +431,7 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
     grid: { left: 8, right: 12, top: 10, bottom: split === 'app' ? 4 : entries.length > 3 ? 64 : 44, containLabel: true },
     xAxis: { ...timeAxis(t, series.range), boundaryGap: false },
     yAxis: valueAxis(t, 0, (v) => (metric === 'memory' ? bytes(v, 0) : compact(v)), { min: 0 }),
-    series: entries.map((e, i) =>
+    series: withGaps(entries.map((e, i) =>
       bars
         ? {
             name: e.name,
@@ -438,10 +440,10 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
             barMaxWidth: wide > 1 ? 14 : 10,
             barCategoryGap: '25%',
             data: pts(e.values).map((value, k) => ({ value, itemStyle: { borderRadius: stackCorners(usageTops, i, k, 2) } })),
-            itemStyle: { color: e.color, borderColor: t.surface, borderWidth: 0.5, ...e.style },
+            itemStyle: { color: e.color, ...e.style },
             emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
           }
         : line(e.name, e.color, pts(e.values), { step: 'end', smooth: false, ...(entries.length === 1 ? area(e.color) : {}) }),
-    ),
+    ), t.surface),
   };
 }
