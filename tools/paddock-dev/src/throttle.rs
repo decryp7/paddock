@@ -162,7 +162,10 @@ mod tests {
     fn the_last_wait_line_wins_even_when_its_cause_says_waiting() {
         let log = "throttle: pre-push-1-2 waiting 948s: load gate, 1-minute load 33.87 >= 30\n\
                    throttle: pre-push-1-2 waiting 969s: waiting behind train work: pre-push-9-2 (pid 28978)\n";
-        assert_eq!(wait_status(log).as_deref(), Some("waiting behind train work: pre-push-9-2 (pid 28978)"));
+        assert_eq!(
+            wait_status(log).as_deref(),
+            Some("waiting behind train work: pre-push-9-2 (pid 28978)")
+        );
         let gate_last = format!("{log}throttle: pre-push-1-2 waiting 1033s: load gate, 1-minute load 31.00 >= 30\n");
         assert_eq!(wait_status(&gate_last).as_deref(), Some("load gate, 1-minute load 31.00 >= 30"));
     }
