@@ -8,6 +8,8 @@ import { resolveTokens } from '../../../apps/debrief/app/src/app/theme/theme-tok
 import { inkFor as glyphInk } from '../../../apps/debrief/app/src/app/markers/glyph-model';
 import { CHART_SURFACE_TOKEN, HIST_VARS, LEVEL_STACK, OTHER_HATCH, otherDecal, OUTLINED_LEVELS } from '../../../apps/debrief/app/src/app/shared/colors';
 import { outcomeItemStyle, PD_OUTCOMES, type PdOutcomeColors } from '../../projects/paddock-ui/chart/src/outcome';
+import { DARK as DYNO_DARK, LIGHT as DYNO_LIGHT } from '../../../apps/dyno/app/src/app/shared/tokens';
+import { THEME_TOKENS as PITWALL_TOKENS } from '../../../apps/pitwall/app/src/app/shared/theme-tokens';
 import { describe, expect, it } from 'vitest';
 import { contrast, deltaE, deltaE2000, lab, parseColor, simulate, type Cvd, type Rgba } from './color';
 import { ACCENTS, readRules, resolve, type Contrast, type Scheme, type Vars } from './css';
@@ -460,10 +462,11 @@ describe.each(SCHEMES.flatMap((s) => RAMPED.map((a) => [s, a] as const)))('count
 });
 
 /**
- * Chart marks on the surfaces an app really draws its charts on. A token validated only on the shared surfaces failed on Pitcrew's dark
- * card (2.975:1), so every app that has its own chart-card surfaces is declared here, once, and its marks are measured on them in every
- * scheme (and theme). An app that draws on the shared surfaces (Dyno, Spotter, Pitwall) is covered by the checks above.
- * The completeness test below fails when an app with `pd-chart` charts has its own surface tokens but is not on this list.
+ * Chart marks on the surfaces an app really draws its charts on, in the colours it really draws them with. A token validated only on the
+ * shared surfaces failed on Pitcrew's dark card (2.975:1), and colours an app keeps itself (Dyno's and Pitwall's token tables, Pitcrew's
+ * --chart-muted, Spotter's muted line) were never measured: every app that draws charts is declared here, once, with what it draws, and
+ * its marks are measured on its surfaces in every scheme (and theme). The completeness test below fails when an app that draws charts is
+ * not on this list.
  */
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const MIN_MARK_CONTRAST = 3;
@@ -474,6 +477,8 @@ const CHART_SURFACES = ['--pd-surface-1', '--pd-surface-2'];
 const MIN_LABEL_CONTRAST = 4.5;
 const MIN_PAIR_GAP = 1.3;
 const MIN_CVD_DELTA_E = 20;
+/** The visions a neighbour pair must hold in: normal and the three dichromacies. */
+const VISIONS: ('normal' | Cvd)[] = ['normal', 'deuteranopia', 'protanopia', 'tritanopia'];
 
 /** How a cue reads the colours of a case: a token through the app's aliases, then its tokens, then the shared palette. */
 type Getter = (name: string) => string | undefined;
@@ -503,18 +508,19 @@ interface AppMarks {
   /** Marks that touch (stacked, or side by side): a luminance gap of `gap` (1.3:1 when absent) or more, or a measured `cue`. */
   pairs: { a: string; b: string; cue?: string; gap?: number }[];
   /**
-   * Marks that sit next to each other and must stay apart for every colour-vision deficiency: delta-E 2000 of 20 or more under each,
-   * or a luminance step of 1.3:1 (a lightness step every vision keeps), or a measured `cue`.
+   * Marks that sit next to each other and must stay apart in every vision: under each (normal and the three dichromacies), a delta-E
+   * 2000 of 20 or more, or a luminance step of `gap` (1.3:1 when absent) taken on the colours as that vision sees them; or a
+   * measured `cue`.
    */
-  cvdPairs?: { a: string; b: string; cue?: string }[];
+  cvdPairs?: { a: string; b: string; cue?: string; gap?: number }[];
   /** Marks that must recede: `quiet`'s contrast on each chart surface, times `gap` (1.3 when absent), is at most `loud`'s. */
   hierarchy?: { quiet: string; loud: string; gap?: number }[];
 }
 
 interface AppSurfaces {
-  app: string;
-  /** The stylesheet that declares the app's `--pd-*` aliases. */
-  aliasFile: string;
+  app: (typeof ACCENTS)[number];
+  /** The stylesheet that declares the app's `--pd-*` aliases (none for an app whose chart colours are a TypeScript token table). */
+  aliasFile?: string;
   /** Whether the app also loads the shared token file (tokens.css): marks it does not alias then come from the shared palette. */
   loadsShared: boolean;
   /** `minMark`: a stricter floor for the marks of a case (the high contrast theme promises 4.5:1 for marks). */
@@ -559,6 +565,11 @@ const SERIES = ['--s1', '--s2', '--s3', '--s4'];
 /** Other's fill may be at most this much louder than the quietest named series (its contrast on the surface, as a factor). */
 const OTHER_NO_LOUDER_THAN = 1.05;
 
+/** A TypeScript token table's colours as the variables the checks read: the card is both chart surfaces. */
+const table = (card: string, colours: Record<string, string>): Vars => ({ '--pd-surface-1': card, '--pd-surface-2': card, ...colours });
+const slots = (palette: readonly string[]): Record<string, string> => Object.fromEntries(palette.map((c, i) => [`--chart-${i + 1}`, c]));
+const SLOTS = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => `--chart-${i}`);
+
 const APPS: AppSurfaces[] = [
   {
     app: 'pitcrew',
@@ -570,6 +581,8 @@ const APPS: AppSurfaces[] = [
     ],
     chart: {
       marks: SHARED_MARKS,
+      // The rest of the machine is a pale --chart-muted fill under a 3:1 line in the neutral bar colour: its edge is the mark.
+      outlined: { marks: ['--chart-muted'], outline: '--pd-chart-neutral-bar' },
       cues: [
         {
           id: 'failed-hatch',
@@ -609,7 +622,8 @@ const APPS: AppSurfaces[] = [
         // Other sits on the last named series; the hatch tells it from every series (a neutral 3:1 cannot keep a luminance gap from all four).
         ...SERIES.map((a) => ({ a, b: '--s-other', cue: 'other-hatch' })),
       ],
-      cvdPairs: [...LEVEL_NEIGHBOURS.map(({ a, b }) => ({ a, b })), ...SERIES.map((a) => ({ a, b: '--s-other', cue: 'other-hatch' }))],
+      // Problem levels keep their wider step in every vision, so Warning, Error and Fatal never merge for anyone.
+      cvdPairs: [...LEVEL_NEIGHBOURS.map(({ a, b, problems }) => ({ a, b, ...(problems ? { gap: MIN_PROBLEM_GAP } : {}) })), ...SERIES.map((a) => ({ a, b: '--s-other', cue: 'other-hatch' }))],
       hierarchy: [
         // Problems stand out: every quiet fill stays well below every problem level, and the quiet outline is never louder than one.
         ...QUIET_FILLS.flatMap((quiet) => PROBLEM_LEVELS.map((loud) => ({ quiet, loud }))),
@@ -619,6 +633,66 @@ const APPS: AppSurfaces[] = [
         // hatch's contrast reads louder than its mean.
         ...SERIES.map((loud) => ({ quiet: '--s-other', loud, gap: 1 / OTHER_NO_LOUDER_THAN })),
       ],
+    },
+  },
+  {
+    // Dyno keeps its chart colours in a token table (shared/tokens.ts) and draws on its card (surface 2).
+    app: 'dyno',
+    loadsShared: false,
+    cases: () =>
+      (['light', 'dark'] as const).map((scheme) => {
+        const t = scheme === 'light' ? DYNO_LIGHT : DYNO_DARK;
+        return { name: scheme, scheme, tokens: table(t.surface2, { ...slots(t.chart), '--chart-neutral': t.chartNeutral, '--accent': t.accent, '--warn': t.warn, '--bad': t.bad }) };
+      }),
+    chart: { marks: [...SLOTS, '--chart-neutral', '--accent', '--warn', '--bad'], pairs: [] },
+  },
+  {
+    // Pitwall keeps its chart colours in a token table (shared/theme-tokens.ts) and draws on its card.
+    app: 'pitwall',
+    loadsShared: false,
+    cases: () =>
+      (['light', 'dark'] as const).map((scheme) => {
+        const t = PITWALL_TOKENS[scheme];
+        return { name: scheme, scheme, tokens: table(t.surface, { ...slots(t.series), '--accent': t.accent, '--bad': t.bad, '--neutral-bar': t.neutralBar }) };
+      }),
+    // The usage chart stacks Errors on Successful as outcomes: the danger colour, hatched in the card colour, on the neutral bar.
+    chart: {
+      marks: [...SLOTS, '--accent', '--bad', '--neutral-bar'],
+      cues: [
+        {
+          id: 'failed-hatch',
+          colour: (get) => {
+            const [danger, surface1] = [get('--bad'), get('--pd-surface-1')];
+            if (!danger || !surface1) return undefined;
+            return (outcomeItemStyle('failed', { neutralBar: '', neutralBarAlt: '', danger, surface1 }).decal as { color?: string } | undefined)?.color;
+          },
+          borders: ['--bad'],
+        },
+      ],
+      pairs: [{ a: '--neutral-bar', b: '--bad', cue: 'failed-hatch' }],
+      cvdPairs: [{ a: '--neutral-bar', b: '--bad', cue: 'failed-hatch' }],
+    },
+  },
+  {
+    // Spotter draws with the shared tokens on the shared surfaces, and its downloads line in the muted text colour.
+    app: 'spotter',
+    loadsShared: true,
+    cases: () => (['light', 'dark'] as const).map((scheme) => ({ name: scheme, scheme, tokens: {} })),
+    chart: {
+      marks: [...SHARED_MARKS, '--pd-text-muted'],
+      cues: [
+        {
+          id: 'failed-hatch',
+          colour: (get) => {
+            const [danger, surface1] = [get('--pd-danger'), get('--pd-surface-1')];
+            if (!danger || !surface1) return undefined;
+            return (outcomeItemStyle('failed', { neutralBar: '', neutralBarAlt: '', danger, surface1 }).decal as { color?: string } | undefined)?.color;
+          },
+          borders: ['--pd-danger'],
+        },
+      ],
+      pairs: OUTCOME_PAIRS,
+      cvdPairs: OUTCOME_PAIRS,
     },
   },
 ];
@@ -632,18 +706,18 @@ function resolveAlias(value: string, tokens: Vars, shared: Vars | null, depth = 
 }
 
 describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
-  const aliases = aliasesOf(appDef.aliasFile);
+  const aliases = appDef.aliasFile ? aliasesOf(appDef.aliasFile) : {};
   const { chart } = appDef;
   const measuredIn = (tokens: Vars, shared: Vars | null) => (name: string): string | undefined =>
     aliases[name] !== undefined ? resolveAlias(aliases[name]!, tokens, shared) : tokens[name] !== undefined ? resolveAlias(tokens[name]!, tokens, shared) : shared?.[name];
 
   it.each(appDef.cases())(`$name: marks are ${MIN_MARK_CONTRAST}:1 on the chart surfaces (4.5:1 in the high contrast theme), outlines too`, ({ scheme, tokens, minMark }) => {
-    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, appDef.app) : null);
     const failing: string[] = [];
     let measured = 0;
     for (const surfaceName of CHART_SURFACES) {
       const surface = get(surfaceName);
-      if (!surface) throw new Error(`${appDef.app}: ${surfaceName} resolves to nothing (declare it in ${appDef.aliasFile})`);
+      if (!surface) throw new Error(`${appDef.app}: ${surfaceName} resolves to nothing (declare it in ${appDef.aliasFile ?? 'its token table'})`);
       const names = [...chart.marks, ...(chart.outlined ? [chart.outlined.outline] : [])];
       for (const mark of names) {
         const colour = get(mark);
@@ -659,7 +733,7 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
 
   it.each(appDef.cases())(`$name: the label ink is ${MIN_LABEL_CONTRAST}:1 on every filled mark that carries a label`, ({ scheme, tokens }) => {
     if (!chart.labelled) return;
-    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, appDef.app) : null);
     const failing: string[] = [];
     for (const mark of chart.labelled.marks) {
       const fill = get(mark);
@@ -685,7 +759,7 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
   };
 
   it.each(appDef.cases())(`$name: every cue a pair rests on is ${MIN_MARK_CONTRAST}:1 against what it borders, where it is drawn`, ({ scheme, tokens }) => {
-    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, appDef.app) : null);
     const failing: string[] = [];
     for (const cue of chart.cues ?? []) {
       const r = cueContrast(cue, get);
@@ -696,7 +770,7 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
   });
 
   it.each(appDef.cases())(`$name: marks that touch differ by ${MIN_PAIR_GAP}:1 in luminance (problem levels ${MIN_PROBLEM_GAP}:1), or by a measured cue`, ({ scheme, tokens }) => {
-    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, appDef.app) : null);
     const failing: string[] = [];
     for (const { a, b, cue, gap = MIN_PAIR_GAP } of chart.pairs) {
       const [x, y] = [get(a), get(b)];
@@ -710,25 +784,31 @@ describe.each(APPS)('chart marks on the surfaces $app draws on', (appDef) => {
     expect(failing).toEqual([]);
   });
 
-  it.each(appDef.cases())(`$name: neighbours stay ${MIN_CVD_DELTA_E} delta-E apart under every colour-vision deficiency, or by a measured cue`, ({ scheme, tokens }) => {
-    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
+  it.each(appDef.cases())(`$name: neighbours stay apart in every vision (${MIN_CVD_DELTA_E} delta-E, or a luminance step on the simulated colours), or by a measured cue`, ({ scheme, tokens }) => {
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, appDef.app) : null);
     const failing: string[] = [];
-    for (const { a, b, cue } of chart.cvdPairs ?? []) {
+    for (const { a, b, cue, gap = MIN_PAIR_GAP } of chart.cvdPairs ?? []) {
       const [x, y] = [get(a), get(b)];
       if (!x || !y) throw new Error(`${appDef.app}: pair ${a} / ${b} resolves to nothing: not measured`);
       const [cx, cy] = [parseColor(x), parseColor(y)];
-      const worst = Math.min(deltaE2000(cx, cy), ...(['deuteranopia', 'protanopia', 'tritanopia'] as Cvd[]).map((k) => deltaE2000(simulate(cx, k), simulate(cy, k))));
-      if (worst >= MIN_CVD_DELTA_E || contrast(cx, cy) >= MIN_PAIR_GAP) continue;
+      // Each vision on its own: the pair holds there by a delta-E of 20 or by a luminance step of 1.3:1, both measured on the colours as
+      // that vision sees them (a step taken on the unsimulated colours let Warning and Error pass at 1.28:1 under protanopia).
+      const lost = VISIONS.flatMap((k) => {
+        const [sx, sy] = k === 'normal' ? [cx, cy] : [simulate(cx, k), simulate(cy, k)];
+        const [d, r] = [deltaE2000(sx, sy), contrast(sx, sy)];
+        return d >= MIN_CVD_DELTA_E || r >= gap ? [] : [`${k}: delta-E ${d.toFixed(1)}, luminance ${r.toFixed(2)} (needs ${gap})`];
+      });
+      if (lost.length === 0) continue;
       const c = cue === undefined ? undefined : cueById(cue);
       // A hatch is luminance against its fill, so it survives every deficiency as measured (3:1).
       const held = c !== undefined && (cueContrast(c, get) ?? 0) >= MIN_MARK_CONTRAST;
-      if (!held) failing.push(`${a} ${x} against ${b} ${y}: delta-E ${worst.toFixed(1)}, luminance ${contrast(cx, cy).toFixed(2)}`);
+      if (!held) failing.push(`${a} ${x} against ${b} ${y}: ${lost.join('; ')}`);
     }
     expect(failing).toEqual([]);
   });
 
   it.each(appDef.cases())('$name: a quiet mark stays below its loud neighbour on every chart surface (the hierarchy)', ({ scheme, tokens }) => {
-    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, 'pitcrew') : null);
+    const get = measuredIn(tokens, appDef.loadsShared ? resolve(rules, scheme, appDef.app) : null);
     const failing: string[] = [];
     let measured = 0;
     for (const surfaceName of CHART_SURFACES) {
@@ -754,17 +834,18 @@ describe('Debrief draws Other\'s hatch in the colour its cue is measured in', ()
   });
 });
 
-describe('every app with pd-chart charts and its own surface tokens is on the list', () => {
+describe('every app that draws charts is on the list', () => {
   const walk = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'node_modules' ? [] : walk(join(dir, e.name))) : [join(dir, e.name)]));
   const appDirs = readdirSync(join(REPO, 'apps'))
     .map((a) => ({ app: a, src: join(REPO, 'apps', a, 'app', 'src') }))
     .filter((a) => existsSync(a.src) && statSync(a.src).isDirectory());
-  const usesPdChart = (src: string): boolean => walk(src).some((f) => /\.(html|ts)$/.test(f) && !/\.spec\.ts$/.test(f) && readFileSync(f, 'utf8').includes('<pd-chart'));
-  const ownsSurfaces = (src: string): boolean => walk(src).some((f) => /\.s?css$/.test(f) && /^\s*--pd-surface-1\s*:/m.test(readFileSync(f, 'utf8')));
+  // Keyed on drawing charts, not on owning a surface token: colours an app keeps itself were missed while the list asked for a surface.
+  const drawsCharts = (src: string): boolean => walk(src).some((f) => /\.(html|ts)$/.test(f) && !/\.spec\.ts$/.test(f) && /<pd-chart\b/.test(readFileSync(f, 'utf8')));
 
-  it('lists every such app, and lists none that does not draw pd-chart on its own surfaces', () => {
-    const needed = appDirs.filter((a) => usesPdChart(a.src) && ownsSurfaces(a.src)).map((a) => a.app).sort();
+  it('lists every app with pd-chart charts, and none without', () => {
+    const needed = appDirs.filter((a) => drawsCharts(a.src)).map((a) => a.app).sort();
+    expect(needed.length, 'the walk found the chart apps').toBeGreaterThan(0);
     expect(APPS.map((a) => a.app).sort()).toEqual(needed);
   });
 });
