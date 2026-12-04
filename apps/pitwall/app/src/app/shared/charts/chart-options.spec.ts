@@ -154,13 +154,11 @@ describe('chart options', () => {
     expect((o.series[1]!['itemStyle'] as { borderRadius?: unknown }).borderRadius, 'no corner on the whole series').toBeUndefined();
   });
 
-  it('separates the stacked request bars with a 1 px gap in the card colour (user decision 267), no blended border', () => {
+  it('separates the stacked request bars with a 1 px border in the card colour, ECharts\' own (user decisions 267 and 269)', () => {
     const pts = [{ ...h.points[0]!, at: 1 }, { ...h.points[0]!, at: 2 }];
     const o = stackedRequestsChart(pts, [{ key: 'a', values: [3, 1] }, { key: 'b', values: [2, 0] }], '1h', t) as unknown as Opt;
-    const sep = o.series.find((s) => s['type'] === 'custom') as { data: unknown[]; renderItem: (p: unknown, a: unknown) => { style: { fill: string } } };
-    expect(sep.data).toEqual([[1, 3, 3, 2]]);
-    expect(sep.renderItem(null, { value: (i: number) => [1, 3, 3, 2][i], coord: () => [10, 20.5], size: ([dx = 0, dy = 0]: number[]) => [dx * 8, dy * 10] }).style.fill).toBe(t.surface);
-    expect((o.series[0]!['itemStyle'] as { borderWidth?: number }).borderWidth).toBeUndefined();
+    for (const s of o.series) expect(s['itemStyle']).toMatchObject({ borderColor: t.surface, borderWidth: 1 });
+    expect(o.series.some((s) => s['type'] === 'custom')).toBe(false);
   });
 
   it('gives the card a legend in the order and colours of the chart', () => {
@@ -176,13 +174,13 @@ describe('chart options', () => {
     const NOW2 = new Date(2026, 9, 22, 14, 30).getTime();
     const series = demoUsageSeries('24h', NOW2, null);
     const one = demoUsageSeries('7d', NOW2, 'spotter');
-    /** The names of the drawn series (the stack's separator series has none). */
-const names = (o: Opt) => o.series.filter((x) => x['type'] !== 'custom').map((x) => x['name']);
+    /** The names of the drawn series. */
+const names = (o: Opt) => o.series.map((x) => x['name']);
 
     it('stacks tokens per app, one fixed colour each, with a readable legend', () => {
       const o = usageChart(series, 'tokens', 'app', t, (k) => k.toUpperCase()) as unknown as Opt;
       expect(names(o)).toEqual(series.apps.map((a) => a.appId.toUpperCase()));
-      const bars = o.series.filter((x) => x['type'] !== 'custom');
+      const bars = o.series;
       expect(bars.every((x) => x['type'] === 'bar' && x['stack'] === 'tokens')).toBe(true);
       expect(bars.map((x) => (x['itemStyle'] as { color: string }).color)).toEqual(series.apps.map((_, i) => t.series[Math.min(i, t.series.length - 1)]));
       expect((o.series[0]!['data'] as unknown[]).length).toBe(24);
