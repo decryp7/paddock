@@ -21,14 +21,14 @@
 [[entry]]
 id = "worktrees"
 path = "<dev-targets>/wt/<name>"
-shared_by = "one agent (its own worktree)"
+shared_by = "one agent (its own worktree); `merge ready-check` keeps up to four stable lanes `ready-check-lane-<k>` (each held under one lock for its whole use, reset between branches, reused by the next run; removed with `./dev worktree release` and `drop` when unwanted)"
 key = "the folder name; git's worktree list and the owner map name the owner"
 lock = "git's worktree lock (the owner note) and the owner map's file lock, held while a worktree is added, claimed or dropped"
 owner = "./dev worktree (owner record kind worktree)"
 cap = "none per worktree; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB"
 eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); never --force"
 per_worktree = true
-sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs"]
+sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs", "tools/paddock-dev/src/merge_check/ready_check/mod.rs"]
 
 [[entry]]
 id = "gen-check"

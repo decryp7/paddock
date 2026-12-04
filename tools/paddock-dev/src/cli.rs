@@ -256,6 +256,13 @@ enum MergeCommand {
     /// they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml
     /// --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not.
     SyncMember(SyncMemberArgs),
+    /// Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each
+    /// branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test
+    /// merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt,
+    /// conformance, gates-register, clippy, goldens, overlap-tests; in the normal lane of the queue). One line per branch: `ok`,
+    /// `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes
+    /// no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured.
+    ReadyCheck(ReadyCheckArgs),
     /// Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject
     /// `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`,
     /// the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with
@@ -277,6 +284,22 @@ enum MergeCommand {
         /// Their version (%B).
         theirs: PathBuf,
     },
+}
+
+#[derive(Args)]
+struct ReadyCheckArgs {
+    /// The queued branches (a local branch, else the remote's copy, as `merge member` finds it).
+    branches: Vec<String>,
+    /// A file with one branch per line (the first word of each; blank lines and `#` lines skipped): `members.txt` of an integration
+    /// folder works as it is.
+    #[arg(long, value_name = "FILE")]
+    list: Option<PathBuf>,
+    /// What the branches are merged into.
+    #[arg(long, default_value = "origin/main")]
+    base: String,
+    /// The repository (default: the folder containing .git, found from the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1170,6 +1193,16 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
                 no_trial: a.no_trial.as_deref(),
                 trial_max: &a.trial_max,
                 relands: &a.reland,
+            },
+        ),
+        Command::Merge {
+            command: MergeCommand::ReadyCheck(a),
+        } => merge_check::ready_check::command(
+            a.root.as_deref(),
+            &merge_check::ready_check::Options {
+                branches: &a.branches,
+                list: a.list.as_deref(),
+                base: &a.base,
             },
         ),
         Command::Merge {
