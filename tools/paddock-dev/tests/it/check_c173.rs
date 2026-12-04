@@ -2,11 +2,11 @@
 //! planted `.sh` and a planted `.mjs` going red (ER-33), baseline growth going red, an allow-listed file passing, and this working
 //! tree holding no finding but the growth warning that goes away once the list is on the target branch.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{LIVE_STALL, repo_root};
+use super::check::{LIVE_STALL, repo_root, split_base_findings};
 use paddock_dev::check::allow_list::Spec;
 use paddock_dev::check::c173::{ALLOW, C173};
 use paddock_dev::check::config::Config;
-use paddock_dev::check::finding::Severity;
+use paddock_dev::check::finding::{BaseFinding, Severity};
 use paddock_dev::check::tree::Tree;
 use paddock_dev::check::{Ctx, RunOptions, registry, run_checks, run_checks_in};
 use std::path::Path;
@@ -65,16 +65,17 @@ fn git(root: &Path, args: &[&str]) {
 fn flagged(files: &[(&str, &str)]) -> Vec<String> {
     let tree = tree_of(files);
     let r = run_checks(&options(tree.path()), &registry()).unwrap();
-    assert!(
-        r.errors() == r.findings.iter().filter(|f| f.message.starts_with("new non-Rust")).count(),
-        "{:?}",
-        r.findings
-    );
-    r.findings
-        .iter()
-        .filter(|f| f.message.starts_with("new non-Rust"))
-        .map(|f| f.file.clone())
-        .collect()
+    // The check's own errors are its new files; its warnings are stale allow entries, and the findings about the base are told apart by
+    // their typed marker (ER-42).
+    let new_files = own_errors(&r);
+    assert!(r.errors() == new_files.len(), "{:?}", r.findings);
+    new_files.into_iter().map(|f| f.file.clone()).collect()
+}
+
+/// The check's own errors of a run: a new non-Rust file is the only error C173 reports about code.
+fn own_errors(r: &paddock_dev::check::RunResult) -> Vec<&paddock_dev::check::finding::Finding> {
+    let (_base, own) = split_base_findings(r);
+    own.into_iter().filter(|f| f.severity == Severity::Error).collect()
 }
 
 /// A bad and a good fixture per file kind: the new file is an error at its own path, the allow-listed one passes.
@@ -139,12 +140,7 @@ fn c173_reads_the_tracked_list_in_a_work_tree() {
     git(d.path(), &["commit", "-q", "-m", "base"]);
     std::fs::write(d.path().join("scripts/untracked.sh"), "x\n").unwrap();
     let r = run_checks(&options(d.path()), &registry()).unwrap();
-    let got: Vec<&str> = r
-        .findings
-        .iter()
-        .filter(|f| f.message.starts_with("new non-Rust"))
-        .map(|f| f.file.as_str())
-        .collect();
+    let got: Vec<&str> = own_errors(&r).into_iter().map(|f| f.file.as_str()).collect();
     assert_eq!(got, ["scripts/tracked.sh"], "{:?}", r.findings);
 }
 
@@ -186,7 +182,7 @@ fn grown_repo() -> tempfile::TempDir {
 fn c173_baseline_growth_is_red_when_blocking_and_a_warning_until_then() {
     let d = grown_repo();
     let out = run_with(d.path(), &BLOCKING);
-    let growth: Vec<_> = out.findings.iter().filter(|f| f.message.contains("the allow list grew")).collect();
+    let growth: Vec<_> = out.findings.iter().filter(|f| f.base == Some(BaseFinding::Growth)).collect();
     assert_eq!(growth.len(), 1, "{:?}", out.findings);
     assert_eq!(growth[0].file, ALLOW);
     assert!(growth[0].unwaivable);
@@ -196,7 +192,7 @@ fn c173_baseline_growth_is_red_when_blocking_and_a_warning_until_then() {
     let growth = out
         .findings
         .iter()
-        .find(|f| f.message.contains("the allow list grew"))
+        .find(|f| f.base == Some(BaseFinding::Growth))
         .expect("growth is reported");
     assert_eq!(growth.severity, if shipped { Severity::Error } else { Severity::Warn });
 }
@@ -284,10 +280,14 @@ fn live_c173_every_tooling_file_of_the_tree_is_named() {
         }
     });
     assert_eq!(r.errors(), 0, "{:?}", r.findings);
+    // The findings about the base (growth not measured here; the list's growth on a branch not yet on the target, a warning at the list) are
+    // told by their typed marker: the check has none of its own, and the growth that is reported is a warning.
+    let (base, own) = split_base_findings(&r);
+    assert!(own.is_empty(), "the tree has no finding of its own: {:?}", r.findings);
     assert!(
-        r.findings.iter().all(|f| f.severity == Severity::Warn
-            && (f.message.contains("the allow list grew") || f.message.contains("shrink-only rule is not enforced here"))),
-        "only the growth of a list not yet on the target branch, or growth not measured here, may be reported: {:?}",
+        base.iter()
+            .all(|f| f.base == Some(BaseFinding::Note) || f.severity == Severity::Warn),
+        "only the growth of a list not yet on the target branch may be reported besides the base notes: {:?}",
         r.findings
     );
 }

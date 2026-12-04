@@ -3,9 +3,10 @@
 //! A waiter takes a small lock file per target under `<git-common-dir>/paddock/waits/`, holding its pid and start time. A
 //! second waiter on the same target exits at once with the first one's pid and the next step. The file is removed when the
 //! waiter ends; a file whose process is proven gone (pid and start time, rule 53) is taken over. A holder that cannot be
-//! looked at counts as running, so a lock is never taken from a process that might still wait.
+//! looked at counts as running, so a lock is never taken from a process that might still wait. The takeover itself is guarded
+//! by a kernel lock on a second file (rule 105 (2)), never by that file's existence or age.
 
-use paddock_proc::{Presence, ProcessId, StartTime};
+use paddock_proc::{Claim, InstanceLock, Presence, ProcessId, StartTime};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -78,9 +79,11 @@ fn create_atomic(path: &Path, content: &str) -> std::io::Result<()> {
 
 /// Takes the lock for `target`, or says who holds it.
 ///
-/// A stale lock (its process proven gone, or an empty file older than [`EMPTY_STALE`]) is taken over under a second file,
-/// `<lock>.take`, made with an exclusive create: of two waiters that both found the lock stale only one removes it, and the
-/// other reports the lock as held, so a fresh lock is never removed by the loser.
+/// A stale lock (its process proven gone, or an empty file older than [`EMPTY_STALE`]) is taken over under a kernel lock on a
+/// second file, `<lock>.take` (`paddock_proc::InstanceLock`, held by the open file and dropped by the kernel when its holder
+/// ends, so a paused holder keeps it and a crashed one loses it, whatever the file's age): of two waiters that both found the lock
+/// stale only one removes it, and the other reports the lock as held, so a fresh lock is never removed by the loser. The takeover
+/// file is never removed: removing it would let a second waiter lock a new file while the first still holds the old one.
 pub fn acquire(locks: &Locks<'_>, target: &str) -> Result<WaitLock, LockError> {
     std::fs::create_dir_all(&locks.dir).map_err(|e| LockError::Io(format!("{}: {e}", locks.dir.display())))?;
     let path = locks.dir.join(file_name(target));
@@ -99,28 +102,24 @@ pub fn acquire(locks: &Locks<'_>, target: &str) -> Result<WaitLock, LockError> {
             None if !older_than(&path, EMPTY_STALE) => return Err(held(0)),
             _ => {}
         }
-        // Stale: take it over under the takeover file.
+        // Stale: take it over under the takeover lock, held until the stale file is removed.
         let take = path.with_extension("take");
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&take) {
-            Ok(_) => {
-                let again = std::fs::read_to_string(&path).unwrap_or_default();
-                let still_stale = again == text;
-                if still_stale {
-                    let _ = std::fs::remove_file(&path);
-                }
-                let _ = std::fs::remove_file(&take);
-                if !still_stale {
-                    return Err(held(0));
-                }
+        let _takeover = match InstanceLock::claim(&take) {
+            Ok(Claim::Acquired(l)) => l,
+            Ok(Claim::Held) => return Err(held(0)),
+            Ok(Claim::Unsupported) => {
+                return Err(LockError::Io(format!(
+                    "{}: file locking is not supported on this file system",
+                    take.display()
+                )));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if older_than(&take, EMPTY_STALE) {
-                    let _ = std::fs::remove_file(&take);
-                }
-                return Err(held(0));
-            }
-            Err(e) => return Err(LockError::Io(format!("{}: {e}", take.display()))),
+            Err(e) => return Err(LockError::Io(e.to_string())),
+        };
+        let again = std::fs::read_to_string(&path).unwrap_or_default();
+        if again != text {
+            return Err(held(0));
         }
+        let _ = std::fs::remove_file(&path);
     }
     Err(held(0))
 }
@@ -248,8 +247,11 @@ mod tests {
         drop(l);
     }
 
+    /// A taker that is only paused (a sleeping laptop, a stopped process) still holds its takeover: another waiter must not take
+    /// the takeover file over for its age, or both remove the lock (rule 105 (2); C187). The takeover is a kernel lock,
+    /// held by the open file, so an old file whose holder lives is held.
     #[test]
-    fn a_taker_that_loses_the_takeover_race_reports_held_and_never_removes_the_lock() {
+    fn a_paused_taker_keeps_its_takeover_however_old_its_file_is() {
         let d = tempfile::tempdir().unwrap();
         let gone = |_: ProcessId| Presence::Gone;
         let a = Locks {
@@ -259,20 +261,49 @@ mod tests {
         };
         std::mem::forget(acquire(&a, "t").unwrap());
         let file = d.path().join(file_name("t"));
-        // Another taker is in the middle of its takeover: its takeover file exists.
         let take = file.with_extension("take");
-        std::fs::write(&take, "").unwrap();
+        let paused = match paddock_proc::InstanceLock::claim(&take).unwrap() {
+            paddock_proc::Claim::Acquired(l) => l,
+            other => panic!("{other:?}"),
+        };
+        set_age(&take, 30);
         let b = Locks {
             dir: d.path().into(),
             me: me(11),
             presence: &gone,
         };
         assert!(matches!(acquire(&b, "t").unwrap_err(), LockError::Held { .. }));
-        assert!(file.exists(), "the loser removes nothing");
-        // A takeover file left by a crashed taker ends after five seconds; the next try then takes the lock over.
-        set_age(&take, 30);
-        assert!(matches!(acquire(&b, "t").unwrap_err(), LockError::Held { .. }));
-        assert!(acquire(&b, "t").is_ok());
+        assert!(take.exists(), "the paused taker's takeover file stays");
+        assert!(
+            std::fs::read_to_string(&file).unwrap().starts_with("10 "),
+            "and the lock is untouched"
+        );
+        drop(paused);
+        assert!(acquire(&b, "t").is_ok(), "once its holder ends the takeover is free");
+    }
+
+    /// A takeover file left by a crashed taker holds nothing: the kernel dropped its lock with the process, so the next waiter takes
+    /// over at once, not after an age.
+    #[test]
+    fn a_takeover_file_left_by_a_crashed_taker_does_not_block() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = |_: ProcessId| Presence::Gone;
+        let a = Locks {
+            dir: d.path().into(),
+            me: me(10),
+            presence: &gone,
+        };
+        std::mem::forget(acquire(&a, "t").unwrap());
+        let file = d.path().join(file_name("t"));
+        std::fs::write(file.with_extension("take"), "").unwrap();
+        let b = Locks {
+            dir: d.path().into(),
+            me: me(11),
+            presence: &gone,
+        };
+        let l = acquire(&b, "t").unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().starts_with("11 "));
+        drop(l);
     }
 
     #[test]
