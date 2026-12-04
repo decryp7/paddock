@@ -27,7 +27,8 @@ Conventional Commits; one semver tag for the whole repo.
   back when the bars widen. `pd-chart`'s stacked bars use it. `pd-chart` puts its ECharts instance on its `.pd-surface` (`pdEcharts`)
   and exposes it as `echartsInstance`, so a drawn check reads the layout.
 - Cancelled is drawn with sparse surface-coloured dots (`CANCELLED_DECAL`) as well as its second neutral, so grey shade is never its
-  only cue; Failed has no edge of its own (the gap border edges it in a stack).
+  only cue. A stacked series with its own edge (Failed, Unknown) keeps it and is drawn under the others (`STACK_EDGED_Z`), whose gap
+  borders cover its joins.
 - A `pd-chart` series may name its outcome (`outcome: 'failed'`): it is drawn with `outcomeItemStyle` (the failure hatch on the bars
   and the legend key, zeros as empty data), and its `color` is ignored. The gallery's "Outcome per day" uses it; Failed was told by
   colour alone there.
