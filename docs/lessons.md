@@ -5139,3 +5139,19 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Rule of thumb.** A cue is what the eye sees against its neighbour, so it is measured there, never from its token alone.
 - **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
   recorded as one class.
+
+## A reader skipped the line it could not read (2026-12-04, fix/readers-report-unparsed-lines, rule NEW-unparsed-line-not-measured, ER-33, decision 268)
+- **What happened.** Two readers skipped a line they could not parse and answered from what was left. `ci triage` read a skipped job as a
+  pass (2026-11-25, above), and `wait_status` in `tools/paddock-dev/src/throttle.rs` skipped a line with a second ` waiting ` and showed an
+  older load-gate line as the live queue reason (fix/gate-shows-live-queue-reason, 69398f961).
+- **Sweep.** The same shape (`filter_map`, `find_map` or `.ok()` over lines, then the answer from the rest) was in seven more readers whose
+  answer a skipped line changes: heavy's timing line (`parse_throttle_timing`, the last line was skipped for an older one), the pre-push
+  stdin readers (`main_guard::check`, `push_shape::classify`, `parse_push`: a line of a push to main that did not split into four words was
+  dropped, so the push skipped the landing check), the test-cache shadow lines (`read_shadow`, a line with an unreadable count was left out of
+  the sums the switch reads), the cache audit (`cache_audit::parse`), cargo deny's JSON lines (`parse_deny`: an unreadable advisory line was
+  left out of the findings) and the mutants result line (`parse_result`: a later unreadable line gave way to an older one).
+- **Fix.** Rule NEW-unparsed-line-not-measured: a line that names what the reader looks for and does not parse is `not measured`, with the
+  line named; "the latest" is the last such line; skipping is allowed only for free-form output whose skipped lines cannot change the answer,
+  with a `// skip-ok: <why>` comment. Each fixed reader has a test that feeds it an unreadable line and fails when the skip is put back.
+- **Class (ER-21, ER-33).** A reader answers from the lines it could read. Instances: `ci triage` (2026-11-25), `wait_status`, and the seven
+  above; this is the third time the class is written down, so it is now a rule and not another fix.

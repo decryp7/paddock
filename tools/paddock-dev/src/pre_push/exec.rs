@@ -1253,7 +1253,14 @@ impl Exec for RealExec {
         let mut timing = None;
         if gate.heavy {
             let text = std::fs::read_to_string(&log).unwrap_or_default();
-            timing = parse_throttle_timing(&text);
+            timing = match parse_throttle_timing(&text) {
+                Some(Ok(t)) => Some(t),
+                Some(Err(why)) => {
+                    eprintln!("::warning::pre-push: {}: timing not measured: {why}", gate.id);
+                    None
+                }
+                None => None,
+            };
             // heavy's own limits: 79 no slot in time (the command never ran), 80 the command was ended at its run limit.
             let how = ran.how.clone();
             match how.as_str() {
