@@ -84,6 +84,21 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-04, ready-check lanes, cold against warm (`./dev merge ready-check`, user decision 259)
+
+- **Commit:** `feat/merge-ready-check` at the stable-lanes commit (its tip is in the hand-off), base origin/main c4d4c9289.
+- **What ran:** the same command twice in a row, `./dev merge ready-check fix/dyno-lost-wakeups fix/assistant-gate-stop-wins perf/throttle-dynamic-share`
+  (3 branches, 3 lanes, the real rows: fmt, conformance, gates-register, clippy, goldens, overlap-tests through the shared throttle queue).
+  Cold: no `ready-check-lane-*` worktree and no `gen-check/ready-check-lane-*` folder existed, so each lane was made and every generator and
+  build folder of it started empty (sccache's machine-wide cache was on in both). Warm: the three lanes and their folders were the cold run's.
+- **Machine:** the shared Mac mini (Apple M4 Pro, 14 cores, 64 GiB), other agents' gates in the same queue throughout. 1-minute load at start:
+  8.9 (cold), 9.3 (warm).
+- **Result (wall clock, one run each):** cold 2276 s (37.9 min), warm 558 s (9.3 min): 4.1 times faster. Both: 3 ok, exit 0.
+- **Reading it:** the wall time includes time queued in throttle behind other agents' steps, which this run could not remove, so the
+  ratio is a measurement of one busy afternoon, not a constant. The earlier pid-named scratch worktrees (every run cold) took 3 h 30 min for
+  13 branches (one `debrief-app` generator build alone ran 40 minutes cold). Not measured: a warm run when `main` has moved (the lane resets
+  to the new base; folders are kept, so only what changed rebuilds).
+
 ### 2026-12-03, three heavy slots against two on the shared Mac (docs/bench-heavy-slots, user decision 219)
 
 - **Commit:** 7ce037363 (origin/main). A = 2 slots, B = 3 slots, the same throttle binary for both.
