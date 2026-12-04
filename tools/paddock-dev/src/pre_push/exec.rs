@@ -503,6 +503,22 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
                 )
         )
         .ended_by_guard(done.ended_by()),
+        // A `./dev` child's own contract (paddock_cli::Exit): 6 is "did not look", never a finding (ER-33). The child's tail is the reason.
+        Ok(done) if !done.success && gate.children_queue && done.how == format!("exit {}", paddock_cli::Exit::NotMeasured as i32) => {
+            Row::not_measured(
+                format!(
+                    "{} ({}, not measured): {}{}",
+                    gate.rerun(),
+                    done.how,
+                    done.tail.trim_end().replace('\n', " | "),
+                    done.log.as_ref().map_or(String::new(), |l| format!("; full output {l}"))
+                ),
+                format!(
+                    "do what the child's `Next step` above says (a generator whose precondition is missing is not a finding in your change), then re-run alone: {}; an agent reports this (ER-33)",
+                    gate.rerun()
+                ),
+            )
+        }
         Ok(done) => {
             let hint = gate.next.clone();
             let full = done.log.as_ref().map_or(String::new(), |l| format!(" Full output: {l}."));
@@ -2819,6 +2835,38 @@ exit $rc
             let r = decide(&queueing_row(60, false), &ex, &test_subject());
             assert_eq!(r.kind(), Kind::NotMeasured, "a silent child is still caught: {r:?}");
             assert!(r.reason().starts_with("stuck:"), "{}", r.reason());
+        }
+
+        /// ER-33: a `./dev` child (`gen check`) that exits 6 says it did not look (a generator NOT MEASURED), which is not a finding in
+        /// the change. The row reads not measured with the child's reason, never failed. Controls: exit 1 is still a failure, and a row
+        /// that is not a `./dev` child keeps exit 6 as a failure (no such contract for other programs).
+        #[test]
+        fn a_dev_child_that_exits_6_is_not_measured_not_failed() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("l"));
+            let said = "echo '::error::gen wire: NOT MEASURED: the build phase failed (link)' >&2";
+            let child = |code: u8, queues: bool| Gate {
+                heavy: false,
+                children_queue: queues,
+                ..gate("goldens", &format!("{said}; exit {code}"))
+            };
+            let r = decide(&child(6, true), &ex, &test_subject());
+            assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
+            assert!(
+                r.reason().contains("NOT MEASURED") && r.reason().contains("exit 6"),
+                "{}",
+                r.reason()
+            );
+            assert_eq!(
+                decide(&child(1, true), &ex, &test_subject()).kind(),
+                Kind::Failed,
+                "exit 1 is a finding"
+            );
+            assert_eq!(
+                decide(&child(6, false), &ex, &test_subject()).kind(),
+                Kind::Failed,
+                "another program's 6 is not the contract"
+            );
         }
 
         /// The row cap counts run time: a child that queued for longer than the cap and then ran is not cut by it (the control, with no
