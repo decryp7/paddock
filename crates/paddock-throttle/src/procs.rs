@@ -68,8 +68,9 @@ impl Procs for OsProcs {
             return Presence::Gone;
         }
         let id = paddock_proc::ProcessId::of(pid);
-        // Wall-clock micros: the record epoch it is compared with is wall time (on Linux `as_micros` is boot-relative).
-        let start = id.map(|p| p.started().wall_micros());
+        // The stored identity value, never `wall_micros`: records compare OS to OS (`is_gone`), and on Linux the stored value is the
+        // boot-relative start that a clock step does not move, while `wall_micros` is counted back from now and moves with it.
+        let start = id.map(|p| p.started().as_micros());
         if !crate::probe::exists(pid) {
             return Presence::Gone;
         }
@@ -144,25 +145,28 @@ mod tests {
         );
     }
 
-    /// A live process is the writer of a record written a moment after it started: its start reads as wall-clock time (on Linux
-    /// the identity value is boot-relative and would read as a start in the far future, so every lock looked stale and
-    /// every `throttle run` waited, CI run 9659).
+    /// A live process is not gone as the writer of a record it wrote now: the start it stored and the start the table reads
+    /// now are one value, on Linux too, where the value is boot-relative (reading it as wall time made every lock look
+    /// stale and every `throttle run` wait, CI run 9659).
     #[test]
-    fn this_process_is_the_holder_of_a_record_it_wrote_now() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+    fn this_process_is_not_gone_as_the_writer_of_a_record_it_wrote_now() {
         let Presence::Present {
             start_micros: Some(s),
         } = OsProcs.probe(std::process::id())
         else {
             panic!("this process has no readable start time");
         };
-        assert!(
-            s / 1_000_000 <= now + START_SLACK_SECS,
-            "started at {s} us, now {now} s"
-        );
-        assert!(pid_alive(&OsProcs, std::process::id(), Some(now)));
+        let recorded = crate::record::recorded_start(&crate::record::start_line(Some(s)));
+        assert!(!is_gone(&OsProcs, std::process::id(), recorded));
+    }
+
+    /// Two reads of one live process give one start value: a value counted back from the clock now (`wall_micros` on Linux) differs
+    /// between reads, and `is_gone` (no slack on Linux) then ended a live waiter's ticket, so queue order broke (trial 9733).
+    #[test]
+    fn two_probes_of_one_process_read_one_start() {
+        let pid = std::process::id();
+        let first = OsProcs.probe(pid);
+        std::thread::sleep(std::time::Duration::from_millis(5)); // lets a clock-relative reading move; not a wait for a condition
+        assert_eq!(first, OsProcs.probe(pid));
     }
 }
