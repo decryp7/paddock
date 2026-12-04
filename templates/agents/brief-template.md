@@ -16,7 +16,7 @@ Worktree: <a folder under the dev-targets folder's wt/ (docs/dev-setup.md, "Wher
 Branch: <name, or "none">
 Base: <origin/branch at a pinned head, for example origin/train/2026-11-11-5 at 607bb7928>
 Scratch: <the agent's own subfolder, never a root: a subfolder of the dev-targets folder or of the session scratchpad, for example dev-targets/scratch/agent-id>
-Worktree order: `./dev worktree add <name> --base <base> -b <branch> --owner <role>:<task>` (it locks), then `./dev worktree claim <path>`, work, push, and at the end `./dev worktree drop <path>`. Use drop, never release, and never chain a drop after a commit that can fail.
+Worktree order: `./dev worktree add <name> --base <base> -b <branch> --owner <role>:<task>` (it locks), then `./dev worktree claim <path>`, work, push, and at the end hand back. A builder's branch is a train member, so the landing step drops its worktree and its build folder (`./dev worktree clean --landed`); get build folders from `./dev worktree build-dir <workspace>`, never your own path. A worktree that no train will land: `./dev worktree drop <path>` (drop, never release, and never chain a drop after a commit that can fail).
 Main checkout: no git writes there, ever. Check `git rev-parse --show-toplevel` before each git command, and write `cd <dir> && git ...`, never `cd <dir>; git ...`.
 
 ## Already settled

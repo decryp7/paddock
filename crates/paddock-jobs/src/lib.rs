@@ -9,6 +9,9 @@
 //! * [`JobPool`] runs job bodies on a bounded worker pool so command handlers return at once ([`assert_nonblocking`] tests that).
 //! * [`journal`] is the activity journal (a bounded, persisted log of what the app did, with undo states).
 //! * [`schedule`] is the family's schedules (every N, times of day, cron; zones, DST, catch-up) and pause windows.
+//! * [`SingleFlight`] is the guard of a background loop that runs once at a time and once more for a request that came meanwhile:
+//!   the start, the request and the decision to end are taken under one lock, so a request is never lost at the loop's end
+//!   (Dyno ADR 0034, decision 3).
 //! * [`stamp`] formats a `jiff::Timestamp` as RFC 3339 UTC with a fixed precision, and reads a clock as one.
 //! * [`time`] is the family's clock port ([`Clock`], [`SystemClock`], [`FakeClock`]), deadlines and restart back-off.
 //! * [`wire`] is the postcard-safe form of a snapshot, for apps whose jobs run in an agent process and are relayed to the UI.
@@ -27,6 +30,7 @@ mod pipeline;
 mod pool;
 mod reporter;
 pub mod schedule;
+mod single_flight;
 pub mod stamp;
 #[cfg(feature = "tauri")]
 pub mod tauri;
@@ -52,6 +56,7 @@ pub use pool::{
     assert_nonblocking_within,
 };
 pub use reporter::{Counter, DEFAULT_MIN_INTERVAL_MS, EventSink, Reporter, UncancellableGuard};
+pub use single_flight::{Answer, SingleFlight};
 #[cfg(any(test, feature = "test-support"))]
 pub use time::FakeClock;
 pub use time::{Clock, SystemClock};

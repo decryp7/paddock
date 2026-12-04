@@ -45,7 +45,7 @@ use paddock_cli::{CliError, Exit, Report};
 use record::{Precondition, RunRecord, Scope};
 use serde_json::{Value, json};
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use tree::Tree;
@@ -54,6 +54,10 @@ use tree::Tree;
 pub struct Ctx<'a> {
     tree: &'a Tree,
     scoped: Rc<Vec<String>>,
+    /// The files git tracks, or `None` when every file counts (a tree of memory, a folder that is not a work tree).
+    tracked: Option<Rc<HashSet<String>>>,
+    files: OnceCell<Rc<Vec<String>>>,
+    tree_files: OnceCell<Rc<Vec<String>>>,
     base_ref: Option<String>,
     config: &'a Config,
     scope: Option<String>,
@@ -78,6 +82,9 @@ impl<'a> Ctx<'a> {
         Ctx {
             tree,
             scoped,
+            tracked: None,
+            files: OnceCell::new(),
+            tree_files: OnceCell::new(),
             base_ref,
             config,
             scope,
@@ -112,22 +119,33 @@ impl<'a> Ctx<'a> {
         self.ci
     }
 
-    /// The files this run looks at (all of the tree, or the `--files` that the tree knows), sorted.
+    /// The files git tracks, which the run looks at: the checks read this list, so a file a machine adds to its checkout and git ignores
+    /// (a CI host's `.cargo/ci.toml` names that machine's disk, nightly 9555) is not judged. Sorted. A `--files` run also reads the files
+    /// it names, tracked or not. A check whose input is a file git does not track asks [`Ctx::files_on_disk`].
     pub fn files(&self) -> Rc<Vec<String>> {
+        self.files.get_or_init(|| self.tracked_of(&self.scoped)).clone()
+    }
+
+    /// The files this run looks at on disk, tracked or not (the walk's list: ignored and untracked files too). Only a check whose input is
+    /// such a file asks for it, by this name.
+    pub fn files_on_disk(&self) -> Rc<Vec<String>> {
         self.scoped.clone()
     }
 
-    /// The files this run looks at that git tracks: git's list in a work tree, else the tree's own listing (a control, a fixture folder).
-    /// A check that judges what the repository holds reads this, not [`Ctx::files`]: the walk also sees what a machine adds to its checkout
-    /// and git ignores (a CI host's `.cargo/ci.toml` names that machine's disk, nightly 9555). `Err((command, why))` when git cannot list.
-    pub fn tracked_files(&self) -> Result<Vec<String>, (String, String)> {
-        let listed = self.files();
-        if self.is_in_memory() || !baseline::is_work_tree(self.root()) {
-            return Ok(listed.iter().cloned().collect());
+    /// `list` narrowed to the tracked files.
+    fn tracked_of(&self, list: &Rc<Vec<String>>) -> Rc<Vec<String>> {
+        match &self.tracked {
+            None => list.clone(),
+            Some(t) => Rc::new(list.iter().filter(|f| t.contains(f.as_str())).cloned().collect()),
         }
-        let out = baseline::git(self.root(), &["ls-files", "-z"])?;
-        let on_disk: std::collections::HashSet<&str> = listed.iter().map(String::as_str).collect();
-        Ok(out.split('\0').filter(|p| on_disk.contains(p)).map(str::to_string).collect())
+    }
+
+    /// Marks the files git tracks (`git ls-files`, plus the files a `--files` run names): [`Ctx::files`] and [`Ctx::tree_files`] then hold
+    /// only those.
+    #[must_use]
+    pub fn with_tracked(mut self, tracked: HashSet<String>) -> Ctx<'a> {
+        self.tracked = Some(Rc::new(tracked));
+        self
     }
 
     /// The ref a baseline's growth is measured against: the run's own, else `PADDOCK_BASE_REF`, else `origin/main`.
@@ -152,9 +170,9 @@ impl<'a> Ctx<'a> {
         self.tree.root()
     }
 
-    /// Every file of the tree, whatever the scope (for a precondition).
+    /// Every tracked file of the tree, whatever the scope (for a precondition): [`Ctx::files`] without the run's narrowing.
     pub fn tree_files(&self) -> Rc<Vec<String>> {
-        self.tree.files()
+        self.tree_files.get_or_init(|| self.tracked_of(&self.tree.files())).clone()
     }
 
     /// A file's text, or `None` when it cannot be read.
@@ -632,20 +650,45 @@ pub fn run_checks_in_at(
     )
     .with_ci(opts.ci.unwrap_or_else(|| baseline::is_ci(&|k| std::env::var(k).ok())))
     .with_stage(stage);
+    let mut findings: Vec<Finding> = Vec::new();
+    let ctx = if tree.is_in_memory() || !baseline::is_work_tree(tree.root()) {
+        ctx
+    } else {
+        match baseline::git(tree.root(), &["ls-files", "-z"]) {
+            Ok(out) => {
+                let mut tracked: HashSet<String> = out.split('\0').map(str::to_string).collect();
+                tracked.extend(scoped.iter().filter(|_| opts.files.is_some()).cloned());
+                ctx.with_tracked(tracked)
+            }
+            // Not held (ER-33): no list, so no check reads the files of a tree it cannot tell from a machine's own.
+            Err((cmd, why)) => {
+                findings.push(
+                    Finding::error(
+                        "FILES",
+                        0,
+                        ".",
+                        1,
+                        format!("not measured: {cmd} failed ({}), so the tracked files cannot be listed", why.trim()),
+                        "Run it in the repository's work tree and fix what git says.",
+                    )
+                    .unwaivable()
+                    .with_outcome(Outcome::NotMeasured),
+                );
+                ctx.with_tracked(HashSet::new())
+            }
+        }
+    };
 
-    let mut findings: Vec<Finding> = unknown_files
-        .iter()
-        .map(|f| {
-            Finding::warn(
-                "FILES",
-                0,
-                f,
-                1,
-                "--files names a file the tree does not have (a deleted file is fine; a typo narrows the run silently)",
-                "Fix the path, or drop it if the file was deleted.",
-            )
-        })
-        .collect();
+    findings.extend(unknown_files.iter().map(|f| {
+        Finding::warn(
+            "FILES",
+            0,
+            f,
+            1,
+            "--files names a file the tree does not have (a deleted file is fine; a typo narrows the run silently)",
+            "Fix the path, or drop it if the file was deleted.",
+        )
+    }));
     let mut runs = Vec::new();
     let mut inline_waived: Vec<Waived> = Vec::new();
     for check in &selected {
