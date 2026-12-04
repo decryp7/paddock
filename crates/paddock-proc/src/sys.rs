@@ -549,7 +549,7 @@ pub(crate) fn creation_time(h: windows_sys::Win32::Foundation::HANDLE) -> Option
         return None;
     }
     let ft = (u64::from(t[0].dwHighDateTime) << 32) | u64::from(t[0].dwLowDateTime);
-    crate::identity::micros_from_filetime(ft).map(crate::StartTime::from_micros)
+    crate::identity::micros_from_filetime(ft).map(crate::StartTime::from_identity_bits)
 }
 
 /// Ends `id` if its pid still belongs to it: the check and the kill go through one process handle, which keeps the process
@@ -626,7 +626,7 @@ pub(crate) fn start_from_kinfo(
     secs.checked_mul(1_000_000)?
         .checked_add(micros)
         .filter(|&t| t > 0)
-        .map(crate::StartTime::from_micros)
+        .map(crate::StartTime::from_identity_bits)
 }
 
 /// One read of `pid` for the process table: its start time and its parent, both from one `/proc/<pid>/stat` read, so they
@@ -666,7 +666,7 @@ pub(crate) fn listing_clock() -> crate::StartTime {
     // SAFETY: one writable FILETIME; the call cannot fail.
     unsafe { GetSystemTimeAsFileTime(&raw mut t) };
     let ft = (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-    crate::StartTime::from_micros(crate::identity::micros_from_filetime(ft).unwrap_or(0))
+    crate::StartTime::from_identity_bits(crate::identity::micros_from_filetime(ft).unwrap_or(0))
 }
 
 /// The clock a process list is read against (macOS start times are the precise wall clock; Linux takes the parent from the
@@ -690,7 +690,8 @@ pub fn start_time(pid: u32) -> Option<crate::StartTime> {
 fn start_from_ticks(ticks: u64) -> Option<crate::StartTime> {
     // SAFETY: sysconf takes an integer and has no preconditions.
     let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    crate::identity::boot_start_micros(boot_salt(), ticks, hz).map(crate::StartTime::from_micros)
+    crate::identity::boot_start_micros(boot_salt(), ticks, hz)
+        .map(crate::StartTime::from_identity_bits)
 }
 
 /// The top bits of every start time of this boot: the boot id (`/proc/sys/kernel/random/boot_id`), read once. With one
@@ -791,7 +792,7 @@ pub fn start_time(pid: u32) -> Option<crate::StartTime> {
         ProcessRefreshKind::nothing(),
     );
     sys.process(id)
-        .map(|p| crate::StartTime::from_micros(p.start_time().saturating_mul(1_000_000)))
+        .map(|p| crate::StartTime::from_identity_bits(p.start_time().saturating_mul(1_000_000)))
 }
 
 /// The private working set of `pid` in bytes (the part of the working set that is not shared with other processes), or
@@ -893,7 +894,7 @@ mod tests {
         buf[0] = 1_700_000_000;
         buf[1] = 250_000 | (0xdead_u64 << 32);
         assert_eq!(
-            start_from_kinfo(0, 648, &buf).map(crate::StartTime::as_micros),
+            start_from_kinfo(0, 648, &buf).map(crate::StartTime::identity_bits),
             Some(1_700_000_000_250_000)
         );
         assert_eq!(start_from_kinfo(-1, 648, &buf), None, "the call failed");
@@ -905,7 +906,7 @@ mod tests {
             "a negative start"
         );
         let me = std::process::id();
-        let ours = start_time(me).unwrap().as_micros();
+        let ours = start_time(me).unwrap().identity_bits();
         let mut sys = sysinfo::System::new().expect("a System");
         let pid = sysinfo::Pid::from_u32(me);
         sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
@@ -1051,7 +1052,8 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
     };
     Some(crate::usage::CpuSample {
         micros: task_micros(task, numer, denom),
-        started: Some(crate::StartTime::from_micros(started)).filter(|t| t.as_micros() > 0),
+        started: Some(crate::StartTime::from_identity_bits(started))
+            .filter(|t| t.identity_bits() > 0),
         stopped,
     })
 }
@@ -1097,7 +1099,7 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
         Some(crate::usage::CpuSample {
             micros: ft(&t[2]).saturating_add(ft(&t[3])) / 10,
             started: crate::identity::micros_from_filetime(ft(&t[0]))
-                .map(crate::StartTime::from_micros),
+                .map(crate::StartTime::from_identity_bits),
             stopped: None,
         })
     }

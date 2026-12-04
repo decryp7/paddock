@@ -4957,6 +4957,21 @@ with the old derivation put back at `start_time_in` it fails ("a clock step turn
 **Class: an identity derived from "now minus something" (ER-21): earlier instances `prune_instances-live-pid` (2026-12-02) and the throttle
 live-pid fix; use only fixed OS facts for identity.**
 
+## A start time read as a clock time compiled and failed only on Linux (2026-12-03, refactor/start-time-typed-wall, decision 237, ER-21, ER-33, ER-44)
+**Symptom.** After the Linux `StartTime` became an identity value (boot-relative ticks plus a boot-id tag), two callers that compared
+`as_micros()` with the wall clock (`paddock-throttle`'s `OsProcs::probe` and one test) were wrong on Linux only; Linux CI found them, review did not.
+**Root cause.** The accessor was still called `as_micros()` and returned a `u64`, so it looked like a time and type-checked everywhere.
+**Fix.** The raw number is reachable only as `StartTime::identity_bits()` (and made with `from_identity_bits`); every clock-time use goes through
+`wall_micros()`, equality and ordering use the trait impls. `paddock-service` held a calendar time in a `StartTime` (`start_time_of`); it is now a
+plain wall-micros `u64` (`wall_micros_of`). Persisted `registered_at` values keep their meaning (wall micros).
+**Test.** `start_time_typed::a_start_time_has_identity_bits_and_wall_micros_and_no_accessor_called_micros` uses method resolution (an inherent
+method beats a blanket trait's method of the same name; doctests are off, and a compile-fail run needs a second compiler): the old name resolves to a
+marker unless `StartTime` has an inherent `as_micros`, and the probe saying "present" for `identity_bits` and `wall_micros` is the positive control. With
+`as_micros` put back it fails. A first version that compiled a probe program against the rlibs failed on cargo's new build layout (the exact
+dependency rlibs are not findable), so it was dropped for this.
+**Class: a value whose meaning changed under an unchanged, plausible name (ER-21): earlier instance the Linux start-time fix above. The name now says
+what the number is, so the next misuse does not type-check.**
+
 ## The tool offer's "at most once in 30 s" re-read ran twice when the first read was still running (run 9602, 2026-12-02, fix/dyno-agent-disk-reread-race, ER-11, ER-12, ER-28)
 
 - **What happened.** `dyno-agent::agent asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds` failed once and

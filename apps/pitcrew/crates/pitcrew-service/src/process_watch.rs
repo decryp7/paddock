@@ -67,7 +67,8 @@ impl BeginError {
 /// The identity the service holds for a listed process: its pid and the exact start the OS gave when it was listed.
 /// `None` when the OS gave none (it cannot be told from a process that reuses the pid, so nothing acts on it).
 pub fn identity_of(meta: &ProcessMeta) -> Option<ProcessId> {
-    meta.started_micros.map(|us| ProcessId::new(meta.pid, StartTime::from_micros(us)))
+    meta.started_micros
+        .map(|us| ProcessId::new(meta.pid, StartTime::from_identity_bits(us)))
 }
 
 #[derive(Debug, Clone)]
@@ -349,7 +350,7 @@ mod tests {
 
     /// The identity of a stand-in listed at `started_s` seconds.
     fn id(pid: u32, started_s: u64) -> ProcessId {
-        ProcessId::new(pid, StartTime::from_micros(started_s * 1_000_000))
+        ProcessId::new(pid, StartTime::from_identity_bits(started_s * 1_000_000))
     }
 
     fn t(s: u64) -> Timestamp {
@@ -482,7 +483,7 @@ mod tests {
     fn a_kill_that_finds_the_pid_handed_on_is_not_reported_as_forced() {
         let (mut w, policy) = watch();
         let term = Fake {
-            end_answer: Ending::NotOurs(StartTime::from_micros(9)),
+            end_answer: Ending::NotOurs(StartTime::from_identity_bits(9)),
             ..Default::default()
         };
         let target = w.check(11, 150_000, 99, false).unwrap().clone();

@@ -6,7 +6,7 @@ use crate::StartTime;
 const DIR: &str = r"C:\Program Files\Dyno";
 
 fn id(pid: u32) -> ProcessId {
-    ProcessId::new(pid, StartTime::from_micros(u64::from(pid) * 1000))
+    ProcessId::new(pid, StartTime::from_identity_bits(u64::from(pid) * 1000))
 }
 
 #[derive(Clone)]
@@ -210,7 +210,7 @@ impl Machine for Fake {
         }
         let mut id = p.id;
         if for_end && p.swapped_on_end {
-            id = ProcessId::new(pid, StartTime::from_micros(1));
+            id = ProcessId::new(pid, StartTime::from_identity_bits(1));
         }
         Ok(FakeHeld {
             id,

@@ -41,7 +41,7 @@ pub fn is_gone(procs: &dyn Procs, pid: u32, recorded: RecordedStart) -> bool {
                 start_micros: Some(now),
             },
             RecordedStart::Os(then),
-        ) => !StartTime::from_micros(now).is_near(StartTime::from_micros(then)),
+        ) => !StartTime::from_identity_bits(now).is_near(StartTime::from_identity_bits(then)),
         (Presence::Present { .. }, _) => false,
     }
 }
@@ -79,7 +79,7 @@ impl Procs for OsProcs {
 /// on Linux the stored value is the boot-relative start that a clock step does not move, while `wall_micros` is counted back from
 /// now and moves with it.
 fn recorded_start_of(id: paddock_proc::ProcessId) -> u64 {
-    id.started().as_micros()
+    id.started().identity_bits()
 }
 
 /// What the OS reading `id` of a pid that exists says.
