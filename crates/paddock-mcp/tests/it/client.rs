@@ -120,7 +120,7 @@ fn fake_app(
     let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
     let hint = Discovery {
         pid: me.pid(),
-        started_us: me.started().as_micros(),
+        started_us: me.started().identity_bits(),
         port: listener.local_addr().unwrap().port(),
         app: "Demo".into(),
         version: "2.0".into(),
@@ -205,7 +205,7 @@ fn a_live_process_whose_port_nobody_serves_reads_as_not_open() {
     let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
     let hint = Discovery {
         pid: me.pid(),
-        started_us: me.started().as_micros(),
+        started_us: me.started().identity_bits(),
         port,
         app: "Demo".into(),
         version: "1".into(),
@@ -283,7 +283,7 @@ fn owned_listener(dir: &std::path::Path, owner: &std::process::Child) -> std::ne
     let id = paddock_proc::ProcessId::of(owner.id()).unwrap();
     let hint = Discovery {
         pid: id.pid(),
-        started_us: id.started().as_micros(),
+        started_us: id.started().identity_bits(),
         port: listener.local_addr().unwrap().port(),
         app: "Demo".into(),
         version: "1".into(),

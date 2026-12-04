@@ -73,7 +73,7 @@ fn a_pid_that_names_another_process_is_exited() {
     let me = ProcessId::of(std::process::id()).unwrap();
     let other = ProcessId::new(
         me.pid(),
-        paddock_proc::StartTime::from_micros(me.started().as_micros() + 1_000_000),
+        paddock_proc::StartTime::from_identity_bits(me.started().identity_bits() + 1_000_000),
     );
     assert_eq!(state(other), RunState::Exited);
 }

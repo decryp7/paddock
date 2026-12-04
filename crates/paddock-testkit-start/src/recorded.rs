@@ -221,7 +221,7 @@ mod tests {
     fn a_reported_pid_is_its_process_only_if_the_reported_start_matches() {
         let child = holder();
         let id = ProcessId::of(child.id()).unwrap();
-        let ms = id.started().as_micros() / 1000;
+        let ms = id.started().wall_micros() / 1000;
         assert_eq!(reported(child.id(), ms, 1).running(), Some(id));
         // Whole seconds, as sysinfo reports them.
         assert_eq!(
