@@ -132,6 +132,142 @@ impl Drop for WaitLock {
     }
 }
 
+/// Where the one-wait-per-worktree lock is, which worktree it is for, and who asks (the seam the tests fake).
+pub struct WorktreeLocks<'a> {
+    /// The folder `dir_for` names; the lock files go in its `worktrees` subfolder.
+    pub dir: PathBuf,
+    /// The worktree root (`git rev-parse --show-toplevel`, canonical): the key.
+    pub root: PathBuf,
+    /// This process.
+    pub me: ProcessId,
+    /// Seconds since the Unix epoch now (the refusal's "time left").
+    pub now_unix: u64,
+    /// Whether the process an info file names still runs.
+    pub presence: &'a dyn Fn(ProcessId) -> Presence,
+}
+
+/// What a waiter says about itself while it holds the worktree's lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    /// Its pid and start time.
+    pub id: ProcessId,
+    /// What it waits for.
+    pub target: String,
+    /// Its `--max`, in seconds.
+    pub max_secs: u64,
+    /// When it began, seconds since the Unix epoch.
+    pub began_unix: u64,
+}
+
+impl Holder {
+    /// Seconds until its `--max` passes, as of `now_unix`.
+    pub fn left_secs(&self, now_unix: u64) -> u64 {
+        (self.began_unix + self.max_secs).saturating_sub(now_unix)
+    }
+
+    fn render(&self) -> String {
+        format!(
+            "{} {}\n{} {}\n{}\n",
+            self.id.pid(),
+            self.id.started().as_micros(),
+            self.began_unix,
+            self.max_secs,
+            self.target
+        )
+    }
+
+    fn parse(text: &str) -> Option<Holder> {
+        let mut lines = text.lines();
+        let id = parse(lines.next()?)?;
+        let mut times = lines.next()?.split_whitespace();
+        let began_unix = times.next()?.parse().ok()?;
+        let max_secs = times.next()?.parse().ok()?;
+        let target = lines.next()?.to_string();
+        Some(Holder {
+            id,
+            target,
+            max_secs,
+            began_unix,
+        })
+    }
+}
+
+/// A held worktree lock: the kernel lock lives as long as this value (and the process), so a crash or a signal frees it.
+#[derive(Debug)]
+pub struct WorktreeLock {
+    _held: InstanceLock,
+    info: PathBuf,
+    mine: String,
+}
+
+/// Why the worktree's lock was not taken.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WorktreeError {
+    /// Another waiter in this worktree holds it. `holder` is what it wrote about itself; `None` when that is not readable yet
+    /// (it has just taken the lock) or names a process that is gone.
+    Held {
+        /// The running waiter, if known.
+        holder: Option<Holder>,
+        /// The lock file, for the hint.
+        path: PathBuf,
+    },
+    /// The lock could not be taken (no folder, no file locking here).
+    Io(String),
+}
+
+/// Takes the one-wait-per-worktree lock for `waiter`, or says who holds it.
+///
+/// The lock is a kernel lock on `<dir>/worktrees/<hash of the root>.lock` ([`InstanceLock`], rule 105 (2)): held by the open
+/// file for the whole wait, dropped by the kernel when the holder ends however it ends, so there is no stale lock to judge. The
+/// holder's description sits beside it (`.info`, written after the claim) and is only read to name the holder in a refusal; one
+/// naming a process that is gone (rule 53: pid and start time) is not shown as running.
+pub fn acquire_worktree(l: &WorktreeLocks<'_>, target: &str, max_secs: u64) -> Result<WorktreeLock, WorktreeError> {
+    let folder = l.dir.join("worktrees");
+    let path = folder.join(file_name(&l.root.display().to_string()));
+    let info = path.with_extension("info");
+    let held = match InstanceLock::claim(&path) {
+        Ok(Claim::Acquired(h)) => h,
+        Ok(Claim::Held) => {
+            let holder = std::fs::read_to_string(&info)
+                .ok()
+                .and_then(|t| Holder::parse(&t))
+                .filter(|h| (l.presence)(h.id) != Presence::Gone);
+            return Err(WorktreeError::Held { holder, path });
+        }
+        Ok(Claim::Unsupported) => {
+            return Err(WorktreeError::Io(format!(
+                "{}: file locking is not supported on this file system",
+                path.display()
+            )));
+        }
+        Err(e) => return Err(WorktreeError::Io(e.to_string())),
+    };
+    let mine = Holder {
+        id: l.me,
+        target: target.to_string(),
+        max_secs,
+        began_unix: l.now_unix,
+    }
+    .render();
+    // Written whole and renamed in, so a reader sees the old holder's text or this one's, never half of it.
+    let tmp = info.with_extension(format!("tmp{}", std::process::id()));
+    let written = std::fs::write(&tmp, &mine).and_then(|_| std::fs::rename(&tmp, &info));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(WorktreeError::Io(format!("{}: {e}", info.display())));
+    }
+    Ok(WorktreeLock { _held: held, info, mine })
+}
+
+impl Drop for WorktreeLock {
+    fn drop(&mut self) {
+        // Only this waiter's own description is removed; the lock file stays (removing it would split the lock in two).
+        if std::fs::read_to_string(&self.info).is_ok_and(|t| t == self.mine) {
+            let _ = std::fs::remove_file(&self.info);
+        }
+    }
+}
+
 /// The lock folder of the repository the current folder is in, if any.
 pub fn dir_for(common_dir: &Path) -> PathBuf {
     crate::git::state_override("PADDOCK_WAIT_STATE").unwrap_or_else(|| common_dir.join("paddock").join("waits"))
@@ -321,5 +457,79 @@ mod tests {
         std::fs::create_dir(&tmp).unwrap();
         assert!(matches!(acquire(&a, "t"), Err(LockError::Io(_))));
         assert!(!a.dir.join(file_name("t")).exists(), "no half-written lock");
+    }
+
+    fn wt<'a>(dir: &Path, root: &str, pid: u32, presence: &'a dyn Fn(ProcessId) -> Presence) -> WorktreeLocks<'a> {
+        WorktreeLocks {
+            dir: dir.into(),
+            root: PathBuf::from(root),
+            me: me(pid),
+            now_unix: 1_000,
+            presence,
+        }
+    }
+
+    #[test]
+    fn a_second_wait_in_one_worktree_is_refused_naming_the_first_and_the_first_is_unaffected() {
+        let d = tempfile::tempdir().unwrap();
+        let running = |_: ProcessId| Presence::Running;
+        let first = acquire_worktree(&wt(d.path(), "/w/one", 10, &running), "pid:7", 300).unwrap();
+        let later = WorktreeLocks {
+            now_unix: 1_100,
+            ..wt(d.path(), "/w/one", 11, &running)
+        };
+        for _ in 0..2 {
+            let WorktreeError::Held { holder: Some(h), .. } = acquire_worktree(&later, "pid:8", 60).unwrap_err() else {
+                panic!("the second wait names the first");
+            };
+            assert_eq!((h.id, h.target.as_str(), h.max_secs, h.began_unix), (me(10), "pid:7", 300, 1_000));
+            assert_eq!(h.left_secs(1_100), 200);
+        }
+        assert!(first.info.is_file(), "the first one is untouched by the refusals");
+        assert_eq!(std::fs::read_to_string(&first.info).unwrap(), first.mine);
+    }
+
+    #[test]
+    fn waits_in_different_worktrees_both_run() {
+        let d = tempfile::tempdir().unwrap();
+        let running = |_: ProcessId| Presence::Running;
+        let _a = acquire_worktree(&wt(d.path(), "/w/one", 10, &running), "t", 60).unwrap();
+        assert!(acquire_worktree(&wt(d.path(), "/w/two", 11, &running), "t", 60).is_ok());
+    }
+
+    #[test]
+    fn the_lock_of_a_dead_holder_is_taken_over_and_a_gone_description_is_never_shown_as_running() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = |_: ProcessId| Presence::Gone;
+        let running = |_: ProcessId| Presence::Running;
+        // A holder that died (or was killed): its description is left behind, the kernel lock is not.
+        let dead = acquire_worktree(&wt(d.path(), "/w/one", 10, &running), "old", 60).unwrap();
+        let info = dead.info.clone();
+        std::mem::forget(dead);
+        let left = std::fs::read_to_string(&info).unwrap();
+        // The kernel lock above is still held by this test process, so the taker is refused, but a description naming a gone
+        // process is not reported as a running waiter.
+        let err = acquire_worktree(&wt(d.path(), "/w/one", 11, &gone), "new", 60).unwrap_err();
+        assert!(matches!(err, WorktreeError::Held { holder: None, .. }), "{err:?}");
+        assert_eq!(std::fs::read_to_string(&info).unwrap(), left);
+        // Another worktree's lock folder, with only the left-behind description (nobody holds the lock): taken over.
+        let e = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(e.path().join("worktrees")).unwrap();
+        let path = e.path().join("worktrees").join(file_name("/w/one")).with_extension("info");
+        std::fs::write(&path, &left).unwrap();
+        let taken = acquire_worktree(&wt(e.path(), "/w/one", 12, &gone), "new", 60).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), taken.mine);
+        assert!(taken.mine.starts_with("12 "), "{}", taken.mine);
+    }
+
+    #[test]
+    fn the_worktree_lock_is_released_when_the_holder_is_dropped() {
+        let d = tempfile::tempdir().unwrap();
+        let running = |_: ProcessId| Presence::Running;
+        let l = acquire_worktree(&wt(d.path(), "/w/one", 10, &running), "t", 60).unwrap();
+        let info = l.info.clone();
+        drop(l);
+        assert!(!info.exists(), "its description goes with it");
+        assert!(acquire_worktree(&wt(d.path(), "/w/one", 11, &running), "t", 60).is_ok());
     }
 }
