@@ -184,10 +184,10 @@ impl Probe {
     pub fn running_runner(&mut self, exe: &Path, except: Option<u32>) -> Option<RunningRunner> {
         let want = normalise(exe);
         // The lock is held from the listing to the verdict, so no look of ours starts or ends in between.
-        crate::process::while_own_looks_held(|own| {
+        crate::process::while_own_looks_held(|_own| {
             let candidates: Vec<Pid> = self
                 .processes()
-                .filter(|(pid, _)| Some(pid.as_u32()) != except && !own.contains(&pid.as_u32()))
+                .filter(|(pid, _)| Some(pid.as_u32()) != except)
                 .filter(|(_, p)| p.exe().is_some_and(|e| normalise(e) == want))
                 .map(|(pid, _)| *pid)
                 .collect();
