@@ -9,18 +9,7 @@
 #
 # `sites` are the production files that derive the folder's root. The test in kept_folders/tests.rs scans the code for the functions
 # and variables that do (RUST_MARKERS, TEXT_MARKERS) and fails when a file does so that this register does not name, or names and no
-# longer does. A file that only derives a root for others, reads one, or is the resolver itself is a [[entry]]
-id = "wait-locks"
-path = "<git common dir>/paddock/waits/ (one lock per wait target; worktrees/ one lock and one description per worktree root); PADDOCK_WAIT_STATE in a test"
-shared_by = "every `./dev wait` of every worktree of the repository, by design (a second waiter must see the first)"
-key = "a hash of the wait's target (per-target lock) and a hash of the canonical worktree root (worktrees/)"
-lock = "the worktree lock is a kernel lock (paddock_proc::InstanceLock) held by the open file for the whole wait and freed by the kernel on any exit; the per-target lock is a hard-linked file naming its holder (pid and start time), taken over under a kernel lock on `<lock>.take` when the holder is proven Gone"
-owner = "./dev wait (wait_lock.rs: acquire, acquire_worktree)"
-cap = "one lock per target and one per worktree root, each a few bytes; the number of live ones is the number of running waits"
-eviction = "a waiter removes its own per-target lock file and its own worktrees/ description when its wait ends (only if they still name it); the empty kernel-lock files (`.take`, `worktrees/*.lock`) stay on purpose, because removing one would let a second waiter lock a new file while the first holds the old one"
-sites = ["tools/paddock-dev/src/wait_lock.rs"]
-
-[[derivation]], with the reason.
+# longer does. A file that only derives a root for others, reads one, or is the resolver itself is a [[derivation]], with the reason.
 #
 # An entry with no `cap` or no `eviction` says why in `gap`; the number of gaps only shrinks (kept_folders::MAX_GAPS, ER-46).
 # Review date: 2027-01-31 (ER-41): an entry that no longer exists in code is deleted, a gap that is closed lowers MAX_GAPS.
@@ -256,6 +245,17 @@ eviction = "removed with the worktree"
 sites = ["scripts/setup-dev.sh"]
 
 # Files that match a marker without creating a kept folder of their own: the resolvers, the readers and the helpers.
+
+[[entry]]
+id = "wait-locks"
+path = "<git common dir>/paddock/waits/ (one lock per wait target; worktrees/ one lock and one description per worktree root); PADDOCK_WAIT_STATE in a test"
+shared_by = "every `./dev wait` of every worktree of the repository, by design (a second waiter must see the first)"
+key = "a hash of the wait's target (per-target lock) and a hash of the canonical worktree root (worktrees/)"
+lock = "the worktree lock is a kernel lock (paddock_proc::InstanceLock) held by the open file for the whole wait and freed by the kernel on any exit; the per-target lock is a hard-linked file naming its holder (pid and start time), taken over under a kernel lock on `<lock>.take` when the holder is proven Gone"
+owner = "./dev wait (wait_lock.rs: acquire, acquire_worktree)"
+cap = "one lock per target and one per worktree root, each a few bytes; the number of live ones is the number of running waits"
+eviction = "a waiter removes its own per-target lock file and its own worktrees/ description when its wait ends (only if they still name it); the empty kernel-lock files (`.take`, `worktrees/*.lock`) stay on purpose, because removing one would let a second waiter lock a new file while the first holds the old one"
+sites = []
 
 [[derivation]]
 file = "tools/paddock-dev/src/places.rs"
