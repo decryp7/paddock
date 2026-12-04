@@ -145,6 +145,15 @@ describe('chart options', () => {
     expect((o['legend'] as { show: boolean }).show).toBe(false);
   });
 
+  it('rounds only the top of each stack (the family rule, stackCorners): where the last series is empty, the one under it', () => {
+    const pts = [{ ...h.points[0]!, at: 1 }, { ...h.points[0]!, at: 2 }];
+    const o = stackedRequestsChart(pts, [{ key: 'a', values: [1, 1] }, { key: 'b', values: [2, 0] }], '1h', t) as unknown as Opt;
+    const corners = (s: number) => (o.series[s]!['data'] as { itemStyle?: { borderRadius?: unknown } }[]).map((d) => d.itemStyle?.borderRadius);
+    expect(corners(0)).toEqual([0, [2, 2, 0, 0]]);
+    expect(corners(1)).toEqual([[2, 2, 0, 0], 0]);
+    expect((o.series[1]!['itemStyle'] as { borderRadius?: unknown }).borderRadius, 'no corner on the whole series').toBeUndefined();
+  });
+
   it('gives the card a legend in the order and colours of the chart', () => {
     const entries = stackedLegend(h.requestsByApp, t, (k) => k.toUpperCase());
     expect(entries.map((e) => e.name)).toEqual(['DEBRIEF', 'SPOTTER', 'NIGHTLY-REPORT', 'PITCREW', 'DYNO']);
@@ -185,7 +194,7 @@ describe('chart options', () => {
       const o = usageChart(one, 'requests', 'kind', t) as unknown as Opt;
       expect(names(o)).toEqual(['Successful', 'Errors']);
       expect((o.series[1]!['itemStyle'] as { color: string }).color).toBe(t.bad);
-      const first = (o.series[0]!['data'] as [number, number][])[0]![1];
+      const first = (o.series[0]!['data'] as { value: [number, number] }[])[0]!.value[1];
       expect(first).toBe(one.total[0]!.requests - one.total[0]!.errors);
       const tip = (o['tooltip'] as { formatter: (p: unknown) => string }).formatter;
       expect(tip([{ marker: '', seriesName: 'Errors', value: [0, 3] }])).toContain('3 requests');
