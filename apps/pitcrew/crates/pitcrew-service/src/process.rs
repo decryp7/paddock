@@ -4,6 +4,7 @@ use crate::error::Error;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Most output kept from a short-lived tool (e.g. `gitea-runner --version`).
@@ -48,6 +49,30 @@ fn drain(stream: Option<impl Read + Send + 'static>) -> Drain {
     })
 }
 
+/// The pids of the programs this service started and still waits for (`--version`, `generate-config`, `register`): its own looks
+/// at a runner binary. Held under one lock with the start of each, so a process listing taken under [`while_own_looks_held`] shows
+/// every look it sees as one of these. A look is told by its holder's handle, never by reading its command line, which Windows
+/// cannot give for a process that has only just started (Windows run 9635: "its command line could not be read" refused a launch).
+static OWN_LOOKS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn own_looks() -> MutexGuard<'static, Vec<u32>> {
+    OWN_LOOKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `f` with the pids of the service's own looks held still: none starts or ends while `f` runs.
+pub(crate) fn while_own_looks_held<R>(f: impl FnOnce(&[u32]) -> R) -> R {
+    f(&own_looks())
+}
+
+/// Takes a look's pid off the list when the look is over (every way out of [`run_until`]).
+struct OwnLook(u32);
+
+impl Drop for OwnLook {
+    fn drop(&mut self) {
+        own_looks().retain(|p| *p != self.0);
+    }
+}
+
 /// Runs `cmd` to completion, stopping it after `timeout`, together with every program it started (a login shell's
 /// `~/.zshrc`, `cmd /c`). Error messages name the program only, never its arguments (a registration token is an
 /// argument).
@@ -70,10 +95,17 @@ pub(crate) fn run_until(mut cmd: Command, secs: u64, mut give_up: impl FnMut(u32
         .unwrap_or_default();
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     tree::own_session(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| Error::Os {
-        what: "starting a program",
-        reason: format!("{program}: {e}"),
-    })?;
+    // Started and listed under one lock: a listing never sees this program before it is on the list.
+    let (mut child, _look) = {
+        let mut own = own_looks();
+        let child = cmd.spawn().map_err(|e| Error::Os {
+            what: "starting a program",
+            reason: format!("{program}: {e}"),
+        })?;
+        own.push(child.id());
+        let id = child.id();
+        (child, OwnLook(id))
+    };
     let tree = tree::Tree::of(&child);
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
@@ -265,6 +297,23 @@ pub(crate) mod tests {
         assert_eq!(out.code, Some(0));
         assert!(out.stdout.contains("v5.2.0"), "{out:?}");
         assert!(out.stderr.contains("oops"), "{out:?}");
+    }
+
+    /// Regression (Windows run 9635): a look at the runner binary is told by the pid the service holds for it, so a process
+    /// listing never takes it for a runner whose command line cannot be read. Listed while it runs, off the list after.
+    #[test]
+    fn a_look_is_listed_while_it_runs_and_not_after() {
+        let hang = if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" };
+        let mut listed = None;
+        let err = run_until(shell(hang), 0, |pid| {
+            listed = Some((pid, while_own_looks_held(|own| own.contains(&pid))));
+            true
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::TimedOut { .. }), "{err}");
+        let (pid, during) = listed.expect("the tool ran, so the give-up check ran");
+        assert!(during, "the look is listed while it runs");
+        assert!(!while_own_looks_held(|own| own.contains(&pid)), "and not after it ended");
     }
 
     #[test]
