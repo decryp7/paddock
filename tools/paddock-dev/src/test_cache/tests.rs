@@ -1843,6 +1843,55 @@ mod run_wiring {
         assert!(text.contains("soundness finding: rust:b"), "{text}");
     }
 
+    /// ER-33, build decision 255: a package with a test that recorded itself not measured (`paddock_testkit::not_measured`) ran, but a
+    /// pass is not what it measured: no pass is stored for it, and the run says so. Another package of the same run is stored as before.
+    #[test]
+    fn a_package_with_a_recorded_not_measured_test_gets_no_pass_record() {
+        let (_d, s) = scratch();
+        let (a, b) = (cand("nxflaky", "h"), cand("b", "h"));
+        let both = [
+            "    Starting 2 tests across 2 binaries",
+            "        PASS [   0.061s] (1/2) nxflaky t::passes",
+            "        PASS [   0.061s] (2/2) b t::ok",
+            "     Summary [   0.061s] 2 tests run: 2 passed, 0 skipped",
+        ]
+        .join("\n");
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("nm.jsonl");
+        let record = paddock_env::not_measured::Record {
+            test: "t::passes".into(),
+            package: "nxflaky".into(),
+            reason: "no browser".into(),
+            next: "install it".into(),
+        };
+        paddock_env::not_measured::append(&file, &record).unwrap();
+        let var = paddock_env::not_measured::VAR;
+        let text = go(&[a.clone(), b.clone()], &s, &[(var, file.to_str().unwrap())], &both);
+        assert!(text.contains("not measured: 1 tests (nxflaky t::passes)"), "{text}");
+        assert!(text.contains("not stored target=rust:nxflaky (not measured"), "{text}");
+        assert!(text.contains("stored 1 pass(es)"), "only b is stored: {text}");
+        // The control: the same run with no file asked for stores both.
+        let (_d2, s2) = scratch();
+        let text = go(&[a.clone(), b.clone()], &s2, &[], &both);
+        assert!(text.contains("stored 2 pass(es)"), "{text}");
+        // A record of no known package, or a file that cannot be read, holds every target back.
+        let (_d3, s3) = scratch();
+        let unknown = d.path().join("unknown.jsonl");
+        paddock_env::not_measured::append(
+            &unknown,
+            &paddock_env::not_measured::Record {
+                package: String::new(),
+                ..record
+            },
+        )
+        .unwrap();
+        let text = go(&[a.clone(), b.clone()], &s3, &[(var, unknown.to_str().unwrap())], &both);
+        assert!(text.contains("stored 0 pass(es)"), "{text}");
+        let (_d4, s4) = scratch();
+        let text = go(&[a, b], &s4, &[(var, d.path().to_str().unwrap())], &both);
+        assert!(text.contains("cannot be read") && text.contains("stored 0 pass(es)"), "{text}");
+    }
+
     /// The write rule reads the lookup, not the reads-off decisions: a run that may not read still replaces a record that was too old,
     /// and never a trusted one.
     #[test]

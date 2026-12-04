@@ -105,6 +105,7 @@ fn gate(id: &str, cwd: &str) -> Gate {
         build_dir: None,
         ci_env: false,
         children_queue: false,
+        reads_not_measured: false,
     }
 }
 

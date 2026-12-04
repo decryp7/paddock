@@ -140,6 +140,11 @@ pub trait Exec: Sync {
     fn throttle_unavailable(&self) -> Option<String> {
         None
     }
+    /// The file a row that runs nextest ([`Gate::reads_not_measured`]) hands its tests in [`paddock_env::not_measured::VAR`], and the
+    /// gate reads after the run. `None`: the executor has no such channel (a test's stand-in), so nothing is read.
+    fn not_measured_file(&self, _gate: &Gate) -> Option<PathBuf> {
+        None
+    }
     /// This program as the rows `./dev` runs itself start it ([`crate::tool_cache::self_exe`]), or why it cannot be started again.
     /// A test's executor gives a stand-in, so those rows reach it instead of being not measured in a test process.
     fn dev_program(&self) -> Result<String, String> {
@@ -505,6 +510,10 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
             if !done.success {
                 row.tail = done.tail.trim_end().to_string();
                 row.next = format!("{hint}. Re-run alone: {}.{full}", gate.rerun());
+            } else if let Some(file) = exec.not_measured_file(gate) {
+                // nextest passed, but a test may have recorded that it could not look (`paddock_testkit::not_measured`): the run
+                // measured less than it asked for, which is never a pass (ER-33). A failed test stays a failure above.
+                row = not_measured_by_tests(row, &file, gate);
             }
             row
         }
@@ -512,6 +521,37 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
     row.log = log;
     row
 }
+
+/// `row` (a run nextest passed) read against the run's not-measured file ([`paddock_env::not_measured`]): `not measured: <n> tests
+/// (<names>)` when a test recorded itself or the file cannot be read, else `row` unchanged. An absent file is a run no test asked about.
+fn not_measured_by_tests(row: Row, file: &Path, gate: &Gate) -> Row {
+    let (reason, next) = match paddock_env::not_measured::read(file) {
+        Ok(read) if read.is_clean() => return row,
+        Ok(read) => {
+            let next = read
+                .records
+                .iter()
+                .map(|r| r.next.as_str())
+                .find(|n| !n.is_empty())
+                .unwrap_or(DEFAULT_NEXT);
+            (read.summary(), format!("{next}; then re-run {}", gate.rerun()))
+        }
+        Err(e) => (
+            format!(
+                "not measured: the not-measured file {} cannot be read ({e}), so what the tests recorded is unknown",
+                file.display()
+            ),
+            format!("re-run {}", gate.rerun()),
+        ),
+    };
+    let mut out = Row::not_measured(reason, next);
+    out.secs = row.secs;
+    out.log = row.log;
+    out
+}
+
+/// What a record with no next step says to do (the kit's own default, kept in words here: the tool does not depend on the kit).
+const DEFAULT_NEXT: &str = "make the test's precondition true (its reason is above) and run the test again";
 
 /// How a run is bounded.
 pub struct RunOpts<'a> {
@@ -989,6 +1029,12 @@ impl RealExec {
         if let Some(queue) = self.queue_file(gate) {
             call = call.env(paddock_throttle::status::STATUS_FILE_VAR, queue.to_string_lossy().to_string());
         }
+        // A row that runs nextest tells its tests where to record that they could not measure (`paddock_env::not_measured`); the gate
+        // reads the file when the run ends ([`decide_with`]). The file is the run's own: an earlier run's is cleared first.
+        if let Some(file) = self.not_measured_file(gate) {
+            let _ = std::fs::remove_file(&file);
+            call = call.env(paddock_env::not_measured::VAR, file.to_string_lossy().to_string());
+        }
         // A cargo gate that names its build folder as configuration never also gets it as a variable (the variable would win over
         // the configuration and sccache hashes it), and compiles through the local sccache when there is one.
         let hands_folder = gate.env.iter().any(|(k, _)| k == crate::ci_run::GATE_TARGET_DIR);
@@ -1103,6 +1149,13 @@ impl Exec for RealExec {
 
     fn throttle_unavailable(&self) -> Option<String> {
         self.heavy_command().err()
+    }
+
+    fn not_measured_file(&self, gate: &Gate) -> Option<PathBuf> {
+        gate.reads_not_measured.then(|| {
+            self.logs
+                .join(format!("{}.{}", log_name(&gate.id), paddock_env::not_measured::FILE_NAME))
+        })
     }
 
     fn load(&self) -> Option<f64> {
@@ -1806,6 +1859,7 @@ mod tests {
             build_dir: None,
             ci_env: false,
             children_queue: false,
+            reads_not_measured: false,
         })
     }
 
@@ -1887,6 +1941,7 @@ exit $rc
                 build_dir: None,
                 ci_env: false,
                 children_queue: false,
+                reads_not_measured: false,
             }
         }
 
@@ -2070,6 +2125,102 @@ exit $rc
                 &test_subject(),
             );
             assert!(plain.failed_tests.is_empty() && plain.first_panic.is_none());
+        }
+
+        /// The row's command, as a test that recorded itself would leave the run's file: one line of the declared format
+        /// ([`paddock_env::not_measured::Record::line`], written by `paddock_testkit::not_measured`), appended to the variable's file.
+        fn records(test: &str) -> String {
+            let line = paddock_env::not_measured::Record {
+                test: test.into(),
+                package: "debrief-chromium-driver".into(),
+                reason: "no pinned test browser".into(),
+                next: "install the pin".into(),
+            }
+            .line();
+            format!(
+                "printf '%s\\n' '{}' >> \"${}\"; exit 0",
+                line.replace('\'', "'\\''"),
+                paddock_env::not_measured::VAR
+            )
+        }
+
+        fn tests_row(id: &str, command: &str) -> Gate {
+            Gate {
+                heavy: false,
+                reads_not_measured: true,
+                ..gate(id, command)
+            }
+        }
+
+        /// ER-33, build decision 255: nextest has no "not measured" state, so a test that returned early passed. A row whose test recorded
+        /// itself through `paddock_testkit::not_measured` is `not measured: <n> tests (<names>)`, never passed, and its next step is the test's.
+        #[test]
+        fn a_tests_row_with_a_test_that_recorded_not_measured_is_not_measured_and_never_passed() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("lock"));
+            let row = decide(
+                &tests_row("tests crates", &records("it::real_browser::opens")),
+                &ex,
+                &test_subject(),
+            );
+            assert_eq!(row.kind(), Kind::NotMeasured, "{}", row.reason());
+            assert_eq!(
+                row.reason(),
+                "not measured: 1 tests (debrief-chromium-driver it::real_browser::opens)"
+            );
+            assert!(row.next.contains("install the pin"), "{}", row.next);
+            assert!(!row.is_fresh_pass(), "a not-measured row is never stored for reuse");
+        }
+
+        /// The positive control: a row whose tests all measured stays passed, and a gate that did not ask is not judged by the file.
+        #[test]
+        fn a_tests_row_whose_tests_all_measured_stays_passed() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("lock"));
+            let row = decide(&tests_row("tests crates", "exit 0"), &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
+            let other = Gate {
+                heavy: false,
+                ..gate("clippy crates", "test -z \"${PADDOCK_NOT_MEASURED_FILE:-}\"")
+            };
+            assert_eq!(
+                decide(&other, &ex, &test_subject()).kind(),
+                Kind::Passed,
+                "a row that did not ask gets no file"
+            );
+        }
+
+        /// A stale file from an earlier run never speaks for this one: the row clears it before the run.
+        #[test]
+        fn a_stale_not_measured_file_from_an_earlier_run_is_not_read() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("lock"));
+            let g = tests_row("tests crates", "exit 0");
+            let stale = ex.not_measured_file(&g).expect("a tests row has a file");
+            std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+            std::fs::write(&stale, "{\"test\":\"old\",\"reason\":\"x\"}\n").unwrap();
+            assert_eq!(decide(&g, &ex, &test_subject()).kind(), Kind::Passed);
+        }
+
+        /// A file that exists and cannot be read says nothing about the run: not measured, never a pass (ER-33).
+        #[test]
+        fn an_unreadable_not_measured_file_is_not_measured() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("lock"));
+            let cmd = format!("rm -f \"${v}\"; mkdir \"${v}\"", v = paddock_env::not_measured::VAR);
+            let row = decide(&tests_row("tests crates", &cmd), &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::NotMeasured, "{}", row.reason());
+            assert!(row.reason().contains("cannot be read"), "{}", row.reason());
+        }
+
+        /// A test that failed is a failure whatever else was recorded: the finding is never hidden behind "not measured".
+        #[test]
+        fn a_failed_tests_row_stays_failed_when_a_test_also_recorded_not_measured() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("lock"));
+            let cmd = format!("{}; exit 100", records("a::b").replace("; exit 0", ""));
+            let row = decide(&tests_row("tests crates", &cmd), &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::Failed, "{}", row.reason());
         }
 
         /// A row naming many workspaces has an id longer than a file name may be (255 bytes): the log still gets written under a short

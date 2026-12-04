@@ -635,3 +635,14 @@ machines names the boot and the pid namespace, or it is judged by age only. C187
 `create_new(true)` on a name ending `.lock` or `.take`; a removal in the branch of an `if` that tests an age and no process is accepted (user, 2026-12-02, in chat, decision 217); a judgement made in another function is its documented blind spot. *Why:* eleven
 reproduced losses with one shape (docs/lessons.md, "State that only its owner's clean exit removes"): a sweep or a takeover removed what a
 live process still used, because the owner looked gone.
+
+## A test that could not measure says so (build decision 255, 2026-12-04)
+NEW-not-measured. **A test that cannot look (no browser, no service, no library folder) calls `paddock_testkit::not_measured!(reason, next_step)`; it never prints and returns**
+(user, 2026-12-04; ER-33, ER-21, ER-22). nextest has no "not measured" state, so an early return passes. The call prints the line and appends one record (test, package, reason,
+next step) to the file the gate names in `PADDOCK_NOT_MEASURED_FILE` (the one format and reader are `paddock_env::not_measured`, after the `THROTTLE_STATUS_FILE` channel); with the
+variable unset it only prints. The push gate's and member gate's host-test rows (`tests <ws>`, `overlap-tests <ws>`) set the variable, read the file when nextest ends and report
+the row `not measured: <n> tests (<names>)`, never passed, and no pass is stored for the row (the row reuse) or for the package of a recorded test (`ci test-cache run`). A file that exists and
+cannot be read is `not measured` too; a failed test stays failed. C188 (report-only, review 2026-12-18) flags a `NOT MEASURED` print in Rust test code that does not go through the kit.
+*Why:* the store-worker test fell to its early return under nextest after `./dev debrief test-setup` and nobody noticed; only its run time, 0.03 s instead of 1.4 s, gave it away.
+Status: in force for the rows named; CI's own nextest steps do not read the file yet (docs/lessons.md, "A test that could not measure").
+
