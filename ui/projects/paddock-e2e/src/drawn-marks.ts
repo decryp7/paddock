@@ -189,14 +189,18 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
   // never a mark: a mark that faint fails as soon as it is anything else, and a band behind the bars must not be read as one.
   const isSurface = (c: Rgb): boolean => same(c, surface) || drawnContrast(c, surface) < BACKDROP;
 
-  // The baseline: in the lower half, the row with the most drawn pixels (the x axis line, or the row every bar stands on); axis labels
-  // under it are never walked into, as every bar is walked up from it.
+  // The baseline: in the lower half, the row with the longest unbroken drawn run (the x axis line, or the row every bar stands on), not
+  // the row with the most drawn pixels (a lane of event markers under the plot has more); axis labels under it are never walked into,
+  // as every bar is walked up from it.
   let baseline: number | undefined;
   let most = 0;
   for (let y = y1 - 1; y >= y0 + Math.floor((y1 - y0) / 2); y -= 1) {
-    let n = 0;
-    for (let x = x0; x < x1; x += 1) if (!isSurface(at(x, y))) n += 1;
-    if (n > most) [most, baseline] = [n, y];
+    let [run, longest] = [0, 0];
+    for (let x = x0; x < x1; x += 1) {
+      run = isSurface(at(x, y)) ? 0 : run + 1;
+      longest = Math.max(longest, run);
+    }
+    if (longest > most) [most, baseline] = [longest, y];
   }
   if (baseline === undefined || most < 2) return { bars: 0, problems: [] };
   // The plot's x range: the longest drawn run on the baseline row (the axis line, or the bars' feet), so an axis label that ends on
@@ -251,7 +255,9 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
       for (let y = top; y < Math.min(top + EDGE_ROWS, baseline + 1); y += 1) best = Math.max(best, drawnContrast(at(x, y), surface));
       edge.push(best);
     }
-    const median = [...edge].sort((a, b) => a - b)[Math.floor(edge.length / 2)] ?? 0;
+    // A bar's outermost columns are partly covered (its sides are on fractional pixels): from 3 px wide on they are left out.
+    const inner = edge.length >= 3 ? edge.slice(1, -1) : edge;
+    const median = [...inner].sort((a, b) => a - b)[Math.floor(inner.length / 2)] ?? 0;
     if (median < minMark) problems.push(`bar at x ${bar.from}-${bar.to}: its top edge is ${median.toFixed(2)}:1 against the surface ${hex(surface)} (needs ${minMark})`);
 
     // Touching segments, in every column of the bar that is drawn at its full top edge (an antialiased side column blends the
@@ -358,6 +364,8 @@ export interface ChartFilter {
   include?: RegExp;
   /** Leave out the charts whose accessible name matches (with a reason in the caller's comment). */
   exclude?: RegExp;
+  /** Pixels under the plot to leave out (a lane of event markers under it, which would otherwise read as the baseline). */
+  insetBottom?: number;
 }
 
 /** The problems of every drawn chart under `selector` on the page, each line prefixed with the chart's accessible name or index. */
@@ -373,7 +381,8 @@ export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: D
     const name = (await host.getAttribute('label')) ?? (await host.getAttribute('aria-label')) ?? `chart ${i}`;
     if ((o.include && !o.include.test(name)) || o.exclude?.test(name)) continue;
     const px = await chartPixels(page, surface);
-    const r = drawnMarkProblems(px, o);
+    const box = o.insetBottom ? { x: 0, y: 0, w: px.width, h: Math.max(0, px.height - o.insetBottom) } : o.box;
+    const r = drawnMarkProblems(px, { ...o, box });
     // The evidence, when asked for: the pixels measured, as PNG files in DRAWN_MARKS_OUT.
     const dir = process.env['DRAWN_MARKS_OUT'];
     if (dir) await surface.screenshot({ path: `${dir}/${name.replace(/[^\w-]+/g, '_').slice(0, 60)}-${i}-${Date.now()}.png`, animations: 'disabled' });
