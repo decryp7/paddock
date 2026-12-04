@@ -4953,7 +4953,7 @@ machines; the rule covers a folder a person shares by mount or network.
   The test `a_request_inside_its_gap_is_not_remembered_by_a_running_read` uses a one-hour gap, so no clock or sleep is involved.
 - **Why the logs showed it.** Both reads and the "asked again" line were logged; only the missing reason (which request set `again`) needed the code.
 - **Class: two rules on one guard (a rate limit and a never-lose-a-request rule) whose order decides the result; the order was never tested for the pair.** One earlier instance: Dyno ADR 0034 item 12.
-- **Rule.** A guard with a rate limit judges the limit before it remembers a request.
+- **Rule.** Rule 107: a guard of several rules is one pure decision, tested over every combination (here the rate limit and the remembered request).
 
 ## A guard of several rules is one pure decision, tested over every combination (ADR NEW-guard-order, user decision 233, 2026-12-03, ER-11, ER-21, ER-44)
 
