@@ -3,7 +3,7 @@
 //! read, a tree with no register, the registry and CI wiring that make the check unskippable (ER-33), and this working tree. Rust only:
 //! there is no JavaScript twin.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{LIVE_STALL, repo_root};
+use super::check::{LIVE_STALL, repo_root, split_base_findings};
 use paddock_dev::check::config::Config;
 use paddock_dev::check::finding::Severity;
 use paddock_dev::check::tree::Tree;
@@ -232,9 +232,10 @@ fn c183_without_git_says_it_could_not_measure() {
     let d = tempfile::tempdir().unwrap();
     put(d.path(), "CODEOWNERS", OWNERS);
     let r = run_checks(&options(d.path()), &registry()).unwrap();
+    let (base, _own) = split_base_findings(&r);
+    // The wording the user reads: the moves were not measured, and why.
     assert!(
-        r.findings
-            .iter()
+        base.iter()
             .any(|f| f.message.contains("not measured") && f.message.contains("not a git work tree")),
         "{:?}",
         r.findings
@@ -267,10 +268,11 @@ fn live_c183_the_real_tree_runs_and_blocks_nothing() {
         }
     });
     assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    // The findings about the base (the moves could not be read on a shallow checkout) are told by their typed marker; the check's own
+    // finding at its register is a register that matches no file.
+    let (_base, own) = split_base_findings(&r);
     assert!(
-        r.findings
-            .iter()
-            .all(|f| f.file != SELF_FILE || !f.message.contains("matches no tracked file")),
+        own.iter().all(|f| f.file != SELF_FILE),
         "a declared register matches no file: {:?}",
         r.findings
     );
