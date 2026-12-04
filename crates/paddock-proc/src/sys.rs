@@ -682,7 +682,25 @@ pub(crate) fn listing_clock() -> crate::StartTime {
 pub fn start_time(pid: u32) -> Option<crate::StartTime> {
     // SAFETY: sysconf takes an integer and has no preconditions.
     let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    crate::identity::start_time_in(std::path::Path::new("/proc"), pid, boot_salt(), hz)
+    start_time_in(std::path::Path::new("/proc"), pid, boot_salt(), hz)
+}
+
+/// The start value of `pid` read from `<proc_root>/<pid>/stat` (`/proc` on Linux; a folder of fixtures in tests), under
+/// `salt` ([`crate::identity::boot_salt_of`]) at `hz` ticks a second: the start tick of the stat line and nothing else. The
+/// folder's `stat` (with `btime`) and the wall clock are never read, because they move when the clock is stepped (proc(5): `btime`
+/// is the boot time in seconds since the Epoch). `None` when there is no such process or the line does not parse. The file read
+/// lives here, in the per-OS layer, and not in `identity.rs`: Pitwall's audit of the elevated registration reads that file and
+/// bans `fs::` in it (`the_elevated_registration_touches_no_folder_the_user_controls`); the parsing stays pure there.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn start_time_in(
+    proc_root: &std::path::Path,
+    pid: u32,
+    salt: u64,
+    hz: u64,
+) -> Option<crate::StartTime> {
+    let stat = std::fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
+    crate::identity::boot_start_micros(salt, crate::identity::parse_stat_start(&stat)?, hz)
+        .map(crate::StartTime::from_micros)
 }
 
 /// The start time of a process that started `ticks` clock ticks after boot (field 22 of `/proc/<pid>/stat`, proc(5)).
