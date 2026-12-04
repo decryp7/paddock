@@ -268,15 +268,18 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   pd-chart reads the drawn bars after each draw and keeps the border only where the narrowest bar keeps 3 device pixels of fill inside it
   (`stackGapPatch`, `STACK_GAP_MIN_FILL_DEVICE_PX`); those thin bars keep their segments apart by colour, measured in every vision. A
   series whose segments can be 1 or 2 px tall (Pitcrew's failed jobs) gets a minimum drawn height (`barMinHeight` 4: 3 px of fill inside
-  the gap), so it never shrinks to a colour fleck. A hollow outcome (Unknown) keeps its own outline.
-- **Outcomes** (`outcomeItemStyle`): Succeeded the neutral bar; Failed the danger colour hatched with surface-coloured diagonal stripes;
+  the gap), so it never shrinks to a colour fleck. A series that draws its own edge (Failed, Unknown) keeps it and is drawn under the
+  other segments (`STACK_EDGED_Z`): their gap borders, drawn later, cover its joins.
+- **Outcomes** (`outcomeItemStyle`): Succeeded the neutral bar; Failed the danger colour hatched with surface-coloured diagonal stripes
+  and edged in the danger colour (without the edge the stripes broke its top edge to 1.1 to 2.8:1 at a device pixel ratio of 2);
   Cancelled a second neutral (1.3:1 from Succeeded) with sparse surface-coloured dots (`CANCELLED_DECAL`), so grey shade is never the
   only cue (decision 269); Unknown hollow inside a 2 px outline. The legend and the tooltip name each one.
 - **Reference lines**: a target or threshold a reader judges a series against is a dashed 1 px line with its label at the right end
   ("90", "limit 90%"), in the subtle text colour; Dyno's stability score has one at 90.
 - **The drawn check** (`drawnChartProblems` in `@decryp7/paddock-e2e`, rule NEW-drawn-check-uses-layout): each app's chart spec reads every
   bar's rectangle from ECharts' layout (`getItemLayout` through the instance on `.pd-surface`, per series and grid, times the device pixel
-  ratio) and samples the pixels it names: each bar's top edge reaches 3:1 (4.5:1 in a high contrast theme) against what it is drawn on, and
+  ratio) and samples the pixels it names: each bar's top edge reaches 3:1 (4.5:1 in a high contrast theme) against what it is drawn on in
+  at least 80% of its columns (a hatch reaching the top fails), and
   each join shows the gap. Every bar is judged alone and counted against the data; a chart with none measured fails. It runs at device
   pixel ratios 1 and 2, and each app keeps a control that must fail (a stack with no gap, a 1.25:1 bar and a 2:1 bar through its own
   token table).
