@@ -2039,7 +2039,7 @@ mod tests {
         use paddock_proc::StartTime;
         let dir = tempfile::tempdir().unwrap();
         let running = |_: ProcessId| Presence::Running;
-        let other = ProcessId::new(4242, StartTime::from_micros(7));
+        let other = ProcessId::new(4242, StartTime::from_identity_bits(7));
         let first = Locks {
             dir: dir.path().into(),
             me: other,
@@ -2073,7 +2073,7 @@ mod tests {
             let r = run_with(&a, env, &mut FakeClock::default(), &mut log);
             (r, String::from_utf8(log).unwrap())
         };
-        let mine = ProcessId::new(5, StartTime::from_micros(9));
+        let mine = ProcessId::new(5, StartTime::from_identity_bits(9));
         let (r, log) = go_with(Some(Locks {
             dir: dir.path().into(),
             me: mine,
@@ -2109,7 +2109,7 @@ mod tests {
         let running = |_: ProcessId| Presence::Running;
         let first = Locks {
             dir: dir.path().into(),
-            me: ProcessId::new(4242, StartTime::from_micros(7)),
+            me: ProcessId::new(4242, StartTime::from_identity_bits(7)),
             presence: &running,
         };
         let _held = acquire(&first, &format!("file:{} line:ready", absolute(Path::new("/l")))).unwrap();
@@ -2134,7 +2134,7 @@ mod tests {
                 look: &|_| Presence::Running,
                 locks: Some(Locks {
                     dir: dir.path().into(),
-                    me: ProcessId::new(5, StartTime::from_micros(9)),
+                    me: ProcessId::new(5, StartTime::from_identity_bits(9)),
                     presence: &running,
                 }),
                 health: None,

@@ -317,7 +317,7 @@ mod tests {
             pid,
             parent: Some(parent),
             rss: 0,
-            started: Some(StartTime::from_micros(started)),
+            started: Some(StartTime::from_identity_bits(started)),
             is_thread: false,
         };
         let table = table_from([entry(10, 1, 100), entry(20, 10, 50), entry(30, 10, 200)]);
