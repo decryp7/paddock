@@ -198,6 +198,24 @@ for (const dpr of [1, 2])
     assert.deepEqual(hatched(true).problems, []);
   });
 
+for (const dpr of [1, 2])
+  test(`rounded top corners are left out of the top edge, never a reason to fail or to pass (ratio ${dpr})`, () => {
+    const rounded = (c: Rgb) => {
+      const fx = chart([{ x: 5, y: 10, w: 12, h: 30, c }], { dpr });
+      const d = fx.px.data as number[];
+      // Corners of radius 4 cut from the top: the surface shows through in the first rows near each side.
+      for (let y = 10 * dpr; y < 14 * dpr; y += 1)
+        for (let x = 5 * dpr; x < 17 * dpr; x += 1) {
+          const [dx, dy] = [Math.min(x - 5 * dpr, 17 * dpr - 1 - x), y - 10 * dpr];
+          if (dx < 4 * dpr && (4 * dpr - dx) ** 2 + (4 * dpr - dy) ** 2 > (4 * dpr) ** 2) [d[(y * fx.px.width + x) * 4], d[(y * fx.px.width + x) * 4 + 1], d[(y * fx.px.width + x) * 4 + 2]] = WHITE;
+        }
+      fx.layout.bars[0]!.radius = 4;
+      return check(fx);
+    };
+    assert.deepEqual(rounded(GOOD).problems, []);
+    assert.match(rounded(MID).problems.join('\n'), /top edge is 2\.\d\d:1/);
+  });
+
 test('a count that differs from the data, or nothing measured, fails', () => {
   assert.match(check(chart([{ x: 5, y: 10, w: 8, h: 29, c: GOOD }], { expected: 2 })).problems.join('\n'), /1 bars measured, the data holds 2/);
   assert.match(check(chart([], { expected: 0 })).problems.join('\n'), /no bar was measured/);

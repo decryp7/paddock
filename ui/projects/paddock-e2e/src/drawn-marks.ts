@@ -8,7 +8,7 @@ import type { Locator, Page } from '@playwright/test';
  * says exactly which pixels to sample:
  *
  * - **Bar tops**: the top segment of every bar (a bar alone, or the last segment of a stack) is sampled on its first full row inside
- *   its border (or on its own drawn edge), across its inner columns; at least 80% of the columns (`EDGE_PERCENTILE`) reach `minMark`
+ *   its border (or on its own drawn edge), across its inner columns less its rounded corners; at least 80% of the columns (`EDGE_PERCENTILE`) reach `minMark`
  *   against what it is drawn on, sampled just above it (3:1, WCAG 1.4.11; 4.5:1 in a high contrast theme). Each bar is judged on its
  *   own, never as a median across bars.
  * - **Joins**: where two segments of one stack touch, the rows of the join show the gap (user decisions 267 and 269): a row closer to
@@ -42,6 +42,8 @@ export interface LaidBar {
   border: number;
   /** The width of its border in CSS pixels when the border is its own drawn edge (Failed's danger edge, Unknown's outline), else 0. */
   edge?: number;
+  /** The radius of its top corners in CSS pixels (a stack's top segment is rounded): those columns are left out of its top edge. */
+  radius?: number;
 }
 
 /** A chart's laid-out bars and how many bars its data holds. */
@@ -202,14 +204,15 @@ export function parseColour(c: string): Rgb | null {
 }
 
 /** The geometry of one bar in device pixels: its inner columns and rows (inside its border). */
-function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; bottom: number } {
+function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; bottom: number; band: number } {
   const half = Math.max(b.border, b.edge ?? 0) / 2;
   return {
     x0: Math.ceil((b.x + half) * dpr),
     x1: Math.floor((b.x + b.width - half) * dpr) - 1,
-    // A drawn edge is the bar's top: its band starts half its width above the laid-out top. A gap is not: the top is inside it.
-    top: b.edge ? Math.floor((b.y - b.edge / 2) * dpr) : Math.ceil((b.y + half) * dpr),
+    top: Math.ceil((b.y + half) * dpr),
     bottom: Math.floor((b.y + b.height - half) * dpr) - 1,
+    // The first row the bar's outline can reach: a border or an outline drawn over it (Debrief's quiet levels) straddles its top.
+    band: Math.floor((b.y - Math.max(half, 0.5)) * dpr),
   };
 }
 
@@ -275,16 +278,22 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     const top = segs[segs.length - 1]!;
     const g = inner(top, dpr);
     const ground = behind(g.x0, g.x1, Math.floor(top.y * dpr));
-    // The top edge: the first whole row inside the bar (a drawn edge's band can straddle two rows, so it takes the better of those two
-    // per column). Each column must reach the mark contrast: the check takes the column at the 20th percentile, so a hatch whose
-    // stripes reach the top (40% of the columns) fails, while a marker crossing a few columns does not decide it.
+    // The top edge: per column the best of the rows from the outline band at the laid-out top down to the first whole row inside the
+    // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
+    // contrast: the check takes the column at the 20th percentile, so a hatch whose stripes reach the top (40% of the columns) fails,
+    // while a marker crossing a few columns does not decide it.
     if (g.x1 < g.x0 || g.bottom < g.top) problems.push(`${layout.name}: ${label(top)} is too small to draw any fill inside its border (${top.width.toFixed(1)} x ${top.height.toFixed(1)} px)`);
     else {
+      // Rounded top corners are left out: their columns curve away from the top row. A bar narrower than its corners keeps its middle.
+      const cut = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       const cols: number[] = [];
-      for (let x = g.x0; x <= g.x1; x += 1) {
-        const a = at(x, g.top);
-        const b2 = top.edge && g.top + 1 <= g.bottom ? at(x, g.top + 1) : null;
-        cols.push(Math.max(a ? drawnContrast(a, ground) : 0, b2 ? drawnContrast(b2, ground) : 0));
+      for (let x = Math.ceil(g.x0 + cut); x <= Math.floor(g.x1 - cut); x += 1) {
+        let best = 0;
+        for (let y = g.band; y <= g.top; y += 1) {
+          const c = at(x, y);
+          if (c) best = Math.max(best, drawnContrast(c, ground));
+        }
+        cols.push(best);
       }
       const m = percentile(cols, EDGE_PERCENTILE);
       if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
@@ -369,7 +378,9 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         const [border, edge] = s.get('pdStackGap') ? [stroke, 0] : [0, stroke];
         const [y, height] = l.height < 0 ? [l.y + l.height, -l.height] : [l.y, l.height];
         const [x, width] = l.width < 0 ? [l.x + l.width, -l.width] : [l.x, l.width];
-        bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge });
+        const corners = data.getItemModel(k).get(['itemStyle', 'borderRadius']);
+        const radius = Array.isArray(corners) ? Math.max(Number(corners[0]) || 0, Number(corners[1]) || 0) : Number(corners) || 0;
+        bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge, radius });
       }
     });
     return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal };
