@@ -66,11 +66,20 @@ describe('sumJobDays', () => {
   });
 });
 
+describe('stack separators (user decision 267)', () => {
+  it('the jobs chart draws a 1 px gap in the card colour at every join', () => {
+    const o = jobsPerDayOption([day(0, { success: 2, failure: 1 })], t, false) as Opt;
+    const sep = o['series'].find((s: Opt) => s.type === 'custom');
+    expect(sep.data).toEqual([[0, 2, 2, 1]]);
+    expect(sep.renderItem(null, { value: (i: number) => [0, 2, 2, 1][i], coord: () => [10, 20.5], size: ([dx = 0, dy = 0]: number[]) => [dx * 8, dy * 10] }).style.fill).toBe(t.surface);
+  });
+});
+
 describe('jobsPerDayOption', () => {
   it('stacks only the outcomes that occur and rounds the top bar', () => {
     const days = [day(0, { success: 2, failure: 1 }), day(1, { success: 1 })];
     const o = jobsPerDayOption(days, t, false) as Opt;
-    expect(o['series'].map((s: Opt) => s.name)).toEqual(['Succeeded', 'Failed']);
+    expect(o['series'].filter((s: Opt) => s.type === 'bar').map((s: Opt) => s.name)).toEqual(['Succeeded', 'Failed']);
     expect(o['series'][0].itemStyle.color).toBe(t.neutralBar);
     expect(o['series'][1].itemStyle.color).toBe(t.danger);
     expect(o['series'][1].data[0].itemStyle).toEqual({ borderRadius: [4, 4, 0, 0] });
@@ -220,7 +229,7 @@ const gap = (a: string, b: string): number => (Math.max(lum(a), lum(b)) + 0.05) 
 describe('outcome series never take a palette slot, and never a green next to a red', () => {
   it('hatches Failed, keeps Succeeded the plain neutral bar, gives Cancelled the second neutral and Unknown a hollow outline', () => {
     const o = jobsPerDayOption([day(1, { success: 5, failure: 2, cancelled: 1, unknown: 1 })], t, false) as Opt;
-    const byName = new Map<string, Opt>(o.series.map((x: Opt) => [x.name, x.itemStyle]));
+    const byName = new Map<string, Opt>(o.series.filter((x: Opt) => x.type === 'bar').map((x: Opt) => [x.name, x.itemStyle]));
     expect([...byName.keys()]).toEqual(['Succeeded', 'Failed', 'Cancelled', 'Outcome unknown']);
     expect(byName.get('Failed').color).toBe(t.danger);
     expect(byName.get('Failed').decal).toBeDefined();

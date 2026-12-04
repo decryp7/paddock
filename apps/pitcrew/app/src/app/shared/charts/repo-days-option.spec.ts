@@ -13,14 +13,15 @@ describe('repoDaysOption', () => {
     ) as { series: { data: unknown[]; itemStyle: { color: string; decal?: object } }[]; xAxis: { show: boolean } };
     // A zero is empty data, never a bar of height 0 (the outline would draw it as a line).
     const value = (v: unknown) => (typeof v === 'object' && v !== null ? (v as { value: number | null }).value : v);
-    expect(o.series.map((s) => s.data.map(value))).toEqual([
+    expect(o.series.slice(0, 2).map((s) => s.data.map(value))).toEqual([
       [4, null],
       [1, 3],
     ]);
-    expect(o.series.map((s) => s.itemStyle.color)).toEqual(['#868f9d', '#a00']);
+    const bars = o.series.slice(0, 2);
+    expect(bars.map((s) => s.itemStyle.color)).toEqual(['#868f9d', '#a00']);
     // A failure is a status: the danger token hatched, never a palette slot.
     expect(o.series[1]!.itemStyle.decal).toBeDefined();
-    for (const x of o.series) expect(t.series).not.toContain(x.itemStyle.color);
+    for (const x of bars) expect(t.series).not.toContain(x.itemStyle.color);
     expect(o.xAxis.show).toBe(false);
   });
 
@@ -42,7 +43,7 @@ describe('repoDaysOption', () => {
     ) as { series: { data: (number | null | { value: number | null; itemStyle: object })[] }[] };
     const corners = (v: unknown) => (typeof v === 'object' && v !== null ? (v as { itemStyle: { borderRadius?: unknown } }).itemStyle.borderRadius : undefined);
     // Day 1: the failures are on top; day 2 has none, so the successes are.
-    expect(o.series.map((s) => s.data.map(corners))).toEqual([
+    expect(o.series.slice(0, 2).map((s) => s.data.map(corners))).toEqual([
       [undefined, [4, 4, 0, 0]],
       [[4, 4, 0, 0], undefined],
     ]);
