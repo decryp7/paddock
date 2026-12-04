@@ -18,8 +18,9 @@ describe('outcomeItemStyle', () => {
     expect(failed.decal).toMatchObject(FAILED_DECAL);
     // The stripes reach the bar's edges: an edge in the danger colour keeps the silhouette whole (the top edge of a hatched bar
     // measured 2.3 to 2.8:1 drawn at a device pixel ratio of 1, as Debrief's Other did before its own edge).
-    // No edge of its own: in a stack every segment carries the gap, a 1 px border in the surface colour (stackGap, decision 269).
-    expect(failed.borderColor).toBeUndefined();
+    // An edge in its own colour: drawn at a device pixel ratio of 2 without it, the stripes broke the top edge to 1.1 to 2.8:1. In a
+    // stack it is drawn under the other segments, whose gap borders cover its joins (withStackGap).
+    expect([failed.borderColor, failed.borderWidth]).toEqual([colours.danger, 1]);
   });
 
   it('draws the hatch of Failed in the surface colour: the stripes are as far from the danger fill as the fill is from the surface (3:1)', () => {

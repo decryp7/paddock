@@ -178,6 +178,26 @@ test('greyAt: the control colours sit at the ratio asked, on light and dark grou
     for (const ratio of [1.25, 2]) assert.ok(Math.abs(drawnContrast(greyAt(ratio, ground), ground) - ratio) < 0.05, `${ground} ${ratio}`);
 });
 
+for (const dpr of [1, 2])
+  test(`a hatched bar: stripes in the surface colour break its top edge, its own edge makes it whole (ratio ${dpr})`, () => {
+    const hatched = (edge: boolean) => {
+      const fx = chart([{ x: 5, y: 10, w: 20, h: 30, c: RED }], { dpr });
+      const d = fx.px.data as number[];
+      // Diagonal stripes 2 in 5 pixels in the surface colour, all over the bar; an edge repaints its outermost row in the fill.
+      for (let y = 10 * dpr; y < 40 * dpr; y += 1)
+        for (let x = 5 * dpr; x < 25 * dpr; x += 1) {
+          const onEdge = edge && (y < 10 * dpr + dpr || x < 5 * dpr + dpr || x >= 25 * dpr - dpr);
+          if (!onEdge && (x + y) % 5 < 2) [d[(y * fx.px.width + x) * 4], d[(y * fx.px.width + x) * 4 + 1], d[(y * fx.px.width + x) * 4 + 2]] = WHITE;
+        }
+      // The layout puts a 1 px edge on the bar centred on its outline, as ECharts strokes it: the drawn edge here covers its inner half
+      // at ratio 1 too (a whole pixel), which is what pixel snapping draws.
+      if (edge) fx.layout.bars[0]!.edge = 1;
+      return check(fx);
+    };
+    assert.match(hatched(false).problems.join('\n'), /top edge is/);
+    assert.deepEqual(hatched(true).problems, []);
+  });
+
 test('a count that differs from the data, or nothing measured, fails', () => {
   assert.match(check(chart([{ x: 5, y: 10, w: 8, h: 29, c: GOOD }], { expected: 2 })).problems.join('\n'), /1 bars measured, the data holds 2/);
   assert.match(check(chart([], { expected: 0 })).problems.join('\n'), /no bar was measured/);

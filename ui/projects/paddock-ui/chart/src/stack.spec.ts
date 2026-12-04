@@ -1,4 +1,4 @@
-import { PD_BAR_RADIUS, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackGapPatch, stackTops, withStackGap, type StackGapChart } from './stack';
+import { PD_BAR_RADIUS, STACK_EDGED_Z, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackGapPatch, stackTops, withStackGap, type StackGapChart } from './stack';
 
 describe('stack corners', () => {
   it('finds the top segment of each stack, skipping empty series', () => {
@@ -41,7 +41,8 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       '#fff',
     ) as Record<string, unknown>[];
     expect(stacked).toEqual({ type: 'bar', stack: 's', pdStackGap: true, itemStyle: { color: '#123', borderColor: '#fff', borderWidth: 1 } });
-    expect(hollow!['itemStyle']).toEqual({ color: '#fff', borderColor: '#888', borderWidth: 2 });
+    // A series with its own edge keeps it and goes under the others, whose gap borders cover its joins.
+    expect(hollow).toEqual({ type: 'bar', stack: 's', z: STACK_EDGED_Z, itemStyle: { color: '#fff', borderColor: '#888', borderWidth: 2 } });
     expect(alone).toEqual({ type: 'bar', itemStyle: { color: '#123' } });
     expect(line).toEqual({ type: 'line', stack: 's' });
   });
