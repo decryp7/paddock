@@ -145,6 +145,9 @@ export function drawnDeltaE(x: Rgb, y: Rgb): number {
 
 const hex = ([r, g, b]: Rgb): string => `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
 
+/** Two runs closer than this (CIEDE2000) are shades of one mark (its edge drawn over its antialiased fill), never two marks. */
+const SAME_MARK_DELTA_E = 5;
+
 /** The rows a bar's top edge is read from: a partly covered row, a 1 px edge or border, then the mark itself. */
 const EDGE_ROWS = 3;
 
@@ -247,7 +250,8 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
       const segments = runs.map((r, i) => ({ ...r, i })).filter((r) => r.len >= minRun && !isSurface(r.colour));
       for (let k = 1; k < segments.length; k += 1) {
         const [a, b] = [segments[k - 1]!, segments[k]!];
-        if (same(a.colour, b.colour)) continue; // one mark crossed by a thin line (a gridline, a stroke), not two marks
+        if (same(a.colour, b.colour) || drawnDeltaE(a.colour, b.colour) < SAME_MARK_DELTA_E) continue; // one mark: a thin line crossed it, or its own edge
+
         const between = runs.slice(a.i + 1, b.i);
         if (between.some((r) => isSurface(r.colour))) continue; // a hatch or a gap: not a join
         if (hatched(a.i) || hatched(b.i)) continue; // a hatched segment is told apart by its pattern
@@ -328,8 +332,16 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeo
   );
 }
 
+/** Which charts `drawnChartProblems` measures: bar charts with vertical bars (lines, areas, heatmaps and horizontal bars are not). */
+export interface ChartFilter {
+  /** Measure only the charts whose accessible name (or `chart <index>`) matches. */
+  include?: RegExp;
+  /** Leave out the charts whose accessible name matches (with a reason in the caller's comment). */
+  exclude?: RegExp;
+}
+
 /** The problems of every drawn chart under `selector` on the page, each line prefixed with the chart's accessible name or index. */
-export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: DrawnMarkOptions = {}): Promise<DrawnMarkReport> {
+export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: DrawnMarkOptions & ChartFilter = {}): Promise<DrawnMarkReport> {
   const hosts = page.locator(selector);
   const out: DrawnMarkReport = { bars: 0, problems: [] };
   for (let i = 0; i < (await hosts.count()); i += 1) {
@@ -339,6 +351,7 @@ export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: D
     if ((await surface.count()) === 0) continue;
     await surface.scrollIntoViewIfNeeded();
     const name = (await host.getAttribute('label')) ?? (await host.getAttribute('aria-label')) ?? `chart ${i}`;
+    if ((o.include && !o.include.test(name)) || o.exclude?.test(name)) continue;
     const px = await chartPixels(page, surface);
     const r = drawnMarkProblems(px, o);
     // The evidence, when asked for: the pixels measured, as PNG files in DRAWN_MARKS_OUT.
