@@ -100,7 +100,7 @@ jobs:
             set -e
             r=$(grep -c 'the first launch was refused' "stress-$1.txt" || true)
             echo "side $1 ($2): unit exit $u, stress exit $s, first launches refused: $r"
-            { echo "### side $1 ($2): unit exit $u, stress exit $s, first launches refused: $r"; grep -E 'stress run iterations|Summary|FAIL' "stress-$1.txt" "unit-$1.txt" | head -80; } >> "$GITHUB_STEP_SUMMARY"
+            { echo "### side $1 ($2): unit exit $u, stress exit $s, first launches refused: $r"; grep -E 'stress run iterations|Summary|FAIL' "stress-$1.txt" "unit-$1.txt"; } >> "$GITHUB_STEP_SUMMARY"
             eval "unit_$1=$u stress_$1=$s refused_$1=$r"
           }
           side A "this branch"
