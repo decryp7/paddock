@@ -75,7 +75,7 @@ describe('jobsPerDayOption', () => {
     expect(o['series'][1].itemStyle.color).toBe(t.danger);
     expect(o['series'][1].data[0].itemStyle).toEqual({ borderRadius: [4, 4, 0, 0] });
     expect(o['series'][0].data[1].itemStyle).toEqual({ borderRadius: [4, 4, 0, 0] });
-    expect(o['series'][0].data[0].itemStyle).toBeUndefined();
+    expect(o['series'][0].data[0].itemStyle, 'square under the failures: no corner on a join').toEqual({ borderRadius: 0 });
     expect(o['dataZoom']).toEqual([]);
     expect(o['grid'].bottom).toBe(8);
   });
@@ -159,6 +159,7 @@ describe('diskOption', () => {
   it('marks cleanups on the first series only', () => {
     const o = diskOption(series, [500, 800], t, 24) as Opt;
     expect(o['series'][0].markLine.data).toEqual([{ xAxis: 500 }, { xAxis: 800 }]);
+    expect(o['series'][0].markLine.lineStyle.color, 'a cleanup line is a mark: the 3:1 neutral').toBe(t.neutralBar);
     expect(o['series'][1].markLine).toBeUndefined();
     expect(o['legend'].show).toBe(true);
     const none = diskOption([series[0]!], [], t, 24) as Opt;
@@ -188,7 +189,10 @@ describe('loadOption', () => {
     expect(o['series'][1].data).toEqual([[0, 500], [1000, 0]]);
     expect(o['series'][0].stack).toBe(o['series'][1].stack);
     expect(o['series'][0].lineStyle.color).toBe(t.series[0]);
-    expect(o['series'][1].lineStyle.color).toBe(t.muted);
+    // The rest of the machine is a 3:1 neutral line (the neutral bar token) over a pale fill: its edge is a mark, its fill a backdrop.
+    expect(o['series'][1].lineStyle.color).toBe(t.neutralBar);
+    expect(o['series'][1].itemStyle.color, 'the legend key and tooltip swatch are the line').toBe(t.neutralBar);
+    expect(o['series'][1].areaStyle.color).toBe(t.muted);
     expect(o['yAxis'].max).toBe(1000);
     expect(o['legend'].show).toBe(true);
   });
