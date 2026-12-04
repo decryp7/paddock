@@ -3167,8 +3167,15 @@ exit $rc
                 process_timeout(own, own, false, true) >= own + WAIT_BACKSTOP,
                 "a row whose child queues for hours must not be ended by the process timeout at its cap"
             );
-            assert_eq!(process_timeout(own, own, false, false), own, "a row that cannot queue is bounded from its start");
-            assert_eq!(process_timeout(own, own, true, false), own + WAIT_BACKSTOP + Duration::from_secs(60));
+            assert_eq!(
+                process_timeout(own, own, false, false),
+                own,
+                "a row that cannot queue is bounded from its start"
+            );
+            assert_eq!(
+                process_timeout(own, own, true, false),
+                own + WAIT_BACKSTOP + Duration::from_secs(60)
+            );
         }
 
         #[test]
