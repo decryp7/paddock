@@ -2154,6 +2154,7 @@ exit $rc
 
         /// ER-33, build decision 255: nextest has no "not measured" state, so a test that returned early passed. A row whose test recorded
         /// itself through `paddock_testkit::not_measured` is `not measured: <n> tests (<names>)`, never passed, and its next step is the test's.
+        /// Call site (rule 106): `decide_with`, the `else if let Some(file) = exec.not_measured_file(gate)` branch; a mutant that drops it goes red here.
         #[test]
         fn a_tests_row_with_a_test_that_recorded_not_measured_is_not_measured_and_never_passed() {
             let d = tempfile::tempdir().unwrap();

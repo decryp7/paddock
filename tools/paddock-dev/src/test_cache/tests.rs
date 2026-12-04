@@ -1845,6 +1845,7 @@ mod run_wiring {
 
     /// ER-33, build decision 255: a package with a test that recorded itself not measured (`paddock_testkit::not_measured`) ran, but a
     /// pass is not what it measured: no pass is stored for it, and the run says so. Another package of the same run is stored as before.
+    /// Call site (rule 106): `cmd::run_with`, the `unmeasured.holds_back` arm before the `put.push`; a mutant that drops it goes red here.
     #[test]
     fn a_package_with_a_recorded_not_measured_test_gets_no_pass_record() {
         let (_d, s) = scratch();

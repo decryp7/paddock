@@ -4437,7 +4437,7 @@ mod member_tests {
     }
 
     /// ER-33, build decision 255: every row that runs nextest (`tests <ws>`, the developer's push and the member gate alike; `overlap-tests <ws>`
-    /// is built by the same `tests_gate`) reads the not-measured file; a row of another kind does not. Delete the flag in `tests_gate` and this goes red.
+    /// is built by the same `tests_gate`) reads the not-measured file; a row of another kind does not. Delete the flag in `tests_gate` and this goes red (call site, rule 106: `gates::tests_gate`).
     #[test]
     fn every_nextest_row_reads_the_not_measured_file_and_no_other_row_does() {
         let mut facts = Facts {
