@@ -42,12 +42,12 @@ test('a dark cap on a pale bar carries its top edge (a quiet level drawn with it
 });
 
 test('two stacked segments that every vision sees alike are a problem; a luminance step or a separator line keeps them apart', () => {
-  const [a, b]: Rgb[] = [[90, 100, 120], [100, 108, 128]];
+  const [a, b]: Rgb[] = [[90, 100, 120], [110, 116, 134]];
   const stacked = image(40, 40, [
     { x: 5, y: 5, w: 8, h: 15, c: a },
     { x: 5, y: 20, w: 8, h: 19, c: b },
   ]);
-  assert.match(drawnMarkProblems(stacked).problems.join('\n'), /segments #5a6478 on #646c80 touch at x \d+ and merge for normal, protanopia, deuteranopia, tritanopia/);
+  assert.match(drawnMarkProblems(stacked).problems.join('\n'), /segments #5a6478 on #6e7486 touch at x \d+ and merge for normal, protanopia, deuteranopia, tritanopia/);
   const stepped = image(40, 40, [
     { x: 5, y: 5, w: 8, h: 15, c: [40, 45, 55] },
     { x: 5, y: 20, w: 8, h: 19, c: b },
