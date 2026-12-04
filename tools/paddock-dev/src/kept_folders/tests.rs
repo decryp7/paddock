@@ -265,9 +265,12 @@ fn a_worktrees_test_temp_folder_is_made_under_dev_targets_and_a_drop_removes_it(
     let dt = paddock_env::winpath::real(d.path()).unwrap();
     let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| dt.to_string_lossy().into_owned());
     let (alpha, beta) = (dt.join("wt/alpha"), dt.join("wt/beta"));
-    let a = test_tmp(&alpha, &env).unwrap().expect("outside CI a folder is made");
-    let b = test_tmp(&beta, &env).unwrap().unwrap();
-    assert_eq!(a, dt.join("test-tmp").join(worktree_key(&alpha)));
+    let a = test_tmp_capped(&alpha, &env, usize::MAX)
+        .unwrap()
+        .expect("outside CI a folder is made");
+    let b = test_tmp_capped(&beta, &env, usize::MAX).unwrap().unwrap();
+    assert_eq!(a, test_tmp_folder(&dt, &alpha));
+    assert!(a.starts_with(dt.join("tt")), "{a:?}");
     assert_ne!(a, b, "two worktrees never share one");
     assert!(
         a.is_dir() && matches!(record::read(&a), Ok(Some(_))),
@@ -292,7 +295,26 @@ fn in_ci_the_test_temp_folder_is_left_to_the_runner() {
             k if k == var => Some("true".to_string()),
             _ => None,
         };
-        assert_eq!(test_tmp(&d.path().join("wt/alpha"), &env), Ok(None), "{var}");
+        assert_eq!(test_tmp_capped(&d.path().join("wt/alpha"), &env, usize::MAX), Ok(None), "{var}");
     }
-    assert!(!d.path().join("test-tmp").exists(), "nothing was made");
+    assert!(!d.path().join("tt").exists(), "nothing was made");
+}
+
+/// A socket path is capped at 104 bytes on macOS: the folder is short, a folder over the cap is refused with its cause (never used), and
+/// the worktree's name stays out of it, whatever its length.
+#[test]
+fn the_test_temp_folder_stays_short_for_sockets_and_a_too_long_root_is_refused() {
+    let short = paddock_testkit::path::abs(["dt"]);
+    let long_name = paddock_testkit::path::abs(["wt", &"w".repeat(120)]);
+    let f = test_tmp_folder(&short, &long_name);
+    assert!(f.as_os_str().len() <= TEST_TMP_MAX_LEN, "{f:?}");
+    assert!(!f.to_string_lossy().contains("www"), "the name is not in the folder: {f:?}");
+
+    let d = tempfile::tempdir().unwrap();
+    let deep = d.path().join("x".repeat(80));
+    let deep_s = deep.to_string_lossy().into_owned();
+    let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| deep_s.clone());
+    let err = test_tmp(&d.path().join("wt/alpha"), &env).unwrap_err();
+    assert!(err.contains("104-byte") && err.contains("shorter folder"), "{err}");
+    assert!(!deep.exists(), "a refused folder is not made");
 }
