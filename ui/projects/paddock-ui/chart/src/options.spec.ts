@@ -74,7 +74,7 @@ describe('chart options', () => {
     const o = opt(two);
     expect(o['legend']).toMatchObject({ show: true, data: ['Requests', 'Errors'] });
     expect(o['yAxis'].min).toBe(0);
-    expect(o['series'].map((s: LooseOption) => [s.type, s.stack])).toEqual([['bar', 'total'], ['bar', 'total']]);
+    expect(o['series'].filter((s: LooseOption) => s.type === 'bar').map((s: LooseOption) => [s.type, s.stack])).toEqual([['bar', 'total'], ['bar', 'total']]);
     expect(o['series'][1].color).toBe('#ff6b6b');
     expect(opt({ ...base, kind: 'bar' })['series'][0].stack).toBeUndefined();
     const area = opt({ ...base, kind: 'area' });
@@ -107,6 +107,15 @@ describe('chart options', () => {
     expect(failed.data[0].itemStyle.decal, 'each failure bar carries the hatch').toMatchObject({ color: tokens.surface1 });
     expect(failed.data[1].value, "a day without failures draws no zero-height bar").toBeNull();
     expect(ok.data.map((d: LooseOption) => d.itemStyle.borderRadius)).toEqual([0, [4, 4, 0, 0]]);
+  });
+
+  it('separates the segments of a stack with a 1 px gap in the chart surface (user decision 267), and adds nothing to other kinds', () => {
+    const o = opt({ kind: 'stackedBar', x: ['Mon', 'Tue'], series: [{ name: 'A', values: [3, 2] }, { name: 'B', values: [1, 0] }] });
+    const sep = o['series'].find((s: LooseOption) => s.type === 'custom');
+    expect(sep, 'one separator series').toBeDefined();
+    expect(sep.data).toEqual([[0, 3, 3, 1]]);
+    expect(sep.renderItem(null, { value: (d: number) => [0, 3, 3, 1][d], coord: () => [10, 20.5], size: ([dx = 0, dy = 0]: number[]) => [dx * 8, dy * 10] }).style.fill).toBe(tokens.surface1);
+    expect(opt({ kind: 'bar', x: ['Mon'], series: [{ name: 'A', values: [3] }, { name: 'B', values: [1] }] })['series'].some((s: LooseOption) => s.type === 'custom')).toBe(false);
   });
 
   it('marks a value with no neighbour, so a lone point between gaps is not lost', () => {
