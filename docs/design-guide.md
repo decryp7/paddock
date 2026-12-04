@@ -261,7 +261,11 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
 - **Bars** start at zero, 4 px top radius, gap 25%; **heatmaps** use the sequential ramp with a legend gradient.
   In a **stack**, only the top segment of each bar is rounded (`stackTops` and `stackCorners` in `@decryp7/paddock-ui/chart`,
   the one rule for every app): a corner on every segment notches the joins, one on the last series alone leaves a square top
-  where that series is empty.
+  where that series is empty. **Touching segments never touch** (user decision 267): every join gets a 1 px gap in the chart's
+  background colour, on the pixel grid (`stackSeparatorSeries`, a silent custom series over the bars; the chart registers
+  ECharts' `CustomChart`). Drawn at a device pixel ratio of 1, palette neighbours a colour-vision deficiency cannot tell apart, and
+  antialiased thin segments, merged where they touched. A segment under 3 px tall (`SEPARATOR_MIN_PX`) keeps its join without a gap:
+  one row of gap would leave it under 2 px of fill. An outline drawn at a segment's top (Debrief's quiet levels) moves below the gap.
 - **Grids**: the theme sets no layout. A one-grid chart may use `containLabel: true`. A chart with **several grids** states
   each grid's insets and sets `containLabel: false`: each grid's labels would otherwise move its own plot, so panels that
   share a time axis stop lining up and a narrow grid can lose its plot (three times: Debrief's monitor plot, Dyno's

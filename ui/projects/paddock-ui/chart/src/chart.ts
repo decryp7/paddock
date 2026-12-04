@@ -35,13 +35,13 @@ export interface PdEchartsLib {
 
 /**
  * A tree-shaken ECharts for `pd-chart`: only the charts and components its kinds use (the Line, Bar, Pie and Scatter charts; the
- * Grid, Legend, Tooltip, DataZoom and Graphic components; the canvas renderer), loaded on first use as lazy chunks. An app whose own
+ * Grid, Legend, Tooltip, DataZoom and Graphic components, the custom chart (a stack's separators); the canvas renderer), loaded on first use as lazy chunks. An app whose own
  * options need other chart types provides its own loader over `echarts/core`. Importing the whole `echarts` package here would put
  * it, about 1 MB, into every app's build even when the app provides its own loader.
  */
 async function loadTreeShakenEcharts(): Promise<PdEchartsLib> {
   const [core, charts, components, renderers] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
-  core.use([charts.LineChart, charts.BarChart, charts.PieChart, charts.ScatterChart, components.GridComponent, components.LegendComponent, components.TooltipComponent, components.DataZoomComponent, components.GraphicComponent, components.AriaComponent, renderers.CanvasRenderer]);
+  core.use([charts.LineChart, charts.BarChart, charts.PieChart, charts.ScatterChart, charts.CustomChart, components.GridComponent, components.LegendComponent, components.TooltipComponent, components.DataZoomComponent, components.GraphicComponent, components.AriaComponent, renderers.CanvasRenderer]);
   return core as unknown as PdEchartsLib;
 }
 

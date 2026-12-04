@@ -1,4 +1,5 @@
 import type { EChartsCoreOption } from 'echarts/core';
+import { separatorDrawn } from '@decryp7/paddock-ui/chart';
 import { MIN_BOX_OUTLINE_PX } from '../timeline/histogram';
 
 /** Bars use about this share of their slot (ECharts' default 20% gap between categories). */
@@ -37,6 +38,8 @@ export interface OutlineShape {
 const pointOf = (d: unknown): Point => {
   if (Array.isArray(d)) return { x: d[0], y: typeof d[1] === 'number' ? d[1] : null };
   if (typeof d === 'number') return { x: undefined, y: d };
+  // A data item with its own style ({ value, itemStyle }, Home's rounded stack tops): its value is the point.
+  if (d !== null && typeof d === 'object' && 'value' in d) return pointOf((d as { value: unknown }).value);
   return { x: undefined, y: null };
 };
 
@@ -58,6 +61,11 @@ function bucketOf(points: Point[]): number {
 export function outlineShape(api: OutlineApi, bucket: number, colour: string, boxed: boolean): OutlineShape | null {
   const [ts, bottom, top] = [api.value(0), api.value(1), api.value(2)];
   if (!(top > bottom) || !Number.isFinite(ts)) return null;
+  // A segment with another on it has the stack's separator gap at its top (stackSeparatorSeries, user decision 267): its outline
+  // starts one row lower, under the gap, and never fills it.
+  const above = api.value(3);
+  const px = (v: number) => Math.abs(api.size([0, v])[1] ?? 0);
+  const gap = Number.isFinite(above) && above > 0 && separatorDrawn(px(top - bottom), px(above)) ? 1 : 0;
   const [cx = 0, yTop = 0] = api.coord([ts, top]);
   const [, yBottom = 0] = api.coord([ts, bottom]);
   const width = (api.size([bucket, 0])[0] ?? 0) * BAR_SHARE;
@@ -65,7 +73,7 @@ export function outlineShape(api: OutlineApi, bucket: number, colour: string, bo
   // otherwise show the fill at a share of its contrast (Other's thin bars measured 1.5 to 1.7:1 at the top edge).
   const x0 = Math.floor(cx - width / 2);
   const x1 = Math.max(x0 + 1, Math.ceil(cx + width / 2));
-  const yT = Math.floor(yTop);
+  const yT = Math.floor(yTop) + gap;
   if (boxed) {
     const yB = Math.max(yT + 1, Math.round(yBottom));
     return { type: 'rect', shape: { x: x0 + 0.5, y: yT + 0.5, width: x1 - x0 - 1, height: yB - yT - 1 }, style: { fill: 'none', stroke: colour, lineWidth: 1 } };
@@ -86,6 +94,14 @@ export function applyLevelOutlines(option: EChartsCoreOption, plotPx: number): E
   const list = (option as { series?: unknown }).series;
   if (!Array.isArray(list) || !list.some((s) => (s as SeriesLike).debriefOutline)) return option;
   const totals = new Map<string, number[]>();
+  // Per stack, each member's values: the segment above a member's (its separator gap) is the next member with a value there.
+  const members = new Map<string, number[][]>();
+  for (const raw of list as SeriesLike[]) {
+    if (raw.type !== 'bar' || !Array.isArray(raw.data)) continue;
+    const key = raw.stack ?? raw.name ?? '';
+    members.set(key, [...(members.get(key) ?? []), raw.data.map((d) => pointOf(d).y ?? 0)]);
+  }
+  const seen = new Map<string, number>();
   const out: SeriesLike[] = [];
   const outlines: SeriesLike[] = [];
   const names: string[] = [];
@@ -98,6 +114,10 @@ export function applyLevelOutlines(option: EChartsCoreOption, plotPx: number): E
     if (series.type !== 'bar' || !Array.isArray(series.data)) continue;
     const points = series.data.map(pointOf);
     const key = series.stack ?? series.name ?? '';
+    const index = seen.get(key) ?? 0;
+    seen.set(key, index + 1);
+    const later = (members.get(key) ?? []).slice(index + 1);
+    const aboveOf = (i: number) => (series.stack ? (later.find((m) => (m[i] ?? 0) > 0)?.[i] ?? 0) : 0);
     const below = totals.get(key) ?? points.map(() => 0);
     const above = points.map((p, i) => (below[i] ?? 0) + (p.y ?? 0));
     totals.set(key, above);
@@ -114,8 +134,8 @@ export function applyLevelOutlines(option: EChartsCoreOption, plotPx: number): E
       tooltip: { show: false },
       z: 4,
       encode: { x: 0, y: [1, 2] },
-      // [x, segment bottom, segment top]: where this series has no segment the two are equal and nothing is drawn.
-      data: points.map((p, i) => [p.x, below[i] ?? 0, (p.y ?? 0) > 0 ? (above[i] ?? 0) : (below[i] ?? 0)]),
+      // [x, segment bottom, segment top, the segment on it]: where this series has no segment the two are equal and nothing is drawn.
+      data: points.map((p, i) => [p.x, below[i] ?? 0, (p.y ?? 0) > 0 ? (above[i] ?? 0) : (below[i] ?? 0), aboveOf(i)]),
       renderItem: (_params: unknown, api: OutlineApi) => outlineShape(api, bucket, debriefOutline, boxed),
     });
   }

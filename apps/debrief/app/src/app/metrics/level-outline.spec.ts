@@ -42,7 +42,7 @@ describe('applyLevelOutlines at real bar widths', () => {
     expect(outline.name).toBe('Information (outline)');
     expect([outline.silent, outline.tooltip]).toEqual([true, { show: false }]);
     // [x, segment bottom, segment top] on the stack (Warning 2 under Information 5); no segment where Information is 0.
-    expect(outline.data.slice(0, 2)).toEqual([[0, 2, 2], [1000, 2, 7]]);
+    expect(outline.data.slice(0, 2)).toEqual([[0, 2, 2, 0], [1000, 2, 7, 0]]);
   });
 
   it('draws a 1 px cap on the segment top of a thin bar, on whole pixels (full colour, not antialiased)', () => {
@@ -90,6 +90,29 @@ describe('applyLevelOutlines at real bar widths', () => {
     expect(box.shape.x - 0.5).toBeLessThanOrEqual(bx - bHalf);
     expect(box.shape.x - 0.5 + box.shape.width + 1).toBeGreaterThanOrEqual(bx + bHalf);
     expect(box.shape.y - 0.5).toBe(Math.floor(bTop));
+  });
+
+  it('reads data items that carry their own style ({ value, itemStyle }), as Home\'s rounded stack tops do', () => {
+    const items: EChartsCoreOption = {
+      series: [
+        { type: 'bar', name: 'Warning', stack: 'events', data: [{ value: [0, 2], itemStyle: { borderRadius: 0 } }, { value: [1000, 2], itemStyle: { borderRadius: 0 } }] },
+        { type: 'bar', name: 'Information', stack: 'events', debriefOutline: '#667', data: [{ value: [0, 5], itemStyle: { borderRadius: [2, 2, 0, 0] } }, { value: [1000, null] }] },
+      ],
+    };
+    const outline = drawn(applyLevelOutlines(items, 1100)).find((s) => s.type === 'custom')!;
+    // [x, segment bottom, segment top, the segment on it]: Information 5 on Warning 2, nothing where it is empty. Read as nothing, no
+    // outline was drawn (Home's quiet levels lost theirs when their data became styled items).
+    expect(outline.data).toEqual([[0, 2, 7, 0], [1000, 2, 2, 0]]);
+  });
+
+  it('outlineShape: under another segment the outline starts one row lower, under the stack\'s separator gap (user decision 267)', () => {
+    // The same segment twice, alone and with a 5-unit segment on it: a value is 4 px, so both are tall enough for the gap.
+    const api2 = (row: number[]): OutlineApi => ({ value: (d) => row[d] ?? NaN, coord: ([x = 0, y = 0]) => [x * 0.003 + 0.37, 100.5 - y * 4], size: ([dx = 0, dy = 0]) => [dx * 0.003, dy * 4] });
+    const alone = outlineShape(api2([1000, 2, 7, 0]), 1000, '#667', false)!;
+    const under = outlineShape(api2([1000, 2, 7, 5]), 1000, '#667', false)!;
+    expect(under.shape.y - alone.shape.y).toBe(1);
+    // A segment on it under 3 px tall gets no gap, so the outline stays at the top row.
+    expect(outlineShape(api2([1000, 2, 7, 0.5]), 1000, '#667', false)!.shape.y).toBe(alone.shape.y);
   });
 
   it('outlineShape: a segment under a pixel tall is a box of height 0, drawn as one whole-pixel row', () => {

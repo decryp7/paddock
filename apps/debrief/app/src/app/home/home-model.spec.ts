@@ -122,6 +122,13 @@ describe('historyOption', () => {
     expect(option.series.find((x) => x.type === 'scatter')!.itemStyle).toMatchObject({ borderColor: TOKENS.surface, borderWidth: 1 });
   });
 
+  it('separates the level segments with a 1 px gap in the chart surface (user decision 267)', () => {
+    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { type: string; data?: unknown[]; renderItem?: (p: unknown, a: unknown) => { style: { fill: string } } }[] };
+    const sep = option.series.find((x) => x.type === 'custom')!;
+    expect(sep.data!.length).toBeGreaterThan(0);
+    expect(sep.renderItem!(null, { value: (i: number) => [1500, 5, 5, 1][i], coord: () => [10, 20.5], size: ([dx = 0, dy = 0]: number[]) => [dx * 8, dy * 10] }).style.fill).toBe(TOKENS.surface);
+  });
+
   it('flags the quiet levels (Information) for an outline in the quiet edge colour (not Other) and leaves Error and Warning plain', () => {
     const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { name: string; type: string; debriefOutline?: string }[] };
     const flag = (name: string) => option.series.find((x) => x.name === name)?.debriefOutline;

@@ -7,7 +7,8 @@ import { drawnChartProblems, waitChartsSettled, type DrawnMarkReport } from '../
 /**
  * What Debrief's charts DRAW at a device pixel ratio of 1 (decisions 250 and 252, extended to every chart): the metrics charts
  * (levels, Other on thin and wide bars), Home's history and the flame graph. Every bar's top edge is 3:1 on the surface (4.5:1 in the
- * high contrast theme), and touching segments stay apart in every vision or rest on a cue that is not colour. The token test measures
+ * high contrast theme), and touching segments stay apart in every vision or rest on a cue that is not colour (the separator gap, a
+ * hatch, an outline). The token test measures
  * the tokens; this measures their pixels, where antialiasing gives a thin bar or a 1 px edge only a share of its colour.
  */
 const THEMES = ['calm', 'console', 'precision', 'contrast'] as const;
@@ -45,33 +46,27 @@ async function metricsReport(page: Page, minMark: number, others = false, pairs 
 for (const theme of THEMES) {
   for (const scheme of ['light', 'dark'] as const) {
     const minMark = theme === 'contrast' ? 4.5 : 3;
-    // Bar tops only: the joins of these thin level stacks are the open finding below.
-    test(`${theme} ${scheme}: the level chart and Home's history draw their bar tops at full contrast`, async ({ page }) => {
+    test(`${theme} ${scheme}: the level chart and Home's history draw their bar tops at full contrast, their segments apart`, async ({ page }) => {
       await themed(page, theme, scheme);
       await openApp(page);
-      const metrics = await metricsReport(page, minMark, false, false);
+      const metrics = await metricsReport(page, minMark);
       await page.locator('debrief-sidebar').getByRole('button', { name: 'Open files' }).click();
       await expect(page.locator('debrief-home-view [data-testid=home-history] canvas').first()).toBeVisible();
       await waitChartsSettled(page, 'debrief-home-view pd-chart');
       // Home's marker lane sits under the plot (14 px and its gap): left out, so the plot's own baseline is read.
-      const home = await drawnChartProblems(page, 'debrief-home-view pd-chart', { minMark, pairs: false, insetBottom: 32 });
+      const home = await drawnChartProblems(page, 'debrief-home-view pd-chart', { minMark, insetBottom: 32 });
       expect(metrics.bars, 'metrics bars measured').toBeGreaterThan(0);
       expect(home.bars, 'Home history bars measured').toBeGreaterThan(0);
       expect([...metrics.problems, ...home.problems]).toEqual([]);
     });
 
-    test(`${theme} ${scheme}: stacked segments keep apart where they touch (levels, series and Other)`, async ({ page }) => {
-      // OPEN (review 2026-12-04, found by this check): drawn at a device pixel ratio of 1, touching segments merge. Palette series in
-      // one stack merge for a colour-vision deficiency (series 3 green on series 2 orange: 1.06:1 under deuteranopia); on thin bars
-      // the antialiased level segments come out under their tokens' steps (quiet levels 1.27 to 1.29:1 against 1.3, Error and Fatal
-      // blends at 1.15:1). Not measured until the family decides how stacked segments are kept apart when drawn (a drawn separator,
-      // a stack order that never puts a confusable pair together, a minimum bar width, or the legend and hover as the cue).
-      test.fixme(true, 'touching stacked segments drawn at ratio 1: a family decision is pending');
+    test(`${theme} ${scheme}: the stacks of named series and Other keep their segments apart`, async ({ page }) => {
+      // Drawn at a device pixel ratio of 1, touching segments merged: palette series for a colour-vision deficiency (series 3 green on
+      // series 2 orange, 1.06:1 under deuteranopia), antialiased thin level segments under their tokens' steps. Every join now has a
+      // 1 px gap in the chart surface (stackSeparatorSeries, user decision 267); this goes red with the gap taken out.
       await themed(page, theme, scheme);
       await openApp(page);
-      const levels = await metricsReport(page, minMark);
       const r = await metricsReport(page, minMark, true);
-      r.problems.push(...levels.problems);
       expect(r.bars).toBeGreaterThan(0);
       expect(r.problems).toEqual([]);
     });
@@ -89,20 +84,6 @@ for (const theme of THEMES) {
   }
 }
 
-test('positive control: with Other and the quiet edge a pale grey (1.7:1), the drawn check goes red', async ({ page }) => {
-  await themed(page, 'calm', 'light');
-  // Broken tokens, as a theme pack could ship them: the marks they draw are a shade off the white chart surface (about 1.1:1).
-  await page.addInitScript(() => {
-    const style = () => {
-      const s = document.createElement('style');
-      s.textContent = ':root, :root * { --s-other: #c8c8c8 !important; --hist-quiet-edge: #c8c8c8 !important; --hist-info: #e0e0e0 !important; }';
-      document.head.appendChild(s);
-    };
-    if (document.head) style();
-    else document.addEventListener('DOMContentLoaded', style);
-  });
-  await openApp(page);
-  const r = await metricsReport(page, 3, true);
-  expect(r.bars).toBeGreaterThan(0);
-  expect(r.problems.length, 'the check sees marks drawn in the surface colour').toBeGreaterThan(0);
-});
+// No CSS positive control here: Debrief's charts take their colours from the theme's TypeScript token set, which a stylesheet
+// cannot override (a control that painted CSS variables drew nothing differently and passed on other findings). The check's
+// controls are its unit tests and the Pitcrew and Spotter specs; this file goes red with the separator gap taken out.

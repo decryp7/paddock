@@ -33,7 +33,7 @@ export interface DrawnMarkOptions {
   minDeltaE?: number;
   /** How many levels a channel may differ inside one run (antialiasing and compression noise). */
   tolerance?: number;
-  /** The shortest run counted as a segment, in pixels. */
+  /** The shortest run counted as a segment, in pixels: 3, as a segment under 3 px tall gets no separator gap (SEPARATOR_MIN_PX). */
   minRun?: number;
   /** Measure touching segments too (default); `false` measures bar tops only, for a chart whose joins are measured elsewhere. */
   pairs?: boolean;
@@ -170,7 +170,7 @@ interface Run {
 /** The bars and touching segments of a bar chart's pixels, measured (see the module comment). */
 export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMarkReport {
   const box = o.box ?? { x: 0, y: 0, w: px.width, h: px.height };
-  const [minMark, minPair, minDeltaE, tol, minRun] = [o.minMark ?? 3, o.minPair ?? 1.3, o.minDeltaE ?? 20, o.tolerance ?? 6, o.minRun ?? 2];
+  const [minMark, minPair, minDeltaE, tol, minRun] = [o.minMark ?? 3, o.minPair ?? 1.3, o.minDeltaE ?? 20, o.tolerance ?? 6, o.minRun ?? 3];
   const at = (x: number, y: number): Rgb => {
     const i = (y * px.width + x) * 4;
     return [Number(px.data[i]), Number(px.data[i + 1]), Number(px.data[i + 2])];
@@ -193,19 +193,21 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
   // never a mark: a mark that faint fails as soon as it is anything else, and a band behind the bars must not be read as one.
   const isSurface = (c: Rgb): boolean => same(c, surface) || drawnContrast(c, surface) < BACKDROP;
 
-  // The baseline: in the lower half, the row with the longest unbroken drawn run (the x axis line, or the row every bar stands on), not
-  // the row with the most drawn pixels (a lane of event markers under the plot has more); axis labels under it are never walked into,
-  // as every bar is walked up from it.
-  let baseline: number | undefined;
-  let most = 0;
+  // The baseline: in the lower half, a row with a long unbroken drawn run (the x axis line, or the row every bar stands on), not the
+  // row with the most drawn pixels (a lane of event markers under the plot has more); axis labels under it are never walked into, as
+  // every bar is walked up from it.
+  // The lowest row whose run is at least half the longest one: a quiet level's outline over its feet is a full row too, and longer.
+  const longestRun = new Map<number, number>();
   for (let y = y1 - 1; y >= y0 + Math.floor((y1 - y0) / 2); y -= 1) {
     let [run, longest] = [0, 0];
     for (let x = x0; x < x1; x += 1) {
       run = isSurface(at(x, y)) ? 0 : run + 1;
       longest = Math.max(longest, run);
     }
-    if (longest > most) [most, baseline] = [longest, y];
+    longestRun.set(y, longest);
   }
+  const most = Math.max(0, ...longestRun.values());
+  const baseline = [...longestRun.entries()].filter(([, n]) => n >= most / 2).map(([y]) => y).sort((a, b) => b - a)[0];
   if (baseline === undefined || most < 2) return { bars: 0, problems: [] };
   // The plot's x range: the longest drawn run on the baseline row (the axis line, or the bars' feet), so an axis label that ends on
   // that row is never read as a bar.
@@ -296,6 +298,9 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
         const between = runs.slice(a.i + 1, b.i);
         if (between.some((r) => isSurface(r.colour))) continue; // a hatch or a gap: not a join
         if (hatched(a.i) || hatched(b.i)) continue; // a hatched segment is told apart by its pattern
+        // A pattern drawn too thin to keep its surface-coloured stripes (a hatch on a 1 to 2 px bar) alternates two shades: one mark.
+        const repeats = (i: number, c: Rgb) => [i - 2, i + 2].some((j) => runs[j] !== undefined && same(runs[j]!.colour, c));
+        if (repeats(a.i, a.colour) || repeats(b.i, b.colour)) continue;
         if (between.some((r) => drawnContrast(r.colour, a.colour) >= minMark && drawnContrast(r.colour, b.colour) >= minMark)) continue; // a separator
         const lost = VISIONS.filter((v) => {
           const [sa, sb] = [seenBy(a.colour, v), seenBy(b.colour, v)];
