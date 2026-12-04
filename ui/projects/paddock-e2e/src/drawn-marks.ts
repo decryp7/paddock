@@ -150,6 +150,10 @@ const hex = ([r, g, b]: Rgb): string => `#${[r, g, b].map((v) => Math.round(v).t
 /** Two runs closer than this (CIEDE2000) are shades of one mark (its edge drawn over its antialiased fill), never two marks. */
 const SAME_MARK_DELTA_E = 5;
 
+/** A band behind the bars is at most this far from the surface (WCAG contrast): Debrief's anomaly band is 1.17 to 1.33:1. A bar's own
+ * top under it is never this faint (a faint fill is outlined, and the outline is what is drawn at its top). */
+const BAND_MAX_CONTRAST = 1.4;
+
 /** Colours this close to the surface (WCAG contrast) are background: bands, translucent fills and shades. A fill that faint is never a
  * mark on its own (a quiet level is outlined, and its outline is the mark measured). */
 const BACKDROP = 1.3;
@@ -217,13 +221,15 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
   }
 
   // Each column's bar: up from the baseline while the pixels are drawn, crossing surface-coloured gaps of up to 4 px (a hatch). A column
-  // whose bar is at most 1 px tall is the axis line, not a bar.
+  // drawn on the baseline row alone is the axis line, not a bar.
+  const behind = (_x: number): Rgb => surface;
+  const isBack = (_x: number, c: Rgb): boolean => isSurface(c);
   const tops: (number | null)[] = [];
   for (let x = x0; x < x1; x += 1) {
     let top = baseline;
     let gap = 0;
     for (let y = baseline; y >= y0; y -= 1) {
-      if (isSurface(at(x, y))) {
+      if (isBack(x, at(x, y))) {
         gap += 1;
         if (gap > 4) break;
       } else {
@@ -231,7 +237,16 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
         top = y;
       }
     }
-    tops.push(baseline - top >= 2 && x >= bestFrom && x <= bestTo ? top : null);
+    // A band behind the bars (an anomaly, a selection) is a faint run at the top of the column with nothing drawn above it: it is
+    // background, and the bar starts under it (over a tall bar only a pixel or two of the band shows).
+    for (;;) {
+      const c = at(x, top);
+      let end = top;
+      while (end + 1 < baseline && same(at(x, end + 1), c)) end += 1;
+      if (drawnContrast(c, surface) < BAND_MAX_CONTRAST && end + 1 < baseline) top = end + 1;
+      else break;
+    }
+    tops.push(baseline - top >= 1 && x >= bestFrom && x <= bestTo ? top : null);
   }
 
   // Bars: runs of columns with a bar.
@@ -252,13 +267,13 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
     for (let x = bar.from; x <= bar.to; x += 1) {
       const top = tops[x - x0]!;
       let best = 0;
-      for (let y = top; y < Math.min(top + EDGE_ROWS, baseline + 1); y += 1) best = Math.max(best, drawnContrast(at(x, y), surface));
+      for (let y = top; y < Math.min(top + EDGE_ROWS, baseline + 1); y += 1) best = Math.max(best, drawnContrast(at(x, y), behind(x)));
       edge.push(best);
     }
     // A bar's outermost columns are partly covered (its sides are on fractional pixels): from 3 px wide on they are left out.
     const inner = edge.length >= 3 ? edge.slice(1, -1) : edge;
     const median = [...inner].sort((a, b) => a - b)[Math.floor(inner.length / 2)] ?? 0;
-    if (median < minMark) problems.push(`bar at x ${bar.from}-${bar.to}: its top edge is ${median.toFixed(2)}:1 against the surface ${hex(surface)} (needs ${minMark})`);
+    if (median < minMark) problems.push(`bar at x ${bar.from}-${bar.to}: its top edge is ${median.toFixed(2)}:1 against what it is drawn on, ${hex(behind(bar.from + Math.floor((bar.to - bar.from) / 2)))} (needs ${minMark})`);
 
     // Touching segments, in every column of the bar that is drawn at its full top edge (an antialiased side column blends the
     // segments with the surface). A pair is reported when it fails in two columns or more, or in the only column measured.
