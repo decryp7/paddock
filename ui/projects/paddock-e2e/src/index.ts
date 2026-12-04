@@ -95,4 +95,26 @@ export { settledLayout, layoutSettled, type LayoutReading, type SettledLayoutOpt
 export { expectListFiltered, expectMenuAnchoredTo, expectOverlayAlignedWith, expectWired, expectStreamDone, expectDockPlanned, DOCK_LOOP_STEPS, type DockWaitOptions, expectNotMoving, menuGap, overlayOffset, streamGrew, type StreamProgress } from './ready.ts';
 export { pauseLive, resumeLive, withLivePaused, clickWithLivePaused } from './live-page.ts';
 export { clickThatClosesItsPage, untilItsPageCloses } from './close-click.ts';
-export { drawnMarkProblems, drawnChartProblems, chartPixels, waitChartsSettled, drawnContrast, drawnDeltaE, seenBy, VISIONS, type DrawnMarkOptions, type DrawnMarkReport, type Pixels, type Vision } from './drawn-marks.ts';
+export {
+  chartLayout,
+  chartPixels,
+  drawnChartProblems,
+  drawnContrast,
+  drawnDeltaE,
+  gapFits,
+  greyAt,
+  layoutProblems,
+  parseColour,
+  repaintBars,
+  seenBy,
+  VISIONS,
+  waitChartsSettled,
+  type BarRepaint,
+  type ChartFilter,
+  type ChartLayout,
+  type DrawnMarkOptions,
+  type DrawnMarkReport,
+  type LaidBar,
+  type Pixels,
+  type Vision,
+} from './drawn-marks.ts';
