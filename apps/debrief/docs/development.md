@@ -43,6 +43,11 @@ Machine setup shared by every Paddock app (tools, build cache, worktrees, test r
   library path of every test and binary it runs (it does so only for folders inside `target/<profile>/`, so the cache
   folder itself would not do). Delete `.cargo/libduckdb.toml` to stop using it.
 
+  In a worktree (an agent's, or any `./dev worktree add` one), `./dev debrief test-setup` does this and the rest the host tests need:
+  the pinned libduckdb (the same script and checksums), the store worker and the plugins built into the worktree's build folder, and
+  `.cargo/dev-test.toml` with `DUCKDB_LIB_DIR`, `DEBRIEF_PLUGINS` and the build folder (user decision 245; docs/dev-setup.md, "Tests").
+  It is the way to make `cargo nextest run --workspace` pass there; `cargo xtask libduckdb` stays for a checkout without `./dev`.
+
   Per shell instead (CI does this):
 
   ```sh
