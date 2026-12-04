@@ -56,6 +56,18 @@ per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/build_dir.rs"]
 
 [[entry]]
+id = "worktree-ready"
+path = "<git dir of the worktree>/paddock-ready/ (ready.lock, and one <prerequisite id>.key stamp: the content key of that prerequisite's last good setup)"
+shared_by = "one worktree: its `worktree add`, `merge sync-member` and `worktree ready` runs (ADR NEW-worktree-ready, user decision 263)"
+key = "the worktree: the folder is inside that worktree's own git dir (<common dir>/worktrees/<name>/), so no other worktree meets it"
+lock = "ready.lock, a kernel file lock (File::try_lock) held for a whole ready run and waited for at most 60 minutes, never while holding a cache's per-key lock (ER-43); a stamp is written only under it"
+owner = "./dev worktree ready (prerequisites/mod.rs)"
+cap = "one hash line per prerequisite (a few hundred bytes in all) and an empty lock file"
+eviction = "git removes the folder with the worktree's git dir (`git worktree remove`, which `./dev worktree drop` and `clean` run); no owner record is needed because nothing is kept outside that git dir"
+per_worktree = false
+sites = ["tools/paddock-dev/src/prerequisites/mod.rs"]
+
+[[entry]]
 id = "gen-check-legacy"
 path = "<dev-targets>/gen-check/<workspace> (no worktree in the name)"
 shared_by = "nobody: the shared folders every worktree's gen check used before a8bf00c14 (dd1eb47af)"

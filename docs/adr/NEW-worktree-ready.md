@@ -1,14 +1,16 @@
 # NEW. A worktree is made ready in one step from one register of its prerequisites, and checks never prepare anything
 
-- Status: **Proposed** (2026-12-04). The user approved writing this ADR on 2026-12-04; building it needs a second approval after it is
-  read. The number is assigned at landing (the `NEW-` convention of AGENTS.md; the next free number on origin/main today is 0128).
+- Status: **Accepted 2026-12-04 (user, in chat: option B, decision 263)**. The number is assigned at landing (the `NEW-` convention of
+  AGENTS.md; the next free number on origin/main today is 0128). Option B is built on `feat/worktree-prerequisites`; see "As built".
 - Related: ADR [0091](0091-design-documents-pin-their-evidence.md), ADR [0096](0096-accepted-decisions-land-and-their-work-is-tracked.md),
   [docs/generators.toml](../generators.toml), [docs/kept-folders.toml](../kept-folders.toml), [docs/dev-setup.md](../dev-setup.md#shared-npm-cache-dev-deps);
   ER-14, ER-21, ER-22, ER-33, ER-37, ER-44, ER-45, ER-51, ER-62; rule 42.
-- Evidence heads (ADR 0091), read 2026-12-04: `origin/main` = `c4d4c92893c3bfa0f884c0e4e4c228695b85beaf` (every path without a
-  branch name); `origin/fix/sync-member-runs-generator-setup` = `6ca70bbdadfa4281962293f6ede2f1dbd529d9cd`;
-  `origin/feat/merge-ready-check` = `af99e3fbf559994fcd739160f77ab1b61068135c`. No claim here is about a released app, so no
-  `git tag --contains` applies.
+- Evidence heads (ADR 0091), read 2026-12-04: `origin/main` = `c4d4c92893c3bfa0f884c0e4e4c228695b85beaf` when this ADR was written,
+  and `2daa9fbf8bd7ee75637e42290ce320b1d7180d09` when option B was built (every path without a branch name; the 50 commits between them
+  changed only `worktree/build_dir.rs` and `docs/dev-setup.md` among the files read here, and added `./dev debrief test-setup`, the sixth
+  place below); `origin/fix/sync-member-runs-generator-setup` = `6ca70bbdadfa4281962293f6ede2f1dbd529d9cd` (its `auto_setup` is dropped,
+  user decision 264, and is not built on); `origin/feat/merge-ready-check` = `af99e3fbf559994fcd739160f77ab1b61068135c` (in train az, not on
+  main when option B was built). No claim here is about a released app, so no `git tag --contains` applies.
 
 ## The class (ER-21)
 
@@ -23,7 +25,7 @@ tree that is fine. Instances, each a real failure:
 | Trains ax and ay, sync worktrees, `ts-debrief-wire` | libduckdb; the integrator ran `cargo xtask libduckdb` by hand | commit 687e036e8 on `fix/sync-member-runs-generator-setup` |
 | `merge ready-check` lanes | libduckdb (lanes reset with `git clean` of untracked files only; nothing prepares `libduckdb.toml`) | `tools/paddock-dev/src/merge_check/ready_check/scratch.rs` on `feat/merge-ready-check` (no setup step in the lane code) |
 
-Today five places prepare a worktree, each its own way:
+Before option B six places prepared a worktree, each its own way:
 
 1. `./dev worktree add` clones a warm `node_modules` or runs `npm ci --ignore-scripts -w conformance` (`worktree/ops.rs`, `deps_note`).
 2. `./dev sccache env` writes `<worktree>/.cargo/config.toml`, by hand "after a worktree is added" (AGENTS.md, "Build folders").
@@ -33,6 +35,9 @@ Today five places prepare a worktree, each its own way:
    and writes the git-ignored `apps/debrief/.cargo/libduckdb.toml`.
 5. The pending fix adds `auto_setup = true`: `gen check` runs that entry's `setup` once per run under the heavy slot when a `requires`
    file is missing or the build fails (`generators/run.rs`, `Setups::ensure`). It opts out of ER-45 per entry.
+6. `./dev debrief test-setup` (`debrief_test_setup.rs`, user decision 245, 2026-12-03, landed after this ADR was first read): fetches the
+   same pinned libduckdb with `fetch-libduckdb.sh` into `<build folder>/libduckdb`, builds the store worker and plugins, and writes
+   `apps/debrief/.cargo/dev-test.toml`. Two mechanisms for one library.
 
 ## Common practice (ER-37)
 
@@ -94,16 +99,43 @@ Recommendation: **A now, B only if a fourth kind of prerequisite appears** (rule
 - **npm and `ui/dist`:** the step calls `./dev deps install` and `./dev deps ui`, never `npm ci`: their content keys, per-key file
   locks, staging and 10 GiB LRU cap stay as they are (docs/dev-setup.md, "Shared npm cache"). The step's own lock only stops two
   preparers of one worktree; it never holds a cache lock while waiting for another (ER-43).
-- **libduckdb:** stays per worktree, as the xtask makes it today (inside the worktree's `apps/debrief/target`, which Cargo puts on the
-  test binaries' library path). Its archive is about 20 to 40 MB (the `MAX_ARCHIVE` comment; unpacked size not measured), downloaded
-  once per worktree, and goes with the worktree. A shared,
-  content-keyed copy cloned in (like `./dev deps`) is a later option; it would need its own `docs/kept-folders.toml` entry, and the
-  kept-folders test (`tools/paddock-dev/src/kept_folders/tests.rs`) fails on a new root without one (ER-51).
+- **libduckdb:** stays per worktree, in the worktree's recorded build folder (`<build folder>/libduckdb/<version>/<asset>/`, made by
+  `./dev worktree build-dir debrief`, so `worktree drop` removes it; the folder is the `worktree-build` entry of docs/kept-folders.toml and
+  nothing new). The fetch is the pin script `crates/debrief-store-duck/scripts/fetch-libduckdb.sh` that CI runs, with its SHA-256 per
+  platform; the xtask copy (a second parser of the same pins, `apps/debrief/xtask/src/libduckdb.rs`) is gone. Its archive is about 20 to
+  40 MB, downloaded once per worktree. A shared, content-keyed copy cloned in (like `./dev deps`) is a later option; it would need its own
+  `docs/kept-folders.toml` entry, and the kept-folders test (`tools/paddock-dev/src/kept_folders/tests.rs`) fails on a new root without one
+  (ER-51).
 - **Writes:** only inside the worktree or into a cache that already has an entry. Nothing writes the user's toolchains: a
   `machine-tool` (cargo-about, the xwin target) is checked and named, never installed by the step (ER-14).
 - **ER-62:** the declaration holds repo-relative paths and `./dev` commands only; the dev-targets folder comes from
-  `git config paddock.worktreeRoot`; the only machine path is in the git-ignored `.cargo/libduckdb.toml` the xtask writes (relative
-  when the target folder is inside the workspace).
+  `git config paddock.worktreeRoot`; the only machine path is in the git-ignored `apps/debrief/.cargo/dev-test.toml`, whose one writer is
+  `./dev debrief test-setup` (it replaced `.cargo/libduckdb.toml`).
+
+## As built (option B, decision 263, 2026-12-04; branch `feat/worktree-prerequisites`)
+
+Coordinator decisions inside option B, made when the build found the sixth place:
+
+- **One libduckdb mechanism:** the pinned fetch script. The `libduckdb` entry's setup is `./dev debrief test-setup --lib-only` (step 1 of
+  `test-setup`: the verified copy or the script's fetch, then the config without `DEBRIEF_PLUGINS`). `generators.toml`'s `ts-debrief-wire`
+  `needs` it and `test-setup` requires it, so both read the one place; `cargo xtask libduckdb`, its `libduckdb.toml` and the xtask's
+  download dependencies are deleted. Callers of the xtask before: `generators.toml` (`setup`), `generators/run.rs` (a message),
+  `apps/debrief/docs/development.md` and two comments; none else.
+- **`debrief-test-setup` is an `on-demand` entry** (`./dev debrief test-setup` as its setup, `requires = ["libduckdb"]`): it builds
+  binaries, so `worktree add` never runs it; only the eager entries (`node-modules`, `sccache-config`) are made by `add`.
+- **The register** `docs/prerequisites.toml` has `id`, `what`, `scope`, `when`, `cost`, `provides`, `keys`, `check` (`files`, `setup` or a
+  command with `expect`), `requires`, `setup`, `lock`, `owner`; its reader refuses an unknown key, a machine path, an `npm ci` setup and
+  a `requires` not declared earlier. `keys` hold the content key (a file's bytes, or a folder's committed tree id) that the last good setup saw,
+  in `<git dir of the worktree>/paddock-ready/<id>.key`, under the `worktree-ready` kept-folders entry. A folder key does not see an
+  uncommitted edit (the ui build guard still refuses a stale `ui/dist` at load).
+- **Callers:** `worktree add` (eager entries, failures a warning), `merge sync-member` (eager entries plus what the due generators `need`,
+  before its rows; a tree that is not ready ends it NOT MEASURED), `./dev worktree ready [--needs]`. `merge ready-check` lanes (WP-3)
+  follow once `feat/merge-ready-check` is on main: they call `prerequisites::ready_in` after their reset and merge.
+- **Removed:** the `deps_note` path and its `npm ci -w conformance` runner and tests (`worktree/ops.rs`), `deps_cache::warm_note`, the 8
+  `setup` strings of `generators.toml` (replaced by `needs`), the hand-run `sccache env` step after an add, `cargo xtask libduckdb`
+  (487 lines with tests, five dependencies, the `libduckdb.toml` include). `auto_setup` was never on main and is not built (decision 264).
+- **Eager `add` now waits:** the old `warm_note` never waited and never built; `./dev deps install` may wait for a cache's per-key lock
+  or run the one `npm ci` that fills a cold cache. That is the cost of one mechanism (the cache's own lock and bounds apply).
 
 ## Checks this relies on (ADR 0096)
 

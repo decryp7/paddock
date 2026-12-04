@@ -280,6 +280,12 @@ const _: () = assert!(PENDING_TTL > super::git::GIT_TIMEOUT_SECS * ADD_GIT_STEPS
 /// `git worktree add` of one path both succeeding in 5 of 30 runs). A reservation older than `PENDING_TTL` is a crashed
 /// `add`; the compile-time assert below keeps that longer than any live `add` can run.
 pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report, CliError> {
+    add_with(repo, caller, req, &crate::prerequisites::ready_note)
+}
+
+/// [`add`] with the step that makes the new worktree ready given (the tests hand a stand-in; the real one is
+/// [`crate::prerequisites::ready_note`]).
+pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn Fn(&Path) -> String) -> Result<Report, CliError> {
     let (role, task) =
         check_owner(req.owner).map_err(|m| CliError::usage(m).with_hint("Write --owner implementer:RT-3 (role, a colon, task)."))?;
     check_name(req.name)?;
@@ -365,10 +371,14 @@ pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report,
         ))
         .with_hint(format!("Run `./dev worktree claim {k}` as the agent that works in it."))
     })?;
-    // A full worktree has no `conformance/node_modules`, and the conformance gate then says "check broken" (C111, the yaml package):
-    // install them here, bounded and logged; a failure is a warning with the next step, never a failed `add`.
-    // A branch worktree and a full `--detach` copy get the same handling; only a `--sparse` review copy, which reads a few folders, is left.
-    let deps_note = deps_note(Path::new(&k), req, &crate::deps_cache::warm_note, &npm_ci);
+    // A full worktree has no `node_modules`, no sccache wrapper and no libduckdb: make what docs/prerequisites.toml declares eager here
+    // (one register, one lock, one log line per prerequisite). A failure is a warning with the next step, never a failed `add`. A branch
+    // worktree and a full `--detach` copy get the same handling; only a `--sparse` review copy, which reads a few folders, is left.
+    let deps_note = if req.sparse.is_empty() {
+        ready(Path::new(&k))
+    } else {
+        String::new()
+    };
     let head = git_at(Path::new(&k))
         .text(&["rev-parse", "HEAD"])
         .map(|s| s.trim().to_string())
@@ -433,80 +443,6 @@ fn overlap_warning(repo: &Repo, branch: Option<&str>, base_sha: &str, k: &str) -
         ));
     }
     text
-}
-
-/// How long `npm ci -w conformance` may take. Measured 2026-11-13 in a fresh worktree: 0.4 s with a warm npm cache and 0.5 s with an
-/// empty one (2 packages, the registry reachable). The cap is 60 s: over a hundred times the measurement, so a slow registry still
-/// finishes, and a hung one is stopped and reported rather than waited for (ER-12: from a measurement, not a guess).
-const NPM_CI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// The arguments of the install: `conformance` is a member of the root npm workspace (it has no lockfile of its own), so the install
-/// is made from the root, for that member only.
-const NPM_CI_ARGS: [&str; 5] = ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "-w=conformance"];
-
-/// The line for the dependencies of a new worktree at `k`: a warm shared cache (`./dev deps`) gives the whole `node_modules` as a clone,
-/// conformance's included; otherwise only conformance's is installed ([`conformance_deps_note`]). A `--sparse` copy has
-/// neither and says nothing. `warm` and `run` are the real ones outside the tests.
-fn deps_note(k: &Path, req: &AddRequest<'_>, warm: &dyn Fn(&Path) -> Option<String>, run: DepsRunner<'_>) -> String {
-    if !req.sparse.is_empty() {
-        return String::new();
-    }
-    warm(k).unwrap_or_else(|| conformance_deps_note(k, run))
-}
-
-/// The conformance gates need their own dependencies (the `yaml` package of C111); a fresh worktree has none. `Ok` is the log line, `Err`
-/// why it failed. The real runner is [`npm_ci`]; tests pass a fake.
-type DepsRunner<'a> = &'a dyn Fn(&Path) -> Result<String, String>;
-
-/// Installs `conformance/`'s dependencies in the new worktree `k` (from its root, where `package-lock.json` is) and returns the line
-/// for the report: what happened and how long it took, or a warning that names the exact command to run by hand. A tree without a
-/// root `package-lock.json` or a `conformance/` folder is left alone.
-fn conformance_deps_note(k: &Path, run: DepsRunner<'_>) -> String {
-    if !k.join("package-lock.json").is_file() || !k.join("conformance/package.json").is_file() {
-        return String::new();
-    }
-    let started = std::time::Instant::now();
-    match run(k) {
-        Ok(_) => format!(
-            "\nconformance dependencies installed (`npm ci --ignore-scripts -w conformance`, {:.1} s).",
-            started.elapsed().as_secs_f64()
-        ),
-        Err(e) => format!(
-            "\nWarning: the conformance dependencies were not installed ({e}, after {:.1} s). The conformance gate says \"check broken\" until they are. Next: cd {} && npm ci --ignore-scripts -w conformance",
-            started.elapsed().as_secs_f64(),
-            k.display()
-        ),
-    }
-}
-
-/// The real runner: `npm ci --ignore-scripts -w conformance` in the worktree root, bounded by [`NPM_CI_TIMEOUT`], its environment listed.
-fn npm_ci(dir: &Path) -> Result<String, String> {
-    npm_ci_with("npm", dir)
-}
-
-/// [`npm_ci`] with the program named (a test passes a fake npm).
-fn npm_ci_with(program: &str, dir: &Path) -> Result<String, String> {
-    let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
-    let ran = crate::ci_tool::ToolCall::new(program)
-        .args(NPM_CI_ARGS)
-        .cwd(dir)
-        .pass(
-            crate::ci_tool::NETWORK_ENV
-                .iter()
-                .copied()
-                .chain(["npm_config_*", "NPM_CONFIG_*", "NODE_*"]),
-        )
-        .timeout(NPM_CI_TIMEOUT)
-        .run(&env, &mut std::io::sink())?;
-    if ran.success {
-        Ok(ran.how)
-    } else {
-        Err(format!(
-            "{}: {}",
-            ran.how,
-            crate::ci_tool::tail(&ran.stderr, 3).trim().replace('\n', " | ")
-        ))
-    }
 }
 
 /// Never inside, or around, the primary, another worktree, an owner-map path or a path another `add` has reserved. Run under
@@ -832,91 +768,6 @@ pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_jso
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_new_worktree_gets_the_conformance_dependencies_and_a_failure_is_a_warning_with_the_command() {
-        let d = tempfile::tempdir().unwrap();
-        let k = d.path();
-        // No root package-lock.json (another repository, a sparse tree): nothing to say, nothing run. A conformance/ folder with a
-        // lockfile of its own is not what this repository has: the lock is the root's.
-        assert_eq!(super::conformance_deps_note(k, &|_| panic!("must not run")), "");
-        std::fs::create_dir_all(k.join("conformance")).unwrap();
-        std::fs::write(k.join("conformance/package.json"), "{}").unwrap();
-        assert_eq!(super::conformance_deps_note(k, &|_| panic!("must not run")), "", "no root lockfile");
-        std::fs::write(k.join("package-lock.json"), "{}").unwrap();
-        let ran = std::cell::RefCell::new(Vec::new());
-        let ok = super::conformance_deps_note(k, &|dir| {
-            ran.borrow_mut().push(dir.to_path_buf());
-            Ok("exit 0".into())
-        });
-        assert!(ok.contains("installed (`npm ci --ignore-scripts -w conformance`"), "{ok}");
-        assert_eq!(ran.borrow().as_slice(), [k.to_path_buf()], "run from the worktree root");
-        let bad = super::conformance_deps_note(k, &|_| Err("timed out after 60 s".into()));
-        assert!(bad.contains("Warning:") && bad.contains("timed out after 60 s"), "{bad}");
-        assert!(
-            bad.contains(&format!("Next: cd {} && npm ci --ignore-scripts -w conformance", k.display())),
-            "{bad}"
-        );
-    }
-
-    /// A `--detach` copy is a full checkout like a branch worktree and gets the same `node_modules` handling (the cache clone, else the
-    /// conformance install); only a `--sparse` review copy is left alone.
-    #[test]
-    fn a_full_detached_copy_gets_the_same_dependencies_as_a_branch_worktree_and_a_sparse_one_none() {
-        let d = tempfile::tempdir().unwrap();
-        let k = d.path();
-        std::fs::create_dir_all(k.join("conformance")).unwrap();
-        std::fs::write(k.join("conformance/package.json"), "{}").unwrap();
-        std::fs::write(k.join("package-lock.json"), "{}").unwrap();
-        fn req<'a>(root: &'a Path, branch: Option<&'a str>, sparse: &'a [String]) -> AddRequest<'a> {
-            AddRequest {
-                name: "w",
-                root,
-                branch,
-                base: "origin/main",
-                owner: "a:b",
-                sparse,
-            }
-        }
-        for branch in [None, Some("w")] {
-            let full = req(k, branch, &[]);
-            let cached = super::deps_note(k, &full, &|_| Some("\ncloned".into()), &|_| {
-                panic!("the cache hit needs no install")
-            });
-            assert_eq!(cached, "\ncloned", "{branch:?}");
-            let installed = super::deps_note(k, &full, &|_| None, &|_| Ok("exit 0".into()));
-            assert!(installed.contains("conformance dependencies installed"), "{branch:?}: {installed}");
-        }
-        let sparse = [String::from("ui")];
-        let none = super::deps_note(k, &req(k, None, &sparse), &|_| panic!("sparse"), &|_| panic!("sparse"));
-        assert_eq!(none, "");
-    }
-
-    /// The real runner against a fake npm: the command line and the folder it runs in are the ones the message names.
-    #[cfg(unix)]
-    #[test]
-    fn the_runner_calls_npm_ci_for_the_conformance_member_from_the_root_and_reports_its_failure() {
-        let d = tempfile::tempdir().unwrap();
-        let log = d.path().join("log");
-        let fake = paddock_testkit::StandIn::new(d.path(), "npm")
-            .answers(
-                paddock_testkit::Actions::new()
-                    .appends_with(&log.display().to_string(), "{cwd} {args}\n")
-                    .exits_with_env("FAKE_NPM_EXIT", 0),
-            )
-            .install()
-            .unwrap();
-        let fake = fake.program();
-        let root = d.path().join("wt");
-        std::fs::create_dir(&root).unwrap();
-        assert!(super::npm_ci_with(fake.to_str().unwrap(), &root).is_ok());
-        let line = std::fs::read_to_string(&log).unwrap();
-        let canon = paddock_env::winpath::real(&root).unwrap();
-        assert_eq!(
-            line.trim(),
-            format!("{} ci --ignore-scripts --no-audit --no-fund -w=conformance", canon.display())
-        );
-    }
-
     use super::*;
 
     #[test]

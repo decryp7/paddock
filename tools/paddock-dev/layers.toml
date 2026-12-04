@@ -73,6 +73,7 @@ modules = [
     "locks",
     "locks_guard",
     "places",
+    "prerequisites",
     "release_isolation",
     "safe_remove",
     "slots",

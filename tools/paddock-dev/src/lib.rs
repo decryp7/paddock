@@ -117,6 +117,7 @@ pub mod plan_repo;
 pub mod plan_since;
 pub mod pr;
 pub mod pre_push;
+pub mod prerequisites;
 pub mod priority;
 pub mod process_env;
 pub mod queue;

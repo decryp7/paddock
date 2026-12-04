@@ -18,12 +18,16 @@
 //! `check --pre-push --only ... --base <train>`), prints each row, and a failing or unmeasured row is exit 5 or 6 with one `::error::`
 //! ("fix on the member, then re-sync"). `--no-static "<reason>"` skips them and logs the reason. Once they pass it dispatches the
 //! member's own CI trial ([`trial_dispatch`]: the member's affected jobs on the train, the run id printed; `--no-trial "<reason>"`
-//! skips it). The command changes no file of the checkout; the trial pushes only the scratch ref `trial/<member>`.
+//! skips it). Before the rows it makes the sync tip's worktree ready ([`prerequisites`]: the eager entries of docs/prerequisites.toml and
+//! what the generators its change makes due `need`), so a row never prepares anything (ER-45) and a tree that is not ready ends the command
+//! as NOT MEASURED. Apart from those git-ignored prerequisites the command changes no file of the checkout; the trial pushes only the
+//! scratch ref `trial/<member>`.
 
 use super::reverted_base::live_for_member;
 use super::static_rows::{self, StaticGates};
 use super::trial_dispatch::{self, Dispatcher, Pusher};
 use crate::git::{Git, short};
+use crate::prerequisites;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::Path;
@@ -61,6 +65,116 @@ fn pre_merge_tip(git: &Git, train: &str, head: &str) -> Result<String, String> {
     Ok(found.unwrap_or_else(|| head.to_string()))
 }
 
+/// What making the sync tip's worktree ready said: the lines to print, the exit and the data.
+pub struct Made {
+    /// One line per prerequisite, and one `::error::` line for each that is not ready.
+    pub text: Vec<String>,
+    /// `Ok` only when every prerequisite asked for is ready.
+    pub exit: paddock_cli::Exit,
+    /// The structured answer.
+    pub data: serde_json::Value,
+}
+
+/// Makes the prerequisites of docs/prerequisites.toml ready in the sync tip's worktree before the rows run: the eager ones and `needs`
+/// (what the generators the member's change makes due need). Behind a trait so the tests run the flow without a download or a build.
+pub trait Readiness {
+    /// Makes ready the eager entries and `needs` in `root`; `Ok(None)` when the tree declares no register; `Err` is why it could not try.
+    fn ready(&self, root: &Path, needs: &[String]) -> Result<Option<Made>, String>;
+}
+
+/// The real step: [`prerequisites::ready_in`], one lock per worktree.
+pub struct RealReady;
+
+impl Readiness for RealReady {
+    fn ready(&self, root: &Path, needs: &[String]) -> Result<Option<Made>, String> {
+        let log = |l: &str| eprintln!("{l}");
+        Ok(prerequisites::ready_in(root, needs, true, &log)?.map(|(reg, lines)| Made {
+            text: prerequisites::run::render(&reg, &lines, "error"),
+            exit: prerequisites::run::exit_of(&lines),
+            data: json!(
+                lines
+                    .iter()
+                    .map(|l| json!({"id": l.id, "ready": l.verdict.is_ready()}))
+                    .collect::<Vec<_>>()
+            ),
+        }))
+    }
+}
+
+/// The prerequisites the generators this member's change makes due `need` (`docs/generators.toml`, `needs`): the change is the sync tip
+/// against the train. A registry or a change that cannot be read gives none, and says so; the rows then name what is missing (ER-33).
+fn needs_of_change(root: &Path, git: &Git, train_tip: &str) -> (Vec<String>, Option<String>) {
+    // A tree with no generator registry has no generator to need anything.
+    if !root.join(crate::generators::registry::PATH).exists() {
+        return (Vec::new(), None);
+    }
+    let reg = match crate::generators::load(root) {
+        Ok(r) => r,
+        Err(_) => {
+            return (
+                Vec::new(),
+                Some("the generator registry cannot be read (run `./dev gen check` for the cause)".to_string()),
+            );
+        }
+    };
+    let changed = match git.changed_paths(train_tip, "HEAD") {
+        Ok(c) => c,
+        Err(e) => return (Vec::new(), Some(format!("the paths the member changed cannot be listed ({e})"))),
+    };
+    let mut needs: Vec<String> = Vec::new();
+    for n in reg.due(&changed).iter().flat_map(|g| g.needs.iter()) {
+        if !needs.contains(n) {
+            needs.push(n.clone());
+        }
+    }
+    (needs, None)
+}
+
+/// The readiness step on the sync tip: the lines to print (and the data), and the step that ends the command when something is not ready
+/// (rows on a tree that lacks what they read would only say NOT MEASURED, one by one).
+fn prepare(root: &Path, git: &Git, train_tip: &str, ready: &dyn Readiness) -> (Vec<String>, serde_json::Value, Option<static_rows::Step>) {
+    let (needs, why) = needs_of_change(root, git, train_tip);
+    let mut text: Vec<String> = why
+        .map(|w| {
+            vec![format!(
+                "::warning::merge sync-member: {w}, so only the eager prerequisites are made; a row that needs another says NOT MEASURED with `./dev worktree ready --needs <id>`"
+            )]
+        })
+        .unwrap_or_default();
+    match ready.ready(root, &needs) {
+        Ok(None) => (text, json!({"outcome": "no register"}), None),
+        Ok(Some(made)) => {
+            text.extend(made.text);
+            let data =
+                json!({"outcome": if made.exit == paddock_cli::Exit::Ok { "ready" } else { "not ready" }, "prerequisites": made.data});
+            if made.exit == paddock_cli::Exit::Ok {
+                (text, data, None)
+            } else {
+                let blocked = static_rows::Step {
+                    text: vec![
+                        "static rows not run: the sync tip's worktree is not ready (above); fix it, then run this command again"
+                            .to_string(),
+                    ],
+                    data: json!({"outcome": "not run", "why": "the worktree is not ready"}),
+                    exit: made.exit,
+                };
+                (text, data, Some(blocked))
+            }
+        }
+        Err(why) => {
+            text.push(format!(
+                "::error::merge sync-member: the prerequisites NOT MEASURED: {why}. Next step: run `./dev worktree ready` in this worktree, then run this command again; rows on a tree that is not ready are not run."
+            ));
+            let blocked = static_rows::Step {
+                text: vec!["static rows not run: the sync tip's worktree could not be made ready".to_string()],
+                data: json!({"outcome": "not run", "why": "the prerequisites are not measured"}),
+                exit: paddock_cli::Exit::NotMeasured,
+            };
+            (text, json!({"outcome": "not measured", "why": why}), Some(blocked))
+        }
+    }
+}
+
 /// The escapes and the trial's wait, from the command line.
 pub struct Options<'a> {
     /// `--no-static <reason>`: skip the static rows.
@@ -82,22 +196,31 @@ pub fn command(root: Option<&Path>, train: &str, member: Option<&str>, opts: &Op
         train,
         member,
         opts,
-        &static_rows::Real,
-        &trial_dispatch::RealPush,
-        &trial_dispatch::Real,
+        &Ports {
+            rows: &static_rows::Real,
+            ready: &RealReady,
+            pusher: &trial_dispatch::RealPush,
+            dispatcher: &trial_dispatch::Real,
+        },
     )
 }
 
-/// [`command`] with the static rows' runner and the dispatcher given (the tests hand stand-ins).
-fn command_with(
-    root: Option<&Path>,
-    train: &str,
-    member: Option<&str>,
-    opts: &Options,
-    rows: &dyn StaticGates,
-    pusher: &dyn Pusher,
-    dispatcher: &dyn Dispatcher,
-) -> Result<Report, CliError> {
+/// What the command starts besides git: the static rows, the readiness step, the push and the dispatch (the tests hand stand-ins).
+struct Ports<'a> {
+    rows: &'a dyn StaticGates,
+    ready: &'a dyn Readiness,
+    pusher: &'a dyn Pusher,
+    dispatcher: &'a dyn Dispatcher,
+}
+
+/// [`command`] with its ports given.
+fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &Options, ports: &Ports<'_>) -> Result<Report, CliError> {
+    let Ports {
+        rows,
+        ready,
+        pusher,
+        dispatcher,
+    } = *ports;
     let (no_static, no_trial) = (opts.no_static, opts.no_trial);
     if no_trial.is_some_and(|r| r.trim().is_empty()) {
         return Err(CliError::usage("--no-trial needs a reason.")
@@ -206,6 +329,8 @@ fn command_with(
             relands.push(full);
         }
     }
+    let mut ready_text: Vec<String> = Vec::new();
+    let mut ready_data = json!({"outcome": "not run"});
     let step = match (no_static, after) {
         (Some(reason), _) => static_rows::skipped(reason.trim()),
         (None, false) => static_rows::not_yet(train),
@@ -223,9 +348,17 @@ fn command_with(
                         Ok(t)
                     }
                 });
-            static_rows::interpret(rows.run(&root, &train_tip, &fork), short(&train_tip))
+            // The merged tree is made ready before its rows read it (ADR NEW-worktree-ready, WP-2): a row never prepares anything.
+            let (lines, data, blocked) = prepare(&root, &git, &train_tip, ready);
+            ready_text = lines;
+            ready_data = data;
+            match blocked {
+                Some(stop) => stop,
+                None => static_rows::interpret(rows.run(&root, &train_tip, &fork), short(&train_tip)),
+            }
         }
     };
+    text.extend(ready_text);
     text.extend(step.text.iter().cloned());
     // The trial follows the static rows: only a sync tip they passed (or that `--no-static` let through, logged) is worth a CI run.
     let trial = match (no_trial, after, step.exit) {
@@ -270,7 +403,7 @@ fn command_with(
     };
     let item = |(m, r, s, b): &(String, String, String, String)| json!({"merge": m, "revert": r, "subject": s, "branch": b});
     Ok(Report::new(
-        json!({"member": name, "train": train_tip, "own": own.iter().map(item).collect::<Vec<_>>(), "other": other.iter().map(item).collect::<Vec<_>>(), "static": step.data, "trial": trial.data}),
+        json!({"member": name, "train": train_tip, "own": own.iter().map(item).collect::<Vec<_>>(), "other": other.iter().map(item).collect::<Vec<_>>(), "ready": ready_data, "static": step.data, "trial": trial.data}),
         text.join("\n"),
     )
     .with_exit(exit))
@@ -279,6 +412,129 @@ fn command_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::cell::RefCell;
+
+    /// A readiness stand-in: it records what it was asked for and answers what the test gives it.
+    struct FakeReady {
+        asked: RefCell<Vec<Vec<String>>>,
+        answer: fn() -> Result<Option<Made>, String>,
+    }
+
+    impl Readiness for FakeReady {
+        fn ready(&self, _root: &Path, needs: &[String]) -> Result<Option<Made>, String> {
+            self.asked.borrow_mut().push(needs.to_vec());
+            (self.answer)()
+        }
+    }
+
+    fn made(exit: paddock_cli::Exit) -> Result<Option<Made>, String> {
+        Ok(Some(Made {
+            text: vec!["ready: node-modules current (0.0 s)".into()],
+            exit,
+            data: json!([]),
+        }))
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    fn git_in(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    fn git_out(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A repository whose train tip is `base` and whose HEAD changes `lib/x.rs`, which the generator `g` marks and `g` needs `libduckdb`.
+    fn member() -> (tempfile::TempDir, String) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        git_in(p, &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(p.join("docs")).unwrap();
+        std::fs::create_dir_all(p.join("lib")).unwrap();
+        std::fs::write(
+            p.join("docs/generators.toml"),
+            "version = 1\n[[generator]]\nid = \"g\"\nwhat = \"w\"\ncheck = [\"true\"]\nregenerate = \"true\"\npaths = [\"lib/**\"]\ncost = \"fast\"\nneeds = [\"libduckdb\"]\n\
+             [[generator]]\nid = \"h\"\nwhat = \"w\"\ncheck = [\"true\"]\nregenerate = \"true\"\npaths = [\"other/**\"]\ncost = \"fast\"\nneeds = [\"node-modules\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            p.join("docs/prerequisites.toml"),
+            "version = 1\n[[prerequisite]]\nid = \"libduckdb\"\nwhat = \"w\"\nscope = \"worktree\"\nwhen = \"on-demand\"\ncost = \"heavy\"\ncheck = \"setup\"\nsetup = \"./dev x\"\nlock = \"l\"\nowner = \"o\"\n\
+             [[prerequisite]]\nid = \"node-modules\"\nwhat = \"w\"\nscope = \"worktree\"\nwhen = \"eager\"\ncost = \"fast\"\ncheck = \"setup\"\nsetup = \"./dev y\"\nlock = \"l\"\nowner = \"o\"\n",
+        )
+        .unwrap();
+        std::fs::write(p.join("lib/x.rs"), "1\n").unwrap();
+        git_in(p, &["add", "-A"]);
+        git_in(p, &["commit", "-q", "-m", "base"]);
+        let base = git_out(p, &["rev-parse", "HEAD"]);
+        std::fs::write(p.join("lib/x.rs"), "2\n").unwrap();
+        git_in(p, &["commit", "-q", "-am", "feat: member"]);
+        (d, base)
+    }
+
+    #[test]
+    fn the_readiness_step_asks_for_what_the_generators_the_change_makes_due_need_and_for_no_other() {
+        let (d, base) = member();
+        let git = Git::new(d.path());
+        let fake = FakeReady {
+            asked: RefCell::new(Vec::new()),
+            answer: || made(paddock_cli::Exit::Ok),
+        };
+        let (text, data, stop) = prepare(d.path(), &git, &base, &fake);
+        assert!(stop.is_none(), "ready: the rows go on");
+        // `g` is due (lib/x.rs changed) and needs libduckdb; `h` is not due, so node-modules is not asked for beyond the eager ones.
+        assert_eq!(fake.asked.borrow().as_slice(), [vec!["libduckdb".to_string()]]);
+        assert!(text.iter().any(|l| l.contains("node-modules current")), "{text:?}");
+        assert_eq!(data["outcome"], "ready");
+    }
+
+    #[test]
+    fn a_tree_that_is_not_ready_or_cannot_be_tried_ends_the_command_not_measured_and_no_register_goes_on() {
+        let (d, base) = member();
+        let git = Git::new(d.path());
+        let not_ready = FakeReady {
+            asked: RefCell::new(Vec::new()),
+            answer: || made(paddock_cli::Exit::NotMeasured),
+        };
+        let (_, data, stop) = prepare(d.path(), &git, &base, &not_ready);
+        let stop = stop.expect("not ready: the rows must not run");
+        assert_eq!(stop.exit, paddock_cli::Exit::NotMeasured);
+        assert_eq!(data["outcome"], "not ready");
+        let broken = FakeReady {
+            asked: RefCell::new(Vec::new()),
+            answer: || Err("the lock is held".to_string()),
+        };
+        let (text, _, stop) = prepare(d.path(), &git, &base, &broken);
+        assert_eq!(stop.expect("an unreadable step is not a pass").exit, paddock_cli::Exit::NotMeasured);
+        assert!(
+            text.iter()
+                .any(|l| l.contains("::error::") && l.contains("the lock is held") && l.contains("Next step")),
+            "{text:?}"
+        );
+        // Control: a repository with no register has nothing to prepare, and the rows go on.
+        let none = FakeReady {
+            asked: RefCell::new(Vec::new()),
+            answer: || Ok(None),
+        };
+        assert!(prepare(d.path(), &git, &base, &none).2.is_none());
+    }
 
     #[test]
     fn a_branch_is_the_members_own_with_or_without_the_remote_prefix_and_no_other() {
