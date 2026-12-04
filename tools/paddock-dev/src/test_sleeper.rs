@@ -25,7 +25,10 @@ pub(crate) fn reported(file: &Path) -> Option<ProcessId> {
     let mut words = text.split_whitespace();
     let pid = words.next()?.parse::<u32>().ok()?;
     let micros = words.next()?.parse::<u64>().ok()?;
-    words.next().is_none().then(|| ProcessId::new(pid, StartTime::from_micros(micros)))
+    words
+        .next()
+        .is_none()
+        .then(|| ProcessId::new(pid, StartTime::from_identity_bits(micros)))
 }
 
 /// What the helper does: report, then sleep. Nothing when [`FILE_VAR`] is unset (the test then passes at once).
@@ -35,7 +38,8 @@ fn serve() {
     };
     let me = ProcessId::of(std::process::id()).expect("this process has a start time");
     let file = std::path::PathBuf::from(file);
-    paddock_env::write_atomic(&file, format!("{} {}\n", me.pid(), me.started().as_micros()).as_bytes(), false).expect("publish the report");
+    paddock_env::write_atomic(&file, format!("{} {}\n", me.pid(), me.started().identity_bits()).as_bytes(), false)
+        .expect("publish the report");
     std::thread::sleep(LIFETIME);
 }
 
@@ -57,6 +61,6 @@ mod tests {
         assert!(reported(&f).is_none(), "half a report");
         std::fs::write(&f, "12 345\n").unwrap();
         let id = reported(&f).unwrap();
-        assert_eq!((id.pid(), id.started().as_micros()), (12, 345));
+        assert_eq!((id.pid(), id.started().identity_bits()), (12, 345));
     }
 }

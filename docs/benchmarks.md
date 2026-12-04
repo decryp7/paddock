@@ -131,6 +131,50 @@ uses it, results in
   not depend on the incremental setting, only link-time artefacts do).
 - **Raw rows** (variant, scenario, pair, wall, ran, cpu, events, KiB, files), kept with the run's scratch folder, not committed.
 
+### 2026-12-03, a test step that grows its threads when it is left alone (perf/throttle-dynamic-share, user decision 253)
+
+- **Question:** throttle gives an admitted step `cores / share` test threads (`gate::step_threads`), fixed at admission. Would a step
+  that took 7 of 14 threads gain enough, once the other step ends, to be worth building a "grow when alone" share?
+- **Commit:** origin/main 785f69c95 (no code change; this branch only records the result).
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2, other agents' gates running (not a quiet machine).
+- **Common practice:** the GNU make jobserver hands out tokens a client may take more of while it runs
+  ([POSIX jobserver](https://www.gnu.org/software/make/manual/html_node/POSIX-Jobserver.html): "To obtain an extra slot you must read a
+  single character from the jobserver"); cargo and rustc use that protocol for compiler processes and build scripts, capped by `-j`
+  ([build scripts, jobserver](https://doc.rust-lang.org/cargo/reference/build-scripts.html#jobserver),
+  [`build.jobs`](https://doc.rust-lang.org/cargo/reference/config.html#buildjobs)); rustc's parallel front end (`-Z threads`) also
+  takes jobserver tokens but is nightly-only ([parallel rustc](https://blog.rust-lang.org/2023/11/09/parallel-rustc/)). The test runners
+  take a fixed count at start: nextest's `-j/--test-threads` and `NEXTEST_TEST_THREADS` ([running](https://nexte.st/docs/running/);
+  no jobserver client, the only tracker hit is [#27](https://github.com/nextest-rs/nextest/issues/27)) and libtest's `--test-threads`
+  ([tests](https://doc.rust-lang.org/rustc/tests/index.html)). So only a build phase could grow mid-run, and Paddock's steps cap build
+  jobs at `CORES_PER_SLOT = 2` whatever their share; a test phase cannot.
+- **How often a shared step runs alone:** throttle's own logs, 2026-11-26 to 2026-12-03 (181 h, 7,408 slot-lane steps), replayed
+  machine-wide (`command started` to `command ended`, slot and quick lanes; scripts in the agent's scratch folder, not kept). Test steps
+  (`nextest`, `cargo test` or `ci test-cache run`) with share 2 ran 46.8 h, of which 18.9 h (40 %) with no other heavy step; 338 nextest
+  steps were admitted with nothing else running but share 2 (the load rule allowed 2). Share-1 test steps (28.4 h) already had 14 threads.
+  Per push or member gate with such a step (282 gates over 300 s): gate span median 491 s, mean 836 s; its share-2 test steps ran alone
+  median 124 s, mean 142 s, of which test execution (nextest's `Summary` time, median 0.99 of the step) mean 82 s; that is 9.8 % of all
+  gate time.
+- **A/B, the step alone at 7 against 14 test threads:** `cargo nextest run --profile ci --locked --no-fail-fast -j <7|14>` in
+  `tools/paddock-dev` (3,321 tests, debug, binaries prebuilt and not rebuilt), each run its own `./dev throttle` step, started only under
+  a 5-minute load of 12 and ended if it passed 20 (3 runs at 14 ended so and are not counted). Interleaved 7, 14, 14, 7, 7; wall and
+  CPU (user + sys) from `/usr/bin/time -l`; "other step" is the time another throttle step ran beside it.
+
+  | Run | Test threads | Wall s | CPU s | Load 1/5/15 at start | Other step beside it |
+  |---|---|---|---|---|---|
+  | 1 | 7 | 396.2 | 1,719 | 9.7 / 10.8 / 10.6 | 61 % |
+  | 2 | 14 | 256.5 | 1,730 | 3.7 / 11.1 / 13.3 | 20 % |
+  | 3 | 14 | 254.5 | 1,716 | 5.6 / 11.5 / 13.4 | 67 % |
+  | 4 | 7 | 347.0 | 1,666 | 4.5 / 11.8 / 13.5 | 100 % |
+  | 5 | 7 | 347.2 | 1,653 | 3.6 / 10.0 / 12.4 | 92 % |
+
+  14 threads took 26 to 36 % less wall time than 7 (254 to 257 s against 347 to 396 s) for 0 to 5 % more CPU.
+- **Gain per gate (an upper bound):** the alone test execution of a gate (mean 82 s) times 26 to 36 % is 21 to 30 s a gate, 2.5 to 3.5 %
+  of gate time (9.8 % x 26 to 36 %); a train of 8 members saves at most 3 to 4 minutes of summed member-gate time, less where its gates
+  overlap. It is the ideal: nextest cannot take threads mid-run, so a real build would get less.
+- **Reading:** under the 5 % bar of the brief; not built, no ADR. Not measured: a quiet machine (every run had another step beside it for
+  20 to 100 % of its time, so these are indications), a second workspace (`crates`), the CI runners (they do not run throttle's shared
+  slots), and two steps of 14 threads at once (oversubscription instead of a share).
+
 ### 2026-12-03, three heavy slots against two on the shared Mac (docs/bench-heavy-slots, user decision 219)
 
 - **Commit:** 7ce037363 (origin/main). A = 2 slots, B = 3 slots, the same throttle binary for both.
@@ -1131,6 +1175,7 @@ Results of shared crates (rule 48: shared code records here), newest first.
 - **Notes:** measured on macOS, not on the CI image. Check on the first CI run that the Linux host's
   `cargo tree --target aarch64-apple-darwin` prints the same line shape; a different shape shows as "check broken: the
   cargo tree output has a line this probe cannot read", never as a pass. No budget until the CI number exists (rule 48).
+
 ### 2026-11-09, paddock-proc: the orphan guardian's cost per child (fix/chromium-orphan-guard)
 
 - **Commits:** A, the first shape (21abc8d71: a keeper and a guardian `sh` per child). B, the Rust guardian (69205f941:
@@ -1260,6 +1305,7 @@ Quoted by `conformance/ci/build-jobs.sh` (the macOS layout) and the fix/main-aft
   - probe beside dyno-bench's cpu and memory tests: 3.85, 3.55 (load 4.1 before, 8.1 after)
   - dyno lib tests without the model tests: 14 threads 20.77 (load 4.3), 4 threads 47.77 (5.9), 8 threads 15.65 (3.8)
   - The job-log figures (7–27 s, the overlaps) are from the logs of runs 7690–7782 on Gitea.
+
 ### 2026-11-09, the first start of a freshly linked program on macOS (docs/adr-0071-ready-or-exit)
 
 Quoted by [ADR 0071](adr/0071-ready-or-exit-never-a-fixed-start-budget.md) (context and "Parallelism and cost").
@@ -1342,6 +1388,7 @@ job logs say, so the ADR can quote them.
 - **Memory measure:** not applicable (test durations from logs).
 - **Notes:** the job logs are kept in the coordinator's scratch folders (`main-after-7761/logs`, `pitwall-e2e-health`),
   not in the repository; Gitea keeps them for its retention period.
+
 ### 2026-11-09, test-double survey: scan and shipped feature trees
 
 Quoted by [ADR 0073](adr/0073-no-test-doubles-in-a-shipped-build.md) ("Parallelism and cost").
@@ -1372,6 +1419,7 @@ Quoted by [ADR 0073](adr/0073-no-test-doubles-in-a-shipped-build.md) ("Paralleli
 - **Memory measure:** not measured.
 - **Notes:** round 3 was about 15 to 120 times slower in every workspace at once (2.7 to 50.5 s against 0.10 to 0.82 s). The cause was not diagnosed; most likely
   `cargo metadata` waited on a Cargo lock held by another agent's build. These are indications under load, not budgets.
+
 ### 2026-11-09, C58 prototype: unit walk and mode b (ADR 0075)
 
 Quoted by [ADR 0075](adr/0075-copy-waivers-are-data-bound-to-the-landing-unit.md) (Parallelism and cost).
@@ -1403,6 +1451,7 @@ Quoted by [ADR 0075](adr/0075-copy-waivers-are-data-bound-to-the-landing-unit.md
   two large union units of the Pitwall line (52 and 56 commits); the ADR's WP-3 batches them, and the same ranges are
   re-measured (time and memory) after WP-3, as a new block here. Raw output in the change's
   scratch folder, not kept in the repository.
+
 ### 2026-11-09, a syn scan of every spawn site in the monorepo (docs/adr-0076-owned-background-work)
 
 Quoted by [ADR 0076](adr/0076-owned-background-work.md) ("Parallelism and cost", the cost of check C42).

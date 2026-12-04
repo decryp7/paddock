@@ -142,6 +142,8 @@ The app reads untrusted, possibly huge files and renders their content:
 - Coverage is necessary, not sufficient: assert behaviour, include edge cases and error
   paths. Planned next: proptest "never panics" properties and cargo-fuzz targets for every
   parser, and cargo-mutants to measure test strength.
+- In a fresh worktree run `./dev debrief test-setup` first (pinned libduckdb, store worker, plugins, `DEBRIEF_PLUGINS`; idempotent;
+  docs/dev-setup.md, "Tests"); without it the real store worker test reports NOT MEASURED.
 - Before committing, all of these must pass:
 
   ```sh

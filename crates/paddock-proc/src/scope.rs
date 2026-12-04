@@ -264,7 +264,7 @@ impl Scope {
         let began = crate::own::now();
         let marker = format!(
             "{MARKER_PREFIX}{me}_{}_{}",
-            began.as_micros(),
+            began.identity_bits(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         );
         let safe: String = name
@@ -281,8 +281,8 @@ impl Scope {
         std::fs::create_dir_all(under)?;
         let folder = under.join(format!("scope-{safe}-{}", &marker[MARKER_PREFIX.len()..]));
         std::fs::create_dir(&folder)?;
-        // Linux reads a start time from a boot time in whole seconds: one second of slack, as the Reaper takes.
-        let since = StartTime::from_micros(began.as_micros().saturating_sub(1_000_000));
+        // One second of slack, as the Reaper takes (a start time is read after the child was started; the margin is kept).
+        let since = StartTime::from_identity_bits(began.identity_bits().saturating_sub(1_000_000));
         let mut unit = Unit::new(since, me);
         unit.set_marker(&marker, "1");
         unit.add_folder(&folder.to_string_lossy());
@@ -538,7 +538,7 @@ impl Scope {
         for r in &reports {
             let started = r.id.map_or_else(
                 || "unknown".to_owned(),
-                |id| id.started().as_micros().to_string(),
+                |id| id.started().identity_bits().to_string(),
             );
             let program = if r.program.is_empty() {
                 "?"

@@ -276,7 +276,7 @@ fn profiles_are_unique_and_leftovers_of_dead_processes_are_swept() {
         (0..1000).map(|_| unique_dir(base.path())).collect();
     assert_eq!(dirs.len(), 1000);
     let me = std::process::id();
-    let mine = ProcessId::new(me, StartTime::from_micros(500));
+    let mine = ProcessId::new(me, StartTime::from_identity_bits(500));
     for name in [
         "chromium-1-1-1",
         "chromium-2-1-1",
@@ -284,9 +284,8 @@ fn profiles_are_unique_and_leftovers_of_dead_processes_are_swept() {
         // By identity: pid 3 runs, but the one that started at 7 µs is gone (its pid was handed on).
         "chromium-3-s7-1-1",
         "chromium-3-s9-1-1",
-        // This process's own (the same start time, and one read a little apart), and an earlier process that had this pid.
+        // This process's own (the same start time), and an earlier process that had this pid.
         &format!("chromium-{me}-s500-1-1"),
-        &format!("chromium-{me}-s501-1-1"),
         &format!("chromium-{me}-s10000500-1-1"),
         "chromium-x-1",
         "other",
@@ -294,7 +293,7 @@ fn profiles_are_unique_and_leftovers_of_dead_processes_are_swept() {
         std::fs::create_dir_all(base.path().join(name)).unwrap();
     }
     let alive = |pid: u32, started: Option<StartTime>| match started {
-        Some(s) => pid == 3 && s == StartTime::from_micros(9),
+        Some(s) => pid == 3 && s == StartTime::from_identity_bits(9),
         None => pid == 2,
     };
     assert_eq!(sweep_profiles_with(base.path(), Some(mine), &alive), 3);
@@ -317,7 +316,6 @@ fn profiles_are_unique_and_leftovers_of_dead_processes_are_swept() {
         "chromium-x-1",
         &format!("chromium-{me}-1-1"),
         &format!("chromium-{me}-s500-1-1"),
-        &format!("chromium-{me}-s501-1-1"),
     ] {
         assert!(left.contains(kept), "{kept} was removed");
     }
@@ -358,19 +356,19 @@ fn the_cap_is_checked_once_more_when_the_browser_connects() {
     assert!(over_cap_at_start(&o, Some(11)).is_none(), "no cap");
 }
 
-/// Review P1: on Linux two processes can read the same start time about a second apart (each reads the boot time once,
-/// in whole seconds), so a live owner whose start time this process reads a little differently must keep its profile.
+/// A live owner's profile is kept; one named with a start time ten seconds off is another process's (its pid handed on).
+/// (Linux used to read start times about a second apart from a per-process boot time; the raw boot tick has no such slack.)
 #[cfg(unix)]
 #[test]
-fn a_live_owner_whose_start_time_reads_a_little_apart_keeps_its_profile() {
+fn a_live_owner_keeps_its_profile_and_a_handed_on_pid_does_not() {
     let base = tempfile::tempdir().unwrap();
     let mut other = paddock_proc::command("/bin/sleep")
         .arg("30")
         .spawn()
         .unwrap();
     let id = ProcessId::of(other.id()).unwrap();
-    let at = |d: i64| id.started().as_micros().saturating_add_signed(d);
-    let near = format!("chromium-{}-s{}-1-1", id.pid(), at(500));
+    let at = |d: i64| id.started().identity_bits().saturating_add_signed(d);
+    let near = format!("chromium-{}-s{}-1-1", id.pid(), at(0));
     let far = format!("chromium-{}-s{}-1-1", id.pid(), at(10_000_000));
     for name in [&near, &far] {
         std::fs::create_dir_all(base.path().join(name)).unwrap();
@@ -408,7 +406,7 @@ fn the_recorded_start_time_reaches_the_look_at_the_owner() {
     let micros = 1_700_000_000_123_456u64;
     let name = format!("chromium-{pid}-s{micros}-1-1");
     std::fs::create_dir_all(base.path().join(&name)).unwrap();
-    let expected = Some(StartTime::from_micros(micros));
+    let expected = Some(StartTime::from_identity_bits(micros));
     let removed = sweep_profiles_by_presence(base.path(), &|p, started| {
         if p == pid && started == expected {
             paddock_proc::Presence::Gone

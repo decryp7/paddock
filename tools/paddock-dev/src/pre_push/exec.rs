@@ -5,6 +5,7 @@
 use super::budget::{Slot, Timing, hang_limit, parse_throttle_timing, with_throttle_flags};
 use super::gates::{Gate, Need, Planned};
 use super::progress::{Counter, Progress, with_cargo_json, without_json};
+use super::skip::SkipReason;
 use super::stacks;
 use super::watchdog::{Observation, StepInfo, StepWatch, Stuck, WATCH_POLL, Watchdog, phase_line, stuck_how};
 use crate::ci_tool::{Output, ToolCall, tail};
@@ -140,6 +141,11 @@ pub trait Exec: Sync {
     fn throttle_unavailable(&self) -> Option<String> {
         None
     }
+    /// The file a row that runs nextest ([`Gate::reads_not_measured`]) hands its tests in [`paddock_env::not_measured::VAR`], and the
+    /// gate reads after the run. `None`: the executor has no such channel (a test's stand-in), so nothing is read.
+    fn not_measured_file(&self, _gate: &Gate) -> Option<PathBuf> {
+        None
+    }
     /// This program as the rows `./dev` runs itself start it ([`crate::tool_cache::self_exe`]), or why it cannot be started again.
     /// A test's executor gives a stand-in, so those rows reach it instead of being not measured in a test process.
     fn dev_program(&self) -> Result<String, String> {
@@ -174,6 +180,8 @@ pub struct Row {
     pub reused: Option<super::reuse::Reused>,
     /// The file that holds the whole output of the step, when it ran (ER-27: the JSON reader names it beside the cause).
     pub log: Option<String>,
+    /// Why the row was skipped: set for a skipped row and only for one (`Row::skipped` takes nothing but a [`SkipReason`]).
+    pub skip: Option<SkipReason>,
 }
 
 /// The kind of a row, for the table and its JSON.
@@ -210,6 +218,7 @@ impl Row {
             first_panic: None,
             reused: None,
             log: None,
+            skip: None,
         }
     }
 
@@ -257,8 +266,15 @@ impl Row {
     }
 
     /// The change does not reach it.
-    pub fn skipped(reason: impl Into<String>) -> Row {
-        Row::plain(Outcome::NotApplicable(Reason::new(reason)), 0.0, String::new(), String::new())
+    pub fn skipped(reason: SkipReason) -> Row {
+        let mut r = Row::plain(
+            Outcome::NotApplicable(Reason::new(reason.text())),
+            0.0,
+            String::new(),
+            String::new(),
+        );
+        r.skip = Some(reason);
+        r
     }
 
     /// It could not look: nothing is proven.
@@ -363,6 +379,21 @@ const SLOT_POLL: Duration = Duration::from_millis(250);
 /// of the push's time shortens it (the old shared budget's failure: a step got what earlier rows left of it).
 fn own_run_limit(_gate: &Gate) -> Duration {
     ROW_CAP + CAP_GRACE
+}
+
+/// The outer process timeout of one step, a backstop (the row cap itself is the monitor's, from the run time it counts). A step through our
+/// `throttle` bounds its run apart from its wait, so the wait adds [`WAIT_BACKSTOP`]. A row whose `./dev` child queues for a slot of its own
+/// (`queues`, [`Gate::children_queue`]) is the same: the child's queue time is waiting for others and the child's own `throttle` ends a
+/// queue that makes no progress, so a timeout counted from the row's start would end a row as over its cap for the time it only queued
+/// (train ay: `goldens` queued about 60 min behind load, ran 63 s, ended on the row cap). Any other step is bounded by `own` from its start.
+fn process_timeout(own: Duration, run_max: Duration, limited: bool, queues: bool) -> Duration {
+    if limited {
+        run_max + WAIT_BACKSTOP + Duration::from_secs(60)
+    } else if queues {
+        own + WAIT_BACKSTOP
+    } else {
+        own
+    }
 }
 
 /// How a row `throttle --stall` ended reads: `hung (no output, no CPU for S s)`, S the hang limit of the row's kind.
@@ -477,6 +508,22 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
                 )
         )
         .ended_by_guard(done.ended_by()),
+        // A `./dev` child's own contract (paddock_cli::Exit): 6 is "did not look", never a finding (ER-33). The child's tail is the reason.
+        Ok(done) if !done.success && gate.children_queue && done.how == format!("exit {}", paddock_cli::Exit::NotMeasured as i32) => {
+            Row::not_measured(
+                format!(
+                    "{} ({}, not measured): {}{}",
+                    gate.rerun(),
+                    done.how,
+                    done.tail.trim_end().replace('\n', " | "),
+                    done.log.as_ref().map_or(String::new(), |l| format!("; full output {l}"))
+                ),
+                format!(
+                    "do what the child's `Next step` above says (a generator whose precondition is missing is not a finding in your change), then re-run alone: {}; an agent reports this (ER-33)",
+                    gate.rerun()
+                ),
+            )
+        }
         Ok(done) => {
             let hint = gate.next.clone();
             let full = done.log.as_ref().map_or(String::new(), |l| format!(" Full output: {l}."));
@@ -505,6 +552,10 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
             if !done.success {
                 row.tail = done.tail.trim_end().to_string();
                 row.next = format!("{hint}. Re-run alone: {}.{full}", gate.rerun());
+            } else if let Some(file) = exec.not_measured_file(gate) {
+                // nextest passed, but a test may have recorded that it could not look (`paddock_testkit::not_measured`): the run
+                // measured less than it asked for, which is never a pass (ER-33). A failed test stays a failure above.
+                row = not_measured_by_tests(row, &file, gate);
             }
             row
         }
@@ -512,6 +563,37 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
     row.log = log;
     row
 }
+
+/// `row` (a run nextest passed) read against the run's not-measured file ([`paddock_env::not_measured`]): `not measured: <n> tests
+/// (<names>)` when a test recorded itself or the file cannot be read, else `row` unchanged. An absent file is a run no test asked about.
+fn not_measured_by_tests(row: Row, file: &Path, gate: &Gate) -> Row {
+    let (reason, next) = match paddock_env::not_measured::read(file) {
+        Ok(read) if read.is_clean() => return row,
+        Ok(read) => {
+            let next = read
+                .records
+                .iter()
+                .map(|r| r.next.as_str())
+                .find(|n| !n.is_empty())
+                .unwrap_or(DEFAULT_NEXT);
+            (read.summary(), format!("{next}; then re-run {}", gate.rerun()))
+        }
+        Err(e) => (
+            format!(
+                "not measured: the not-measured file {} cannot be read ({e}), so what the tests recorded is unknown",
+                file.display()
+            ),
+            format!("re-run {}", gate.rerun()),
+        ),
+    };
+    let mut out = Row::not_measured(reason, next);
+    out.secs = row.secs;
+    out.log = row.log;
+    out
+}
+
+/// What a record with no next step says to do (the kit's own default, kept in words here: the tool does not depend on the kit).
+const DEFAULT_NEXT: &str = "make the test's precondition true (its reason is above) and run the test again";
 
 /// How a run is bounded.
 pub struct RunOpts<'a> {
@@ -961,11 +1043,7 @@ impl RealExec {
         // Through our `throttle` the queue and the run are bounded apart (`--queue-stall`, `--run-max`). The wait for a slot has no total
         // bound here: the queue ending it is heavy's stall judgement, so the outer timeout covers the run only; for a step through
         // another `throttle` (whose queue cannot be told apart) the row cap from its start is the bound, and the monitor enforces it.
-        let timeout = if limited {
-            run_max + WAIT_BACKSTOP + Duration::from_secs(60)
-        } else {
-            own
-        };
+        let timeout = process_timeout(own, run_max, limited, self.queue_file(gate).is_some());
         let call = ToolCall::new(program).args(args);
         let call = if gate.ci_env {
             call.pass(ci_test_env_names(&self.env))
@@ -994,6 +1072,12 @@ impl RealExec {
         // watch tells waiting from stuck by it, and the row's queue seconds are reported apart from its run seconds.
         if let Some(queue) = self.queue_file(gate) {
             call = call.env(paddock_throttle::status::STATUS_FILE_VAR, queue.to_string_lossy().to_string());
+        }
+        // A row that runs nextest tells its tests where to record that they could not measure (`paddock_env::not_measured`); the gate
+        // reads the file when the run ends ([`decide_with`]). The file is the run's own: an earlier run's is cleared first.
+        if let Some(file) = self.not_measured_file(gate) {
+            let _ = std::fs::remove_file(&file);
+            call = call.env(paddock_env::not_measured::VAR, file.to_string_lossy().to_string());
         }
         // A cargo gate that names its build folder as configuration never also gets it as a variable (the variable would win over
         // the configuration and sccache hashes it), and compiles through the local sccache when there is one.
@@ -1109,6 +1193,13 @@ impl Exec for RealExec {
 
     fn throttle_unavailable(&self) -> Option<String> {
         self.heavy_command().err()
+    }
+
+    fn not_measured_file(&self, gate: &Gate) -> Option<PathBuf> {
+        gate.reads_not_measured.then(|| {
+            self.logs
+                .join(format!("{}.{}", log_name(&gate.id), paddock_env::not_measured::FILE_NAME))
+        })
     }
 
     fn load(&self) -> Option<f64> {
@@ -1812,6 +1903,7 @@ mod tests {
             build_dir: None,
             ci_env: false,
             children_queue: false,
+            reads_not_measured: false,
         })
     }
 
@@ -1894,6 +1986,7 @@ exit $rc
                 build_dir: None,
                 ci_env: false,
                 children_queue: false,
+                reads_not_measured: false,
             }
         }
 
@@ -2097,6 +2190,103 @@ exit $rc
                 &test_subject(),
             );
             assert!(plain.failed_tests.is_empty() && plain.first_panic.is_none());
+        }
+
+        /// The row's command, as a test that recorded itself would leave the run's file: one line of the declared format
+        /// ([`paddock_env::not_measured::Record::line`], written by `paddock_testkit::not_measured`), appended to the variable's file.
+        fn records(test: &str) -> String {
+            let line = paddock_env::not_measured::Record {
+                test: test.into(),
+                package: "debrief-chromium-driver".into(),
+                reason: "no pinned test browser".into(),
+                next: "install the pin".into(),
+            }
+            .line();
+            format!(
+                "printf '%s\\n' '{}' >> \"${}\"; exit 0",
+                line.replace('\'', "'\\''"),
+                paddock_env::not_measured::VAR
+            )
+        }
+
+        fn tests_row(id: &str, command: &str) -> Gate {
+            Gate {
+                heavy: false,
+                reads_not_measured: true,
+                ..gate(id, command)
+            }
+        }
+
+        /// ER-33, build decision 255: nextest has no "not measured" state, so a test that returned early passed. A row whose test recorded
+        /// itself through `paddock_testkit::not_measured` is `not measured: <n> tests (<names>)`, never passed, and its next step is the test's.
+        /// Call site (rule 106): `decide_with`, the `else if let Some(file) = exec.not_measured_file(gate)` branch; a mutant that drops it goes red here.
+        #[test]
+        fn a_tests_row_with_a_test_that_recorded_not_measured_is_not_measured_and_never_passed() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("lock"));
+            let row = decide(
+                &tests_row("tests crates", &records("it::real_browser::opens")),
+                &ex,
+                &test_subject(),
+            );
+            assert_eq!(row.kind(), Kind::NotMeasured, "{}", row.reason());
+            assert_eq!(
+                row.reason(),
+                "not measured: 1 tests (debrief-chromium-driver it::real_browser::opens)"
+            );
+            assert!(row.next.contains("install the pin"), "{}", row.next);
+            assert!(!row.is_fresh_pass(), "a not-measured row is never stored for reuse");
+        }
+
+        /// The positive control: a row whose tests all measured stays passed, and a gate that did not ask is not judged by the file.
+        #[test]
+        fn a_tests_row_whose_tests_all_measured_stays_passed() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("lock"));
+            let row = decide(&tests_row("tests crates", "exit 0"), &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
+            let other = Gate {
+                heavy: false,
+                ..gate("clippy crates", "test -z \"${PADDOCK_NOT_MEASURED_FILE:-}\"")
+            };
+            assert_eq!(
+                decide(&other, &ex, &test_subject()).kind(),
+                Kind::Passed,
+                "a row that did not ask gets no file"
+            );
+        }
+
+        /// A stale file from an earlier run never speaks for this one: the row clears it before the run.
+        #[test]
+        fn a_stale_not_measured_file_from_an_earlier_run_is_not_read() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("lock"));
+            let g = tests_row("tests crates", "exit 0");
+            let stale = ex.not_measured_file(&g).expect("a tests row has a file");
+            std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+            std::fs::write(&stale, "{\"test\":\"old\",\"reason\":\"x\"}\n").unwrap();
+            assert_eq!(decide(&g, &ex, &test_subject()).kind(), Kind::Passed);
+        }
+
+        /// A file that exists and cannot be read says nothing about the run: not measured, never a pass (ER-33).
+        #[test]
+        fn an_unreadable_not_measured_file_is_not_measured() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("lock"));
+            let cmd = format!("rm -f \"${v}\"; mkdir \"${v}\"", v = paddock_env::not_measured::VAR);
+            let row = decide(&tests_row("tests crates", &cmd), &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::NotMeasured, "{}", row.reason());
+            assert!(row.reason().contains("cannot be read"), "{}", row.reason());
+        }
+
+        /// A test that failed is a failure whatever else was recorded: the finding is never hidden behind "not measured".
+        #[test]
+        fn a_failed_tests_row_stays_failed_when_a_test_also_recorded_not_measured() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("lock"));
+            let cmd = format!("{}; exit 100", records("a::b").replace("; exit 0", ""));
+            let row = decide(&tests_row("tests crates", &cmd), &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::Failed, "{}", row.reason());
         }
 
         /// A row naming many workspaces has an id longer than a file name may be (255 bytes): the log still gets written under a short
@@ -2828,6 +3018,38 @@ exit $rc
             assert!(r.reason().starts_with("stuck:"), "{}", r.reason());
         }
 
+        /// ER-33: a `./dev` child (`gen check`) that exits 6 says it did not look (a generator NOT MEASURED), which is not a finding in
+        /// the change. The row reads not measured with the child's reason, never failed. Controls: exit 1 is still a failure, and a row
+        /// that is not a `./dev` child keeps exit 6 as a failure (no such contract for other programs).
+        #[test]
+        fn a_dev_child_that_exits_6_is_not_measured_not_failed() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("l"));
+            let said = "echo '::error::gen wire: NOT MEASURED: the build phase failed (link)' >&2";
+            let child = |code: u8, queues: bool| Gate {
+                heavy: false,
+                children_queue: queues,
+                ..gate("goldens", &format!("{said}; exit {code}"))
+            };
+            let r = decide(&child(6, true), &ex, &test_subject());
+            assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
+            assert!(
+                r.reason().contains("NOT MEASURED") && r.reason().contains("exit 6"),
+                "{}",
+                r.reason()
+            );
+            assert_eq!(
+                decide(&child(1, true), &ex, &test_subject()).kind(),
+                Kind::Failed,
+                "exit 1 is a finding"
+            );
+            assert_eq!(
+                decide(&child(6, false), &ex, &test_subject()).kind(),
+                Kind::Failed,
+                "another program's 6 is not the contract"
+            );
+        }
+
         /// The row cap counts run time: a child that queued for longer than the cap and then ran is not cut by it (the control, with no
         /// queue event, is).
         #[test]
@@ -3175,6 +3397,27 @@ exit $rc
 
         /// Review (d): the outer limits of a step leave the monitor room to write the stacks (their own bound plus 15 s) before they
         /// would end the tree themselves.
+        /// The class (queue time counted as run time, ER-21), the process-timeout half: the outer timeout of a row whose child queues
+        /// leaves room for the queue (the row cap is the monitor's, from the run time), and a row that cannot queue is still bounded
+        /// by its own limit from its start (the control).
+        #[test]
+        fn the_process_timeout_of_a_row_whose_child_queues_does_not_count_the_queue() {
+            let own = own_run_limit(&gate("x", "true"));
+            assert!(
+                process_timeout(own, own, false, true) >= own + WAIT_BACKSTOP,
+                "a row whose child queues for hours must not be ended by the process timeout at its cap"
+            );
+            assert_eq!(
+                process_timeout(own, own, false, false),
+                own,
+                "a row that cannot queue is bounded from its start"
+            );
+            assert_eq!(
+                process_timeout(own, own, true, false),
+                own + WAIT_BACKSTOP + Duration::from_secs(60)
+            );
+        }
+
         #[test]
         fn the_grace_beyond_the_row_cap_outlasts_the_stack_capture() {
             assert!(

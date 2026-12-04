@@ -438,7 +438,7 @@ fn unique_dir(base: &Path) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let started = me().map_or(0, |m| m.started().as_micros());
+    let started = me().map_or(0, |m| m.started().identity_bits());
     base.join(format!(
         "{PROFILE_PREFIX}{}-s{started}-{n}-{k}",
         std::process::id()
@@ -454,13 +454,12 @@ fn owner_of(name: &str) -> Option<(u32, Option<StartTime>)> {
         .and_then(|p| p.strip_prefix('s'))
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|s| *s != 0)
-        .map(StartTime::from_micros);
+        .map(StartTime::from_identity_bits);
     Some((pid, started))
 }
 
-/// A look at the owner a profile's name gives: by identity when the name has the start time (within the clock's slack: on
-/// Linux two processes can read a start time a second apart, and a live owner's folder must never be taken for a dead
-/// one's), else by pid. `Unknown` when the process table cannot be read.
+/// A look at the owner a profile's name gives: by identity when the name has the start time (within the reading's rounding, so a
+/// live owner's folder is never taken for a dead one's), else by pid. `Unknown` when the process table cannot be read.
 fn owner_presence(pid: u32, started: Option<StartTime>) -> paddock_proc::Presence {
     match started {
         Some(s) => ProcessId::new(pid, s).presence_near(),
