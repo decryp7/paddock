@@ -16,6 +16,9 @@ describe('outcomeItemStyle', () => {
     expect(failed.color).toBe(colours.danger);
     expect(failed.decal).toEqual(failedDecal(colours.surface1));
     expect(failed.decal).toMatchObject(FAILED_DECAL);
+    // The stripes reach the bar's edges: an edge in the danger colour keeps the silhouette whole (the top edge of a hatched bar
+    // measured 2.3 to 2.8:1 drawn at a device pixel ratio of 1, as Debrief's Other did before its own edge).
+    expect([failed.borderColor, failed.borderWidth]).toEqual([colours.danger, 1]);
   });
 
   it('draws the hatch of Failed in the surface colour: the stripes are as far from the danger fill as the fill is from the surface (3:1)', () => {
@@ -46,7 +49,8 @@ describe('outcomeItemStyle', () => {
     const unknown = outcomeItemStyle('unknown', colours);
     expect(unknown.color).toBe(colours.surface1);
     expect(unknown.borderColor).toBe(colours.neutralBar);
-    expect(unknown.borderWidth).toBeGreaterThanOrEqual(1.5);
+    // 2 px: a 1.5 px outline lands across two pixel rows at a device pixel ratio of 1 and drew 2.6:1 there (a 3.9:1 colour).
+    expect(unknown.borderWidth).toBe(2);
     expect(ratio(unknown.borderColor!, unknown.color)).toBeGreaterThanOrEqual(3);
   });
 });
@@ -78,6 +82,6 @@ describe('the legend key repeats the drawn mark (fill, border, decal) of every o
   });
   it('shows the hatch of Failed and the outline of the hollow Unknown in the swatch', () => {
     expect(legendKeyStyle(option, 'Failed').decal).toEqual(failedDecal(colours.surface1));
-    expect(legendKeyStyle(option, 'Unknown')).toMatchObject({ color: colours.surface1, borderColor: colours.neutralBar, borderWidth: 1.5 });
+    expect(legendKeyStyle(option, 'Unknown')).toMatchObject({ color: colours.surface1, borderColor: colours.neutralBar, borderWidth: 2 });
   });
 });
