@@ -1,8 +1,11 @@
-import { outcomeCount, outcomeItemStyle, stackCorners, stackTops } from '@decryp7/paddock-ui/chart';
+import { outcomeCount, outcomeItemStyle, stackCorners, stackSeparatorSeries, stackTops } from '@decryp7/paddock-ui/chart';
 import { outcomeColors } from './chart-options';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { RepoDay } from '../../core/api.types';
 import type { ChartTokens } from '../../core/theme.service';
+
+/** A stack's series with its separator gaps in the card colour (stackSeparatorSeries, user decision 267). */
+const withGaps = (series: object[], surface: string): object[] => [...series, ...stackSeparatorSeries(series, surface)];
 
 /** Small stacked bars of jobs per day, neutral with failures hatched in the danger colour only: a sparkline-sized chart without axes or tooltips. */
 export function repoDaysOption(days: readonly RepoDay[], t: ChartTokens): EChartsCoreOption {
@@ -24,6 +27,6 @@ export function repoDaysOption(days: readonly RepoDay[], t: ChartTokens): EChart
     yAxis: { type: 'value', show: false },
     tooltip: { show: false },
     // A failure is at least 3 px tall: under that its hatch drew 1 to 2 px tips with holes.
-    series: [bars('success', 0, outcomeItemStyle('succeeded', outcomeColors(t))), bars('failure', 1, outcomeItemStyle('failed', outcomeColors(t)), { barMinHeight: 3 })],
+    series: withGaps([bars('success', 0, outcomeItemStyle('succeeded', outcomeColors(t))), bars('failure', 1, outcomeItemStyle('failed', outcomeColors(t)), { barMinHeight: 3 })], t.surface),
   };
 }
