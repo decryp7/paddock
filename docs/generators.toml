@@ -42,6 +42,10 @@
 #               tool folder). A missing one is NOT MEASURED ("not on this tree"), never a pass (ER-33).
 #   setup       the command, run from the repository root, that installs or builds what the check needs: a NOT MEASURED result
 #               prints it as the next step (a fresh worktree has no node_modules, ui/dist or libduckdb; seen three times).
+#   auto_setup  `true`: `gen check` runs `setup` itself, once per run and through the heavy slot, in the worktree the row runs in, when a
+#               `requires` file is missing or the build phase fails, and then builds or checks again; a failed setup is NOT MEASURED and
+#               says so. Off by default (ER-45: a check has no side effects); an entry opts in only where the setup writes inside the
+#               worktree and is bounded (`ts-debrief-wire`: `cargo xtask libduckdb` fetches the pinned library; trains ax and ay).
 #
 # Comparable practice (ER-37): Nx and turborepo declare each task's inputs and outputs and run what a change touches; Bazel
 # checks each generated file with a diff_test; `cargo hakari verify` and `cargo metadata --locked` are each one tool's own check.
@@ -279,6 +283,7 @@ paths = ["apps/debrief/crates/**/*.rs", "apps/debrief/app/src-tauri/**/*.rs", "a
 outputs = ["apps/debrief/app/src/app/core/generated/*.ts"]
 cost = "heavy"
 setup = "cd apps/debrief && cargo xtask libduckdb"
+auto_setup = true
 drift_marker = ["test result: FAILED"]
 
 [[generator]]

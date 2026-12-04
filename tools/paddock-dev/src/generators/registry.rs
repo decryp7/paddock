@@ -62,6 +62,10 @@ pub struct Generator {
     /// NOT MEASURED result prints it as the next step, so a fresh worktree's missing prerequisite names its fix (seen three times:
     /// no `node_modules`, no libduckdb, no `ui/dist`).
     pub setup: Option<String>,
+    /// `gen check` runs [`Generator::setup`] itself, once, when a `requires` file is missing or the build phase fails, and then tries
+    /// again (a fresh worktree has no libduckdb: the link of Debrief's wire test fails, seen on trains ax and ay). Off by default: a
+    /// check has no side effects (ER-45), so an entry opts in only where the setup writes inside the worktree and is bounded.
+    pub auto_setup: bool,
     /// Text a failing check prints when the files really are stale (any one of them, searched in all its output). When the entry
     /// names some, a failure without one is NOT MEASURED: a build error or a crash is not drift. Empty: any plain failure is drift.
     pub drift_marker: Vec<String>,
@@ -179,6 +183,7 @@ impl Registry {
                 "build",
                 "reads",
                 "setup",
+                "auto_setup",
                 "golden",
             ];
             for k in t.keys().filter(|k| !known.contains(&k.as_str())) {
@@ -263,6 +268,7 @@ impl Registry {
                 cost,
                 requires: strings_of(t, "requires"),
                 setup: Some(text_of(t, "setup")).filter(|s| !s.is_empty()),
+                auto_setup: t.get("auto_setup").and_then(toml::Value::as_bool).unwrap_or(false),
                 manual,
                 golden,
                 drift_marker: strings_of(t, "drift_marker"),

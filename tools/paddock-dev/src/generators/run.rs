@@ -394,6 +394,54 @@ pub struct Checked {
     pub setup: Option<String>,
 }
 
+/// The `setup` commands of one `gen check` run, each started at most once whatever the number of entries that name it and whatever
+/// its result: the lock is held for the whole run of a setup, so a second entry that needs the same one waits and then reads its
+/// result (ER-51: one holder, no two installs in one folder).
+#[derive(Default)]
+pub struct Setups(Mutex<std::collections::BTreeMap<String, Result<(), String>>>);
+
+impl Setups {
+    /// Runs `setup` from `root` (once per run), through the heavy slot, logged with its duration (ER-27). `Err` says why it did not
+    /// leave the machine ready: it could not start, it failed, or it ran out of time.
+    fn ensure(&self, g: &Generator, setup: &str, root: &Path, runner: &dyn Runner, log: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
+        let Ok(mut done) = self.0.lock() else {
+            return Err("the record of setups run is unusable".into());
+        };
+        if let Some(result) = done.get(setup) {
+            return result.clone();
+        }
+        log(&format!("gen {}: running setup `{setup}` (it is declared with auto_setup)", g.id));
+        let start = Instant::now();
+        let argv = vec!["sh".to_string(), "-c".to_string(), setup.to_string()];
+        let spec = Spec {
+            heavy: true,
+            workspace: &g.cwd,
+        };
+        let result = match runner.run(root, &argv, build_limit(), &spec) {
+            Ran::Exited { code: Some(0), .. } => Ok(()),
+            Ran::Exited { code, tail, .. } => Err(format!(
+                "its setup `{setup}` failed ({}): {tail}",
+                code.map_or_else(|| "ended by a signal".to_string(), |c| format!("status {c}"))
+            )),
+            Ran::Unavailable(why) => Err(format!("its setup `{setup}` could not start: {why}")),
+            Ran::SlotWait(who) => Err(format!("its setup `{setup}` never got the machine-wide heavy slot ({who})")),
+            Ran::TimedOut => Err(format!(
+                "its setup `{setup}` did not finish within {} s and was ended",
+                build_limit().as_secs()
+            )),
+            Ran::OutputCap => Err(format!("its setup `{setup}` wrote more output than the cap (4 MiB) and was ended")),
+        };
+        log(&format!(
+            "gen {}: setup {} in {:.1}s",
+            g.id,
+            if result.is_ok() { "done" } else { "FAILED" },
+            start.elapsed().as_secs_f64()
+        ));
+        done.insert(setup.to_string(), result.clone());
+        result
+    }
+}
+
 /// Runs the checks of `due` in `root`: the fast ones up to [`PARALLEL`] at a time, then the heavy ones one by one. Results are
 /// in the order of `due`. `log` gets one line when a check starts and one when it ends.
 pub fn execute(root: &Path, due: &[&Generator], runner: &dyn Runner, log: &(dyn Fn(&str) + Sync)) -> Vec<Checked> {
@@ -401,19 +449,20 @@ pub fn execute(root: &Path, due: &[&Generator], runner: &dyn Runner, log: &(dyn 
     let slots: Vec<Mutex<Option<Checked>>> = due.iter().map(|_| Mutex::new(None)).collect();
     let fast: Vec<usize> = (0..due.len()).filter(|&i| due[i].cost == Cost::Fast).collect();
     let next = AtomicUsize::new(0);
+    let setups = Setups::default();
     std::thread::scope(|s| {
         for _ in 0..PARALLEL.min(fast.len()) {
             s.spawn(|| {
                 loop {
                     let k = next.fetch_add(1, Ordering::SeqCst);
                     let Some(&i) = fast.get(k) else { break };
-                    store(&slots[i], one(root, due[i], runner, &subject, log));
+                    store(&slots[i], one(root, due[i], runner, &subject, &setups, log));
                 }
             });
         }
     });
     for (i, g) in due.iter().enumerate().filter(|(_, g)| g.cost == Cost::Heavy) {
-        store(&slots[i], one(root, g, runner, &subject, log));
+        store(&slots[i], one(root, g, runner, &subject, &setups, log));
     }
     slots
         .into_iter()
@@ -462,7 +511,7 @@ fn store(slot: &Mutex<Option<Checked>>, c: Checked) {
     }
 }
 
-fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: &(dyn Fn(&str) + Sync)) -> Checked {
+fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, setups: &Setups, log: &(dyn Fn(&str) + Sync)) -> Checked {
     let mut built = None;
     let done = |outcome: Outcome, took: Duration, built: Option<Duration>| Checked {
         id: g.id.clone(),
@@ -474,10 +523,20 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
         built,
         setup: g.setup.clone(),
     };
+    // The setup of an entry that opted in runs here, in the folder the row runs in, before the precondition is judged. A failed one is
+    // said once (the entry is then NOT MEASURED by the check below, never a pass).
+    let mut setup_failed = None;
+    if g.auto_setup
+        && let Some(setup) = &g.setup
+        && g.requires.iter().any(|r| !runner.exists(&root.join(r)))
+    {
+        setup_failed = setups.ensure(g, setup, root, runner, log).err();
+    }
     if let Some(missing) = g.requires.iter().find(|r| !runner.exists(&root.join(r))) {
         let c = done(
             Outcome::NotMeasured(Reason::new(format!(
-                "not on this tree: {missing} is missing (the check needs it: install or build what provides it, or merge the branch that adds it)"
+                "not on this tree: {missing} is missing (the check needs it: install or build what provides it, or merge the branch that adds it){}",
+                setup_failed.map(|w| format!("; {w}")).unwrap_or_default()
             ))),
             Duration::ZERO,
             None,
@@ -499,10 +558,33 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
     if !g.build.is_empty() {
         log(&format!("gen {}: building [{}] {}", g.id, g.cost.name(), g.build_line()));
         let start = Instant::now();
-        let ran = runner.run(&dir, &g.build, build_limit(), &spec);
+        let mut failed = build_failed(runner.run(&dir, &g.build, build_limit(), &spec));
+        // A build that fails for want of what the entry's setup provides (a library to link): run the setup once and build again.
+        let mut setup_said = None;
+        if failed.is_some()
+            && g.auto_setup
+            && let Some(setup) = &g.setup
+        {
+            match setups.ensure(g, setup, root, runner, log) {
+                Ok(()) => {
+                    log(&format!(
+                        "gen {}: building again after its setup [{}] {}",
+                        g.id,
+                        g.cost.name(),
+                        g.build_line()
+                    ));
+                    failed = build_failed(runner.run(&dir, &g.build, build_limit(), &spec));
+                }
+                Err(why) => setup_said = Some(why),
+            }
+        }
         let took = start.elapsed();
         built = Some(took);
-        if let Some(why) = build_failed(ran) {
+        if let Some(why) = failed {
+            let why = match setup_said {
+                Some(w) => format!("{why}; {w}"),
+                None => why,
+            };
             log(&format!("gen {}: build NOT MEASURED in {:.1}s", g.id, took.as_secs_f64()));
             return done(Outcome::NotMeasured(Reason::new(why)), Duration::ZERO, built);
         }

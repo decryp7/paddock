@@ -918,3 +918,139 @@ regenerate = "node icons/tools/install.mjs"
 paths = ["icons/**"]
 cost = "fast"
 "#;
+
+/// `setup` run by `gen check` itself (trains ax and ay: a fresh sync worktree had no libduckdb, so the goldens row of `ts-debrief-wire`
+/// failed to link and the integrator ran `cargo xtask libduckdb` by hand). The fixture generators need a marker file that only their
+/// `setup` makes; a runner that really starts `sh` in the fixture folder stands for the machine. No network, no tool, no real tree.
+mod auto_setup {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// Starts `argv` with `sh` semantics in `dir`, records each start with the slot class it asked for.
+    struct Shell {
+        started: Mutex<Vec<(String, bool)>>,
+    }
+
+    impl Runner for Shell {
+        fn run(&self, dir: &Path, argv: &[String], _limit: std::time::Duration, spec: &super::super::run::Spec) -> Ran {
+            self.started.lock().unwrap().push((argv.join(" "), spec.heavy));
+            let out = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            Ran::Exited {
+                code: out.status.code(),
+                tail: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                text: String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr),
+            }
+        }
+        fn exists(&self, path: &Path) -> bool {
+            path.exists()
+        }
+        fn subject(&self, _root: &Path) -> paddock_cli::Subject {
+            paddock_cli::Subject::Files {
+                head: paddock_cli::outcome::Sha::new("h"),
+                digest: paddock_cli::outcome::Sha256::new("d"),
+            }
+        }
+    }
+
+    fn reg(extra: &str) -> Registry {
+        Registry::parse(&format!(
+            r#"
+version = 1
+[[generator]]
+id = "wire"
+what = "needs a library its setup fetches"
+build = ["sh", "-c", "test -f lib.marker"]
+check = ["sh", "-c", "test -f lib.marker"]
+regenerate = "r"
+paths = ["src/**"]
+cost = "heavy"
+setup = "touch lib.marker"
+{extra}
+"#
+        ))
+        .unwrap()
+    }
+
+    fn run_in(reg: &Registry, root: &Path) -> (Report, Vec<(String, bool)>, Vec<String>) {
+        let sh = Shell {
+            started: Mutex::new(Vec::new()),
+        };
+        let lines = Mutex::new(Vec::new());
+        let r = check_with(reg, root, &["src/a.rs".to_string()], false, &[], &sh, &|l| {
+            lines.lock().unwrap().push(l.to_string())
+        })
+        .unwrap();
+        (r, sh.started.into_inner().unwrap(), lines.into_inner().unwrap())
+    }
+
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().to_path_buf();
+        (d, root)
+    }
+
+    /// The entry that opts in: its build fails for want of the library, `gen check` runs its `setup` (through the slot, logged),
+    /// builds again and the check passes. Without the fix the row ends NOT MEASURED and the marker is never made.
+    #[test]
+    fn an_entry_that_opts_in_runs_its_setup_when_its_build_fails_and_then_passes() {
+        let (_d, root) = fixture();
+        let (r, started, lines) = run_in(&reg("auto_setup = true"), &root);
+        assert_eq!(r.exit, Exit::Ok, "{}", r.text);
+        assert!(root.join("lib.marker").exists(), "the setup ran in the worktree");
+        let setups: Vec<_> = started.iter().filter(|(a, _)| a == "sh -c touch lib.marker").collect();
+        assert_eq!(setups.len(), 1, "the setup ran once: {started:?}");
+        assert!(setups[0].1, "the setup goes through the heavy slot: {started:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("gen wire: running setup")),
+            "the setup is logged: {lines:?}"
+        );
+    }
+
+    /// The same for a missing `requires` file (the precondition checked before anything starts).
+    #[test]
+    fn an_entry_that_opts_in_runs_its_setup_when_a_required_file_is_missing() {
+        let (_d, root) = fixture();
+        let (r, _, _) = run_in(&reg("auto_setup = true\nrequires = [\"lib.marker\"]"), &root);
+        assert_eq!(r.exit, Exit::Ok, "{}", r.text);
+    }
+
+    /// The control (ER-33, ER-45): an entry that does not opt in never runs its setup; it stays NOT MEASURED and names the command.
+    #[test]
+    fn an_entry_that_does_not_opt_in_never_runs_its_setup() {
+        let (_d, root) = fixture();
+        let (r, started, _) = run_in(&reg(""), &root);
+        assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
+        assert!(!root.join("lib.marker").exists());
+        assert!(started.iter().all(|(a, _)| a != "sh -c touch lib.marker"), "{started:?}");
+        assert!(r.text.contains("Next step: run `touch lib.marker`"), "{}", r.text);
+    }
+
+    /// A setup that does not make the check possible is NOT MEASURED naming the setup, and is not tried a second time.
+    #[test]
+    fn a_setup_that_fails_leaves_the_entry_not_measured() {
+        let (_d, root) = fixture();
+        let bad = Registry::parse(
+            r#"
+version = 1
+[[generator]]
+id = "wire"
+what = "its setup does not help"
+build = ["sh", "-c", "test -f lib.marker"]
+check = ["sh", "-c", "test -f lib.marker"]
+regenerate = "r"
+paths = ["src/**"]
+cost = "heavy"
+setup = "exit 3"
+auto_setup = true
+"#,
+        )
+        .unwrap();
+        let (r, started, _) = run_in(&bad, &root);
+        assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
+        assert_eq!(started.iter().filter(|(a, _)| a == "sh -c exit 3").count(), 1, "{started:?}");
+    }
+}
