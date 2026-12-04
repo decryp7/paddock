@@ -2255,11 +2255,14 @@ mod tests {
         use crate::wait_lock::{WorktreeLocks, acquire_worktree};
         use paddock_proc::StartTime;
         let dir = tempfile::tempdir().unwrap();
+        // Real absolute paths of this OS (a literal `/w/one` is not absolute on Windows).
+        let one = dir.path().join("one").display().to_string();
+        let two = dir.path().join("two").display().to_string();
         let running = |_: ProcessId| Presence::Running;
         let first = acquire_worktree(
             &WorktreeLocks {
                 dir: dir.path().into(),
-                root: PathBuf::from("/w/one"),
+                root: PathBuf::from(&one),
                 me: ProcessId::new(4242, StartTime::from_micros(7)),
                 now_unix: 1_000,
                 presence: &running,
@@ -2271,7 +2274,7 @@ mod tests {
         let files = FakeFiles::default();
         files.put("/l", "ready\n");
         let argv = ["--file", "/l", "--line", "ready", "--include-past", "--max", "5s"];
-        let (r, log) = run_in_worktree(&argv, &files, dir.path(), "/w/one", 5);
+        let (r, log) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
         let e = r.unwrap_err();
         assert!(
             e.message
@@ -2285,16 +2288,17 @@ mod tests {
             e.hint
         );
         assert_eq!(log.matches("::error::").count(), 0, "the caller prints the one error line: {log}");
-        let (other, _) = run_in_worktree(&argv, &files, dir.path(), "/w/two", 5);
+        let (other, _) = run_in_worktree(&argv, &files, dir.path(), &two, 5);
         assert_eq!(other.unwrap().data["result"], "done", "a wait in another worktree is unaffected");
         drop(first);
-        let (again, _) = run_in_worktree(&argv, &files, dir.path(), "/w/one", 5);
+        let (again, _) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
         assert_eq!(again.unwrap().data["result"], "done", "free again once the first ended");
     }
 
     #[test]
     fn the_worktree_lock_is_released_when_a_wait_ends_at_max() {
         let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
         let files = FakeFiles::default();
         files.put("/l", "nothing\n");
         let argv = [
@@ -2308,10 +2312,10 @@ mod tests {
             "--interval",
             "1s",
         ];
-        let (r, _) = run_in_worktree(&argv, &files, dir.path(), "/w/one", 5);
+        let (r, _) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
         assert!(r.is_err(), "the wait ends at --max");
         files.put("/l", "ready\n");
-        let (r, _) = run_in_worktree(&argv, &files, dir.path(), "/w/one", 6);
+        let (r, _) = run_in_worktree(&argv, &files, dir.path(), &one, 6);
         assert_eq!(r.unwrap().data["result"], "done", "the next wait in the worktree is not refused");
     }
 }

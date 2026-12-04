@@ -1,5 +1,6 @@
 //! `./dev wait` refuses a second concurrent wait from one worktree (build decision 260, ER-32), with the real binary: the refusal,
 //! another worktree unaffected, and the lock freed by a signal.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_testkit::TestCommand;
 use std::io::BufRead;
@@ -25,7 +26,6 @@ fn wait_for_line(repo: &Path, file: &Path, max: &str) -> TestCommand {
     c
 }
 
-#[cfg(unix)]
 #[test]
 fn a_second_wait_in_one_worktree_is_refused_another_worktree_runs_and_a_signal_frees_the_lock() {
     let scratch = tempfile::tempdir().unwrap();
