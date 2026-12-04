@@ -469,6 +469,9 @@ that enforces it ([conformance-proposal.md](conformance-proposal.md)).
   `is_held`, `try_lock().is_err()` or the like. Report-only check C181 (`./dev conformance --only C181`) flags a direct read in
   an assertion; every site it found that day was converted. Lexical by design: a read bound to a name first, or a helper under
   another name, is not seen; a Mutex `try_lock` has no descriptor to copy and needs no wait (Dyno writes it as `lock_is_held`).
+  Seen again 2026-12-03 in the shape the check missed: `drop(holder)` then one `acq.poll()`, `try_hit` or `evict` (the product call reads the
+  lock once, correctly; the test judged it too early). C181 now reads the statement right after a `drop` of a lock guard for those calls; five
+  sites converted (throttle ported.rs and priority.rs, deps_cache tests).
 - A Node script's "am I the main module" check must compare real paths: Node gives `import.meta.url` the resolved path
   and leaves `process.argv[1]` as given, so through a symlink (a CI work folder linked to a stable one, `node_modules`)
   `import.meta.url === pathToFileURL(process.argv[1]).href` is false and the script exits 0 doing nothing (the Chrome for
@@ -4843,6 +4846,32 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class (ER-21).** A check that judges the repository reads the walk. The other checks that read `ctx.files()`: C39, C53 and its liveness, C120, C123, C131, C139,
   C141, C145, C154, C174, C175, C176, C177, C178, C179, C180, C181, C182, C184. None is changed here; each is exposed only where a host checkout holds an ignored file
   its patterns reach (a `.cargo/ci.toml`, a machine-written config).
+- **Closed for the class (user decision 196, 2026-12-01, fix/checks-tracked-files).** `Ctx::files` and `Ctx::tree_files` (and the JavaScript host's `tree.files()`) now
+  return the files git tracks; `Ctx::tracked_files` and the guard at C173 and C186 are deleted. A check whose input is an ignored or untracked file asks for
+  `Ctx::files_on_disk` (`tree.filesOnDisk()`) by that name; none does today (audit 2026-12-02: the walk already skipped `node_modules`, `dist`, `target`, `.angular`, `coverage` and test output; the only other ignored files it reaches in a built checkout are `ui/projects/paddock-ui/css/*.css`, `.cargo/ci.toml`, `.DS_Store` and the owner note, and no Rust or JS check names them). A `--files` run also reads the files it names, tracked or not, so a new file is judged when its
+  author names it; a git that cannot list a work tree is one `FILES` not-measured error. Test: `the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_name`.
+
+## A live check test forgot the "shrink-only rule is not enforced here" note: every test filtered it on its own (nightlies 9578 and 9661, 2026-12-03, refactor/live-check-base-notes, ER-21, ER-42, ER-44)
+
+- **What happened.** On a shallow checkout (a host runner's kept clone was depth 1 until `ci/kept-clone-has-main`) `baseline::merge_base` has no `HEAD^1` on main, so every baseline-type check reports
+  "<list>'s shrink-only rule is not enforced here". C186's live test did not filter that note and went red on nightlies 9578 and 9661; C173's live test and C186's fixture
+  tests each had their own `message.contains(...)` filter.
+- **Fix (user decision 225).** The finding carries a typed marker (`Finding::base`, `BaseFinding::Note` set by `baseline::unmeasured_finding` and `BaseFinding::Growth` by the allow list; not in the report JSON), and one test helper,
+  `check::split_base_findings` (`tests/it/check.rs`), splits a report into the findings about the base and the check's own findings; the per-test filters are gone. Test: a one-commit repository
+  with a machine in its code reports the note and the own finding apart, and a finding that only repeats the note's words stays the check's own. The host's kept clone already has the first parent: `ci/kept-clone-has-main` fetches the commit's whole history and main's (`tree:0`, `--unshallow`)
+  and fails the step with no merge base; the test `kept_clone_has_the_first_parent_of_main_tip_after_a_reused_clone_and_several_landings` (`tests/it/host_steps.rs`) shows `HEAD^1` there on main's tip, with a depth-1 clone as its control.
+- **Class (ER-21).** A message text re-matched by each reader: C173's live test, C186's fixture tests and then C186's live test (two nightlies). A new baseline-type check's live test uses the helper (AGENTS.md, "A new conformance check").
+
+## Tests filtered findings by their message text where a typed field should carry the fact (2026-12-03, refactor/check-tests-typed-filters, user decision 236, ER-21, ER-42, ER-44)
+
+- **What happened.** The class seen on 2026-12-03 in C173's live test, C186's fixture tests and live test (nightlies 9578 and 9661) and the "grew" match: a test decided which findings it counted by
+  `message.contains(..)`. The first fix (decision 225) typed the base notes only. An inventory of `tools/paddock-dev/tests` and the tests in `src` found 7 more selections of the same kind: C173's
+  "new non-Rust" and "grew" filters, the growth-approval test's marker, C183's "matches no tracked file", the CI job model's `plan_gitea::CI_JOBS` filter and its job-record and unreadable
+  filters, C100's "sunset rule" filters and the commit match of the date history test, and `recorded::normal`'s refused-finding match. C139, C53 and C155 built growth findings with no type, so a test could only read their words.
+- **Fix.** Reused the typed fields (`base`, `outcome`, `severity`); `BaseFinding::Growth` is now set at every growth finding (C53, C139, C155 as well as the allow list), `BaseFinding::Note` also on C183's
+  "moves could not be read"; `ci_job_model::Finding::part`, `gates::Finding::sunset` and `register::date_history_by_commit` are the new typed readers. One redundant filter (C178's) was deleted. Guard:
+  `tests/it/check_test_filters.rs` (a member audit, with a positive control); it was red on the 7 selections of the old tests before they were fixed.
+- **Class (ER-21).** Three instances were seen before the inventory (C173, C186 twice); the inventory found the rest. The guard keeps it checked; wording assertions are not selections and stay as they are.
 
 ## Readers took the graph plan's empty `packages` for "no Cargo workspace": the push gate's rows, then the overlap row (2026-11-30, fix/one-workspace-accessor, ER-21, ER-33, ER-44)
 
@@ -4906,6 +4935,50 @@ boot-seconds id of the first two commits of this branch), or an id that cannot b
 CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
+
+## A guard of several rules is one pure decision, tested over every combination (ADR NEW-guard-order, user decision 233, 2026-12-03, ER-11, ER-21, ER-44)
+
+- **What happened.** Dyno's re-read guard (`Reread::begin`) was fixed twice: `9df254216` put "remember a request that meets a running read" before the
+  gap rule and made run 9602 flaky; `7500f273d` put the gap first. Each order was wrong for one combination (running and no gap, running and inside
+  the gap), and neither fix had a test over all four. Reading the repository found two more guards whose precedence nobody had written down:
+  `paddock-assistant` `Gate::wait` (a late choice beat Stop) and Debrief `LogWatch::poll` (matches in the cooldown are consumed).
+- **Root cause.** Several rules guarded one decision as a chain of early returns, one with a side effect, so the first match won and its side effect fired
+  before the later rules were seen. Each rule had its own test and the pair had none; cargo-mutants does not reorder statements or early returns.
+- **Fix.** Each guard is a pure `decide(facts) -> Decision` with an exhaustive `match` and a hand-written table of every combination: the Dyno
+  re-read guard (`fix/dyno-reread-decide`), `Gate::wait` (`fix/assistant-gate-stop-wins`, user D2: Stop wins) and `LogWatch::poll`
+  (`fix/debrief-logwatch-decide`, user D3: matches in the cooldown are dropped).
+- **Class: two or more rules on one decision whose order decides the outcome, with no test of the pair.** Instances: Dyno ADR 0034 item 12 (twice),
+  `Gate::wait`, `LogWatch::poll`. Common practice: DMN's Unique hit policy, tokio's documented `select!` order, Rust's exhaustive `match`.
+- **Rule.** Rule 107. The one-instance rule line of the 2026-12-02 lesson "The tool offer's at most once in 30 s re-read ran twice"
+  ("A guard with a rate limit judges the limit before it remembers a request") is replaced by a pointer to it when that lesson and this one are both on
+  main (that lesson is on `fix/dyno-agent-disk-reread-race`, not on this branch's base).
+
+## A guard was proven on its helper, not at the call site that uses it (2026-12-02, docs/guard-call-site-rule, ER-11, ER-33)
+
+- **What happened.** Two review rounds of the pipe work on 2026-12-02 each found guards whose tests passed on a helper or a stand-in (`spawn_holding`,
+  `Guarded`, `Slots` without `Served`) while the production call site could be broken or unguarded and every test stayed green.
+- **Cause.** A test names what it exercises only by habit; a hand mutant put in the helper goes red in the helper's test and proves nothing about the caller.
+- **Fix.** Rule 106: the test's doc comment names the production call site it covers, and the mutant goes there; the review and work-package
+  skills carry the same line.
+- **Rule.** Break a guard once at its real call site; the named test must go red (ER-33).
+
+## Three priority tests read a just-released slot lock as held (2026-12-03, fix/throttle-priority-lock-flake, ER-12, ER-28, ER-44)
+
+- **What happened.** `a_killed_train_waiter_frees_the_queue`, `a_waiting_high_priority_run_takes_the_next_free_slot_before_a_normal_waiter_and_normal_goes_after` and
+  `a_normal_step_that_arrives_while_train_work_waits_queues_behind_it` (crates/paddock-throttle/tests/it/priority.rs) drop a real slot lock and expect the next poll to
+  say `Held`. 9 of 25 runs of the suite binary failed on main; 2 of 25 on a quieter machine at the start of this fix.
+- **Causes listed, each with what would rule it out.** (1) The lock fd is inherited by children (missing CLOEXEC): ruled out by `slotfile.rs` using `std` opens
+  (close-on-exec) and by the probe below, where clearing CLOEXEC made it far worse, so it was on. (2) A product race between `drop` and the probe: ruled out, the probe
+  with no concurrent spawn gave 0 of 40000 held-after-drop. (3) Two tests sharing a lock folder: ruled out, every test has its own temp folder. (4) A fork or spawn
+  from another test thread copying the descriptor table: confirmed, below.
+- **Cause.** flock(2): the lock belongs to the open file description, which `fork` and `posix_spawn` share with the child until `exec` closes the close-on-exec copy
+  (fcntl(2) F_SETFD/FD_CLOEXEC, posix_spawn(3)); other tests of the binary start processes at the same moment, so a freed slot reads held for that window. Probe (a
+  standalone program, release build, 4 threads spawning `/usr/bin/true`, 20000 take/drop/probe cycles, two repeats): no spawns 0 held and 0 blocked takes; with spawns
+  about 4.7% held after drop and 14% of the next takes blocked (CLOEXEC on); with CLOEXEC cleared 1.8% held and about 80% of next takes blocked. A positive control
+  (a probe while the lock is held must read held) ran in every cycle. The product is correct (the lock is not inherited past exec); `paddock-proc` already judges
+  a lock only after `HELD_CHECKS` observations for this reason.
+- **Fix.** The three tests run on `Rig::mem()` (no file descriptor, so nothing to copy); the lock rules on real files stay tested in slots.rs. No sleep, no longer timeout.
+- **Rule.** A test that frees a real OS lock and asserts the freed state at once either runs on the in-memory store or waits for the event that settles it (ER-12).
 
 ## 267 of 280 worktrees were never dropped; their build folders filled the disk (2026-12-03, feat/worktree-drop-after-landing, user decision 235, ER-2, ER-51, ER-21)
 Builders handed back locked worktrees and nobody dropped them after the train landed (a builder cannot: its branch lands later, by the
