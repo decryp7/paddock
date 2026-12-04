@@ -24,7 +24,6 @@ use super::allow_list::{self, Admit};
 use super::finding::Finding;
 use super::jsre::rx;
 use super::lex::{self, rust, shell, yaml};
-use super::outcome::Outcome;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -254,27 +253,7 @@ impl Check for C186 {
             Err(broken) => return *broken,
         };
         let mut findings = Vec::new();
-        // What git tracks, not what the file system holds: a CI host's checkout also holds `.cargo/ci.toml`, which `ci build-folder` writes
-        // (git-ignored) and which names that machine's disk (nightly 9555).
-        let files = match ctx.tracked_files() {
-            Ok(files) => files,
-            Err((cmd, why)) => {
-                findings.push(
-                    Finding::error(
-                        "C186",
-                        RULE,
-                        ALLOW,
-                        1,
-                        format!("not measured: {cmd} failed ({}), so the tracked files cannot be listed", why.trim()),
-                        "Run it in the repository's work tree and fix what git says.",
-                    )
-                    .unwaivable()
-                    .with_outcome(Outcome::NotMeasured),
-                );
-                return allow.output(ctx, findings);
-            }
-        };
-        for f in files.iter() {
+        for f in ctx.files().iter() {
             if !is_read(f) {
                 continue;
             }

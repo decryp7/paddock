@@ -138,7 +138,12 @@ fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_n
 
     let done = evict_with(&dt, &alpha, Ok(Vec::new()));
     assert_eq!(done.removed.len(), 3, "{done:?}");
-    assert!(done.kept.is_empty(), "{done:?}");
+    // The unrecorded `alpha-unrecorded` is named, with its reason, and never removed (the lookalike rule, user 2026-12-03).
+    assert_eq!(done.kept.len(), 1, "{done:?}");
+    assert!(
+        done.kept[0].0.ends_with("alpha-unrecorded") && done.kept[0].1.contains("no owner record"),
+        "{done:?}"
+    );
     assert!(done.bytes() >= 3 * 4096);
     for gone in [&gen_alpha, &top_alpha, &scratch_alpha] {
         assert!(!gone.exists(), "{} should be gone", gone.display());
@@ -207,4 +212,47 @@ fn a_worktree_key_is_stable_and_differs_by_place() {
         "the same name in another place is another worktree"
     );
     assert!(worktree_key(&a).starts_with("alpha-"));
+}
+
+#[test]
+fn a_folder_named_by_the_worktree_key_goes_with_it_though_its_record_is_missing_or_unlinked() {
+    // The 2026-12-03 drop of 100 worktrees left gen-check folders whose only record sat on the workspace folder, with no link.
+    let d = tempfile::tempdir().unwrap();
+    let wt = d.path().join("wt/alpha");
+    std::fs::create_dir_all(&wt).unwrap();
+    let keyed = d.path().join("gen-check").join(worktree_key(&wt));
+    std::fs::create_dir_all(keyed.join("crates")).unwrap();
+    std::fs::write(keyed.join("crates/artifact"), b"x").unwrap();
+    record::write(&keyed.join("crates"), &Record::new(Kind::Build, "dev:gen-check")).unwrap();
+    let other = d.path().join("gen-check/beta-00000000");
+    std::fs::create_dir_all(&other).unwrap();
+    let ev = evict_with(d.path(), &wt, Ok(vec![]));
+    assert!(!keyed.exists(), "the key-named folder goes: {ev:?}");
+    assert!(other.exists(), "another worktree's keyed folder stays");
+    assert_eq!(ev.removed.len(), 1, "{ev:?}");
+}
+
+#[test]
+fn a_folder_that_stays_is_named_with_its_reason_in_the_plan_and_the_eviction() {
+    // `build/notify-9-crates` and the like: named after the worktree, no owner record, so nothing proves them its.
+    let d = tempfile::tempdir().unwrap();
+    let wt = d.path().join("wt/notify-9");
+    std::fs::create_dir_all(&wt).unwrap();
+    let unrecorded = d.path().join("build/notify-9-crates");
+    let top = d.path().join("notify-9-debrief");
+    let longer_name = d.path().join("notify-90-crates");
+    let theirs = d.path().join("notify-9-other");
+    for p in [&unrecorded, &top, &longer_name, &theirs] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    let mut r = Record::new(Kind::Build, "x");
+    r.link = key(&d.path().join("wt/notify-9-other-wt"));
+    record::write(&theirs, &r).unwrap();
+    for ev in [plan_for_worktree(d.path(), &wt), evict_with(d.path(), &wt, Ok(vec![]))] {
+        let names: Vec<_> = ev.kept.iter().map(|(p, _)| p.clone()).collect();
+        assert_eq!(names.len(), 2, "{ev:?}");
+        assert!(names.contains(&unrecorded) && names.contains(&top), "{ev:?}");
+        assert!(ev.kept.iter().all(|(_, why)| why.contains("no owner record")), "{ev:?}");
+    }
+    assert!(unrecorded.exists() && top.exists(), "never removed on a name alone");
 }
