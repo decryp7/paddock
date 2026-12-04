@@ -36,11 +36,18 @@ impl StartTime {
     /// current clocks (wall clock minus time since boot), so it is right for a process of this boot and moves with a clock
     /// step; never use it to tell two processes apart ([`StartTime`] equality does that).
     pub fn wall_micros(self) -> u64 {
-        #[cfg(target_os = "linux")]
-        if let Some((wall_now, boot_now)) = crate::sys::clocks_now() {
+        if let Some((wall_now, boot_now)) = clocks() {
             return wall_from_boot(self.0, wall_now, boot_now);
         }
         self.0
+    }
+
+    /// A Linux-shaped start value built from its inputs: the boot id, the start tick of `/proc/<pid>/stat` and the ticks a
+    /// second (what `start_time_in` reads from a proc folder), on any OS. For tests that need the boot-relative value
+    /// without a Linux machine (rule 99: never in a shipped build).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn boot_relative(boot_id: &str, ticks: u64, hz: u64) -> Option<StartTime> {
+        boot_start_micros(boot_salt_of(boot_id), ticks, hz).map(StartTime::from_micros)
     }
 
     /// Whether two readings of a start time may name the same start: they differ by no more than the reading's rounding
@@ -61,6 +68,34 @@ impl StartTime {
 const REPORTED_SLACK_MS: u64 = 1_000;
 #[cfg(not(target_os = "linux"))]
 const REPORTED_SLACK_MS: u64 = 0;
+
+/// The wall clock (µs since the Unix epoch) and the time since boot (µs), read together: the real clocks on Linux, none
+/// elsewhere (a start value there is already a wall-clock time), or the pair a test set with [`with_clocks`].
+fn clocks() -> Option<(u64, u64)> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(pair) = CLOCKS.with(std::cell::Cell::get) {
+        return Some(pair);
+    }
+    #[cfg(target_os = "linux")]
+    return crate::sys::clocks_now();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static CLOCKS: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with the clocks [`StartTime::wall_micros`] reads fixed to `wall_micros` (since the Unix epoch) and `boot_micros`
+/// (since boot), on this thread only: a test moves "now" between two reads without a sleep (rule 99: never in a shipped build).
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_clocks<T>(wall_micros: u64, boot_micros: u64, f: impl FnOnce() -> T) -> T {
+    let before = CLOCKS.with(|c| c.replace(Some((wall_micros, boot_micros))));
+    let out = f();
+    CLOCKS.with(|c| c.set(before));
+    out
+}
 
 /// The start times (µs since the Unix epoch) that match a reported start of `started_ms` at `resolution_ms`:
 /// `[started_ms - slack, started_ms + resolution_ms + slack)`, the end excluded. Pure, so its edges are tested on every
