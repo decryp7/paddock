@@ -21,6 +21,9 @@ Conventional Commits; one semver tag for the whole repo.
 - `stackTops` and `stackCorners` (and `PD_BAR_RADIUS`) in `@decryp7/paddock-ui/chart`: the one rule for stacked bars in every app. Only
   the top segment of each stack has rounded top corners; a corner on every segment notched the joins (Spotter), one on the last
   series alone left square tops where it was empty. `pd-chart`'s stacked bars use it.
+- `stackSeparatorSeries`, `separatorShape` and `separatorDrawn` (`SEPARATOR_MIN_PX`): touching stacked segments get a 1 px gap in the
+  chart's background colour at every join, on the pixel grid (user decision 267). `pd-chart`'s stacked bars draw it, and the default
+  loader registers ECharts' custom chart. A segment under 3 px keeps its join without a gap (it would lose its fill).
 - A `pd-chart` series may name its outcome (`outcome: 'failed'`): it is drawn with `outcomeItemStyle` (the failure hatch on the bars
   and the legend key, zeros as empty data), and its `color` is ignored. The gallery's "Outcome per day" uses it; Failed was told by
   colour alone there.
