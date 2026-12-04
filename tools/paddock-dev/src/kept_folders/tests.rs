@@ -256,3 +256,43 @@ fn a_folder_that_stays_is_named_with_its_reason_in_the_plan_and_the_eviction() {
     }
     assert!(unrecorded.exists() && top.exists(), "never removed on a name alone");
 }
+
+/// WP-1 (fseventsd churn): a worktree's test temp folder is made under `<dev-targets>/test-tmp/<key>` with an owner record, a neighbour's
+/// is another folder, and a drop removes this one and not the neighbour's (the control).
+#[test]
+fn a_worktrees_test_temp_folder_is_made_under_dev_targets_and_a_drop_removes_it() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| dt.to_string_lossy().into_owned());
+    let (alpha, beta) = (dt.join("wt/alpha"), dt.join("wt/beta"));
+    let a = test_tmp(&alpha, &env).unwrap().expect("outside CI a folder is made");
+    let b = test_tmp(&beta, &env).unwrap().unwrap();
+    assert_eq!(a, dt.join("test-tmp").join(worktree_key(&alpha)));
+    assert_ne!(a, b, "two worktrees never share one");
+    assert!(
+        a.is_dir() && matches!(record::read(&a), Ok(Some(_))),
+        "the folder has its owner record"
+    );
+    std::fs::write(a.join("fixture"), vec![1u8; 4096]).unwrap();
+
+    let done = evict_with(&dt, &alpha, Ok(Vec::new()));
+    assert!(done.removed.iter().any(|e| e.path == a), "{done:?}");
+    assert!(!a.exists(), "the drop removed the worktree's test temp folder");
+    assert!(b.is_dir(), "a neighbour's folder stays");
+}
+
+/// CI keeps its own `TMPDIR` (the runner's per-job folder): in a job nothing is made and nothing is set.
+#[test]
+fn in_ci_the_test_temp_folder_is_left_to_the_runner() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = d.path().to_string_lossy().into_owned();
+    for var in ["PADDOCK_JOB_TEMP", "GITEA_ACTIONS", "CI"] {
+        let env = |k: &str| match k {
+            "PADDOCK_DEV_TARGETS" => Some(dt.clone()),
+            k if k == var => Some("true".to_string()),
+            _ => None,
+        };
+        assert_eq!(test_tmp(&d.path().join("wt/alpha"), &env), Ok(None), "{var}");
+    }
+    assert!(!d.path().join("test-tmp").exists(), "nothing was made");
+}

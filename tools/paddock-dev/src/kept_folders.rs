@@ -60,6 +60,34 @@ pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), Stri
     record::write(dir, &r)
 }
 
+/// The container under the dev-targets folder that holds each worktree's test temp folder ([`test_tmp`]).
+pub const TEST_TMP_CONTAINER: &str = "test-tmp";
+
+/// The test temp folder of `worktree`: `<dev-targets>/test-tmp/<worktree key>` (pure; [`test_tmp`] makes it).
+pub fn test_tmp_folder(dev_targets: &Path, worktree: &Path) -> PathBuf {
+    dev_targets.join(TEST_TMP_CONTAINER).join(worktree_key(worktree))
+}
+
+/// Whether `env` is a CI job's: the runner's per-job `TMPDIR` is its own and stays (`job-tmpdir`, docs/lessons.md).
+fn in_ci(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let set = |k: &str| env(k).is_some_and(|v| !v.is_empty());
+    set("PADDOCK_JOB_TEMP") || set("GITEA_ACTIONS") || set("CI")
+}
+
+/// The folder a test run started by `./dev throttle` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI (it keeps
+/// its own), else the worktree's folder under the dev-targets folder, made with its owner record so `./dev worktree drop` removes it
+/// with the worktree (docs/kept-folders.toml entry `test-tmp`; research note fseventsd-growth-2026-11-30, WP-1: fixtures in the
+/// per-user temp folder were about a fifth of fseventsd's events, on the volume Time Machine backs up).
+pub fn test_tmp(worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, String> {
+    if in_ci(env) {
+        return Ok(None);
+    }
+    let targets = crate::places::dev_targets(worktree, env).map_err(|e| format!("no dev-targets folder for the test temp folder: {e}"))?;
+    let dir = test_tmp_folder(&targets, worktree);
+    record_owner(&dir, "dev:test-tmp", worktree)?;
+    Ok(Some(dir))
+}
+
 /// One folder a drop removed (or would remove).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evicted {

@@ -76,6 +76,9 @@ fn fixture() -> Fx {
     fx
 }
 
+/// Files up to this many bytes are compared as text by [`tree`], bigger ones by length.
+const TEXT_LIMIT: u64 = 4096;
+
 /// What a run leaves: the exit code, the normalised output and the files the job reads, and the folders' state.
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
@@ -204,7 +207,11 @@ fn tree(fx: &Fx) -> Vec<String> {
             } else {
                 // The size of a file is its content: a blob compares by length, text by text.
                 let len = std::fs::metadata(&p).unwrap().len();
-                let content = if len < 400 {
+                // Text up to TEXT_LIMIT compares as text, with the fixture's folder and the step's own name normalised; a bigger file
+                // (a blob) compares by length. The limit was 400 bytes: `ci.toml` holds the fixture's folder twice and is 403 bytes
+                // (shell) against 411 (Rust, a longer header) under a test temp folder of this length, so its length differed
+                // by design and the test failed only for a longer `$TMPDIR` (the dev volume's, WP-1 of fseventsd-growth-2026-11-30).
+                let content = if len < TEXT_LIMIT {
                     let text = std::fs::read_to_string(&p)
                         .unwrap_or_default()
                         .replace(&root.display().to_string(), "<ROOT>");
