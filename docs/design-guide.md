@@ -259,6 +259,17 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   dedicated 14 px lane under the plot, shape-coded (circle, triangle, diamond, square) + legend that is also a toggle;
   tooltips are crosshair-synced, show time first, then series with colour chip, tabular values, max 8 rows.
 - **Bars** start at zero, 4 px top radius, gap 25%; **heatmaps** use the sequential ramp with a legend gradient.
+  In a **stack**, only the top segment of each bar is rounded (`stackTops` and `stackCorners` in `@decryp7/paddock-ui/chart`,
+  the one rule for every app): a corner on every segment notches the joins, one on the last series alone leaves a square top
+  where that series is empty.
+- **Grids**: the theme sets no layout. A one-grid chart may use `containLabel: true`. A chart with **several grids** states
+  each grid's insets and sets `containLabel: false`: each grid's labels would otherwise move its own plot, so panels that
+  share a time axis stop lining up and a narrow grid can lose its plot (three times: Debrief's monitor plot, Dyno's
+  recorder panels 12 px apart, Pitwall's benchmark plot 0 px wide). The insets hold the widest label: ECharts 6 keeps a
+  label that would leave the chart inside it by moving that plot, which breaks the line-up the same way. Grids whose x axes are drawn as one (a shared
+  `dataZoom` or a linked axis pointer) have equal left and right edges. `gridLayoutProblems` in
+  `@decryp7/paddock-ui/testing` lays an option out with the real ECharts and checks both; every app's spec runs it on each
+  of its multi-grid options.
   Donuts/gauges only for a bounded single value (health score); prefer a bar.
 - **Other and the quiet levels** (Debrief, 2026-12-03). The folded remainder "Other" is the quietest mark in its chart: a neutral 3:1 on
   the chart surfaces (4.5:1 in a high contrast theme), never louder than a named series, with a cue that is not colour. Bars and flame

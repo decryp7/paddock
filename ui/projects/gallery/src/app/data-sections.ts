@@ -262,8 +262,8 @@ export class GalData {
     x: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
     unit: 'jobs',
     series: [
-      { name: 'Succeeded', values: [14, 18, 11, 20, 17, 6, 4], color: 'neutral' },
-      { name: 'Failed', values: [1, 0, 3, 1, 2, 0, 1], color: 'danger' },
+      { name: 'Succeeded', values: [14, 18, 11, 20, 17, 6, 4], outcome: 'succeeded' },
+      { name: 'Failed', values: [1, 0, 3, 1, 2, 0, 1], outcome: 'failed' },
     ],
   };
   protected readonly area: PdChartSpec = { kind: 'area', x: this.hours, unit: 'ms', series: [{ name: 'p95 latency', values: [220, 240, 210, 260, 480, 420, 390, 360, 340, 300, 270, 250] }] };
