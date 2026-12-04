@@ -25,10 +25,10 @@ describe('repoDaysOption', () => {
     expect(o.xAxis.show).toBe(false);
   });
 
-  it('draws a failure at least 3 px tall, so its hatch shows on a short sparkline', () => {
+  it('draws a failure at least 4 px tall (3 px of fill inside its gap), so its hatch shows on a short sparkline', () => {
     const t = { muted: '#888', neutralBar: '#868f9d', neutralBarAlt: '#5a6270', surface: '#fff', danger: '#a00', series: [] as string[] } as unknown as ChartTokens;
     const o = repoDaysOption([{ start: 1, success: 400, failure: 1 }], t) as { series: { barMinHeight?: number }[] };
-    expect(o.series[1]!.barMinHeight).toBe(3);
+    expect(o.series[1]!.barMinHeight).toBe(4);
     expect(o.series[0]!.barMinHeight).toBeUndefined();
   });
 
