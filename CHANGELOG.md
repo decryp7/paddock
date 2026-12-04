@@ -21,20 +21,24 @@ Conventional Commits; one semver tag for the whole repo.
 - `stackTops` and `stackCorners` (and `PD_BAR_RADIUS`) in `@decryp7/paddock-ui/chart`: the one rule for stacked bars in every app. Only
   the top segment of each stack has rounded top corners; a corner on every segment notched the joins (Spotter), one on the last
   series alone left square tops where it was empty. `pd-chart`'s stacked bars use it.
-- `stackSeparatorSeries`, `separatorShape` and `separatorDrawn` (`SEPARATOR_MIN_PX`): touching stacked segments get a 1 px gap in the
-  chart's background colour at every join, on the pixel grid (user decision 267). `pd-chart`'s stacked bars draw it, and the default
-  loader registers ECharts' custom chart. A segment under 3 px keeps its join without a gap (it would lose its fill).
+- `withStackGap`, `stackGap`, `stackGapFits` and `stackGapPatch` (`STACK_GAP_PX`, `STACK_GAP_MIN_FILL_DEVICE_PX`): touching stacked
+  segments get a 1 px border in the chart's background colour, ECharts' own `itemStyle` border (user decisions 267 and 269; no custom
+  series). After each draw `pd-chart` drops it on a stack whose narrowest bar would keep less than 3 device pixels of fill, and puts it
+  back when the bars widen. `pd-chart`'s stacked bars use it. `pd-chart` puts its ECharts instance on its `.pd-surface` (`pdEcharts`)
+  and exposes it as `echartsInstance`, so a drawn check reads the layout.
+- Cancelled is drawn with sparse surface-coloured dots (`CANCELLED_DECAL`) as well as its second neutral, so grey shade is never its
+  only cue; Failed has no edge of its own (the gap border edges it in a stack).
 - A `pd-chart` series may name its outcome (`outcome: 'failed'`): it is drawn with `outcomeItemStyle` (the failure hatch on the bars
   and the legend key, zeros as empty data), and its `color` is ignored. The gallery's "Outcome per day" uses it; Failed was told by
   colour alone there.
 - `gridLayoutProblems` and `plotBoxes` in `@decryp7/paddock-ui/testing` lay an option out with the real ECharts and check the family's
   grid rule (design guide, section 7): every plot wider and taller than zero, no `containLabel` in a chart of several grids, and equal
   left and right edges for grids whose x axes are drawn as one. Each app's specs run it on its multi-grid options.
-- `drawnMarkProblems`, `drawnChartProblems`, `chartPixels` and `waitChartsSettled` in `@decryp7/paddock-e2e`: what a bar chart draws,
-  measured on its pixels (decisions 250 and 252, for every app's charts). Every bar's top edge reaches 3:1 on the surface in the median
-  column of the bar, and touching segments stay apart in every vision (a luminance step or a CIEDE2000 on the drawn colours as each
-  vision sees them), unless a separator line or a hatch tells them apart. Its colour maths are a registered copy of paddock-ui's
-  (`colour-maths` in docs/known-copies.toml), checked against it by its unit test.
+- `drawnChartProblems`, `chartLayout`, `layoutProblems`, `chartPixels` and `waitChartsSettled` in `@decryp7/paddock-e2e`: what a bar
+  chart draws, measured where ECharts laid each bar out (`getItemLayout` per series and grid, times the device pixel ratio; rule
+  NEW-drawn-check-uses-layout). Each bar's top edge reaches 3:1 against what it is drawn on, each join shows the gap (a gap-less thin
+  stack keeps its segments apart in every vision), every bar is judged alone and the bars measured equal the bars the data holds. Its
+  colour maths are a registered copy of paddock-ui's (`colour-maths` in docs/known-copies.toml), checked against it by its unit test.
 
 ### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `PD_OUTCOMES`, `FAILED_DECAL`, `failedDecal`)
 - `@decryp7/paddock-ui/chart` exports `outcomeItemStyle('succeeded' | 'failed' | 'cancelled' | 'unknown', colours)` and `FAILED_DECAL`
