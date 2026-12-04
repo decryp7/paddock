@@ -140,6 +140,15 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
           value: d.score,
           itemStyle: { color: i === last ? t.accent : d.score < 90 ? t.warn : t.chartNeutral, borderRadius: [2, 2, 0, 0] },
         })),
+        // The line a day is judged against (design guide, section 7, reference lines): days under it are marked in the warning colour.
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          animation: false,
+          data: [{ yAxis: 90 }],
+          lineStyle: { type: 'dashed', width: 1, color: t.text3 },
+          label: { formatter: '90', position: 'insideEndTop', color: t.text3, fontFamily: font, fontSize: 11 },
+        },
       },
     ],
   };
