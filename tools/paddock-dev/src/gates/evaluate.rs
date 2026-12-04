@@ -39,6 +39,7 @@ fn approvals(register: &str, base: Option<&str>, stage: paddock_approvals::Stage
             id: "register".to_string(),
             message,
             fix,
+            sunset: false,
         };
         match j.severity {
             Severity::Error => out.findings.push(f),
@@ -94,6 +95,9 @@ pub struct Finding {
     pub message: String,
     /// The next step.
     pub fix: String,
+    /// It is the sunset rule's (ER-41's time rule): an overdue or near report-only entry. A reader tells these from the register's other
+    /// findings by this, never by the message (ER-42).
+    pub sunset: bool,
 }
 
 impl Finding {
@@ -231,6 +235,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             id: id.to_string(),
             message,
             fix: fix.to_string(),
+            sunset: false,
         });
     };
 
@@ -277,6 +282,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             id: "register".to_string(),
             message: due.message(),
             fix: due.fix().to_string(),
+            sunset: true,
         };
         if due.overdue && (touched || tagged) {
             out.findings.push(f);
@@ -1098,8 +1104,14 @@ mod tests {
     #[test]
     fn an_overdue_report_only_entry_blocks_only_its_own_change_and_a_tag() {
         let reg = step_register("2026-12-08");
-        let sunset = |o: &Outcome| messages(o).into_iter().filter(|m| m.contains("sunset rule")).collect::<Vec<_>>();
-        let warned = |o: &Outcome| o.warnings.iter().filter(|w| w.message.contains("sunset rule")).count();
+        let sunset = |o: &Outcome| {
+            o.findings
+                .iter()
+                .filter(|f| f.sunset)
+                .map(|f| format!("{} {}", f.id, f.message))
+                .collect::<Vec<_>>()
+        };
+        let warned = |o: &Outcome| o.warnings.iter().filter(|w| w.sunset).count();
         // before the reminder: nothing
         let o = run_sunset(&reg, Some(&reg), "2026-11-30", None);
         assert!(sunset(&o).is_empty() && warned(&o) == 0, "{:?}", o.warnings);

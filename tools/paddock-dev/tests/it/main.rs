@@ -17,6 +17,7 @@ mod check_ids;
 mod check_lex;
 mod check_lists;
 mod check_renames;
+mod check_test_filters;
 mod check_units;
 mod check_util;
 mod ci_fleet;

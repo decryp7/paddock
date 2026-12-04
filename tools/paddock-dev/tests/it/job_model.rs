@@ -80,7 +80,7 @@ fn the_check_reads_the_real_tree_and_finds_no_model_problem() {
     let found = paddock_dev::ci_job_model::findings_at(&root()).unwrap();
     let unreadable: Vec<_> = found
         .iter()
-        .filter(|f| f.message.contains("does not model") || f.message.contains("cannot be read"))
+        .filter(|f| f.part == paddock_dev::ci_job_model::Part::Unreadable)
         .collect();
     assert!(unreadable.is_empty(), "{unreadable:#?}");
     let actions = std::fs::read_dir(root().join(".gitea/actions"))
@@ -148,7 +148,10 @@ fn every_graded_job_of_ci_yml_ends_with_its_result_record() {
     }
     // The same rule through the check, on the real tree.
     let found = paddock_dev::ci_job_model::findings_at(&root()).unwrap();
-    assert!(!found.iter().any(|f| f.message.contains("job-record")), "{found:#?}");
+    assert!(
+        !found.iter().any(|f| f.part == paddock_dev::ci_job_model::Part::Record),
+        "{found:#?}"
+    );
 }
 
 /// The action uploads through the same pinned v4 fork as the plan job's `plan-record`, keeps the record as long as
