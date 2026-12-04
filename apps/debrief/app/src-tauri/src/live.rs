@@ -17,6 +17,7 @@ use debrief_core::workspace::{
     WatchSignal, WatchSink, WatcherFactory,
 };
 use notify_debouncer_mini::notify;
+use paddock_jobs::{Answer, SingleFlight};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,8 +82,10 @@ pub(crate) struct LiveSlot {
     session: Mutex<LiveSession>,
     /// A refresh left an event held back: ask again once the file is idle.
     flush_wanted: AtomicBool,
-    /// The follow-up refresh that waits for the idle time, and the session it serves.
-    flush: Mutex<FlushSlot>,
+    /// The single-flight guard of the follow-up refresh that waits for the idle time (Debrief's instance of Dyno ADR 0034, decision 3).
+    /// The loop is per window and a stop is per session: a session that stops while the loop waits must not take a newer session's request
+    /// with it. So a request carries its session, the newest one is kept, and the loop hands over to it, or ends, under the guard's lock.
+    flush: SingleFlight<StopToken>,
     /// The annotators' pending cursor (first new event since they last ran) and when they last ran.
     /// Held for a whole refresh: two refreshes at once (the watcher, the follow-up flush, a manual one) would leave
     /// `flush_wanted` with the answer of whichever finished first, and a held event could wait for nothing.
@@ -118,51 +121,6 @@ impl LiveSlot {
     #[cfg(test)]
     pub(crate) fn is_running(&self) -> bool {
         self.lock().is_some()
-    }
-}
-
-/// The single-flight guard of a window's follow-up refresh (Debrief's instance of Dyno ADR 0034, decision 3). The loop is per window and a
-/// stop is per session: a session that stops while the loop waits must not take a newer session's request with it. So a request names its
-/// session, and the loop's decisions (serve which session, or end) are taken under the one lock a request asks under: a request is served
-/// by the waiting loop or starts one of its own, never lost between the loop's last look and its end.
-#[derive(Default)]
-struct FlushSlot {
-    /// A loop waits or runs.
-    running: bool,
-    /// The session of the newest request: the one the loop serves.
-    session: Option<StopToken>,
-}
-
-impl FlushSlot {
-    /// A refresh of the session `stop` wants a follow-up: true when the caller starts the loop; false when the waiting loop serves it.
-    fn ask(&mut self, stop: &StopToken) -> bool {
-        self.session = Some(stop.clone());
-        !std::mem::replace(&mut self.running, true)
-    }
-
-    /// The loop woke after the idle time: the session to refresh for, or `None` when the newest request's session has stopped and the
-    /// loop ends.
-    fn serve(&mut self) -> Option<StopToken> {
-        match &self.session {
-            Some(stop) if !stop.is_stopped() => Some(stop.clone()),
-            _ => {
-                self.end();
-                None
-            }
-        }
-    }
-
-    /// The loop refreshed; `wanted` is whether a follow-up is still wanted, read under this lock. True when it waits once more.
-    fn again(&mut self, wanted: bool) -> bool {
-        if !wanted {
-            self.end();
-        }
-        wanted
-    }
-
-    fn end(&mut self) {
-        self.running = false;
-        self.session = None;
     }
 }
 
@@ -518,39 +476,47 @@ pub(crate) fn apply_changes(state: &WindowState, paths: &[PathBuf]) -> TailRepor
 /// (once per wait, however many refreshes asked); repeats while it still holds some. Ends when the session of the newest request stops.
 fn schedule_flush<R: Runtime>(app: &AppHandle<R>, state: &Weak<WindowState>, label: &str, stop: &StopToken) {
     let Some(strong) = state.upgrade() else { return };
-    if !crate::sync::lock(&strong.live.flush).ask(stop) {
+    if strong.live.flush.ask(stop.clone()) != Answer::Start {
         return;
     }
+    let first = stop.clone();
     let (app, weak, label) = (app.clone(), state.clone(), label.to_string());
     let spawned = std::thread::Builder::new()
         .name("debrief-live-flush".into())
-        .spawn(move || flush_loop(&app, &weak, &label, &|wait| std::thread::sleep(wait)));
+        .spawn(move || flush_loop(&app, &weak, &label, first, &|wait| std::thread::sleep(wait)));
     if let Err(e) = spawned {
         // Nothing serves the request: the next refresh that wants a follow-up asks again.
-        crate::sync::lock(&strong.live.flush).end();
+        strong.live.flush.abandon();
         log::warn!("could not schedule the follow-up live refresh: {e}");
     }
 }
 
-/// The follow-up loop of [`schedule_flush`]: `wait` waits for the idle time (tests run it on their own thread and ask in it).
-fn flush_loop<R: Runtime>(app: &AppHandle<R>, state: &Weak<WindowState>, label: &str, wait: &dyn Fn(Duration)) {
+/// The follow-up loop of [`schedule_flush`] for the session `first`: `wait` waits for the idle time (tests run it on their own thread and
+/// ask in it).
+fn flush_loop<R: Runtime>(app: &AppHandle<R>, state: &Weak<WindowState>, label: &str, first: StopToken, wait: &dyn Fn(Duration)) {
+    let mut stop = first;
     loop {
         let Some(win) = state.upgrade() else { return };
         let idle = Duration::from_millis(tail_options(&win).carry_flush_ms);
         drop(win);
         wait(idle + Duration::from_millis(100));
         let Some(win) = state.upgrade() else { return };
-        let Some(stop) = crate::sync::lock(&win.live.flush).serve() else {
-            return;
-        };
+        // A session that stopped while the loop waited hands over to the newest request's session, or the loop ends.
+        while stop.is_stopped() {
+            match win.live.flush.end() {
+                Some(newer) => stop = newer,
+                None => return,
+            }
+        }
         if let Some(report) = apply_unless_stopped(&win, &[], &stop) {
             emit_report(app, label, &report);
         }
         post_notices(app, label, &win);
         // Read under the lock a request asks under, so a request that came after the refresh is seen here or starts a loop of its own.
-        let mut slot = crate::sync::lock(&win.live.flush);
-        if !slot.again(win.live.flush_wanted.load(Ordering::SeqCst)) {
-            return;
+        let wanted = &win.live.flush_wanted;
+        match win.live.flush.end_with(|_, _| wanted.load(Ordering::SeqCst).then(|| stop.clone())) {
+            Some(next) => stop = next,
+            None => return,
         }
     }
 }
@@ -762,32 +728,41 @@ mod tests {
         assert!(apply_changes(&st(), &[]).is_empty());
     }
 
-    /// The follow-up's single-flight guard, one row per case (Dyno ADR 0034, decision 3): a request starts the loop or is served by the
-    /// waiting one, and the loop serves the newest request's session, so a session that stopped meanwhile does not end it for a newer one.
+    /// The follow-up's single-flight guard as the loop uses it, one row per case (Dyno ADR 0034, decision 3): a request starts the loop or
+    /// is served by the waiting one, and a session that stopped meanwhile hands over to the newest request's session instead of ending it.
     #[test]
-    fn the_follow_up_slot_serves_the_newest_requests_session() {
-        let live = |s: &Option<StopToken>| s.as_ref().is_some_and(|s| !s.is_stopped());
+    fn the_follow_up_guard_serves_the_newest_requests_session() {
+        let flight = SingleFlight::<StopToken>::default();
+        // The loop's own look when a refresh is done: whether a follow-up is still wanted, as `flush_loop` reads it.
+        let end_wanting = |wanted: bool, stop: &StopToken| flight.end_with(|_, _| wanted.then(|| stop.clone()));
         // Idle: a request starts the loop; a second one while it waits is served by it.
-        let mut slot = FlushSlot::default();
         let a = StopToken::default();
-        assert!(slot.ask(&a), "the first request starts the loop");
-        assert!(!slot.ask(&a), "a request while it waits is served by it");
-        assert!(live(&slot.serve()), "it refreshes for the live session");
-        assert!(slot.again(true), "still wanted: it waits once more");
-        assert!(!slot.again(false), "nothing wanted: it ends");
-        assert!(slot.ask(&a), "and the next request starts a loop of its own");
+        assert_eq!(flight.ask(a.clone()), Answer::Start, "the first request starts the loop");
+        assert_eq!(flight.ask(a.clone()), Answer::Remember, "a request while it waits is served by it");
+        assert!(end_wanting(false, &a).is_some(), "the kept request is served: it waits once more");
+        assert!(end_wanting(true, &a).is_some(), "still wanted: it waits once more");
+        assert!(end_wanting(false, &a).is_none(), "nothing wanted: it ends");
+        assert_eq!(
+            flight.ask(a.clone()),
+            Answer::Start,
+            "and the next request starts a loop of its own"
+        );
         // The session stops while the loop waits, and nothing newer asked: the loop ends.
         a.stop();
-        assert!(slot.serve().is_none(), "the stopped session's loop ends");
-        assert!(!slot.running);
-        // The session stops while the loop waits, and a new session asks: the waiting loop serves the new one.
+        assert!(flight.end().is_none(), "the stopped session's loop ends");
+        assert!(!flight.is_running());
+        // The session stops while the loop waits, and a new session asks: the waiting loop hands over to the new one.
         let (old, new) = (StopToken::default(), StopToken::default());
-        assert!(slot.ask(&old));
+        assert_eq!(flight.ask(old.clone()), Answer::Start);
         old.stop();
-        assert!(!slot.ask(&new), "the waiting loop serves the new session's request");
-        let served = slot.serve();
+        assert_eq!(
+            flight.ask(new.clone()),
+            Answer::Remember,
+            "the waiting loop serves the new session's request"
+        );
+        let served = flight.end();
         assert!(
-            live(&served),
+            served.as_ref().is_some_and(|s| !s.is_stopped()),
             "it refreshes for the new session instead of ending with the old one's stop"
         );
     }
@@ -803,17 +778,18 @@ mod tests {
         let (old, new) = (StopToken::default(), StopToken::default());
         win.live.flush_wanted.store(true, Ordering::SeqCst);
         assert!(
-            crate::sync::lock(&win.live.flush).ask(&old),
+            win.live.flush.ask(old.clone()) == Answer::Start,
             "the old session's refresh starts the loop"
         );
         let waits = std::cell::Cell::new(0);
-        flush_loop(app.handle(), &Arc::downgrade(&win), "main", &|_| {
+        flush_loop(app.handle(), &Arc::downgrade(&win), "main", old.clone(), &|_| {
             waits.set(waits.get() + 1);
             if waits.get() == 1 {
                 old.stop();
                 win.live.flush_wanted.store(true, Ordering::SeqCst);
-                assert!(
-                    !crate::sync::lock(&win.live.flush).ask(&new),
+                assert_eq!(
+                    win.live.flush.ask(new.clone()),
+                    Answer::Remember,
                     "the waiting loop serves the new request"
                 );
             } else {
@@ -826,7 +802,7 @@ mod tests {
             "the follow-up refresh ran for the new session: nothing is left waiting"
         );
         assert_eq!(waits.get(), 1, "one wait, one refresh");
-        assert!(!crate::sync::lock(&win.live.flush).running, "and the loop ended");
+        assert!(!win.live.flush.is_running(), "and the loop ended");
     }
 
     /// Two refreshes never overlap, so the last one's answer to "is a follow-up wanted" is the one that stays.

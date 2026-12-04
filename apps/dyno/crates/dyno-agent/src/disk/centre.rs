@@ -17,6 +17,7 @@ use dyno_core::disk::volume::{Volume, VolumeLocation};
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::threads::Threads;
 use dyno_core::time::Timestamp;
+use paddock_jobs::{Answer, SingleFlight};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -392,38 +393,6 @@ struct Resolved {
     total_bytes: Option<u64>,
 }
 
-/// The single-flight guard of the background listing (Dyno ADR 0034, decision 3). A request and the decision to end are taken under the
-/// one lock, so a request is either served by the running listing (it lists once more) or starts one of its own; never lost between the
-/// listing's last look and its end.
-#[derive(Default)]
-struct Relist {
-    running: bool,
-    /// A request came while a listing ran: that listing may have started before the change the request is about.
-    again: bool,
-}
-
-impl Relist {
-    /// Whether the caller starts a listing (none runs; marks it running). A request that finds one running is remembered for
-    /// [`Relist::end`].
-    fn begin(&mut self) -> bool {
-        if self.running {
-            self.again = true;
-            return false;
-        }
-        self.running = true;
-        true
-    }
-
-    /// The running listing is done; true when a request came meanwhile and the caller lists once more (it stays running).
-    fn end(&mut self) -> bool {
-        if std::mem::take(&mut self.again) {
-            return true;
-        }
-        self.running = false;
-        false
-    }
-}
-
 /// The disk map engine.
 pub struct DiskCentre {
     source: Arc<dyn DirSource>,
@@ -441,7 +410,7 @@ pub struct DiskCentre {
     starting: Mutex<HashSet<String>>,
     kept_nodes: AtomicUsize,
     /// Whether a background listing runs, and whether an OS event arrived while it ran (Dyno ADR 0034).
-    relist: Mutex<Relist>,
+    relist: SingleFlight<()>,
     /// Tickets of the listings, and the newest one applied (Dyno ADR 0034): an older listing that comes back last is refused.
     listing_ticket: dyno_core::newer::Generation,
     listing_applied: dyno_core::newer::NewerSlot<()>,
@@ -526,7 +495,7 @@ impl DiskCentre {
             known: Mutex::new(None),
             starting: Mutex::new(HashSet::new()),
             kept_nodes: AtomicUsize::new(MAX_KEPT_NODES),
-            relist: Mutex::new(Relist::default()),
+            relist: SingleFlight::new(),
             listing_ticket: dyno_core::newer::Generation::new(),
             listing_applied: dyno_core::newer::NewerSlot::new(),
             space_at: Mutex::new(None),
@@ -728,7 +697,7 @@ impl DiskCentre {
     }
 
     fn refresh_in_background_for(self: &Arc<Self>, trigger: &'static str) {
-        if !lock(&self.relist).begin() {
+        if self.relist.ask(()) != Answer::Start {
             return;
         }
         let me = self.clone();
@@ -739,19 +708,19 @@ impl DiskCentre {
         });
         if let Err(e) = spawned {
             // Nothing runs: a request remembered meanwhile is dropped with it, and the next event or tick lists.
-            *lock(&self.relist) = Relist::default();
+            self.relist.abandon();
             log::warn!("disk volumes: the listing thread could not start: {e}");
         }
     }
 
-    /// Lists until no request came during the last listing; the caller has marked the listing running ([`Relist::begin`]).
+    /// Lists until no request came during the last listing; the caller has started it ([`SingleFlight::ask`] answered `Start`).
     /// `before_end` runs after each listing, before the decision to end: the moment a request can still arrive (tests ask there).
     fn relist_loop(&self, trigger: &'static str, before_end: &dyn Fn()) {
         loop {
             self.refresh_as(trigger);
             before_end();
             // The decision to end is taken under the lock a request asks under (Dyno ADR 0034).
-            if !lock(&self.relist).end() {
+            if self.relist.end().is_none() {
                 return;
             }
         }
@@ -760,7 +729,7 @@ impl DiskCentre {
     /// Whether a background listing runs.
     #[cfg(test)]
     fn is_refreshing(&self) -> bool {
-        lock(&self.relist).running
+        self.relist.is_running()
     }
 
     fn refresh(&self) -> Vec<ListedVolume> {
@@ -2776,7 +2745,7 @@ mod tests {
         let fs = Arc::new(FakeFs::new());
         let r = rig(fs.clone(), vec![vol("V", &fs.root(), VolumeLocation::Internal)]);
         // What `refresh_in_background_for` does before it starts the thread; the loop runs here, on the test's thread.
-        assert!(lock(&r.centre.relist).begin());
+        assert_eq!(r.centre.relist.ask(()), Answer::Start);
         let asked = std::cell::Cell::new(false);
         r.centre.relist_loop("start", &|| {
             if !asked.replace(true) {
