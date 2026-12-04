@@ -454,48 +454,85 @@ mod tests {
         );
     }
 
-    /// Regression (Windows run 9635, three of three tries): the service's own look at the runner binary was taken for a runner
-    /// because its command line could not be read, and the launch was refused. A look the service holds is never a runner,
-    /// however its command line reads; the same program started by anyone else with `daemon` still is.
-    #[cfg(unix)]
+    /// Regression (Windows runs 9635 and 9708, train av job 59521; runs 9578, 9605 and 9661 before them): the service's own look at
+    /// the runner binary was taken for a runner when its command line could not be read, and the launch was refused. A look the
+    /// service holds is never a runner, however its command line reads; the same program started by anyone else with `daemon` still
+    /// is. The look carries `daemon` too, so its command line cannot tell it apart: only the pid the service holds can. It runs on
+    /// Windows as well, where every one of those refusals happened.
     #[test]
     fn the_services_own_look_is_not_a_runner_but_a_stranger_with_daemon_is() {
         use std::io::{BufRead, BufReader};
         use std::process::Stdio;
-        let sh = Path::new("/bin/sh");
-        // A stranger: the same program with `daemon` in its arguments. It says "ready" once it runs (after its exec: before it
-        // a forked child still shows its parent's program) and waits for its input to close.
+        // The shell, a stranger that says "ready" once it runs and waits for its input to close, and a look that marks a file once it
+        // runs and then waits: each with `daemon` as an argument of its own.
+        let scratch = paddock_testkit::canonical_tempdir();
+        std::fs::create_dir_all(&scratch).unwrap();
+        let marker = scratch.join("running");
+        let marker_text = marker.display().to_string();
+        #[cfg(unix)]
+        let (shell, stranger_args, look_args) = (
+            Path::new("/bin/sh"),
+            vec!["-c".to_string(), "echo ready; read x".into(), "daemon".into()],
+            vec!["-c".to_string(), format!("touch '{marker_text}'; sleep 30 & wait"), "daemon".into()],
+        );
+        // `cmd /k` runs its command and then reads commands from its input until that closes; `rem` makes `daemon` an argument that
+        // runs nothing. The look's `ping` only waits.
+        #[cfg(windows)]
+        let (shell, stranger_args, look_args) = (
+            Path::new("cmd.exe"),
+            ["/d", "/q", "/k", "echo", "ready", "&", "rem", "daemon"].map(String::from).to_vec(),
+            [
+                "/d",
+                "/c",
+                "type",
+                "nul",
+                ">",
+                &marker_text,
+                "&",
+                "ping",
+                "-n",
+                "30",
+                "127.0.0.1",
+                ">nul",
+                "&",
+                "rem",
+                "daemon",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
         #[allow(clippy::disallowed_methods, reason = "the test holds this child and ends it by closing its input")]
-        let mut stranger = std::process::Command::new(sh)
-            .args(["-c", "echo ready; read x", "daemon"])
+        let mut stranger = std::process::Command::new(shell)
+            .args(&stranger_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut line = String::new();
-        BufReader::new(stranger.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        // "ready" among its first lines (Windows may print an empty line first).
+        let ready = BufReader::new(stranger.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .take(5)
+            .any(|l| l.trim() == "ready");
         // The program as the OS lists it for the running stranger (a system shell may be listed under another path).
         let mut probe = Probe::new();
         let listed_as = probe
             .processes()
             .find(|(pid, _)| pid.as_u32() == stranger.id())
-            .and_then(|(_, p)| p.exe().map(Path::to_path_buf))
-            .expect("the OS lists the stranger's program");
-        let found = probe.running_runner(&listed_as, None);
+            .and_then(|(_, p)| p.exe().map(Path::to_path_buf));
+        let found = listed_as.as_deref().and_then(|exe| probe.running_runner(exe, None));
         drop(stranger.stdin.take());
         stranger.wait().unwrap();
-        assert_eq!(line.trim(), "ready");
+        assert!(ready, "the stranger ran");
+        let listed_as = listed_as.expect("the OS lists the stranger's program");
         assert!(
             found.is_some(),
             "positive control: a program with `daemon` that is not ours is a runner"
         );
 
         // Our own look: the same shape, started through the service's way of running a tool, judged once it runs.
-        let scratch = paddock_testkit::canonical_tempdir();
-        std::fs::create_dir_all(&scratch).unwrap();
-        let marker = scratch.join("running");
-        let mut cmd = crate::process::quiet_command(sh);
-        cmd.args(["-c", &format!("touch '{}'; sleep 30 & wait", marker.display()), "daemon"]);
+        let mut cmd = crate::process::quiet_command(shell);
+        cmd.args(&look_args);
         let guard = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut seen = None;
         let err = crate::process::run_until(cmd, 0, |pid| {
