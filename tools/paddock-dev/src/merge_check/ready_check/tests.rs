@@ -1,12 +1,14 @@
 //! `merge ready-check` against fixture repositories (`paddock_testkit::git_fixture`, rule 102) with a stand-in for the static rows: the
 //! stand-in reads the MERGED tree it is handed, so a branch that merges textually and no longer builds goes red for the right reason.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
 use crate::merge_check::gates::GateRun;
 use paddock_testkit::git_fixture::{copy_tree, lf_only, template};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 
+/// A git of the fixture (waits for it, reads what it printed: no kill, no pid).
+#[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = crate::git_env::git()
         .arg("-C")
