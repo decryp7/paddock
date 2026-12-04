@@ -1,5 +1,6 @@
 //! `./dev wait` refuses a second concurrent wait from one worktree (build decision 260, ER-32), with the real binary: the refusal,
 //! another worktree unaffected, and the lock freed by a signal.
+// windows-twin: none: the lock and the refusal are unit-tested on every OS in src/wait_lock.rs and src/wait.rs; only the kill -TERM of a real process is Unix-only
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_testkit::TestCommand;
