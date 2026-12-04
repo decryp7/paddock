@@ -22,17 +22,18 @@ export {
   type PdChartSpec,
   type PdSeriesColor,
 } from './src/options';
-export { FAILED_DECAL, failedDecal, outcomeCount, PD_OUTCOMES, outcomeItemStyle, type PdOutcome, type PdOutcomeColors, type PdOutcomeStyle } from './src/outcome';
+export { CANCELLED_DECAL, FAILED_DECAL, failedDecal, outcomeCount, PD_OUTCOMES, outcomeItemStyle, type PdOutcome, type PdOutcomeColors, type PdOutcomeStyle } from './src/outcome';
 export {
   PD_BAR_RADIUS,
-  SEPARATOR_MIN_PX,
-  separatorDrawn,
-  separatorShape,
+  STACK_GAP_MIN_FILL_DEVICE_PX,
+  STACK_GAP_PX,
   stackCorners,
-  stackSeparatorSeries,
+  stackGap,
+  stackGapFits,
+  stackGapPatch,
   stackTops,
-  type SeparatorApi,
-  type SeparatorShape,
+  withStackGap,
+  type StackGapChart,
 } from './src/stack';
 export { PdSunburst, PdSunburstCentre } from './src/sunburst';
 export {

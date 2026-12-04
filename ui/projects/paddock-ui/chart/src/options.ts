@@ -1,7 +1,7 @@
 import { areaGradient, PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT, type PaddockChartTokens } from '@decryp7/paddock-ui';
 import { outcomeItemStyle, type PdOutcome } from './outcome';
 import { RING_MAX_SLICES, ringOrder } from './ring';
-import { stackCorners, stackSeparatorSeries, stackTops } from './stack';
+import { stackCorners, stackTops, withStackGap } from './stack';
 
 /** The generic chart kinds of the family (plan X21); domain charts build their own option and use `pd-chart` to draw it. */
 export type PdChartKind = 'line' | 'area' | 'bar' | 'stackedBar' | 'donut';
@@ -295,8 +295,8 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
     // tick (scale/Time.js adds such an end only to a fixed extent; Debrief's charts, which fix it, drop their end labels).
     xAxis: spec.time ? { type: 'time', axisLabel: { hideOverlap: true } } : { type: 'category', data: spec.x.map(String), boundaryGap: bars, axisLabel: { hideOverlap: true, formatter: (v: string) => formatX(v) } },
     yAxis: { type: 'value', min: bars || spec.kind === 'area' ? 0 : undefined, max: spec.max, axisLabel: { formatter: (v: number) => format(v) } },
-    // A stack's segments never touch: a 1 px gap in the chart surface at every join (stackSeparatorSeries, user decision 267).
-    series: spec.kind === 'stackedBar' ? [...series, ...stackSeparatorSeries(series, t.surface1)] : series,
+    // A stack's segments never touch: a 1 px border in the chart surface on each (withStackGap, user decisions 267 and 269).
+    series: spec.kind === 'stackedBar' ? withStackGap(series, t.surface1) : series,
     ...(spec.zoom ? { dataZoom: [{ type: 'inside' }] } : {}),
   };
 }

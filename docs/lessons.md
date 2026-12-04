@@ -4888,3 +4888,21 @@ boot-seconds id of the first two commits of this branch), or an id that cannot b
 CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
+
+## The drawn check guessed geometry from pixels, and a capture wiped uncommitted work (2026-12-05, refactor/*-pd-chart, user decision 269, ER-21, ER-33)
+The drawn check of the bar charts (decisions 250, 252, 267) found bars by guessing from pixels: a baseline (the lowest row with a run at least
+half the longest), a backdrop, a "band" of low contrast, three edge rows, a "same mark" colour distance and a repeat rule. Each guess had a
+blind spot, and each false positive was fixed by another guess. The independent review (2026-12-05) beat it with fixtures: one 1.25:1 bar beside
+a good one passed (the median across bars hid it), a chart of only pale bars passed as "0 bars", a 1.35:1 top segment over a dark one passed as
+a band, a 2.3:1 top segment of 2 px passed, a missing gap beside a drawn one passed, ten touching bars with four at 2.1:1 passed as one bar, and
+Spotter's Downloads chart was measured on its lower grid only. Fix: the check reads each bar's rectangle from ECharts' layout
+(`getItemLayout`, per series and grid, times the device pixel ratio) and samples the top edge and the joins at the positions it gives; every
+bar is judged alone and counted against the data (rule NEW-drawn-check-uses-layout). The review's cases are fixtures in
+`ui/projects/paddock-e2e/src/drawn-marks.test.ts` that must stay red. The gap itself became ECharts' own border (`withStackGap`), not a custom
+series: the custom series kept rows it had computed before a legend toggle, and Debrief's outline series had the same bug.
+
+While making the comparison sheet, a capture script checked `main`'s `ui` and `apps/<app>` out over the branch worktrees
+(`git checkout <main> -- ...`, then `git checkout HEAD -- ...`) to shoot both states. It wiped an uncommitted fix (Debrief's `pointOf`), so a pushed
+commit lacked it, and left main-only files staged in other worktrees. Fix: captures of another commit run in their own detached worktree
+(`./dev worktree add --detach`), never by checking files out over a working tree.
+**Class: a check that infers what it measures (ER-33): read the geometry from its source. A capture that rewrites a working tree (ER-2): its own copy.**
