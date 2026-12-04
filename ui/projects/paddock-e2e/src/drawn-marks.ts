@@ -202,14 +202,15 @@ export function parseColour(c: string): Rgb | null {
 }
 
 /** The geometry of one bar in device pixels: its inner columns and rows (inside its border). */
-function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; bottom: number } {
+function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; bottom: number; band: number } {
   const half = Math.max(b.border, b.edge ?? 0) / 2;
   return {
     x0: Math.ceil((b.x + half) * dpr),
     x1: Math.floor((b.x + b.width - half) * dpr) - 1,
-    // A drawn edge is the bar's top: its band starts half its width above the laid-out top. A gap is not: the top is inside it.
-    top: b.edge ? Math.floor((b.y - b.edge / 2) * dpr) : Math.ceil((b.y + half) * dpr),
+    top: Math.ceil((b.y + half) * dpr),
     bottom: Math.floor((b.y + b.height - half) * dpr) - 1,
+    // The first row the bar's outline can reach: a border or an outline drawn over it (Debrief's quiet levels) straddles its top.
+    band: Math.floor((b.y - Math.max(half, 0.5)) * dpr),
   };
 }
 
@@ -275,16 +276,20 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     const top = segs[segs.length - 1]!;
     const g = inner(top, dpr);
     const ground = behind(g.x0, g.x1, Math.floor(top.y * dpr));
-    // The top edge: the first whole row inside the bar (a drawn edge's band can straddle two rows, so it takes the better of those two
-    // per column). Each column must reach the mark contrast: the check takes the column at the 20th percentile, so a hatch whose
-    // stripes reach the top (40% of the columns) fails, while a marker crossing a few columns does not decide it.
+    // The top edge: per column the best of the rows from the outline band at the laid-out top down to the first whole row inside the
+    // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
+    // contrast: the check takes the column at the 20th percentile, so a hatch whose stripes reach the top (40% of the columns) fails,
+    // while a marker crossing a few columns does not decide it.
     if (g.x1 < g.x0 || g.bottom < g.top) problems.push(`${layout.name}: ${label(top)} is too small to draw any fill inside its border (${top.width.toFixed(1)} x ${top.height.toFixed(1)} px)`);
     else {
       const cols: number[] = [];
       for (let x = g.x0; x <= g.x1; x += 1) {
-        const a = at(x, g.top);
-        const b2 = top.edge && g.top + 1 <= g.bottom ? at(x, g.top + 1) : null;
-        cols.push(Math.max(a ? drawnContrast(a, ground) : 0, b2 ? drawnContrast(b2, ground) : 0));
+        let best = 0;
+        for (let y = g.band; y <= g.top; y += 1) {
+          const c = at(x, y);
+          if (c) best = Math.max(best, drawnContrast(c, ground));
+        }
+        cols.push(best);
       }
       const m = percentile(cols, EDGE_PERCENTILE);
       if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
