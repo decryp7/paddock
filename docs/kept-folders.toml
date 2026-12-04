@@ -44,6 +44,18 @@ gap = "no size limit: the folder grows with the generators' crates until its wor
 sites = ["tools/paddock-dev/src/generators/run.rs"]
 
 [[entry]]
+id = "worktree-build"
+path = "<dev-targets>/<worktree key>-<workspace> (printed by `./dev worktree build-dir <workspace>`)"
+shared_by = "one worktree and one workspace of it (the folder an agent hands cargo as `--config build.target-dir`)"
+key = "the worktree (kept_folders::worktree_key: its folder name and a hash of its resolved path) and the workspace name"
+lock = "cargo's own build lock for one build; one agent builds in its worktree"
+owner = "./dev worktree build-dir (owner record kind build, link = the worktree)"
+cap = "none per folder; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a train's worktrees with their folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
+eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean finds it once the worktree is gone"
+per_worktree = true
+sites = ["tools/paddock-dev/src/worktree/build_dir.rs"]
+
+[[entry]]
 id = "gen-check-legacy"
 path = "<dev-targets>/gen-check/<workspace> (no worktree in the name)"
 shared_by = "nobody: the shared folders every worktree's gen check used before a8bf00c14 (dd1eb47af)"
@@ -223,13 +235,13 @@ sites = []
 
 [[entry]]
 id = "script-build-outputs"
-path = "apps/<app>/src-tauri/target, <repo>/target (scripts/demo/*.sh, tools/bootstrap.sh); /target inside a container (scripts/shell-demo/build-linux-arm64.sh)"
-shared_by = "the one checkout the script runs in; the container's own folder"
-key = "the checkout (the default is inside it) or the caller's CARGO_TARGET_DIR; a container dies with its run"
+path = "apps/<app>/src-tauri/target, <repo>/target (scripts/demo/*.sh, tools/bootstrap.sh)"
+shared_by = "the one checkout the script runs in"
+key = "the checkout (the default is inside it) or the caller's CARGO_TARGET_DIR"
 lock = "cargo's own lock; one script run at a time per checkout"
 owner = "the script"
 cap = "one build's outputs"
-eviction = "removed with the worktree; the container is removed by the script's trap"
+eviction = "removed with the worktree"
 sites = ["scripts/setup-dev.sh"]
 
 # Files that match a marker without creating a kept folder of their own: the resolvers, the readers and the helpers.

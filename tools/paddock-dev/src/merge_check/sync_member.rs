@@ -143,22 +143,11 @@ fn command_with(
     if after {
         let mut open = Vec::new();
         for r in reverts {
-            let hits = git
-                .text(&[
-                    "log",
-                    "-n",
-                    "1",
-                    "--format=%H",
-                    "--fixed-strings",
-                    "--grep",
-                    &format!("This reverts commit {}", r.1),
-                    &format!("{train_tip}..{head}"),
-                ])
-                .map_err(|e| step(e.to_string(), "run `git log` to see why"))?;
-            if hits.trim().is_empty() {
-                open.push(r);
-            } else {
+            let hit = super::reverted_base::reapplied(&git, &r.1, &train_tip, &head).map_err(|e| step(e, "run `git log` to see why"))?;
+            if hit {
                 done += 1;
+            } else {
+                open.push(r);
             }
         }
         reverts = open;

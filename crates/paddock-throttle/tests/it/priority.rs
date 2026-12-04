@@ -159,8 +159,8 @@ fn a_ci_job_marker_holds_normal_runs_past_the_push_gates_bound() {
     let n = rig.agent_with(12, cfg);
     rig.procs.run(81, rig.now() - 50);
     ci.h.mark("ci-s1", 81).unwrap();
+    // The job keeps running: the same process, so the same OS start the marker recorded.
     rig.clock.advance(Duration::from_secs(601));
-    rig.procs.run(81, rig.now() - 700);
     let mut acq = Acquirer::new(&n.h, req("N")).unwrap();
     assert_eq!(
         acq.poll(),
@@ -386,11 +386,16 @@ fn a_slot_given_back_keeps_the_place_of_the_ticket() {
 // Train priority (user decision 91, 2026-11-26): a train or integrator step runs `throttle run --high`. While one waits for a slot it takes
 // the next free slot before every normal waiter, and a new normal step queues behind it. A waiting high-priority run is a marker (its
 // process's identity, like a ticket): a run that is killed leaves it, and the next poll of any waiter removes it.
+//
+// These three take a slot lock, drop it and expect `Held` at once, so they run on the in-memory folder ([`Rig::mem`]): on a real folder a
+// process another test starts at that moment holds a copy of the lock's descriptor until it execs, and the freed slot reads held for
+// that moment (flock(2): the lock belongs to the open file description, which fork and posix_spawn share until exec closes the
+// close-on-exec copy; lessons.md, 2026-12-02). The lock rules themselves are tested on real files in slots.rs.
 
 #[test]
 fn a_waiting_high_priority_run_takes_the_next_free_slot_before_a_normal_waiter_and_normal_goes_after()
  {
-    let rig = Rig::new();
+    let rig = Rig::mem();
     let (n, h) = (rig.agent(12), rig.agent(13));
     rig.procs.run(31, rig.now() - 50);
     let holder = rig.plant_holder(&format!("31\nx\nholder\n{}\n/work\nsleep 9\n", rig.now()));
@@ -400,6 +405,7 @@ fn a_waiting_high_priority_run_takes_the_next_free_slot_before_a_normal_waiter_a
     let mut train = Acquirer::new(&h.h, req_high("T")).unwrap();
     assert_eq!(train.poll(), Poll::Waiting, "the slot is held");
     drop(holder);
+    rig.await_slot_free(1, "the slot is free once the holder lets go");
     assert_eq!(
         normal.poll(),
         Poll::Waiting,
@@ -425,7 +431,7 @@ fn a_waiting_high_priority_run_takes_the_next_free_slot_before_a_normal_waiter_a
 
 #[test]
 fn a_normal_step_that_arrives_while_train_work_waits_queues_behind_it() {
-    let rig = Rig::new();
+    let rig = Rig::mem();
     let (n, h) = (rig.agent(12), rig.agent(13));
     rig.procs.run(31, rig.now() - 50);
     let holder = rig.plant_holder(&format!("31\nx\nholder\n{}\n/work\nsleep 9\n", rig.now()));
@@ -443,7 +449,7 @@ fn a_normal_step_that_arrives_while_train_work_waits_queues_behind_it() {
 
 #[test]
 fn a_killed_train_waiter_frees_the_queue() {
-    let rig = Rig::new();
+    let rig = Rig::mem();
     let (n, h) = (rig.agent(12), rig.agent(13));
     rig.procs.run(31, rig.now() - 50);
     let _holder = rig.plant_holder(&format!("31\nx\nholder\n{}\n/work\nsleep 9\n", rig.now()));
@@ -461,6 +467,7 @@ fn a_killed_train_waiter_frees_the_queue() {
     rig.procs.end(13);
     assert_eq!(rig.count("pitcrew-heavy.high."), 1);
     drop(_holder);
+    rig.await_slot_free(1, "the slot is free once the holder lets go");
     assert_eq!(
         normal.poll(),
         Poll::Held,
