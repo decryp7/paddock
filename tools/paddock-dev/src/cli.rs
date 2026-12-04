@@ -1,8 +1,8 @@
 use crate::{
     audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host, ci_isolation,
-    ci_job_model, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, deny_policy, deps_cache, disk, gates, generators, heavy_cmd,
-    heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate,
-    places, plan_cmd, pr, pre_push, queue, release_isolation, slots, test_cache, test_features, wait, worktree,
+    ci_job_model, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, debrief_test_setup, deny_policy, deps_cache, disk, gates,
+    generators, heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard,
+    merge_check, mutants_gate, places, plan_cmd, pr, pre_push, queue, release_isolation, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -105,6 +105,12 @@ enum Command {
     Deps {
         #[command(subcommand)]
         command: deps_cache::DepsCommand,
+    },
+    /// Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and
+    /// the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`).
+    Debrief {
+        #[command(subcommand)]
+        command: DebriefCommand,
     },
     /// Disk watch and clean-up: free-space check, usage report, scan, owner records, clean.
     Disk {
@@ -655,6 +661,12 @@ struct LocksArgs {
 }
 
 #[derive(Subcommand)]
+enum DebriefCommand {
+    /// Make this worktree ready for Debrief's host tests; idempotent (see `debrief_test_setup`).
+    TestSetup(debrief_test_setup::TestSetupArgs),
+}
+
+#[derive(Subcommand)]
 enum SccacheCommand {
     /// Print `export` lines for the shell: `eval "$(./dev sccache env)"`.
     Env,
@@ -1112,6 +1124,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         } => test_features::command(root, app),
         Command::Worktree { command } => worktree::command(command),
         Command::Deps { command } => deps_cache::command(command),
+        Command::Debrief {
+            command: DebriefCommand::TestSetup(a),
+        } => debrief_test_setup::command(&a),
         Command::Sccache {
             command: SccacheCommand::Env,
         } => {
