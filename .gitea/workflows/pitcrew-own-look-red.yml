@@ -1,0 +1,112 @@
+# A one-off measurement on the Windows runner (dispatch only, through `./dev ci dispatch pitcrew-own-look-red.yml --trial <branch>`):
+# ER-11 for fix/pitcrew-supervision-restart-flake. This branch reverts only the own-pid filter of ad2d66c52 (Probe::running_runner
+# no longer skips the pids of the service's own looks), and this job runs the regression test
+# probe::tests::the_services_own_look_is_not_a_runner_but_a_stranger_with_daemon_is on Windows with no retry. It is expected to FAIL,
+# on that test. This file lives on the trial branch only and never lands.
+name: pitcrew-own-look-red
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "The trial's target sha (set by ./dev ci dispatch --trial; not read)."
+        required: false
+        default: ""
+      dispatch_id:
+        description: "The dispatch token (set by ./dev ci dispatch; the run-name carries it)."
+        required: false
+        default: ""
+      count:
+        description: "Iterations (nextest --stress-count)."
+        required: false
+        default: "5"
+
+env:
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+
+jobs:
+  stress:
+    name: pitcrew own-look test without the fix (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      PADDOCK_DEV_DOWNLOAD: ""
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea
+            conformance
+            scripts
+            tools
+            crates
+            docs/benchmarks
+          filter: blob:none
+
+      - name: Git bash on PATH (Windows)
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      - uses: ./.gitea/actions/build-jobs
+
+      - uses: ./.gitea/actions/job-isolation
+
+      - uses: ./.gitea/actions/kept-clone
+        with:
+          name: paddock-checkout-${{ runner.os }}
+          profile: lean
+
+      - uses: ./.gitea/actions/build-folder
+        with:
+          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/pitcrew
+          name: pitcrew-app
+
+      - uses: ./.gitea/actions/setup-rust
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+
+      - uses: ./.gitea/actions/host-tools
+
+      - name: The regression test without the own-pid filter (expected to fail)
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/pitcrew
+        env:
+          COUNT: ${{ inputs.count }}
+        run: |
+          set -o pipefail
+          case "$COUNT" in ''|*[!0-9]*) echo "::error::count must be a whole number, got '$COUNT'"; exit 1;; esac
+          echo "commit: $(git rev-parse HEAD)"
+          grep -n 'while_own_looks_held(|_own|' crates/pitcrew-service/src/probe.rs || { echo "::error::the own-pid filter is not reverted in this tree"; exit 1; }
+          cargo nextest run --locked --profile ci --retries 0 --no-fail-fast -p pitcrew-service --lib \
+            -E 'test(=probe::tests::the_services_own_look_is_not_a_runner_but_a_stranger_with_daemon_is)' --stress-count "$COUNT"
+
+      - uses: ./.gitea/actions/host-cleanup
+        if: always()
+        with:
+          app-id: pitcrew
+          process-patterns: |
+            {tmp}[/\\]pitcrew-it-[^/\\]+[/\\]runner[/\\]bin[/\\]gitea-runner
+            {build}[/\\]debug[/\\]examples[/\\]fake_runner(\.exe)?( |$)
+          temp-prefix: pitcrew-it-
+
+      - uses: ./.gitea/actions/prune-build-folder
+        if: always()
+
+      - uses: ./.gitea/actions/sccache-stats
+        if: always()
+
+      - uses: ./.gitea/actions/job-isolation
+        if: always()
+        with:
+          mode: release
