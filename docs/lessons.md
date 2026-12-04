@@ -4972,6 +4972,25 @@ dependency rlibs are not findable), so it was dropped for this.
 **Class: a value whose meaning changed under an unchanged, plausible name (ER-21): earlier instance the Linux start-time fix above. The name now says
 what the number is, so the next misuse does not type-check.**
 
+## The tool offer's "at most once in 30 s" re-read ran twice when the first read was still running (run 9602, 2026-12-02, fix/dyno-agent-disk-reread-race, ER-11, ER-12, ER-28)
+
+- **What happened.** `dyno-agent::agent asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds` failed once and
+  passed on retry (rule-54 run 9602, job 57401, `left: 2, right: 1` at the last assert); the same race was seen earlier as the "Dyno agent SSD-wear
+  re-read race". The agent's log showed `a re-read was asked for but one ran or is running`, then `asked again while reading; reading once more`.
+- **Hypotheses and what ruled each out.** (1) The test's wait ended early or the fake counted twice: the counter is bumped once per `read`, and the log shows two
+  `slow_cycle` runs, so two real reads. (2) The scheduled slow cycle ran beside the request: its `begin_reread(ZERO)` would log "the scheduled read found one running", which is
+  absent, and it first runs 5 s after the start. (3) Two `ToolOffer` requests both started a read: the log has one "reading again on request" line. (4) The remembered request
+  (`Reread::again`, Dyno ADR 0034): the second ask came while the first read had incremented the counter but not yet ended (`end_reread` runs after `slow_cycle`), `begin` found
+  `running` and set `again` before it looked at the gap, so a second read followed. Confirmed by a clock-free unit test that is red without the change and green with it.
+- **Root cause.** `Reread::begin` tested `running` before the gap. The ADR 0034 rule "a request that arrives while a read runs is not lost" was written for requests with no gap (a tool
+  installed or removed) and applied to every caller, including the poll that is promised "at most once in 30 s". Whether the second read ran therefore depended on whether the
+  first had ended, a window of microseconds that a loaded runner widens.
+- **Fix.** `begin` judges the gap first: a request the gap refuses starts nothing and is not remembered; a request with no gap, or one older than its gap, is remembered as before.
+  The test `a_request_inside_its_gap_is_not_remembered_by_a_running_read` uses a one-hour gap, so no clock or sleep is involved.
+- **Why the logs showed it.** Both reads and the "asked again" line were logged; only the missing reason (which request set `again`) needed the code.
+- **Class: two rules on one guard (a rate limit and a never-lose-a-request rule) whose order decides the result; the order was never tested for the pair.** One earlier instance: Dyno ADR 0034 item 12.
+- **Rule.** Rule 107: a guard of several rules is one pure decision, tested over every combination (here the rate limit and the remembered request).
+
 ## A guard of several rules is one pure decision, tested over every combination (ADR NEW-guard-order, user decision 233, 2026-12-03, ER-11, ER-21, ER-44)
 
 - **What happened.** Dyno's re-read guard (`Reread::begin`) was fixed twice: `9df254216` put "remember a request that meets a running read" before the
@@ -5143,3 +5162,16 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   flags and `cargoOnly`, never `packages`, so the full runs were not short of a row. Only the local push gate and the member gate's rows were.
 - **Class (ER-21, third instance of "the planner's reach read as none").** Instances: 6909d89ac and the overlap row (one accessor), this one (a reach the planner
   never wrote). The invariant is now in the planner: every project the plan runs in full names its workspaces.
+
+## Cues that passed their token checks failed as drawn (2026-12-03, docs/rule-rendered-review, rule 108, ER-23, ER-33, decision 252)
+- **What happened.** Three cues in the charts passed the token checks and failed on screen: Debrief's Other outline, the Failed hatch (measured
+  2.1 to 2.7:1 against what it borders) and a 1 px outline that Chromium blurred at a 48 px height. A fourth gap: contrast-light Warning and Error were
+  never compared, because the colour-vision pair list held only the pairs a change touched.
+- **Cause.** The reviews and checks read tokens and code, not the drawn pixels, and compared a cue with its own token pair rather than with the
+  mark it borders on the surface it is drawn on. The pair list was kept by hand and followed the change, not the drawn order.
+- **Fix.** Rule 108: the review judges the rendered screen first at each theme and pixel ratio; every cue and every touching pair is
+  measured as drawn on every surface; a check limited to what a change touched does not count; the pair list is generated from the drawn order. The
+  reviewer role carries the same line.
+- **Rule of thumb.** A cue is what the eye sees against its neighbour, so it is measured there, never from its token alone.
+- **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
+  recorded as one class.

@@ -48,7 +48,7 @@ impl StartTime {
     }
 
     /// A Linux-shaped start value built from its inputs: the boot id, the start tick of `/proc/<pid>/stat` and the ticks a
-    /// second (what `start_time_in` reads from a proc folder), on any OS. For tests that need the boot-relative value
+    /// second (what `sys::start_time_in` reads from a proc folder), on any OS. For tests that need the boot-relative value
     /// without a Linux machine (rule 99: never in a shipped build).
     #[cfg(any(test, feature = "test-support"))]
     pub fn boot_relative(boot_id: &str, ticks: u64, hz: u64) -> Option<StartTime> {
@@ -443,21 +443,6 @@ pub(crate) fn boot_start_micros(salt: u64, ticks: u64, hz: u64) -> Option<u64> {
     (since_boot < 1 << BOOT_BITS).then_some(salt | since_boot)
 }
 
-/// The start value of `pid` read from `<proc_root>/<pid>/stat` (`/proc` on Linux; a folder of fixtures in tests), under
-/// `salt` ([`boot_salt_of`]) at `hz` ticks a second: the start tick of the stat line and nothing else. The folder's `stat`
-/// (with `btime`) and the wall clock are never read, because they move when the clock is stepped (proc(5): `btime` is
-/// the boot time in seconds since the Epoch). `None` when there is no such process or the line does not parse.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn start_time_in(
-    proc_root: &std::path::Path,
-    pid: u32,
-    salt: u64,
-    hz: u64,
-) -> Option<StartTime> {
-    let stat = std::fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
-    boot_start_micros(salt, parse_stat_start(&stat)?, hz).map(StartTime::from_identity_bits)
-}
-
 /// Microseconds since the Unix epoch of a Linux start value (a value without the boot flag is already a wall-clock time and
 /// comes back as it is), given the wall clock and the time since boot read together
 /// (`wall_now_micros`, `boot_now_micros`): the boot's wall-clock start plus the start's time since boot.
@@ -811,7 +796,7 @@ mod tests {
 
     fn read_fake(root: &tempfile::TempDir, pid: u32) -> Option<StartTime> {
         let boot_id = std::fs::read_to_string(root.path().join("boot_id")).unwrap();
-        start_time_in(root.path(), pid, boot_salt_of(&boot_id), 100)
+        crate::sys::start_time_in(root.path(), pid, boot_salt_of(&boot_id), 100)
     }
 
     #[test]
