@@ -193,19 +193,21 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
   // never a mark: a mark that faint fails as soon as it is anything else, and a band behind the bars must not be read as one.
   const isSurface = (c: Rgb): boolean => same(c, surface) || drawnContrast(c, surface) < BACKDROP;
 
-  // The baseline: in the lower half, the row with the longest unbroken drawn run (the x axis line, or the row every bar stands on), not
-  // the row with the most drawn pixels (a lane of event markers under the plot has more); axis labels under it are never walked into,
-  // as every bar is walked up from it.
-  let baseline: number | undefined;
-  let most = 0;
+  // The baseline: in the lower half, a row with a long unbroken drawn run (the x axis line, or the row every bar stands on), not the
+  // row with the most drawn pixels (a lane of event markers under the plot has more); axis labels under it are never walked into, as
+  // every bar is walked up from it.
+  // The lowest row whose run is at least half the longest one: a quiet level's outline over its feet is a full row too, and longer.
+  const longestRun = new Map<number, number>();
   for (let y = y1 - 1; y >= y0 + Math.floor((y1 - y0) / 2); y -= 1) {
     let [run, longest] = [0, 0];
     for (let x = x0; x < x1; x += 1) {
       run = isSurface(at(x, y)) ? 0 : run + 1;
       longest = Math.max(longest, run);
     }
-    if (longest > most) [most, baseline] = [longest, y];
+    longestRun.set(y, longest);
   }
+  const most = Math.max(0, ...longestRun.values());
+  const baseline = [...longestRun.entries()].filter(([, n]) => n >= most / 2).map(([y]) => y).sort((a, b) => b - a)[0];
   if (baseline === undefined || most < 2) return { bars: 0, problems: [] };
   // The plot's x range: the longest drawn run on the baseline row (the axis line, or the bars' feet), so an axis label that ends on
   // that row is never read as a bar.
