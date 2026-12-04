@@ -6,7 +6,7 @@ import type { Locator, Page } from '@playwright/test';
  * join only a share of its colour. The analysis is pure (`drawnMarkProblems` over RGBA pixels); `chartPixels` takes them from a
  * screenshot.
  *
- * - **Bar tops**: walking up from the baseline, the top edge of every bar (the best of its first two rows against the plot surface)
+ * - **Bar tops**: walking up from the baseline, the top edge of every bar (the best of its first three rows against the plot surface)
  *   reaches `minMark` (3:1, WCAG 1.4.11) in the median column of the bar. A bar's antialiased side columns are allowed below it.
  * - **Neighbours**: in every column of a bar drawn at its full top edge, each pair of touching segments (runs of `minRun` px or more,
  *   reported when it fails in two columns or in the only one measured) stays apart in
@@ -145,6 +145,9 @@ export function drawnDeltaE(x: Rgb, y: Rgb): number {
 
 const hex = ([r, g, b]: Rgb): string => `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
 
+/** The rows a bar's top edge is read from: a partly covered row, a 1 px edge or border, then the mark itself. */
+const EDGE_ROWS = 3;
+
 interface Run {
   colour: Rgb;
   start: number;
@@ -216,11 +219,14 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
   const problems: string[] = [];
   const pairSeen = new Map<string, number>();
   for (const bar of bars) {
-    // The top edge, per column: the better of its first two rows against the surface; the bar's median column must reach minMark.
+    // The top edge, per column: the best of its first EDGE_ROWS rows against the surface (an antialiased row, then a 1 px border or
+    // edge, then the mark); the bar's median column must reach minMark.
     const edge: number[] = [];
     for (let x = bar.from; x <= bar.to; x += 1) {
       const top = tops[x - x0]!;
-      edge.push(Math.max(drawnContrast(at(x, top), surface), top + 1 <= baseline ? drawnContrast(at(x, top + 1), surface) : 0));
+      let best = 0;
+      for (let y = top; y < Math.min(top + EDGE_ROWS, baseline + 1); y += 1) best = Math.max(best, drawnContrast(at(x, y), surface));
+      edge.push(best);
     }
     const median = [...edge].sort((a, b) => a - b)[Math.floor(edge.length / 2)] ?? 0;
     if (median < minMark) problems.push(`bar at x ${bar.from}-${bar.to}: its top edge is ${median.toFixed(2)}:1 against the surface ${hex(surface)} (needs ${minMark})`);
@@ -241,6 +247,7 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
       const segments = runs.map((r, i) => ({ ...r, i })).filter((r) => r.len >= minRun && !isSurface(r.colour));
       for (let k = 1; k < segments.length; k += 1) {
         const [a, b] = [segments[k - 1]!, segments[k]!];
+        if (same(a.colour, b.colour)) continue; // one mark crossed by a thin line (a gridline, a stroke), not two marks
         const between = runs.slice(a.i + 1, b.i);
         if (between.some((r) => isSurface(r.colour))) continue; // a hatch or a gap: not a join
         if (hatched(a.i) || hatched(b.i)) continue; // a hatched segment is told apart by its pattern
@@ -332,7 +339,11 @@ export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: D
     if ((await surface.count()) === 0) continue;
     await surface.scrollIntoViewIfNeeded();
     const name = (await host.getAttribute('label')) ?? (await host.getAttribute('aria-label')) ?? `chart ${i}`;
-    const r = drawnMarkProblems(await chartPixels(page, surface), o);
+    const px = await chartPixels(page, surface);
+    const r = drawnMarkProblems(px, o);
+    // The evidence, when asked for: the pixels measured, as PNG files in DRAWN_MARKS_OUT.
+    const dir = process.env['DRAWN_MARKS_OUT'];
+    if (dir) await surface.screenshot({ path: `${dir}/${name.replace(/[^\w-]+/g, '_').slice(0, 60)}-${i}-${Date.now()}.png`, animations: 'disabled' });
     out.bars += r.bars;
     out.problems.push(...r.problems.map((p) => `${name}: ${p}`));
   }
