@@ -148,6 +148,9 @@ const hex = ([r, g, b]: Rgb): string => `#${[r, g, b].map((v) => Math.round(v).t
 /** Two runs closer than this (CIEDE2000) are shades of one mark (its edge drawn over its antialiased fill), never two marks. */
 const SAME_MARK_DELTA_E = 5;
 
+/** Colours this close to the surface (WCAG contrast) are background: bands, translucent fills and shades, never marks. */
+const BACKDROP = 1.12;
+
 /** The rows a bar's top edge is read from: a partly covered row, a 1 px edge or border, then the mark itself. */
 const EDGE_ROWS = 3;
 
@@ -179,7 +182,9 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
       else counts.set(k, { c, n: 1 });
     }
   const surface = [...counts.values()].sort((a, b) => b.n - a.n)[0]?.c ?? [255, 255, 255];
-  const isSurface = (c: Rgb): boolean => same(c, surface);
+  // The background: the surface, and anything within BACKDROP of it (a highlighted band, a translucent area fill, a hover shade). It is
+  // never a mark: a mark that faint fails as soon as it is anything else, and a band behind the bars must not be read as one.
+  const isSurface = (c: Rgb): boolean => same(c, surface) || drawnContrast(c, surface) < BACKDROP;
 
   // The baseline: in the lower half, the row with the most drawn pixels (the x axis line, or the row every bar stands on); axis labels
   // under it are never walked into, as every bar is walked up from it.
@@ -191,6 +196,18 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
     if (n > most) [most, baseline] = [n, y];
   }
   if (baseline === undefined || most < 2) return { bars: 0, problems: [] };
+  // The plot's x range: the longest drawn run on the baseline row (the axis line, or the bars' feet), so an axis label that ends on
+  // that row is never read as a bar.
+  let [runFrom, runTo, bestFrom, bestTo] = [-1, -1, x0, x0 - 1];
+  for (let x = x0; x <= x1; x += 1) {
+    const drawn = x < x1 && !isSurface(at(x, baseline));
+    if (drawn && runFrom < 0) runFrom = x;
+    if (drawn) runTo = x;
+    if ((!drawn || x === x1) && runFrom >= 0) {
+      if (runTo - runFrom > bestTo - bestFrom) [bestFrom, bestTo] = [runFrom, runTo];
+      runFrom = -1;
+    }
+  }
 
   // Each column's bar: up from the baseline while the pixels are drawn, crossing surface-coloured gaps of up to 4 px (a hatch). A column
   // whose bar is at most 1 px tall is the axis line, not a bar.
@@ -207,7 +224,7 @@ export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMa
         top = y;
       }
     }
-    tops.push(baseline - top >= 2 ? top : null);
+    tops.push(baseline - top >= 2 && x >= bestFrom && x <= bestTo ? top : null);
   }
 
   // Bars: runs of columns with a bar.
