@@ -10,7 +10,7 @@ import { formatDateTime, formatNumber, TimeZoneMode } from '../core/format';
 import type { Breadcrumb } from '../core/activity/types';
 import type { ChartTokens } from '../metrics/chart-theme';
 import { LEVEL_STACK, levelOutline } from '../shared/colors';
-import { outcomeCount } from '@decryp7/paddock-ui/chart';
+import { outcomeCount, stackCorners, stackTops } from '@decryp7/paddock-ui/chart';
 
 /** The history buckets Home asks for. */
 export const HOME_BUCKETS = 60;
@@ -84,18 +84,19 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     label: { show: false },
     data: summary.anomalies.map((a) => [{ xAxis: a.from, name: `${labels.anomaly}: ${a.message}` }, { xAxis: Math.max(a.to, a.from + 1) }]),
   };
+  const counts = present.map((level) => summary.histogram.map((b) => b[LEVELS.indexOf(level)] ?? 0));
+  const tops = stackTops(counts);
   const series = present.map((level, i) => ({
     name: labels.level(level),
     type: 'bar',
     stack: 'events',
     barCategoryGap: '20%',
     color: t.levels[level],
-    // Rounded data end on the top segment only.
-    itemStyle: { borderRadius: i === present.length - 1 ? [2, 2, 0, 0] : 0 },
+    // Rounded data end on the top segment of each bucket only (stackCorners, the family rule): where Error is empty, Warning's.
     debriefOutline: levelOutline(level, t.quietEdge),
     emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
     // A zero is empty data: an outline would draw a zero-height bar as a line.
-    data: summary.histogram.map((b, x) => [mid(x), outcomeCount(b[LEVELS.indexOf(level)] ?? 0)]),
+    data: summary.histogram.map((b, x) => ({ value: [mid(x), outcomeCount(b[LEVELS.indexOf(level)] ?? 0)], itemStyle: { borderRadius: stackCorners(tops, i, x, 2) } })),
     markArea: i === 0 ? markArea : undefined,
   }));
   // Markers sit on their own lane under the plot, shape-coded, never as rules through the bars.

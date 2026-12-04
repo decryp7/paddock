@@ -80,6 +80,9 @@ describe('buildOption', () => {
     expect(o['series'][0]['markLine'].data).toHaveLength(2);
     expect(o['series'][0]['markLine'].data[0]).toMatchObject({ xAxis: 30_000, name: 'Fatal · A', lineStyle: { color: '#f' } });
     expect(o['series'][0]['markLine'].data[1].lineStyle.color).toBe('#aaa');
+    // A lifecycle line crosses bars of its own hue (the fatal marker over the Fatal level, delta-E 0.7): a halo in the surface colour
+    // keeps it apart, as the named lines over Other have.
+    for (const m of o['series'][0]['markLine'].data) expect(m.lineStyle).toMatchObject({ shadowColor: TOKENS.surface, shadowBlur: HALO_BLUR_PX });
     expect(o['series'][1]['markLine']).toBeUndefined();
     expect(o['xAxis']).toMatchObject({ type: 'time', min: 0, max: 120_000 });
     expect(o['grid'].right).toBe(130);

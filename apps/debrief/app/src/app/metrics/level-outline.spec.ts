@@ -73,6 +73,25 @@ describe('applyLevelOutlines at real bar widths', () => {
     expect(shapeAt((points * MIN_BOX_OUTLINE_PX) / 0.8 - 5)).toBeUndefined();
   });
 
+  it('outlineShape: the cap and the box cover every pixel the bar touches, so no antialiased bar edge shows outside them', () => {
+    // The bar ECharts draws spans cx +- width / 2 and starts at yTop, on fractional pixels; its partly covered edge columns and its
+    // partly covered top row read at a share of the fill's contrast (Other's thin bars measured 1.5 to 1.7:1 at the top edge).
+    const a = api([1000, 2, 7], 0.003);
+    const [cx = 0, yTop = 0] = a.coord([1000, 7]);
+    const half = ((a.size([1000, 0])[0] ?? 0) * 0.8) / 2;
+    const cap = outlineShape(a, 1000, '#667', false)!;
+    expect(cap.shape.x, 'the cap starts at or left of the bar').toBeLessThanOrEqual(cx - half);
+    expect(cap.shape.x + cap.shape.width, 'and ends at or right of it').toBeGreaterThanOrEqual(cx + half);
+    expect(cap.shape.y, 'its row is the bar\'s first, partly covered one').toBe(Math.floor(yTop));
+    const b = api([1000, 2, 7], 0.011);
+    const [bx = 0, bTop = 0] = b.coord([1000, 7]);
+    const bHalf = ((b.size([1000, 0])[0] ?? 0) * 0.8) / 2;
+    const box = outlineShape(b, 1000, '#667', true)!;
+    expect(box.shape.x - 0.5).toBeLessThanOrEqual(bx - bHalf);
+    expect(box.shape.x - 0.5 + box.shape.width + 1).toBeGreaterThanOrEqual(bx + bHalf);
+    expect(box.shape.y - 0.5).toBe(Math.floor(bTop));
+  });
+
   it('outlineShape: a segment under a pixel tall is a box of height 0, drawn as one whole-pixel row', () => {
     const box = outlineShape(api([1000, 2, 2.05], 0.011), 1000, '#667', true)!;
     expect(box.shape.height).toBe(0);

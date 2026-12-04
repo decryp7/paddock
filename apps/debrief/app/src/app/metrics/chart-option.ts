@@ -86,7 +86,8 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     animation: false,
     data: data.lifecycle.slice(0, 200).map((e) => ({
       xAxis: e.ts,
-      lineStyle: { color: t.markers[e.kind] ?? t.muted, type: 'dashed', width: 1, opacity: 0.8 },
+      // A halo in the surface colour, as the named lines over Other have: the line crosses bars of its own hue (fatal over Fatal).
+      lineStyle: { color: t.markers[e.kind] ?? t.muted, type: 'dashed', width: 1, opacity: 0.8, shadowColor: t.surface, shadowBlur: HALO_BLUR_PX },
       label: { show: false },
       name: `${kindLabels.get(e.kind) ?? e.kind} · ${e.group}`,
     })),

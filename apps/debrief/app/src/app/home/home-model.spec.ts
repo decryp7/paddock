@@ -105,7 +105,21 @@ describe('historyOption', () => {
     expect(bars[1]?.markArea).toBeUndefined();
     // Bucket centres on the x axis.
     // A zero is empty data: the outline of a quiet level would draw a zero-height bar as a line.
-    expect(bars.find((x) => x.name === 'L:Error')?.data[0]).toEqual([1500, null]);
+    expect(bars.find((x) => x.name === 'L:Error')?.data[0]).toMatchObject({ value: [1500, null] });
+  });
+
+  it('rounds only the top of each bucket\'s stack (the family rule, stackCorners): Warning where no Error sits on it', () => {
+    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { name: string; type: string; itemStyle?: { borderRadius?: unknown }; data: unknown[] }[] };
+    const corners = (name: string) => option.series.find((x) => x.name === name)!.data.map((d) => (d as { itemStyle?: { borderRadius?: unknown } }).itemStyle?.borderRadius);
+    expect(corners('L:Information')).toEqual([0, 0, 0]);
+    expect(corners('L:Warning')).toEqual([[2, 2, 0, 0], 0, 0]);
+    expect(corners('L:Error')).toEqual([0, [2, 2, 0, 0], [2, 2, 0, 0]]);
+    expect(option.series.find((x) => x.name === 'L:Error')!.itemStyle?.borderRadius, 'no corner on the whole series').toBeUndefined();
+  });
+
+  it('edges the markers on their lane in the chart surface, so a marker never merges with a bar of its colour', () => {
+    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { type: string; itemStyle?: { borderColor?: string; borderWidth?: number } }[] };
+    expect(option.series.find((x) => x.type === 'scatter')!.itemStyle).toMatchObject({ borderColor: TOKENS.surface, borderWidth: 1 });
   });
 
   it('flags the quiet levels (Information) for an outline in the quiet edge colour (not Other) and leaves Error and Warning plain', () => {

@@ -61,9 +61,11 @@ export function outlineShape(api: OutlineApi, bucket: number, colour: string, bo
   const [cx = 0, yTop = 0] = api.coord([ts, top]);
   const [, yBottom = 0] = api.coord([ts, bottom]);
   const width = (api.size([bucket, 0])[0] ?? 0) * BAR_SHARE;
-  const x0 = Math.round(cx - width / 2);
-  const x1 = Math.max(x0 + 1, Math.round(cx + width / 2));
-  const yT = Math.round(yTop);
+  // Floor and ceil: the outline covers every pixel the bar touches, its partly covered edge columns and top row too, which would
+  // otherwise show the fill at a share of its contrast (Other's thin bars measured 1.5 to 1.7:1 at the top edge).
+  const x0 = Math.floor(cx - width / 2);
+  const x1 = Math.max(x0 + 1, Math.ceil(cx + width / 2));
+  const yT = Math.floor(yTop);
   if (boxed) {
     const yB = Math.max(yT + 1, Math.round(yBottom));
     return { type: 'rect', shape: { x: x0 + 0.5, y: yT + 0.5, width: x1 - x0 - 1, height: yB - yT - 1 }, style: { fill: 'none', stroke: colour, lineWidth: 1 } };
