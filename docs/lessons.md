@@ -5046,4 +5046,3 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Rebase note for feat/dev-debrief-test-setup (408a78528).** Replace the `eprintln!("NOT MEASURED ...")` plus `return` of the store-worker test in
   `apps/debrief/app/src-tauri/src/health/commands/tests.rs` with `paddock_testkit::not_measured!(reason, next_step)`; the `paddock-testkit` dev-dependency is already in that crate's graph through the shared crates.
 - **Not done here (the next step).** CI's nextest steps (about fifteen `cargo nextest run` sites in `.gitea/workflows/` and `.gitea/actions/app-gates`) do not set the variable or read the file.
-

@@ -676,8 +676,12 @@ fn script_reads(text: &str) -> Option<Result<Vec<String>, String>> {
     let out = match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(60))) {
         Ok(o) if o.success() => o,
         other => {
-            eprintln!(
-                "NOT MEASURED: node did not run ({other:?}), so the script's own reader was not compared; the shared fixtures above still hold for both readers"
+            paddock_testkit::not_measured::record(
+                env!("CARGO_PKG_NAME"),
+                &format!(
+                    "node did not run ({other:?}), so the script's own reader was not compared; the shared fixtures above still hold for both readers"
+                ),
+                "run the tests where node works",
             );
             return None;
         }

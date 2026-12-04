@@ -40,21 +40,20 @@ fn a_file_that_cannot_be_written_does_not_panic_the_test() {
 /// The macro reads the gate's variable (here a private file, never the real gate's: the lock restores it) and returns at once.
 #[test]
 fn the_macro_returns_from_the_test_at_once_and_records_the_caller_package() {
-    fn inner(reached: &mut bool) {
+    fn inner(reached: &std::cell::Cell<bool>) {
+        reached.set(false);
         paddock_testkit::not_measured!("no browser");
         #[allow(unreachable_code)]
-        {
-            *reached = true;
-        }
+        reached.set(true);
     }
     let d = paddock_testkit::tempdir();
     let f = d.path().join(FILE_NAME);
     let mut env = paddock_testkit::env_lock();
     env.set(paddock_env::not_measured::VAR, &f);
-    let mut reached = false;
-    inner(&mut reached);
+    let reached = std::cell::Cell::new(true);
+    inner(&reached);
     drop(env);
-    assert!(!reached, "the code after the macro ran");
+    assert!(!reached.get(), "the code after the macro ran");
     let got = read(&f).unwrap();
     assert_eq!(got.records.len(), 1, "{got:?}");
     assert_eq!(got.records[0].package, "paddock-testkit");
