@@ -186,9 +186,9 @@ mod tests {
     /// WP-1: the runner hands the command the worktree's test temp folder as `TMPDIR`, and nothing when there is none (CI).
     #[test]
     fn the_runner_sets_tmpdir_to_the_worktrees_test_temp_folder() {
-        let tmp = Path::new("/dt/test-tmp/wt-1");
-        let got = child_env(None, &HashMap::new(), &|| None, Some(tmp));
-        assert_eq!(got, [("TMPDIR".to_string(), "/dt/test-tmp/wt-1".to_string())]);
+        let tmp = paddock_testkit::path::abs(["dt", "test-tmp", "wt-1"]);
+        let got = child_env(None, &HashMap::new(), &|| None, Some(&tmp));
+        assert_eq!(got, [("TMPDIR".to_string(), tmp.to_string_lossy().into_owned())]);
         assert!(child_env(None, &HashMap::new(), &|| None, None).iter().all(|(k, _)| k != "TMPDIR"));
     }
 
