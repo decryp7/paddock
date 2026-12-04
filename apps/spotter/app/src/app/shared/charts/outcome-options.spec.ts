@@ -1,4 +1,4 @@
-import { legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
+import { gridLayoutProblems, legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
 import type { Dashboard, WatchNumbers } from '../../core/api.types';
 import {
   downloadCounts,
@@ -63,11 +63,12 @@ describe('reliability chart', () => {
   });
 
   it('draws no bar, and so no outline, for a day without checks or failures (a zero is empty data)', () => {
-    const o = reliabilityOption(d, colors) as { series: { name: string; data: (number | null)[] }[] };
+    const o = reliabilityOption(d, colors) as { series: { name: string; data: { value: number | null }[] }[] };
     const totals = reliabilityTotals(d);
-    expect(o.series[1]!.data).toEqual(totals.failed.map((n) => (n > 0 ? n : null)));
-    expect(o.series[1]!.data).toContain(null);
-    expect(o.series.flatMap((s) => s.data).filter((v) => v === 0)).toEqual([]);
+    const values = (s: number) => o.series[s]!.data.map((v) => v.value);
+    expect(values(1)).toEqual(totals.failed.map((n) => (n > 0 ? n : null)));
+    expect(values(1)).toContain(null);
+    expect([...values(0), ...values(1)].filter((v) => v === 0)).toEqual([]);
   });
 
   it('the legend swatches repeat the bars (the neutral fill of Succeeded, the hatch of Failed)', () => {
@@ -79,6 +80,22 @@ describe('reliability chart', () => {
   it('describes itself in words', () => {
     expect(reliabilitySummary(d)).toBe('Checks per day: 13 in total, 2 failed.');
     expect(reliabilitySummary({ ...d, range: '1y' })).toContain('per week');
+  });
+});
+
+describe('stacked bars round only the top of each stack (the family rule, stackCorners)', () => {
+  type Bars = { series: { data: (number | null | { value: number | null; itemStyle?: { borderRadius?: unknown } })[]; itemStyle: { borderRadius?: unknown } }[] };
+  const corners = (o: Bars, s: number) => o.series[s]!.data.map((v) => (typeof v === 'object' && v !== null ? v.itemStyle?.borderRadius : undefined));
+  it('reliability: the failed segment is rounded where it is on top, the succeeded one only where nothing failed', () => {
+    const o = reliabilityOption(d, colors) as Bars;
+    expect(o.series.every((s) => s.itemStyle.borderRadius === undefined), 'no corner on every segment').toBe(true);
+    expect(corners(o, 0)).toEqual([0, 0, [4, 4, 0, 0]]);
+    expect(corners(o, 1)).toEqual([[4, 4, 0, 0], [4, 4, 0, 0], 0]);
+  });
+  it('downloads: the same rule', () => {
+    const o = downloadsOption(d, colors) as Bars;
+    expect(corners(o, 0)).toEqual([0, 0, [4, 4, 0, 0]]);
+    expect(corners(o, 1)).toEqual([0, [4, 4, 0, 0], 0]);
   });
 });
 
@@ -109,12 +126,17 @@ describe('downloads chart', () => {
       ['Failed', 'bar', 0],
       ['Downloaded', 'line', 1],
     ]);
-    expect(o.series[0]!.itemStyle.color).toBe(colors.accent);
+    expect(o.series[0]!.itemStyle.color, 'Completed is an outcome (succeeded): the neutral bar, never a hue beside red Failed').toBe(colors.neutralBar);
+    expect(o.series[0]!.itemStyle.decal).toBeUndefined();
     expect(o.series[1]!.itemStyle.color).toBe(colors.danger);
     expect(o.series[1]!.itemStyle.decal).toBeDefined();
     expect(o.legend.data).toEqual(['Completed', 'Failed', 'Downloaded']);
     expect(o.tooltip.axisPointer.link).toHaveLength(1);
     expect((downloadsOption({ ...d, range: '1y' }, colors) as { yAxis: { name: string }[] }).yAxis[0]!.name).toBe('Downloads per week');
+  });
+
+  it('lays its two panels out by the family grid rule: no containLabel, one left and right edge for the shared axis', () => {
+    expect(gridLayoutProblems(downloadsOption(d, colors), { width: 1142, height: 340 })).toEqual([]);
   });
 
   it('describes itself in words', () => {

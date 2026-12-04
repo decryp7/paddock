@@ -1,5 +1,5 @@
 import { PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT, type PaddockChartTokens } from '@decryp7/paddock-ui';
-import { outcomeCount, outcomeItemStyle } from '@decryp7/paddock-ui/chart';
+import { outcomeCount, outcomeItemStyle, stackCorners, stackTops } from '@decryp7/paddock-ui/chart';
 import type { Dashboard, WatchSummary } from '../../core/api.types';
 import { bucketLabel } from '../format';
 
@@ -13,6 +13,8 @@ import { bucketLabel } from '../format';
 const GRID = { containLabel: true } as const;
 const BAR = { barCategoryGap: '25%', emphasis: { itemStyle: { opacity: 0.85 } } } as const;
 const BAR_CORNERS = { borderRadius: [4, 4, 0, 0] } as const;
+/** A stack's data with the family's corner rule (stackCorners): only the top segment of each bar is rounded, never a join. */
+const stacked = (values: readonly (number | null)[], tops: readonly number[], s: number) => values.map((value, k) => ({ value, itemStyle: { borderRadius: stackCorners(tops, s, k) } }));
 const LINE = { symbol: 'circle', symbolSize: 4, sampling: 'lttb', connectNulls: false, smooth: false, emphasis: { focus: 'series', lineStyle: { width: 2 } } } as const;
 
 export interface ReleaseSeries {
@@ -92,6 +94,7 @@ export function reliabilitySummary(d: Dashboard): string {
 export function reliabilityOption(d: Dashboard, c: OutcomeColors): Record<string, unknown> {
   const unit = d.range === '1y' ? 'week' : 'day';
   const t = reliabilityTotals(d);
+  const tops = stackTops([t.succeeded, t.failed]);
   return {
     grid: { ...GRID, left: 40, right: 8, top: 56, bottom: 28 },
     legend: { ...PD_LEGEND_LAYOUT, top: 0, left: 0, data: ['Succeeded', 'Failed'] },
@@ -99,8 +102,8 @@ export function reliabilityOption(d: Dashboard, c: OutcomeColors): Record<string
     xAxis: { type: 'category', data: d.bucketsMs.map(bucketLabel), axisTick: { show: false } },
     yAxis: { type: 'value', minInterval: 1, min: 0, name: `Checks per ${unit}`, nameTextStyle: { align: 'left' } },
     series: [
-      { ...BAR, name: 'Succeeded', type: 'bar', stack: 'checks', data: t.succeeded.map(outcomeCount), barMaxWidth: 18, itemStyle: { ...BAR_CORNERS, ...outcomeItemStyle('succeeded', c) } },
-      { ...BAR, name: 'Failed', type: 'bar', stack: 'checks', data: t.failed.map(outcomeCount), barMaxWidth: 18, itemStyle: { ...BAR_CORNERS, ...outcomeItemStyle('failed', c) } },
+      { ...BAR, name: 'Succeeded', type: 'bar', stack: 'checks', data: stacked(t.succeeded.map(outcomeCount), tops, 0), barMaxWidth: 18, itemStyle: outcomeItemStyle('succeeded', c) },
+      { ...BAR, name: 'Failed', type: 'bar', stack: 'checks', data: stacked(t.failed.map(outcomeCount), tops, 1), barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
     ],
   };
 }
@@ -127,17 +130,20 @@ export function downloadsSummary(d: Dashboard): string {
 }
 
 /**
- * The downloads chart, two panels that share the time axis: the count per day as stacked bars (completed in the accent
- * colour, failed hatched in the danger colour) above, and the data downloaded in MiB as one line below.
+ * The downloads chart, two panels that share the time axis: the count per day as stacked bars (completed in the neutral
+ * bar colour, failed hatched in the danger colour) above, and the data downloaded in MiB as one line below.
  */
 export function downloadsOption(d: Dashboard, c: OutcomeColors): Record<string, unknown> {
   const unit = d.range === '1y' ? 'week' : 'day';
   const t = downloadTotals(d);
   const labels = d.bucketsMs.map(bucketLabel);
+  const tops = stackTops([t.completed, t.failed]);
   return {
+    // Two panels on one time axis: stated insets with the labels inside them, no containLabel (the family grid rule), so the bars
+    // and the line below them stand on the same x.
     grid: [
-      { ...GRID, left: 48, right: 8, top: 56, height: 96 },
-      { ...GRID, left: 48, right: 8, top: 204, height: 80 },
+      { left: 48, right: 8, top: 56, height: 96, containLabel: false },
+      { left: 48, right: 8, top: 204, height: 80, containLabel: false },
     ],
     legend: { ...PD_LEGEND_LAYOUT, top: 0, left: 0, data: ['Completed', 'Failed', 'Downloaded'] },
     tooltip: { ...PD_AXIS_TOOLTIP, trigger: 'axis', axisPointer: { type: 'line', link: [{ xAxisIndex: 'all' }] } },
@@ -150,8 +156,9 @@ export function downloadsOption(d: Dashboard, c: OutcomeColors): Record<string, 
       { type: 'value', gridIndex: 1, min: 0, splitNumber: 2, name: 'Downloaded (MiB)', nameTextStyle: { align: 'left' } },
     ],
     series: [
-      { ...BAR, name: 'Completed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.completed.map(outcomeCount), barMaxWidth: 18, itemStyle: { ...BAR_CORNERS, color: c.accent } },
-      { ...BAR, name: 'Failed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: t.failed.map(outcomeCount), barMaxWidth: 18, itemStyle: { ...BAR_CORNERS, ...outcomeItemStyle('failed', c) } },
+      // Completed is an outcome (succeeded): the neutral bar, never a hue beside the red of Failed.
+      { ...BAR, name: 'Completed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: stacked(t.completed.map(outcomeCount), tops, 0), barMaxWidth: 18, itemStyle: outcomeItemStyle('succeeded', c) },
+      { ...BAR, name: 'Failed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: stacked(t.failed.map(outcomeCount), tops, 1), barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
       { ...LINE, name: 'Downloaded', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: t.mebibytes, lineStyle: { width: 1.5, color: c.textMuted }, itemStyle: { color: c.textMuted }, showSymbol: false },
     ],
   };
