@@ -1,0 +1,134 @@
+# A one-off measurement on the Windows runner (dispatch only, through `./dev ci dispatch pitcrew-stress.yml --trial <branch>`):
+# whether the first launch of a runner is still refused with "a runner from this folder already runs outside Pitcrew" (train av,
+# run 9708, job 59521; runs 9578, 9605, 9635, 9661). It sets up the job as ci.yml's `app pitcrew (windows-latest)` leg does and
+# runs the tests that assert the first launch is not refused --stress-count times with no retry, twice: A on the branch's tree
+# (the service tells its own looks by the pids it holds), B with the service sources of origin/main put back (the looks told by
+# their command lines), so the same runner and load measure both. This file lives on the trial branch only and never lands.
+name: pitcrew-stress
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "The trial's target sha (set by ./dev ci dispatch --trial; not read)."
+        required: false
+        default: ""
+      dispatch_id:
+        description: "The dispatch token (set by ./dev ci dispatch; not read)."
+        required: false
+        default: ""
+      count:
+        description: "Iterations per side (nextest --stress-count)."
+        required: false
+        default: "40"
+
+env:
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+
+jobs:
+  stress:
+    name: pitcrew first-launch stress (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PADDOCK_DEV_DOWNLOAD: ""
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea
+            conformance
+            scripts
+            tools
+            crates
+            docs/benchmarks
+          filter: blob:none
+
+      - name: Git bash on PATH (Windows)
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      - uses: ./.gitea/actions/build-jobs
+
+      - uses: ./.gitea/actions/job-isolation
+
+      - uses: ./.gitea/actions/kept-clone
+        with:
+          name: paddock-checkout-${{ runner.os }}
+          profile: lean
+
+      - uses: ./.gitea/actions/build-folder
+        with:
+          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/pitcrew
+          name: pitcrew-app
+
+      - uses: ./.gitea/actions/setup-rust
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+
+      - uses: ./.gitea/actions/host-tools
+
+      - name: Stress
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/pitcrew
+        env:
+          COUNT: ${{ inputs.count }}
+        run: |
+          set -o pipefail
+          case "$COUNT" in ''|*[!0-9]*) echo "::error::count must be a whole number, got '$COUNT'"; exit 1;; esac
+          filter='test(=build_a_saved_configuration_restarts_the_runner_after_its_job_and_the_labels_are_verified) | test(=build_usage_follows_the_runner_and_the_processes_it_started) | test(=build_a_replaced_service_program_restarts_the_service_only_when_no_job_runs)'
+          unit='test(the_services_own_look) | test(a_look_is_listed_while_it_runs)'
+          side() {
+            echo "== side $1: commit $(git rev-parse HEAD), service sources: $2"
+            set +e
+            cargo nextest run --locked --profile ci --retries 0 --no-fail-fast -p pitcrew-service --lib -E "$unit" 2>&1 | tee "unit-$1.txt"
+            u=$?
+            cargo nextest run --locked --profile ci --retries 0 --no-fail-fast -p pitcrew-service --test supervision \
+              -E "$filter" --stress-count "$COUNT" 2>&1 | tee "stress-$1.txt"
+            s=$?
+            set -e
+            r=$(grep -c 'the first launch was refused' "stress-$1.txt" || true)
+            echo "side $1 ($2): unit exit $u, stress exit $s, first launches refused: $r"
+            { echo "### side $1 ($2): unit exit $u, stress exit $s, first launches refused: $r"; grep -E 'stress run iterations|Summary|FAIL' "stress-$1.txt" "unit-$1.txt"; } >> "$GITHUB_STEP_SUMMARY"
+            eval "unit_$1=$u stress_$1=$s refused_$1=$r"
+          }
+          side A "this branch"
+          git rev-parse --verify -q origin/main >/dev/null || git fetch --no-tags --depth 1 origin main:refs/remotes/origin/main
+          main=$(git rev-parse origin/main)
+          git checkout "$main" -- crates/pitcrew-service/src/probe.rs crates/pitcrew-service/src/process.rs crates/pitcrew-service/src/supervisor.rs
+          side B "origin/main $main"
+          git checkout HEAD -- crates/pitcrew-service/src
+          if [ "$unit_A" != 0 ] || [ "$stress_A" != 0 ] || [ "$refused_A" != 0 ]; then
+            echo "::error::side A (this branch) failed: unit exit $unit_A, stress exit $stress_A, refused $refused_A. Next step: read stress-A above"; exit 1
+          fi
+
+      - uses: ./.gitea/actions/host-cleanup
+        if: always()
+        with:
+          app-id: pitcrew
+          process-patterns: |
+            {tmp}[/\\]pitcrew-it-[^/\\]+[/\\]runner[/\\]bin[/\\]gitea-runner
+            {build}[/\\]debug[/\\]examples[/\\]fake_runner(\.exe)?( |$)
+          temp-prefix: pitcrew-it-
+
+      - uses: ./.gitea/actions/prune-build-folder
+        if: always()
+
+      - uses: ./.gitea/actions/sccache-stats
+        if: always()
+
+      - uses: ./.gitea/actions/job-isolation
+        if: always()
+        with:
+          mode: release
