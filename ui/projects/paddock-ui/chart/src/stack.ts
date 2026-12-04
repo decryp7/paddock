@@ -51,15 +51,22 @@ export function stackGap(surface: string): { borderColor: string; borderWidth: n
   return { borderColor: surface, borderWidth: STACK_GAP_PX };
 }
 
+/** The `z` of a stacked series that draws its own edge: under the other bars (ECharts' default 2), whose gap borders then cover its joins. */
+export const STACK_EDGED_Z = 1;
+
 /**
- * The series of a chart with the gap on every stacked bar series: its `itemStyle` gets {@link stackGap} under its own keys (a hollow
- * outcome keeps its outline), and the series is marked `pdStackGap` so pd-chart drops the border where the drawn bars are too thin
- * for it ({@link stackGapPatch}). Other series pass through.
+ * The series of a chart with the gap on every stacked bar series: its `itemStyle` gets {@link stackGap}, and the series is marked
+ * `pdStackGap` so pd-chart drops the border where the drawn bars are too thin for it ({@link stackGapPatch}). A series that draws its
+ * own edge (Failed's danger edge, which keeps its hatch from breaking its silhouette; Unknown's outline) keeps it and is drawn under
+ * the others ({@link STACK_EDGED_Z}): their gap borders, drawn later, cover its joins, so the gap still shows there. Other series pass
+ * through.
  */
 export function withStackGap<T extends object>(series: readonly T[], surface: string): T[] {
   return series.map((s) => {
-    const o = s as { type?: unknown; stack?: unknown; itemStyle?: object };
-    return o.type === 'bar' && o.stack ? ({ ...s, pdStackGap: true, itemStyle: { ...stackGap(surface), ...o.itemStyle } } as T) : s;
+    const o = s as { type?: unknown; stack?: unknown; itemStyle?: { borderColor?: unknown } };
+    if (o.type !== 'bar' || !o.stack) return s;
+    if (o.itemStyle?.borderColor !== undefined) return { ...s, z: STACK_EDGED_Z } as T;
+    return { ...s, pdStackGap: true, itemStyle: { ...stackGap(surface), ...o.itemStyle } } as T;
   });
 }
 
