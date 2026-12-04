@@ -87,8 +87,9 @@ export function benchmarkChart(rows: BenchRow[], t: ThemeTokens): EChartsCoreOpt
       { text: 'Time to first token, ms', subtext: 'lower is better', left: '58%', top: 0, itemGap: 2, textStyle: { fontSize: 11, fontWeight: 500, color: t.text2 }, subtextStyle: { fontSize: 11, color: t.text3 } },
     ],
     grid: [
-      { left: LABEL_W, right: '48%', top: 44, bottom: 22, containLabel: true },
-      { left: '58%', right: 40, top: 44, bottom: 22, containLabel: true },
+      // LABEL_W already holds the row labels: containLabel counted them again and left the first plot 0 px wide at a 636 px card.
+      { left: LABEL_W, right: '48%', top: 44, bottom: 22, containLabel: false },
+      { left: '58%', right: 40, top: 44, bottom: 22, containLabel: false },
     ],
     xAxis: [value(0), value(1)],
     yAxis: [category(0, true), category(1, false)],

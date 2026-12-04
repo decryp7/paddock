@@ -1,3 +1,4 @@
+import { stackCorners, stackTops } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { HistoryPoint, HistoryRange, KeyedSeries, PitwallEvent, ReleaseReason, UsageSeries } from '../../core/api.types';
 import { bytes, clock, compact, date, rate } from '../format';
@@ -11,6 +12,8 @@ import { seriesColor, type ThemeTokens } from '../theme-tokens';
  */
 
 const GB = 1024 ** 3;
+/** The left inset of a chart of several grids: room for the widest y label ("128 GB", "1.2k") and its 8 px gap. */
+const Y_LABELS = 52;
 const FONT = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif";
 
 /** The x-axis tick text for a range. */
@@ -184,8 +187,10 @@ export function memoryChart(input: MemoryChartInput, t: ThemeTokens): EChartsCor
     ...base(t),
     color: [cRam, cVram, cOwn],
     grid: [
-      { left: 8, right: 16, top: 22, bottom: laneBottom + LANE + AXIS_LABELS, containLabel: true },
-      { left: 8, right: 16, height: LANE, bottom: laneBottom, containLabel: true },
+      // Stated insets, the GB labels inside the left one and room for half the last time label on the right: the events lane lines
+      // up with the plot (the family grid rule; ECharts 6 would otherwise pull the plot in to keep that label inside the chart).
+      { left: Y_LABELS, right: 24, top: 22, bottom: laneBottom + LANE + AXIS_LABELS, containLabel: false },
+      { left: Y_LABELS, right: 24, height: LANE, bottom: laneBottom, containLabel: false },
     ],
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
     legend: { show: false },
@@ -254,8 +259,9 @@ export function throughputChart(points: HistoryPoint[], range: HistoryRange, t: 
     tooltip: { ...(base(t)['tooltip'] as object), formatter: (p: unknown) => tooltipRows(p, (v) => `${rate(v)} tok/s`) },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
     grid: [
-      { left: 8, right: 12, top: 30, height: '30%', containLabel: true },
-      { left: 8, right: 12, top: '66%', bottom: 4, containLabel: true },
+      // One left inset for both plots, their labels inside it: the two plots line up under the shared time axis.
+      { left: Y_LABELS, right: 12, top: 30, height: '30%', containLabel: false },
+      { left: Y_LABELS, right: 12, top: '66%', bottom: 22, containLabel: false },
     ],
     title: [
       { text: 'Generation', left: 4, top: 0, textStyle: { fontSize: 11, fontWeight: 500, color: t.text2 } },
@@ -342,6 +348,7 @@ export function stackedLegend(series: KeyedSeries[], t: ThemeTokens, nameOf: (ke
 export function stackedRequestsChart(points: HistoryPoint[], series: KeyedSeries[], range: HistoryRange, t: ThemeTokens, nameOf: (key: string) => string = (k) => k): EChartsCoreOption {
   const { at, series: bucketed } = bucketKeyed(points.map((p) => p.at), foldKeyed(series));
   const folded = bucketed.map((s) => ({ ...s, key: s.key === OTHER ? OTHER : nameOf(s.key) }));
+  const requestTops = stackTops(folded.map((s) => s.values));
   return {
     ...base(t),
     tooltip: {
@@ -360,8 +367,9 @@ export function stackedRequestsChart(points: HistoryPoint[], series: KeyedSeries
       stack: 'requests',
       barMaxWidth: 14,
       barCategoryGap: '25%',
-      data: s.values.map((v, k) => [at[k] ?? 0, v]),
-      itemStyle: { color: seriesColor(t, i), borderColor: t.surface, borderWidth: 0.5, borderRadius: i === folded.length - 1 ? [2, 2, 0, 0] : 0 },
+      // Only the top of each stack is rounded (stackCorners, the family rule): where the last key is empty, the one under it.
+      data: s.values.map((v, k) => ({ value: [at[k] ?? 0, v], itemStyle: { borderRadius: stackCorners(requestTops, i, k, 2) } })),
+      itemStyle: { color: seriesColor(t, i), borderColor: t.surface, borderWidth: 0.5 },
       emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
     })),
   };
@@ -405,6 +413,7 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
   }
   const bars = metric !== 'memory';
   const wide = Math.max(1, series.stepMs / 3_600_000);
+  const usageTops = stackTops(entries.map((e) => e.values));
   return {
     ...base(t),
     tooltip: {
@@ -425,8 +434,8 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
             stack: metric,
             barMaxWidth: wide > 1 ? 14 : 10,
             barCategoryGap: '25%',
-            data: pts(e.values),
-            itemStyle: { color: e.color, borderColor: t.surface, borderWidth: 0.5, borderRadius: i === entries.length - 1 ? [2, 2, 0, 0] : 0 },
+            data: pts(e.values).map((value, k) => ({ value, itemStyle: { borderRadius: stackCorners(usageTops, i, k, 2) } })),
+            itemStyle: { color: e.color, borderColor: t.surface, borderWidth: 0.5 },
             emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
           }
         : line(e.name, e.color, pts(e.values), { step: 'end', smooth: false, ...(entries.length === 1 ? area(e.color) : {}) }),
