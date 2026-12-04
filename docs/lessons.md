@@ -5122,4 +5122,3 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Not migrated, a decision for the user.** `tools/paddock-dev/tests/it/host_steps.rs` `guardian_as_user_matches_the_shell` returns early when bash is older than 4.4
   (every Mac here has 3.2). With the call it would make `tests tools/paddock-dev` `not measured` on every Mac push of a paddock-dev change (the push gate then needs
   the logged `PADDOCK_ACCEPT_NOT_MEASURED` or a bash 4.4). C188 reports it until the user decides (install bash 4.4 for the tests, or accept).
-
