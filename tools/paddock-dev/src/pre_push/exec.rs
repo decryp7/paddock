@@ -5,6 +5,7 @@
 use super::budget::{Slot, Timing, hang_limit, parse_throttle_timing, with_throttle_flags};
 use super::gates::{Gate, Need, Planned};
 use super::progress::{Counter, Progress, with_cargo_json, without_json};
+use super::skip::SkipReason;
 use super::stacks;
 use super::watchdog::{Observation, StepInfo, StepWatch, Stuck, WATCH_POLL, Watchdog, phase_line, stuck_how};
 use crate::ci_tool::{Output, ToolCall, tail};
@@ -174,6 +175,8 @@ pub struct Row {
     pub reused: Option<super::reuse::Reused>,
     /// The file that holds the whole output of the step, when it ran (ER-27: the JSON reader names it beside the cause).
     pub log: Option<String>,
+    /// Why the row was skipped: set for a skipped row and only for one (`Row::skipped` takes nothing but a [`SkipReason`]).
+    pub skip: Option<SkipReason>,
 }
 
 /// The kind of a row, for the table and its JSON.
@@ -210,6 +213,7 @@ impl Row {
             first_panic: None,
             reused: None,
             log: None,
+            skip: None,
         }
     }
 
@@ -257,8 +261,15 @@ impl Row {
     }
 
     /// The change does not reach it.
-    pub fn skipped(reason: impl Into<String>) -> Row {
-        Row::plain(Outcome::NotApplicable(Reason::new(reason)), 0.0, String::new(), String::new())
+    pub fn skipped(reason: SkipReason) -> Row {
+        let mut r = Row::plain(
+            Outcome::NotApplicable(Reason::new(reason.text())),
+            0.0,
+            String::new(),
+            String::new(),
+        );
+        r.skip = Some(reason);
+        r
     }
 
     /// It could not look: nothing is proven.
@@ -363,6 +374,21 @@ const SLOT_POLL: Duration = Duration::from_millis(250);
 /// of the push's time shortens it (the old shared budget's failure: a step got what earlier rows left of it).
 fn own_run_limit(_gate: &Gate) -> Duration {
     ROW_CAP + CAP_GRACE
+}
+
+/// The outer process timeout of one step, a backstop (the row cap itself is the monitor's, from the run time it counts). A step through our
+/// `throttle` bounds its run apart from its wait, so the wait adds [`WAIT_BACKSTOP`]. A row whose `./dev` child queues for a slot of its own
+/// (`queues`, [`Gate::children_queue`]) is the same: the child's queue time is waiting for others and the child's own `throttle` ends a
+/// queue that makes no progress, so a timeout counted from the row's start would end a row as over its cap for the time it only queued
+/// (train ay: `goldens` queued about 60 min behind load, ran 63 s, ended on the row cap). Any other step is bounded by `own` from its start.
+fn process_timeout(own: Duration, run_max: Duration, limited: bool, queues: bool) -> Duration {
+    if limited {
+        run_max + WAIT_BACKSTOP + Duration::from_secs(60)
+    } else if queues {
+        own + WAIT_BACKSTOP
+    } else {
+        own
+    }
 }
 
 /// How a row `throttle --stall` ended reads: `hung (no output, no CPU for S s)`, S the hang limit of the row's kind.
@@ -477,6 +503,22 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
                 )
         )
         .ended_by_guard(done.ended_by()),
+        // A `./dev` child's own contract (paddock_cli::Exit): 6 is "did not look", never a finding (ER-33). The child's tail is the reason.
+        Ok(done) if !done.success && gate.children_queue && done.how == format!("exit {}", paddock_cli::Exit::NotMeasured as i32) => {
+            Row::not_measured(
+                format!(
+                    "{} ({}, not measured): {}{}",
+                    gate.rerun(),
+                    done.how,
+                    done.tail.trim_end().replace('\n', " | "),
+                    done.log.as_ref().map_or(String::new(), |l| format!("; full output {l}"))
+                ),
+                format!(
+                    "do what the child's `Next step` above says (a generator whose precondition is missing is not a finding in your change), then re-run alone: {}; an agent reports this (ER-33)",
+                    gate.rerun()
+                ),
+            )
+        }
         Ok(done) => {
             let hint = gate.next.clone();
             let full = done.log.as_ref().map_or(String::new(), |l| format!(" Full output: {l}."));
@@ -958,11 +1000,7 @@ impl RealExec {
         // Through our `throttle` the queue and the run are bounded apart (`--queue-stall`, `--run-max`). The wait for a slot has no total
         // bound here: the queue ending it is heavy's stall judgement, so the outer timeout covers the run only; for a step through
         // another `throttle` (whose queue cannot be told apart) the row cap from its start is the bound, and the monitor enforces it.
-        let timeout = if limited {
-            run_max + WAIT_BACKSTOP + Duration::from_secs(60)
-        } else {
-            own
-        };
+        let timeout = process_timeout(own, run_max, limited, self.queue_file(gate).is_some());
         let call = ToolCall::new(program).args(args);
         let call = if gate.ci_env {
             call.pass(ci_test_env_names(&self.env))
@@ -2799,6 +2837,38 @@ exit $rc
             assert!(r.reason().starts_with("stuck:"), "{}", r.reason());
         }
 
+        /// ER-33: a `./dev` child (`gen check`) that exits 6 says it did not look (a generator NOT MEASURED), which is not a finding in
+        /// the change. The row reads not measured with the child's reason, never failed. Controls: exit 1 is still a failure, and a row
+        /// that is not a `./dev` child keeps exit 6 as a failure (no such contract for other programs).
+        #[test]
+        fn a_dev_child_that_exits_6_is_not_measured_not_failed() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("l"));
+            let said = "echo '::error::gen wire: NOT MEASURED: the build phase failed (link)' >&2";
+            let child = |code: u8, queues: bool| Gate {
+                heavy: false,
+                children_queue: queues,
+                ..gate("goldens", &format!("{said}; exit {code}"))
+            };
+            let r = decide(&child(6, true), &ex, &test_subject());
+            assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
+            assert!(
+                r.reason().contains("NOT MEASURED") && r.reason().contains("exit 6"),
+                "{}",
+                r.reason()
+            );
+            assert_eq!(
+                decide(&child(1, true), &ex, &test_subject()).kind(),
+                Kind::Failed,
+                "exit 1 is a finding"
+            );
+            assert_eq!(
+                decide(&child(6, false), &ex, &test_subject()).kind(),
+                Kind::Failed,
+                "another program's 6 is not the contract"
+            );
+        }
+
         /// The row cap counts run time: a child that queued for longer than the cap and then ran is not cut by it (the control, with no
         /// queue event, is).
         #[test]
@@ -3146,6 +3216,27 @@ exit $rc
 
         /// Review (d): the outer limits of a step leave the monitor room to write the stacks (their own bound plus 15 s) before they
         /// would end the tree themselves.
+        /// The class (queue time counted as run time, ER-21), the process-timeout half: the outer timeout of a row whose child queues
+        /// leaves room for the queue (the row cap is the monitor's, from the run time), and a row that cannot queue is still bounded
+        /// by its own limit from its start (the control).
+        #[test]
+        fn the_process_timeout_of_a_row_whose_child_queues_does_not_count_the_queue() {
+            let own = own_run_limit(&gate("x", "true"));
+            assert!(
+                process_timeout(own, own, false, true) >= own + WAIT_BACKSTOP,
+                "a row whose child queues for hours must not be ended by the process timeout at its cap"
+            );
+            assert_eq!(
+                process_timeout(own, own, false, false),
+                own,
+                "a row that cannot queue is bounded from its start"
+            );
+            assert_eq!(
+                process_timeout(own, own, true, false),
+                own + WAIT_BACKSTOP + Duration::from_secs(60)
+            );
+        }
+
         #[test]
         fn the_grace_beyond_the_row_cap_outlasts_the_stack_capture() {
             assert!(

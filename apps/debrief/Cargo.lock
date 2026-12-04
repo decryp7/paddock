@@ -1676,6 +1676,7 @@ dependencies = [
  "open",
  "paddock-diag",
  "paddock-env",
+ "paddock-jobs",
  "paddock-proc",
  "paddock-testkit",
  "paddock-testkit-start",

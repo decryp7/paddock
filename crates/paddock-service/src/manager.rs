@@ -263,7 +263,7 @@ impl Manager {
         let at = registered_at?;
         self.backend
             .job_process()
-            .map(|p| p.started().as_micros() >= at)
+            .map(|p| p.started().wall_micros() >= at)
     }
 
     /// Rule R2: a job that runs while the service does not answer settles nothing on one look. This look names the process; it
@@ -497,9 +497,9 @@ impl Manager {
                         Some(removing)
                     }
                     Step::Registering => {
-                        if let Err(e) = record.set_registered_at(Some(
-                            crate::repair::start_time_of(clock.wall()).as_micros(),
-                        )) {
+                        if let Err(e) = record
+                            .set_registered_at(Some(crate::repair::wall_micros_of(clock.wall())))
+                        {
                             log::warn!(error:% = e; "the time of the register call could not be recorded");
                         }
                         if free_register {

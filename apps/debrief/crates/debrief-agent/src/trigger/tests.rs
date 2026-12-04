@@ -167,3 +167,34 @@ fn log_watch_cooldown_and_folders() {
     assert!(w.poll(70_000).unwrap().is_some());
     assert!(LogWatch::files(&dir.path().join("none")).is_empty());
 }
+
+/// Every combination of the two rules that judge a poll (ADR NEW-guard-order, D3: user, 2026-12-03, in chat): matches that arrive
+/// in the cooldown are dropped, never fired later.
+#[test]
+fn a_poll_is_decided_over_every_combination_of_growth_and_cooldown() {
+    let table = [
+        // (grew, cooled) -> decision
+        (false, false, LogDecision::Quiet),
+        (false, true, LogDecision::Quiet),
+        (true, false, LogDecision::DropInCooldown),
+        (true, true, LogDecision::Fire),
+    ];
+    for (grew, cooled, want) in table {
+        assert_eq!(decide(LogFacts { grew, cooled }), want, "grew={grew} cooled={cooled}");
+    }
+}
+
+/// The pair, end to end: a match that arrived in the cooldown does not fire after it.
+#[test]
+fn a_match_in_the_cooldown_never_fires_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("svc.log");
+    append(&log, LINE);
+    let mut w = LogWatch::new(log_spec(dir.path().to_path_buf(), 60));
+    assert_eq!(w.poll(0).unwrap(), None);
+    append(&log, "2026-10-17 10:00:03.000 [ERR] first\n");
+    assert!(w.poll(1_000).unwrap().is_some());
+    append(&log, "2026-10-17 10:00:04.000 [ERR] second\n");
+    assert_eq!(w.poll(2_000).unwrap(), None, "dropped in the cooldown");
+    assert_eq!(w.poll(70_000).unwrap(), None, "and not fired after it");
+}
