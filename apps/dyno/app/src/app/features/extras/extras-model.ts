@@ -145,7 +145,7 @@ export function bootOption(boots: readonly BootRow[], t: ThemeTokens): EChartsCo
         type: 'bar',
         barMaxWidth: 24,
         label: { show: true, position: 'top', color: t.text2, fontFamily: font, fontSize: 11, formatter: (p: { value: number }) => `${Math.round(p.value)}` },
-        data: rows.map((b, i) => ({ value: b.bootSecs ?? 0, itemStyle: { color: i === last ? t.accent : t.borderStrong, borderRadius: [2, 2, 0, 0] } })),
+        data: rows.map((b, i) => ({ value: b.bootSecs ?? 0, itemStyle: { color: i === last ? t.accent : t.chartNeutral, borderRadius: [2, 2, 0, 0] } })),
       },
     ],
   };

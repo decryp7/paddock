@@ -71,6 +71,8 @@ describe('issues model', () => {
     expect(o.yAxis.max).toBe(100);
     expect(o.series[0]!.data.map((d) => d.value)).toEqual([100, 80]);
     expect(o.series[0]!.data[1]!.itemStyle.color).toBe(DARK.accent);
+    // A bar is a mark: the paddock neutral bar (3:1 on the card), never the strong border colour (1.49:1).
+    expect(o.series[0]!.data[0]!.itemStyle.color).toBe(DARK.chartNeutral);
     expect(o.tooltip.formatter([{ dataIndex: 1 }])).toContain('Score 80, 2 issues');
     expect(o.tooltip.formatter([{ dataIndex: 0 }])).toContain('0 issues');
     expect(o.tooltip.formatter([])).toBe('');

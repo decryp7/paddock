@@ -138,7 +138,7 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
         barMaxWidth: 18,
         data: daily.map((d, i) => ({
           value: d.score,
-          itemStyle: { color: i === last ? t.accent : d.score < 90 ? t.warn : t.borderStrong, borderRadius: [2, 2, 0, 0] },
+          itemStyle: { color: i === last ? t.accent : d.score < 90 ? t.warn : t.chartNeutral, borderRadius: [2, 2, 0, 0] },
         })),
       },
     ],

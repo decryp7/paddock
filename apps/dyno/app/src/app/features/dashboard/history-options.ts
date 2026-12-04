@@ -63,8 +63,10 @@ export function historyOption(history: History, t: ThemeTokens, hidden: Readonly
     animationDuration: 250,
     textStyle: { fontFamily: FONT },
     grid: [
-      { left: 40, right: 16, top: 34, bottom: 58, containLabel: true },
-      { left: 40, right: 16, height: 14, bottom: 14, containLabel: true },
+      // Stated insets, the y labels inside the left one and room for half the last time label on the right: the events lane lines
+      // up with the plot (the family grid rule; ECharts 6 would otherwise pull the plot in to keep that label inside the chart).
+      { left: 40, right: 24, top: 34, bottom: 58, containLabel: false },
+      { left: 40, right: 24, height: 14, bottom: 14, containLabel: false },
     ],
     legend: { top: 0, left: 0, itemWidth: 14, itemHeight: 3, itemGap: 18, textStyle: { color: t.text2, fontFamily: FONT, fontSize: 12 }, icon: 'roundRect', selectedMode: true, data: ['CPU', 'Memory'] },
     tooltip: {

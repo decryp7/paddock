@@ -95,6 +95,8 @@ const TITLE_H = 26;
 const PLOT_H = 62;
 const GAP = 14;
 const HEAT_H = 96;
+/** Where every panel's plot starts: room for the widest y label ("100%", a rate, a core number) and its gap. */
+const PLOT_LEFT = 52;
 /** The height the chart needs for its five panels and the time axis. */
 export const TIMELINE_HEIGHT = PANEL_TOP + 4 * (TITLE_H + PLOT_H + GAP) + TITLE_H + HEAT_H + 30;
 
@@ -136,9 +138,10 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
   const labelEvery = Math.max(1, Math.round(n / 10));
 
   const top = (k: number) => PANEL_TOP + k * (TITLE_H + PLOT_H + GAP);
-  // The insets are an outer box around the axis labels (containLabel), as the paddock theme used to set for every grid.
-  const grids = [0, 1, 2, 3].map((k) => ({ left: 52, right: 16, top: top(k) + TITLE_H, height: PLOT_H, containLabel: true }));
-  grids.push({ left: 52, right: 16, top: top(4) + TITLE_H, height: HEAT_H, containLabel: true });
+  // One left inset for all five panels, the y labels inside it, and no containLabel: with it each panel's own labels moved its plot
+  // and the panels stood up to 12 px apart under one time axis (the family grid rule, design guide section 7).
+  const grids = [0, 1, 2, 3].map((k) => ({ left: PLOT_LEFT, right: 16, top: top(k) + TITLE_H, height: PLOT_H, containLabel: false }));
+  grids.push({ left: PLOT_LEFT, right: 16, top: top(4) + TITLE_H, height: HEAT_H, containLabel: false });
 
   const axisText = { color: t.text3, fontFamily: FONT, fontSize: 11 };
   const xAxis = grids.map((_, g) => ({
