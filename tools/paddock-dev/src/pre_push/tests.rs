@@ -3181,6 +3181,7 @@ fn heavy_gate(id: &str, rank: u8) -> Planned {
         build_dir: None,
         ci_env: false,
         children_queue: false,
+        reads_not_measured: false,
     })
 }
 
@@ -4435,6 +4436,28 @@ mod member_tests {
             !ids(&planned).contains(&"tests tools/paddock-dev".to_string()),
             "{:?}",
             ids(&planned)
+        );
+    }
+
+    /// ER-33, build decision 255: every row that runs nextest (`tests <ws>`, the developer's push and the member gate alike; `overlap-tests <ws>`
+    /// is built by the same `tests_gate`) reads the not-measured file; a row of another kind does not. Delete the flag in `tests_gate` and this goes red (call site, rule 106: `gates::tests_gate`).
+    #[test]
+    fn every_nextest_row_reads_the_not_measured_file_and_no_other_row_does() {
+        let mut facts = Facts {
+            member_gate: false,
+            ..member()
+        };
+        facts
+            .test_filters
+            .insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
+        let planned = plan_gates(&plan2(), &change(&["tools/paddock-dev/src/check/c141.rs"]), &facts);
+        let rows = run_gates(&planned);
+        let tests: Vec<_> = rows.iter().filter(|g| g.id.starts_with("tests ")).collect();
+        assert!(!tests.is_empty(), "the control: a tests row is planned: {:?}", ids(&planned));
+        assert!(tests.iter().all(|g| g.reads_not_measured), "{tests:?}");
+        assert!(
+            rows.iter().filter(|g| !g.id.starts_with("tests ")).all(|g| !g.reads_not_measured),
+            "only the nextest rows read it"
         );
     }
 
