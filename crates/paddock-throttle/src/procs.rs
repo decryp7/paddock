@@ -68,20 +68,29 @@ impl Procs for OsProcs {
             return Presence::Gone;
         }
         let id = paddock_proc::ProcessId::of(pid);
-        // The stored identity value, never `wall_micros`: records compare OS to OS (`is_gone`), and on Linux the stored value is the
-        // boot-relative start that a clock step does not move, while `wall_micros` is counted back from now and moves with it.
-        let start = id.map(|p| p.started().identity_bits());
         if !crate::probe::exists(pid) {
             return Presence::Gone;
         }
-        // A zombie shows a start time but is not running (a container whose PID 1 never reaps would hold the lock forever).
-        // An unreadable process (pid 1 to a non-root macOS user) is unknown, not gone: `Presence::may_be_alive` counts unknown as alive.
-        if id.is_some_and(|p| !p.presence().may_be_alive()) {
-            return Presence::Gone;
-        }
-        Presence::Present {
-            start_micros: start,
-        }
+        presence_of(id)
+    }
+}
+
+/// The start a record stores for `id`: the stored identity value, never `wall_micros`. Records compare OS to OS (`is_gone`), and
+/// on Linux the stored value is the boot-relative start that a clock step does not move, while `wall_micros` is counted back from
+/// now and moves with it.
+fn recorded_start_of(id: paddock_proc::ProcessId) -> u64 {
+    id.started().identity_bits()
+}
+
+/// What the OS reading `id` of a pid that exists says.
+fn presence_of(id: Option<paddock_proc::ProcessId>) -> Presence {
+    // A zombie shows a start time but is not running (a container whose PID 1 never reaps would hold the lock forever).
+    // An unreadable process (pid 1 to a non-root macOS user) is unknown, not gone: `Presence::may_be_alive` counts unknown as alive.
+    if id.is_some_and(|p| !p.presence().may_be_alive()) {
+        return Presence::Gone;
+    }
+    Presence::Present {
+        start_micros: id.map(recorded_start_of),
     }
 }
 
@@ -160,13 +169,33 @@ mod tests {
         assert!(!is_gone(&OsProcs, std::process::id(), recorded));
     }
 
-    /// Two reads of one live process give one start value: a value counted back from the clock now (`wall_micros` on Linux) differs
-    /// between reads, and `is_gone` (no slack on Linux) then ended a live waiter's ticket, so queue order broke (trial 9733).
+    /// Two reads of one live process give one start value while the clocks move between them: a Linux start counted back from
+    /// the clock now (`wall_micros`) differs between reads, and `is_gone` (no slack on Linux) then ended a live waiter's ticket,
+    /// so queue order broke (trial 9733). The clocks are set, not waited for.
     #[test]
-    fn two_probes_of_one_process_read_one_start() {
-        let pid = std::process::id();
-        let first = OsProcs.probe(pid);
-        std::thread::sleep(std::time::Duration::from_millis(5)); // lets a clock-relative reading move; not a wait for a condition
-        assert_eq!(first, OsProcs.probe(pid));
+    fn a_linux_start_reads_the_same_whatever_the_clocks_say() {
+        let start = paddock_proc::StartTime::boot_relative("boot-a", 250, 100).unwrap();
+        let id = paddock_proc::ProcessId::new(std::process::id(), start);
+        let read =
+            |wall: u64, boot: u64| paddock_proc::with_clocks(wall, boot, || recorded_start_of(id));
+        let first = read(1_000_000_000, 10_000_000);
+        let later = read(1_000_000_000 + 5_000_000, 10_000_000 + 5_000_000 + 700); // a stepped clock and time passing
+        assert_eq!(first, later);
+        let recorded = crate::record::recorded_start(&crate::record::start_line(Some(first)));
+        let seen = Presence::Present {
+            start_micros: Some(later),
+        };
+        assert!(!is_gone(&FixedProcs(seen), 7, recorded));
+    }
+}
+
+/// A table that answers one reading for every pid, for the test above.
+#[cfg(all(test, unix))]
+struct FixedProcs(Presence);
+
+#[cfg(all(test, unix))]
+impl Procs for FixedProcs {
+    fn probe(&self, _pid: u32) -> Presence {
+        self.0
     }
 }
