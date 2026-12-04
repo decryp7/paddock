@@ -4,20 +4,21 @@
 //! The failure it prevents: on 2026-12-03 three ready branches broke at join time. Each was built on an older main and conflicted
 //! with, or no longer compiled against, what landed meanwhile; the train found out in its member gate, with the train waiting.
 //!
-//! For each branch, in its own scratch worktree of the base ([`scratch`]: made and removed through the worktree tool):
+//! For each branch, in a lane of the base ([`scratch`]: a stable scratch worktree made through the worktree tool, held under one lock, reset
+//! between branches and kept warm between runs):
 //!
 //! 1. `git merge --no-commit --no-ff <branch>`; a conflict is reported with its paths (`conflict: <paths>`);
-//! 2. a merge that is clean is committed in the scratch (so the rows measure a commit), and the fast static rows `merge sync-member`
+//! 2. a merge that is clean is committed in the lane (so the rows measure a commit), and the fast static rows `merge sync-member`
 //!    runs run on it: the one row set and the one reader of their answer, [`super::static_rows`] (ER-22), in the normal lane of the queue so
 //!    a train's steps go first; a failed row is `red: <row>: <first error>`; rows that could not look are `not measured: <why>` (ER-33).
 //!
-//! It pushes nothing and writes no ref: the scratch checkout is detached, its merge commit is on no branch, and the base is read as
+//! It pushes nothing and writes no ref: the lane is a detached checkout, its merge commit is on no branch, and the base is read as
 //! it is here (`git fetch origin` first for a current answer; a fetch would write remote-tracking refs, so this command never does).
 //! One line per branch, in the order given (`--list` takes the first word of each line: `members.txt` of an integration folder works as it
 //! is); `--json` (the tool's global flag) gives the same as one object. Exit 5 when a branch conflicts or is red, 6 when one could not be
 //! measured, 130 when stopped by a signal; 0 only when every branch is `ok`.
 //!
-//! **Parallelism and cost (ER-20, ER-48).** Branches run in at most [`MAX_LANES`] lanes (threads); a lane is one scratch checkout and one
+//! **Parallelism and cost (ER-20, ER-48).** Branches run in at most [`MAX_LANES`] lanes (threads); a lane is one stable checkout and one
 //! `check --pre-push`, whose heavy rows wait for their slot in throttle's queue, which admits by load and memory. So the lanes bound the
 //! checkouts and merges in flight, not the CPU; the rows' own parallelism is throttle's. The refs and the base are read once for all
 //! branches ([`Spawns`]); each branch costs a fixed number of git starts of its own, plus the worktree tool's.
@@ -33,7 +34,7 @@ use crate::priority::Priority;
 use crate::worktree::git::Repo;
 use crate::worktree::ops;
 use paddock_cli::{CliError, Exit, Report};
-use scratch::Scratch;
+use scratch::Lane;
 use serde_json::json;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -67,7 +68,7 @@ pub enum Verdict {
         /// The log of its step, when the row's answer names one.
         log: Option<String>,
     },
-    /// It could not be measured (an unknown branch, a scratch that could not be made, rows that could not look): never a pass.
+    /// It could not be measured (an unknown branch, a lane that could not be made or taken, rows that could not look): never a pass.
     NotMeasured {
         /// Why.
         why: String,
@@ -115,8 +116,6 @@ pub struct Item {
     pub sha: Option<String>,
     /// What it came to.
     pub verdict: Verdict,
-    /// The scratch folder that could not be removed, with the next step (the verdict stands).
-    pub scratch_left: Option<String>,
 }
 
 /// The git starts this command made itself (the worktree tool's own are not counted: its steps are its own budget).
@@ -222,18 +221,28 @@ fn run(
         base_sha: &base_sha,
         rows,
         stop,
-        pid: std::process::id(),
     };
     let work: Vec<(usize, &String, Option<&String>)> = names.iter().enumerate().map(|(i, n)| (i, n, resolve(&refs, n))).collect();
     let slots: Mutex<Vec<Option<(Item, usize)>>> = Mutex::new(vec![None; names.len()]);
+    let no_lane: Mutex<Option<String>> = Mutex::new(None);
     let next = AtomicUsize::new(0);
     std::thread::scope(|s| {
-        for _ in 0..lanes.clamp(1, names.len().max(1)) {
+        for _ in 0..lanes.clamp(1, MAX_LANES.min(names.len().max(1))) {
             s.spawn(|| {
+                // One lane per thread, held for the thread's whole life: the lock is taken before the first branch and kept until the last.
+                let lane = match claim_any(&cx) {
+                    Ok(l) => l,
+                    Err(why) => {
+                        if let Ok(mut first) = no_lane.lock() {
+                            first.get_or_insert(why);
+                        }
+                        return;
+                    }
+                };
                 loop {
                     let at = next.fetch_add(1, Ordering::SeqCst);
                     let Some((i, name, sha)) = work.get(at).copied() else { break };
-                    let done = lane(&cx, i, name, sha);
+                    let done = branch(&cx, &lane, i, name, sha);
                     if let Ok(mut all) = slots.lock() {
                         all[i] = Some(done);
                     }
@@ -242,6 +251,11 @@ fn run(
         }
     });
     let done = slots.into_inner().unwrap_or_default();
+    let unreached = no_lane
+        .into_inner()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "the branch was not reached".into());
     let mut spawns = Spawns {
         shared: spawns_shared,
         per_branch: Vec::new(),
@@ -255,10 +269,7 @@ fn run(
                     Item {
                         branch: name.clone(),
                         sha: None,
-                        verdict: Verdict::NotMeasured {
-                            why: "the branch was not reached".into(),
-                        },
-                        scratch_left: None,
+                        verdict: Verdict::NotMeasured { why: unreached.clone() },
                     },
                     0,
                 )
@@ -277,37 +288,46 @@ struct Cx<'a> {
     base_sha: &'a str,
     rows: &'a (dyn StaticGates + Sync),
     stop: &'a AtomicBool,
-    pid: u32,
 }
 
-/// One branch, contained: a panic in it is that branch's `not measured`, not the command's (the scratch is removed while it unwinds).
-fn lane(cx: &Cx, n: usize, name: &str, sha: Option<&String>) -> (Item, usize) {
-    let item = |verdict: Verdict, scratch_left: Option<String>| Item {
+/// The first lane no other run holds; an error says why none could be taken.
+fn claim_any(cx: &Cx) -> Result<Lane, String> {
+    // per-item: one lock attempt per lane index (at most MAX_LANES), each a file open and a try-lock, not a process
+    for k in 0..MAX_LANES {
+        if let Some(lane) = Lane::claim(cx.repo, cx.worktrees, k, cx.base_sha)? {
+            return Ok(lane);
+        }
+    }
+    Err(format!(
+        "every one of the {MAX_LANES} lanes is held by another `merge ready-check` run; run it again when that one has ended"
+    ))
+}
+
+/// One branch, contained: a panic in it is that branch's `not measured`, not the command's, and the lane (reset before its next
+/// branch) is still ours.
+fn branch(cx: &Cx, lane: &Lane, _n: usize, name: &str, sha: Option<&String>) -> (Item, usize) {
+    let item = |verdict: Verdict| Item {
         branch: name.to_string(),
         sha: sha.cloned(),
         verdict,
-        scratch_left,
     };
     let Some(sha) = sha else {
         let why = format!("no branch or ref named {name}; run `git fetch origin` and give the branch's name");
-        return (item(Verdict::NotMeasured { why }, None), 0);
+        return (item(Verdict::NotMeasured { why }), 0);
     };
     if cx.stop.load(Ordering::SeqCst) {
         return (
-            item(
-                Verdict::NotMeasured {
-                    why: "stopped before it was reached".into(),
-                },
-                None,
-            ),
+            item(Verdict::NotMeasured {
+                why: "stopped before it was reached".into(),
+            }),
             0,
         );
     }
     let starts = AtomicUsize::new(0);
-    let ran = catch_unwind(AssertUnwindSafe(|| check_branch(cx, n, sha, &starts)));
+    let ran = catch_unwind(AssertUnwindSafe(|| check_branch(cx, lane, sha, &starts)));
     let starts = starts.load(Ordering::SeqCst);
     match ran {
-        Ok((verdict, left)) => (item(verdict, left), starts),
+        Ok(verdict) => (item(verdict), starts),
         Err(panic) => {
             let what = panic
                 .downcast_ref::<&str>()
@@ -315,19 +335,16 @@ fn lane(cx: &Cx, n: usize, name: &str, sha: Option<&String>) -> (Item, usize) {
                 .or_else(|| panic.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "no message".into());
             (
-                item(
-                    Verdict::NotMeasured {
-                        why: format!("the check of this branch stopped on a bug of the tool: {what}"),
-                    },
-                    None,
-                ),
+                item(Verdict::NotMeasured {
+                    why: format!("the check of this branch stopped on a bug of the tool: {what}"),
+                }),
                 starts,
             )
         }
     }
 }
 
-/// Git's identity and signing for the one merge commit of the scratch: the child reads no user configuration (hooks are off too).
+/// Git's identity and signing for the one merge commit of the lane: the child reads no user configuration (hooks are off too).
 const IDENT: [&str; 6] = [
     "-c",
     "user.name=ready-check",
@@ -337,26 +354,22 @@ const IDENT: [&str; 6] = [
     "commit.gpgsign=false",
 ];
 
-/// The scratch, the merge, the rows; the scratch is removed on every way out.
-fn check_branch(cx: &Cx, n: usize, sha: &str, starts: &AtomicUsize) -> (Verdict, Option<String>) {
-    let name = format!("ready-check-{}-{n}", cx.pid);
-    let scratch = match Scratch::make(cx.repo, cx.worktrees, &name, cx.base_sha) {
-        Ok(s) => s,
-        Err(why) => return (Verdict::NotMeasured { why }, None),
+/// The reset, the merge, the rows, in the lane this thread holds.
+fn check_branch(cx: &Cx, lane: &Lane, sha: &str, starts: &AtomicUsize) -> Verdict {
+    let git = Git::new(lane.path());
+    let verdict = match lane.reset(&git, cx.base_sha) {
+        Ok(()) => merged_and_checked(cx, lane.path(), &git, sha),
+        Err(why) => not_measured(why),
     };
-    let folder = scratch.path().to_path_buf();
-    let git = Git::new(&folder);
-    let verdict = merged_and_checked(cx, &folder, &git, sha);
-    let (removed, removal_starts) = scratch.finish();
-    starts.fetch_add(git.starts() + removal_starts, Ordering::SeqCst);
-    (verdict, removed.err())
+    starts.fetch_add(git.starts(), Ordering::SeqCst);
+    verdict
 }
 
 fn not_measured(why: impl std::fmt::Display) -> Verdict {
     Verdict::NotMeasured { why: why.to_string() }
 }
 
-/// The merge and the rows, in the scratch at `root` that `git` reads.
+/// The merge and the rows, in the lane at `root` that `git` reads.
 fn merged_and_checked(cx: &Cx, root: &Path, git: &Git, sha: &str) -> Verdict {
     let args: Vec<&str> = IDENT.iter().copied().chain(["merge", "--no-commit", "--no-ff", sha]).collect();
     let merged = match git.output(&args) {
@@ -435,11 +448,6 @@ fn report(items: &[Item], base: &str, base_sha: &str, stopped: bool, spawns: &Sp
     for i in items {
         text.push(format!("{:<width$}  {}", i.branch, i.verdict.line(base)));
     }
-    for i in items {
-        if let Some(left) = &i.scratch_left {
-            text.push(format!("::warning::merge ready-check: {}: {left}", i.branch));
-        }
-    }
     let count = |f: &dyn Fn(&Verdict) -> bool| items.iter().filter(|i| f(&i.verdict)).count();
     let (conflicts, red, unmeasured) = (
         count(&|v| matches!(v, Verdict::Conflict { .. })),
@@ -471,7 +479,7 @@ fn report(items: &[Item], base: &str, base_sha: &str, stopped: bool, spawns: &Sp
     let branches: Vec<_> = items
         .iter()
         .map(|i| {
-            let mut o = json!({"branch": i.branch, "sha": i.sha, "verdict": i.verdict.name(), "scratch_left": i.scratch_left});
+            let mut o = json!({"branch": i.branch, "sha": i.sha, "verdict": i.verdict.name()});
             match &i.verdict {
                 Verdict::Ok { already_in_base } => o["already_in_base"] = json!(already_in_base),
                 Verdict::Conflict { paths } => o["paths"] = json!(paths),

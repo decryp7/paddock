@@ -1,29 +1,28 @@
-//! The scratch worktree of one branch of `merge ready-check`: made, owned and removed through the project's worktree tool
-//! ([`crate::worktree::ops`], ER-2, ER-51), never by a bare `git worktree`.
+//! The lanes of `merge ready-check`: a few stable scratch worktrees, kept between branches and between runs, so their build and
+//! gen-check folders stay warm (a cold lane built `debrief-app` for 40 minutes; docs/benchmarks.md, "ready-check lanes").
 //!
-//! - **Owner:** the [`Scratch`] value, one per branch; it is claimed by a caller id of its own (`ready-check-<pid>-<n>`), so
-//!   `ops::drop_own` removes it and no other agent can.
-//! - **Where:** `<worktree root>/ready-check-<pid>-<n>`, a detached checkout of the base; the merge commit the rows need is made in it
-//!   and is never on any ref (the objects are the repository's, unreachable once the worktree is gone).
-//! - **Removal:** [`Scratch::finish`] on the normal path, and the `Drop` of the value on every other (an error, a panic, a cancel
-//!   that unwinds): both put the checkout back at the base (`reset --hard`, `clean -fd`, so the tool's "no unpushed commit, no
-//!   uncommitted file" check passes), then drop it. A removal that fails is returned or printed with the folder and the next step, never
-//!   silent. A process killed outright leaves its folder; it is locked and named `ready-check-*`, so `./dev worktree list` shows it.
+//! - **Owner:** the [`Lane`] value, one per lane index `k < MAX_LANES`; the worktree is `<worktree root>/ready-check-lane-<k>`, made
+//!   through the worktree tool ([`crate::worktree::ops::add`]: detached at the base, locked, owner `ready-check:ready-check-lane-<k>`, claimed
+//!   by that same name on every run), never by a bare `git worktree` (ER-2, ER-51).
+//! - **Lock:** a lane is held under ONE lock for its whole use (make, merge, rows, reset): an exclusive OS lock on
+//!   `<git common dir>/paddock/ready-check/lane-<k>.lock` ([`paddock_proc::InstanceLock`]). The kernel drops it when the holder ends, however
+//!   it ends, so a dead holder is taken over by the next run and nothing is judged from a pid read earlier (rule 53). A lane that is held
+//!   is skipped; with every lane held the run says so and measures nothing.
+//! - **Reset:** before each branch, `reset --hard <base>` and a clean of untracked files (not of ignored ones: build folders and
+//!   `node_modules` stay), so nothing of the previous branch is in the next one.
+//! - **Eviction:** at most [`super::MAX_LANES`] folders, kept on purpose; remove one with `./dev worktree release <path>` and `./dev worktree
+//!   drop <path>` when it is not wanted. A run that was killed leaves its lane, which the next run reuses: no new leftover.
 
 use crate::git::Git;
 use crate::worktree::git::Repo;
 use crate::worktree::ops::{self, Agent, Caller};
+use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
 
-/// One scratch checkout of the base.
-pub struct Scratch<'a> {
-    repo: &'a Repo,
-    caller: Caller,
+/// One held lane: the lock and its checkout.
+pub struct Lane {
+    _lock: InstanceLock,
     path: PathBuf,
-    base: String,
-    removed: bool,
-    /// The git processes the removal started (the budget test counts them).
-    starts: usize,
 }
 
 /// The first line of a failure, for one verdict line.
@@ -31,21 +30,47 @@ fn first_line(text: &str) -> String {
     text.lines().find(|l| !l.trim().is_empty()).unwrap_or(text).trim().to_string()
 }
 
-impl<'a> Scratch<'a> {
-    /// Makes `<root>/<name>` as a detached copy of `base_sha`, locked with the owner note `ready-check:<name>` and claimed by `name`.
-    pub fn make(repo: &'a Repo, root: &Path, name: &str, base_sha: &str) -> Result<Scratch<'a>, String> {
+/// The folder name of lane `k`.
+pub fn lane_name(k: usize) -> String {
+    format!("ready-check-lane-{k}")
+}
+
+/// The lock file of lane `k`: under the repository's git folder, which every worktree shares.
+pub fn lock_path(repo: &Repo, k: usize) -> PathBuf {
+    repo.common_dir.join("paddock").join("ready-check").join(format!("lane-{k}.lock"))
+}
+
+impl Lane {
+    /// Takes lane `k`: `Ok(None)` when another run holds it. Makes the worktree (detached at `base_sha`) when the lane has none yet;
+    /// a lane that exists is used as it is.
+    pub fn claim(repo: &Repo, root: &Path, k: usize, base_sha: &str) -> Result<Option<Lane>, String> {
+        let name = lane_name(k);
+        let lock = match InstanceLock::claim(&lock_path(repo, k)) {
+            Ok(Claim::Acquired(l)) => l,
+            Ok(Claim::Held) => return Ok(None),
+            Ok(Claim::Unsupported) => {
+                return Err(format!(
+                    "the lock of {name} cannot be taken on this file system, so a lane cannot be held"
+                ));
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let wanted = root.join(&name);
+        if wanted.join(".git").exists() {
+            return Ok(Some(Lane { _lock: lock, path: wanted }));
+        }
+        let owner = format!("ready-check:{name}");
         let caller = Caller {
             agent: Some(Agent {
-                id: name.to_string(),
+                id: name.clone(),
                 kind: "ready-check".to_string(),
             }),
         };
-        let owner = format!("ready-check:{name}");
         let made = ops::add(
             repo,
             &caller,
             &ops::AddRequest {
-                name,
+                name: &name,
                 root,
                 branch: None,
                 base: base_sha,
@@ -53,19 +78,12 @@ impl<'a> Scratch<'a> {
                 sparse: &[],
             },
         )
-        .map_err(|e| format!("the scratch worktree {name} could not be made: {}", first_line(&e.message)))?;
+        .map_err(|e| format!("the lane {name} could not be made: {}", first_line(&e.message)))?;
         let path = made.data["path"]
             .as_str()
             .map(PathBuf::from)
-            .ok_or_else(|| format!("the scratch worktree {name} was made but its path is unknown"))?;
-        Ok(Scratch {
-            repo,
-            caller,
-            path,
-            base: base_sha.to_string(),
-            removed: false,
-            starts: 0,
-        })
+            .ok_or_else(|| format!("the lane {name} was made but its path is unknown"))?;
+        Ok(Some(Lane { _lock: lock, path }))
     }
 
     /// The checkout.
@@ -73,40 +91,18 @@ impl<'a> Scratch<'a> {
         &self.path
     }
 
-    /// Removes the scratch worktree; an error names the folder and the next step.
-    pub fn finish(mut self) -> (Result<(), String>, usize) {
-        let done = self.remove();
-        // The caller has the failure: the `Drop` must not try again and print it a second time.
-        self.removed = true;
-        (done, self.starts)
-    }
-
-    fn remove(&mut self) -> Result<(), String> {
-        if self.removed {
-            return Ok(());
-        }
-        let folder = self.path.display().to_string();
-        let left = |why: String| {
+    /// Puts the lane at `base_sha` with no file of an earlier branch (two git starts, counted by `git`).
+    pub fn reset(&self, git: &Git, base_sha: &str) -> Result<(), String> {
+        let lane = self.path.display();
+        let fail = |what: &str, e: crate::git::GitError| {
             format!(
-                "the scratch worktree {folder} was not removed ({why}). Next step: check it holds nothing you need, then `./dev worktree release {folder}` and `./dev worktree drop {folder}`"
+                "the lane {lane} could not be reset ({what}: {}). Next step: look at it, then `./dev worktree release {lane}` and `./dev worktree drop {lane}`; the next run makes it again",
+                first_line(&e.to_string())
             )
         };
-        // Undo the merge and the rows' files: the worktree tool refuses a checkout with an unpushed commit or an uncommitted file.
-        let git = Git::new(&self.path);
-        // conformance: scoped-cleanup — the checkout is this command's own scratch worktree (made and owned by it), never a shared one
-        let undone = git.text(&["reset", "--hard", &self.base]).and_then(|_| git.text(&["clean", "-fd"]));
-        self.starts += git.starts();
-        undone.map_err(|e| left(first_line(&e.to_string())))?;
-        ops::drop_own(self.repo, &self.caller, &self.path).map_err(|e| left(first_line(&e.message)))?;
-        self.removed = true;
+        git.text(&["reset", "--hard", base_sha]).map_err(|e| fail("reset", e))?;
+        // conformance: scoped-cleanup — the checkout is this command's own lane worktree (made and held by it under its lock), never a shared one; `-ff` also removes a nested repository a row left
+        git.text(&["clean", "-ffd"]).map_err(|e| fail("clean", e))?;
         Ok(())
-    }
-}
-
-impl Drop for Scratch<'_> {
-    fn drop(&mut self) {
-        if let Err(why) = self.remove() {
-            eprintln!("::warning::merge ready-check: {why}");
-        }
     }
 }

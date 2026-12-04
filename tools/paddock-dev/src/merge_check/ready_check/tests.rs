@@ -5,6 +5,7 @@ use super::*;
 use crate::merge_check::gates::GateRun;
 use paddock_testkit::git_fixture::{copy_tree, lf_only, template};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 
 /// A git of the fixture (waits for it, reads what it printed: no kill, no pid).
@@ -285,9 +286,23 @@ fn one_line_per_branch_in_the_order_given_and_the_json_agrees() {
     );
 }
 
-/// The scratch worktree is gone, and no ref moved, on every way out: ok, conflict, red, rows that cannot look, rows that panic.
+/// The lock file of lane `k` of the fixture.
+fn lock_of(r: &Fixture, k: usize) -> PathBuf {
+    r.path().join(".git/paddock/ready-check").join(format!("lane-{k}.lock"))
+}
+
+/// Whether the lane's lock is free now (a claim that is dropped at once).
+fn lane_is_free(r: &Fixture, k: usize) -> bool {
+    matches!(
+        paddock_proc::InstanceLock::claim(&lock_of(r, k)).unwrap(),
+        paddock_proc::Claim::Acquired(_)
+    )
+}
+
+/// No ref moves, only lane folders are made, and every lock is free again on every way out: ok, conflict, red, rows that cannot look,
+/// rows that panic.
 #[test]
-fn the_scratch_worktree_is_removed_on_every_path_and_no_ref_moves() {
+fn lanes_are_the_only_folders_no_ref_moves_and_every_lock_is_free_after_every_path() {
     let r = repo();
     let before = r.refs();
     let cases: [(&str, &(dyn StaticGates + Sync)); 5] = [
@@ -303,51 +318,135 @@ fn the_scratch_worktree_is_removed_on_every_path_and_no_ref_moves() {
     for (name, rows) in cases {
         let (report, _) = check(&r, &[name], rows, 1);
         let (listed, folders) = r.left_behind();
-        assert_eq!((listed, folders.as_slice()), (1, &[][..]), "after {name}: {}", report.text);
+        assert_eq!(
+            (listed, folders.as_slice()),
+            (2, &["ready-check-lane-0".to_string()][..]),
+            "after {name}: {}",
+            report.text
+        );
         assert_eq!(r.refs(), before, "after {name}");
-        assert!(report.data["branches"][0]["scratch_left"].is_null(), "{}", report.text);
+        assert!(lane_is_free(&r, 0), "the lane's lock is held after {name}");
     }
-    // The panic is that branch's `not measured`, with its cause; the command goes on.
+    // The panic is that branch's `not measured`, with its cause; the command goes on with the next branch in the same lane.
     let (report, _) = check(
         &r,
         &["clean", "broken"],
         &Fake(|_: &Path| -> Result<GateRun, String> { panic!("a bug in the rows") }),
-        2,
+        1,
     );
     assert!(
         flat(&report.text).contains("clean not measured: the check of this branch stopped on a bug of the tool: a bug in the rows"),
         "{}",
         report.text
     );
-    assert_eq!(r.left_behind().0, 1);
+    assert!(
+        flat(&report.text).contains("broken not measured: the check of this branch stopped"),
+        "{}",
+        report.text
+    );
 }
 
-/// A scratch that cannot be removed is told with its folder and the next step, and the branch's verdict stands. A nested repository the
-/// rows leave behind is one thing `clean -fd` keeps and the worktree tool refuses to drop over.
+/// Nothing of the previous branch is in the next one: the file the first branch added (tracked, merged) and the file its rows left
+/// (untracked, a nested repository too) are gone when the second branch starts in the same lane.
 #[test]
-fn a_scratch_that_cannot_be_removed_is_named_with_the_next_step() {
+fn no_state_of_the_previous_branch_leaks_into_the_next() {
     let r = repo();
+    let seen = Mutex::new(Vec::new());
     let rows = Fake(|root: &Path| {
+        let has = |f: &str| root.join(f).exists();
+        seen.lock()
+            .unwrap()
+            .push((has("clean.txt"), has("uses.txt"), has("leak.txt"), has("nested")));
+        std::fs::write(root.join("leak.txt"), "x").unwrap();
         std::fs::create_dir(root.join("nested")).unwrap();
         git(&root.join("nested"), &["init", "-q"]);
         compiles(root)
     });
-    let (report, _) = check(&r, &["clean"], &rows, 1);
-    assert_eq!(report.exit, Exit::Ok, "the verdict stands: {}", report.text);
-    let left = report.data["branches"][0]["scratch_left"]
-        .as_str()
-        .expect("scratch_left")
-        .to_string();
-    assert!(
-        left.contains("was not removed") && left.contains("./dev worktree release"),
-        "{left}"
+    // `clean` adds clean.txt; `broken` adds uses.txt (needs gone.txt, so it is red, but only the starting state matters here).
+    let (report, _) = check(&r, &["clean", "broken"], &rows, 1);
+    assert_eq!(report.exit, Exit::Findings, "{}", report.text);
+    let seen = seen.into_inner().unwrap();
+    // First branch: its own file only. Second: its own file only, none of the first's, no leftover of the rows.
+    assert_eq!(seen, [(true, false, false, false), (false, true, false, false)], "{}", report.text);
+}
+
+/// The lane is held under its lock for the whole use, a held lane is skipped, and a lane whose holder is gone (the kernel drops a
+/// dead holder's lock, `paddock_proc::InstanceLock`) is taken over and its worktree reused, not made again.
+#[test]
+fn a_lane_is_locked_while_in_use_skipped_when_held_and_taken_over_when_its_holder_is_gone() {
+    let r = repo();
+    // While the rows run, a second claim of the lane in use is refused.
+    let held_during = Mutex::new(None);
+    let rows = Fake(|root: &Path| {
+        *held_during.lock().unwrap() = Some(lane_is_free(&r, 0));
+        assert!(root.ends_with("ready-check-lane-0"), "{}", root.display());
+        compiles(root)
+    });
+    check(&r, &["clean"], &rows, 1);
+    assert_eq!(
+        held_during.into_inner().unwrap(),
+        Some(false),
+        "the lane's lock was free while its rows ran"
     );
+    assert!(lane_is_free(&r, 0), "and free again after");
+    // A live holder of lane 0 (another run): this run uses lane 1.
+    let holder = match paddock_proc::InstanceLock::claim(&lock_of(&r, 0)).unwrap() {
+        paddock_proc::Claim::Acquired(l) => l,
+        other => panic!("{other:?}"),
+    };
+    let used = Mutex::new(Vec::new());
+    let rows = Fake(|root: &Path| {
+        used.lock().unwrap().push(root.file_name().unwrap().to_string_lossy().into_owned());
+        compiles(root)
+    });
+    check(&r, &["clean"], &rows, 1);
+    assert_eq!(used.lock().unwrap().as_slice(), ["ready-check-lane-1"]);
+    // The holder ends (the kernel frees its lock): the next run takes lane 0 over, with the worktree it already has.
+    drop(holder);
+    let before = r.left_behind();
+    used.lock().unwrap().clear();
+    let (report, _) = check(&r, &["clean"], &rows, 1);
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    assert_eq!(used.lock().unwrap().as_slice(), ["ready-check-lane-0"]);
+    assert_eq!(r.left_behind(), before, "no new folder: the lane was reused");
+}
+
+/// A run that was killed leaves its lanes; the next run uses them and makes no new leftover.
+#[test]
+fn a_second_run_reuses_the_lanes_of_the_first_and_makes_no_new_folder() {
+    let r = repo();
+    check(&r, &["clean", "broken", "conflict"], &Fake(compiles), 3);
+    let first = r.left_behind().1;
+    // How many lanes a short run takes depends on how fast its threads finish (a thread that starts late may take a lane an
+    // early one already freed): between one and three, never more.
+    assert!((1..=3).contains(&first.len()), "{first:?}");
+    check(&r, &["clean", "broken", "conflict"], &Fake(compiles), 3);
+    let second = r.left_behind().1;
     assert!(
-        report.text.contains(&format!("::warning::merge ready-check: clean: {left}")),
+        second.iter().all(|f| first.contains(f)),
+        "a new folder was made: {first:?} then {second:?}"
+    );
+}
+
+/// With every lane held by other runs nothing is measured, and the verdict says why (never a pass).
+#[test]
+fn with_every_lane_held_nothing_is_measured_and_the_run_says_why() {
+    let r = repo();
+    let _held: Vec<_> = (0..MAX_LANES)
+        .map(|k| match paddock_proc::InstanceLock::claim(&lock_of(&r, k)).unwrap() {
+            paddock_proc::Claim::Acquired(l) => l,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let (report, _) = check(&r, &["clean"], &Fake(compiles), 2);
+    assert_eq!(report.exit, Exit::NotMeasured, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("every one of the 4 lanes is held by another `merge ready-check` run"),
         "{}",
         report.text
     );
-    assert_eq!(r.left_behind().0, 2, "the scratch is still listed: it is named, not hidden");
 }
 
 /// The lanes really run side by side: two stand-ins that each wait for the other can only finish when two lanes run at once; the wait is
@@ -388,7 +487,7 @@ fn branches_run_in_parallel_lanes_up_to_the_limit() {
 /// Budget (rule 85): the refs and the base are read once however many branches there are, and each branch costs a fixed number of git
 /// starts of its own: N branches cost `shared + N * K`, never N reads of the refs. The first version looked each branch up with its own
 /// `git rev-parse`; this pins the shared reads at 2 (the base, the refs) and a branch at 6 (merge, MERGE_HEAD, commit, merge-base, then
-/// the removal's reset and clean; a conflict: merge, diff, reset, clean = 4).
+/// the lane's reset and clean; a conflict: merge, diff, reset, clean = 4).
 #[test]
 fn the_git_starts_do_not_grow_with_the_number_of_branches_beyond_a_fixed_cost_each() {
     const SHARED: usize = 2;
@@ -420,5 +519,5 @@ fn a_stop_request_is_interrupted_and_starts_no_new_branch() {
     let (report, spawns) = run(Some(r.path()), &names, "origin/main", &Fake(compiles), 2, &stop).unwrap();
     assert_eq!(report.exit, Exit::Interrupted, "{}", report.text);
     assert_eq!(spawns.per_branch, [0, 0]);
-    assert_eq!(r.left_behind(), (1, vec![]));
+    assert!(r.left_behind().1.iter().all(|f| f.starts_with("ready-check-lane-")));
 }
