@@ -16,6 +16,9 @@ describe('outcomeItemStyle', () => {
     expect(failed.color).toBe(colours.danger);
     expect(failed.decal).toEqual(failedDecal(colours.surface1));
     expect(failed.decal).toMatchObject(FAILED_DECAL);
+    // The stripes reach the bar's edges: an edge in the danger colour keeps the silhouette whole (the top edge of a hatched bar
+    // measured 2.3 to 2.8:1 drawn at a device pixel ratio of 1, as Debrief's Other did before its own edge).
+    expect([failed.borderColor, failed.borderWidth]).toEqual([colours.danger, 1]);
   });
 
   it('draws the hatch of Failed in the surface colour: the stripes are as far from the danger fill as the fill is from the surface (3:1)', () => {
