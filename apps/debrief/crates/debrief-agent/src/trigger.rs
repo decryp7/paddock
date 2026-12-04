@@ -167,6 +167,38 @@ pub struct LogWatch {
     last_fired: Option<i64>,
 }
 
+/// What the two rules that judge one poll read.
+struct LogFacts {
+    /// More lines match than at the last poll.
+    grew: bool,
+    /// No event fired in the last `cooldown`.
+    cooled: bool,
+}
+
+/// What one poll does.
+#[derive(Debug, PartialEq, Eq)]
+enum LogDecision {
+    /// Nothing new matched.
+    Quiet,
+    /// New matches arrived inside the cooldown.
+    DropInCooldown,
+    /// New matches arrived and the cooldown is over: fire for the newest.
+    Fire,
+}
+
+/// The one decision of a poll (ADR NEW-guard-order D3, user, 2026-12-03, in chat): matches that arrive during the cooldown are
+/// **dropped**. The caller counts them as seen whatever this says, so they never fire later: one burst gives one event, and an
+/// alert after the cooldown needs a match of its own. Pure; the caller applies the side effects.
+fn decide(facts: LogFacts) -> LogDecision {
+    let LogFacts { grew, cooled } = facts;
+    match (grew, cooled) {
+        (false, false) => LogDecision::Quiet,
+        (false, true) => LogDecision::Quiet,
+        (true, false) => LogDecision::DropInCooldown,
+        (true, true) => LogDecision::Fire,
+    }
+}
+
 impl LogWatch {
     pub fn new(spec: LogTrigger) -> LogWatch {
         let query = Query {
@@ -226,14 +258,15 @@ impl LogWatch {
         ws.refresh_tail(&changed)?;
         let ids = ws.matching(&self.query)?;
         let count = ids.len();
-        let grew = count > self.seen;
+        let facts = LogFacts {
+            grew: count > self.seen,
+            cooled: self.last_fired.is_none_or(|t| now_ms - t >= self.spec.cooldown.as_millis() as i64),
+        };
+        // Whatever the decision, the matches are counted as seen: that is what drops them in the cooldown.
         self.seen = count;
-        if !grew {
-            return Ok(None);
-        }
-        let cooled = self.last_fired.is_none_or(|t| now_ms - t >= self.spec.cooldown.as_millis() as i64);
-        if !cooled {
-            return Ok(None);
+        match decide(facts) {
+            LogDecision::Quiet | LogDecision::DropInCooldown => return Ok(None),
+            LogDecision::Fire => {}
         }
         self.last_fired = Some(now_ms);
         let message = ids
