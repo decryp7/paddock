@@ -75,6 +75,8 @@ export function chartTokens(scss = readFileSync(SHARED_TOKENS, 'utf8')) {
       badTint: opaque('--pd-danger-tint'),
       infoTint: opaque('--pd-info-tint'),
       grid: opaque('--pd-chart-grid'),
+      neutralBar: opaque('--pd-chart-neutral-bar'),
+      neutralBarAlt: opaque('--pd-chart-neutral-bar-alt'),
       axis: opaque('--pd-border-strong'),
       // Material's tooltip in paddock-ui's material.css: text colour on the card colour.
       tooltipBg: opaque('--pd-text'),

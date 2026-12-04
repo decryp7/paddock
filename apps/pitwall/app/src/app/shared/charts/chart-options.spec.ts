@@ -193,7 +193,10 @@ describe('chart options', () => {
     it('splits requests into successful and failed ones, errors in the status colour and named in words', () => {
       const o = usageChart(one, 'requests', 'kind', t) as unknown as Opt;
       expect(names(o)).toEqual(['Successful', 'Errors']);
-      expect((o.series[1]!['itemStyle'] as { color: string }).color).toBe(t.bad);
+      // Outcomes, not a palette pair: Errors over Successful was blue under red at 1.06:1 (light) and 1.16:1 (dark) in luminance.
+      expect((o.series[0]!['itemStyle'] as { color: string }).color, 'Successful is the neutral bar').toBe(t.neutralBar);
+      expect((o.series[1]!['itemStyle'] as { color: string; decal?: { color?: string } }).color).toBe(t.bad);
+      expect((o.series[1]!['itemStyle'] as { decal?: { color?: string } }).decal, 'Errors carry the failure hatch, in the card colour').toMatchObject({ color: t.surface });
       const first = (o.series[0]!['data'] as { value: [number, number] }[])[0]!.value[1];
       expect(first).toBe(one.total[0]!.requests - one.total[0]!.errors);
       const tip = (o['tooltip'] as { formatter: (p: unknown) => string }).formatter;
