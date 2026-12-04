@@ -33,7 +33,7 @@ export interface DrawnMarkOptions {
   minDeltaE?: number;
   /** How many levels a channel may differ inside one run (antialiasing and compression noise). */
   tolerance?: number;
-  /** The shortest run counted as a segment, in pixels. */
+  /** The shortest run counted as a segment, in pixels: 3, as a segment under 3 px tall gets no separator gap (SEPARATOR_MIN_PX). */
   minRun?: number;
   /** Measure touching segments too (default); `false` measures bar tops only, for a chart whose joins are measured elsewhere. */
   pairs?: boolean;
@@ -170,7 +170,7 @@ interface Run {
 /** The bars and touching segments of a bar chart's pixels, measured (see the module comment). */
 export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMarkReport {
   const box = o.box ?? { x: 0, y: 0, w: px.width, h: px.height };
-  const [minMark, minPair, minDeltaE, tol, minRun] = [o.minMark ?? 3, o.minPair ?? 1.3, o.minDeltaE ?? 20, o.tolerance ?? 6, o.minRun ?? 2];
+  const [minMark, minPair, minDeltaE, tol, minRun] = [o.minMark ?? 3, o.minPair ?? 1.3, o.minDeltaE ?? 20, o.tolerance ?? 6, o.minRun ?? 3];
   const at = (x: number, y: number): Rgb => {
     const i = (y * px.width + x) * 4;
     return [Number(px.data[i]), Number(px.data[i + 1]), Number(px.data[i + 2])];
