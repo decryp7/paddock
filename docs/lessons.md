@@ -4258,7 +4258,7 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
 - **Also found by the first real `tests-linux` run.** nextest keeps its run store in the workspace (`target/nextest`), which is
   read-only in the container (fixed: a tool configuration moves it into the build volume). `wrapper::the_cached_tool_holds_itself...`
   writes a waiter lock into the repository's own `.git/paddock/waits` (read-only there; a test that writes into the real repository,
-  ER-45), and `host_steps::guardian_as_user_matches_the_shell` compares a printed duration (`1 s` against `0 s`, ER-12). Both are open
+  ER-45; closed by ba1eb09fc: the test runs `wait` in a repository of its own and asserts the lock lands there), and `host_steps::guardian_as_user_matches_the_shell` compares a printed duration (`1 s` against `0 s`, ER-12). Both are open
   fix items; until they are fixed, the Linux row of a paddock-dev member fails on them.
 - **Class (ER-21).** First instance of a stale container view; the read-only mount finding is an instance of "a test writes outside its
   own folder" (ER-45).
