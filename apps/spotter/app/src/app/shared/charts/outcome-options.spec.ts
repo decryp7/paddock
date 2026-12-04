@@ -50,12 +50,12 @@ describe('reliability chart', () => {
     const o = reliabilityOption(d, colors) as {
       legend: { data: string[] };
       yAxis: { min: number; name: string };
-      series: { name: string; stack: string; data: number[]; itemStyle: { color: string; decal?: { dashArrayY: number[] } } }[];
+      series: { name: string; type: string; stack: string; data: number[]; itemStyle: { color: string; decal?: { dashArrayY: number[] } } }[];
     };
     expect(o.legend.data).toEqual(['Succeeded', 'Failed']);
     expect(o.yAxis).toMatchObject({ min: 0, name: 'Checks per day' });
-    expect(o.series.map((s) => s.name)).toEqual(['Succeeded', 'Failed']);
-    expect(new Set(o.series.map((s) => s.stack)).size).toBe(1);
+    expect(o.series.filter((s) => s.type === 'bar').map((s) => s.name)).toEqual(['Succeeded', 'Failed']);
+    expect(new Set(o.series.filter((s) => s.type === 'bar').map((s) => s.stack)).size).toBe(1);
     expect(o.series[0]!.itemStyle).toMatchObject({ color: colors.neutralBar });
     expect(o.series[1]!.itemStyle.color).toBe(colors.danger);
     expect(o.series[1]!.itemStyle.decal, 'failures are told apart by pattern, not only by colour').toBeDefined();
@@ -88,7 +88,7 @@ describe('stacked bars round only the top of each stack (the family rule, stackC
   const corners = (o: Bars, s: number) => o.series[s]!.data.map((v) => (typeof v === 'object' && v !== null ? v.itemStyle?.borderRadius : undefined));
   it('reliability: the failed segment is rounded where it is on top, the succeeded one only where nothing failed', () => {
     const o = reliabilityOption(d, colors) as Bars;
-    expect(o.series.every((s) => s.itemStyle.borderRadius === undefined), 'no corner on every segment').toBe(true);
+    expect(o.series.every((s) => s.itemStyle?.borderRadius === undefined), 'no corner on every segment').toBe(true);
     expect(corners(o, 0)).toEqual([0, 0, [4, 4, 0, 0]]);
     expect(corners(o, 1)).toEqual([[4, 4, 0, 0], [4, 4, 0, 0], 0]);
   });
@@ -96,6 +96,18 @@ describe('stacked bars round only the top of each stack (the family rule, stackC
     const o = downloadsOption(d, colors) as Bars;
     expect(corners(o, 0)).toEqual([0, 0, [4, 4, 0, 0]]);
     expect(corners(o, 1)).toEqual([0, [4, 4, 0, 0], 0]);
+  });
+});
+
+describe('stack separators (user decision 267)', () => {
+  it('both stacks draw a 1 px gap in the card colour at every join', () => {
+    for (const o of [reliabilityOption(d, colors), downloadsOption(d, colors)] as { series: { type: string; renderItem?: (p: unknown, a: unknown) => { style: { fill: string } } | null; data?: unknown[] }[] }[]) {
+      const sep = o.series.find((s) => s.type === 'custom');
+      expect(sep, 'a separator series').toBeDefined();
+      expect(sep!.data!.length).toBeGreaterThan(0);
+      const shape = sep!.renderItem!(null, { value: (i: number) => [1, 4, 4, 1][i], coord: () => [10, 20.5], size: ([dx = 0, dy = 0]: number[]) => [dx * 8, dy * 10] });
+      expect(shape!.style.fill).toBe(colors.surface1);
+    }
   });
 });
 
@@ -121,7 +133,7 @@ describe('downloads chart', () => {
     expect(o.xAxis[0]!.axisLabel).toEqual({ show: false });
     expect(o.yAxis.map((a) => a.name)).toEqual(['Downloads per day', 'Downloaded (MiB)']);
     expect(o.yAxis.every((a) => a.min === 0)).toBe(true);
-    expect(o.series.map((s) => [s.name, s.type, s.xAxisIndex])).toEqual([
+    expect(o.series.filter((s) => s.type !== 'custom').map((s) => [s.name, s.type, s.xAxisIndex])).toEqual([
       ['Completed', 'bar', 0],
       ['Failed', 'bar', 0],
       ['Downloaded', 'line', 1],
