@@ -1,5 +1,7 @@
 import { areaGradient, PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT, type PaddockChartTokens } from '@decryp7/paddock-ui';
+import { outcomeItemStyle, type PdOutcome } from './outcome';
 import { RING_MAX_SLICES, ringOrder } from './ring';
+import { stackCorners, stackTops } from './stack';
 
 /** The generic chart kinds of the family (plan X21); domain charts build their own option and use `pd-chart` to draw it. */
 export type PdChartKind = 'line' | 'area' | 'bar' | 'stackedBar' | 'donut';
@@ -12,6 +14,11 @@ export interface PdChartSeries {
   readonly name: string;
   readonly values: readonly (number | null)[];
   readonly color?: PdSeriesColor;
+  /**
+   * The series is an outcome of a job, check or download (bars only): it is drawn with {@link outcomeItemStyle} (a failure is
+   * hatched, never colour alone) and `color` is ignored.
+   */
+  readonly outcome?: PdOutcome;
 }
 
 /** What a generic chart shows. */
@@ -219,19 +226,15 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
   const bars = spec.kind === 'bar' || spec.kind === 'stackedBar';
   const points = (values: readonly (number | null)[]): unknown[] => (spec.time ? values.map((v, i) => [spec.x[i], v]) : [...values]);
   const only = spec.series.length === 1;
-  /** Per category, the series on top of the stack: the only segment with rounded top corners (the guide: 4 px on the bar, not on every segment). */
-  const topOfStack = spec.x.map((_, i) => {
-    for (let s = spec.series.length - 1; s >= 0; s -= 1) {
-      const v = spec.series[s]?.values[i];
-      if (typeof v === 'number' && v > 0) return s;
-    }
-    return -1;
-  });
+  /** Per category, the series on top of the stack: the only segment with rounded top corners (`stackCorners`, the family's one rule). */
+  const tops = stackTops(spec.series.map((s) => s.values));
   const series = spec.series.map((s, i) => {
-    const color = seriesColor(t, s.color, i, only);
+    // An outcome series takes its whole look from `outcomeItemStyle`: the failure hatch rides on the series (and its legend key).
+    const outcome = bars && s.outcome ? outcomeItemStyle(s.outcome, t) : undefined;
+    const color = outcome?.color ?? seriesColor(t, s.color, i, only);
     // Four or more series are not told apart by colour alone: hovering one isolates it, and the tooltip names it.
     const isolate = spec.series.length >= 4;
-    const common = { name: s.name, color, itemStyle: { color } };
+    const common = { name: s.name, color, itemStyle: { ...outcome, color } };
     // Every mark default is stated here, never left to the theme (which carries look only: a theme default beat an app's value three times).
     switch (spec.kind) {
       case 'line':
@@ -254,13 +257,15 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
         return spec.kind === 'area' ? { ...line, areaStyle: { color: areaGradient(color) } } : line;
       }
       case 'stackedBar': {
-        const data = s.values.map((v, k) => ({ value: spec.time ? [spec.x[k], v] : v, itemStyle: { color, borderRadius: topOfStack[k] === i ? [4, 4, 0, 0] : 0 } }));
+        // An outcome's zero is empty data: its outline or border would draw a zero-height bar as a line.
+        const value = (v: number | null) => (outcome && v === 0 ? null : v);
+        const data = s.values.map((v, k) => ({ value: spec.time ? [spec.x[k], value(v)] : value(v), itemStyle: { ...outcome, color, borderRadius: stackCorners(tops, i, k) } }));
         return { ...common, type: 'bar', stack: 'total', barCategoryGap: '25%', emphasis: { ...(isolate ? { focus: 'series' } : {}), itemStyle: { opacity: 0.85 } }, data };
       }
       default:
         return {
           ...common,
-          itemStyle: { color, borderRadius: [4, 4, 0, 0] },
+          itemStyle: { ...outcome, color, borderRadius: [4, 4, 0, 0] },
           data: points(s.values),
           type: 'bar',
           barCategoryGap: '25%',

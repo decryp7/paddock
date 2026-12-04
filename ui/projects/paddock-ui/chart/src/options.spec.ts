@@ -91,6 +91,24 @@ describe('chart options', () => {
     expect(radius(2, 2)).toEqual([4, 4, 0, 0]);
   });
 
+  it('draws a series that names its outcome with the outcome style: a failure hatched, its zeros empty, its legend key too', () => {
+    const o = opt({
+      kind: 'stackedBar',
+      x: ['Mon', 'Tue'],
+      series: [
+        { name: 'Succeeded', values: [4, 2], outcome: 'succeeded', color: 'accent' },
+        { name: 'Failed', values: [1, 0], outcome: 'failed', color: 'danger' },
+      ],
+    });
+    const [ok, failed] = o['series'];
+    expect(ok.itemStyle.color, 'an outcome ignores the colour it was given').toBe(tokens.neutralBar);
+    expect(failed.itemStyle.color).toBe(tokens.danger);
+    expect(failed.itemStyle.decal, 'the legend key of a failure carries the hatch').toMatchObject({ color: tokens.surface1 });
+    expect(failed.data[0].itemStyle.decal, 'each failure bar carries the hatch').toMatchObject({ color: tokens.surface1 });
+    expect(failed.data[1].value, "a day without failures draws no zero-height bar").toBeNull();
+    expect(ok.data.map((d: LooseOption) => d.itemStyle.borderRadius)).toEqual([0, [4, 4, 0, 0]]);
+  });
+
   it('marks a value with no neighbour, so a lone point between gaps is not lost', () => {
     const o = opt({ kind: 'line', x: ['a', 'b', 'c', 'd', 'e'], series: [{ name: 'S', values: [null, 5, null, 3, 4] }] });
     const size = o['series'][0].symbolSize as (v: unknown, p: { dataIndex: number }) => number;
