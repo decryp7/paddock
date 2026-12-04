@@ -28,6 +28,14 @@ describe('per-core heatmap', () => {
     expect(Array.isArray(o.series[0]!.markLine.data)).toBe(true);
   });
 
+  it('names the hovered cell in an item tooltip (an axis tooltip hands the formatter a list, and it drew nothing)', async () => {
+    const h = await history();
+    const o = coreHeatmapOption(h, [], DARK) as { tooltip: { trigger?: string; formatter: (p: unknown) => string }; series: { data: unknown[] }[] };
+    expect(o.tooltip.trigger, 'stated, never left to a theme or a default').toBe('item');
+    const cell = o.series[0]!.data[0];
+    expect(o.tooltip.formatter({ value: cell })).toMatch(/Average <b>[\d.]+%<\/b>/);
+  });
+
   it('finds the nearest bucket', () => {
     expect(nearestIndex([0, 10, 20], 14)).toBe(1);
     expect(nearestIndex([0, 10, 20], 99)).toBe(2);

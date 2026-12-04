@@ -51,8 +51,11 @@ export function coreHeatmapOption(history: History, kinds: readonly CoreKind[], 
   return {
     animation: false,
     textStyle: { fontFamily: FONT },
-    grid: { left: 36, right: 16, top: 8, bottom: 64 },
+    grid: { left: 36, right: 16, top: 8, bottom: 64, containLabel: true },
+    // An item tooltip: the formatter reads the hovered cell (the paddock theme used to make it an axis tooltip, which handed it
+    // a list and drew nothing).
     tooltip: {
+      trigger: 'item',
       confine: true,
       backgroundColor: t.overlay,
       borderColor: t.border,

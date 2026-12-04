@@ -72,7 +72,8 @@ describe('extras model', () => {
     expect(o.yAxis.name).toBe('seconds');
     expect(o.series[0]!.data.map((d) => d.value)).toEqual([70, 40]);
     expect(o.series[0]!.data[1]!.itemStyle.color).toBe(LIGHT.accent);
-    expect(o.series[0]!.data[0]!.itemStyle.color).toBe(LIGHT.borderStrong);
+    // A bar is a mark: the paddock neutral bar (3:1 on the card), never the strong border colour (1.57:1).
+    expect(o.series[0]!.data[0]!.itemStyle.color).toBe(LIGHT.chartNeutral);
     expect(o.xAxis.data).toHaveLength(2);
     expect(o.tooltip.formatter([{ dataIndex: 1 }])).toContain('40 s');
     expect(o.tooltip.formatter([{ dataIndex: 9 }])).toBe('');

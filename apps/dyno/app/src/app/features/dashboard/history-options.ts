@@ -4,6 +4,7 @@ import { forecastText } from '../../shared/labels';
 import { storageAxis } from '../../shared/axis';
 import { formatBytes, formatClock, formatDate, formatPercent, formatStorage } from '../../shared/format';
 import type { ThemeTokens } from '../../shared/tokens';
+import { BAR, LINE, markerEdge } from '../../shared/chart-marks';
 
 /** How each kind of timeline event is drawn: a colour and a distinct shape (never colour alone). */
 export interface EventStyle {
@@ -62,8 +63,10 @@ export function historyOption(history: History, t: ThemeTokens, hidden: Readonly
     animationDuration: 250,
     textStyle: { fontFamily: FONT },
     grid: [
-      { left: 40, right: 16, top: 34, bottom: 58 },
-      { left: 40, right: 16, height: 14, bottom: 14 },
+      // Stated insets, the y labels inside the left one and room for half the last time label on the right: the events lane lines
+      // up with the plot (the family grid rule; ECharts 6 would otherwise pull the plot in to keep that label inside the chart).
+      { left: 40, right: 24, top: 34, bottom: 58, containLabel: false },
+      { left: 40, right: 24, height: 14, bottom: 14, containLabel: false },
     ],
     legend: { top: 0, left: 0, itemWidth: 14, itemHeight: 3, itemGap: 18, textStyle: { color: t.text2, fontFamily: FONT, fontSize: 12 }, icon: 'roundRect', selectedMode: true, data: ['CPU', 'Memory'] },
     tooltip: {
@@ -108,6 +111,7 @@ export function historyOption(history: History, t: ThemeTokens, hidden: Readonly
     dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], filterMode: 'none' }],
     series: [
       {
+        ...LINE,
         name: 'CPU',
         type: 'line',
         xAxisIndex: 0,
@@ -122,6 +126,7 @@ export function historyOption(history: History, t: ThemeTokens, hidden: Readonly
         z: 3,
       },
       {
+        ...LINE,
         name: 'Memory',
         type: 'line',
         xAxisIndex: 0,
@@ -140,6 +145,7 @@ export function historyOption(history: History, t: ThemeTokens, hidden: Readonly
         xAxisIndex: 1,
         yAxisIndex: 1,
         data: lane,
+        itemStyle: markerEdge(t),
         tooltip: { trigger: 'item', confine: true, backgroundColor: t.overlay, borderColor: t.border, textStyle: { color: t.text1, fontFamily: FONT, fontSize: 12 }, formatter: (p: { name: string; value: [number] }) => `${formatClock(p.value[0])} · ${p.name}` },
         z: 4,
       },
@@ -177,6 +183,7 @@ export function consumersOption(consumers: readonly Consumer[], t: ThemeTokens):
     },
     series: [
       {
+        ...BAR,
         type: 'bar',
         barWidth: 10,
         data: top.map((c) => c.cpuAvg),
@@ -231,6 +238,7 @@ export function diskTrendOption(trend: DiskTrend, t: ThemeTokens): EChartsCoreOp
     },
     series: [
       {
+        ...LINE,
         name: 'Free space',
         type: 'line',
         showSymbol: false,
@@ -242,6 +250,7 @@ export function diskTrendOption(trend: DiskTrend, t: ThemeTokens): EChartsCoreOp
       ...(projection.length
         ? [
             {
+              ...LINE,
               name: `Forecast (${forecastText(trend.forecast)})`,
               type: 'line',
               showSymbol: false,

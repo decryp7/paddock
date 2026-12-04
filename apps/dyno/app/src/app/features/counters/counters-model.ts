@@ -5,6 +5,7 @@ import { byteAxis, niceAxis } from '../../shared/axis';
 import { formatBytes, formatClock, formatPercent, formatRate } from '../../shared/format';
 import type { ThemeTokens } from '../../shared/tokens';
 import { EVENT_STYLE } from '../dashboard/history-options';
+import { LINE, markerEdge } from '../../shared/chart-marks';
 
 /** The limits the engine enforces (`dyno_core::counters`); the UI keeps to them so a save is never rejected for them. */
 export const MAX_WATCHED = 32;
@@ -157,8 +158,10 @@ export function counterChartOption(history: CounterHistory, t: ThemeTokens, hidd
     animationDuration: 250,
     textStyle: { fontFamily: FONT },
     grid: [
-      { left: 56, right: units.length > 1 ? 56 : 16, top: 34, bottom: 58 },
-      { left: 56, right: units.length > 1 ? 56 : 16, height: 14, bottom: 14 },
+      // Stated insets, the y labels inside them and room for half the last time label on the right: the events lane lines up with the
+      // plot (the family grid rule; ECharts 6 would otherwise pull the plot in to keep that label inside the chart).
+      { left: 56, right: units.length > 1 ? 56 : 32, top: 34, bottom: 58, containLabel: false },
+      { left: 56, right: units.length > 1 ? 56 : 32, height: 14, bottom: 14, containLabel: false },
     ],
     legend: { top: 0, left: 0, itemWidth: 14, itemHeight: 3, itemGap: 18, textStyle: { color: t.text2, fontFamily: FONT, fontSize: 12 }, icon: 'roundRect', selectedMode: false, data: drawn.map((s) => counterTitle(s.path)) },
     tooltip: {
@@ -196,6 +199,7 @@ export function counterChartOption(history: CounterHistory, t: ThemeTokens, hidd
       ...drawn.map((s, i) => {
         const color = t.chart[i % t.chart.length]!;
         return {
+          ...LINE,
           name: counterTitle(s.path),
           type: 'line',
           xAxisIndex: 0,
@@ -215,6 +219,7 @@ export function counterChartOption(history: CounterHistory, t: ThemeTokens, hidd
         xAxisIndex: 1,
         yAxisIndex: units.length,
         data: lane,
+        itemStyle: markerEdge(t),
         tooltip: { trigger: 'item', confine: true, backgroundColor: t.overlay, borderColor: t.border, textStyle: { color: t.text1, fontFamily: FONT, fontSize: 12 }, formatter: (p: { name: string; value: [number] }) => `${formatClock(p.value[0])} · ${p.name}` },
         z: 4,
       },

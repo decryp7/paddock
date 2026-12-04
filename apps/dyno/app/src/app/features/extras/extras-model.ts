@@ -3,6 +3,7 @@ import type { AppUsageRow, BootRow, Change, ChangeKind, Prevents, SoftwareItem }
 import { formatDate, formatDayTime, formatDuration, formatSeconds } from '../../shared/format';
 import type { ThemeTokens } from '../../shared/tokens';
 import { dayLabel } from '../issues/issues-model';
+import { BAR } from '../../shared/chart-marks';
 
 /** The tabs of the Extras page, in order. */
 export type ExtrasTab = 'changes' | 'sleep' | 'boot' | 'apps' | 'gpu' | 'files' | 'inventory' | 'maintenance';
@@ -109,9 +110,10 @@ export function bootOption(boots: readonly BootRow[], t: ThemeTokens): EChartsCo
   const last = rows.length - 1;
   return {
     animation: false,
-    grid: { left: 44, right: 8, top: 16, bottom: 24 },
+    grid: { left: 44, right: 8, top: 16, bottom: 24, containLabel: true },
     tooltip: {
       trigger: 'axis',
+      confine: true,
       axisPointer: { type: 'shadow' },
       backgroundColor: t.overlay,
       borderColor: t.border,
@@ -139,10 +141,11 @@ export function bootOption(boots: readonly BootRow[], t: ThemeTokens): EChartsCo
     },
     series: [
       {
+        ...BAR,
         type: 'bar',
         barMaxWidth: 24,
         label: { show: true, position: 'top', color: t.text2, fontFamily: font, fontSize: 11, formatter: (p: { value: number }) => `${Math.round(p.value)}` },
-        data: rows.map((b, i) => ({ value: b.bootSecs ?? 0, itemStyle: { color: i === last ? t.accent : t.borderStrong, borderRadius: [2, 2, 0, 0] } })),
+        data: rows.map((b, i) => ({ value: b.bootSecs ?? 0, itemStyle: { color: i === last ? t.accent : t.chartNeutral, borderRadius: [2, 2, 0, 0] } })),
       },
     ],
   };
