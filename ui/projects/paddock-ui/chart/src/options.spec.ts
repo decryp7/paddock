@@ -109,13 +109,10 @@ describe('chart options', () => {
     expect(ok.data.map((d: LooseOption) => d.itemStyle.borderRadius)).toEqual([0, [4, 4, 0, 0]]);
   });
 
-  it('separates the segments of a stack with a 1 px gap in the chart surface (user decision 267), and adds nothing to other kinds', () => {
+  it('separates the segments of a stack with a 1 px border in the chart surface (user decisions 267 and 269)', () => {
     const o = opt({ kind: 'stackedBar', x: ['Mon', 'Tue'], series: [{ name: 'A', values: [3, 2] }, { name: 'B', values: [1, 0] }] });
-    const sep = o['series'].find((s: LooseOption) => s.type === 'custom');
-    expect(sep, 'one separator series').toBeDefined();
-    expect(sep.data).toEqual([[0, 3, 3, 1]]);
-    expect(sep.renderItem(null, { value: (d: number) => [0, 3, 3, 1][d], coord: () => [10, 20.5], size: ([dx = 0, dy = 0]: number[]) => [dx * 8, dy * 10] }).style.fill).toBe(tokens.surface1);
-    expect(opt({ kind: 'bar', x: ['Mon'], series: [{ name: 'A', values: [3] }, { name: 'B', values: [1] }] })['series'].some((s: LooseOption) => s.type === 'custom')).toBe(false);
+    for (const s of o['series']) expect([s.pdStackGap, s.itemStyle]).toMatchObject([true, { borderColor: tokens.surface1, borderWidth: 1 }]);
+    expect(o['series'].some((s: LooseOption) => s.type === 'custom'), 'no custom series').toBe(false);
   });
 
   it('marks a value with no neighbour, so a lone point between gaps is not lost', () => {
