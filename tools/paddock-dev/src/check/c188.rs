@@ -97,7 +97,7 @@ impl Check for C188 {
             "NOT ",
             "MEASURED: no browser\");\n    return;\n}\n"
         );
-        let kit = concat!("#[test]\nfn t() {\n    paddock_testkit::not_measured!(\"no browser\");\n}\n");
+        let kit = "#[test]\nfn t() {\n    paddock_testkit::not_measured!(\"no browser\");\n}\n";
         let prose = concat!(
             "#[test]\nfn t() {\n    // prints NOT ",
             "MEASURED when it cannot look\n    let s = \"",
