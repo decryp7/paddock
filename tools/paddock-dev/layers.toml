@@ -84,6 +84,7 @@ name = "repo"
 uses = ["core"]
 modules = [
     "active_apps",
+    "append_driver",
     "check",
     "check_ids",
     "ci_run",

@@ -40,6 +40,7 @@ const THEIRS: &str = "theirs";
 /// What the merge of three texts came to.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Merged {
+    /// The merged text.
     pub text: String,
     /// Conflict hunks left in `text`, with git's markers.
     pub conflicts: usize,
