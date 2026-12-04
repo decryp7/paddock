@@ -49,6 +49,8 @@ export interface ChartLayout {
   bars: LaidBar[];
   /** Data items above zero in the chart's vertical bar series: what must be measured. */
   expected: number;
+  /** Bar series laid out vertically: what this check measures. */
+  barSeries: number;
   /** Bar series laid out horizontally: not measured by this check (named in the report). */
   horizontal: number;
   /**
@@ -332,7 +334,7 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
     if (!inst) throw new Error('drawn check: no pdEcharts on .pd-surface (pd-chart has not drawn yet)');
     const model = inst.getModel();
     const bars: LaidBar[] = [];
-    let [expected, horizontal] = [0, 0];
+    let [expected, horizontal, barSeries] = [0, 0, 0];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     model.eachSeries((s: any, i: number) => {
       if (s.subType !== 'bar') return;
@@ -342,6 +344,7 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         horizontal += 1;
         return;
       }
+      barSeries += 1;
       const grid = s.getReferringComponents('xAxis', { useDefault: true }).models[0]?.get('gridIndex') ?? 0;
       const valueDim = data.mapDimension('y');
       const stack = s.get('stack') ?? null;
@@ -357,7 +360,7 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border });
       }
     });
-    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, horizontal };
+    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal };
   });
 }
 
@@ -416,6 +419,14 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeo
   );
 }
 
+/** The drawn check over several charts: what {@link layoutProblems} reports, summed, and the charts it measured and left out. */
+export interface DrawnChartsReport extends DrawnMarkReport {
+  /** The names of the charts measured, in page order. */
+  charts: string[];
+  /** The charts with no vertical bar series, with why. */
+  skipped: string[];
+}
+
 /** Which charts `drawnChartProblems` measures, by the accessible name of their drawing surface. */
 export interface ChartFilter {
   include?: RegExp;
@@ -428,9 +439,9 @@ export interface ChartFilter {
  * comment, prefixed with the chart's name. Bars laid out horizontally are not measured; a chart whose vertical bars hold no data is
  * reported, never passed (count every chart you mean to measure with `include`).
  */
-export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: DrawnMarkOptions & ChartFilter = {}): Promise<DrawnMarkReport & { charts: string[] }> {
+export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: DrawnMarkOptions & ChartFilter = {}): Promise<DrawnChartsReport> {
   const hosts = page.locator(selector);
-  const out = { measured: 0, expected: 0, problems: [] as string[], charts: [] as string[] };
+  const out: DrawnChartsReport = { measured: 0, expected: 0, problems: [], charts: [], skipped: [] };
   for (let i = 0; i < (await hosts.count()); i += 1) {
     const host = hosts.nth(i);
     if (!(await host.isVisible())) continue;
@@ -441,7 +452,11 @@ export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: D
     if ((o.include && !o.include.test(name)) || o.exclude?.test(name)) continue;
     await surface.scrollIntoViewIfNeeded();
     const layout = await chartLayout(host);
-    if (layout.horizontal > 0 && layout.expected === 0) continue; // a horizontal bar chart: not this check's
+    if (layout.barSeries === 0) {
+      // A line, area or horizontal bar chart: no bar tops to measure. Named, so a spec sees what it left out.
+      out.skipped.push(`${name} (${layout.horizontal > 0 ? 'horizontal bars' : 'no bars'})`);
+      continue;
+    }
     const px = await chartPixels(page, surface);
     const dir = process.env['DRAWN_MARKS_OUT'];
     if (dir) await surface.screenshot({ path: `${dir}/${name.replace(/[^\w-]+/g, '_').slice(0, 60)}-${i}-${Date.now()}.png`, animations: 'disabled' });
@@ -493,4 +508,25 @@ export async function repaintBars(page: Page, selector: string, o: BarRepaint): 
     }
     return n;
   }, o);
+}
+
+/** The colour of the page under the first chart's drawing surface, at its top left corner: what a control's grey is measured from. */
+export async function chartGround(page: Page, selector = 'pd-chart'): Promise<Rgb> {
+  const px = await chartPixels(page, page.locator(`${selector} .pd-surface`).first());
+  return [Number(px.data[0]), Number(px.data[1]), Number(px.data[2])];
+}
+
+/** The controls every app's drawn spec keeps (rule NEW-drawn-check-uses-layout): each must turn the check red. */
+export const DRAWN_CONTROLS = ['no gap', '1.25:1 bars', '2:1 bars'] as const;
+export type DrawnControl = (typeof DRAWN_CONTROLS)[number];
+
+/**
+ * Applies `control` to the charts under `selector` through their live instances ({@link repaintBars}) and measures them again. A
+ * colour control paints every bar a grey at that ratio to the chart's ground; the gap control takes the stack gap out.
+ */
+export async function controlProblems(page: Page, selector: string, control: DrawnControl, o: DrawnMarkOptions & ChartFilter = {}): Promise<DrawnChartsReport> {
+  if (control === 'no gap') await repaintBars(page, selector, { gap: false });
+  else await repaintBars(page, selector, { color: hex(greyAt(control === '1.25:1 bars' ? 1.25 : 2, await chartGround(page, selector))) });
+  await waitChartsSettled(page, selector);
+  return drawnChartProblems(page, selector, o);
 }
