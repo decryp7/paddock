@@ -5,6 +5,7 @@
 //! docs/plans/ci-in-rust.md; it needs the user's yes and is not built): it calls [`plan_gates`] once per commit with that commit's
 //! files and no ranges, in a worktree of its own. Nothing in this file depends on the push as a whole.
 
+use super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason, Untouched};
 use crate::cargo_target;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -98,8 +99,8 @@ pub enum Planned {
     Skip {
         /// The row.
         id: String,
-        /// Why.
-        reason: String,
+        /// Why: a closed reason, never free text ([`super::skip::SkipReason`]).
+        reason: SkipReason,
     },
     /// The environment is not ready (a missing or stale install): the check did not look, which is not a finding in the change and
     /// not a broken check (ADR 0089 amendment A2): exit 6, never a pass.
@@ -346,6 +347,7 @@ pub fn plan_gates(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> 
 }
 
 fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
+    let proof = ReachProof::of(plan);
     let mut out = Vec::new();
     let own = own_workspaces(plan, &change.files);
     let mut dependents = Vec::new();
@@ -371,7 +373,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             for kind in crate::gate_rows::inactive_skipped_lint_kinds() {
                 out.push(Planned::Skip {
                     id: format!("{kind} {ws}"),
-                    reason: inactive_reason(&app),
+                    reason: SkipReason::InactiveApp(app.to_string()),
                 });
             }
             out.push(host_clippy_row(&ws, all_features, facts));
@@ -390,35 +392,21 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         out.push(windows_clippy_row(&ws, all_features, facts));
     }
     if workspaces(plan).is_empty() {
-        // A plan that reaches a project in full and names none of its workspaces says nothing about the reach: not measured, never a
-        // skip (ER-33; `dev` once planned `packages: {}` and this row said "Safe to push").
-        let whole = crate::plan::whole_reach_without_workspace(plan);
-        if whole.is_empty() {
-            out.push(Planned::Skip {
-                id: "fmt, clippy, lockfiles".into(),
-                reason: "the change reaches no Cargo workspace".into(),
-            });
-        } else {
-            out.push(Planned::NotMeasured {
-                id: "fmt, clippy, lockfiles".into(),
-                reason: format!("the plan reaches {} in full but names none of their Cargo workspaces", whole.join(", ")),
-                next: "run `./dev plan origin/main --explain` and report the plan (a planner fault, not a finding in your change); run fmt, Clippy and the tests of the touched workspaces yourself".into(),
-            });
-        }
+        out.push(skip::not_reached(
+            &proof,
+            "fmt, clippy, lockfiles".into(),
+            &NotReachedWhat::NoCargoWorkspace,
+        ));
     } else {
         out.push(Planned::Skip {
             id: "doctests".into(),
-            reason: DOCTESTS_OFF.into(),
+            reason: SkipReason::NotHere(NotHere::DoctestsOff),
         });
     }
     if !dependents.is_empty() {
         out.push(Planned::Skip {
             id: "clippy dependents".into(),
-            reason: format!(
-                "{} workspace(s) reached through dependencies, none with a changed file of its own ({}): CI covers their Clippy (ER-9 overlap)",
-                dependents.len(),
-                dependents.join(", ")
-            ),
+            reason: SkipReason::NotHere(NotHere::CiCoversDependents(dependents.clone())),
         });
     }
     out.extend(inactive_windows_unreached(plan, facts));
@@ -435,7 +423,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     if reaches_pitwall && app_inactive(facts, "pitwall") {
         out.push(Planned::Skip {
             id: "pitwall-scripts, pitwall-deny".into(),
-            reason: inactive_reason("pitwall"),
+            reason: SkipReason::InactiveApp("pitwall".into()),
         });
     } else if reaches_pitwall {
         let mut args = vec!["--test".to_string()];
@@ -472,7 +460,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     } else {
         out.push(Planned::Skip {
             id: "pitwall-scripts, pitwall-deny".into(),
-            reason: "the change does not reach Pitwall".into(),
+            reason: SkipReason::Untouched(Untouched::Pitwall),
         });
     }
     out.push(locks_guard(change, facts));
@@ -520,7 +508,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     } else {
         out.push(Planned::Skip {
             id: "dyno-wire-fixtures".into(),
-            reason: "no file under apps/dyno/crates/dyno-core/src changed".into(),
+            reason: SkipReason::Untouched(Untouched::DynoCore),
         });
     }
     out
@@ -561,7 +549,7 @@ fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Planned {
     if !(all_features || facts.windows_clippy.contains(ws) || WINDOWS_LINTED_TOOLS.contains(&ws)) {
         return Planned::Skip {
             id: format!("clippy-windows {ws}"),
-            reason: windows_skip_reason(ws),
+            reason: SkipReason::NotHere(NotHere::NoWindowsLint(ws.to_string())),
         };
     }
     let mut args: Vec<&str> = vec![
@@ -602,7 +590,7 @@ fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Planned {
 /// plan does not reach is a skip with its reason, and when the plan lists no reach at all the row is NOT MEASURED, never a pass
 /// (ER-33; the same stance as the `tests` row). An app reached through dependencies only is in the aggregate `clippy dependents` skip.
 fn inactive_windows_unreached(plan: &Value, facts: &Facts) -> Vec<Planned> {
-    let listed = crate::plan::reached_workspaces(plan).listed;
+    let proof = ReachProof::of(plan);
     let reached = workspaces(plan);
     facts
         .windows_clippy
@@ -610,19 +598,10 @@ fn inactive_windows_unreached(plan: &Value, facts: &Facts) -> Vec<Planned> {
         .filter(|ws| inactive_app(facts, ws).is_some() && is_gate_workspace(ws))
         .filter_map(|ws| {
             let id = format!("clippy-windows {ws}");
-            if !listed {
-                Some(Planned::NotMeasured {
-                    id,
-                    reason: "the planner gave no per-workspace package list, so it is unknown whether the push reaches this inactive app's Windows lint".into(),
-                    next: "run `./dev plan origin/main --explain` to see the plan's error, or run `cargo xwin clippy --target x86_64-pc-windows-msvc` in the app yourself; this is not a finding in your change".into(),
-                })
-            } else if reached.contains(ws) {
+            if proof.is_ok() && reached.contains(ws) {
                 None
             } else {
-                Some(Planned::Skip {
-                    id,
-                    reason: format!("the change does not reach {ws}, so its Windows Clippy has nothing to check (inactive apps are linted for Windows when reached)"),
-                })
+                Some(skip::not_reached(&proof, id, &NotReachedWhat::InactiveWindowsClippy(ws.clone())))
             }
         })
         .collect()
@@ -725,7 +704,7 @@ fn conformance_tests(plan: &Value, facts: &Facts) -> Planned {
     if !facts.member_gate && !crate::plan::reaches_conformance(plan) {
         return Planned::Skip {
             id: id.into(),
-            reason: "the change does not reach the conformance project (the member gate runs them whatever changed)".into(),
+            reason: SkipReason::Untouched(Untouched::Conformance),
         };
     }
     // The phase also compiles paddock-dev's contracts tests: the executor puts this build folder on that line as cargo configuration
@@ -822,7 +801,7 @@ fn member_audits(change: &Change, facts: &Facts) -> Planned {
     if !facts.member_gate && audit_blind(change) {
         return Planned::Skip {
             id: "member-audits".into(),
-            reason: "every changed file is prose no audit reads (docs/adr, research, plans, planned, wiki); the member gate runs them whatever changed".into(),
+            reason: SkipReason::ProseOnly,
         };
     }
     let mut g = Gate {
@@ -910,7 +889,7 @@ fn overlap_tests(facts: &Facts) -> Vec<Planned> {
     match &facts.overlap {
         Overlap::NotAsked => vec![Planned::Skip {
             id: id(),
-            reason: "only `./dev merge sync-member` asks for it (`--overlap-since`): the tests of the packages the member and main both changed".into(),
+            reason: SkipReason::NotHere(NotHere::SyncMemberOnly),
         }],
         Overlap::Unknown(why) => vec![Planned::NotMeasured {
             id: id(),
@@ -919,13 +898,13 @@ fn overlap_tests(facts: &Facts) -> Vec<Planned> {
         }],
         Overlap::Packages(by_ws) if !by_ws.keys().any(|ws| is_gate_workspace(ws)) => vec![Planned::Skip {
             id: id(),
-            reason: "the member and main changed disjoint packages (or only workspaces with a CI job of their own, such as cargo-fuzz): nothing both of them touched that the push gate tests".into(),
+            reason: SkipReason::NotHere(NotHere::OverlapDisjoint),
         }],
         Overlap::Packages(by_ws) => by_ws
             .iter()
             .filter(|(ws, _)| is_gate_workspace(ws))
             .map(|(ws, names)| {
-                if let Some(reason) = inactive_app(facts, ws).map(|_| inactive_reason(app_of_workspace(ws).unwrap_or(ws))) {
+                if let Some(reason) = inactive_app(facts, ws).map(|_| SkipReason::InactiveApp(app_of_workspace(ws).unwrap_or(ws).to_string())) {
                     return Planned::Skip { id: format!("overlap-tests {ws}"), reason };
                 }
                 // `All` (the other side reaches the whole workspace and so does this one): no filter, every test of it.
@@ -975,14 +954,14 @@ fn member_tests(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     for ws in &off {
         out.push(Planned::Skip {
             id: format!("tests {ws}"),
-            reason: inactive_reason(app_of_workspace(ws).unwrap_or(ws)),
+            reason: SkipReason::InactiveApp(app_of_workspace(ws).unwrap_or(ws).to_string()),
         });
     }
     if candidates.is_empty() {
         if off.is_empty() {
             out.push(Planned::Skip {
                 id: "tests".into(),
-                reason: "nothing but documentation, or no Cargo workspace of its own, changed".into(),
+                reason: SkipReason::DocsOnly,
             });
         }
         return out;
@@ -1015,7 +994,7 @@ fn locks_guard(change: &Change, facts: &Facts) -> Planned {
     if !change.files.iter().any(|f| reaches(f)) {
         return Planned::Skip {
             id: "locks-guard".into(),
-            reason: "no Cargo.toml, Cargo.lock, hakari.toml or docs/shared-crate-features.toml changed".into(),
+            reason: SkipReason::Untouched(Untouched::Manifests),
         };
     }
     dev_run(
@@ -1042,7 +1021,7 @@ fn moved_paths(change: &Change, facts: &Facts) -> Planned {
     if !change.moved {
         return Planned::Skip {
             id: "moved-paths".into(),
-            reason: "the push renames and deletes no file (git rename detection against the base)".into(),
+            reason: SkipReason::Untouched(Untouched::Renames),
         };
     }
     dev_run(
@@ -1071,7 +1050,7 @@ fn merged_revert_intake(change: &Change, facts: &Facts) -> Planned {
     if change.ranges.is_empty() {
         return Planned::Skip {
             id: "merged-revert-intake".into(),
-            reason: "no commit of its own since the base, so no merge to read".into(),
+            reason: SkipReason::Untouched(Untouched::NoMergeToRead),
         };
     }
     let mut args = strs(&["merge", "intake-reverts"]);
@@ -1111,7 +1090,7 @@ fn goldens(facts: &Facts) -> Planned {
         },
         Ok(ids) if ids.is_empty() => Planned::Skip {
             id: "goldens".into(),
-            reason: "no generator's declared inputs changed (the entries of docs/generators.toml: lockfiles, notices, catalogues and goldens, and their paths)".into(),
+            reason: SkipReason::Untouched(Untouched::Goldens),
         },
         Ok(ids) => dev_run(
             facts,
@@ -1144,7 +1123,7 @@ fn job_model(facts: &Facts) -> Planned {
     if !facts.member_gate {
         return Planned::Skip {
             id: "job-model".into(),
-            reason: "it runs in the member gate of `./dev merge check --gates` (`--member-gate`) and in ci.yml's plan job, not in a developer's push".into(),
+            reason: SkipReason::NotHere(NotHere::MemberGateOnly),
         };
     }
     dev_run(
@@ -1167,7 +1146,7 @@ fn commit_lint(change: &Change) -> Vec<Planned> {
     if change.ranges.is_empty() {
         return vec![Planned::Skip {
             id: "commit-lint".into(),
-            reason: "no commit of its own since the base".into(),
+            reason: SkipReason::Untouched(Untouched::OwnCommits),
         }];
     }
     change

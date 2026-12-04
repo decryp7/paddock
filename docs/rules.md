@@ -656,6 +656,17 @@ before. *Why:* each rule was right alone and had its test, but their order decid
 was fixed twice, each time in one order that was wrong for one combination (run 9602), and two more guards (`Gate::wait`, `LogWatch::poll`) had an
 unwritten precedence; mutation testing does not reorder early returns. Status: in force (option B only; no check and no helper until the third table).
 
+## Visual and chart reviews (user decision 252, 2026-12-03)
+108. **A visual or chart review judges the rendered screen first, and measures every cue against what it borders as drawn**
+(user decision 252, 2026-12-03, in chat; ER-23, ER-33). (1) The review looks at screenshots or drawn pixels at each theme and pixel ratio the UI
+ships, and reads tokens or code only to explain what it sees. (2) Every cue a design relies on (outline, hatch, edge, marker) and every pair of marks
+that touch on screen (adjacent stack segments, a line over a fill) is measured against what it borders, as drawn, on every surface the chart is
+actually drawn on. (3) A check limited to the pairs or surfaces a change touched does not count. (4) The pair list is generated from the drawn
+order, never kept by hand. *Why:* on 2026-12-03 three cues passed their token checks and failed as drawn (Debrief's Other outline, the Failed hatch
+at 2.1 to 2.7:1, and a 1 px outline that Chromium blurred at a 48 px height), and contrast-light Warning and Error were never compared because the
+colour-vision pair list held only the pairs a change touched (docs/lessons.md, "Cues that passed their token checks failed as drawn").
+Status: in force.
+
 ## A test that could not measure says so (build decision 255, 2026-12-04)
 NEW-not-measured. **A test that cannot look (no browser, no service, no library folder) calls `paddock_testkit::not_measured!(reason, next_step)`; it never prints and returns**
 (user, 2026-12-04; ER-33, ER-21, ER-22). nextest has no "not measured" state, so an early return passes. The call prints the line and appends one record (test, package, reason,

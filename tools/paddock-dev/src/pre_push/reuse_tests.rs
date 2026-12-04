@@ -303,7 +303,7 @@ fn not_measured_and_inactive_are_never_reused() {
     let planned = vec![
         Planned::Skip {
             id: "fmt app".into(),
-            reason: format!("{} (the app is not active)", crate::pre_push::gates::inactive_label()),
+            reason: crate::pre_push::skip::SkipReason::InactiveApp("app".into()),
         },
         Planned::NotMeasured {
             id: "conformance".into(),
@@ -352,7 +352,7 @@ fn only_a_fresh_pass_is_stored() {
     for row in [
         Row::not_measured("no docker", "start it"),
         Row::broken("cannot read", "fix"),
-        Row::skipped("not reached"),
+        Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly),
         Row::failed("gates-register", &test_subject(), "red".into(), String::new(), String::new(), 1.0),
         Row::reused("gates-register", &test_subject(), green),
         excused,
