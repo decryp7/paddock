@@ -84,6 +84,53 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-04, `incremental = false` for the test builds of `crates` (perf/fseventsd-churn, WP-3 of docs/research/fseventsd-growth-2026-11-30.md, user decision 185)
+
+- **Verdict: not changed.** Turning incremental compilation off cuts the cold build's file events by 73%, its folder by 42% and its files by 87%,
+  and a cold build is 10 to 15% faster, but a warm rebuild after a one-line change is 3 times slower (20 to 21 s against 63 to 72 s). The
+  setting stays at cargo's default. A repeat of the measurement is worth it only with a different warm change or a remote build cache.
+- **Commit:** c4d4c9289 (origin/main) plus the WP-1 commit; A = the default, B = `--config profile.dev.incremental=false`; nothing else differs.
+- **Machine (read at run time):** Apple M4 Pro, 14 cores, macOS 27.2.1; cargo 1.100.0, sccache 0.20.1 (not used for the measured runs).
+- **Load:** every run was admitted by a 5-minute load under 12 (read just before it started: 7.1 to 11.9, loads.txt of the run). The 5-minute load
+  was not held under 12 during the runs: other agents' trains ran through the same queue (a run waited 12 to 35 min for its slot, shown in
+  the wall_total column of the raw rows, never in `ran`). This is a shared machine, so the numbers are an indication; the interleaving is
+  what makes the pairs comparable.
+- **Build:** debug (the `test` profile inherits `dev`: `debug = "line-tables-only"`), `RUSTC_WRAPPER` off (`--config build.rustc-wrapper=''`), so
+  every crate was compiled. `CARGO_BUILD_JOBS` not set (cargo's default, 14).
+- **Command:** `cd crates && ./dev throttle -- cargo test --workspace --exclude paddock-startup --no-run --locked --config
+  "build.target-dir='<own folder per variant and pair, from ./dev worktree build-dir>'" [--config profile.dev.incremental=false]`.
+  `paddock-startup` is left out because `--workspace` without `--all-features` does not compile its `tauri` tests (an existing fault of that
+  command, found by this run's first attempt, 142 s lost; not in scope).
+- **Warm change:** one `const _: u32 = <random>;` line appended to `paddock-proc/src/lib.rs` (a crate many others depend on), removed again after
+  the run; each variant's warm run follows its own cold run in the same folder.
+- **Runs:** 2 pairs interleaved (pair 1: A then B, pair 2: B then A), cold then warm in each. Time is `ran` from throttle's summary (the queue wait
+  taken out). CPU is user plus system of the whole process tree (`/usr/bin/time -l`), valid here because no sccache server compiles for us.
+  Events are file-level FSEvents counted by a stream on the variant's own build folder only (a small Swift subscriber, 0.2 s latency,
+  started before and flushed after each run; 0 events dropped in every run), so other agents' churn is not in the count. Size and files are
+  `du -sk` and `find -type f` of the folder after the run.
+- **Numbers (pair 1 / pair 2):**
+
+  | Measure | A default | B incremental off | B against A |
+  |---|---|---|---|
+  | Cold, wall | 206.0 / 202.2 s | 176.0 / 182.2 s | -15% / -10% |
+  | Cold, CPU | 439.2 / 442.6 s | 376.3 / 392.4 s | -14% / -11% |
+  | Cold, FSEvents | 71,851 / 71,846 | 19,377 / 19,326 | -73% |
+  | Cold, folder | 6.05 GB, 58,650 files | 3.52 GB, 7,854 files | -42%, -87% |
+  | Warm (one change in paddock-proc), wall | 21.4 / 20.2 s | 62.6 / 71.7 s | +193% / +255% |
+  | Warm, CPU | 75.4 / 73.8 s | 158.3 / 168.1 s | +110% / +128% |
+  | Warm, FSEvents | 42,291 / 42,284 | 2,776 / 2,823 | -93% |
+  | Warm, folder after the rebuild | 5.96 GB, 71,206 files | 3.62 GB, 7,854 files | -39%, -89% |
+
+- **Reading:** both directions are real. Without incremental compilation a build writes no per-crate incremental session folders, which are most of the
+  files and events; but a rebuild then compiles each changed crate and every dependent in full instead of reusing sessions. The test builds
+  of an agent are mostly this warm kind (edit, rebuild, run), so the cost lands on the common step. The fseventsd saving is real but small
+  against the build-time cost and is better taken from the sources that need no trade (WP-1).
+- **Not measured:** the same with sccache on (B's cold build then reads the cache and A's incremental crates are never cached, so the cold
+  direction would favour B further; the warm cost does not change, the changed crates miss the cache either way); other workspaces and
+  the apps; a one-line change in a leaf crate (the warm cost would be smaller for both); `cargo nextest` run time (the tests' own time does
+  not depend on the incremental setting, only link-time artefacts do).
+- **Raw rows** (variant, scenario, pair, wall, ran, cpu, events, KiB, files), kept with the run's scratch folder, not committed.
+
 ### 2026-12-03, three heavy slots against two on the shared Mac (docs/bench-heavy-slots, user decision 219)
 
 - **Commit:** 7ce037363 (origin/main). A = 2 slots, B = 3 slots, the same throttle binary for both.
