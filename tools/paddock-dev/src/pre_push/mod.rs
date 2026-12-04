@@ -50,6 +50,7 @@ pub mod overlap;
 pub mod push_shape;
 pub mod reuse;
 pub mod row_timings;
+pub mod skip;
 pub mod train_split;
 
 use crate::git::{git_text, state_dir};
@@ -166,7 +167,7 @@ fn stale_trees(names: &[String], alive: &dyn Fn(u32, u64) -> bool) -> Vec<String
 /// Whether the run that made a worktree may still be running: its pid is alive with a start time near the recorded one. A start time
 /// that could not be read (0) or a process table that cannot be read counts as running: the folder is kept (rule 53).
 fn run_may_be_alive(pid: u32, start_micros: u64) -> bool {
-    start_micros == 0 || paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_micros(start_micros)).may_be_alive()
+    start_micros == 0 || paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_identity_bits(start_micros)).may_be_alive()
 }
 
 /// Removes the throw-away worktrees of runs that were killed (a second Ctrl+C, a crash, a power cut). Only our own: the entries of
@@ -265,7 +266,7 @@ impl Detached {
     /// `git worktree add --detach --lock` of `sha` under `trees`, with the main checkout's `node_modules` linked in (conformance needs it).
     fn new(main: &Path, trees: &Path, sha: &str) -> Result<Detached, CliError> {
         let pid = std::process::id();
-        let start = paddock_proc::ProcessId::of(pid).map_or(0, |p| p.started().as_micros());
+        let start = paddock_proc::ProcessId::of(pid).map_or(0, |p| p.started().identity_bits());
         let path = trees.join(tree_name(pid, start, sha));
         std::fs::create_dir_all(trees).map_err(|e| CliError::failure(format!("{} cannot be created: {e}.", trees.display())))?;
         let p = path.to_string_lossy().to_string();
@@ -527,6 +528,11 @@ fn command_in(
         )),
         row_cap: ROW_CAP,
         state: state.clone(),
+        // The user's own worktree (not the throw-away one of a pushed commit, whose folder would be new every run).
+        test_tmp: crate::kept_folders::test_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
+            notes.push(format!("::warning::{why}: the rows keep the caller's TMPDIR"));
+            None
+        }),
     };
     let queue_stall = queue_stall(&env);
     let history = GitHistory::new(&work, GIT_TIMEOUT);
@@ -1270,7 +1276,7 @@ fn select_rows(planned: Vec<gates::Planned>, only: &[String]) -> Result<Vec<gate
         .iter()
         .map(|w| gates::Planned::Skip {
             id: (*w).clone(),
-            reason: format!("this change plans no `{w}` row: nothing it touches reaches one"),
+            reason: skip::SkipReason::NotHere(skip::NotHere::NoRowPlanned((*w).clone())),
         })
         .collect();
     if !unmatched.is_empty() {
@@ -1301,8 +1307,9 @@ fn dry_run(planned: &[gates::Planned]) -> Report {
                 data.push(json!({"id": g.id, "action": "run", "command": g.rerun(), "heavy": g.heavy}));
             }
             gates::Planned::Skip { id, reason } => {
-                text.push_str(&format!("skip  {id:<34} {reason}\n"));
-                data.push(json!({"id": id, "action": "skip", "reason": reason}));
+                let reason_text = reason.text();
+                text.push_str(&format!("skip  {id:<34} {reason_text}\n"));
+                data.push(json!({"id": id, "action": "skip", "reason": reason_text, "skip_reason": reason.code()}));
             }
             gates::Planned::NotMeasured { id, reason, .. } => {
                 text.push_str(&format!("NOT MEASURED {id:<31} {reason}\n"));
@@ -1332,7 +1339,6 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
     let mut text = format!("{head}\n");
     let (mut ok, mut fail, mut skip, mut unmeasured, mut broken, mut accepted) = (0, 0, 0, 0, 0, 0);
     // An inactive app's rows (gates::inactive_reason) are counted apart from passes and from other skips: they checked nothing.
-    let inactive_label = gates::inactive_label();
     let mut inactive = 0;
     let mut data = Vec::new();
     let mut ended: Vec<String> = Vec::new();
@@ -1347,7 +1353,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
                     None => (format!("ok            {id:<34} {}", both(id, v.secs)), "passed"),
                 }
             }
-            Kind::Skipped if reason.starts_with(&inactive_label) => {
+            Kind::Skipped if v.skip.as_ref().is_some_and(skip::SkipReason::is_inactive_app) => {
                 inactive += 1;
                 (format!("inactive      {id:<34} {reason}"), "inactive")
             }
@@ -1392,6 +1398,9 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         text.push_str(&line);
         text.push('\n');
         let mut row = json!({"id": id, "verdict": kind});
+        if let Some(s) = &v.skip {
+            row["skip_reason"] = json!(s.code());
+        }
         // The cause and the step's log beside the verdict (ER-27): a reader that prints only the verdict (merge sync-member) cannot say
         // why a row failed, which left a failed `gates-register` with no reason on train z.
         if !matches!(v.kind(), Kind::Passed | Kind::Skipped) {

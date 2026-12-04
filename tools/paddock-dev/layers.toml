@@ -59,6 +59,7 @@ modules = [
     "ci_s3_guard",
     "ci_setup_rust",
     "ci_tool",
+    "debrief_test_setup",
     "deny_policy",
     "deps_cache",
     "disk",

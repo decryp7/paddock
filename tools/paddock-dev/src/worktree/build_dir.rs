@@ -30,9 +30,10 @@ pub fn folder_for(dev_targets: &Path, worktree: &Path, workspace: &str) -> PathB
     dev_targets.join(format!("{}-{workspace}", crate::kept_folders::worktree_key(worktree)))
 }
 
-/// `build-dir <workspace>`: makes the folder, gives it the owner record that links it to the current worktree (an existing record is
-/// only touched) and prints its path, nothing else, so `--config build.target-dir="$(./dev worktree build-dir crates)"` works.
-pub fn run(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
+/// The current worktree and its recorded build folder for `workspace`, made in one step (an existing record is only touched): what
+/// `build-dir` prints and what other commands that build for the worktree (`./dev debrief test-setup`) use, so the folder has one
+/// derivation (ER-22).
+pub fn folder(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<(PathBuf, PathBuf), CliError> {
     check_name(workspace)?;
     let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("Cannot read the current folder: {e}.")))?;
     let worktree = worktree_of(repo, &cwd)?;
@@ -43,6 +44,13 @@ pub fn run(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>) -
         .unwrap_or_else(|| "worktree-build".to_string());
     crate::kept_folders::record_owner(&dir, &owner, &worktree)
         .map_err(|e| CliError::failure(e).with_hint("Check the dev-targets folder is writable."))?;
+    Ok((worktree, dir))
+}
+
+/// `build-dir <workspace>`: makes the folder, gives it the owner record that links it to the current worktree (an existing record is
+/// only touched) and prints its path, nothing else, so `--config build.target-dir="$(./dev worktree build-dir crates)"` works.
+pub fn run(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
+    let (worktree, dir) = folder(repo, workspace, env)?;
     Ok(Report::new(
         json!({"path": dir.display().to_string(), "worktree": key(&worktree), "workspace": workspace}),
         dir.display().to_string(),

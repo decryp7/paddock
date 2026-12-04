@@ -9,7 +9,7 @@ use std::time::Duration;
 const SINCE: u64 = 1_000;
 
 fn id(pid: u32, started: u64) -> ProcessId {
-    ProcessId::new(pid, StartTime::from_micros(started))
+    ProcessId::new(pid, StartTime::from_identity_bits(started))
 }
 
 fn row(pid: u32, started: u64) -> Row {
@@ -25,7 +25,7 @@ fn row(pid: u32, started: u64) -> Row {
 }
 
 fn unit() -> Unit {
-    Unit::new(StartTime::from_micros(SINCE), 42)
+    Unit::new(StartTime::from_identity_bits(SINCE), 42)
 }
 
 fn pids(table: &[Row], unit: &Unit) -> Vec<(u32, Why)> {
@@ -223,12 +223,12 @@ mod real_table {
     #[test]
     fn the_real_table_gives_the_marked_child_and_not_the_unmarked_one() {
         // Linux reads a start time from a boot time in whole seconds: one second of slack, as the Reaper takes.
-        let since = StartTime::from_micros(
+        let since = StartTime::from_identity_bits(
             paddock_proc::own::now()
-                .as_micros()
+                .identity_bits()
                 .saturating_sub(1_000_000),
         );
-        let value = format!("{}-{}", std::process::id(), since.as_micros());
+        let value = format!("{}-{}", std::process::id(), since.identity_bits());
         let (mut mine, mut other) = (holder(Some(&value)), holder(None));
         let (mine_id, other_id) = (
             ProcessId::of(mine.id()).expect("identity"),

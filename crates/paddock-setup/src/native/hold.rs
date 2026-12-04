@@ -49,7 +49,7 @@ pub fn hold(identifier: &str, log: &mut dyn Sink) -> Result<(), String> {
     let me = ProcessId::of(std::process::id()).ok_or("this process could not be identified")?;
     let parent = ProcessId::of(ppid).ok_or("the parent process could not be identified")?;
     // A parent that started after this process is a recycled pid, not the installer that started us.
-    if parent.started().as_micros() > me.started().as_micros() {
+    if parent.started() > me.started() {
         return Err("the parent process is not the one that started this program".into());
     }
     // SAFETY: plain open of the parent for waiting.
