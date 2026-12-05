@@ -273,7 +273,8 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
   };
   // A column under a line drawn over the bars belongs to that line (and its halo), not to the bar.
   const overlaid = (x: number) => (layout.overlays ?? []).some((o) => Math.abs((x + 0.5) / dpr - o.x) <= o.half + 0.5 / dpr);
-  const overlaidRow = (y: number) => (layout.overlaysY ?? []).some((o) => Math.abs((y + 0.5) / dpr - o.y) <= o.half + 0.5 / dpr);
+  // A row any part of which a horizontal line (and its halo) covers, with one device pixel more for its antialiased edge.
+  const overlaidRow = (y: number) => (layout.overlaysY ?? []).some((o) => Math.abs((y + 0.5) / dpr - o.y) <= o.half + 1.5 / dpr);
   const row = (y: number, x0: number, x1: number, all = false): Rgb[] => {
     const out: Rgb[] = [];
     for (let x = x0; x <= x1; x += 1) {
@@ -357,7 +358,9 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
     // contrast: the check takes the column at the 20th percentile, so a hatch whose stripes reach the top (40% of the columns) fails,
     // while a marker crossing a few columns does not decide it.
-    if (top.width * dpr >= 1 && top.height * dpr >= 1 && !short(top)) {
+    // A short top segment is judged too: drawn on whole pixels in its own colour, it is the stack's top edge (a stack whose tops were all
+    // short went unjudged, and its control stayed green: Pitwall's tokens per app, review of decision 276).
+    if (top.width * dpr >= 1 && top.height * dpr >= 1) {
       // Rounded top corners are left out: their columns curve away from the top row. A bar narrower than its corners keeps its middle.
       const cut = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       let [c0, c1] = [Math.ceil(g.x0 + cut), Math.floor(g.x1 - cut)];
@@ -368,12 +371,15 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       for (let x = c0; x <= c1; x += 1) {
         if (overlaid(x)) continue;
         let best = 0;
-        for (let y = g.band; y <= lastRow; y += 1) {
+        let read = false;
+        // Where a horizontal line lies across the top (Dyno's 90 on its halo), the first rows below it are the bar's top as seen.
+        for (let y = g.band; y <= g.last && (y <= lastRow || !read); y += 1) {
           if (overlaidRow(y)) continue;
           const c = at(x, y);
           if (c) best = Math.max(best, drawnContrast(c, ground));
+          read = true;
         }
-        cols.push(best);
+        if (read) cols.push(best);
       }
       const m = percentile(cols, EDGE_PERCENTILE);
       // A bar wholly under an overlaid line shows no top of its own: listed with the slivers, counted, not judged.
@@ -381,6 +387,9 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       else if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
     }
     measured += segs.length;
+    // The stack's width: its plain segments' outer width; an edged segment is drawn 1 px in on each side (as wide as a plain fill), so
+    // it is counted at its outer width. The gap rule is pd-chart's, by the bar's width, not by an edged segment's inset.
+    const columnWidth = Math.max(...segs.map((s) => s.width + (s.edge ? 2 : 0)));
     // The joins, bottom to top.
     for (let s = 1; s < segs.length; s += 1) {
       const [lo, up] = [segs[s - 1]!, segs[s]!];
@@ -398,7 +407,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       const fillUp = mid(row(rowUp, x0, x1));
       // The design rule decides, not the border the chart claims: a stack wide enough for the gap must draw it (a chart that set no
       // border fails here), and only a stack too dense for it is judged by its colours.
-      if (gapFits(Math.min(lo.width, up.width), dpr) && gapFitsTall(lo.height, dpr) && gapFitsTall(up.height, dpr)) {
+      if (gapFits(columnWidth, dpr) && gapFitsTall(lo.height, dpr) && gapFitsTall(up.height, dpr)) {
         // The gap: some row of the join is closer to the ground than half the way from either fill.
         const d = (c: Rgb) => Math.abs(luminance(c) - luminance(ground));
         const need = 0.5 * Math.min(d(fillLo), d(fillUp));
@@ -421,6 +430,12 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     }
   }
   if (measured === 0) problems.push(`${layout.name}: no bar was measured (not measured is never a pass)`);
+  // A value whose true height rounds to no pixel is drawn at 0 px (rule NEW-stack-top-true): counted, listed, read from the tooltip.
+  for (const b of layout.bars)
+    if (b.width > 0 && b.height <= 0 && (b.valueHeight ?? 0) > 0) {
+      slivers.push(`${layout.name}: ${label(b)} (${(b.valueHeight ?? 0).toFixed(2)} px, drawn at 0 px: read from the tooltip)`);
+      measured += 1;
+    }
   if (measured !== layout.expected) problems.push(`${layout.name}: ${measured} bars measured, the data holds ${layout.expected}`);
   return { measured, expected: layout.expected, problems, slivers };
 }
