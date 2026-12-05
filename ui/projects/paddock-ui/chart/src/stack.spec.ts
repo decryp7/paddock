@@ -121,6 +121,13 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       { x: 10.5, y: 55.5, width: 15, height: 4 },
     ]);
     expect(c.setShape, 'a bar outside a stack is left alone').not.toHaveBeenCalled();
+    // A short top with rounded corners is drawn square: the arc would cover all of its fill.
+    const round = el();
+    round.shape = { x: 0, y: 0, width: 0, height: 0, r: [2, 2, 0, 0] } as typeof round.shape;
+    const rounded: StackGapChart = { getModel: () => ({ eachSeries: (cb) => cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : true), getData: () => ({ count: () => 1, getItemLayout: () => ({ x: 1, y: 50, width: 6, height: -2 }), getItemGraphicEl: () => round }) }, 0) }) };
+    expect(snapStackBars(rounded, 1)).toBe(1);
+    expect((round.shape as { r?: unknown }).r).toBe(0);
+    expect(snapStackBars(rounded, 1)).toBe(0);
     // A zero value (height 0) is left out of the drawing: its border would draw a line over its neighbour.
     const empty = { ...el(), ignore: false, markRedraw: vi.fn() };
     const one: StackGapChart = { getModel: () => ({ eachSeries: (cb) => cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : true), getData: () => ({ count: () => 1, getItemLayout: () => ({ x: 1, y: 50, width: 4, height: 0 }), getItemGraphicEl: () => empty }) }, 0) }) };
