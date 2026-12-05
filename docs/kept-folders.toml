@@ -122,7 +122,7 @@ lock = "per-file locks and atomic writes; the build-lock files are the locks of 
 owner = "./dev check --pre-push, ./dev ci test-cache"
 cap = "20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); the test-cache store evicts after its age limit (FsStore::evict)"
 eviction = "prune_run_logs, reuse::evict and FsStore::evict at the end of a run"
-sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/pre_push/landing_held.rs", "tools/paddock-dev/src/ci_runs/rule54.rs"]
+sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/pre_push/landing_held.rs", "tools/paddock-dev/src/ci_runs/rule54.rs", "tools/paddock-dev/src/ci_runs/rule54/member.rs"]
 
 [[entry]]
 id = "dev-tool-cache"
