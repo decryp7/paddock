@@ -301,7 +301,8 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       const cut = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       let [c0, c1] = [Math.ceil(g.x0 + cut), Math.floor(g.x1 - cut)];
       if (c1 < c0) c0 = c1 = Math.floor((top.x + top.width / 2) * dpr);
-      const lastRow = Math.max(g.band, Math.min(g.top, g.last));
+      // A rounded top is an arc across a narrow bar: its first row is antialiased in every column, so one more row is read there.
+      const lastRow = Math.max(g.band, Math.min(g.top + ((top.radius ?? 0) > 0 ? 1 : 0), g.last));
       const cols: number[] = [];
       for (let x = c0; x <= c1; x += 1) {
         let best = 0;

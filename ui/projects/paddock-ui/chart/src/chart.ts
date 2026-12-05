@@ -326,7 +326,7 @@ export class PdChart {
         if (this.instance !== instance) return;
         const patch = stackGapPatch(drawn as StackGapChart, window.devicePixelRatio || 1);
         if (patch) instance.setOption(patch);
-        else snapStackBars(drawn as StackGapChart);
+        else snapStackBars(drawn as StackGapChart, window.devicePixelRatio || 1);
       });
     });
     this.instance = instance;
