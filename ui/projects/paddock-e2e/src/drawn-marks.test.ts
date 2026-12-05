@@ -262,6 +262,25 @@ for (const dpr of [1, 2])
     assert.match(narrow(GREY2).join('\n'), /top edge is 2\.\d\d:1/);
   });
 
+for (const dpr of [1, 2])
+  test(`two edged segments 1 px apart show their gap; touching, they fail (ratio ${dpr})`, () => {
+    // Quiet levels edged in a grey: pd-chart leaves 1 px between two edged segments (stackSegmentRects).
+    const pair = (apart: number) => {
+      const fx = chart([{ x: 5, y: 30, w: 10, h: 20, c: [216, 220, 227], stack: 's', series: 1 }, { x: 5, y: 15 - apart, w: 10, h: 15, c: [216, 220, 227], stack: 's', series: 2 }], { dpr });
+      const d = fx.px.data as number[];
+      // Each edged in [137, 142, 152], inside its own rectangle.
+      for (const b of fx.layout.bars) {
+        b.edge = 1;
+        for (let y = b.y * dpr; y < (b.y + b.height) * dpr; y += 1)
+          for (let x = b.x * dpr; x < (b.x + b.width) * dpr; x += 1)
+            if (y < (b.y + 1) * dpr || y >= (b.y + b.height - 1) * dpr || x < (b.x + 1) * dpr || x >= (b.x + b.width - 1) * dpr) [d[(y * fx.px.width + x) * 4], d[(y * fx.px.width + x) * 4 + 1], d[(y * fx.px.width + x) * 4 + 2]] = [137, 142, 152];
+      }
+      return check(fx).problems.filter((p) => /join/.test(p));
+    };
+    assert.deepEqual(pair(1), []);
+    assert.match(pair(0).join('\n'), /touch with no gap drawn/);
+  });
+
 test('a count that differs from the data, or nothing measured, fails', () => {
   assert.match(check(chart([{ x: 5, y: 10, w: 8, h: 29, c: GOOD }], { expected: 2 })).problems.join('\n'), /1 bars measured, the data holds 2/);
   assert.match(check(chart([], { expected: 0 })).problems.join('\n'), /no bar was measured/);
