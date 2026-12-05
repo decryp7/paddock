@@ -386,6 +386,11 @@ for (const dpr of [1, 2]) {
     };
     assert.deepEqual(lined(GOOD).problems, []);
     assert.match(lined(PALE).problems.join('\n'), /top edge is 1\./);
+    // The line 3 px under the top: the band above is ground, the first rows of the bar are covered; read below the line.
+    const under = chart([{ x: 5, y: 20, w: 10, h: 30, c: GOOD }], { dpr });
+    for (let y = 20 * dpr; y < 26 * dpr; y += 1) for (let x = 0; Math.abs((y + 0.5) / dpr - 23) <= 2 && x < 80 * dpr; x += 1) under.px.data.splice((y * 80 * dpr + x) * 4, 3, ...WHITE);
+    under.layout.overlaysY = [{ y: 23, half: 1.5 }];
+    assert.deepEqual(check(under).problems, []);
   });
 
   test(`two stacks that touch fail; 1 px apart they pass (ratio ${dpr})`, () => {

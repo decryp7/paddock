@@ -377,7 +377,8 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
           if (overlaidRow(y)) continue;
           const c = at(x, y);
           if (c) best = Math.max(best, drawnContrast(c, ground));
-          read = true;
+          // Read once a row inside the bar is seen: rows of the band above it alone are the ground.
+          if (y >= g.top) read = true;
         }
         if (read) cols.push(best);
       }
