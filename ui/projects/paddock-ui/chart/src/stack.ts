@@ -241,11 +241,18 @@ export function maxBucketsForWidth(plotPx: number, barShare = 0.8): number {
 }
 
 /**
- * An item style with a pattern (an ECharts `decal`) and the edge rule NEW-pattern-has-edge: a 1 px border in the mark's own colour, so
+ * An item style with a pattern (an ECharts `decal`) and the edge rule NEW-pattern-has-edge: a border in the mark's own colour, so
  * the pattern's surface-coloured stripes or dots never break its silhouette (Failed's hatch drew its top edge at 1.1 to 2.8:1 without
  * it, Debrief's flame Other at 1.10:1). A style without a decal, or with its own border already, is returned as it is. Pure.
  */
 export function withPatternEdge<T extends { color?: unknown; decal?: unknown; borderColor?: unknown; borderWidth?: unknown }>(style: T): T {
   if (!style.decal || style.borderColor !== undefined || typeof style.color !== 'string') return style;
-  return { ...style, borderColor: style.color, borderWidth: 1 };
+  return { ...style, borderColor: style.color, borderWidth: PATTERN_EDGE_PX };
 }
+
+/**
+ * The width of a pattern's edge, in CSS pixels: 2, so one whole row of it lies outside the pattern. ECharts insets a bar's shape by half
+ * its border and draws the decal over the shape, so a 1 px edge shared its row with the stripes at a device pixel ratio of 1 (Debrief's
+ * Other tops at 1.7 to 2.9:1).
+ */
+export const PATTERN_EDGE_PX = 2;

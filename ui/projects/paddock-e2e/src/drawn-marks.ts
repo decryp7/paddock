@@ -409,6 +409,8 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
       const grid = s.getReferringComponents('xAxis', { useDefault: true }).models[0]?.get('gridIndex') ?? 0;
       const valueDim = data.mapDimension('y');
       const stack = s.get('stack') ?? null;
+      // ECharts clips a bar to its grid's plot: a bar at either end of a time axis is drawn in part, or not at all.
+      const area = s.coordinateSystem?.getArea?.() as { x: number; y: number; width: number; height: number } | undefined;
       for (let k = 0; k < data.count(); k += 1) {
         const v = Number(data.get(valueDim, k));
         if (Number.isFinite(v) && v > 0) expected += 1;
@@ -424,7 +426,13 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         const sh = data.getItemGraphicEl(k)?.shape;
         const drawn = sh && [sh.x, sh.y, sh.width, sh.height].every(Number.isFinite) ? { x: sh.x - stroke / 2, y: sh.y - stroke / 2, width: sh.width + stroke, height: sh.height + stroke } : l;
         const [y, height] = drawn.height < 0 ? [drawn.y + drawn.height, -drawn.height] : [drawn.y, drawn.height];
-        const [x, width] = drawn.width < 0 ? [drawn.x + drawn.width, -drawn.width] : [drawn.x, drawn.width];
+        const [x0, w0] = drawn.width < 0 ? [drawn.x + drawn.width, -drawn.width] : [drawn.x, drawn.width];
+        const [x, right] = area ? [Math.max(x0, area.x), Math.min(x0 + w0, area.x + area.width)] : [x0, x0 + w0];
+        const width = right - x;
+        if (width <= 0) {
+          if (Number.isFinite(v) && v > 0) expected -= 1; // outside the plot: not drawn, so not a bar to measure
+          continue;
+        }
         const corners = data.getItemModel(k).get(['itemStyle', 'borderRadius']);
         const radius = Array.isArray(corners) ? Math.max(Number(corners[0]) || 0, Number(corners[1]) || 0) : Number(corners) || 0;
         bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge, radius, valueHeight });
