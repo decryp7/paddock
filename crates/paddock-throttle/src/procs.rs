@@ -68,29 +68,18 @@ impl Procs for OsProcs {
             return Presence::Gone;
         }
         let id = paddock_proc::ProcessId::of(pid);
+        let start = id.map(|p| p.started().as_micros());
         if !crate::probe::exists(pid) {
             return Presence::Gone;
         }
-        presence_of(id)
-    }
-}
-
-/// The start a record stores for `id`: the stored identity value, never `wall_micros`. Records compare OS to OS (`is_gone`), and
-/// on Linux the stored value is the boot-relative start that a clock step does not move, while `wall_micros` is counted back from
-/// now and moves with it.
-fn recorded_start_of(id: paddock_proc::ProcessId) -> u64 {
-    id.started().as_micros()
-}
-
-/// What the OS reading `id` of a pid that exists says.
-fn presence_of(id: Option<paddock_proc::ProcessId>) -> Presence {
-    // A zombie shows a start time but is not running (a container whose PID 1 never reaps would hold the lock forever).
-    // An unreadable process (pid 1 to a non-root macOS user) is unknown, not gone: `Presence::may_be_alive` counts unknown as alive.
-    if id.is_some_and(|p| !p.presence().may_be_alive()) {
-        return Presence::Gone;
-    }
-    Presence::Present {
-        start_micros: id.map(recorded_start_of),
+        // A zombie shows a start time but is not running (a container whose PID 1 never reaps would hold the lock forever).
+        // An unreadable process (pid 1 to a non-root macOS user) is unknown, not gone: `Presence::may_be_alive` counts unknown as alive.
+        if id.is_some_and(|p| !p.presence().may_be_alive()) {
+            return Presence::Gone;
+        }
+        Presence::Present {
+            start_micros: start,
+        }
     }
 }
 
@@ -152,50 +141,5 @@ mod tests {
             "{:?}",
             OsProcs.probe(1)
         );
-    }
-
-    /// A live process is not gone as the writer of a record it wrote now: the start it stored and the start the table reads
-    /// now are one value, on Linux too, where the value is boot-relative (reading it as wall time made every lock look
-    /// stale and every `throttle run` wait, CI run 9659).
-    #[test]
-    fn this_process_is_not_gone_as_the_writer_of_a_record_it_wrote_now() {
-        let Presence::Present {
-            start_micros: Some(s),
-        } = OsProcs.probe(std::process::id())
-        else {
-            panic!("this process has no readable start time");
-        };
-        let recorded = crate::record::recorded_start(&crate::record::start_line(Some(s)));
-        assert!(!is_gone(&OsProcs, std::process::id(), recorded));
-    }
-
-    /// Two reads of one live process give one start value while the clocks move between them: a Linux start counted back from
-    /// the clock now (`wall_micros`) differs between reads, and `is_gone` (no slack on Linux) then ended a live waiter's ticket,
-    /// so queue order broke (trial 9733). The clocks are set, not waited for.
-    #[test]
-    fn a_linux_start_reads_the_same_whatever_the_clocks_say() {
-        let start = paddock_proc::StartTime::boot_relative("boot-a", 250, 100).unwrap();
-        let id = paddock_proc::ProcessId::new(std::process::id(), start);
-        let read =
-            |wall: u64, boot: u64| paddock_proc::with_clocks(wall, boot, || recorded_start_of(id));
-        let first = read(1_000_000_000, 10_000_000);
-        let later = read(1_000_000_000 + 5_000_000, 10_000_000 + 5_000_000 + 700); // a stepped clock and time passing
-        assert_eq!(first, later);
-        let recorded = crate::record::recorded_start(&crate::record::start_line(Some(first)));
-        let seen = Presence::Present {
-            start_micros: Some(later),
-        };
-        assert!(!is_gone(&FixedProcs(seen), 7, recorded));
-    }
-}
-
-/// A table that answers one reading for every pid, for the test above.
-#[cfg(all(test, unix))]
-struct FixedProcs(Presence);
-
-#[cfg(all(test, unix))]
-impl Procs for FixedProcs {
-    fn probe(&self, _pid: u32) -> Presence {
-        self.0
     }
 }

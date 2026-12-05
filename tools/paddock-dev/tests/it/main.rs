@@ -1,5 +1,6 @@
 //! paddock-dev's integration tests, one binary (C37): the command line, the planner against its recorded answers, the
 //! `inputs.txt` list, the slot commands with the real binary, the CI kit's job-isolation.sh over it and the `./dev` wrapper.
+mod append_merge;
 mod benchmarks_merge;
 mod build_cost;
 mod build_env;
@@ -71,6 +72,7 @@ mod sparse;
 mod state_folders;
 mod test_features;
 mod tree;
+mod wait_worktree;
 mod worktree;
 mod wrapper;
 mod wrapper_download;

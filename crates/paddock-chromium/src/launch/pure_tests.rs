@@ -284,8 +284,9 @@ fn profiles_are_unique_and_leftovers_of_dead_processes_are_swept() {
         // By identity: pid 3 runs, but the one that started at 7 µs is gone (its pid was handed on).
         "chromium-3-s7-1-1",
         "chromium-3-s9-1-1",
-        // This process's own (the same start time), and an earlier process that had this pid.
+        // This process's own (the same start time, and one read a little apart), and an earlier process that had this pid.
         &format!("chromium-{me}-s500-1-1"),
+        &format!("chromium-{me}-s501-1-1"),
         &format!("chromium-{me}-s10000500-1-1"),
         "chromium-x-1",
         "other",
@@ -316,6 +317,7 @@ fn profiles_are_unique_and_leftovers_of_dead_processes_are_swept() {
         "chromium-x-1",
         &format!("chromium-{me}-1-1"),
         &format!("chromium-{me}-s500-1-1"),
+        &format!("chromium-{me}-s501-1-1"),
     ] {
         assert!(left.contains(kept), "{kept} was removed");
     }
@@ -356,11 +358,11 @@ fn the_cap_is_checked_once_more_when_the_browser_connects() {
     assert!(over_cap_at_start(&o, Some(11)).is_none(), "no cap");
 }
 
-/// A live owner's profile is kept; one named with a start time ten seconds off is another process's (its pid handed on).
-/// (Linux used to read start times about a second apart from a per-process boot time; the raw boot tick has no such slack.)
+/// Review P1: on Linux two processes can read the same start time about a second apart (each reads the boot time once,
+/// in whole seconds), so a live owner whose start time this process reads a little differently must keep its profile.
 #[cfg(unix)]
 #[test]
-fn a_live_owner_keeps_its_profile_and_a_handed_on_pid_does_not() {
+fn a_live_owner_whose_start_time_reads_a_little_apart_keeps_its_profile() {
     let base = tempfile::tempdir().unwrap();
     let mut other = paddock_proc::command("/bin/sleep")
         .arg("30")
@@ -368,7 +370,7 @@ fn a_live_owner_keeps_its_profile_and_a_handed_on_pid_does_not() {
         .unwrap();
     let id = ProcessId::of(other.id()).unwrap();
     let at = |d: i64| id.started().as_micros().saturating_add_signed(d);
-    let near = format!("chromium-{}-s{}-1-1", id.pid(), at(0));
+    let near = format!("chromium-{}-s{}-1-1", id.pid(), at(500));
     let far = format!("chromium-{}-s{}-1-1", id.pid(), at(10_000_000));
     for name in [&near, &far] {
         std::fs::create_dir_all(base.path().join(name)).unwrap();
