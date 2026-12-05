@@ -289,7 +289,9 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   bar's rectangle from ECharts' layout (`getItemLayout` through the instance on `.pd-surface`, per series and grid, times the device pixel
   ratio) and samples the pixels it names: each bar's top edge reaches 3:1 (4.5:1 in a high contrast theme) against what it is drawn on in
   at least 80% of its columns (a hatch reaching the top fails), and
-  each join shows the gap. Every bar is judged alone and counted against the data; a chart with none measured fails. It runs at device
+  each join shows the gap. Every bar is judged alone and counted against the data; a chart with none measured fails. A bar is
+  clipped to its plot as ECharts draws it, and the columns under a line drawn over the bars (a marker and its halo) belong to that
+  line; a bar wholly under one is listed with the slivers. It runs at device
   pixel ratios 1 and 2, and each app keeps a control that must fail (a stack with no gap, a 1.25:1 bar and a 2:1 bar through its own
   token table).
 - **Grids**: the theme sets no layout. A one-grid chart may use `containLabel: true`. A chart with **several grids** states
