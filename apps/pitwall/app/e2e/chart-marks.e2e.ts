@@ -43,10 +43,12 @@ for (const dpr of [1, 2]) {
     // The controls must stay red (rule NEW-drawn-check-uses-layout). Pitwall's chart colours are a compiled TypeScript token table
     // (theme-tokens.ts) with no way in at run time, so the controls paint the live charts (repaintBars).
     // Every control, light and dark (decision 277: the colour controls dark at ratio 2 too), each chart red for its own cue.
+    // One test per route: both routes in one test ran past the 30 s limit at a ratio of 2 under load (the pixel reads double).
     for (const scheme of ['light', 'dark'] as const)
-    for (const control of DRAWN_CONTROLS) {
-      test(`control (${scheme}): ${control} turns every measured chart red`, async ({ page }) => {
-        for (const { route, charts } of ROUTES) {
+    for (const control of DRAWN_CONTROLS)
+    for (const { route, charts } of ROUTES) {
+      test(`control (${scheme}): ${control} turns every measured chart on ${route} red`, async ({ page }) => {
+        {
           await open(page, route, scheme);
           const r = await controlProblems(page, 'pd-chart', control);
           // Every named chart measured first: a control that measured nothing would pass (review 2026-12-05).
