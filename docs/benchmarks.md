@@ -84,6 +84,63 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-05, ADR 0121's tier rule applied to the crates' tests (fix/crates-nextest-tiers, user decision 274)
+
+- **Rule (ADR 0121 D4.1):** a test's stop is at least its own time times the worst measured contention, 15
+  (`test_cost::CONTENTION`), rounded up to Bazel's tiers: short 60 s, moderate 300 s, long 900 s, eternal 3600 s. paddock-dev takes a
+  test's own time from a full ci-profile run as an upper bound; here it is the test's median over the crate jobs below (each a full
+  ci-profile run at the fleet's 5 Windows, 3 macOS or 5 Linux test threads), the same kind of upper bound per OS.
+- **Source:** the crate jobs of ci.yml and nightly.yml runs 9323 to 9796 (the 16-thread Windows runs 9529, 9530, 9532 and 9533 left out),
+  read through the Gitea API on 2026-12-05; `./dev ci test-cost --workspace crates --run 9796` reads the same lines (15284 crates tests in
+  25 logs, 18 findings against the current stops).
+- **What the rule gives per workspace:** tests with a median over 4 s (times 15 is over 60 s): 95 on Windows (66 of them in
+  paddock-testkit's `it` binary), 12 on macOS and 12 on Linux. The longest medians: Windows 16.2 s (`model::the_crash_model_linux_...`),
+  macOS 13.0 s and Linux 13.1 s (paddock-ipc `endings_preconditions::a_busy_client_that_writes_after_the_gate_misses...`). So on every OS
+  the unclassed tier, as ADR 0121 sets it for paddock-dev (the longest unclassed test x 15), is moderate, 300 s.
+- **The 32 Windows tests that went over 30 s** (worst = the longest single reading; `stopped` = nextest's 60 s stop):
+
+| test | Windows median (n) | Windows worst (run) | macOS median | Linux median | Windows median x 15 | tier |
+|---|---:|---:|---:|---:|---:|---|
+| `paddock-service::it` `model_linux::every_sequence_of_the_linux_alphabet_keeps_the_invariants` | 8.42 (100) | 60.1 (9796, stopped) | 0.60 | 0.26 | 126 | moderate 300 |
+| `paddock-testkit::it` `process::a_builder_childs_git_has_no_background_maintenance_and_a_test_identity` | 7.27 (84) | 60.0 (9796, stopped) | 0.04 | 0.01 | 109 | moderate 300 |
+| `paddock-testkit::it` `process::a_child_sees_only_listed_names_whatever_the_machine_has` | 6.97 (84) | 60.1 (9796, stopped) | 0.01 | 0.00 | 105 | moderate 300 |
+| `paddock-testkit::it` `process::a_child_that_asks_the_os_for_its_config_folder_gets_one_inside_the_private_folder` | 6.83 (83) | 57.0 (9796) | 0.02 | 0.00 | 102 | moderate 300 |
+| `paddock-testkit::it` `stand_in::installing_again_replaces_the_script_and_empties_the_record` | 6.75 (83) | 39.3 (9727) | 0.06 | 0.02 | 101 | moderate 300 |
+| `paddock-testkit::it` `stand_in::burn_and_repeat_end_at_the_cap_and_say_so` | 6.64 (83) | 30.1 (9678) | 0.68 | 0.61 | 100 | moderate 300 |
+| `paddock-testkit::it` `process::a_build_child_gets_the_runs_target_folder_and_build_variables_but_a_plain_one_does_not` | 6.63 (84) | 60.0 (9796, stopped) | 0.01 | 0.00 | 99 | moderate 300 |
+| `paddock-testkit` `process::tests::the_hostile_probe_sees_a_repository_when_git_dir_does_reach_git` | 6.45 (83) | 43.0 (9796) | 0.05 | 0.02 | 97 | moderate 300 |
+| `paddock-testkit::it` `stand_in::git_like_answers_the_common_calls_and_a_test_can_override_one` | 6.35 (83) | 41.3 (9727) | 0.05 | 0.01 | 95 | moderate 300 |
+| `paddock-git::it` `reader::a_blob_a_partial_clone_omitted_is_read_through_git` | 6.32 (98) | 31.7 (9371) | 0.33 | 0.16 | 95 | moderate 300 |
+| `paddock-testkit::it` `stand_in::files_are_the_program_and_its_script_to_pack_or_serve_and_they_run_where_they_are_put` | 6.04 (83) | 39.8 (9727) | 0.04 | 0.01 | 91 | moderate 300 |
+| `paddock-testkit` `stand_in::tests::a_prebuilt_binary_of_these_sources_is_accepted_and_another_program_is_refused` | 5.99 (83) | 45.2 (9796) | 0.02 | 0.01 | 90 | moderate 300 |
+| `paddock-testkit` `process::tests::a_hostile_git_environment_never_reaches_a_command_so_a_second_repository_stays_unchanged` | 5.79 (83) | 42.2 (9796) | 0.05 | 0.03 | 87 | moderate 300 |
+| `paddock-git::it` `reader::an_object_over_the_cap_is_an_error_in_process_and_through_git` | 5.76 (98) | 34.4 (9371) | 0.24 | 0.05 | 86 | moderate 300 |
+| `paddock-testkit` `git_fixture::tests::every_repository_of_a_template_has_autocrlf_off_and_eol_lf` | 5.58 (83) | 41.8 (9796) | 0.08 | 0.02 | 84 | moderate 300 |
+| `paddock-testkit` `process::tests::every_command_names_this_test_process_as_the_lifeline` | 5.40 (83) | 37.5 (9796) | 0.01 | 0.00 | 81 | moderate 300 |
+| `paddock-testkit::it` `stand_in::a_single_file_program_written_to_a_path_runs_and_replaces_one_that_is_there` | 5.22 (83) | 31.2 (9688) | 0.06 | 0.02 | 78 | moderate 300 |
+| `paddock-testkit::it` `stand_in::exec_runs_another_program_with_the_call_arguments_and_its_exit_code` | 5.20 (83) | 35.7 (9727) | 0.06 | 0.01 | 78 | moderate 300 |
+| `paddock-throttle::it` `slots::the_queue_model_on_the_real_folder_reaches_every_operation_the_full_sweep_reaches` | 5.15 (94) | 47.0 (9373) | 1.28 | 1.39 | 77 | moderate 300 |
+| `paddock-secrets` `file::tests::read_owner_only_never_panics_on_hostile_content` | 5.11 (213) | 56.3 (9332) | 5.15 | 4.05 | 77 | moderate 300 |
+| `paddock-testkit::it` `stand_in::exec_of_the_call_arguments_and_exec_after_a_separator` | 5.05 (83) | 30.3 (9727) | 0.10 | 0.01 | 76 | moderate 300 |
+| `paddock-testkit::it` `process::a_childs_git_stops_at_the_temp_root_and_still_finds_a_repository_below_it` | 4.62 (83) | 34.4 (9329) | 0.04 | 0.01 | 69 | moderate 300 |
+| `paddock-throttle::it` `slots::the_queue_model_has_no_wait_cycle_and_never_exceeds_the_maximum` | 3.26 (109) | 181.2 (9331, stopped) | 1.18 | 1.32 | 49 | short 60 |
+| `paddock-bench::it` `cli::check_exits_0_within_budget_and_5_over_it` | 1.38 (83) | 30.3 (9371) | 0.26 | 0.01 | 21 | short 60 |
+| `paddock-bench::it` `cli::a_missing_measurement_or_nothing_compared_is_exit_6_never_0` | 1.37 (83) | 30.1 (9371) | 0.33 | 0.01 | 21 | short 60 |
+| `paddock-testkit` `stand_in::tests::a_stale_or_missing_binary_named_by_the_variable_is_refused_before_any_test_runs_it` | 0.69 (83) | 47.0 (9796) | 0.02 | 0.01 | 10 | short 60 |
+| `paddock-secrets` `file::tests::two_threads_setting_one_name_never_leave_a_half_written_file` | 0.64 (213) | 35.2 (9332) | 0.80 | 0.47 | 10 | short 60 |
+| `paddock-testkit::it` `env::the_kits_folders_use_the_captured_temp_folder_not_a_changed_tmpdir` | 0.51 (84) | 60.0 (9796, stopped) | 0.01 | 0.00 | 8 | short 60 |
+| `paddock-throttle::it` `admission::the_history_is_bounded_oldest_first_and_a_row_cannot_push_the_others_out` | 0.30 (106) | 60.2 (9373, stopped) | 0.16 | 0.13 | 4 | short 60 |
+| `paddock-throttle::it` `priority::a_queue_that_makes_no_progress_ends_stalled_and_names_the_holder` | 0.25 (106) | 60.1 (9373, stopped) | 0.07 | 0.08 | 4 | short 60 |
+| `paddock-throttle::it` `priority::a_waiter_behind_a_holder_past_its_cap_stalls_after_the_limit` | 0.15 (104) | 53.2 (9373) | 0.04 | 0.04 | 2 | short 60 |
+| `paddock-ipc::it` `basics::a_first_frame_that_is_not_a_hello_or_of_another_frame_version_is_refused` | 0.07 (106) | 60.0 (9601, stopped) | 0.04 | 0.03 | 1 | short 60 |
+
+- **Reading:** 22 of the 32 have a median that needs the moderate tier; the other 10 have medians of 0.07 to 3.3 s (short by the rule)
+  and reached 30 to 181 s in single runs: 9373 (three throttle tests stopped at 60 s), 9601 (paddock-ipc 0.07 s median stopped at 60 s),
+  9331 (the throttle queue model 181 s), 9796 (the saturated host). Their worst is 15 to 850 times their median, past the contention ADR
+  0121 measured, so they are hang suspects to read per run (ER-28), not tier cases.
+- **Not measured:** a quiet run of each test per OS (the medians include the CI hosts' usual load); CPU time per test (paddock-dev's
+  `./dev test-guard` does not wrap the crates' tests).
+
 ### 2026-12-05, paddock-testkit and the Linux service model on Windows (fix/crates-windows-test-cost-class)
 
 - **Why measured:** CI trial 9796 (job 60915, `crate (windows-latest)`) failed on the 60 s stop of the crates' ci profile:
