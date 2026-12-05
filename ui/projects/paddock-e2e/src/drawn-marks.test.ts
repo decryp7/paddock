@@ -180,7 +180,7 @@ test('greyAt: the control colours sit at the ratio asked, on light and dark grou
 });
 
 for (const dpr of [1, 2])
-  test(`a hatched bar: stripes in the surface colour break its top edge, its own edge makes it whole (ratio ${dpr})`, () => {
+  test(`rule NEW-pattern-has-edge: a decal without an edge in its own colour goes red, with the edge it is whole (ratio ${dpr})`, () => {
     const hatched = (edge: boolean) => {
       const fx = chart([{ x: 5, y: 10, w: 20, h: 30, c: RED }], { dpr });
       const d = fx.px.data as number[];
