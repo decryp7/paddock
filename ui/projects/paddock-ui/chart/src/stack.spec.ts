@@ -92,6 +92,9 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     // The top segment squeezed under its minimum makes the bar grow, by no more than that minimum.
     const grown = stackSegmentRects([{ x: 0, y: 50, width: 8, height: -0.2, lineWidth: 1 }, { x: 0, y: 49.8, width: 8, height: -1, lineWidth: 1 }], 1);
     expect(grown.map((r) => [r.y, r.height])).toEqual([[45, 5], [40, 5]]);
+    // Two edged segments (Failed on Cancelled) get a 1 px gap between them; an edged one on a gapped one needs none.
+    const edged = stackSegmentRects([{ x: 0, y: 100, width: 8, height: -20, lineWidth: 1, edged: true }, { x: 0, y: 80, width: 8, height: -20, lineWidth: 1, edged: true }, { x: 0, y: 60, width: 8, height: -20, lineWidth: 1 }], 1);
+    expect(edged.map((r) => [r.y, r.height])).toEqual([[80, 20], [60, 19], [40, 20]]);
   });
 
   it('snapStackBars sets each segment to its rectangle less its border, once', () => {
@@ -108,7 +111,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       getModel: () => ({
         eachSeries: (cb) =>
           [0, 1, 2].forEach((i) =>
-            cb({ subType: 'bar', get: (p) => (p === 'stack' ? (i < 2 ? 's' : undefined) : undefined), getData: () => ({ count: () => 1, getItemLayout: () => layouts[i]!, getItemGraphicEl: () => els[i]! }) }, i),
+            cb({ subType: 'bar', get: (p) => (p === 'stack' ? (i < 2 ? 's' : undefined) : p === 'pdStackGap'), getData: () => ({ count: () => 1, getItemLayout: () => layouts[i]!, getItemGraphicEl: () => els[i]! }) }, i),
           ),
       }),
     };
