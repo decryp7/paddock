@@ -309,7 +309,7 @@ impl Stepper {
         let (Some(p), Some(at)) = (process, self.registered_at) else {
             return true;
         };
-        if p.started() < at {
+        if p.started().wall_micros() < at.as_micros() {
             self.seen = None;
             return false;
         }

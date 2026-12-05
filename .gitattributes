@@ -54,3 +54,9 @@ conformance/ci/*.txt text eol=lf
 # same `lessons` driver and not git's plain `merge=union`: the built-in union glues the second heading to the first section (tests/it/benchmarks_merge.rs).
 /docs/lessons.md merge=lessons
 /docs/benchmarks.md merge=lessons
+
+# CHANGELOG.md takes the strict append driver (`merge=append`, `./dev merge append-driver %O %A %B %P`, user decision 258, 2026-12-04): two branches that
+# each add an entry at the same place keep both, ours then theirs. Unlike the union above, any other overlap (the same entry edited, a heading changed,
+# an entry deleted beside an append) stays a conflict, because the changelog's entries are corrected in place while a release is prepared. The rules
+# per file are one table (tools/paddock-dev/src/append_driver.rs); `./dev hooks install` sets `merge.append.driver`, shared by every worktree of the clone.
+/CHANGELOG.md merge=append

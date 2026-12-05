@@ -267,6 +267,11 @@ fn shim_state(root: &Path) -> &'static str {
 /// to the folder git runs the merge in, which is a worktree's top folder, where the tracked `./dev` wrapper is.
 pub const LESSONS_DRIVER: (&str, &str) = ("merge.lessons.driver", "./dev merge lessons-driver %O %A %B");
 
+/// The strict append driver of `CHANGELOG.md` (`merge=append`; user decision 258): its configuration key and value, relative as
+/// [`LESSONS_DRIVER`] is. `%P` is the path, which picks the file's rule. A linked worktree shares the clone's `--local` configuration,
+/// so this one setting reaches every worktree and train worktree.
+pub const APPEND_DRIVER: (&str, &str) = ("merge.append.driver", "./dev merge append-driver %O %A %B %P");
+
 /// Copies `exe` to the common git folder and writes the stamp beside it, and sets the one git configuration the repository needs,
 /// the merge driver of the lessons file ([`LESSONS_DRIVER`]; a union merge dropped a blank line four times, so a clone without the
 /// driver falls back to git's plain merge, which conflicts, never to a silent drop). Not written: a file of the checkout (the shim is
@@ -313,8 +318,10 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
     text.push('\n');
     place_bytes(text.as_bytes(), &stamp_path, false).map_err(|e| fail(&format!("{} could not be written", stamp_path.display()), e))?;
 
-    exec.run("git", &["config", "--local", LESSONS_DRIVER.0, LESSONS_DRIVER.1], root, None)
-        .map_err(|e| e.with_hint("Run ./dev hooks install inside a git repository whose configuration is writable."))?;
+    for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER] {
+        exec.run("git", &["config", "--local", key, value], root, None)
+            .map_err(|e| e.with_hint("Run ./dev hooks install inside a git repository whose configuration is writable."))?;
+    }
 
     let hooks = hooks_dir(exec, root)?;
     std::fs::create_dir_all(&hooks).map_err(|e| fail(&format!("{} could not be made", hooks.display()), e))?;
@@ -553,14 +560,16 @@ mod tests {
                 .is_err()
         );
         assert_eq!(git(&f, &["status", "--porcelain", "--untracked-files=all"]), tracked_before);
-        // The lessons file's merge driver is the one git setting written.
-        assert_eq!(
-            f.exec
-                .run("git", &["config", "--local", "--get", LESSONS_DRIVER.0], &f.root, None)
-                .unwrap()
-                .trim(),
-            LESSONS_DRIVER.1
-        );
+        // The merge drivers (lessons and append) are the git settings written.
+        for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER] {
+            assert_eq!(
+                f.exec
+                    .run("git", &["config", "--local", "--get", key], &f.root, None)
+                    .unwrap()
+                    .trim(),
+                value
+            );
+        }
         assert!(!report.text.contains("hooksPath") && report.data.get("hooks_path_set").is_none());
         assert_eq!(
             std::fs::read_dir(&f.exec.home).unwrap().count(),

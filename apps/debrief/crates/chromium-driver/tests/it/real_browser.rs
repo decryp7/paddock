@@ -1,4 +1,4 @@
-//! Launches a real Chromium-based browser when one is installed (skipped otherwise) against a local server that
+//! Launches a real Chromium-based browser when one is installed (not measured otherwise) against a local server that
 //! serves a page rendered by script.
 //!
 //! The waits are ADR 0071's: every answer and page load while the browser is there ([`Answers::Judged`] from the kit), the
@@ -12,12 +12,19 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
 
-/// The pinned test browser, or `None` (the test then skips). With `DEBRIEF_REQUIRE_TEST_BROWSER` set (CI) a missing
+/// Why a test that found no pinned browser could not measure, and what to do (`paddock_testkit::not_measured!`: the gate reports the run
+/// `not measured`, never passed; nextest has no such state, so a bare early return counted as a pass).
+const NO_BROWSER: &str = "no pinned test browser was found (installed browsers are never launched by tests)";
+const NO_BROWSER_NEXT: &str = "set CHROMIUM_TEST_PATH to a pinned test Chromium (conformance/ci/install-test-browser.mjs)";
+
+/// The pinned test browser, or `None` (the test then records itself not measured and returns). With `DEBRIEF_REQUIRE_TEST_BROWSER` set (CI) a missing
 /// browser fails the test instead: a silent skip would hide a broken browser install (Paddock rule T02).
 fn browser_or_skip() -> Option<chromium_driver::BrowserExe> {
     let found = find();
     if found.is_none() && std::env::var_os("DEBRIEF_REQUIRE_TEST_BROWSER").is_some_and(|v| !v.is_empty() && v != "0") {
-        panic!("DEBRIEF_REQUIRE_TEST_BROWSER is set but no pinned test browser was found: install the pin with conformance/ci/install-test-browser.mjs --rust-source app/src-tauri/src/browser/runtime.rs and set CHROMIUM_TEST_PATH");
+        panic!(
+            "DEBRIEF_REQUIRE_TEST_BROWSER is set but no pinned test browser was found: install the pin with conformance/ci/install-test-browser.mjs --rust-source app/src-tauri/src/browser/runtime.rs and set CHROMIUM_TEST_PATH"
+        );
     }
     // The OS holds the first run of a browser bundle on macOS with no CPU and no output (ADR 0071): paid here, once per
     // process and file, before the launch's own judge looks. Not on Windows, where `--version` starts the browser.
@@ -69,8 +76,7 @@ fn serve() -> u16 {
 #[test]
 fn renders_a_scripted_page_and_leaves_nothing_behind() {
     let Some(exe) = browser_or_skip() else {
-        eprintln!("skipped: set CHROMIUM_TEST_PATH to a pinned test Chromium (installed browsers are never launched by tests)");
-        return;
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
     };
     let port = serve();
     let base = tempfile::tempdir().unwrap();
@@ -127,7 +133,9 @@ fn renders_a_scripted_page_and_leaves_nothing_behind() {
 
 #[test]
 fn dropping_the_browser_ends_the_process() {
-    let Some(exe) = browser_or_skip() else { return };
+    let Some(exe) = browser_or_skip() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let base = tempfile::tempdir().unwrap();
     let b = Chromium::launch(&exe, &test_options(base.path())).expect("launch");
     let browser = identity(&b);

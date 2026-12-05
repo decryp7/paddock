@@ -171,6 +171,9 @@ pub struct Reached {
     pub nodes: BTreeMap<String, NodeReach>,
     /// Changed files that nothing builds (owner `none`).
     pub not_built: Vec<String>,
+    /// Changed traced scripts whose two revisions differ only in comments and blank lines: the caller took them out of the change
+    /// before this reach (`--explain` names each as `comment-only change: <path>`).
+    pub comment_only: Vec<String>,
     /// Changed files no input, project folder or owner rule claims, and non-prose files under a doc owner that no input names
     /// (ADR 0117 §2, review round 2 P1-A/P1-B). The plan fails closed on them: [`Reached::everything`] is set and every project is
     /// reached in full, and the owner check names each file.

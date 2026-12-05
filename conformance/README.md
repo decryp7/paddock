@@ -73,6 +73,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C184 | a composite action reads only the expression contexts an action gets (no vars, secrets or needs) | root | report-only | all | born in Rust |
 | C186 | code, workflows and checks name no development machine (ER-62); the project's server only where listed | root | report-only | all | born in Rust |
 | C187 | a function does not delete state beside a bare-pid judgement that is not `Gone`, nor make a lock file with create_new(true) (rule 105) | root | report-only | all | born in Rust |
+| C188 | a test that prints NOT MEASURED goes through paddock_testkit::not_measured, so its gate never counts it as a pass | root | report-only | all | born in Rust |
 <!-- rust-checks:end -->
 
 The check index (generated from each module's id, title, scope, mode and needs):

@@ -21,14 +21,14 @@
 [[entry]]
 id = "worktrees"
 path = "<dev-targets>/wt/<name>"
-shared_by = "one agent (its own worktree)"
+shared_by = "one agent (its own worktree); `merge ready-check` keeps up to four stable lanes `ready-check-lane-<k>` (each held under one lock for its whole use, reset between branches, reused by the next run; removed with `./dev worktree release` and `drop` when unwanted)"
 key = "the folder name; git's worktree list and the owner map name the owner"
 lock = "git's worktree lock (the owner note) and the owner map's file lock, held while a worktree is added, claimed or dropped"
 owner = "./dev worktree (owner record kind worktree)"
 cap = "none per worktree; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB"
 eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); never --force"
 per_worktree = true
-sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs"]
+sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs", "tools/paddock-dev/src/merge_check/ready_check/mod.rs"]
 
 [[entry]]
 id = "gen-check"
@@ -54,6 +54,30 @@ cap = "none per folder; ./dev disk check warns under 200 GiB free and refuses a 
 eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean finds it once the worktree is gone"
 per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/build_dir.rs"]
+
+[[entry]]
+id = "worktree-ready"
+path = "<git dir of the worktree>/paddock-ready/ (ready.lock, and one <prerequisite id>.key stamp: the content key of that prerequisite's last good setup)"
+shared_by = "one worktree: its `worktree add`, `merge sync-member` and `worktree ready` runs (ADR NEW-worktree-ready, user decision 263)"
+key = "the worktree: the folder is inside that worktree's own git dir (<common dir>/worktrees/<name>/), so no other worktree meets it"
+lock = "ready.lock, a kernel file lock (File::try_lock) held for a whole ready run and waited for at most 60 minutes, never while holding a cache's per-key lock (ER-43); a stamp is written only under it"
+owner = "./dev worktree ready (prerequisites/mod.rs)"
+cap = "one hash line per prerequisite (a few hundred bytes in all) and an empty lock file"
+eviction = "git removes the folder with the worktree's git dir (`git worktree remove`, which `./dev worktree drop` and `clean` run); no owner record is needed because nothing is kept outside that git dir"
+per_worktree = false
+sites = ["tools/paddock-dev/src/prerequisites/mod.rs"]
+
+[[entry]]
+id = "test-tmp"
+path = "<dev-targets>/tt/<8 hex digits of the worktree key>"
+shared_by = "one worktree: the test and build runs it starts through `./dev throttle` and the push gates (a throw-away push worktree uses the invoking worktree's folder)"
+key = "the worktree: the 8 hex digits of kept_folders::worktree_key (a hash of its resolved path), short on purpose (a socket path in $TMPDIR is capped at 104 bytes on macOS; a folder over kept_folders::TEST_TMP_MAX_LEN is refused); the owner record's link names the worktree"
+lock = "none needed: tests make their own uniquely named temp folders inside it (tempfile), and one worktree's runs share only what they themselves create"
+owner = "dev:test-tmp (owner record kind build, link = the worktree)"
+cap = "none per folder: tests remove their own temp folders; a leftover is bounded by the worktree's life and the disk thresholds of ./dev disk check (warns under 200 GiB free, refuses a heavy step under 50 GiB)"
+eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean finds it once the worktree is gone (container tt)"
+per_worktree = true
+sites = ["tools/paddock-dev/src/kept_folders.rs"]
 
 [[entry]]
 id = "gen-check-legacy"
@@ -245,6 +269,17 @@ eviction = "removed with the worktree"
 sites = ["scripts/setup-dev.sh"]
 
 # Files that match a marker without creating a kept folder of their own: the resolvers, the readers and the helpers.
+
+[[entry]]
+id = "wait-locks"
+path = "<git common dir>/paddock/waits/ (one lock per wait target; worktrees/ one lock and one description per worktree root); PADDOCK_WAIT_STATE in a test"
+shared_by = "every `./dev wait` of every worktree of the repository, by design (a second waiter must see the first)"
+key = "a hash of the wait's target (per-target lock) and a hash of the canonical worktree root (worktrees/)"
+lock = "the worktree lock is a kernel lock (paddock_proc::InstanceLock) held by the open file for the whole wait and freed by the kernel on any exit; the per-target lock is a hard-linked file naming its holder (pid and start time), taken over under a kernel lock on `<lock>.take` when the holder is proven Gone"
+owner = "./dev wait (wait_lock.rs: acquire, acquire_worktree)"
+cap = "one lock per target and one per worktree root, each a few bytes; the number of live ones is the number of running waits"
+eviction = "a waiter removes its own per-target lock file and its own worktrees/ description when its wait ends (only if they still name it); the empty kernel-lock files (`.take`, `worktrees/*.lock`) stay on purpose, because removing one would let a second waiter lock a new file while the first holds the old one"
+sites = []
 
 [[derivation]]
 file = "tools/paddock-dev/src/places.rs"
