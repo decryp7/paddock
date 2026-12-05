@@ -263,7 +263,7 @@ impl Manager {
         let at = registered_at?;
         self.backend
             .job_process()
-            .map(|p| p.started().wall_micros() >= at)
+            .map(|p| p.started().as_micros() >= at)
     }
 
     /// Rule R2: a job that runs while the service does not answer settles nothing on one look. This look names the process; it

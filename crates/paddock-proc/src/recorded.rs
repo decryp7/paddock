@@ -108,7 +108,7 @@ pub fn printed(pid: u32, spawned: Stamp) -> Recorded {
         .unwrap_or(0)
         .saturating_mul(1000);
     match ProcessId::of_recorded(pid, millis(SystemTime::now())) {
-        Some(id) if id.started().wall_micros() >= earliest => Recorded::Running(id),
+        Some(id) if id.started().as_micros() >= earliest => Recorded::Running(id),
         _ => Recorded::Ended { pid },
     }
 }
