@@ -123,7 +123,7 @@ export function snapStackBars(chart: StackGapChart, dpr = 1): number {
     if (s.subType !== 'bar' || !s.get('stack')) return;
     const gapped = !!s.get('pdStackGap');
     const data = s.getData();
-    // per-item: reads and sets the shape of each drawn element ECharts already holds, in memory.
+    // Reads and sets the shape of each drawn element ECharts already holds, in memory (no request per bar).
     for (let k = 0; k < data.count(); k += 1) {
       const el = data.getItemGraphicEl?.(k);
       const shape = el?.shape;
@@ -156,7 +156,7 @@ export function stackGapPatch(chart: StackGapChart, dpr: number): { series: obje
     if (s.subType !== 'bar' || !s.get('pdStackGap')) return;
     const data = s.getData();
     let narrowest = Number.POSITIVE_INFINITY;
-    // per-item: reads ECharts' own layout of each bar, in memory.
+    // Reads ECharts' own layout of each bar, in memory (no request per bar).
     for (let k = 0; k < data.count(); k += 1) {
       const w = Math.abs(data.getItemLayout(k)?.width ?? Number.NaN);
       if (w > 0) narrowest = Math.min(narrowest, w);
