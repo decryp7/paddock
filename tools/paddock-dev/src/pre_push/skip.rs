@@ -64,6 +64,8 @@ pub enum Untouched {
     OwnCommits,
     /// No commit of the branch's own since the base, so there is no merge to read (the merged-revert-intake row).
     NoMergeToRead,
+    /// No file that a declared text audit of an inactive app reads changed (the `text-audits` row).
+    TextAudits,
 }
 
 /// A row this gate does not run in this shape of run.
@@ -128,6 +130,7 @@ impl SkipReason {
                 Untouched::Goldens => "no generator's declared inputs changed (the entries of docs/generators.toml: lockfiles, notices, catalogues and goldens, and their paths)".into(),
                 Untouched::OwnCommits => "no commit of its own since the base".into(),
                 Untouched::NoMergeToRead => "no commit of its own since the base, so no merge to read".into(),
+                Untouched::TextAudits => "no file changed that a declared text audit of an inactive app reads (`textAudits` in apps/<app>/paddock.ci.json)".into(),
             },
             SkipReason::NotHere(n) => match n {
                 NotHere::DoctestsOff => gates::DOCTESTS_OFF.into(),
