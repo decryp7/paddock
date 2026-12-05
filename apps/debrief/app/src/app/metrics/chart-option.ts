@@ -1,5 +1,5 @@
 import { PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT } from '@decryp7/paddock-ui';
-import { stackSeparatorSeries } from '@decryp7/paddock-ui/chart';
+import { withStackGap } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import { ChartData, ChartDef, ChartSeries, Level } from '../core/api.types';
 import { formatDateTime, formatNumber } from '../core/format';
@@ -178,7 +178,7 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     brush: { xAxisIndex: 0, brushType: 'lineX', brushMode: 'single', throttleType: 'debounce', brushStyle: { color: t.accentSoft, borderColor: t.accent, borderWidth: 1 }, outOfBrush: { colorAlpha: 1 } },
     // Brushing is armed programmatically (see EChart), not from toolbox buttons.
     toolbox: { show: false },
-    // A stack's segments never touch: a 1 px gap in the chart surface at every join (stackSeparatorSeries, user decision 267).
-    series: [...series, ...stackSeparatorSeries(series, t.surface)],
+    // A stack's segments never touch: a 1 px border in the chart surface on each (withStackGap, user decisions 267 and 269).
+    series: withStackGap(series, t.surface),
   };
 }

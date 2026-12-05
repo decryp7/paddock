@@ -3,7 +3,7 @@ import { FlameGraph, FlameRect, FrameDto, MetricDto } from '../../core/api.types
 import { formatMetric, formatPct, formatPp, measurementLabel } from '../profiling-format';
 import { buildFlameModel, chainTo, FlameModel, FlameOrientation, flameKey, hitTest, topRects } from './flame-model';
 import { ColorBy, diffColor, FALLBACK_PALETTE, FlamePalette, frameColor, hatchedKey, isOtherFrame, KIND_LABEL, KIND_SLOT, maxAbsDelta, modulesByValue, resolvePalette, stickySlots } from './flame-colors';
-import { depthAt, drawFlame, FLAME_ROW_H, FlameCtx, rowY } from './flame-draw';
+import { depthAt, drawFlame, FLAME_ROW_H, FlameCtx, flameLayout, rowY } from './flame-draw';
 import { MeasurementTag, nextTagId } from '../profiling-shared';
 import { PdOwnedScroll } from '@decryp7/paddock-ui/scroll';
 
@@ -58,7 +58,7 @@ interface Tip {
         (pointerleave)="tip.set(null)"
         (click)="onClick($event)"
       >
-        <canvas #canvas aria-hidden="true"></canvas>
+        <canvas #canvas aria-hidden="true" data-drawn-layout="Flame graph"></canvas>
       </div>
     </div>
     <span [id]="helpId" class="sr">{{ helpText() }}</span>
@@ -279,6 +279,9 @@ export class FlameChart {
     untracked(() =>
       drawFlame(ctx, model, { width, height, orientation: this.orientation(), color: (i) => this.colorOf(i), isOther: (i) => this.isOther(i), palette, dimUnmatched: search, current, hovered, font: '11px "JetBrains Mono", monospace' }),
     );
+    // The frames as drawn, for the drawn check (rule NEW-drawn-check-uses-layout): it samples where they are, never guesses.
+    const bars = flameLayout(model, width, this.orientation());
+    Object.defineProperty(canvas, 'pdLayout', { value: { name: 'Flame graph', dpr, bars, expected: bars.length, barSeries: 1, horizontal: 0, ground: palette.surface }, configurable: true });
   }
 
   protected frameOf(r: FlameRect): FrameDto | undefined {

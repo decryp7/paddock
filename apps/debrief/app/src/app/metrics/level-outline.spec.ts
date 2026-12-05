@@ -36,7 +36,7 @@ describe('applyLevelOutlines at real bar widths', () => {
   it('outlines a quiet level with one silent custom series, out of the tooltip, and never a box stroke on the bar itself', () => {
     const series = drawn(applyLevelOutlines(option(300), 1100));
     const info = series.find((s) => s.name === 'Information')!;
-    expect(info.itemStyle?.borderWidth, 'the bar itself draws no stroke').toBeUndefined();
+    expect(info.itemStyle?.borderColor, 'the bar itself draws no outline stroke (its border is only the gap)').not.toBe('#667');
     expect(info.debriefOutline, 'the flag never reaches ECharts').toBeUndefined();
     const outline = series.find((s) => s.type === 'custom')!;
     expect(outline.name).toBe('Information (outline)');
@@ -105,14 +105,28 @@ describe('applyLevelOutlines at real bar widths', () => {
     expect(outline.data).toEqual([[0, 2, 7, 0], [1000, 2, 2, 0]]);
   });
 
-  it('outlineShape: under another segment the outline starts one row lower, under the stack\'s separator gap (user decision 267)', () => {
-    // The same segment twice, alone and with a 5-unit segment on it: a value is 4 px, so both are tall enough for the gap.
-    const api2 = (row: number[]): OutlineApi => ({ value: (d) => row[d] ?? NaN, coord: ([x = 0, y = 0]) => [x * 0.003 + 0.37, 100.5 - y * 4], size: ([dx = 0, dy = 0]) => [dx * 0.003, dy * 4] });
-    const alone = outlineShape(api2([1000, 2, 7, 0]), 1000, '#667', false)!;
-    const under = outlineShape(api2([1000, 2, 7, 5]), 1000, '#667', false)!;
-    expect(under.shape.y - alone.shape.y).toBe(1);
-    // A segment on it under 3 px tall gets no gap, so the outline stays at the top row.
-    expect(outlineShape(api2([1000, 2, 7, 0.5]), 1000, '#667', false)!.shape.y).toBe(alone.shape.y);
+  it('outlineShape: under another segment the outline starts on the first whole row below the gap border (user decisions 267 and 269)', () => {
+    // A value is 4 px; the segment top lands at y 72.5, so the 1 px gap border covers rows 72 and 73 by half each.
+    const at = (pxPerMs: number, row: number[], dpr = 1) =>
+      outlineShape({ value: (d) => row[d] ?? NaN, coord: ([x = 0, y = 0]) => [x * pxPerMs + 0.37, 100.5 - y * 4], size: ([dx = 0, dy = 0]) => [dx * pxPerMs, dy * 4] }, 1000, '#667', false, dpr)!;
+    const [alone, under] = [at(0.006, [1000, 2, 7, 0]), at(0.006, [1000, 2, 7, 5])];
+    expect([alone.shape.y, under.shape.y]).toEqual([72, 73]);
+    // A stack too dense for the border has none (stackGapPatch): a 2.4 px bar at a device pixel ratio of 1 keeps its outline at the top row,
+    // and the same bar at a ratio of 2 too (1.4 px of fill is 2.8 device pixels, under 3).
+    expect(at(0.003, [1000, 2, 7, 5]).shape.y).toBe(alone.shape.y);
+    expect(at(0.003, [1000, 2, 7, 5], 2).shape.y).toBe(alone.shape.y);
+  });
+
+  it('a legend toggle recomputes the outlines from the shown series only (user decision 269)', () => {
+    const shown = drawn(applyLevelOutlines(option(4), 1100)).find((s) => s.type === 'custom')!;
+    expect(shown.data[1]).toEqual([1000, 2, 7, 0]);
+    // Warning hidden: Information sits on the axis, as ECharts draws it, and the legend keeps the choice.
+    const o = applyLevelOutlines(option(4), 1100, { selected: { Warning: false } });
+    expect(drawn(o).find((s) => s.type === 'custom')!.data[1]).toEqual([1000, 0, 5, 0]);
+    expect((o as { legend: { selected: Record<string, boolean> } }).legend.selected).toEqual({ Warning: false });
+    // Information hidden: its outline draws nothing.
+    const gone = applyLevelOutlines(option(4), 1100, { selected: { Information: false } });
+    expect(drawn(gone).find((s) => s.type === 'custom')!.data.every((r) => (r as number[])[1] === (r as number[])[2])).toBe(true);
   });
 
   it('outlineShape: a segment under a pixel tall is a box of height 0, drawn as one whole-pixel row', () => {

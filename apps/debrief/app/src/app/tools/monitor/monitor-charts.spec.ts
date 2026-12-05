@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { gridLayoutProblems } from '@decryp7/paddock-ui/testing';
 import { FakeECharts } from '../../../testing/fake-echarts';
 import { all, buttonByText, el, settle, text } from '../../../testing/helpers';
 import { at, must } from '../../../testing/must';
@@ -159,6 +160,11 @@ describe('monitor charts model', () => {
     expect(tooltipValue(7, '%')).toBe('7%');
     expect(['MB', 'B', 'B/s', '%'].every(isAutoUnit)).toBe(true);
     expect(['/s', ''].some(isAutoUnit)).toBe(false);
+  });
+
+  it('lays a small multiple out by the family grid rule, narrow and wide (design guide, section 7)', () => {
+    const o = monitorOption({ data: chart(['a', 'b', 'c']), tokens: TOKENS, tz: 'utc', slots: { c: 0, a: 3 }, hidden: new Set() });
+    for (const width of [240, 600]) expect(gridLayoutProblems(o, { width, height: 160 })).toEqual([]);
   });
 
   it('builds a small multiple: colours follow the slot, end labels shift apart, the shared legend toggles', () => {
