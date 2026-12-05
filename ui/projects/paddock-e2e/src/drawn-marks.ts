@@ -409,11 +409,19 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     for (const b of segs.slice(0, -1)) {
       if (short(b) || b.width * dpr < 1) continue;
       const gb = inner(b, dpr);
+      // A plain segment's mark is its fill (its first row inside the gap); an edged one's is its edge (Debrief's quiet levels: a pale
+      // fill inside an edge at 3:1), read across the rows a fractional top spreads it over.
+      const edge = (b.edge ?? 0) > 0 ? (b.drawnBorder ?? b.edge ?? 0) : 0;
+      const [r0, r1] = edge > 0 ? [Math.floor(b.y * dpr), Math.min(gb.last, Math.ceil((b.y + edge) * dpr))] : [Math.min(gb.top, gb.last), Math.min(gb.top, gb.last)];
       const marks: number[] = [];
       for (let x = gb.x0; x <= gb.x1; x += 1) {
         if (overlaid(x)) continue;
-        const c = at(x, Math.min(gb.top, gb.last));
-        if (c) marks.push(drawnContrast(c, ground));
+        let best = 0;
+        for (let y = r0; y <= r1; y += 1) {
+          const c = at(x, y);
+          if (c) best = Math.max(best, drawnContrast(c, ground));
+        }
+        marks.push(best);
       }
       const m = percentile(marks, EDGE_PERCENTILE);
       if (marks.length && m < minMark) problems.push(`${layout.name}: ${label(b)}: its fill is ${m.toFixed(2)}:1 against the gap ${hex(ground)} (needs ${minMark})`);
@@ -522,8 +530,8 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         const sum = Number(sumDim ? data.get(sumDim, k) : v);
         const xv = data.get(data.mapDimension('x'), k);
         const valueY = Number(inst.convertToPixel({ seriesIndex: i }, [xv, sum])?.[1]);
-        const sh = el?.shape;
-        const drawn = sh && [sh.x, sh.y, sh.width, sh.height].every(Number.isFinite) ? { x: sh.x - drawnBorder / 2, y: sh.y - drawnBorder / 2, width: sh.width + drawnBorder, height: sh.height + drawnBorder } : l;
+        // The rectangle drawn is ECharts' layout (pd-chart moves no bar since decision 278; a border is drawn inside it).
+        const drawn = l;
         const [y, height] = drawn.height < 0 ? [drawn.y + drawn.height, -drawn.height] : [drawn.y, drawn.height];
         const [x0, w0] = drawn.width < 0 ? [drawn.x + drawn.width, -drawn.width] : [drawn.x, drawn.width];
         const [x, right] = area ? [Math.max(x0, area.x), Math.min(x0 + w0, area.x + area.width)] : [x0, x0 + w0];
