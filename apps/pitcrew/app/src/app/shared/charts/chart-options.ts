@@ -215,8 +215,8 @@ export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boole
       stack: 'jobs',
       barMaxWidth: 24,
       itemStyle: styles[s.key],
-      // A small outcome is drawn at the stack minimum by pd-chart (stackSegmentRects), so one failed or cancelled job among hundreds
-      // still shows with its cue; barMinHeight overlapped the segment above it in a stack.
+      // A small outcome is drawn at its true height (rule NEW-stack-top-true) and read from the tooltip; barMinHeight overlapped the
+      // segment above it in a stack.
       emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
       data: days.map((d, di) => ({ value: outcomeCount(d[s.key]), itemStyle: { borderRadius: stackCorners(tops, si, di) } })),
     })),

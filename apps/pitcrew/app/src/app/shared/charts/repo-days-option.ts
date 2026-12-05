@@ -11,8 +11,8 @@ export const SPARK_MIN_PX = 120;
 const SPARK_BAR_SHARE = 0.75;
 
 /**
- * The days grouped so every bar is at least 4 px wide at `plotPx` (user decision 272, `maxBucketsForWidth`): consecutive days are summed,
- * newest group last, each group starting on its first day. 7 and 14 days keep a bar a day; 30 days draw 2 days a bar. Pure.
+ * The days grouped so every bar is laid out 7 px wide at `plotPx` (user decision 272, `maxBucketsForWidth`): consecutive days are summed,
+ * newest group last, each group starting on its first day. 7 days keep a bar a day; 14 days draw 2 days a bar, 30 days 3. Pure.
  */
 export function groupDaysToFit(days: readonly RepoDay[], plotPx = SPARK_MIN_PX): RepoDay[] {
   const per = Math.max(1, Math.ceil(days.length / maxBucketsForWidth(plotPx, SPARK_BAR_SHARE)));
@@ -48,7 +48,8 @@ export function repoDaysOption(all: readonly RepoDay[], t: ChartTokens, plotPx =
     xAxis: { type: 'category', show: false, data: days.map((d) => d.start) },
     yAxis: { type: 'value', show: false },
     tooltip: { show: false },
-    // pd-chart draws a small failure at the stack minimum (3 device pixels of fill inside its edge), so its hatch shows.
+    // A failure is drawn at its true height (rule NEW-stack-top-true): a small one keeps an edge no wider than itself; the
+    // row's success rate and the chart's label name it (a sparkline has no tooltip).
     series: withStackGap([bars('success', 0, outcomeItemStyle('succeeded', outcomeColors(t))), bars('failure', 1, outcomeItemStyle('failed', outcomeColors(t)))], t.surface),
   };
 }
