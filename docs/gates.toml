@@ -1285,6 +1285,14 @@ review_by = 2026-12-16
 approved = "user"
 
 [[report_only]]
+id = "C189"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c189.rs, then flip the mode to Gate. In test code of an app (apps/<app>), an include_str!/include_bytes! or a string literal with a .. segment that resolves outside apps/<app> must be named by a `reads` entry of `textAudits` in apps/<app>/paddock.ci.json; a textAudits entry whose test function does not exist is flagged too. Lexical (syn): a root made in one function and joined in another is seen as a read of that folder, a root computed at run time is a documented blind spot. Positive control in the check: an include_str! out of the app, a .. literal out of the app and a stale declaration must be flagged, a declared read, a read inside the app and production code must not, else check broken. Decision 270 (user, 2026-12-05, in chat, option B), relayed by the coordinator"
+owner = "ER-21 class: a shared file that an inactive app's test reads as text changes with no test run (Pitwall service::tests, trial 9746 green, rule-54 run 9765 red; decision 270, branch feat/plan-text-audit-inputs)"
+since = 2026-12-05
+review_by = 2026-12-19
+approved = "coordinator"
+
+[[report_only]]
 id = "C188"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c188.rs, then flip the mode to Gate. A print macro (println, eprintln, print, eprint, writeln, write) in Rust test code (a tests folder, tests.rs, *_tests.rs, testutil*.rs or a cfg(test) item) whose string literal holds NOT MEASURED, outside crates/paddock-testkit/src/not_measured.rs, is a test that says it did not look and does not tell its gate: nextest counts it as a pass (rule 109). Lexical: a print through a helper, a lower-case phrase or a message built from parts is not seen. No baseline file (ER-46). Positive control in the check and tests/it/check_c188.rs: a bare print goes red, the same test through paddock_testkit::not_measured stays green"
 owner = "ER-33 class: a test that returns early with a NOT MEASURED line passes under nextest (the store-worker test after the Debrief test setup, 0.03 s instead of 1.4 s; Debrief's real-browser tests without a pinned browser; build decision 255)"

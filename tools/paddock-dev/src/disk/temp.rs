@@ -449,7 +449,7 @@ mod tests {
             std::fs::create_dir(&p).unwrap();
             std::fs::write(p.join("f"), "x").unwrap();
             if let Some(t) = age {
-                crate::disk::test_support::set_folder_time(&p, t);
+                paddock_testkit::file_time::set_folder_time(&p, t);
             }
             p
         };
@@ -498,7 +498,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("x9-fixture-old001");
         std::fs::create_dir(&p).unwrap();
-        crate::disk::test_support::set_folder_time(&p, SystemTime::now() - Duration::from_secs(48 * 3600));
+        paddock_testkit::file_time::set_folder_time(&p, SystemTime::now() - Duration::from_secs(48 * 3600));
         let dry = TempArgs {
             apply: false,
             dry_run: true,
