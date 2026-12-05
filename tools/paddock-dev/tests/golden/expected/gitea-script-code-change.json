@@ -1,0 +1,33 @@
+{
+ "all": false,
+ "crates": true,
+ "ui": false,
+ "eslint": false,
+ "conformance": true,
+ "c99": false,
+ "tools": false,
+ "icons": false,
+ "ciImage": false,
+ "paddockDev": false,
+ "apps": [],
+ "kinds": {},
+ "packages": {
+  "crates": []
+ },
+ "cargoOnly": [],
+ "why": {
+  "conformance": [
+   "conformance/ci/build-folder.sh"
+  ],
+  "crates": [
+   "job:ci.yml#crates runs it (uses step:ci.yml#crates/0)"
+  ]
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
+ "gradePackages": {},
+ "packageGraded": [
+  "crates"
+ ]
+}

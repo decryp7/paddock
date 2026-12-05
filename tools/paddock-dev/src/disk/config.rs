@@ -24,9 +24,9 @@ pub const DEFAULT_SIZE_MAX_AGE_HOURS: u64 = 6;
 /// ([`crate::places::dev_targets`]: the parent of `paddock.worktreeRoot`), never a disk named here (rule 40). Folders directly
 /// under a root, and those under its `wt` folder, are what the tooling tracks.
 pub const INDEX_FILE: &str = ".paddock-disk.sqlite";
-/// Folders under a root that hold other tracked folders: `wt` (worktrees) and `gen-check` (one build folder per worktree,
-/// [`crate::kept_folders`]).
-pub const DEFAULT_CONTAINERS: [&str; 2] = ["wt", "gen-check"];
+/// Folders under a root that hold other tracked folders: `wt` (worktrees), `gen-check` (one build folder per worktree,
+/// [`crate::kept_folders`]) and `tt` (one short test temp folder per worktree, kept_folders::TEST_TMP_CONTAINER).
+pub const DEFAULT_CONTAINERS: [&str; 3] = ["wt", "gen-check", "tt"];
 
 /// The flags every `disk` command takes.
 #[derive(Args, Debug, Clone, Default)]

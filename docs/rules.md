@@ -666,3 +666,13 @@ order, never kept by hand. *Why:* on 2026-12-03 three cues passed their token ch
 at 2.1 to 2.7:1, and a 1 px outline that Chromium blurred at a 48 px height), and contrast-light Warning and Error were never compared because the
 colour-vision pair list held only the pairs a change touched (docs/lessons.md, "Cues that passed their token checks failed as drawn").
 Status: in force.
+
+## A test that could not measure says so (build decision 255, 2026-12-04)
+109. **A test that cannot look (no browser, no service, no library folder) calls `paddock_testkit::not_measured!(reason, next_step)`; it never prints and returns**
+(user, 2026-12-04; ER-33, ER-21, ER-22). nextest has no "not measured" state, so an early return passes. The call prints the line and appends one record (test, package, reason,
+next step) to the file the gate names in `PADDOCK_NOT_MEASURED_FILE` (the one format and reader are `paddock_env::not_measured`, after the `THROTTLE_STATUS_FILE` channel); with the
+variable unset it only prints. The push gate's and member gate's host-test rows (`tests <ws>`, `overlap-tests <ws>`) set the variable, read the file when nextest ends and report
+the row `not measured: <n> tests (<names>)`, never passed, and no pass is stored for the row (the row reuse) or for the package of a recorded test (`ci test-cache run`). A file that exists and
+cannot be read is `not measured` too; a failed test stays failed. C188 (report-only, review 2026-12-18) flags a `NOT MEASURED` print in Rust test code that does not go through the kit.
+*Why:* the store-worker test fell to its early return under nextest after the Debrief test setup (feat/dev-debrief-test-setup) and nobody noticed; only its run time, 0.03 s instead of 1.4 s, gave it away.
+Status: in force for the rows named; CI's own nextest steps do not read the file yet (docs/lessons.md, "A test that could not measure").

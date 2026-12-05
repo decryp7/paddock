@@ -43,7 +43,8 @@ test('macOS: one fixed folder on the boot disk for every Playwright version, exp
   const dir = join(m.root, 'home', 'Library', 'Caches', 'paddock-ci', 'ms-playwright');
   assert.deepEqual(m.calls(), [`npx PLAYWRIGHT_BROWSERS_PATH=${dir} playwright install chromium`, `signer.sh PLAYWRIGHT_BROWSERS_PATH=${dir} sign-playwright --ci-hook ${dir}`]);
   assert.equal(readFileSync(m.ghEnv, 'utf8'), `PLAYWRIGHT_BROWSERS_PATH=${dir}\n`);
-  assert.doesNotMatch(dir, /tool_cache|\/Volumes\//, 'never on the runner\'s work volume');
+  // The part below the fixture's own folder: a test temp folder on a build volume (`$TMPDIR` under /Volumes) is the fixture's, not the script's choice.
+  assert.doesNotMatch(dir.slice(m.root.length), /tool_cache|\/Volumes\//, 'never on the runner\'s work volume');
 });
 
 test('macOS: PADDOCK_PLAYWRIGHT_BROWSERS overrides the folder', () => {

@@ -1,0 +1,24 @@
+{
+ "all": false,
+ "crates": false,
+ "ui": false,
+ "eslint": false,
+ "conformance": true,
+ "c99": false,
+ "tools": false,
+ "icons": false,
+ "ciImage": false,
+ "paddockDev": false,
+ "apps": [],
+ "kinds": {},
+ "packages": {},
+ "cargoOnly": [],
+ "why": {},
+ "graph": {},
+ "planner": "graph",
+ "commentOnly": [
+  "comment-only change: conformance/ci/build-folder.sh"
+ ],
+ "docs": false,
+ "gradePackages": {}
+}

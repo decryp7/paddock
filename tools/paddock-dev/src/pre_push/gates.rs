@@ -57,6 +57,10 @@ pub struct Gate {
     /// queue status file for it ([`paddock_throttle::status`]) so its wait is told from its run. Never set with [`Gate::heavy`]: a row that
     /// holds a slot while its child waits for another breaks ER-43.
     pub children_queue: bool,
+    /// The row runs nextest (`tests <ws>`, `overlap-tests <ws>`): the executor names a not-measured file for it
+    /// ([`paddock_env::not_measured`]) and reads it after the run. A test that recorded itself there could not look: the row is
+    /// reported `not measured`, never passed (ER-33; nextest has no such state).
+    pub reads_not_measured: bool,
 }
 
 impl Gate {
@@ -258,6 +262,7 @@ fn gate(id: String, cwd: &str, program: &str, args: &[&str], rank: u8, next: Str
         build_dir: None,
         ci_env: false,
         children_queue: false,
+        reads_not_measured: false,
     }
 }
 
@@ -867,6 +872,8 @@ fn tests_gate(id: String, ws: &str, facts: &Facts, filter: &str, next: String) -
     };
     g.args = test_cache_args(ws, facts, filter);
     g.build_dir = Some(build_dir(facts, ws, None));
+    // The row's tests may record that they could not look (`paddock_testkit::not_measured`); the executor reads the file after the run.
+    g.reads_not_measured = true;
     g
 }
 

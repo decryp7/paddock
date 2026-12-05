@@ -7,6 +7,8 @@
 //! one real job made these tests fail or time out on a loaded runner (CI run 6628).
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+mod common;
+
 use paddock_testkit::TestCommand;
 use pitcrew_core::health::RunnerStatus;
 use pitcrew_core::history::HistoryEvent;
@@ -89,6 +91,8 @@ impl Harness {
     fn build(test: &str, fake: &str, registered: bool, runner_toml: &str, state_json: Option<&str>) -> Harness {
         pitcrew_service::launch::set_stop_helper(PathBuf::from(env!("CARGO_BIN_EXE_pitcrew-service")));
         let root = runner_temp_root().join(format!("pitcrew-it-{test}-{}", std::process::id()));
+        // Before anything is removed or made: this folder is invented, never the installed Pitcrew's.
+        common::assert_invented(&root, &root.join("data"));
         let _ = std::fs::remove_dir_all(&root);
         let data = root.join("data");
         let runner_dir = root.join("runner");

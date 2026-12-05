@@ -4260,6 +4260,9 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
   writes a waiter lock into the repository's own `.git/paddock/waits` (read-only there; a test that writes into the real repository,
   ER-45), and `host_steps::guardian_as_user_matches_the_shell` compares a printed duration (`1 s` against `0 s`, ER-12). Both are open
   fix items; until they are fixed, the Linux row of a paddock-dev member fails on them.
+  **Closed for the second (2026-12-04, branch test/guardian-shell-linux-only, ER-12, ER-33, ER-52):** the printed durations are masked by
+  `host_steps::norm` (`norm_masks_the_run_time_in_the_guardians_failure_line`), and the test is now `#[cfg(target_os = "linux")]` with no early
+  return (it passed unmeasured on a bash older than 4.4); the `paddock-dev` job's Linux leg runs it. The first (the `.git/paddock/waits` write) is not part of that change.
 - **Class (ER-21).** First instance of a stale container view; the read-only mount finding is an instance of "a test writes outside its
   own folder" (ER-45).
 
@@ -5126,6 +5129,21 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   flags and `cargoOnly`, never `packages`, so the full runs were not short of a row. Only the local push gate and the member gate's rows were.
 - **Class (ER-21, third instance of "the planner's reach read as none").** Instances: 6909d89ac and the overlap row (one accessor), this one (a reach the planner
   never wrote). The invariant is now in the planner: every project the plan runs in full names its workspaces.
+
+## A test that could not measure: nextest counted it as a pass (2026-12-04, feat/testkit-not-measured, ER-33, ER-21, ER-44, build decision 255)
+
+- **What happened.** The store-worker test (408a78528 on feat/dev-debrief-test-setup, not landed) printed `NOT MEASURED` and returned when nextest did not pass cargo's `[env]` on,
+  so the run was green; only its time, 0.03 s instead of 1.4 s, showed it. Debrief's real-browser tests do the same with no pinned browser (`browser_or_skip`), with
+  `DEBRIEF_REQUIRE_TEST_BROWSER` as a CI-only switch to a panic.
+- **Cause.** nextest knows pass, fail, skip and flaky, not "not measured"; a test that cannot look has no state to report but a pass.
+- **Fix.** `paddock_testkit::not_measured!` records the test in a per-run file (`paddock_env::not_measured`); the push gate's host-test rows read it and are `not measured: <n> tests (<names>)`;
+  `ci test-cache run` stores no pass for a recorded package; C188 flags the bare print. Debrief's real-browser tests use the call.
+- **Rebase note for feat/dev-debrief-test-setup (408a78528).** Replace the `eprintln!("NOT MEASURED ...")` plus `return` of the store-worker test in
+  `apps/debrief/app/src-tauri/src/health/commands/tests.rs` with `paddock_testkit::not_measured!(reason, next_step)`; the `paddock-testkit` dev-dependency is already in that crate's graph through the shared crates.
+- **Not done here (the next step).** CI's nextest steps (about fifteen `cargo nextest run` sites in `.gitea/workflows/` and `.gitea/actions/app-gates`) do not set the variable or read the file.
+- **Not migrated, a decision for the user.** `tools/paddock-dev/tests/it/host_steps.rs` `guardian_as_user_matches_the_shell` returns early when bash is older than 4.4
+  (every Mac here has 3.2). With the call it would make `tests tools/paddock-dev` `not measured` on every Mac push of a paddock-dev change (the push gate then needs
+  the logged `PADDOCK_ACCEPT_NOT_MEASURED` or a bash 4.4). C188 reports it until the user decides (install bash 4.4 for the tests, or accept).
 
 ## Cues that passed their token checks failed as drawn (2026-12-03, docs/rule-rendered-review, rule 108, ER-23, ER-33, decision 252)
 - **What happened.** Three cues in the charts passed the token checks and failed on screen: Debrief's Other outline, the Failed hatch (measured
