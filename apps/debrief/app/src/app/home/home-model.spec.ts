@@ -131,7 +131,8 @@ describe('historyOption', () => {
     const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { type: string; stack?: string; itemStyle?: { borderColor?: string; borderWidth?: number } }[] };
     const levels = option.series.filter((x) => x.type === 'bar');
     expect(levels.length).toBeGreaterThan(1);
-    for (const s of levels) expect(s.itemStyle).toMatchObject({ borderColor: TOKENS.surface, borderWidth: 1 });
+    // The quiet levels' border is their edge in the quiet edge colour; pd-chart keeps the gap beside an edged segment.
+    for (const s of levels) expect(s.itemStyle).toMatchObject({ borderColor: (s as { name?: string }).name === 'L:Information' ? TOKENS.quietEdge : TOKENS.surface, borderWidth: 1 });
     expect(option.series.some((x) => x.type === 'custom'), 'no custom series').toBe(false);
   });
 

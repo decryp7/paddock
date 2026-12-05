@@ -107,12 +107,13 @@ for (const dpr of [1, 2]) {
       });
     }
 
-    // The level chart's bars are too thin for a gap at this width (judged by colour), so the gap control takes the wide-bar stack.
-    test('control: the wide stack of named series and Other without its gap fails at its joins', async ({ page }) => {
+    // The gap control on a stack whose bars and segments are tall and wide enough for the gap at ratio 1 too: the level chart, whose
+    // buckets keep every bar 4 px wide and whose segments pd-chart draws at least 3 device pixels of fill tall (decision 272).
+    test('control: the level chart without its gap fails at its joins', async ({ page }) => {
       await themed(page, 'calm', 'light');
       await openApp(page);
-      await metricsReport(page, 3, true);
-      const r = await controlProblems(page, 'debrief-chart-card:has-text("ThreadId wide") pd-chart', 'no gap');
+      await metricsReport(page, 3);
+      const r = await controlProblems(page, 'debrief-chart-card:has-text("by level") pd-chart', 'no gap');
       expect(r.problems.some((p) => /touch with no gap drawn/.test(p)), r.problems.join('\n')).toBe(true);
     });
 
