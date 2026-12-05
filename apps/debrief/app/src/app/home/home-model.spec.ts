@@ -89,7 +89,7 @@ describe('bucketRange and bucketAt', () => {
 });
 
 describe('historyOption', () => {
-  it('stacks the levels present in the one level order (quiet at the baseline), with anomalies on the first series and markers on their own lane', () => {
+  it('stacks the levels present in the one level order (quiet at the baseline), with anomalies and markers on their own lane', () => {
     const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as {
       series: { name: string; stack?: string; type: string; markLine?: unknown; markArea?: { data: unknown[] }; data: unknown[] }[];
       xAxis: { min: number; max: number }[];
@@ -102,8 +102,9 @@ describe('historyOption', () => {
     expect(option.series.some((x) => x.markLine)).toBe(false);
     const lane = option.series.find((x) => x.type === 'scatter');
     expect(lane?.data).toHaveLength(2);
-    expect(bars[0]?.markArea?.data).toHaveLength(1);
-    expect(bars[1]?.markArea).toBeUndefined();
+    // The anomaly band is on the lane, never a tint behind the bars (a bar on it lost its 3:1).
+    expect((lane as { markArea?: { data: unknown[] } } | undefined)?.markArea?.data).toHaveLength(1);
+    expect(bars.some((x) => x.markArea)).toBe(false);
     // Bucket centres on the x axis.
     // A zero is empty data: the outline of a quiet level would draw a zero-height bar as a line.
     expect(bars.find((x) => x.name === 'L:Error')?.data[0]).toMatchObject({ value: [1500, null] });
