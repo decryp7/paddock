@@ -60,7 +60,15 @@ pub const NEXTEST_EXTRA: &[&str] = &["--max-fail=1:immediate", "--retries=0"];
 /// incremental build and runs all the tests" (<https://mutants.rs/shards.html>; `--in-place` keeps the build products,
 /// <https://mutants.rs/in-place.html>). Incremental compiles are only the workspace's own crates; the dependencies stay sccache's.
 /// Measured on the Mac, docs/benchmarks.md "Mutation testing: the per-mutant cost".
-pub const MUTANTS_ENV: &[(&str, &str)] = &[("CARGO_INCREMENTAL", "1"), ("RUSTUP_AUTO_INSTALL", "0")];
+/// `SCCACHE_ALLOW_INCREMENTAL=1` is what keeps the dependencies sccache's: sccache 0.20 (CI's `setup-rust` pin) refuses an incremental
+/// compile outright unless it is set, and with it caches the non-incremental parts and passes the incremental crates to rustc (sccache's
+/// own message in trial run 9830: "incremental compilation is prohibited: Unset CARGO_INCREMENTAL to continue, or set
+/// SCCACHE_ALLOW_INCREMENTAL=1 to keep caching the non-incremental parts of the build"). Without it every baseline failed in CI.
+pub const MUTANTS_ENV: &[(&str, &str)] = &[
+    ("CARGO_INCREMENTAL", "1"),
+    ("SCCACHE_ALLOW_INCREMENTAL", "1"),
+    ("RUSTUP_AUTO_INSTALL", "0"),
+];
 
 /// The hang detector of one mutant's build or test run, in seconds (cargo-mutants `--timeout`, `--build-timeout`): never a speed limit
 /// (ER-12). It is the bound of a mutant no test catches, which runs the whole suite: 227 s on the Mac at a 1-minute load of 13 to 46
@@ -1367,6 +1375,22 @@ mod tests {
         assert!(b.contains("baseline Failed"), "{b}");
         assert!(b.contains("invented linker failure"), "{b}");
         assert!(b.contains("exit Some(4);"), "{b}");
+    }
+
+    /// CI's sccache 0.20 refuses an incremental compile unless `SCCACHE_ALLOW_INCREMENTAL` lets it through ("sccache: incremental
+    /// compilation is prohibited: Unset CARGO_INCREMENTAL to continue, or set SCCACHE_ALLOW_INCREMENTAL=1"; trial run 9830), so with
+    /// `RUSTC_WRAPPER=sccache` every cargo-mutants baseline, the control's included, failed in 0.2 s (mutants runs 9521 to 9826).
+    #[test]
+    fn an_incremental_mutants_build_lets_sccache_pass_the_incremental_crates_through() {
+        let cmd = mutants_command(Path::new("."), &[], Path::new("."));
+        let env = |k: &str| {
+            cmd.get_envs()
+                .find(|(n, _)| *n == std::ffi::OsStr::new(k))
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(env("CARGO_INCREMENTAL").as_deref(), Some("1"));
+        assert_eq!(env("SCCACHE_ALLOW_INCREMENTAL").as_deref(), Some("1"));
     }
 
     #[test]
