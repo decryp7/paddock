@@ -67,7 +67,7 @@ fn a_file_whose_pid_was_handed_on_is_stale() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("agent.json");
     let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
-    let started_ms = i64::try_from(me.started().as_micros() / 1000).unwrap();
+    let started_ms = i64::try_from(me.started().wall_micros() / 1000).unwrap();
     // Written "before" this process started: the pid now belongs to this test, not to the writer.
     let old = Discovery {
         started_ms: started_ms - 60_000,

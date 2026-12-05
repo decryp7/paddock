@@ -2880,11 +2880,14 @@ fn a_push_of_only_reservation_refs_has_nothing_to_check() {
 #[test]
 fn git_pre_push_lines_become_pushed_refs_and_the_not_measured_ids_end_the_output() {
     let zero = "0".repeat(40);
-    let input = format!("refs/heads/a aaa refs/heads/a {zero}\nrefs/heads/gone {zero} refs/heads/gone bbb\nbad line\n");
-    let got = super::parse_push(&input);
+    let input = format!("refs/heads/a aaa refs/heads/a {zero}\nrefs/heads/gone {zero} refs/heads/gone bbb\n");
+    let got = super::parse_push(&input).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!((got[0].sha.as_str(), got[0].remote_ref.as_str()), ("aaa", "refs/heads/a"));
     let nm = |id: &str| (id.to_string(), Row::not_measured("r", "n"));
+    // Decision 268 (ER-33): a line git's pre-push input should not have is not measured and named, never dropped.
+    let why = super::parse_push(&format!("refs/heads/a aaa refs/heads/a {zero}\nbad line\n")).unwrap_err();
+    assert!(why.contains("bad line"), "{why}");
     let report = render(
         "h",
         &[

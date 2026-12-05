@@ -732,23 +732,3 @@ pub fn build_ui(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Re
 fn stamp_is(root: &Path, rel: &str, hash: &str) -> bool {
     std::fs::read_to_string(root.join(rel)).is_ok_and(|t| t == hash)
 }
-
-/// For `./dev worktree add`: when the shared cache already holds this lockfile's `node_modules` and nobody is building it, clone it
-/// into the new worktree and say so; `None` otherwise (the caller installs what it needs itself). Never waits, never builds.
-pub fn warm_note(root: &Path) -> Option<String> {
-    let started = Instant::now();
-    let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let name = npm_name(root, &env).ok()?;
-    let cache = cache_for(root).ok()?;
-    match cache.try_hit(&name, NODE_MARKERS, root) {
-        Ok(true) => Some(format!(
-            "\nnode_modules cloned from the shared cache ({name}, {:.1} s).",
-            started.elapsed().as_secs_f64()
-        )),
-        Ok(false) => None,
-        Err(e) => {
-            eprintln!("deps: the shared node_modules cache was not used ({e}); the caller installs what it needs");
-            None
-        }
-    }
-}

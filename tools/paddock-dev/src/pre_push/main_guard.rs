@@ -39,7 +39,17 @@ fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool, St
 pub fn check(root: &Path, stdin: &str, look: &dyn Lookups) -> Option<(Exit, String)> {
     for line in stdin.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
-        let [_local_ref, local, remote_ref, remote] = f[..] else { continue };
+        if f.is_empty() {
+            continue;
+        }
+        let [_local_ref, local, remote_ref, remote] = f[..] else {
+            return Some((
+                Exit::NotMeasured,
+                format!(
+                    "::error::pre-push: refused: a line of the push could not be read ({line:?}), so whether it is a push to main is not measured. Next step: push again; report it if git sent this line."
+                ),
+            ));
+        };
         if remote_ref != MAIN_REF {
             continue;
         }
@@ -142,6 +152,17 @@ mod tests {
     }
     fn zero() -> String {
         "0".repeat(40)
+    }
+
+    /// Decision 268 (ER-33): a line the guard cannot read is not measured and refuses; it is never skipped as "not about main".
+    #[test]
+    fn a_line_the_guard_cannot_read_refuses_not_measured_naming_the_line() {
+        let (_d, r, one, two, _) = repo();
+        let input = format!("{}refs/heads/x only three\n", line("refs/heads/main", &two, MAIN_REF, &one));
+        let (exit, text) = check(&r, &input, &Fake(Landing::Landable)).expect("an unreadable line refuses");
+        assert_eq!(exit, Exit::NotMeasured, "{text}");
+        assert!(text.contains("refs/heads/x only three") && text.contains("::error::"), "{text}");
+        assert_eq!(text.lines().count(), 1, "{text}");
     }
 
     #[test]

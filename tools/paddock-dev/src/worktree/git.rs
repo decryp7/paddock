@@ -152,6 +152,7 @@ impl WorkState {
         for line in git.text(&["status", "--porcelain"])?.lines() {
             let b = line.as_bytes();
             if b.len() < 2 {
+                // skip-ok: `git status --porcelain` v1 never prints a line under 4 bytes; only a blank line could be shorter.
                 continue;
             }
             if b[0] == b'?' {

@@ -118,6 +118,8 @@ pub use detach::{
     DetachError, close_inherited, keep_handles_from_children, spawn_detached,
     spawn_detached_clearing_handles,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use identity::with_clocks;
 pub use identity::{Ending, Holder, ProcessId, StartTime, holder};
 pub use instance::{
     Claim, HeldState, InstanceError, InstanceLock, held_state, is_held_now, is_held_settled,
@@ -130,7 +132,7 @@ pub use login::{
 pub use paddock_env::starts;
 pub use run::{
     DEFAULT_MAX_OUTPUT, Limits, MAX_INPUT, Outcome, Output, RunError, run_bounded,
-    run_bounded_noting, run_bounded_with_input,
+    run_bounded_noting, run_bounded_with_input, run_bounded_with_input_noting,
 };
 pub use runstate::{RunState, run_state};
 pub use session::{FINISH_GRACE, Session, SessionError, SessionLimits};
