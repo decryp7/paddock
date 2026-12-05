@@ -48,7 +48,10 @@ describe('VisualExportService', () => {
     const onScreen = screen.renderToSVGString();
     screen.dispose();
     const exported = await service.chartSvg(option, size, 2);
-    expect(exported).toBe(onScreen);
+    // The same marks, in the same places (each SVG names its own zrender instance in its class and clip ids).
+    const marks = (svg: string) => [...svg.matchAll(/<path d="([^"]+)"[^>]*ecmeta_ssr_type="chart"/g)].map((m) => m[1]);
+    expect(marks(exported).length).toBeGreaterThan(0);
+    expect(marks(exported)).toEqual(marks(onScreen));
     // Whole-pixel bar widths (ECharts writes a bar as "M<x> <y>l<width> 0l0 <-height>l<-width> 0Z"), and a short segment without its border.
     const bars = [...exported.matchAll(/<path d="M(-?[\d.]+) (-?[\d.]+)l(-?[\d.]+) 0l0 (-?[\d.]+)l-?[\d.]+ 0Z"[^>]*ecmeta_ssr_type="chart"/g)].map((m) => m.slice(1).map(Number));
     expect(bars.length).toBeGreaterThan(0);
