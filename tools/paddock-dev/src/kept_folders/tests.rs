@@ -256,3 +256,65 @@ fn a_folder_that_stays_is_named_with_its_reason_in_the_plan_and_the_eviction() {
     }
     assert!(unrecorded.exists() && top.exists(), "never removed on a name alone");
 }
+
+/// WP-1 (fseventsd churn): a worktree's test temp folder is made under `<dev-targets>/test-tmp/<key>` with an owner record, a neighbour's
+/// is another folder, and a drop removes this one and not the neighbour's (the control).
+#[test]
+fn a_worktrees_test_temp_folder_is_made_under_dev_targets_and_a_drop_removes_it() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| dt.to_string_lossy().into_owned());
+    let (alpha, beta) = (dt.join("wt/alpha"), dt.join("wt/beta"));
+    let a = test_tmp_capped(&alpha, &env, usize::MAX)
+        .unwrap()
+        .expect("outside CI a folder is made");
+    let b = test_tmp_capped(&beta, &env, usize::MAX).unwrap().unwrap();
+    assert_eq!(a, test_tmp_folder(&dt, &alpha));
+    assert!(a.starts_with(dt.join("tt")), "{a:?}");
+    assert_ne!(a, b, "two worktrees never share one");
+    assert!(
+        a.is_dir() && matches!(record::read(&a), Ok(Some(_))),
+        "the folder has its owner record"
+    );
+    std::fs::write(a.join("fixture"), vec![1u8; 4096]).unwrap();
+
+    let done = evict_with(&dt, &alpha, Ok(Vec::new()));
+    assert!(done.removed.iter().any(|e| e.path == a), "{done:?}");
+    assert!(!a.exists(), "the drop removed the worktree's test temp folder");
+    assert!(b.is_dir(), "a neighbour's folder stays");
+}
+
+/// CI keeps its own `TMPDIR` (the runner's per-job folder): in a job nothing is made and nothing is set.
+#[test]
+fn in_ci_the_test_temp_folder_is_left_to_the_runner() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = d.path().to_string_lossy().into_owned();
+    for var in ["PADDOCK_JOB_TEMP", "GITEA_ACTIONS", "CI"] {
+        let env = |k: &str| match k {
+            "PADDOCK_DEV_TARGETS" => Some(dt.clone()),
+            k if k == var => Some("true".to_string()),
+            _ => None,
+        };
+        assert_eq!(test_tmp_capped(&d.path().join("wt/alpha"), &env, usize::MAX), Ok(None), "{var}");
+    }
+    assert!(!d.path().join("tt").exists(), "nothing was made");
+}
+
+/// A socket path is capped at 104 bytes on macOS: the folder is short, a folder over the cap is refused with its cause (never used), and
+/// the worktree's name stays out of it, whatever its length.
+#[test]
+fn the_test_temp_folder_stays_short_for_sockets_and_a_too_long_root_is_refused() {
+    let short = paddock_testkit::path::abs(["dt"]);
+    let long_name = paddock_testkit::path::abs(["wt", &"w".repeat(120)]);
+    let f = test_tmp_folder(&short, &long_name);
+    assert!(f.as_os_str().len() <= TEST_TMP_MAX_LEN, "{f:?}");
+    assert!(!f.to_string_lossy().contains("www"), "the name is not in the folder: {f:?}");
+
+    let d = tempfile::tempdir().unwrap();
+    let deep = d.path().join("x".repeat(80));
+    let deep_s = deep.to_string_lossy().into_owned();
+    let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| deep_s.clone());
+    let err = test_tmp(&d.path().join("wt/alpha"), &env).unwrap_err();
+    assert!(err.contains("104-byte") && err.contains("shorter folder"), "{err}");
+    assert!(!deep.exists(), "a refused folder is not made");
+}

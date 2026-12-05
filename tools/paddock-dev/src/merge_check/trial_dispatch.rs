@@ -264,6 +264,7 @@ pub fn not_pushed(synced: &str, why: &str) -> Step {
 
 /// The run id a dispatch printed: the last line that is exactly `run <digits>`.
 pub fn run_id(text: &str) -> Option<u64> {
+    // skip-ok: only a line that is exactly `run <digits>` is the dispatch's answer; other lines starting `run ` are free-form output.
     text.lines()
         .rev()
         .filter_map(|l| l.trim().strip_prefix("run "))

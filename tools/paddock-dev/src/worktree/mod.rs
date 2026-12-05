@@ -52,6 +52,10 @@ pub enum WorktreeCommand {
     /// Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made
     /// and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`.
     BuildDir(BuildDirArgs),
+    /// Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or
+    /// the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named,
+    /// never installed.
+    Ready(ReadyCmdArgs),
 }
 
 /// Who is calling and where the repository is.
@@ -161,6 +165,15 @@ pub struct BuildDirArgs {
     common: Common,
 }
 
+/// Arguments of `dev worktree ready`.
+#[derive(Args)]
+pub struct ReadyCmdArgs {
+    #[command(flatten)]
+    ready: crate::prerequisites::ReadyArgs,
+    #[command(flatten)]
+    common: Common,
+}
+
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
@@ -184,6 +197,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
         WorktreeCommand::List(a) => (&a.common, ()),
         WorktreeCommand::Clean(a) => (&a.common, ()),
         WorktreeCommand::BuildDir(a) => (&a.common, ()),
+        WorktreeCommand::Ready(a) => (&a.common, ()),
     };
     let repo = repo_of(common.repo.as_ref())?;
     let caller = ops::Caller::resolve(common.agent.as_deref(), common.agent_type.as_deref(), &env)?;
@@ -221,5 +235,6 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
             inventory::clean(&repo, &a.base, a.dry_run, landed.as_ref(), &caller)
         }
         WorktreeCommand::BuildDir(a) => build_dir::run(&repo, &a.workspace, &env),
+        WorktreeCommand::Ready(a) => crate::prerequisites::command(&repo, &a.ready),
     }
 }

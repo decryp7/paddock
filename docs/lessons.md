@@ -4264,8 +4264,11 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
 - **Also found by the first real `tests-linux` run.** nextest keeps its run store in the workspace (`target/nextest`), which is
   read-only in the container (fixed: a tool configuration moves it into the build volume). `wrapper::the_cached_tool_holds_itself...`
   writes a waiter lock into the repository's own `.git/paddock/waits` (read-only there; a test that writes into the real repository,
-  ER-45), and `host_steps::guardian_as_user_matches_the_shell` compares a printed duration (`1 s` against `0 s`, ER-12). Both are open
+  ER-45; closed by ba1eb09fc: the test runs `wait` in a repository of its own and asserts the lock lands there), and `host_steps::guardian_as_user_matches_the_shell` compares a printed duration (`1 s` against `0 s`, ER-12). Both are open
   fix items; until they are fixed, the Linux row of a paddock-dev member fails on them.
+  **Closed for the second (2026-12-04, branch test/guardian-shell-linux-only, ER-12, ER-33, ER-52):** the printed durations are masked by
+  `host_steps::norm` (`norm_masks_the_run_time_in_the_guardians_failure_line`), and the test is now `#[cfg(target_os = "linux")]` with no early
+  return (it passed unmeasured on a bash older than 4.4); the `paddock-dev` job's Linux leg runs it. The first (the `.git/paddock/waits` write) is not part of that change.
 - **Class (ER-21).** First instance of a stale container view; the read-only mount finding is an instance of "a test writes outside its
   own folder" (ER-45).
 
@@ -4942,6 +4945,27 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## A Linux start time moved with the wall clock: a live pid read as a reused one (2026-12-03, fix/proc-linux-start-boot-ticks, ER-11, ER-21, ER-28, ER-44, rule 53)
+**Symptom.** Two reads of one live process's start, taken across a wall-clock step of more than about a second, differed, so `StartTime::is_near` and
+`holder` called it another process and a live pid read as reused (the same shape as `prune_instances` and the throttle live-pid fix).
+**First hypothesis, refuted.** "The start is read wrong": it is not; field 22 of `/proc/<pid>/stat` is exact. The value built from it was not stable.
+**Root cause.** `paddock_proc` made the Linux start from `btime` (`/proc/stat`, whole seconds since the Epoch) plus the tick. proc(5) says `btime`
+is the boot time in seconds since the Epoch, so it is derived from the wall clock and moves with every step, and each process read it once
+(`OnceLock`), so processes that read it before and after a step disagreed. Field 22 is "the time the process started after system boot" in clock
+ticks, which no step moves ([proc(5)](https://man7.org/linux/man-pages/man5/proc.5.html)). macOS `p_starttime` and the Windows creation `FILETIME` are
+set once at creation and read raw, so they were never affected.
+**Fix.** The Linux `StartTime` is the raw tick in microseconds since boot, with bit 63 set (told from a wall time) and 15 bits of the boot id
+(`/proc/sys/kernel/random/boot_id`) above it, so it never matches across a reboot. "Started after" comparisons use `identity::now()`, which is
+`CLOCK_BOOTTIME` plus the same bits. A wall-clock question (a record's mtime, a time another program reported, a display) asks
+`StartTime::wall_micros()`, which counts back from now on the current clocks. Persisted `as_micros()` values keep working as identity values.
+**Records of the old format** (wall-clock micros on Linux) are not read as the new value: they compare as another process. No backward
+compatibility before v1 (memory: no-backward-compat-before-v1); a live process of an old record reads as gone once, after the upgrade.
+**Why the logs did not show it.** The comparison logs only the two numbers (`started at N µs`); neither says which clock they count from.
+**Test.** `a_stepped_boot_time_does_not_change_the_identity_read_from_proc` reads a fake `/proc` whose `btime` moves and whose tick does not;
+with the old derivation put back at `start_time_in` it fails ("a clock step turned a live process into another one").
+**Class: an identity derived from "now minus something" (ER-21): earlier instances `prune_instances-live-pid` (2026-12-02) and the throttle
+live-pid fix; use only fixed OS facts for identity.**
+
 ## The tool offer's "at most once in 30 s" re-read ran twice when the first read was still running (run 9602, 2026-12-02, fix/dyno-agent-disk-reread-race, ER-11, ER-12, ER-28)
 
 - **What happened.** `dyno-agent::agent asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds` failed once and
@@ -5133,6 +5157,34 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21, third instance of "the planner's reach read as none").** Instances: 6909d89ac and the overlap row (one accessor), this one (a reach the planner
   never wrote). The invariant is now in the planner: every project the plan runs in full names its workspaces.
 
+## Stacked `./dev wait` processes on one worktree: the guard was per target (2026-12-04, ER-32, decision 260)
+- **What happened.** Three agents each ran several `./dev wait` processes at once on one worktree (a wait on a log line, another on a pid, another on a CI run),
+  which ER-32 forbids ("never stacked waiters"). Each wait held capacity and polled; none was wrong alone.
+- **Cause.** `wait_lock.rs` allowed one waiter per target (a hash of the pid, file and line, plock job or CI run). Two waits on different targets in one worktree
+  each held their own lock, so the guard never fired. The rule was written for one event; the failure was one agent waiting on many.
+- **Fix.** `./dev wait` also takes a kernel lock keyed by the worktree root (`wait_lock::acquire_worktree`): held for the whole wait, freed by the kernel on any exit, and
+  a second wait from the same worktree is refused at once with one `::error::` line naming the first (pid, start time, target, `--max`, time left). Another worktree
+  is unaffected; a dead holder's lock is taken over. A kernel lock rather than a pid file judged later (ER-51, rule 53). Tests: `wait_lock::tests::*worktree*`,
+  `wait::tests::a_second_wait_in_one_worktree_is_refused_*` and `tests/it/wait_worktree.rs` (real binary: refusal, another worktree, a signal frees the lock).
+  Rule NEW-wait-one-per-worktree; `docs/kept-folders.toml` entry `wait-locks`.
+- **Class (ER-21).** A guard written for one key (the target) while the failure came from the actor (one agent, many waits). Earlier instances of "stacked waiters": the
+  per-target lock (43c43031f, 5c3ee8c7a) and the `pgrep -f` loops it replaced.
+
+## A test that could not measure: nextest counted it as a pass (2026-12-04, feat/testkit-not-measured, ER-33, ER-21, ER-44, build decision 255)
+
+- **What happened.** The store-worker test (408a78528 on feat/dev-debrief-test-setup, not landed) printed `NOT MEASURED` and returned when nextest did not pass cargo's `[env]` on,
+  so the run was green; only its time, 0.03 s instead of 1.4 s, showed it. Debrief's real-browser tests do the same with no pinned browser (`browser_or_skip`), with
+  `DEBRIEF_REQUIRE_TEST_BROWSER` as a CI-only switch to a panic.
+- **Cause.** nextest knows pass, fail, skip and flaky, not "not measured"; a test that cannot look has no state to report but a pass.
+- **Fix.** `paddock_testkit::not_measured!` records the test in a per-run file (`paddock_env::not_measured`); the push gate's host-test rows read it and are `not measured: <n> tests (<names>)`;
+  `ci test-cache run` stores no pass for a recorded package; C188 flags the bare print. Debrief's real-browser tests use the call.
+- **Rebase note for feat/dev-debrief-test-setup (408a78528).** Replace the `eprintln!("NOT MEASURED ...")` plus `return` of the store-worker test in
+  `apps/debrief/app/src-tauri/src/health/commands/tests.rs` with `paddock_testkit::not_measured!(reason, next_step)`; the `paddock-testkit` dev-dependency is already in that crate's graph through the shared crates.
+- **Not done here (the next step).** CI's nextest steps (about fifteen `cargo nextest run` sites in `.gitea/workflows/` and `.gitea/actions/app-gates`) do not set the variable or read the file.
+- **Not migrated, a decision for the user.** `tools/paddock-dev/tests/it/host_steps.rs` `guardian_as_user_matches_the_shell` returns early when bash is older than 4.4
+  (every Mac here has 3.2). With the call it would make `tests tools/paddock-dev` `not measured` on every Mac push of a paddock-dev change (the push gate then needs
+  the logged `PADDOCK_ACCEPT_NOT_MEASURED` or a bash 4.4). C188 reports it until the user decides (install bash 4.4 for the tests, or accept).
+
 ## Cues that passed their token checks failed as drawn (2026-12-03, docs/rule-rendered-review, rule 108, ER-23, ER-33, decision 252)
 - **What happened.** Three cues in the charts passed the token checks and failed on screen: Debrief's Other outline, the Failed hatch (measured
   2.1 to 2.7:1 against what it borders) and a 1 px outline that Chromium blurred at a 48 px height. A fourth gap: contrast-light Warning and Error were
@@ -5145,3 +5197,19 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Rule of thumb.** A cue is what the eye sees against its neighbour, so it is measured there, never from its token alone.
 - **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
   recorded as one class.
+
+## A reader skipped the line it could not read (2026-12-04, fix/readers-report-unparsed-lines, rule NEW-unparsed-line-not-measured, ER-33, decision 268)
+- **What happened.** Two readers skipped a line they could not parse and answered from what was left. `ci triage` read a skipped job as a
+  pass (2026-11-25, above), and `wait_status` in `tools/paddock-dev/src/throttle.rs` skipped a line with a second ` waiting ` and showed an
+  older load-gate line as the live queue reason (fix/gate-shows-live-queue-reason, 69398f961).
+- **Sweep.** The same shape (`filter_map`, `find_map` or `.ok()` over lines, then the answer from the rest) was in seven more readers whose
+  answer a skipped line changes: heavy's timing line (`parse_throttle_timing`, the last line was skipped for an older one), the pre-push
+  stdin readers (`main_guard::check`, `push_shape::classify`, `parse_push`: a line of a push to main that did not split into four words was
+  dropped, so the push skipped the landing check), the test-cache shadow lines (`read_shadow`, a line with an unreadable count was left out of
+  the sums the switch reads), the cache audit (`cache_audit::parse`), cargo deny's JSON lines (`parse_deny`: an unreadable advisory line was
+  left out of the findings) and the mutants result line (`parse_result`: a later unreadable line gave way to an older one).
+- **Fix.** Rule NEW-unparsed-line-not-measured: a line that names what the reader looks for and does not parse is `not measured`, with the
+  line named; "the latest" is the last such line; skipping is allowed only for free-form output whose skipped lines cannot change the answer,
+  with a `// skip-ok: <why>` comment. Each fixed reader has a test that feeds it an unreadable line and fails when the skip is put back.
+- **Class (ER-21, ER-33).** A reader answers from the lines it could read. Instances: `ci triage` (2026-11-25), `wait_status`, and the seven
+  above; this is the third time the class is written down, so it is now a rule and not another fix.

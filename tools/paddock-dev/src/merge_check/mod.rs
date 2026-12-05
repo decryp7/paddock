@@ -46,6 +46,7 @@ mod lost_tests;
 pub mod member;
 mod member_trial;
 pub mod merged_intake;
+pub mod ready_check;
 mod reland;
 pub(crate) mod reverted_base;
 mod stale_base;

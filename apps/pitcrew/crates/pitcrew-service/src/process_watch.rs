@@ -250,7 +250,7 @@ impl ProcessWatch {
         self.stopping.retain_mut(|s| {
             let seen = alive(s.id);
             let is_alive = seen != Seen::Gone;
-            let age_ms = now.0.saturating_sub(s.id.started().as_micros() / 1000);
+            let age_ms = now.0.saturating_sub(s.id.started().wall_micros() / 1000);
             let stopped = |s: &Stopping, rule: String, forced: bool, unconfirmed: bool| Stopped {
                 name: s.name.clone(),
                 pid: s.id.pid(),

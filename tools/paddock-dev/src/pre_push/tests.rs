@@ -2822,11 +2822,14 @@ fn a_push_of_only_reservation_refs_has_nothing_to_check() {
 #[test]
 fn git_pre_push_lines_become_pushed_refs_and_the_not_measured_ids_end_the_output() {
     let zero = "0".repeat(40);
-    let input = format!("refs/heads/a aaa refs/heads/a {zero}\nrefs/heads/gone {zero} refs/heads/gone bbb\nbad line\n");
-    let got = super::parse_push(&input);
+    let input = format!("refs/heads/a aaa refs/heads/a {zero}\nrefs/heads/gone {zero} refs/heads/gone bbb\n");
+    let got = super::parse_push(&input).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!((got[0].sha.as_str(), got[0].remote_ref.as_str()), ("aaa", "refs/heads/a"));
     let nm = |id: &str| (id.to_string(), Row::not_measured("r", "n"));
+    // Decision 268 (ER-33): a line git's pre-push input should not have is not measured and named, never dropped.
+    let why = super::parse_push(&format!("refs/heads/a aaa refs/heads/a {zero}\nbad line\n")).unwrap_err();
+    assert!(why.contains("bad line"), "{why}");
     let report = render(
         "h",
         &[
@@ -3181,6 +3184,7 @@ fn heavy_gate(id: &str, rank: u8) -> Planned {
         build_dir: None,
         ci_env: false,
         children_queue: false,
+        reads_not_measured: false,
     })
 }
 
@@ -3712,6 +3716,7 @@ mod deny_row {
             watchdog: Arc::new(crate::pre_push::watchdog::Never),
             row_cap: crate::throttle::ROW_CAP,
             state: d.join("state"),
+            test_tmp: None,
         }
     }
 
@@ -4435,6 +4440,28 @@ mod member_tests {
             !ids(&planned).contains(&"tests tools/paddock-dev".to_string()),
             "{:?}",
             ids(&planned)
+        );
+    }
+
+    /// ER-33, build decision 255: every row that runs nextest (`tests <ws>`, the developer's push and the member gate alike; `overlap-tests <ws>`
+    /// is built by the same `tests_gate`) reads the not-measured file; a row of another kind does not. Delete the flag in `tests_gate` and this goes red (call site, rule 106: `gates::tests_gate`).
+    #[test]
+    fn every_nextest_row_reads_the_not_measured_file_and_no_other_row_does() {
+        let mut facts = Facts {
+            member_gate: false,
+            ..member()
+        };
+        facts
+            .test_filters
+            .insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
+        let planned = plan_gates(&plan2(), &change(&["tools/paddock-dev/src/check/c141.rs"]), &facts);
+        let rows = run_gates(&planned);
+        let tests: Vec<_> = rows.iter().filter(|g| g.id.starts_with("tests ")).collect();
+        assert!(!tests.is_empty(), "the control: a tests row is planned: {:?}", ids(&planned));
+        assert!(tests.iter().all(|g| g.reads_not_measured), "{tests:?}");
+        assert!(
+            rows.iter().filter(|g| !g.id.starts_with("tests ")).all(|g| !g.reads_not_measured),
+            "only the nextest rows read it"
         );
     }
 
