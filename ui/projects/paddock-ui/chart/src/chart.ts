@@ -16,7 +16,7 @@ import {
 import { createEchartsTheme, readPaddockTokens, registerPaddockTheme, type PaddockChartTokens } from '@decryp7/paddock-ui';
 import { PdStatusGlyph } from '@decryp7/paddock-ui/icons';
 import { chartOption, chartSummary, donutNarrowHeight, optionHasData, type PdChartSpec } from './options';
-import { stackGapPatch, type StackGapChart } from './stack';
+import { snapStackBars, stackGapPatch, type StackGapChart } from './stack';
 
 /** The part of an ECharts instance `pd-chart` calls (`FakeChart` of the test kit has the same shape). */
 export interface PdChartInstance {
@@ -326,6 +326,7 @@ export class PdChart {
         if (this.instance !== instance) return;
         const patch = stackGapPatch(drawn as StackGapChart, window.devicePixelRatio || 1);
         if (patch) instance.setOption(patch);
+        else snapStackBars(drawn as StackGapChart);
       });
     });
     this.instance = instance;
