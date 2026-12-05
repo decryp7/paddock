@@ -17,11 +17,12 @@ export type PdOutcomeColors = Pick<PaddockChartTokens, 'neutralBar' | 'neutralBa
 export const FAILED_DECAL = { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [2, 3], rotation: Math.PI / 4 } as const;
 
 /**
- * The pattern on a cancelled series: sparse dots, 1 px in every 4 px both ways, in the chart surface colour. Cancelled differs from
+ * The pattern on a cancelled series: sparse dots, 1 px in every 6 px both ways, in the chart surface colour. Cancelled differs from
  * succeeded by its grey (1.3:1) and by this pattern, so a grey shade is never the only cue (user decision 269); it is unlike
- * Failed's dense diagonal stripes.
+ * Failed's dense diagonal stripes. Sparse enough that a row of dots at a bar's top leaves 5 in 6 of its columns whole (the drawn check
+ * allows 1 in 5); dots 1 in 4 broke the top edge of Pitcrew's cancelled segments to 1.0:1.
  */
-export const CANCELLED_DECAL = { symbol: 'rect', symbolSize: 1, dashArrayX: [1, 3], dashArrayY: [1, 3], rotation: 0 } as const;
+export const CANCELLED_DECAL = { symbol: 'rect', symbolSize: 1, dashArrayX: [1, 5], dashArrayY: [1, 5], rotation: 0 } as const;
 
 /** The decal of a failure series and its legend key: {@link FAILED_DECAL} in the chart surface colour `surface`. */
 export function failedDecal(surface: string): typeof FAILED_DECAL & { color: string } {

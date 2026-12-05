@@ -216,6 +216,34 @@ for (const dpr of [1, 2])
     assert.match(rounded(MID).problems.join('\n'), /top edge is 2\.\d\d:1/);
   });
 
+for (const dpr of [1, 2]) {
+  test(`a dotted top edge: dots 1 in 6 pass, 1 in 4 fail (just inside the 20% the check allows) (ratio ${dpr})`, () => {
+    const dotted = (every: number) => {
+      const fx = chart([{ x: 5, y: 10, w: 24, h: 30, c: GOOD }], { dpr });
+      const d = fx.px.data as number[];
+      for (let y = 10 * dpr; y < 40 * dpr; y += 1)
+        for (let x = 5 * dpr; x < 29 * dpr; x += 1)
+          if ((x - 5 * dpr) % every === 0 && (y - 10 * dpr) % every === 0) [d[(y * fx.px.width + x) * 4], d[(y * fx.px.width + x) * 4 + 1], d[(y * fx.px.width + x) * 4 + 2]] = WHITE;
+      return check(fx).problems;
+    };
+    // The worst case: a row of dots is the bar's first row. 1 in 6 columns (Cancelled's pattern) is under the 20% allowed; 1 in 4 is over.
+    assert.deepEqual(dotted(6), []);
+    assert.match(dotted(4).join('\n'), /top edge is 1\.00:1/);
+  });
+
+  test(`a sliver under one device pixel is reported as too small to see (ratio ${dpr})`, () => {
+    const fx = chart([{ x: 5, y: 20, w: 8, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 19, w: 8, h: 1, c: RED, stack: 's', series: 2 }], { dpr });
+    fx.layout.bars[1]!.height = 0.3 / dpr;
+    assert.match(check(fx).problems.join('\n'), /s2 #0 \(grid 0\) is drawn under one device pixel/);
+  });
+
+  test(`a thin edged bar (3.4 px, its own 1 px edge) is judged on its edge, not as too small (ratio ${dpr})`, () => {
+    const fx = chart([{ x: 5, y: 10, w: 3, h: 30, c: RED }], { dpr });
+    fx.layout.bars[0]!.edge = 1;
+    assert.deepEqual(check(fx).problems, []);
+  });
+}
+
 test('a count that differs from the data, or nothing measured, fails', () => {
   assert.match(check(chart([{ x: 5, y: 10, w: 8, h: 29, c: GOOD }], { expected: 2 })).problems.join('\n'), /1 bars measured, the data holds 2/);
   assert.match(check(chart([], { expected: 0 })).problems.join('\n'), /no bar was measured/);
