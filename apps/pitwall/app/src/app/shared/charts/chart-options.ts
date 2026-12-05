@@ -49,6 +49,8 @@ function timeAxis(t: ThemeTokens, range: HistoryRange, gridIndex = 0, show = tru
     type: 'time',
     gridIndex,
     boundaryGap: false,
+    // Few enough ticks that no label needs hiding: hideOverlap dropped some of a denser set, so the labels skipped (13:50, 14:05).
+    splitNumber: 4,
     axisLine: { show, lineStyle: { color: t.axis } },
     axisTick: { show: false },
     splitLine: { show: false },
