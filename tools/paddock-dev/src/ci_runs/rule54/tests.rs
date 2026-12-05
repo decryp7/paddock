@@ -939,25 +939,28 @@ fn a_member_with_no_record_is_missing_and_one_with_a_green_record_is_held() {
     let dir = tempfile::tempdir().unwrap();
     let need = required(&["pitwall"]);
     let head = TIP.to_string();
-    assert_eq!(state_with(dir.path(), &[head.clone()], &required(&[])), MemberState::NotApplicable);
     assert_eq!(
-        state_with(dir.path(), &[head.clone()], &need),
+        state_with(dir.path(), std::slice::from_ref(&head), &required(&[])),
+        MemberState::NotApplicable
+    );
+    assert_eq!(
+        state_with(dir.path(), std::slice::from_ref(&head), &need),
         MemberState::Missing(need.clone()),
         "refused without a record"
     );
     record::start(dir.path(), &head).unwrap();
     assert!(
-        matches!(state_with(dir.path(), &[head.clone()], &need), MemberState::NotHeld(_)),
+        matches!(state_with(dir.path(), std::slice::from_ref(&head), &need), MemberState::NotHeld(_)),
         "an unfinished run holds nothing"
     );
     record::finish(dir.path(), &head, &[row("pitwall", Verdict::Green)]).unwrap();
     assert!(
-        matches!(state_with(dir.path(), &[head.clone()], &need), MemberState::Held { .. }),
+        matches!(state_with(dir.path(), std::slice::from_ref(&head), &need), MemberState::Held { .. }),
         "a green record holds"
     );
     record::finish(dir.path(), &head, &[row("pitwall", Verdict::Accepted("226".into()))]).unwrap();
     assert!(
-        matches!(state_with(dir.path(), &[head.clone()], &need), MemberState::Held { .. }),
+        matches!(state_with(dir.path(), std::slice::from_ref(&head), &need), MemberState::Held { .. }),
         "an accepted record holds"
     );
     record::finish(
@@ -973,7 +976,7 @@ fn a_member_with_no_record_is_missing_and_one_with_a_green_record_is_held() {
     )
     .unwrap();
     assert_eq!(
-        state_with(dir.path(), &[head.clone()], &need),
+        state_with(dir.path(), std::slice::from_ref(&head), &need),
         MemberState::Red(vec!["pitwall".into()])
     );
     // A record that does not cover an app the plan now reaches is not held.
@@ -1030,7 +1033,7 @@ fn a_head_that_only_merged_main_since_its_record_is_held_and_one_with_a_new_comm
     git_in(p, &["commit", "-q", "-m", "more member work"]);
     let newer = git_in(p, &["rev-parse", "HEAD"]);
     let c = chain(&git, &newer, &bases).unwrap();
-    assert_eq!(c, [newer.clone()]);
+    assert_eq!(c, std::slice::from_ref(&newer));
     assert_eq!(state_with(state.path(), &c, &need), MemberState::Missing(need.clone()));
     // A merge of another branch (not main, not the train) is not a merge of main either.
     git_in(p, &["checkout", "-q", "-b", "side", &tip]);
@@ -1042,7 +1045,7 @@ fn a_head_that_only_merged_main_since_its_record_is_held_and_one_with_a_new_comm
     let with_side = git_in(p, &["rev-parse", "HEAD"]);
     assert_eq!(
         chain(&git, &with_side, &bases).unwrap(),
-        [with_side.clone()],
+        std::slice::from_ref(&with_side),
         "only merges of the named bases count"
     );
     // The train counts when it is named as a base (a sync tip merges the train).
