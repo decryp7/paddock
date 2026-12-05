@@ -679,15 +679,23 @@ fn an_exception_may_run_at_most_90_days_and_days_are_real_days() {
 /// Runs the script's own `parseAllow` on a text: `Some(Ok(ids))` or `Some(Err)` when it throws, `None` (said out loud) without node.
 fn script_reads(text: &str) -> Option<Result<Vec<String>, String>> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/npm-audit.mjs");
-    let code = "import(process.argv[1]).then((m) => { try { console.log(JSON.stringify(m.parseAllow(process.argv[2]).map((e) => e.id))); } catch (e) { console.log('THROWS ' + e.message); } });";
-    // conformance: test-env — node is found through the caller's PATH and runs a read-only script of the repository on its argv
+    // The script and the text go in the environment, never in argv: the script runs its own `main` when `process.argv[1]` is its path
+    // (`isMain`), and read the text as an unknown argument: both tests of this reader ended "node did not run" (exit 2) and passed unmeasured.
+    let code = "import(require('node:url').pathToFileURL(process.env.NPM_AUDIT_SCRIPT).href).then((m) => { try { console.log(JSON.stringify(m.parseAllow(process.env.NPM_AUDIT_TEXT).map((e) => e.id))); } catch (e) { console.log('THROWS ' + e.message); } });";
+    // conformance: test-env — node is found through the caller's PATH and runs a read-only script of the repository on its environment
     let mut cmd = paddock_proc::command("node");
-    cmd.args(["-e", code, &script.display().to_string(), text]);
+    cmd.args(["-e", code]);
+    cmd.env("NPM_AUDIT_SCRIPT", script.display().to_string())
+        .env("NPM_AUDIT_TEXT", text);
     let out = match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(60))) {
         Ok(o) if o.success() => o,
         other => {
-            eprintln!(
-                "NOT MEASURED: node did not run ({other:?}), so the script's own reader was not compared; the shared fixtures above still hold for both readers"
+            paddock_testkit::not_measured::record(
+                env!("CARGO_PKG_NAME"),
+                &format!(
+                    "node did not run ({other:?}), so the script's own reader was not compared; the shared fixtures above still hold for both readers"
+                ),
+                "run the tests where node works",
             );
             return None;
         }

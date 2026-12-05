@@ -509,6 +509,14 @@ fn reach_in_with(world: &World, root: &Path, req: &Request, changed: &[String], 
         Err(e) => errors.push(e),
     }
     let model = with_base.as_ref().unwrap_or(model);
+    // A traced script whose edit changed only comments and blank lines reaches nothing (user decision 257, 2026-12-04).
+    let comment_only: Vec<String> = changed
+        .iter()
+        .filter(|f| comment_only_script(model, inputs, &bytes, f, &late))
+        .cloned()
+        .collect();
+    let changed: Vec<String> = changed.iter().filter(|f| !comment_only.contains(f)).cloned().collect();
+    let changed = changed.as_slice();
     let mut seeds: Vec<(String, String, String)> = Vec::new();
     for f in changed
         .iter()
@@ -561,6 +569,7 @@ fn reach_in_with(world: &World, root: &Path, req: &Request, changed: &[String], 
         reach_graded(changed, &facts, inputs, &text, &grade)
     };
     errors.extend(late.into_inner());
+    reached.comment_only = comment_only;
     // An adapter that cannot read a file fails closed (ADR 0117 §2, review round 2 P2-6).
     if !errors.is_empty() {
         reached.everything = true;
@@ -583,6 +592,33 @@ fn reach_in_with(world: &World, root: &Path, req: &Request, changed: &[String], 
     (reached, spawned.get())
 }
 
+/// Whether `f` is a traced script whose two revisions differ only in comments and blank lines ([`comment_only::comment_only`]). Only a
+/// file that every model node owning it is a script for, that nothing reads as data, and that no additive input names (an input with
+/// `adds` declares a reader of its text) is taken out of the change; a side that cannot be read, a file missing on one side or a
+/// language without a reader stays changed (fail closed).
+fn comment_only_script(
+    model: &paddock_repo_graph::model::nodes::Model,
+    inputs: &Inputs,
+    bytes: &ChangedBytes,
+    f: &str,
+    late: &RefCell<Vec<ExtractError>>,
+) -> bool {
+    use paddock_repo_graph::model::nodes::{EdgeKind, NodeKind};
+    let owners = model.owners_of(f);
+    if owners.is_empty()
+        || owners
+            .iter()
+            .any(|n| n.kind != NodeKind::Script || !model.sources(&n.id, EdgeKind::Reads).is_empty())
+        || inputs.inputs_of(f).iter().any(|i| i.adds)
+    {
+        return false;
+    }
+    match (bytes.text(&bytes.before, f, late), bytes.text(&bytes.after, f, late)) {
+        (Some(before), Some(after)) => before != after && comment_only::comment_only(f, &before, &after),
+        _ => false,
+    }
+}
+
 /// The folder of a project id (`app:dyno` is `apps/dyno`, a root project its own folder).
 pub fn project_dir_of(inputs: &Inputs, graph: &RepoGraph, id: &str) -> Option<String> {
     projects(inputs, graph)
@@ -594,6 +630,7 @@ pub fn project_dir_of(inputs: &Inputs, graph: &RepoGraph, id: &str) -> Option<St
 
 pub mod ci;
 pub mod code;
+pub mod comment_only;
 pub mod decl;
 pub mod grade;
 pub mod hash;

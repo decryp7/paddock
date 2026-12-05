@@ -541,6 +541,11 @@ fn command_in(
         )),
         row_cap: ROW_CAP,
         state: state.clone(),
+        // The user's own worktree (not the throw-away one of a pushed commit, whose folder would be new every run).
+        test_tmp: crate::kept_folders::test_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
+            notes.push(format!("::warning::{why}: the rows keep the caller's TMPDIR"));
+            None
+        }),
     };
     let queue_stall = queue_stall(&env);
     let history = GitHistory::new(&work, GIT_TIMEOUT);

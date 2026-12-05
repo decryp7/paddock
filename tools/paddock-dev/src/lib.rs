@@ -48,6 +48,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod active_apps;
+pub mod append_driver;
 pub mod audit;
 pub mod cargo_target;
 pub mod check;
@@ -117,6 +118,7 @@ pub mod plan_repo;
 pub mod plan_since;
 pub mod pr;
 pub mod pre_push;
+pub mod prerequisites;
 pub mod priority;
 pub mod process_env;
 pub mod queue;

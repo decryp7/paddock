@@ -435,8 +435,17 @@ pub(super) fn run_with(
         }
         let mut put: Vec<Record> = Vec::new();
         let writes = write_allowed(env);
+        // A test that could not look recorded itself (`paddock_testkit::not_measured`): its package ran, and a pass is not what it
+        // measured, so none is stored for it (ER-33). A file that cannot be read, or a record of no known package, holds back every target.
+        let unmeasured = not_measured_packages(env, &mut text);
         for c in &left {
             match judged.outcome(&c.target.package) {
+                super::result::TestOutcome::Passed { .. } if unmeasured.holds_back(&c.target.package) => {
+                    text.push(format!(
+                        "test-cache: not stored target={} (not measured: a test of the run recorded that it could not look)",
+                        c.target.id
+                    ));
+                }
                 super::result::TestOutcome::Passed { tests } => {
                     if !c.dirty && writes.is_ok() {
                         put.push(Record {
@@ -521,6 +530,47 @@ pub(super) fn run_with(
         Exit::Ok
     };
     Ok(Report::new(data, text.join("\n")).with_exit(exit))
+}
+
+/// The packages whose tests recorded that they could not measure in this run ([`paddock_env::not_measured`]).
+#[derive(Default)]
+struct Unmeasured {
+    /// Every target is held back: the file could not be read, or a record names no package.
+    all: bool,
+    packages: std::collections::BTreeSet<String>,
+}
+
+impl Unmeasured {
+    fn holds_back(&self, package: &str) -> bool {
+        self.all || self.packages.contains(package)
+    }
+}
+
+/// Reads the run's not-measured file (the variable the gate set, [`paddock_env::not_measured::VAR`]); no variable is no gate asking.
+/// Says what it found in `text`, one line.
+fn not_measured_packages(env: &dyn Fn(&str) -> Option<String>, text: &mut Vec<String>) -> Unmeasured {
+    let Some(file) = env(paddock_env::not_measured::VAR).filter(|v| !v.is_empty()) else {
+        return Unmeasured::default();
+    };
+    match paddock_env::not_measured::read(Path::new(&file)) {
+        Ok(read) if read.is_clean() => Unmeasured::default(),
+        Ok(read) => {
+            text.push(format!("::warning::test-cache: {}", read.summary()));
+            Unmeasured {
+                all: read.unreadable > 0 || read.records.iter().any(|r| r.package.is_empty()),
+                packages: read.records.iter().map(|r| r.package.clone()).collect(),
+            }
+        }
+        Err(e) => {
+            text.push(format!(
+                "::warning::test-cache: not measured: the not-measured file {file} cannot be read ({e}); no pass is stored. Next step: run the tests again."
+            ));
+            Unmeasured {
+                all: true,
+                ..Unmeasured::default()
+            }
+        }
+    }
 }
 
 /// The runner's OS build as observed (`uname -sr`): reported in each record, never keyed (decision D5).
