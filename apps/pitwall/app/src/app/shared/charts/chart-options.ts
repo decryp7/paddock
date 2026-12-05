@@ -1,4 +1,4 @@
-import { outcomeItemStyle, stackCorners, stackTops, withStackGap } from '@decryp7/paddock-ui/chart';
+import { maxBucketsForWidth, outcomeItemStyle, stackCorners, stackTops, withStackGap } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { HistoryPoint, HistoryRange, KeyedSeries, PitwallEvent, ReleaseReason, UsageSeries } from '../../core/api.types';
 import { bytes, clock, compact, date, rate } from '../format';
@@ -49,6 +49,8 @@ function timeAxis(t: ThemeTokens, range: HistoryRange, gridIndex = 0, show = tru
     type: 'time',
     gridIndex,
     boundaryGap: false,
+    // Few enough ticks that no label needs hiding: hideOverlap dropped some of a denser set, so the labels skipped (13:50, 14:05).
+    splitNumber: 4,
     axisLine: { show, lineStyle: { color: t.axis } },
     axisTick: { show: false },
     splitLine: { show: false },
@@ -320,8 +322,43 @@ export function foldKeyed(series: KeyedSeries[], max = MAX_KEYED): KeyedSeries[]
   return [...kept, other];
 }
 
-/** At most this many bars per chart: more steps are summed into buckets (thin bars read as noise). */
+/** At most this many bars per chart, however wide: more steps are summed into buckets (thin bars read as noise). */
 export const MAX_BARS = 48;
+
+/**
+ * The bars a requests chart whose plot is `plotPx` wide shows: as many as keep every bar wide enough for the stack gap
+ * (`maxBucketsForWidth`, user decision 272; bars take 75% of their slot), at most {@link MAX_BARS}. The plot's width is pd-chart's
+ * `plotWidth` (ECharts' grid); until the chart is laid out it is {@link MAX_BARS}.
+ */
+export function requestBars(plotPx: number | undefined): number {
+  return plotPx && plotPx > 0 ? Math.min(MAX_BARS, maxBucketsForWidth(plotPx, 0.75)) : MAX_BARS;
+}
+
+/** The time one request bar spans, in ms: the history's step times the steps summed into it ({@link bucketKeyed}). */
+export function requestBucketMs(at: readonly number[], plotPx: number | undefined): number {
+  const step = at.length >= 2 ? at[1]! - at[0]! : 0;
+  const max = requestBars(plotPx);
+  return step * (at.length <= max ? 1 : Math.ceil(at.length / max));
+}
+
+/** A bucket's span in words, for a chart's name and title: "30 s", "40 min", "2 h", "1 day", "3 days". */
+export function bucketSpan(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  if (s < 86_400) return `${+(s / 3600).toFixed(1)} h`;
+  const d = +(s / 86_400).toFixed(1);
+  return `${d} ${d === 1 ? 'day' : 'days'}`;
+}
+
+/** The range a bucket ending at `end` covers, for a tooltip's header: "14:00–14:40", or the dates for a bucket of a day or more. */
+export function bucketRange(end: number, ms: number): string {
+  const f = (t: number) => {
+    const d = new Date(t);
+    return ms >= 86_400_000 ? `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+  return `${f(end - ms)}–${f(end)}`;
+}
 
 /** Sums consecutive steps into at most `max` buckets, each stamped with its last step's time. */
 export function bucketKeyed(at: number[], series: KeyedSeries[], max = MAX_BARS): { at: number[]; series: KeyedSeries[] } {
@@ -345,8 +382,18 @@ export function stackedLegend(series: KeyedSeries[], t: ThemeTokens, nameOf: (ke
 }
 
 /** Requests per step as stacked bars, one colour per key in a fixed order; the legend is the card's ({@link stackedLegend}). */
-export function stackedRequestsChart(points: HistoryPoint[], series: KeyedSeries[], range: HistoryRange, t: ThemeTokens, nameOf: (key: string) => string = (k) => k): EChartsCoreOption {
-  const { at, series: bucketed } = bucketKeyed(points.map((p) => p.at), foldKeyed(series));
+export function stackedRequestsChart(
+  points: HistoryPoint[],
+  series: KeyedSeries[],
+  range: HistoryRange,
+  t: ThemeTokens,
+  nameOf: (key: string) => string = (k) => k,
+  plotPx?: number,
+): EChartsCoreOption {
+  // As many bars as the plot's width keeps wide enough for the gap (pd-chart's `plotWidth`, ECharts' grid).
+  const steps = points.map((p) => p.at);
+  const { at, series: bucketed } = bucketKeyed(steps, foldKeyed(series), requestBars(plotPx));
+  const bucketMs = requestBucketMs(steps, plotPx);
   const folded = bucketed.map((s) => ({ ...s, key: s.key === OTHER ? OTHER : nameOf(s.key) }));
   const requestTops = stackTops(folded.map((s) => s.values));
   return {
@@ -354,7 +401,12 @@ export function stackedRequestsChart(points: HistoryPoint[], series: KeyedSeries
     tooltip: {
       ...(base(t)['tooltip'] as object),
       axisPointer: { type: 'shadow', shadowStyle: { color: `${t.text3}14` } },
-      formatter: (p: unknown) => tooltipRows(p, (v) => `${Math.round(v)}`),
+      // The bucket's range heads the rows: a bar is the sum of its steps (decision 277 review: name the bucket drawn).
+      formatter: (p: unknown) => {
+        const end = (Array.isArray(p) ? (p[0] as { value?: [number, number] } | undefined) : (p as { value?: [number, number] }))?.value?.[0];
+        const head = end !== undefined && bucketMs > 0 ? `<div style="margin-bottom:4px">${bucketRange(end, bucketMs)}</div>` : '';
+        return head + tooltipRows(p, (v) => `${Math.round(v)}`);
+      },
     },
     legend: { show: false },
     grid: { left: 8, right: 12, top: 10, bottom: 4, containLabel: true },
@@ -369,7 +421,7 @@ export function stackedRequestsChart(points: HistoryPoint[], series: KeyedSeries
       barCategoryGap: '25%',
       // Only the top of each stack is rounded (stackCorners, the family rule): where the last key is empty, the one under it.
       data: s.values.map((v, k) => ({ value: [at[k] ?? 0, v], itemStyle: { borderRadius: stackCorners(requestTops, i, k, 2) } })),
-      itemStyle: { color: seriesColor(t, i) }, // the gaps between segments are the separator series' (a 0.5 px border blended away)
+      itemStyle: { color: seriesColor(t, i) }, // withStackGap adds the gap: a 1 px border in the card colour
       emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
     })), t.surface),
   };
