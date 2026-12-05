@@ -4260,6 +4260,9 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
   writes a waiter lock into the repository's own `.git/paddock/waits` (read-only there; a test that writes into the real repository,
   ER-45), and `host_steps::guardian_as_user_matches_the_shell` compares a printed duration (`1 s` against `0 s`, ER-12). Both are open
   fix items; until they are fixed, the Linux row of a paddock-dev member fails on them.
+  **Closed for the second (2026-12-04, branch test/guardian-shell-linux-only, ER-12, ER-33, ER-52):** the printed durations are masked by
+  `host_steps::norm` (`norm_masks_the_run_time_in_the_guardians_failure_line`), and the test is now `#[cfg(target_os = "linux")]` with no early
+  return (it passed unmeasured on a bash older than 4.4); the `paddock-dev` job's Linux leg runs it. The first (the `.git/paddock/waits` write) is not part of that change.
 - **Class (ER-21).** First instance of a stale container view; the read-only mount finding is an instance of "a test writes outside its
   own folder" (ER-45).
 
@@ -4936,6 +4939,25 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## The tool offer's "at most once in 30 s" re-read ran twice when the first read was still running (run 9602, 2026-12-02, fix/dyno-agent-disk-reread-race, ER-11, ER-12, ER-28)
+
+- **What happened.** `dyno-agent::agent asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds` failed once and
+  passed on retry (rule-54 run 9602, job 57401, `left: 2, right: 1` at the last assert); the same race was seen earlier as the "Dyno agent SSD-wear
+  re-read race". The agent's log showed `a re-read was asked for but one ran or is running`, then `asked again while reading; reading once more`.
+- **Hypotheses and what ruled each out.** (1) The test's wait ended early or the fake counted twice: the counter is bumped once per `read`, and the log shows two
+  `slow_cycle` runs, so two real reads. (2) The scheduled slow cycle ran beside the request: its `begin_reread(ZERO)` would log "the scheduled read found one running", which is
+  absent, and it first runs 5 s after the start. (3) Two `ToolOffer` requests both started a read: the log has one "reading again on request" line. (4) The remembered request
+  (`Reread::again`, Dyno ADR 0034): the second ask came while the first read had incremented the counter but not yet ended (`end_reread` runs after `slow_cycle`), `begin` found
+  `running` and set `again` before it looked at the gap, so a second read followed. Confirmed by a clock-free unit test that is red without the change and green with it.
+- **Root cause.** `Reread::begin` tested `running` before the gap. The ADR 0034 rule "a request that arrives while a read runs is not lost" was written for requests with no gap (a tool
+  installed or removed) and applied to every caller, including the poll that is promised "at most once in 30 s". Whether the second read ran therefore depended on whether the
+  first had ended, a window of microseconds that a loaded runner widens.
+- **Fix.** `begin` judges the gap first: a request the gap refuses starts nothing and is not remembered; a request with no gap, or one older than its gap, is remembered as before.
+  The test `a_request_inside_its_gap_is_not_remembered_by_a_running_read` uses a one-hour gap, so no clock or sleep is involved.
+- **Why the logs showed it.** Both reads and the "asked again" line were logged; only the missing reason (which request set `again`) needed the code.
+- **Class: two rules on one guard (a rate limit and a never-lose-a-request rule) whose order decides the result; the order was never tested for the pair.** One earlier instance: Dyno ADR 0034 item 12.
+- **Rule.** Rule 107: a guard of several rules is one pure decision, tested over every combination (here the rate limit and the remembered request).
+
 ## A guard of several rules is one pure decision, tested over every combination (ADR NEW-guard-order, user decision 233, 2026-12-03, ER-11, ER-21, ER-44)
 
 - **What happened.** Dyno's re-read guard (`Reread::begin`) was fixed twice: `9df254216` put "remember a request that meets a running read" before the
@@ -5120,3 +5142,31 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   Rule NEW-wait-one-per-worktree; `docs/kept-folders.toml` entry `wait-locks`.
 - **Class (ER-21).** A guard written for one key (the target) while the failure came from the actor (one agent, many waits). Earlier instances of "stacked waiters": the
   per-target lock (43c43031f, 5c3ee8c7a) and the `pgrep -f` loops it replaced.
+
+## A test that could not measure: nextest counted it as a pass (2026-12-04, feat/testkit-not-measured, ER-33, ER-21, ER-44, build decision 255)
+
+- **What happened.** The store-worker test (408a78528 on feat/dev-debrief-test-setup, not landed) printed `NOT MEASURED` and returned when nextest did not pass cargo's `[env]` on,
+  so the run was green; only its time, 0.03 s instead of 1.4 s, showed it. Debrief's real-browser tests do the same with no pinned browser (`browser_or_skip`), with
+  `DEBRIEF_REQUIRE_TEST_BROWSER` as a CI-only switch to a panic.
+- **Cause.** nextest knows pass, fail, skip and flaky, not "not measured"; a test that cannot look has no state to report but a pass.
+- **Fix.** `paddock_testkit::not_measured!` records the test in a per-run file (`paddock_env::not_measured`); the push gate's host-test rows read it and are `not measured: <n> tests (<names>)`;
+  `ci test-cache run` stores no pass for a recorded package; C188 flags the bare print. Debrief's real-browser tests use the call.
+- **Rebase note for feat/dev-debrief-test-setup (408a78528).** Replace the `eprintln!("NOT MEASURED ...")` plus `return` of the store-worker test in
+  `apps/debrief/app/src-tauri/src/health/commands/tests.rs` with `paddock_testkit::not_measured!(reason, next_step)`; the `paddock-testkit` dev-dependency is already in that crate's graph through the shared crates.
+- **Not done here (the next step).** CI's nextest steps (about fifteen `cargo nextest run` sites in `.gitea/workflows/` and `.gitea/actions/app-gates`) do not set the variable or read the file.
+- **Not migrated, a decision for the user.** `tools/paddock-dev/tests/it/host_steps.rs` `guardian_as_user_matches_the_shell` returns early when bash is older than 4.4
+  (every Mac here has 3.2). With the call it would make `tests tools/paddock-dev` `not measured` on every Mac push of a paddock-dev change (the push gate then needs
+  the logged `PADDOCK_ACCEPT_NOT_MEASURED` or a bash 4.4). C188 reports it until the user decides (install bash 4.4 for the tests, or accept).
+
+## Cues that passed their token checks failed as drawn (2026-12-03, docs/rule-rendered-review, rule 108, ER-23, ER-33, decision 252)
+- **What happened.** Three cues in the charts passed the token checks and failed on screen: Debrief's Other outline, the Failed hatch (measured
+  2.1 to 2.7:1 against what it borders) and a 1 px outline that Chromium blurred at a 48 px height. A fourth gap: contrast-light Warning and Error were
+  never compared, because the colour-vision pair list held only the pairs a change touched.
+- **Cause.** The reviews and checks read tokens and code, not the drawn pixels, and compared a cue with its own token pair rather than with the
+  mark it borders on the surface it is drawn on. The pair list was kept by hand and followed the change, not the drawn order.
+- **Fix.** Rule 108: the review judges the rendered screen first at each theme and pixel ratio; every cue and every touching pair is
+  measured as drawn on every surface; a check limited to what a change touched does not count; the pair list is generated from the drawn order. The
+  reviewer role carries the same line.
+- **Rule of thumb.** A cue is what the eye sees against its neighbour, so it is measured there, never from its token alone.
+- **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
+  recorded as one class.

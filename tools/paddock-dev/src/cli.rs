@@ -1,8 +1,9 @@
 use crate::{
-    audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host, ci_isolation,
-    ci_job_model, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, deny_policy, deps_cache, disk, gates, generators, heavy_cmd,
-    heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate,
-    places, plan_cmd, pr, pre_push, queue, release_isolation, slots, test_cache, test_features, wait, worktree,
+    append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
+    ci_isolation, ci_job_model, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, debrief_test_setup, deny_policy, deps_cache,
+    disk, gates, generators, heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks,
+    locks_guard, merge_check, mutants_gate, places, plan_cmd, pr, pre_push, queue, release_isolation, slots, test_cache, test_features,
+    wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -105,6 +106,12 @@ enum Command {
     Deps {
         #[command(subcommand)]
         command: deps_cache::DepsCommand,
+    },
+    /// Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and
+    /// the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`).
+    Debrief {
+        #[command(subcommand)]
+        command: DebriefCommand,
     },
     /// Disk watch and clean-up: free-space check, usage report, scan, owner records, clean.
     Disk {
@@ -250,6 +257,13 @@ enum MergeCommand {
     /// they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml
     /// --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not.
     SyncMember(SyncMemberArgs),
+    /// Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each
+    /// branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test
+    /// merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt,
+    /// conformance, gates-register, clippy, goldens, overlap-tests; in the normal lane of the queue). One line per branch: `ok`,
+    /// `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes
+    /// no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured.
+    ReadyCheck(ReadyCheckArgs),
     /// Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject
     /// `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`,
     /// the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with
@@ -271,6 +285,35 @@ enum MergeCommand {
         /// Their version (%B).
         theirs: PathBuf,
     },
+    /// Git's strict merge driver of CHANGELOG.md (`merge=append`, set by `./dev hooks install`): `./dev merge append-driver %O %A %B %P`.
+    /// Keeps ours then theirs where both sides only added lines at one place; every other overlap stays a conflict. The result is
+    /// written to the second file (ours); exit 1 when a conflict is left. A path with no rule in `append_driver::RULES` is refused.
+    AppendDriver {
+        /// The merge base (%O).
+        base: PathBuf,
+        /// Our version (%A); receives the result.
+        ours: PathBuf,
+        /// Their version (%B).
+        theirs: PathBuf,
+        /// The repository path of the file (%P).
+        path: String,
+    },
+}
+
+#[derive(Args)]
+struct ReadyCheckArgs {
+    /// The queued branches (a local branch, else the remote's copy, as `merge member` finds it).
+    branches: Vec<String>,
+    /// A file with one branch per line (the first word of each; blank lines and `#` lines skipped): `members.txt` of an integration
+    /// folder works as it is.
+    #[arg(long, value_name = "FILE")]
+    list: Option<PathBuf>,
+    /// What the branches are merged into.
+    #[arg(long, default_value = "origin/main")]
+    base: String,
+    /// The repository (default: the folder containing .git, found from the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -652,6 +695,12 @@ struct LocksArgs {
     /// The repository root (default: the folder containing .git, found from the current folder).
     #[arg(long)]
     root: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum DebriefCommand {
+    /// Make this worktree ready for Debrief's host tests; idempotent (see `debrief_test_setup`).
+    TestSetup(debrief_test_setup::TestSetupArgs),
 }
 
 #[derive(Subcommand)]
@@ -1112,6 +1161,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         } => test_features::command(root, app),
         Command::Worktree { command } => worktree::command(command),
         Command::Deps { command } => deps_cache::command(command),
+        Command::Debrief {
+            command: DebriefCommand::TestSetup(a),
+        } => debrief_test_setup::command(&a),
         Command::Sccache {
             command: SccacheCommand::Env,
         } => {
@@ -1158,6 +1210,16 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             },
         ),
         Command::Merge {
+            command: MergeCommand::ReadyCheck(a),
+        } => merge_check::ready_check::command(
+            a.root.as_deref(),
+            &merge_check::ready_check::Options {
+                branches: &a.branches,
+                list: a.list.as_deref(),
+                base: &a.base,
+            },
+        ),
+        Command::Merge {
             command: MergeCommand::Member(a),
         } => merge_check::member::command(
             a.root.as_deref(),
@@ -1173,6 +1235,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Merge {
             command: MergeCommand::LessonsDriver { base, ours, theirs },
         } => lessons_driver::command(&base, &ours, &theirs),
+        Command::Merge {
+            command: MergeCommand::AppendDriver { base, ours, theirs, path },
+        } => append_driver::command(&base, &ours, &theirs, &path),
         Command::Gen {
             command: GenCommand::Check(a),
         } => generators::command(&generators::CheckArgs {

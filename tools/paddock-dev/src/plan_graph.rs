@@ -320,6 +320,10 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
     }
     out.insert("graph".into(), Value::Object(detail));
     out.insert("planner".into(), json!("graph"));
+    if !reached.comment_only.is_empty() {
+        let named: Vec<String> = reached.comment_only.iter().map(|f| format!("comment-only change: {f}")).collect();
+        out.insert("commentOnly".into(), json!(named));
+    }
     out.extend(grade_fields(reached, graph));
     Value::Object(out)
 }

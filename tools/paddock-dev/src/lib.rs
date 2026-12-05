@@ -35,6 +35,8 @@
 //! - `ci release-isolation setup|record|verify`: a tag build reads nothing kept ([`release_isolation`], ADR 0085).
 //! - `disk check|report|scan|clean|adopt|record`: free-space check, usage tracking (owner records and a SQLite index) and clean-up
 //!   of merged and stale-pushed folders ([`disk`]).
+//! - `debrief test-setup`: libduckdb, the store worker and the plugins for Debrief's host tests, as CI's `rust tests` job has them
+//!   ([`debrief_test_setup`], user decision 245).
 //! - `load`: start, hold or stop for new agents, from the load, the free disk and the CI queue ([`load`], ER-24).
 //! - `places`: the machine's dev folders, derived from `paddock.worktreeRoot` for the scripts, `--pinned` for the VM guards ([`places`]).
 //! - `ci triage <run>`: NEW, ALREADY FAILING ON MAIN or FLAKY for each failed test of a run ([`ci_runs::triage`]).
@@ -46,6 +48,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod active_apps;
+pub mod append_driver;
 pub mod audit;
 pub mod cargo_target;
 pub mod check;
@@ -68,6 +71,7 @@ pub mod ci_setup_rust;
 pub mod ci_tool;
 mod cli;
 pub mod curl_config;
+pub mod debrief_test_setup;
 pub mod deny_policy;
 pub mod deps_cache;
 pub mod disk;

@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
+- `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side
+  is empty (both sides only added lines, kept ours then theirs, with a blank line before an entry heading). The same entry edited, a changed
+  heading or a delete beside an append stays a conflict. The per-file rules are one table (`append_driver::RULES`); `./dev hooks install` sets
+  `merge.append.driver` next to `merge.lessons.driver` and the trial's `merge-tree` names it too. `docs/lessons.md` and `docs/benchmarks.md`
+  keep the union driver.
+
 ### throttle: a ticket, marker or drain marker names its writer by OS start (rule 53, rule 105 (3); ER-21, ER-51)
 - A queue ticket, a high marker and a drain marker store the writer's OS start time (microseconds, from the process table) in line 2
   (was a formatted UTC text); `mark` stores the start of the pid it announces. `paddock_throttle::procs::is_gone(procs, pid, recorded)`
@@ -16,6 +23,13 @@ Conventional Commits; one semver tag for the whole repo.
 ### CI: `service-smoke.yml` and the Tart VM harness deleted (user decision 207, 2026-12-02)
 - The disabled workflow and the scripts only it ran are gone: `tools/macos-vm-smoke.sh`, `scripts/demo/check-agent-version.sh`, `scripts/shell-demo/` (the service and desktop smokes and the
   Linux arm64 build) and their tests; their entries leave `conformance/c186-allow.json`, `tooling-files.json` and `baselines/C115.json`.
+
+### `paddock-jobs`: `SingleFlight`, the single-flight guard of a background loop (user decision 240, 2026-12-03; Dyno ADR 0034, decision 3)
+- New `paddock_jobs::SingleFlight<P, S>` and `Answer`: one lock holds the start of a loop, a request that meets a running loop (kept, newest
+  payload `P` wins) and the decision to end or to run once more, so a request cannot arrive between the loop's last look and its end.
+  `ask` starts or remembers; `ask_with(request, rule)` takes a pure rule over the state `S` and `running` (a rule that refuses comes before the
+  one that remembers, in one hold: ADR NEW-guard-order); `end` / `end_with` decide the end; `abandon` frees the guard when the loop's thread did
+  not start. Tests: every order of requests and pass boundaries, with the two-step end as a positive control.
 
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
