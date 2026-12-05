@@ -270,8 +270,9 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   pd-chart also snaps every segment of a stack to the pixel grid (`snapStackBars`, as Highcharts' "crisp" does): unsnapped at a device
   pixel ratio of 1, a border at a fractional join blended over two rows at half its colour. A segment too short to keep 3 device
   pixels of fill inside its border is drawn without it, over its whole rectangle: its neighbours' borders still keep it apart, and its
-  value shows as fill, not as a gap-coloured sliver. A value under one device pixel draws nothing visible in any chart library; the
-  drawn check reports it, and the tooltip and the table carry it. A
+  value shows as fill, not as a gap-coloured sliver; its joins are judged by colour, as a thin stack's are. A value under one device
+  pixel draws nothing visible in any chart library; the drawn check counts it and lists it apart (`slivers`), and the tooltip and the
+  table carry it. A
   series whose segments can be 1 or 2 px tall (Pitcrew's failed jobs) gets a minimum drawn height (`barMinHeight` 4: 3 px of fill inside
   the gap), so it never shrinks to a colour fleck. A series that draws its own edge (Failed, Unknown) keeps it. ECharts draws a bar's
   border inside the bar, so two plain segments are 2 px apart (1 px of each) and a plain segment next to an edged one 1 px.
