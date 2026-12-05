@@ -701,12 +701,24 @@ drawn check guessed geometry from pixels").
 Status: in force.
 
 NEW-stack-top-true. **A stack's drawn top is never more than 1 device pixel from its value** (user decision 276, 2026-12-05, in chat;
-rule NEW-drawn-check-uses-layout). Every segment is drawn at its true height on whole pixels (`stackSegmentRects` in
-`@decryp7/paddock-ui/chart`); a segment below the stack minimum (3 device pixels of fill inside a 1 px gap at its top and bottom) is
-drawn at its true height without its gap border and is read from the tooltip, as Grafana and Kibana draw small values. No mechanism
-makes a small value visible by drawing it larger. The drawn check asserts |drawn top − value top| ≤ 1 device pixel for every stack and
-lists a segment below the minimum apart (counted; its joins are not judged, but a short top is the stack's top edge and is), and
-counts a value drawn at 0 px as listed; its fixture of an inflated top stays red. *Why:* the minimum segment
-height of decision 272 drew a 1 px value 5 px tall and pushed the bar's top up to 4 px above its value (Debrief's level chart: a cap
-on every bar), so the chart no longer read true against its axis.
+rule NEW-drawn-check-uses-layout). ECharts draws every segment at its true height; pd-chart only sets ECharts options after the
+layout (`stackLayoutPatch` in `@decryp7/paddock-ui/chart`, user decision 278: a whole-pixel `barWidth`, the gap where it fits, and a
+segment below the stack minimum, 3 device pixels of fill inside its border at its top and bottom, drawn without that border and read
+from the tooltip, as Grafana and Kibana draw small values). No mechanism makes a small value visible by drawing it larger. The drawn
+check asserts |drawn top − value top| ≤ 1 device pixel for every stack, the value's top taken from the stack's sum through the axis
+(`convertToPixel`), never from the layout a `barMinHeight` would move too; a segment below the minimum is listed (counted; its joins
+are not judged, approved in this decision), a short top is judged as the stack's top edge; its fixture of an inflated top and the live
+`inflated tops` control stay red. *Why:* the minimum segment height of decision 272 drew a 1 px value 5 px tall and pushed the bar's
+top up to 4 px above its value (Debrief's level chart: a cap on every bar), so the chart no longer read true against its axis.
+Status: in force.
+
+NEW-check-tests-promises. **A check asserts the promise of the rule it guards, and an exemption or skip in a check needs the user's
+approval, recorded next to it** (user decision 277, 2026-12-05, in chat; ER-33). The drawn check asserts each part of the chart rules:
+every bar's laid-out width ≥ `MIN_BAR_PX`, every segment's own mark (fill, or its edge) at 3:1 against the gap colour and not only the
+top one, every stack's top true to its value, every join's gap; and each assertion has a fixture or a live control that goes red
+(`DRAWN_CONTROLS` in `@decryp7/paddock-e2e`: no gap, the gap painted in the fill colour, 1.25:1 and 2:1 bars, 3 px bars, inflated tops).
+A skip written into a check (a row, a column, a series left out) carries `// Exemption approved by the user (decision <n>, <date>)`
+beside it; one without it is a finding. *Why:* the check skipped the rows under Dyno's reference line (a halo hid the tops of healthy
+bars, so the skip hid a real fault), took a value's top from the same layout a `barMinHeight` would move, and judged only the top
+segment of each stack (review of c43c6a90b, 2026-12-05).
 Status: in force.

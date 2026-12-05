@@ -91,10 +91,6 @@ describe('pd-chart', () => {
     await settle(f);
     const wide = fake.instances[0]!.lastOption as LooseOption;
     expect(wide['legend'].top).toBe('middle');
-    resizes.forEach((r) => r([{ contentRect: { width: 333 } }]));
-    await settle(f);
-    // The measured width is public: an app chooses its time buckets from it (Pitwall's request charts, decision 272).
-    expect(f.debugElement.query(By.directive(PdChart)).componentInstance.width()).toBe(333);
     resizes.forEach((r) => r([{ contentRect: { width: 320 } }]));
     await settle(f);
     const narrow = fake.instances[0]!.lastOption as LooseOption;
@@ -204,30 +200,29 @@ describe('pd-chart', () => {
     expect(fake.instances).toHaveLength(0);
   });
 
-  it('after each draw fits the stack gap to the drawn bars, then lays the stacks out on whole pixels (the post-draw hook)', async () => {
-    const { fake } = await setup();
+  it('after each draw lays the stacks out with ECharts options at once and publishes the plot width (user decision 278)', async () => {
+    const { f, fake } = await setup();
     const chart = fake.instances[0]!;
-    type Shape = { x: number; y: number; width: number; height: number };
-    const el = { shape: { x: 0, y: 0, width: 0, height: 0 } as Shape, style: { lineWidth: 1, stroke: '#fff' }, setShape: vi.fn((s: Shape) => void (el.shape = s)), setStyle: vi.fn() };
-    let border = 1;
-    const series = (width: number) => ({
+    let slot = 10.4;
+    const series = () => ({
       subType: 'bar',
-      get: (p: string | string[]) => (p === 'stack' ? 's' : p === 'pdStackGap' ? true : Array.isArray(p) ? border : undefined),
-      getData: () => ({ count: () => 1, getItemLayout: () => ({ x: 10.3, y: 100, width, height: -40 }), getItemGraphicEl: () => el, getItemVisual: () => ({ lineWidth: 1, stroke: '#fff' }) }),
+      coordinateSystem: { getArea: () => ({ x: 40, y: 10, width: 612.4, height: 200 }) },
+      get: (p: string | string[]) => (p === 'stack' ? 's' : p === 'pdStackGap' ? true : p === 'data' ? [40, 30] : Array.isArray(p) ? 1 : undefined),
+      getData: () => ({ count: () => 2, getItemLayout: (k: number) => ({ x: 100 + k * slot, y: 200, width: 8, height: -40 }) }),
     });
-    let width = 3;
-    Object.assign(chart, { getModel: () => ({ eachSeries: (cb: (s: unknown, i: number) => void) => cb(series(width), 0) }) });
+    Object.assign(chart, { getModel: () => ({ eachSeries: (cb: (s: unknown, i: number) => void) => cb(series(), 0) }) });
     const options = () => (chart as unknown as { options: unknown[] }).options ?? [];
-    const before = options().length;
-    // Too thin for the gap: the hook patches the border off on the next task.
-    chart.handlers['finished']!(undefined);
-    await expect.poll(() => options().length).toBe(before + 1);
-    expect(options().at(-1)).toEqual({ series: [{ itemStyle: { borderWidth: 0 } }] });
-    // Wide enough and already bordered: no patch, the stack is laid out on whole pixels.
-    [width, border] = [15.4, 1];
-    chart.handlers['finished']!(undefined);
-    await expect.poll(() => el.setShape.mock.calls.length).toBeGreaterThan(0);
-    expect(el.shape.y % 1).toBe(0.5);
+    expect(f.debugElement.query(By.directive(PdChart)).componentInstance.plotWidth()).toBeUndefined();
+    f.componentInstance.option.set({ series: [{ type: 'bar', stack: 's', data: [40, 30] }] });
+    await settle(f);
+    // No timer, no post-draw pass: the patch follows the option in the same task.
+    expect(options().at(-1)).toEqual({ series: [{ barWidth: 8 }] });
+    expect(f.debugElement.query(By.directive(PdChart)).componentInstance.plotWidth()).toBe(612);
+    // Too thin for the gap: the border goes in the same way.
+    slot = 4;
+    f.componentInstance.option.set({ series: [{ type: 'bar', stack: 's', data: [41, 30] }] });
+    await settle(f);
+    expect(options().at(-1)).toEqual({ series: [{ barWidth: 3, itemStyle: { borderWidth: 0 } }] });
   });
 
   it('knows reduced motion from the app attribute, else from the system', () => {
