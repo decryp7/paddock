@@ -404,6 +404,20 @@ describe('flame drawing', () => {
     expect(calls.filter((c) => c[0] === 'clip').length).toBeGreaterThanOrEqual(3);
   });
 
+  it('edges a hatched frame in its own fill, on whole pixels, so its stripes never break its top edge (decision 269)', () => {
+    // The drawn check (rule NEW-drawn-check-uses-layout) found a hatched Other frame's top edge at 1.10:1: the surface-coloured stripes
+    // reached its outline. Metrics' Other and Failed bars are edged in their own colour for the same reason.
+    const { ctx, calls, raw } = fakeCtx();
+    const strokeStyles: string[] = [];
+    Object.defineProperty(raw, 'strokeStyle', { get: () => strokeStyles[strokeStyles.length - 1] ?? '', set: (v: string) => strokeStyles.push(v) });
+    const m = buildFlameModel(graph([rc(0, 0, 0, 1), rc(1, 1, 0.1004, 0.3), rc(2, 1, 0.5, 0.001)], [fr(0, { name: 'Root' }), fr(1, { name: 'A' }), fr(2, { name: 'Tiny' })]));
+    drawFlame(ctx, m, opts({ isOther: (i) => i >= 1, color: () => '#898e98' }));
+    const edges = calls.filter((c) => c[0] === 'strokeRect');
+    // The 300 px frame at x 100.4 is edged from whole pixel 100 to 399; the 1 px frame is too narrow for an edge.
+    expect(edges).toEqual([['strokeRect', 100.5, FLAME_ROW_H + 0.5, 298, FLAME_ROW_H - 2]]);
+    expect(strokeStyles).toContain('#898e98');
+  });
+
   it('keeps the label of a hatched frame on its fill: a halo in the fill colour under the text', () => {
     const { ctx, calls } = fakeCtx();
     const m = buildFlameModel(graph([rc(0, 0, 0, 1)], [fr(0, { name: 'Root' })]));

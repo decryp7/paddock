@@ -88,6 +88,33 @@ function hatch(ctx: FlameCtx, x: number, y: number, w: number, h: number, color:
   ctx.restore();
 }
 
+/** A frame narrower than this (CSS px) is a sliver: drawn, but too thin to carry a measured edge, so not in {@link flameLayout}. */
+export const MEASURED_FRAME_PX = 3;
+
+/** One drawn frame where `drawFlame` puts it, in CSS px (the drawn check's `LaidBar` shape). */
+export interface FlameLaidFrame {
+  series: number;
+  seriesName: string;
+  grid: number;
+  stack: null;
+  index: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  border: number;
+}
+
+/** Where `drawFlame` draws each frame at least {@link MEASURED_FRAME_PX} wide: the same geometry, for the drawn check. Pure. */
+export function flameLayout(model: FlameModel, width: number, orientation: FlameOrientation): FlameLaidFrame[] {
+  return model.rects.flatMap((r, i) => {
+    const x = Math.max(0, r.x * width);
+    const w = Math.min(width, (r.x + r.w) * width) - x - GAP;
+    if (w < MEASURED_FRAME_PX) return [];
+    return [{ series: 0, seriesName: `frame ${r.frame}`, grid: 0, stack: null, index: i, x, y: rowY(r.depth, model.maxDepth, orientation), width: w, height: FLAME_ROW_H - GAP, border: 0 }];
+  });
+}
+
 /** Draws the rectangles with labels where they fit. */
 export function drawFlame(ctx: FlameCtx, model: FlameModel, o: DrawOptions): void {
   ctx.clearRect(0, 0, o.width, o.height);
@@ -104,7 +131,17 @@ export function drawFlame(ctx: FlameCtx, model: FlameModel, o: DrawOptions): voi
     ctx.fillStyle = fill;
     ctx.fillRect(x, y, Math.max(0.5, w - GAP), FLAME_ROW_H - GAP);
     const other = o.isOther?.(i) ?? false;
-    if (other) hatch(ctx, x, y, Math.max(0.5, w - GAP), FLAME_ROW_H - GAP, o.palette.surface);
+    if (other) {
+      hatch(ctx, x, y, Math.max(0.5, w - GAP), FLAME_ROW_H - GAP, o.palette.surface);
+      // An edge in the frame's own fill, on whole pixels: the surface-coloured stripes reach the frame's outline and broke its top edge
+      // (1.10:1 as drawn, decision 269); Failed and Other bars are edged the same way. A frame under 3 px keeps only its hatch.
+      const [left, right] = [Math.round(x), Math.round(x + w - GAP)];
+      if (right - left >= 3) {
+        ctx.strokeStyle = fill;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(left + 0.5, y + 0.5, right - left - 1, FLAME_ROW_H - GAP - 1);
+      }
+    }
     if (w >= MIN_LABEL_PX) {
       const name = model.frames.get(r.frame)?.name ?? `#${r.frame}`;
       const label = fitLabel(ctx, shortName(name), w - 8);
