@@ -1,7 +1,7 @@
 import type { HistoryPoint, PitwallEvent } from '../../core/api.types';
 import { demoHistory, demoUsageSeries } from '../../core/mock-data';
 import { THEME_TOKENS } from '../theme-tokens';
-import { MAX_BARS, bucketKeyed, eventMark, foldKeyed, latencyChart, latencyUnit, memoryChart, stackedLegend, stackedRequestsChart, throughputChart, timeLabel, usageChart } from './chart-options';
+import { MAX_BARS, REQUESTS_PLOT_INSET_PX, bucketKeyed, requestBars, eventMark, foldKeyed, latencyChart, latencyUnit, memoryChart, stackedLegend, stackedRequestsChart, throughputChart, timeLabel, usageChart } from './chart-options';
 
 const t = THEME_TOKENS.dark;
 const NOW = new Date(2026, 9, 22, 14, 30).getTime();
@@ -70,6 +70,26 @@ describe('chart options', () => {
     const empty = memoryChart({ points: [], events: [], range: '1h', stepMs: 1 }, t) as unknown as Opt;
     expect(empty.series[0]!['data']).toEqual([]);
     expect((empty['tooltip'] as { formatter: (p: unknown) => string }).formatter([])).toContain('<div');
+  });
+
+  it('draws the zoom slider under the family theme (a theme default hid it, review 2026-12-05)', async () => {
+    const [core, charts, components, renderers, ui] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers'), import('@decryp7/paddock-ui')]);
+    core.use([charts.LineChart, charts.ScatterChart, components.GridComponent, components.DataZoomComponent, components.TooltipComponent, renderers.SVGRenderer]);
+    core.registerTheme('pitwall-slider-spec', ui.createEchartsTheme(ui.readPaddockTokens()));
+    const chart = core.init(null, 'pitwall-slider-spec', { renderer: 'svg', ssr: true, width: 700, height: 300 });
+    chart.setOption({ ...(memoryChart({ points: h.points, events: [], range: '1h', stepMs: h.stepMs, zoom: true }, t) as object), animation: false });
+    const model = (chart as unknown as { getModel(): { findComponents(q: { mainType: string; subType: string }): { get(k: string): unknown }[] } }).getModel();
+    const sliders = model.findComponents({ mainType: 'dataZoom', subType: 'slider' });
+    chart.dispose();
+    expect(sliders.length).toBe(1);
+    expect(sliders[0]!.get('show')).toBe(true);
+  });
+
+  it('chooses the request bars from the chart\'s measured width, at most 48 (decision 272)', () => {
+    expect([requestBars(undefined), requestBars(0), requestBars(500), requestBars(1200)]).toEqual([MAX_BARS, MAX_BARS, 47, MAX_BARS]);
+    expect(((500 - REQUESTS_PLOT_INSET_PX) / requestBars(500)) * 0.75).toBeGreaterThanOrEqual(7);
+    const narrow = stackedRequestsChart(h.points, h.requestsByApp, '1h', t, (k) => k, 300) as unknown as Opt;
+    expect((narrow.series[0]!['data'] as unknown[]).length).toBeLessThanOrEqual(requestBars(300));
   });
 
   it('formats the zoom slider labels', () => {

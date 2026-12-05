@@ -1,4 +1,4 @@
-import { outcomeItemStyle, stackCorners, stackTops, withStackGap } from '@decryp7/paddock-ui/chart';
+import { maxBucketsForWidth, outcomeItemStyle, stackCorners, stackTops, withStackGap } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { HistoryPoint, HistoryRange, KeyedSeries, PitwallEvent, ReleaseReason, UsageSeries } from '../../core/api.types';
 import { bytes, clock, compact, date, rate } from '../format';
@@ -320,8 +320,19 @@ export function foldKeyed(series: KeyedSeries[], max = MAX_KEYED): KeyedSeries[]
   return [...kept, other];
 }
 
-/** At most this many bars per chart: more steps are summed into buckets (thin bars read as noise). */
+/** At most this many bars per chart, however wide: more steps are summed into buckets (thin bars read as noise). */
 export const MAX_BARS = 48;
+
+/** What the requests chart's grid and its value labels take from the chart's width (8 px left, 12 px right, about 40 px of labels). */
+export const REQUESTS_PLOT_INSET_PX = 60;
+
+/**
+ * The bars a requests chart `chartPx` wide shows: as many as keep every bar wide enough for the stack gap (`maxBucketsForWidth`, user
+ * decision 272; bars take 75% of their slot), at most {@link MAX_BARS}. Without a measured width it is {@link MAX_BARS}.
+ */
+export function requestBars(chartPx: number | undefined): number {
+  return chartPx && chartPx > REQUESTS_PLOT_INSET_PX ? Math.min(MAX_BARS, maxBucketsForWidth(chartPx - REQUESTS_PLOT_INSET_PX, 0.75)) : MAX_BARS;
+}
 
 /** Sums consecutive steps into at most `max` buckets, each stamped with its last step's time. */
 export function bucketKeyed(at: number[], series: KeyedSeries[], max = MAX_BARS): { at: number[]; series: KeyedSeries[] } {
@@ -345,8 +356,16 @@ export function stackedLegend(series: KeyedSeries[], t: ThemeTokens, nameOf: (ke
 }
 
 /** Requests per step as stacked bars, one colour per key in a fixed order; the legend is the card's ({@link stackedLegend}). */
-export function stackedRequestsChart(points: HistoryPoint[], series: KeyedSeries[], range: HistoryRange, t: ThemeTokens, nameOf: (key: string) => string = (k) => k): EChartsCoreOption {
-  const { at, series: bucketed } = bucketKeyed(points.map((p) => p.at), foldKeyed(series));
+export function stackedRequestsChart(
+  points: HistoryPoint[],
+  series: KeyedSeries[],
+  range: HistoryRange,
+  t: ThemeTokens,
+  nameOf: (key: string) => string = (k) => k,
+  chartPx?: number,
+): EChartsCoreOption {
+  // As many bars as the chart's measured width keeps wide enough for the gap (pd-chart's `width`).
+  const { at, series: bucketed } = bucketKeyed(points.map((p) => p.at), foldKeyed(series), requestBars(chartPx));
   const folded = bucketed.map((s) => ({ ...s, key: s.key === OTHER ? OTHER : nameOf(s.key) }));
   const requestTops = stackTops(folded.map((s) => s.values));
   return {
@@ -369,7 +388,7 @@ export function stackedRequestsChart(points: HistoryPoint[], series: KeyedSeries
       barCategoryGap: '25%',
       // Only the top of each stack is rounded (stackCorners, the family rule): where the last key is empty, the one under it.
       data: s.values.map((v, k) => ({ value: [at[k] ?? 0, v], itemStyle: { borderRadius: stackCorners(requestTops, i, k, 2) } })),
-      itemStyle: { color: seriesColor(t, i) }, // the gaps between segments are the separator series' (a 0.5 px border blended away)
+      itemStyle: { color: seriesColor(t, i) }, // withStackGap adds the gap: a 1 px border in the card colour
       emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
     })), t.surface),
   };

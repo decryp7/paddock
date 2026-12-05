@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, OnInit, computed, inject, isDevMode } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, computed, inject, isDevMode, viewChild } from '@angular/core';
 import { MatButton, MatIconButton } from '@angular/material/button';
 import { MatButtonToggle, MatButtonToggleGroup } from '@angular/material/button-toggle';
 import { MatIconModule } from '@angular/material/icon';
@@ -148,7 +148,7 @@ export class PerfMeter {
           <pw-apps-card [series]="store.history()?.requestsByApp ?? []" />
         </pw-panel>
         <pw-panel class="c5" heading="Requests by app" icon="requests" [loading]="store.loading()" [error]="store.error()" [ready]="!!store.history()" (retry)="store.select(store.range())">
-          <pd-chart [showTitle]="false" [option]="byAppOption()" [height]="196" [merge]="true" [replaceKey]="store.range()" label="Requests per interval by app" />
+          <pd-chart #byAppChart [showTitle]="false" [option]="byAppOption()" [height]="196" [merge]="true" [replaceKey]="store.range()" label="Requests per interval by app" />
           <ul class="series-legend" aria-label="Apps in the chart">
             @for (e of byAppLegend(); track e.name) {
               <li><i [style.background]="e.color"></i>{{ e.name }}</li>
@@ -163,7 +163,7 @@ export class PerfMeter {
           <pd-chart [showTitle]="false" [option]="latencyOption()" [height]="220" [merge]="true" [replaceKey]="store.range()" label="Time to first token, p50 and p95, over time" />
         </pw-panel>
         <pw-panel class="c4" heading="Requests by model" icon="models" [loading]="store.loading()" [error]="store.error()" [ready]="!!store.history()" (retry)="store.select(store.range())">
-          <pd-chart [showTitle]="false" [option]="byModelOption()" [height]="190" [merge]="true" [replaceKey]="store.range()" label="Requests per interval by model" />
+          <pd-chart #byModelChart [showTitle]="false" [option]="byModelOption()" [height]="190" [merge]="true" [replaceKey]="store.range()" label="Requests per interval by model" />
           <ul class="series-legend" aria-label="Models in the chart">
             @for (e of byModelLegend(); track e.name) {
               <li><i [style.background]="e.color"></i>{{ e.name }}</li>
@@ -334,7 +334,9 @@ export class Dashboard implements OnInit {
   protected readonly perf = new PerfMeter();
   protected readonly showPerf = isDevMode() && typeof location !== 'undefined' && new URLSearchParams(location.search).has('perf');
 
-  /** Replaces the chart option on a theme or range switch; merges otherwise. */
+  /** The two request charts, for their measured width: they choose their bars from it (decision 272). */
+  private readonly byAppChart = viewChild<PdChart>('byAppChart');
+  private readonly byModelChart = viewChild<PdChart>('byModelChart');
 
   protected readonly memoryOption = computed<EChartsCoreOption>(() =>
     this.perf.measure(() => {
@@ -347,7 +349,7 @@ export class Dashboard implements OnInit {
   private readonly appNames = computed(() => new Map(this.live.apps().map((a) => [a.id, a.name])));
   protected readonly byAppOption = computed(() => {
     const h = this.store.history();
-    return stackedRequestsChart(h?.points ?? [], h?.requestsByApp ?? [], this.store.range(), this.tokens(), this.appName);
+    return stackedRequestsChart(h?.points ?? [], h?.requestsByApp ?? [], this.store.range(), this.tokens(), this.appName, this.byAppChart()?.width());
   });
   protected readonly byAppLegend = computed(() => stackedLegend(this.store.history()?.requestsByApp ?? [], this.tokens(), this.appName));
   private readonly appName = (k: string) => this.appNames().get(k) ?? k;
@@ -356,7 +358,7 @@ export class Dashboard implements OnInit {
   private readonly modelName = (k: string) => this.modelNames().get(k) ?? shortModel(k);
   protected readonly byModelOption = computed(() => {
     const h = this.store.history();
-    return stackedRequestsChart(h?.points ?? [], h?.requestsByModel ?? [], this.store.range(), this.tokens(), this.modelName);
+    return stackedRequestsChart(h?.points ?? [], h?.requestsByModel ?? [], this.store.range(), this.tokens(), this.modelName, this.byModelChart()?.width());
   });
   protected readonly byModelLegend = computed(() => stackedLegend(this.store.history()?.requestsByModel ?? [], this.tokens(), this.modelName));
 

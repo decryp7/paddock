@@ -44,9 +44,12 @@ for (const dpr of [1, 2]) {
     // (theme-tokens.ts) with no way in at run time, so the controls paint the live charts (repaintBars).
     for (const control of ['no gap', '1.25:1 bars', '2:1 bars'] as const) {
       test(`control: ${control} turns every measured chart red`, async ({ page }) => {
-        for (const { route } of ROUTES) {
+        for (const { route, charts } of ROUTES) {
           await open(page, route, 'light');
           const r = await controlProblems(page, 'pd-chart', control);
+          // Every named chart measured first: a control that measured nothing would pass (review 2026-12-05).
+          expect(r.charts.length, `${route}: measured ${r.charts.join(' | ')}`).toBe(charts.length);
+          expect(r.measured).toBeGreaterThan(0);
           const cue = control === 'no gap' ? /touch with no gap drawn/ : /top edge is/;
           for (const name of r.charts) expect(r.problems.some((p) => p.startsWith(name) && cue.test(p)), `${route} ${name}: ${r.problems.join('\n')}`).toBe(true);
         }
