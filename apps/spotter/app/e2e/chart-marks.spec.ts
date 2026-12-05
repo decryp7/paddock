@@ -65,7 +65,10 @@ for (const dpr of [1, 2]) {
           await open(page, scheme);
           const r = await controlProblems(page, 'pd-chart', control);
           expect(r.charts.length, `measured ${r.charts.join(' | ')}`).toBe(CHARTS.length);
-          for (const name of r.charts) expect(r.problems.some((p) => p.startsWith(name) && controlCue(control).test(p)), `${name}: ${r.problems.join('\n')}`).toBe(true);
+          // Releases per day is one series, no stack: it has no gap for the gap controls to take out.
+          const gapControl = control === 'no gap' || control === 'gap in fill colour';
+          for (const name of r.charts.filter((n) => !gapControl || !/^Releases per day/.test(n)))
+            expect(r.problems.some((p) => p.startsWith(name) && controlCue(control).test(p)), `${name}: ${r.problems.join('\n')}`).toBe(true);
         });
   });
 }
