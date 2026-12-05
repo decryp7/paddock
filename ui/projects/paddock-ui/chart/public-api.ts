@@ -25,6 +25,7 @@ export {
 export { CANCELLED_DECAL, FAILED_DECAL, failedDecal, outcomeCount, PD_OUTCOMES, outcomeItemStyle, type PdOutcome, type PdOutcomeColors, type PdOutcomeStyle } from './src/outcome';
 export {
   PD_BAR_RADIUS,
+  BAR_ROUNDING_PX,
   MIN_BAR_PX,
   maxBucketsForWidth,
   stackMinSegmentPx,

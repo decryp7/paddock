@@ -126,8 +126,9 @@ describe('the stack gap (user decisions 267 and 269)', () => {
 
   it('maxBucketsForWidth keeps every bar at least 4 px wide (decision 272)', () => {
     expect(MIN_BAR_PX).toBe(4);
-    expect([maxBucketsForWidth(1000), maxBucketsForWidth(137), maxBucketsForWidth(0), maxBucketsForWidth(1000, 1)]).toEqual([200, 27, 1, 250]);
-    for (const w of [137, 480, 1100]) expect((w / maxBucketsForWidth(w)) * 0.8).toBeGreaterThanOrEqual(4);
+    // A bar is laid out at least 5 px wide, so it is at least 4 px once its edges are on whole pixels.
+    expect([maxBucketsForWidth(1000), maxBucketsForWidth(137), maxBucketsForWidth(0), maxBucketsForWidth(1000, 1)]).toEqual([160, 21, 1, 200]);
+    for (const w of [137, 480, 1100]) expect((w / maxBucketsForWidth(w)) * 0.8).toBeGreaterThanOrEqual(MIN_BAR_PX + 1);
   });
 
   it('withPatternEdge edges a patterned style in its own colour, and leaves others alone (rule NEW-pattern-has-edge)', () => {
