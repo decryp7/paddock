@@ -471,10 +471,8 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let work = d.path().join(".download.4242");
             std::fs::create_dir(&work).unwrap();
-            std::fs::File::open(&work)
-                .unwrap()
-                .set_modified(std::time::SystemTime::now() - age)
-                .unwrap();
+            // The shared setter: a plain `File::open` of a folder is "Access is denied" on Windows (nightly 9727).
+            paddock_testkit::file_time::set_folder_time(&work, std::time::SystemTime::now() - age);
             sweep_with(d.path(), &gone, alive, linux, std::time::SystemTime::now());
             work.exists()
         };

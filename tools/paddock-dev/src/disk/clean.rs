@@ -287,7 +287,7 @@ mod tests {
         record::write(dir, &r).unwrap();
         // The folder's own time counts as use too: age it.
         let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
-        crate::disk::test_support::set_folder_time(dir, old);
+        paddock_testkit::file_time::set_folder_time(dir, old);
     }
 
     fn setup() -> (tempfile::TempDir, CleanArgs) {
@@ -397,7 +397,7 @@ mod tests {
             .set_modified(t)
             .unwrap();
         for d in [dir.join("debug/out"), dir.join("debug"), dir.clone()] {
-            crate::disk::test_support::set_folder_time(&d, t);
+            paddock_testkit::file_time::set_folder_time(&d, t);
         }
         dir
     }
@@ -446,7 +446,7 @@ mod tests {
             .map(|i| {
                 let p = tmp.join(format!("x9-fixture-{i:06}"));
                 std::fs::create_dir(&p).unwrap();
-                crate::disk::test_support::set_folder_time(&p, old + std::time::Duration::from_secs(i as u64));
+                paddock_testkit::file_time::set_folder_time(&p, old + std::time::Duration::from_secs(i as u64));
                 p
             })
             .collect();
