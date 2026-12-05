@@ -676,3 +676,12 @@ the row `not measured: <n> tests (<names>)`, never passed, and no pass is stored
 cannot be read is `not measured` too; a failed test stays failed. C188 (report-only, review 2026-12-18) flags a `NOT MEASURED` print in Rust test code that does not go through the kit.
 *Why:* the store-worker test fell to its early return under nextest after the Debrief test setup (feat/dev-debrief-test-setup) and nobody noticed; only its run time, 0.03 s instead of 1.4 s, gave it away.
 Status: in force for the rows named; CI's own nextest steps do not read the file yet (docs/lessons.md, "A test that could not measure").
+
+## Waiting (user decision 260, 2026-12-04)
+NEW-wait-one-per-worktree. **At most one `./dev wait` runs in a worktree at a time** (user decision 260, 2026-12-04; ER-32, ER-51, rule 53). A running wait holds
+a kernel lock keyed by the worktree root, for the whole wait, freed by the kernel on any exit (`--max`, a signal, a crash); a second `./dev wait` from the same
+worktree is refused at once with one `::error::` line naming the running waiter (pid, start time, target, `--max`, time left) and the next step: let it finish,
+or stop it through the task that started it. A wait in another worktree is unaffected; a holder that is gone is taken over. An agent that needs two events waits on
+one at a time, or on one signal that covers both. *Why:* three agents ran several `./dev wait` processes at once on one worktree on 2026-12-04, which ER-32 forbids; the
+existing guard was per target, so waits on different targets stacked ([lessons.md](lessons.md#stacked-dev-wait-processes-on-one-worktree-the-guard-was-per-target-2026-12-04-er-32-decision-260)).
+Status: in force.

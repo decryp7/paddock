@@ -258,6 +258,17 @@ sites = ["scripts/setup-dev.sh"]
 
 # Files that match a marker without creating a kept folder of their own: the resolvers, the readers and the helpers.
 
+[[entry]]
+id = "wait-locks"
+path = "<git common dir>/paddock/waits/ (one lock per wait target; worktrees/ one lock and one description per worktree root); PADDOCK_WAIT_STATE in a test"
+shared_by = "every `./dev wait` of every worktree of the repository, by design (a second waiter must see the first)"
+key = "a hash of the wait's target (per-target lock) and a hash of the canonical worktree root (worktrees/)"
+lock = "the worktree lock is a kernel lock (paddock_proc::InstanceLock) held by the open file for the whole wait and freed by the kernel on any exit; the per-target lock is a hard-linked file naming its holder (pid and start time), taken over under a kernel lock on `<lock>.take` when the holder is proven Gone"
+owner = "./dev wait (wait_lock.rs: acquire, acquire_worktree)"
+cap = "one lock per target and one per worktree root, each a few bytes; the number of live ones is the number of running waits"
+eviction = "a waiter removes its own per-target lock file and its own worktrees/ description when its wait ends (only if they still name it); the empty kernel-lock files (`.take`, `worktrees/*.lock`) stay on purpose, because removing one would let a second waiter lock a new file while the first holds the old one"
+sites = []
+
 [[derivation]]
 file = "tools/paddock-dev/src/places.rs"
 why = "the resolver of the dev-targets folder, the trial folder and the tool paths; it creates nothing"

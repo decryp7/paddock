@@ -5130,6 +5130,19 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21, third instance of "the planner's reach read as none").** Instances: 6909d89ac and the overlap row (one accessor), this one (a reach the planner
   never wrote). The invariant is now in the planner: every project the plan runs in full names its workspaces.
 
+## Stacked `./dev wait` processes on one worktree: the guard was per target (2026-12-04, ER-32, decision 260)
+- **What happened.** Three agents each ran several `./dev wait` processes at once on one worktree (a wait on a log line, another on a pid, another on a CI run),
+  which ER-32 forbids ("never stacked waiters"). Each wait held capacity and polled; none was wrong alone.
+- **Cause.** `wait_lock.rs` allowed one waiter per target (a hash of the pid, file and line, plock job or CI run). Two waits on different targets in one worktree
+  each held their own lock, so the guard never fired. The rule was written for one event; the failure was one agent waiting on many.
+- **Fix.** `./dev wait` also takes a kernel lock keyed by the worktree root (`wait_lock::acquire_worktree`): held for the whole wait, freed by the kernel on any exit, and
+  a second wait from the same worktree is refused at once with one `::error::` line naming the first (pid, start time, target, `--max`, time left). Another worktree
+  is unaffected; a dead holder's lock is taken over. A kernel lock rather than a pid file judged later (ER-51, rule 53). Tests: `wait_lock::tests::*worktree*`,
+  `wait::tests::a_second_wait_in_one_worktree_is_refused_*` and `tests/it/wait_worktree.rs` (real binary: refusal, another worktree, a signal frees the lock).
+  Rule NEW-wait-one-per-worktree; `docs/kept-folders.toml` entry `wait-locks`.
+- **Class (ER-21).** A guard written for one key (the target) while the failure came from the actor (one agent, many waits). Earlier instances of "stacked waiters": the
+  per-target lock (43c43031f, 5c3ee8c7a) and the `pgrep -f` loops it replaced.
+
 ## A test that could not measure: nextest counted it as a pass (2026-12-04, feat/testkit-not-measured, ER-33, ER-21, ER-44, build decision 255)
 
 - **What happened.** The store-worker test (408a78528 on feat/dev-debrief-test-setup, not landed) printed `NOT MEASURED` and returned when nextest did not pass cargo's `[env]` on,
