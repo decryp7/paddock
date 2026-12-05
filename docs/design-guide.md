@@ -276,7 +276,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
 - **Patterns have edges** (rule NEW-pattern-has-edge): a mark with a decal is edged in its own colour, 1 px (`withPatternEdge`,
   applied by `outcomeItemStyle` and `withStackGap`); a pattern in the surface colour would otherwise break its outline.
 - **Time buckets** (user decision 272): a time bar chart chooses its buckets so every bar is at least 4 px wide at its actual width
-  (`maxBucketsForWidth`, `MIN_BAR_PX`), as Kibana's auto interval does; a fixed bucket a user chose widens to the next multiple that
+  (`maxBucketsForWidth`, `MIN_BAR_PX`; laid out 5 px wide, since whole pixels can take 1 px off), as Kibana's auto interval does; a fixed bucket a user chose widens to the next multiple that
   fits, and the title names the bucket drawn. A small value in a stack is drawn at the segment minimum (`stackSegmentRects`: 3 device
   pixels of fill inside its gap), its height taken from the segment above it; only a squeezed top segment makes the bar grow.
 - **Outcomes** (`outcomeItemStyle`): Succeeded the neutral bar; Failed the danger colour hatched with surface-coloured diagonal stripes
