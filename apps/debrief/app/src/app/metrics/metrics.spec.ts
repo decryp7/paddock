@@ -137,7 +137,7 @@ describe('buildOption', () => {
     expect(at(s, 4)['debriefOutline']).toBeUndefined();
     expect([at(s, 4)['itemStyle'].borderColor, at(s, 4)['itemStyle'].borderWidth]).toEqual([at(s, 4)['color'], 1]);
     expect(at(s, 0)['itemStyle'].decal).toBeUndefined();
-    expect(at(s, 0)['debriefOutline']).toBeUndefined();
+    expect(at(s, 0)['itemStyle'].borderColor).toBe(TOKENS.surface);
     expect(at(s, 0)['stack']).toBe('total');
     expect(at(s, 0)['type']).toBe('bar');
     expect(o['grid'].right).toBe(20);

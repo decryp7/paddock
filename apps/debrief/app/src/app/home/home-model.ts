@@ -93,7 +93,8 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     barCategoryGap: '20%',
     color: t.levels[level],
     // Rounded data end on the top segment of each bucket only (stackCorners, the family rule): where Error is empty, Warning's.
-    debriefOutline: levelOutline(level, t.quietEdge),
+    // A quiet level's pale fill is edged in the quiet edge colour, as ECharts' own border (pd-chart draws it on whole pixels).
+    itemStyle: levelOutline(level, t.quietEdge) ? { borderColor: t.quietEdge, borderWidth: 1 } : undefined,
     emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
     // A zero is empty data: an outline would draw a zero-height bar as a line.
     data: summary.histogram.map((b, x) => ({ value: [mid(x), outcomeCount(b[LEVELS.indexOf(level)] ?? 0)], itemStyle: { borderRadius: stackCorners(tops, i, x, 2) } })),

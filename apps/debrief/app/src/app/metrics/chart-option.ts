@@ -116,9 +116,15 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     ...(isLine ? { z: p.other ? LINE_Z.other : LINE_Z.named } : {}),
     // Other's bars carry the surface-coloured hatch (the cue that is not colour), and their legend key with them, edged in their own
     // colour so the hatch never breaks their outline (rule NEW-pattern-has-edge, withPatternEdge).
-    itemStyle: !isLine ? { borderRadius: stacked ? 0 : [2, 2, 0, 0], ...(p.other ? withPatternEdge({ color: p.color, decal: otherDecal(t.surface) }) : {}) } : undefined,
-    // A quiet level's pale fill gets the quiet edge (a snapped outline series, level-outline.ts).
-    debriefOutline: !isLine && p.level ? levelOutline(p.level, t.quietEdge) : undefined,
+    // A quiet level's pale fill is edged in the quiet edge colour (its 3:1 mark), as ECharts' own border: pd-chart draws it on whole
+    // pixels and keeps a gap between two edged levels (stackSegmentRects).
+    itemStyle: !isLine
+      ? {
+          borderRadius: stacked ? 0 : [2, 2, 0, 0],
+          ...(p.other ? withPatternEdge({ color: p.color, decal: otherDecal(t.surface) }) : {}),
+          ...(p.level && levelOutline(p.level, t.quietEdge) ? { borderColor: t.quietEdge, borderWidth: 1 } : {}),
+        }
+      : undefined,
     emphasis: isLine ? { focus: 'series', lineStyle: { width: 2 } } : { focus: 'series', itemStyle: { opacity: 0.85 } },
     endLabel: directLabels && !p.other ? { show: true, formatter: '{a}', color: t.text, fontSize: 10.5, fontFamily: t.fontMono } : undefined,
     labelLayout: directLabels && !p.other ? { moveOverlap: 'shiftY', hideOverlap: true } : undefined,

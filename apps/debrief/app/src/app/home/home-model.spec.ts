@@ -135,12 +135,13 @@ describe('historyOption', () => {
     expect(option.series.some((x) => x.type === 'custom'), 'no custom series').toBe(false);
   });
 
-  it('flags the quiet levels (Information) for an outline in the quiet edge colour (not Other) and leaves Error and Warning plain', () => {
-    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { name: string; type: string; debriefOutline?: string }[] };
-    const flag = (name: string) => option.series.find((x) => x.name === name)?.debriefOutline;
-    expect(flag('L:Information')).toBe(TOKENS.quietEdge);
-    expect(flag('L:Warning')).toBeUndefined();
-    expect(flag('L:Error')).toBeUndefined();
+  it('edges the quiet levels (Information) in the quiet edge colour, as ECharts\' own border, and gives Error and Warning the gap', () => {
+    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { name: string; type: string; itemStyle?: { borderColor?: string } }[] };
+    const edge = (name: string) => option.series.find((x) => x.name === name)?.itemStyle?.borderColor;
+    expect(edge('L:Information')).toBe(TOKENS.quietEdge);
+    expect(edge('L:Warning')).toBe(TOKENS.surface);
+    expect(edge('L:Error')).toBe(TOKENS.surface);
+    expect(option.series.some((x) => x.type === 'custom'), 'no outline series').toBe(false);
   });
 
   it('has nothing to draw without timestamps or events', () => {

@@ -1,7 +1,6 @@
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, input, output } from '@angular/core';
 import { PdChart, type PdChartInstance } from '@decryp7/paddock-ui/chart';
 import type { ECharts, EChartsCoreOption } from 'echarts/core';
-import { applyLevelOutlines } from './level-outline';
 import { spreadLabels } from './label-spread';
 
 interface BrushEndEvent {
@@ -103,26 +102,10 @@ export class EChart {
   /** The offsets last applied to the end labels; a re-render that computes the same ones is left alone (no loop). */
   private labelSig = '';
 
-  /** The drawn width of the chart (px), which decides how a quiet level is outlined (a box on wide bars, a top line on thin ones). */
-  private readonly width = signal(800);
-  /** The legend's choice (ECharts' `selected` map) since the last toggle: the outlines are recomputed from the shown series. */
-  private readonly selected = signal<Record<string, boolean> | undefined>(undefined);
-  /** `options` with the quiet levels' outline flag turned into what is drawn at this width and with the series the legend shows. */
-  protected readonly chartOption = computed(() =>
-    applyLevelOutlines(plotBoxGrids(this.options()), this.width(), { selected: this.selected(), dpr: typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1 }),
-  );
+  /** `options` with Debrief's plot-box grids. Edges are ECharts' own borders: nothing here depends on the width or the legend. */
+  protected readonly chartOption = computed(() => plotBoxGrids(this.options()));
 
   constructor() {
-    const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver((entries) => {
-        const w = Math.round(entries[0]?.contentRect.width ?? 0);
-        // Whole 25 px steps: the outline only changes at a bar-width threshold, not on every pixel of a resize.
-        if (w > 0) this.width.set(Math.round(w / 25) * 25);
-      });
-      ro.observe(host);
-      inject(DestroyRef).onDestroy(() => ro.disconnect());
-    }
     inject(DestroyRef).onDestroy(() => {
       clearTimeout(this.spreadTimer);
       this.chart = null;
@@ -133,9 +116,6 @@ export class EChart {
   protected attach(instance: PdChartInstance): void {
     const chart = instance as unknown as ECharts;
     this.chart = chart;
-    // A legend toggle hides a series: the outlines over the others are drawn again from what is shown (they are computed rows).
-    for (const name of ['legendselectchanged', 'legendselectall', 'legendinverseselect'])
-      chart.on(name, (e) => this.selected.set({ ...(e as { selected?: Record<string, boolean> }).selected }));
     chart.on('brushEnd', (e) => {
       const range = (e as BrushEndEvent).areas?.[0]?.coordRange;
       chart.dispatchAction({ type: 'brush', areas: [] });
