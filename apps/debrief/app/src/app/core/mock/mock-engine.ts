@@ -30,6 +30,13 @@ import { applyPipeline } from './mock-pipeline';
 import { effectiveMarkers, MockPluginKind } from './mock-plugin-markers';
 import { mockQlFilter } from './mock-ql';
 
+/** The engine's `chart::nice_bucket` (debrief-core): the smallest round bucket that splits `rangeMs` into at most `max` buckets. */
+export function niceBucket(rangeMs: number, max: number): number {
+  const steps = [1, 5, 10, 50, 100, 250, 500, 1000, 2000, 5000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 900_000, 1_800_000, 3_600_000, 10_800_000, 86_400_000];
+  const target = Math.ceil(Math.max(1, rangeMs) / Math.max(1, max));
+  return steps.find((s) => s >= target) ?? (Math.floor(target / 86_400_000) + 1) * 86_400_000;
+}
+
 /** In-memory query engine mirroring the Rust core's semantics, for browser development. */
 export class MockEngine {
   /** @param pluginKinds marker kinds contributed by (mock) plugins; none by default. */
@@ -445,7 +452,8 @@ export class MockEngine {
     const span = Math.max(1, to - from);
     const most = Math.max(10, Math.min(2000, req.buckets));
     const fixed = parseBucket(def.bucket);
-    let bucketMs = fixed ?? span / most;
+    // As the engine (debrief-core chart::nice_bucket): an automatic bucket is a round size, never "per 2 min 34 s".
+    let bucketMs = fixed ?? niceBucket(span, most);
     if (span / bucketMs > 5000) bucketMs = span / 5000;
     // As the engine: a fixed bucket widens to the next multiple of itself that fits the bucket count asked for (decision 272).
     if (fixed && span / bucketMs > most) bucketMs *= Math.ceil(span / most / bucketMs);

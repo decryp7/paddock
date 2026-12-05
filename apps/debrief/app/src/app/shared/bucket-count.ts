@@ -1,4 +1,4 @@
-import { maxBucketsForWidth } from '@decryp7/paddock-ui/chart';
+import { BUCKET_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX } from '@decryp7/paddock-ui/chart';
 
 /** Pixels each time bucket gets on the timeline's histogram (drawn as SVG paths, not a pd-chart). */
 export const PX_PER_BUCKET = 2;
@@ -10,11 +10,12 @@ export const MAX_BUCKETS = 2000;
 export const RESIZE_SETTLE_MS = 150;
 
 /**
- * The most buckets a chart `width` px wide asks for: every bar at least 4 px wide (`maxBucketsForWidth`, user decision 272), rounded
- * down to steps of 10 so a few pixels of resizing never re-query. The engine widens a fixed bucket to fit it.
+ * The most buckets a chart whose plot is `width` px wide asks for: every bar's share of its slot `BUCKET_BAR_PX`, or `PATTERN_BAR_PX`
+ * for a chart that may draw a patterned series (Other's hatch; `maxBucketsForWidth`, user decisions 272 and 278), rounded down to steps
+ * of 10 so a few pixels of resizing never re-query. The engine widens a fixed bucket to fit it.
  */
-export function chartBucketsForWidth(width: number): number {
-  const most = maxBucketsForWidth(width);
+export function chartBucketsForWidth(width: number, patterned = false): number {
+  const most = maxBucketsForWidth(width, 0.8, patterned ? PATTERN_BAR_PX : BUCKET_BAR_PX);
   return Math.max(10, Math.floor(most / 10) * 10);
 }
 

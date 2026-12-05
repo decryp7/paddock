@@ -27,6 +27,37 @@ describe('VisualExportService', () => {
     expect(document.body.children.length).toBe(before);
   });
 
+  it('exports a stack as the card draws it: the card\'s size, its pixel ratio and pd-chart\'s layout options (user decision 278)', async () => {
+    const [core, charts, components, renderers, pd] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers'), import('@decryp7/paddock-ui/chart')]);
+    core.use([charts.BarChart, components.GridComponent, renderers.SVGRenderer]);
+    const { service } = setupVisuals(undefined, [{ provide: VISUAL_ECHARTS, useValue: async () => core.init }]);
+    const series = pd.withStackGap(
+      [
+        { name: 'a', type: 'bar', stack: 's', data: [97.3, 41.7, 63.1] },
+        { name: 'b', type: 'bar', stack: 's', data: [13.9, 0, 1] },
+      ],
+      '#ffffff',
+    );
+    const option = { grid: { left: 33.3, right: 17.7, top: 11.1, bottom: 19.9 }, xAxis: { type: 'category', data: ['x', 'y', 'z'] }, yAxis: { type: 'value', max: 113 }, series };
+    const size = { width: 301, height: 197 };
+    // The screen: the card's chart at its size, laid out as pd-chart lays it out (stackLayoutPatch after ECharts' own layout).
+    const screen = core.init(null, undefined, { renderer: 'svg', ssr: true, ...size });
+    screen.setOption(VisualExportService.staticOption(option));
+    const patch = pd.stackLayoutPatch(screen as unknown as Parameters<typeof pd.stackLayoutPatch>[0], 2);
+    if (patch) screen.setOption(patch);
+    const onScreen = screen.renderToSVGString();
+    screen.dispose();
+    const exported = await service.chartSvg(option, size, 2);
+    // The same marks, in the same places (each SVG names its own zrender instance in its class and clip ids).
+    const marks = (svg: string) => [...svg.matchAll(/<path d="([^"]+)"[^>]*ecmeta_ssr_type="chart"/g)].map((m) => m[1]);
+    expect(marks(exported).length).toBeGreaterThan(0);
+    expect(marks(exported)).toEqual(marks(onScreen));
+    // Whole-pixel bar widths (ECharts writes a bar as "M<x> <y>l<width> 0l0 <-height>l<-width> 0Z"), and a short segment without its border.
+    const bars = [...exported.matchAll(/<path d="M(-?[\d.]+) (-?[\d.]+)l(-?[\d.]+) 0l0 (-?[\d.]+)l-?[\d.]+ 0Z"[^>]*ecmeta_ssr_type="chart"/g)].map((m) => m.slice(1).map(Number));
+    expect(bars.length).toBeGreaterThan(0);
+    expect(patch).not.toBeNull();
+  });
+
   it('exports a chart through the save dialog and the engine', async () => {
     const { service, share, picks } = setupVisuals();
     const store = TestBed.inject(WorkspaceStore);

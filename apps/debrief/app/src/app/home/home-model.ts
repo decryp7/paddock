@@ -12,8 +12,10 @@ import type { ChartTokens } from '../metrics/chart-theme';
 import { LEVEL_STACK, levelOutline } from '../shared/colors';
 import { outcomeCount, stackCorners, stackTops, withStackGap } from '@decryp7/paddock-ui/chart';
 
-/** The history buckets Home asks for. */
+/** The history buckets Home asks for before its chart is measured; then it asks for as many as its plot keeps wide enough. */
 export const HOME_BUCKETS = 60;
+/** What the history chart's grid takes off its width (`left: 48, right: 16` in {@link historyOption}). */
+export const HOME_GRID_X_PX = 64;
 /** Least time between two refreshes pushed by imports, live tail or profile changes. */
 export const HOME_REFRESH_MS = 2000;
 /** Entries the recent activity feed shows. */
@@ -93,7 +95,7 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     barCategoryGap: '20%',
     color: t.levels[level],
     // Rounded data end on the top segment of each bucket only (stackCorners, the family rule): where Error is empty, Warning's.
-    // A quiet level's pale fill is edged in the quiet edge colour, as ECharts' own border (pd-chart draws it on whole pixels).
+    // A quiet level's pale fill is edged in the quiet edge colour, as ECharts' own border.
     itemStyle: levelOutline(level, t.quietEdge) ? { borderColor: t.quietEdge, borderWidth: 1 } : undefined,
     emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
     // A zero is empty data: an outline would draw a zero-height bar as a line.
@@ -124,7 +126,7 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     textStyle: { fontFamily: t.fontSans, color: t.muted },
     // The legend wraps (never pages): headroom for a row per four entries, so it cannot overlap the plot.
     grid: [
-      { left: 48, right: 16, top: 12 + Math.ceil(present.length / 4) * 20, bottom: 28 + laneH },
+      { left: 48, right: 16, top: 12 + Math.ceil(present.length / 4) * 20, bottom: 28 + laneH }, // HOME_GRID_X_PX
       { left: 48, right: 16, height: laneH, bottom: 4 },
     ],
     legend: { ...PD_LEGEND_LAYOUT, type: 'plain', data: present.map((l) => labels.level(l)), left: 48, top: 0, right: 16, textStyle: { color: t.text, fontSize: 11 }, icon: 'rect', itemWidth: 12, itemHeight: 8 },

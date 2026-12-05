@@ -1,7 +1,7 @@
 import { parse } from 'smol-toml';
 import { query, SEC, T0, tinyDataset } from '../../../testing/helpers';
 import { ProfileModel } from '../profile.model';
-import { compileConditions, MockEngine, mockWords, safeRegex } from './mock-engine';
+import { compileConditions, MockEngine, mockWords, niceBucket, safeRegex } from './mock-engine';
 import { MOCK_PROFILE_TOML } from './mock-profile';
 import { at, must } from '../../../testing/must';
 
@@ -285,6 +285,12 @@ describe('MockEngine', () => {
       expect(asked.bucketMs % 1000).toBe(0);
       expect(span / asked.bucketMs).toBeLessThanOrEqual(10);
       expect(span / (asked.bucketMs - 1000)).toBeGreaterThan(10);
+    });
+
+    it('picks a round automatic bucket as the engine\'s nice_bucket does (no "per 2 min 34 s")', () => {
+      expect([niceBucket(3 * 3_600_000, 200), niceBucket(10, 100), niceBucket(400 * 86_400_000, 10), niceBucket(154_000 * 90, 90)]).toEqual([60_000, 1, 41 * 86_400_000, 300_000]);
+      const auto = e.chart({ query: query(), chartId: null, def: { id: 'x', title: 'x', y: 'count()', bucket: 'auto', splitBy: [], type: 'stacked', unit: '' }, buckets: 37 });
+      expect([1000, 2000, 5000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000]).toContain(auto.bucketMs);
     });
 
     it('aggregates by bucket and split', () => {

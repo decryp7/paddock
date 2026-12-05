@@ -1,5 +1,6 @@
 import { inject, Injectable, InjectionToken } from '@angular/core';
 import type { ECharts, EChartsCoreOption } from 'echarts/core';
+import { stackLayoutPatch, type StackLayoutChart } from '@decryp7/paddock-ui/chart';
 import { WorkspaceStore } from '../../core/workspace.store';
 import { ThemeService } from '../../core/workspace/theme.service';
 import { Platform } from '../../core/platform';
@@ -104,19 +105,32 @@ export class VisualExportService {
     return rest as EChartsCoreOption;
   }
 
+  /**
+   * The stacks' layout options pd-chart sets on screen (`stackLayoutPatch`, user decision 278: whole-pixel bar widths, the gap where it
+   * fits, short segments without their border), set the same way here: ECharts options after its own layout, no post-draw pass. With
+   * the card's size and pixel ratio the export draws what the card draws. A stand-in chart without a model is left as it is.
+   */
+  private static layOut(chart: ECharts, dpr: number): void {
+    const laid = chart as unknown as StackLayoutChart;
+    if (typeof laid.getModel !== 'function') return;
+    const patch = stackLayoutPatch(laid, dpr);
+    if (patch) chart.setOption(patch);
+  }
+
   /** The chart as SVG markup (server-side rendering, nothing attached to the page). */
-  async chartSvg(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE): Promise<string> {
+  async chartSvg(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE, dpr = 1): Promise<string> {
     const chart = (await this.loadECharts())(null, undefined, { renderer: 'svg', ssr: true, ...size });
     try {
       chart.setOption(VisualExportService.staticOption(option));
+      VisualExportService.layOut(chart, dpr);
       return chart.renderToSVGString();
     } finally {
       chart.dispose();
     }
   }
 
-  /** The chart as a PNG data URL (twice the size, for sharp images), on the theme's background. */
-  async chartPng(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE): Promise<string> {
+  /** The chart as a PNG data URL at `dpr` (the screen's ratio from a card; twice the size by default), on the theme's background. */
+  async chartPng(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE, dpr = 2): Promise<string> {
     const init = await this.loadECharts();
     const host = document.createElement('div');
     host.style.cssText = `position:fixed;left:-10000px;top:0;width:${size.width}px;height:${size.height}px;`;
@@ -124,7 +138,8 @@ export class VisualExportService {
     const chart = init(host, undefined, { renderer: 'canvas', ...size });
     try {
       chart.setOption(VisualExportService.staticOption(option));
-      return chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: SVG_PALETTES[this.theme()].background });
+      VisualExportService.layOut(chart, dpr);
+      return chart.getDataURL({ type: 'png', pixelRatio: dpr, backgroundColor: SVG_PALETTES[this.theme()].background });
     } finally {
       chart.dispose();
       host.remove();
@@ -166,9 +181,12 @@ export class VisualExportService {
     }
   }
 
-  exportChart(option: EChartsCoreOption, title: string, kind: VisualFormat): Promise<string | null> {
-    const drawn = option;
-    return this.save(kind, title, () => (kind === 'svg' ? this.chartSvg(drawn) : this.chartPng(drawn)));
+  /**
+   * Exports a chart as the card draws it: at the card's `size` and the screen's pixel ratio (`dpr`), so its buckets, bar widths and gap
+   * are the card's (user decision 278). Without a size it is the default 1000 x 360.
+   */
+  exportChart(option: EChartsCoreOption, title: string, kind: VisualFormat, size: { width: number; height: number } = CHART_SIZE, dpr = 2): Promise<string | null> {
+    return this.save(kind, title, () => (kind === 'svg' ? this.chartSvg(option, size, dpr) : this.chartPng(option, size, dpr)));
   }
 
   exportTimeline(kind: VisualFormat): Promise<string | null> {

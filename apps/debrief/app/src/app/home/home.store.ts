@@ -9,7 +9,8 @@ import { WorkspaceDataStore } from '../core/workspace/workspace-data.store';
 import { HealthFindingsStore } from './health/health-findings.store';
 import { StorePaneBackend } from '../store-pane/store-pane-backend';
 import { HomeBackend } from './home-backend';
-import { HOME_BUCKETS, HOME_REFRESH_MS } from './home-model';
+import { HOME_BUCKETS, HOME_GRID_X_PX, HOME_REFRESH_MS } from './home-model';
+import { chartBucketsForWidth } from '../shared/bucket-count';
 
 /**
  * Runs `task` at most once per `ms`: the first request runs at once, requests during the pause become one trailing
@@ -83,6 +84,23 @@ export class HomeStore {
   readonly crumbs = signal<Breadcrumb[]>([]);
 
   private readonly limiter = new RefreshLimiter(() => this.load(), HOME_REFRESH_MS);
+  /** The history buckets: as many as the measured chart keeps every bar wide enough for the stack gap (user decision 272). */
+  private readonly buckets = signal(HOME_BUCKETS);
+  /** What the last summary query was, so a new bucket count asks for it again. */
+  private lastQuery: Query | null = null;
+
+  /**
+   * The history chart's width in CSS pixels, measured by the view: Home asks for as many buckets as its plot keeps wide enough
+   * (`chartBucketsForWidth`; HOME_BUCKETS drew 2 px bars on a narrow pane), and asks again when that count changes.
+   */
+  setChartWidth(width: number): void {
+    if (!(width > HOME_GRID_X_PX)) return;
+    const n = Math.min(240, Math.max(10, chartBucketsForWidth(width - HOME_GRID_X_PX)));
+    if (n === untracked(this.buckets)) return;
+    this.buckets.set(n);
+    if (this.lastQuery) this.loadSummary(this.lastQuery);
+  }
+
   /** What the last load was for: the same data seen again (Home shown again) is not asked again. */
   private lastKey = '';
 
@@ -112,8 +130,10 @@ export class HomeStore {
   }
 
   private loadSummary(query: Query): void {
-    void this.quick.load(() => this.home.querySummary({ query, buckets: HOME_BUCKETS, analyses: false }));
-    void this.full.load(() => this.home.querySummary({ query, buckets: HOME_BUCKETS, analyses: true }));
+    this.lastQuery = query;
+    const buckets = untracked(this.buckets);
+    void this.quick.load(() => this.home.querySummary({ query, buckets, analyses: false }));
+    void this.full.load(() => this.home.querySummary({ query, buckets, analyses: true }));
   }
 
   private load(force = false): void {

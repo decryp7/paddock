@@ -102,7 +102,8 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     name: p.name,
     type: isLine ? 'line' : 'bar',
     stack: stacked ? 'total' : undefined,
-    data: p.points,
+    // A zero bar is empty data, not a bar of height 0: its border would draw a line across its neighbour (outcomeCount's rule).
+    data: isLine ? p.points : p.points.map(([x, v]): [number, number | null] => [x, v === 0 ? null : v]),
     showSymbol: false,
     // The hover symbol and emphasis the paddock theme used to supply (it carries look only now, user decision 254).
     ...(isLine ? { symbol: 'circle', symbolSize: 4, smooth: false } : {}),
@@ -116,8 +117,8 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     ...(isLine ? { z: p.other ? LINE_Z.other : LINE_Z.named } : {}),
     // Other's bars carry the surface-coloured hatch (the cue that is not colour), and their legend key with them, edged in their own
     // colour so the hatch never breaks their outline (rule NEW-pattern-has-edge, withPatternEdge).
-    // A quiet level's pale fill is edged in the quiet edge colour (its 3:1 mark), as ECharts' own border: pd-chart draws it on whole
-    // pixels and keeps a gap between two edged levels (stackSegmentRects).
+    // A quiet level's pale fill is edged in the quiet edge colour (its 3:1 mark), as ECharts' own border (pd-chart's stackLayoutPatch
+    // keeps that edge on a short segment).
     itemStyle: !isLine
       ? {
           borderRadius: stacked ? 0 : [2, 2, 0, 0],
