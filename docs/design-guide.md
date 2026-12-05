@@ -267,8 +267,8 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   tell apart, and antialiased thin segments, merged where they touched. A stack too dense for the border drops it, as Highcharts does:
   pd-chart reads the drawn bars after each draw and keeps the border only where the narrowest bar keeps 3 device pixels of fill inside it
   (`stackGapPatch`, `STACK_GAP_MIN_FILL_DEVICE_PX`); those thin bars keep their segments apart by colour, measured in every vision. After each draw
-  pd-chart also snaps every segment of a stack to the pixel grid (`snapStackBars`, zrender's own `subPixelOptimize`, Highcharts'
-  "crisp"): unsnapped at a device pixel ratio of 1, a gap at a fractional join blended over two rows at half its colour. A
+  pd-chart also snaps every segment of a stack to the pixel grid (`snapStackBars`, as Highcharts' "crisp" does): unsnapped at a device
+  pixel ratio of 1, a border at a fractional join blended over two rows at half its colour. A
   series whose segments can be 1 or 2 px tall (Pitcrew's failed jobs) gets a minimum drawn height (`barMinHeight` 4: 3 px of fill inside
   the gap), so it never shrinks to a colour fleck. A series that draws its own edge (Failed, Unknown) keeps it. ECharts draws a bar's
   border inside the bar, so two plain segments are 2 px apart (1 px of each) and a plain segment next to an edged one 1 px.
