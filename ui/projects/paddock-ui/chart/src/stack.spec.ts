@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { settleStackDrawing, BAR_ROUNDING_PX, BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_EDGE_PX, PD_BAR_RADIUS, snapStackBars, stackMinSegmentPx, stackSegmentRects, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackGapPatch, stackTops, withStackGap, type StackGapChart } from './stack';
+import { describe, expect, it } from 'vitest';
+import { BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX, PATTERN_EDGE_PX, PD_BAR_RADIUS, plotArea, stackLayoutPatch, stackMinSegmentPx, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackTops, withStackGap, type StackLayoutChart } from './stack';
 
 describe('stack corners', () => {
   it('finds the top segment of each stack, skipping empty series', () => {
@@ -58,15 +58,19 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect([stackGapFits(3.4, 2), stackGapFits(3.5, 2)]).toEqual([false, true]);
   });
 
-  const chart = (series: { gap: boolean; border: number; widths: number[] }[]): StackGapChart => ({
+  /** A laid-out chart as stackLayoutPatch reads it: one series per entry, bars at `xs` (left edges) `w` wide, `hs` tall. */
+  type Fake = { stack?: string; gap?: boolean; border?: number; barWidth?: number; maxWidth?: number; xs: number[]; w: number; hs: number[]; data?: unknown[] };
+  const laid = (series: Fake[], area = { x: 40, y: 10, width: 600, height: 200 }): StackLayoutChart => ({
     getModel: () => ({
       eachSeries: (cb) =>
         series.forEach((s, i) =>
           cb(
             {
               subType: 'bar',
-              get: (path) => (path === 'pdStackGap' ? s.gap : s.border),
-              getData: () => ({ count: () => s.widths.length, getItemLayout: (k) => ({ width: s.widths[k] }) }),
+              coordinateSystem: { getArea: () => area },
+              get: (path) =>
+                path === 'stack' ? (s.stack ?? 's') : path === 'pdStackGap' ? (s.gap ?? true) : path === 'barWidth' ? s.barWidth : path === 'barMaxWidth' ? s.maxWidth : path === 'data' ? (s.data ?? s.hs) : Array.isArray(path) ? (s.border ?? 1) : undefined,
+              getData: () => ({ count: () => s.xs.length, getItemLayout: (k) => ({ x: s.xs[k], y: 200, width: s.w, height: -(s.hs[k] ?? 0) }) }),
             },
             i,
           ),
@@ -74,103 +78,64 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     }),
   });
 
-  it('stackSegmentRects draws every segment at its true height on whole pixels, never inflating a small one (rule NEW-stack-top-true)', () => {
-    expect([stackMinSegmentPx(1, 1), stackMinSegmentPx(1, 2), stackMinSegmentPx(0, 1)]).toEqual([5, 4, 3]);
-    // Bottom to top: 40 px, a 0.4 px value, 20.3 px. ECharts lays bars out top-down, going up from the base (negative height).
-    const rects = stackSegmentRects(
-      [
-        { x: 10.3, y: 100, width: 15.4, height: -40, lineWidth: 1 },
-        { x: 10.3, y: 60, width: 15.4, height: -0.4, lineWidth: 1 },
-        { x: 10.3, y: 59.6, width: 15.4, height: -20.3, lineWidth: 1 },
-      ],
-      1,
-    );
-    // Edges inside the layout (ceil and floor): 1 px or more always stays between two categories.
-    expect(rects).toEqual([
-      { x: 11, y: 60, width: 14, height: 40, short: false },
-      { x: 11, y: 60, width: 14, height: 0, short: true },
-      { x: 11, y: 39, width: 14, height: 21, short: false },
+  it('stackLayoutPatch gives a stack a whole-pixel width from its slot, 1 px under the slot, and settles (user decision 278)', () => {
+    // Slots 10.4 px apart, ECharts' 20% gap: 8.32 px, drawn 8 px; a second pass changes nothing.
+    const xs = [100.3, 110.7, 121.1];
+    const p = stackLayoutPatch(laid([{ xs, w: 8.3, hs: [40, 30, 20] }]), 1);
+    expect(p).toEqual({ series: [{ barWidth: 8 }] });
+    expect(stackLayoutPatch(laid([{ xs, w: 8, hs: [40, 30, 20], barWidth: 8 }]), 1)).toBeNull();
+    // A cap (barMaxWidth) and a slot with no gap: never wider than the cap, always 1 px under the slot.
+    expect(stackLayoutPatch(laid([{ xs, w: 8, hs: [40, 30, 20], maxWidth: 6 }]), 1)).toEqual({ series: [{ barWidth: 6 }] });
+    // A series alone (no stack) is left as ECharts lays it out.
+    expect(stackLayoutPatch(laid([{ stack: '', xs, w: 8, hs: [40] }]), 1)).toBeNull();
+  });
+
+  it('stackLayoutPatch drops the gap where the whole-pixel bar is too thin for it, and puts it back where it fits', () => {
+    const thin = [100, 104, 108];
+    expect(stackLayoutPatch(laid([{ xs: thin, w: 3.2, hs: [40, 30, 20], barWidth: 3 }, { gap: false, border: 2, xs: thin, w: 3.2, hs: [40, 30, 20], barWidth: 3 }]), 1)).toEqual({ series: [{ itemStyle: { borderWidth: 0 } }, {}] });
+    expect(stackLayoutPatch(laid([{ border: 0, xs: [100, 105, 110], w: 4, hs: [40, 30, 20], barWidth: 4 }]), 2)).toEqual({ series: [{ itemStyle: { borderWidth: 1 } }] });
+  });
+
+  it('stackLayoutPatch draws a short segment and a zero at their true height without the gap, keeps an own edge, and restores them (rule NEW-stack-top-true)', () => {
+    const xs = [100, 110, 120, 130];
+    const data = [40, { value: 2, itemStyle: { borderRadius: [4, 4, 0, 0] } }, 0, null];
+    const p = stackLayoutPatch(laid([{ xs, w: 8, hs: [40, 2.4, 0, Number.NaN], barWidth: 8, data }]), 1)!;
+    expect(stackMinSegmentPx(1, 1)).toBe(5);
+    expect((p.series[0] as { data: unknown[] }).data).toEqual([
+      40,
+      { value: 2, pdItemStyle: { borderRadius: [4, 4, 0, 0] }, itemStyle: { borderRadius: [4, 4, 0, 0], borderWidth: 0 } },
+      { value: 0, pdItemStyle: {}, itemStyle: { borderWidth: 0 } },
+      null,
     ]);
-    // The top is within half a pixel of the value's top (39.3).
-    expect(Math.abs(rects[2]!.y - 39.3)).toBeLessThanOrEqual(0.5);
-    // Two edged segments keep 1 px between them, taken from the upper one: the top does not move. An edged segment is as wide as a
-    // plain one's fill (1 px in on each side), so the stack's outline is straight.
-    const edged = stackSegmentRects([{ x: 0, y: 100, width: 8, height: -20, lineWidth: 2, edged: true }, { x: 0, y: 80, width: 8, height: -20, lineWidth: 2, edged: true }, { x: 0, y: 60, width: 8, height: -20, lineWidth: 1 }], 1);
-    expect(edged.map((r) => [r.x, r.width, r.y, r.height])).toEqual([[1, 6, 80, 20], [1, 6, 60, 19], [0, 8, 40, 20]]);
+    // Patched: settled. Grown tall enough: its own style back.
+    const patched = (p.series[0] as { data: unknown[] }).data;
+    expect(stackLayoutPatch(laid([{ xs, w: 8, hs: [40, 2.4, 0, Number.NaN], barWidth: 8, data: patched }]), 1)).toBeNull();
+    const grown = stackLayoutPatch(laid([{ xs, w: 8, hs: [40, 20, 0, Number.NaN], barWidth: 8, data: patched }]), 1)!;
+    expect((grown.series[0] as { data: unknown[] }).data[1]).toEqual({ value: 2, itemStyle: { borderRadius: [4, 4, 0, 0] } });
+    // A series with its own 2 px edge (Unknown's hollow outline): a 3 px segment keeps a 1 px edge, a zero none.
+    const edged = stackLayoutPatch(laid([{ gap: false, border: 2, xs: [100, 110], w: 8, hs: [3, 0], barWidth: 8, data: [3, 0] }]), 1)!;
+    expect((edged.series[0] as { data: unknown[] }).data).toEqual([{ value: 3, pdItemStyle: {}, itemStyle: { borderWidth: 1 } }, { value: 0, pdItemStyle: {}, itemStyle: { borderWidth: 0 } }]);
   });
 
-  it('stackSegmentRects keeps an all-small stack at its true height: every segment short, the top within a pixel of the value', () => {
-    const small = stackSegmentRects([0, 1, 2].map((i) => ({ x: 0, y: 100 - i * 1.2, width: 8, height: -1.2, lineWidth: 1 })), 1);
-    expect(small.every((r) => r.short)).toBe(true);
-    expect(Math.abs(small[2]!.y - (100 - 3.6))).toBeLessThanOrEqual(0.5);
-    expect(small.reduce((a, r) => a + r.height, 0)).toBe(4);
+  it('stackLayoutPatch keeps an all-small stack at its true height: the patch never moves a bar, it only changes styles', () => {
+    const p = stackLayoutPatch(laid([0, 1, 2].map(() => ({ xs: [100], w: 480, hs: [1.2], barWidth: 480 }))), 1)!;
+    for (const s of p.series as { barWidth?: number; data?: { value: number; itemStyle: { borderWidth: number } }[] }[]) {
+      expect(s.barWidth).toBeUndefined();
+      expect(s.data).toEqual([{ value: 1.2, pdItemStyle: {}, itemStyle: { borderWidth: 0 } }]);
+    }
   });
 
-  it('snapStackBars draws each segment at its rectangle, a short one without its gap border, once', () => {
-    type Shape = { x: number; y: number; width: number; height: number };
-    type El = { shape: Shape; style: { lineWidth: number; stroke: string }; setShape: (s: Shape) => void; setStyle: (s: { lineWidth: number }) => void };
-    const el = (): El => {
-      const e: El = {
-        shape: { x: 0, y: 0, width: 0, height: 0 },
-        style: { lineWidth: 1, stroke: '#fff' },
-        setShape: vi.fn((s: Shape) => void (e.shape = s)),
-        setStyle: vi.fn((s: { lineWidth: number }) => void (e.style.lineWidth = s.lineWidth)),
-      };
-      return e;
-    };
-    const [a, b, c] = [el(), el(), el()];
-    const layouts = [{ x: 10.3, y: 100, width: 15.4, height: -40 }, { x: 10.3, y: 60, width: 15.4, height: -2.4 }, { x: 10.3, y: 50, width: 15.4, height: -10 }];
-    const els = [a, b, c];
-    const series = (i: number) => ({
-      subType: 'bar',
-      get: (p: string | string[]) => (p === 'stack' ? (i < 2 ? 's' : undefined) : p === 'pdStackGap'),
-      getData: () => ({ count: () => 1, getItemLayout: () => layouts[i]!, getItemGraphicEl: () => els[i]!, getItemVisual: () => ({ lineWidth: 1, stroke: '#fff' }) }),
-    });
-    const chart: StackGapChart = { getModel: () => ({ eachSeries: (cb) => [0, 1, 2].forEach((i) => cb(series(i), i)) }) };
-    expect(snapStackBars(chart, 1)).toBe(2);
-    // The 2.4 px value is drawn 2 px tall, its true height, without the border that would leave it no fill.
-    expect([a.shape, b.shape, b.style.lineWidth]).toEqual([{ x: 11.5, y: 60.5, width: 13, height: 39 }, { x: 11, y: 58, width: 14, height: 2 }, 0]);
-    expect(c.setShape, 'a bar outside a stack is left alone').not.toHaveBeenCalled();
-    expect(snapStackBars(chart, 1), 'settled').toBe(0);
-    // Grown tall enough again, it gets its border back.
-    layouts[1] = { x: 10.3, y: 60, width: 15.4, height: -20 };
-    snapStackBars(chart, 1);
-    expect(b.style.lineWidth).toBe(1);
-    // A short top with rounded corners is drawn square: the arc would cover all of its fill.
-    const round = el();
-    round.shape = { x: 0, y: 0, width: 0, height: 0, r: [2, 2, 0, 0] } as typeof round.shape;
-    const rounded: StackGapChart = { getModel: () => ({ eachSeries: (cb) => cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : true), getData: () => ({ count: () => 1, getItemLayout: () => ({ x: 1, y: 50, width: 6, height: -2 }), getItemGraphicEl: () => round, getItemVisual: () => ({ lineWidth: 1, stroke: '#fff' }) }) }, 0) }) };
-    snapStackBars(rounded, 1);
-    expect((round.shape as { r?: unknown }).r).toBe(0);
-    expect(snapStackBars(rounded, 1)).toBe(0);
-    // A zero value (height 0) is left out of the drawing: its border would draw a line over its neighbour.
-    const empty = { ...el(), ignore: false, markRedraw: vi.fn() };
-    const one: StackGapChart = { getModel: () => ({ eachSeries: (cb) => cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : true), getData: () => ({ count: () => 1, getItemLayout: () => ({ x: 1, y: 50, width: 4, height: 0 }), getItemGraphicEl: () => empty, getItemVisual: () => ({ lineWidth: 1, stroke: '#fff' }) }) }, 0) }) };
-    expect(snapStackBars(one, 1)).toBe(1);
-    expect(empty.ignore).toBe(true);
-    expect(snapStackBars(one, 1)).toBe(0);
+  it('plotArea is the grid ECharts laid out, or null before', () => {
+    expect(plotArea(laid([{ xs: [1], w: 1, hs: [1] }], { x: 3, y: 4, width: 500, height: 90 }))).toEqual({ x: 3, y: 4, width: 500, height: 90 });
+    expect(plotArea({ getModel: () => ({ eachSeries: () => undefined }) })).toBeNull();
+    // An instance with no option yet has no model (ECharts' getModel() before the first setOption): nothing read, nothing thrown.
+    expect([plotArea({ getModel: () => undefined }), stackLayoutPatch({ getModel: () => undefined }, 1)]).toEqual([null, null]);
   });
 
-  it('settleStackDrawing runs the post-draw pass to the end for an off-screen export', () => {
-    type Shape = { x: number; y: number; width: number; height: number };
-    const el = { shape: { x: 0, y: 0, width: 0, height: 0 } as Shape, style: { lineWidth: 1, stroke: '#fff' }, setShape: vi.fn((s: Shape) => void (el.shape = s)), setStyle: vi.fn() };
-    let border = 1;
-    const chart = {
-      setOption: vi.fn((o: { series: { itemStyle?: { borderWidth: number } }[] }) => void (border = o.series[0]?.itemStyle?.borderWidth ?? border)),
-      getModel: () => ({
-        eachSeries: (cb: Parameters<ReturnType<StackGapChart['getModel']>['eachSeries']>[0]) =>
-          cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : p === 'pdStackGap' ? true : border), getData: () => ({ count: () => 1, getItemLayout: () => ({ x: 0.3, y: 50, width: 3, height: -20 }), getItemGraphicEl: () => el, getItemVisual: () => ({ lineWidth: border, stroke: '#fff' }) }) }, 0),
-      }),
-    };
-    settleStackDrawing(chart, 1);
-    expect(chart.setOption).toHaveBeenCalledWith({ series: [{ itemStyle: { borderWidth: 0 } }] });
-    expect(el.shape).toEqual({ x: 1, y: 30, width: 2, height: 20 });
-  });
-
-  it('maxBucketsForWidth lays bars out 7 px wide: 5 px drawn (3 px of fill inside the gap) after whole pixels take up to 2 px', () => {
-    expect([MIN_BAR_PX, BUCKET_BAR_PX]).toEqual([4, 7]);
-    expect([maxBucketsForWidth(1000), maxBucketsForWidth(137), maxBucketsForWidth(0), maxBucketsForWidth(1000, 1)]).toEqual([114, 15, 1, 142]);
-    for (const w of [137, 480, 1100]) expect(stackGapFits((w / maxBucketsForWidth(w)) * 0.8 - BAR_ROUNDING_PX, 1)).toBe(true);
+  it('maxBucketsForWidth gives a bar 6 px of its slot (5 px drawn after a whole-pixel width), 9 px for a patterned chart', () => {
+    expect([MIN_BAR_PX, BUCKET_BAR_PX, PATTERN_BAR_PX]).toEqual([4, 6, 9]);
+    expect([maxBucketsForWidth(1000), maxBucketsForWidth(137), maxBucketsForWidth(0), maxBucketsForWidth(1000, 1), maxBucketsForWidth(1000, 0.8, PATTERN_BAR_PX)]).toEqual([133, 18, 1, 166, 88]);
+    for (const w of [137, 480, 1100]) expect(stackGapFits(Math.floor((w / maxBucketsForWidth(w)) * 0.8), 1)).toBe(true);
   });
 
   it('withPatternEdge edges a patterned style in its own colour, and leaves others alone (rule NEW-pattern-has-edge)', () => {
@@ -178,11 +143,5 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect(PATTERN_EDGE_PX).toBe(2);
     expect(withPatternEdge({ color: '#c00' })).toEqual({ color: '#c00' });
     expect(withPatternEdge({ color: '#fff', decal: {}, borderColor: '#888', borderWidth: 2 })).toEqual({ color: '#fff', decal: {}, borderColor: '#888', borderWidth: 2 });
-  });
-
-  it('drops the border of a series whose narrowest drawn bar is too thin, and puts it back when it is wide enough', () => {
-    expect(stackGapPatch(chart([{ gap: true, border: 1, widths: [10, 3] }, { gap: false, border: 1, widths: [3] }]), 1)).toEqual({ series: [{ itemStyle: { borderWidth: 0 } }, {}] });
-    expect(stackGapPatch(chart([{ gap: true, border: 0, widths: [10, 4] }]), 2)).toEqual({ series: [{ itemStyle: { borderWidth: 1 } }] });
-    expect(stackGapPatch(chart([{ gap: true, border: 1, widths: [10, 8] }]), 1)).toBeNull();
   });
 });

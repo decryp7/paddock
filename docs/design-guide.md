@@ -265,22 +265,24 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   border in the chart's background colour, ECharts' own `itemStyle` border, as Highcharts draws its stacks (`withStackGap` in
   `@decryp7/paddock-ui/chart`; no custom series). Drawn at a device pixel ratio of 1, palette neighbours a colour-vision deficiency cannot
   tell apart, and antialiased thin segments, merged where they touched. A stack too dense for the border drops it, as Highcharts does:
-  pd-chart reads the drawn bars after each draw and keeps the border only where the narrowest bar keeps 3 device pixels of fill inside it
-  (`stackGapPatch`, `STACK_GAP_MIN_FILL_DEVICE_PX`); those thin bars keep their segments apart by colour, measured in every vision. After each draw
-  pd-chart also snaps every segment of a stack to the pixel grid (`snapStackBars`, as Highcharts' "crisp" does): unsnapped at a device
-  pixel ratio of 1, a border at a fractional join blended over two rows at half its colour. **True heights** (rule
-  NEW-stack-top-true, user decision 276): every segment is drawn at its true height (`stackSegmentRects`), so a stack's top is never
-  more than 1 device pixel from its value; a segment below the minimum (3 device pixels of fill inside a gap at its top and bottom) is
-  drawn without its gap border and read from the tooltip, as Grafana and Kibana draw small values. Bars are drawn inside their layout
-  (edges taken in, ceil and floor), so at least 1 px stays between two categories. A series that draws its own edge (Failed,
-  Cancelled, Unknown) keeps it and is drawn 1 px in on each side, as wide as a plain segment's fill, so a stack's outline is straight;
-  ECharts draws a bar's border inside the bar, so two plain segments are 2 px apart (1 px of each), a plain and an edged one 1 px, and
-  two edged ones keep 1 px taken from the upper one.
+  pd-chart reads ECharts' layout after each draw and sets, as ECharts options (`stackLayoutPatch`, user decision 278; no pixel
+  snapping, no post-draw pass): a whole-pixel `barWidth` from the slot ECharts laid the bars in (the grid's plot, never the host's
+  width), at least 1 px under the slot so two categories never touch; the border only where that width keeps 3 device pixels of fill
+  inside it (`STACK_GAP_MIN_FILL_DEVICE_PX`), those thin bars keeping their segments apart by colour, measured in every vision. A bar
+  centred on a fractional x keeps soft edges at a device pixel ratio of 2 (accepted, decision 278). **True heights** (rule
+  NEW-stack-top-true, user decision 276): ECharts draws every segment at its true height, so a stack's top is never more than 1 device
+  pixel from its value; a segment below the minimum (3 device pixels of fill inside its border at its top and bottom) is drawn without
+  that gap border (a series' own edge kept, no wider than half the segment), and read from the tooltip, as Grafana and Kibana draw small values. A series that draws its own edge
+  (Failed, Cancelled, Unknown) keeps it; ECharts draws a bar's border inside the bar, so two plain segments are 2 px apart (1 px of
+  each), a plain and an edged one 1 px.
 - **Patterns have edges** (rule NEW-pattern-has-edge): a mark with a decal is edged in its own colour, 2 px (`withPatternEdge`,
   applied by `outcomeItemStyle` and `withStackGap`); a pattern in the surface colour would otherwise break its outline.
 - **Time buckets** (user decision 272): a time bar chart chooses its buckets so every bar is at least 4 px wide at its actual width
-  (`maxBucketsForWidth`, `MIN_BAR_PX`), as Kibana's auto interval does: a bar is laid out `BUCKET_BAR_PX` (7 px) wide, so it is drawn
-  5 px wide after whole pixels take up to 2 px, room for the gap (3 px of fill inside 1 px on each side). A fixed bucket a user chose
+  (`maxBucketsForWidth`, `MIN_BAR_PX`), as Kibana's auto interval does: a bar's share of its slot is `BUCKET_BAR_PX` (6 px), so it is
+  drawn at least 5 px wide after a whole-pixel width, room for the gap (3 px of fill inside 1 px on each side); a chart with a
+  patterned series (Failed, Other) uses `PATTERN_BAR_PX` (9 px: a 2 px edge on each side and 4 px of pattern). The bucket count comes
+  from the plot's width (pd-chart's `plotWidth`, ECharts' grid). The title, the accessible name and the tooltip's header name the
+  bucket drawn ("per 40 min", "per 3 days"; the tooltip shows the bucket's range). A fixed bucket a user chose
   widens to the next multiple that fits, and the title names the bucket drawn. Exception: Debrief's timeline histogram (SVG paths
   under the timeline, not a pd-chart) keeps 2 px a bucket: it is a density strip read as a shape, with no gap and no stack to
   read bar by bar; its quiet levels' outline is its cue. It also keeps its minimum heights for Warning, Error and Fatal
@@ -291,8 +293,8 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   Cancelled a second neutral (1.3:1 from Succeeded) with surface-coloured dots 2 px square, 2 in 6 (`CANCELLED_DECAL`), so grey shade is never the
   only cue (decision 269); Unknown hollow inside a 2 px outline. The legend and the tooltip name each one.
 - **Reference lines**: a target or threshold a reader judges a series against is a dashed 1 px line with its label at the right end
-  ("90", "limit 90%"), in the subtle text colour, drawn above the bars on a 1 px halo in the surface colour; Dyno's stability score
-  has one at 90.
+  ("90", "limit 90%"), in a colour at 3:1 on the card, drawn under the bars (a z below the series), as Highcharts' plot lines and
+  Grafana's thresholds are: a bar is never covered by it (user decision 277). Dyno's stability score has one at 90.
 - **The drawn check** (`drawnChartProblems` in `@decryp7/paddock-e2e`, rule NEW-drawn-check-uses-layout): each app's chart spec reads every
   bar's rectangle from ECharts' layout (`getItemLayout` through the instance on `.pd-surface`, per series and grid, times the device pixel
   ratio) and samples the pixels it names: each bar's top edge reaches 3:1 (4.5:1 in a high contrast theme) against what it is drawn on in

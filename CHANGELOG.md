@@ -18,13 +18,15 @@ Conventional Commits; one semver tag for the whole repo.
   (`{ left: 0, top: 0, itemGap: 12 }`) are the layouts the theme used to set, to spread first into an option's own.
 
 ### `pd-chart`: stack corners, outcome series and the grid rule
-- `maxBucketsForWidth`, `MIN_BAR_PX` and `BUCKET_BAR_PX` (user decision 272): the most time buckets a plot can show with every bar
-  laid out 7 px wide, so it is drawn at least 5 px wide with room for the gap; every app's time-bucket choice reads it. `PdChart.width`:
-  the chart's measured width, for an app that chooses its buckets itself (Pitwall's request charts).
-- True heights (rule NEW-stack-top-true, user decision 276): `stackSegmentRects` and `snapStackBars` draw every segment of a stack at its
-  true height on whole pixels, inside its layout (at least 1 px between two categories); a segment below `stackMinSegmentPx` is drawn
-  without its gap border and read from the tooltip. The minimum segment height of decision 272 is gone: it drew a stack's top up to 4 px
-  above its value. `settleStackDrawing`: the post-draw pass for a chart drawn outside pd-chart (an off-screen export).
+- `maxBucketsForWidth`, `MIN_BAR_PX`, `BUCKET_BAR_PX` and `PATTERN_BAR_PX` (user decisions 272 and 278): the most time buckets a plot
+  can show with every bar's share of its slot 6 px (drawn at least 5 px, room for the gap), or 9 px for a patterned chart (room for the
+  pattern inside its 2 px edge); every app's time-bucket choice reads it. `PdChart.plotWidth`: the plot's width from ECharts' grid
+  (undefined until laid out), for an app that chooses its buckets itself (Pitwall's request charts). `plotArea` reads it.
+- `stackLayoutPatch` (user decision 278) replaces the post-draw pixel snap: right after ECharts lays a chart out, pd-chart sets ECharts
+  options only, a whole-pixel `barWidth` from the slot (at least 1 px under it), the gap where that width fits, and a segment below
+  `stackMinSegmentPx` drawn without its gap border, an own edge kept (rule NEW-stack-top-true, true heights, as ECharts draws them). No setTimeout
+  after `finished`, no zrender internals; edges stay soft at a device pixel ratio of 2. `snapStackBars`, `stackSegmentRects`,
+  `stackGapPatch` and `settleStackDrawing` are removed (no shims before v1).
 - `stackGapFits` counts the gap on both sides of the fill (`(w − 2 · STACK_GAP_PX) · dpr ≥ 3`); it was off by one.
 - The family ECharts theme no longer hides the dataZoom slider (`dataZoom: { show: false }` hid Pitwall's and Pitcrew's zoom sliders).
 - `CANCELLED_DECAL`: dots 2 px square, 2 in 6 (1 px dots blurred to 1.61:1 at a device pixel ratio of 1).
@@ -40,8 +42,7 @@ Conventional Commits; one semver tag for the whole repo.
   and exposes it as `echartsInstance`, so a drawn check reads the layout.
 - Cancelled is drawn with sparse surface-coloured dots (`CANCELLED_DECAL`) as well as its second neutral, so grey shade is never its
   only cue. A stacked series with its own edge (Failed, Unknown) keeps it; its neighbours' gap borders, drawn inside their bars as
-  ECharts draws every bar border, keep 1 px of surface at its joins. After each draw pd-chart snaps a stack's segments to the pixel grid
-  (`snapStackBars`).
+  ECharts draws every bar border, keep 1 px of surface at its joins.
 - A `pd-chart` series may name its outcome (`outcome: 'failed'`): it is drawn with `outcomeItemStyle` (the failure hatch on the bars
   and the legend key, zeros as empty data), and its `color` is ignored. The gallery's "Outcome per day" uses it; Failed was told by
   colour alone there.
