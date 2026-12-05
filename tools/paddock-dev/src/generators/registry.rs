@@ -58,10 +58,10 @@ pub struct Generator {
     pub cost: Cost,
     /// Files that must exist for the check to be possible on this tree; a missing one is NOT MEASURED ("not on this tree").
     pub requires: Vec<String>,
-    /// The command, run from the repository root, that installs or builds what the check needs (`npm ci`, `npm run build -w ui`): a
-    /// NOT MEASURED result prints it as the next step, so a fresh worktree's missing prerequisite names its fix (seen three times:
-    /// no `node_modules`, no libduckdb, no `ui/dist`).
-    pub setup: Option<String>,
+    /// Ids of the prerequisites (docs/prerequisites.toml) the check needs on a fresh worktree: a NOT MEASURED result prints
+    /// `./dev worktree ready --needs <ids>` as the next step, and `merge sync-member` makes them before its rows. The check never makes
+    /// them itself (ER-45). `Registry::unknown_needs` finds an id the register does not declare.
+    pub needs: Vec<String>,
     /// Text a failing check prints when the files really are stale (any one of them, searched in all its output). When the entry
     /// names some, a failure without one is NOT MEASURED: a build error or a crash is not drift. Empty: any plain failure is drift.
     pub drift_marker: Vec<String>,
@@ -178,7 +178,7 @@ impl Registry {
                 "drift_marker",
                 "build",
                 "reads",
-                "setup",
+                "needs",
                 "golden",
             ];
             for k in t.keys().filter(|k| !known.contains(&k.as_str())) {
@@ -262,7 +262,7 @@ impl Registry {
                 outputs,
                 cost,
                 requires: strings_of(t, "requires"),
-                setup: Some(text_of(t, "setup")).filter(|s| !s.is_empty()),
+                needs: strings_of(t, "needs"),
                 manual,
                 golden,
                 drift_marker: strings_of(t, "drift_marker"),
@@ -290,6 +290,20 @@ impl Registry {
             .iter()
             .filter(|g| g.manual.is_none() && (graph_due.contains(&g.id) || changed.iter().any(|p| g.marks(p))))
             .map(|g| g.id.clone())
+            .collect()
+    }
+
+    /// Every `needs` entry that names no id of `known` (the prerequisite register's), as `<generator>: <id>` lines: a typo would print a
+    /// next step that does nothing.
+    pub fn unknown_needs(&self, known: &BTreeSet<String>) -> Vec<String> {
+        self.generators
+            .iter()
+            .flat_map(|g| {
+                g.needs
+                    .iter()
+                    .filter(|n| !known.contains(*n))
+                    .map(move |n| format!("{}: {n}", g.id))
+            })
             .collect()
     }
 

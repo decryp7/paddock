@@ -116,6 +116,7 @@ impl History {
         let Ok(text) = fs::read_to_string(path) else {
             return Vec::new();
         };
+        // skip-ok: a statistical sample (the slowest of the last runs); a torn line from two appenders only thins it, and no history falls back.
         text.lines()
             .filter_map(|l| {
                 let mut it = l.splitn(3, '\t');

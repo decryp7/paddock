@@ -107,8 +107,10 @@ moves the next scheduled one a week away. Nothing in `.gitea/` names a dev-targe
 `node_modules` (the root's and each workspace's) and `./dev deps ui` adds `ui/dist` and the generated css: each is a copy-on-write
 clone (APFS `clonefile` through `cp -c`, a reflink where the file system has one, else a plain copy) of an entry in
 `<dev-targets>/cache/npm/`, or the one build that makes the entry. A clone is a real folder of its own, never a link into the cache,
-so Angular, Vitest and Playwright resolve ordinary paths and no worktree can change another's. `./dev worktree add` clones a warm
-`node_modules` at once; with a cold cache it keeps installing only the conformance dependencies and never builds.
+so Angular, Vitest and Playwright resolve ordinary paths and no worktree can change another's. `./dev worktree add` makes `node_modules`
+through `./dev deps install` (the `node-modules` prerequisite of docs/prerequisites.toml: a clone on a warm cache, the one `npm ci` that fills the
+cache on a cold one, waited for under the cache's own per-key lock); `ui/dist` is made on demand by `./dev worktree ready --needs ui-dist`
+(`./dev deps ui`). A generator's NOT MEASURED line names that command, never `npm ci`.
 
 - **Keys.** `node_modules`: `package-lock.json`, the Node version and the platform. `ui/dist`: the build guard's own content hashes
   (`sourceHash` in `@decryp7/paddock-e2e`, read from Node), the `node_modules` key and the hash of `ui/angular.json`,
@@ -185,8 +187,9 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   starts, so `./dev sccache env` records what the server started with (`<tool cache>/sccache-run/start-stamp`: the bases and the key
   prefix) and, when the worktree list or the prefix changed, stops our server through its own client (`sccache --stop-server` on our
   port, never a kill) and starts it again once; a server that is not ours is never touched, and builds keep going during the restart
-  (`SCCACHE_IGNORE_SERVER_IO_ERROR`). Only `./dev sccache env` restarts; the push gates never do. After `./dev worktree add`, run
-  `eval "$(./dev sccache env)"` in the new worktree once: that is what puts it into the list.
+  (`SCCACHE_IGNORE_SERVER_IO_ERROR`). Only `./dev sccache env` restarts; the push gates never do. `./dev worktree add` runs it for the new worktree
+  (the `sccache-config` prerequisite of docs/prerequisites.toml, user decision 263, 2026-12-04), which is what puts the worktree into the
+  list; `eval "$(./dev sccache env)"` is only for exporting the variables into one shell.
 - sccache hashes every `CARGO_*` variable of a compile into its key, and CI's setup-rust exports `CARGO_INCREMENTAL=0` and `CARGO_TERM_COLOR=always`
   to every job with the cache. The wrapper shim exports the same two for a rustc compile (`CI_KEY_ENV` in `local_sccache.rs`), so a local key equals CI's and a build here
   reuses what CI stored (docs/benchmarks.md, "Local keys against CI's"); your shell and cargo's output are unchanged.

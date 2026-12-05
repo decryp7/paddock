@@ -118,6 +118,7 @@ pub mod plan_repo;
 pub mod plan_since;
 pub mod pr;
 pub mod pre_push;
+pub mod prerequisites;
 pub mod priority;
 pub mod process_env;
 pub mod queue;
@@ -138,6 +139,7 @@ pub mod test_features;
 // Unix only: it starts the helper through a POSIX shell, and every test that uses it is `#[cfg(unix)]`.
 #[cfg(all(test, unix))]
 mod test_sleeper;
+pub mod text_audits;
 pub mod throttle;
 pub mod tool_cache;
 pub mod trailers;
