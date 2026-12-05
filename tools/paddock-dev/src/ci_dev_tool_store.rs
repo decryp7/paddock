@@ -336,10 +336,7 @@ mod tests {
     use super::*;
 
     const H1: &str = "1111111111111111111111111111111111111111";
-    // Only the Unix-only eviction tests below use these two.
-    #[cfg(unix)]
     const H2: &str = "2222222222222222222222222222222222222222";
-    #[cfg(unix)]
     const H3: &str = "3333333333333333333333333333333333333333";
 
     fn tool(dir: &Path, bytes: &[u8]) -> PathBuf {
