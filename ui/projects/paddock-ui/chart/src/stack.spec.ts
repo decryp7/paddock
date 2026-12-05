@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PD_BAR_RADIUS, snapStackBars, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackGapPatch, stackTops, withStackGap, type StackGapChart } from './stack';
+import { PD_BAR_RADIUS, snappedBar, snapStackBars, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackGapPatch, stackTops, withStackGap, type StackGapChart } from './stack';
 
 describe('stack corners', () => {
   it('finds the top segment of each stack, skipping empty series', () => {
@@ -70,8 +70,23 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     }),
   });
 
-  it('snaps every drawn segment of a stack to the pixel grid once, and leaves bars outside a stack alone', () => {
-    const els = [[{ dirtyShape: vi.fn() }, null], [{ dirtyShape: vi.fn() }]] as { subPixelOptimize?: boolean; dirtyShape: () => void }[][];
+  it('snappedBar puts the outer edges of a bordered bar on whole pixels, a bar drawn up from its base too', () => {
+    // A 1 px border drawn inside: the shape is the layout inset by 0.5, so its outer edges are 0.5 outside it.
+    expect(snappedBar({ x: 10.3, y: 20.8, width: 15.4, height: 30.3 }, 1)).toEqual({ x: 10.5, y: 20.5, width: 15, height: 31 });
+    // Negative height (ECharts' layout of a bar going up): the same rectangle, normalised.
+    expect(snappedBar({ x: 10.3, y: 51.1, width: 15.4, height: -30.3 }, 1)).toEqual({ x: 10.5, y: 20.5, width: 15, height: 31 });
+    // No border: the edges themselves go on whole pixels.
+    expect(snappedBar({ x: 10.3, y: 20.6, width: 4.4, height: 3.1 }, 0)).toEqual({ x: 10, y: 21, width: 5, height: 3 });
+  });
+
+  it('snaps every drawn segment of a stack once, and leaves bars outside a stack alone', () => {
+    type Shape = { x: number; y: number; width: number; height: number };
+    type El = { shape: Shape; style: { lineWidth: number; stroke: string }; setShape: (s: Shape) => void };
+    const el = (y: number): El => {
+      const e: El = { shape: { x: 10.3, y, width: 15.4, height: 30.3 }, style: { lineWidth: 1, stroke: '#fff' }, setShape: vi.fn((s: Shape) => void (e.shape = s)) };
+      return e;
+    };
+    const els: (El | null)[][] = [[el(20.8), null], [el(20.8)]];
     const chart: StackGapChart = {
       getModel: () => ({
         eachSeries: (cb) =>
@@ -81,9 +96,8 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       }),
     };
     expect(snapStackBars(chart)).toBe(1);
-    expect(els[0]![0]!.subPixelOptimize).toBe(true);
-    expect(els[0]![0]!.dirtyShape).toHaveBeenCalledTimes(1);
-    expect(els[1]![0]!.subPixelOptimize).toBeUndefined();
+    expect(els[0]![0]!.shape).toEqual({ x: 10.5, y: 20.5, width: 15, height: 31 });
+    expect(els[1]![0]!.setShape).not.toHaveBeenCalled();
     expect(snapStackBars(chart), 'a second call after the redraw changes nothing').toBe(0);
   });
 
