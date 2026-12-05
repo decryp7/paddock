@@ -75,7 +75,7 @@ type BarItem = number | string | null | undefined | readonly unknown[] | { value
 
 /** What {@link stackLayoutPatch} and {@link plotArea} read of a laid-out chart: ECharts' instance, typed to the calls they make. */
 export interface StackLayoutChart {
-  getModel(): {
+  getModel(): undefined | {
     eachSeries(
       cb: (
         s: {
@@ -105,7 +105,8 @@ export function stackMinSegmentPx(lineWidth: number, dpr: number): number {
 /** The plot of a chart, in CSS pixels: the area of its first series' coordinate system (ECharts' grid), or null before it is laid out. */
 export function plotArea(chart: StackLayoutChart): { x: number; y: number; width: number; height: number } | null {
   let area: { x: number; y: number; width: number; height: number } | null = null;
-  chart.getModel().eachSeries((s) => {
+  // An instance with no option yet has no model.
+  chart.getModel()?.eachSeries((s) => {
     area ??= s.coordinateSystem?.getArea?.() ?? null;
   });
   return area;
@@ -132,7 +133,8 @@ function barShare(gap: unknown): number {
 export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series: object[] } | null {
   const patch: object[] = [];
   let changed = false;
-  chart.getModel().eachSeries((s, i) => {
+  // An instance with no option yet (a theme set first) has no model: nothing to lay out.
+  chart.getModel()?.eachSeries((s, i) => {
     patch[i] = {};
     if (s.subType !== 'bar' || !s.get('stack')) return;
     const data = s.getData();
