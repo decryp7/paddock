@@ -75,10 +75,12 @@ for (const dpr of [1, 2]) {
 
     // Every control on every route with bars (the activity page and the sparklines too), light and dark (decision 277): each chart
     // measured, and each one red for the control's own cue.
+    // One test per route, so a test reads one page's pixels (all routes in one ran close to the 30 s limit at a ratio of 2).
     for (const scheme of ['light', 'dark'] as const)
       for (const control of DRAWN_CONTROLS)
-        test(`control (${scheme}): ${control} turns every chart red`, async ({ page }) => {
-          for (const { route, charts } of ROUTES) {
+        for (const { route, charts } of ROUTES)
+        test(`control (${scheme}): ${control} turns every chart on ${route} red`, async ({ page }) => {
+          {
             await open(page, route, scheme);
             const r = await controlProblems(page, 'pd-chart', control);
             expect(r.charts.length, `${route}: measured ${r.charts.join(' | ')}`).toBe(charts.length);
