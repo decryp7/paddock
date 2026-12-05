@@ -72,9 +72,9 @@ export function withStackGap<T extends object>(series: readonly T[], surface: st
 
 /** A drawn bar as zrender holds it: the flag that snaps its rectangle and border to the pixel grid, and the call that redraws it. */
 export interface StackGapElement {
-  shape?: { x: number; y: number; width: number; height: number };
+  shape?: { x: number; y: number; width: number; height: number; r?: number | number[] };
   style?: { lineWidth?: number; stroke?: unknown };
-  setShape?(shape: { x: number; y: number; width: number; height: number }): void;
+  setShape?(shape: { x: number; y: number; width: number; height: number; r?: number | number[] }): void;
   /** zrender's flag that leaves an element out of the drawing. */
   ignore?: boolean;
   markRedraw?(): void;
@@ -180,9 +180,13 @@ export function snapStackBars(chart: StackGapChart, dpr = 1): number {
     members.forEach(({ el, seg }, i) => {
       const r = rects[i]!;
       const half = seg.lineWidth / 2;
-      const next = { x: r.x + half, y: r.y + half, width: Math.max(0, r.width - seg.lineWidth), height: Math.max(0, r.height - seg.lineWidth) };
+      // A segment too short for its rounded corners and its minimum fill is drawn square: an arc across all of a 4 px top left no row of
+      // its colour whole (Debrief Home's small Error and Warning tops at 2.71 to 2.89:1).
+      const radius = Array.isArray(el.shape?.r) ? Math.max(0, ...el.shape.r) : (el.shape?.r ?? 0);
+      const square = radius > 0 && r.height < stackMinSegmentPx(seg.lineWidth, dpr) + 2 * radius;
+      const next = { x: r.x + half, y: r.y + half, width: Math.max(0, r.width - seg.lineWidth), height: Math.max(0, r.height - seg.lineWidth), ...(square ? { r: 0 } : {}) };
       const now = el.shape;
-      if (now && now.x === next.x && now.y === next.y && now.width === next.width && now.height === next.height) return;
+      if (now && now.x === next.x && now.y === next.y && now.width === next.width && now.height === next.height && (!square || !now.r)) return;
       el.setShape!(next);
       moved += 1;
     });
