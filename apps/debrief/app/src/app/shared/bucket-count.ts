@@ -1,4 +1,6 @@
-/** Pixels each time bucket gets on a plot. */
+import { maxBucketsForWidth } from '@decryp7/paddock-ui/chart';
+
+/** Pixels each time bucket gets on the timeline's histogram (drawn as SVG paths, not a pd-chart). */
 export const PX_PER_BUCKET = 2;
 /** Bucket counts are rounded to this step, so a few pixels of resizing never re-query. */
 export const BUCKET_STEP = 50;
@@ -7,7 +9,16 @@ export const MAX_BUCKETS = 2000;
 /** A resize (splitter drag, window resize) changes the bucket count once it has settled this long. */
 export const RESIZE_SETTLE_MS = 150;
 
-/** The bucket count for a plot `width` px wide: about one bucket per `PX_PER_BUCKET` px, in coarse steps, bounded. */
+/**
+ * The most buckets a chart `width` px wide asks for: every bar at least 4 px wide (`maxBucketsForWidth`, user decision 272), rounded
+ * down to steps of 10 so a few pixels of resizing never re-query. The engine widens a fixed bucket to fit it.
+ */
+export function chartBucketsForWidth(width: number): number {
+  const most = maxBucketsForWidth(width);
+  return Math.max(10, Math.floor(most / 10) * 10);
+}
+
+/** The bucket count for the timeline's own histogram `width` px wide: about one bucket per `PX_PER_BUCKET` px, in coarse steps, bounded. */
 export function bucketsForWidth(width: number): number {
   if (!Number.isFinite(width) || width <= 0) return MIN_BUCKETS;
   const steps = Math.round(width / PX_PER_BUCKET / BUCKET_STEP);

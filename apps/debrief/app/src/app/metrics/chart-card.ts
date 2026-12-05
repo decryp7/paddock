@@ -14,7 +14,7 @@ import { TimeCursor, TimeCursorLine, TimeCursorSource, TimeRange } from '../anal
 import { LiveTail } from '../workspace/live-tail';
 import { VisualExportService, VisualFormat } from '../share/visuals/visual-export.service';
 import { ReportActions } from '../share/report/report-actions';
-import { bucketsForWidth, RESIZE_SETTLE_MS } from '../shared/bucket-count';
+import { chartBucketsForWidth, RESIZE_SETTLE_MS } from '../shared/bucket-count';
 import { Debouncer } from '../shared/throttle';
 import { LatestRequest } from '../shared/latest-request';
 
@@ -236,7 +236,7 @@ export class ChartCard {
       const plotWidth = () => host.nativeElement.getBoundingClientRect().width - CHART_GRID.left - CHART_GRID.right;
       const measure = () => {
         const width = plotWidth();
-        return width > 0 ? bucketsForWidth(width) : CHART_DEFAULT_BUCKETS;
+        return width > 0 ? chartBucketsForWidth(width) : CHART_DEFAULT_BUCKETS;
       };
       this.buckets.set(measure());
       if (typeof ResizeObserver === 'undefined') return;

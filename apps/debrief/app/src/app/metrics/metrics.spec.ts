@@ -133,7 +133,9 @@ describe('buildOption', () => {
     // breaks its outline; the named series carry neither.
     expect(at(s, 4)['itemStyle'].decal).toEqual(otherDecal(TOKENS.surface));
     expect(at(s, 4)['itemStyle'].decal.color).toBe(TOKENS.surface);
-    expect(at(s, 4)['debriefOutline']).toBe(TOKENS.other);
+    // Its edge in its own colour is a border now (rule NEW-pattern-has-edge), not a drawn outline series.
+    expect(at(s, 4)['debriefOutline']).toBeUndefined();
+    expect([at(s, 4)['itemStyle'].borderColor, at(s, 4)['itemStyle'].borderWidth]).toEqual([at(s, 4)['color'], 1]);
     expect(at(s, 0)['itemStyle'].decal).toBeUndefined();
     expect(at(s, 0)['debriefOutline']).toBeUndefined();
     expect(at(s, 0)['stack']).toBe('total');
@@ -381,7 +383,8 @@ describe('ChartCard time cursor', () => {
       fixture.componentRef.setInput('fromProfile', false);
       await fixture.whenStable();
       await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
-      expect(at(query.mock.calls, 0)[0].buckets).toBe(400);
+      // An 800 px plot asks for at most 160 buckets: every bar at least 4 px wide (user decision 272).
+      expect(at(query.mock.calls, 0)[0].buckets).toBe(160);
       // The timeline's resolution changing does not re-query the chart.
       TestBed.inject(WorkspaceStore).setBuckets(1000);
       await fixture.whenStable();
@@ -396,7 +399,7 @@ describe('ChartCard time cursor', () => {
       await wait(RESIZE_SETTLE_MS + 20);
       await fixture.whenStable();
       await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2));
-      expect(at(query.mock.calls, 1)[0].buckets).toBe(500);
+      expect(at(query.mock.calls, 1)[0].buckets).toBe(200);
       // A resize that keeps the bucket step does not re-query.
       width = 1080;
       observed();
