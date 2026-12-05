@@ -82,7 +82,9 @@ describe('issues model', () => {
 
   it('draws a labelled dashed reference line at 90, the score under which a day is marked (user decision 269)', () => {
     const o = scoreOption([{ day: NOW, score: 80, issues: 2 }], DARK) as { series: { markLine?: { silent: boolean; symbol: string; data: { yAxis: number }[]; lineStyle: { type: string; width: number; color: string }; label: { formatter: string; position: string } } }[] };
-    const line = o.series[0]!.markLine!;
+    const line = o.series[0]!.markLine! as typeof o.series[0]['markLine'] & { z: number; data: { yAxis: number; lineStyle?: object; label?: object }[] };
+    // Under the bars (z under the series' 2), never covering a bar's top (user decision 277).
+    expect(line.z).toBeLessThan(2);
     expect(line.data).toEqual([{ yAxis: 90 }]);
     expect(line.lineStyle).toEqual({ type: 'dashed', width: 1, color: DARK.text3 });
     expect([line.label.formatter, line.label.position, line.silent, line.symbol]).toEqual(['90', 'end', true, 'none']);
