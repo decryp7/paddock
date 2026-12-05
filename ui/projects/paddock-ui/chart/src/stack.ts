@@ -109,21 +109,25 @@ export interface StackSegment {
   width: number;
   height: number;
   lineWidth: number;
+  /** Whether its border is the series' own edge (Failed, Cancelled, Unknown), not the stack gap: two such segments get a gap between. */
+  edged?: boolean;
 }
 
 /**
  * Where each segment of one stack (bottom to top) is drawn: on whole pixels, and never shorter than {@link stackMinSegmentPx}, so a
  * small value keeps its gap and shows its fill (user decision 272: a 1 to 2 px segment drew only its gap, or merged with its neighbour
  * for colour-vision deficiency without it). A segment pushed up takes its height from the one above it; only when the top segment is
- * squeezed does the bar grow, by at most the minimum per small segment, the way a chart's minimum point length does. The returned
+ * squeezed does the bar grow, by at most the minimum per small segment, the way a chart's minimum point length does. Where two edged
+ * segments meet (Failed on Cancelled), neither border is the surface colour, so a 1 px gap is left between them. The returned
  * rectangles are outer edges (the border is drawn inside them). Pure.
  */
 export function stackSegmentRects(stack: readonly StackSegment[], dpr: number): { x: number; y: number; width: number; height: number }[] {
   let cursor = Number.NaN;
-  return stack.map((seg) => {
+  return stack.map((seg, i) => {
     const [y0, y1] = seg.height < 0 ? [seg.y + seg.height, seg.y] : [seg.y, seg.y + seg.height];
     const [x0, x1] = seg.width < 0 ? [seg.x + seg.width, seg.x] : [seg.x, seg.x + seg.width];
-    const bottom = Number.isNaN(cursor) ? Math.round(y1) : cursor;
+    const gap = seg.edged && stack[i - 1]?.edged ? STACK_GAP_PX : 0;
+    const bottom = Number.isNaN(cursor) ? Math.round(y1) : cursor - gap;
     const top = Math.min(Math.round(y0), bottom - stackMinSegmentPx(seg.lineWidth, dpr));
     cursor = top;
     return { x: Math.round(x0), y: top, width: Math.round(x1) - Math.round(x0), height: bottom - top };
@@ -150,7 +154,8 @@ export function snapStackBars(chart: StackGapChart, dpr = 1): number {
       if (!el?.setShape || !l || !Number.isFinite(l.height) || !l.height || !Number.isFinite(l.y)) continue;
       const lineWidth = el.style?.stroke && el.style.stroke !== 'none' ? (el.style.lineWidth ?? 0) : 0;
       const key = `${String(stack)}|${Math.round(l.x ?? 0)}`;
-      stacks.set(key, [...(stacks.get(key) ?? []), { el, seg: { x: l.x ?? 0, y: l.y ?? 0, width: l.width ?? 0, height: l.height ?? 0, lineWidth } }]);
+      const edged = lineWidth > 0 && !s.get('pdStackGap');
+      stacks.set(key, [...(stacks.get(key) ?? []), { el, seg: { x: l.x ?? 0, y: l.y ?? 0, width: l.width ?? 0, height: l.height ?? 0, lineWidth, edged } }]);
     }
   });
   let moved = 0;
