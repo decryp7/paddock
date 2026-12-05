@@ -1486,3 +1486,102 @@ mod tests {
         }
     }
 }
+
+/// EXPERIMENT (exp/testcommand-first-cost, never merged): what the first `TestCommand` of a test process costs, phase by phase, on each
+/// OS. Each probe is its own process under nextest, so each measures a cold first use. Lines start with `PROBE`.
+#[cfg(test)]
+mod first_cost_probe {
+    use super::*;
+    use std::time::Instant;
+
+    fn ms(t: Instant) -> f64 {
+        t.elapsed().as_secs_f64() * 1000.0
+    }
+
+    #[test]
+    fn probe_lib_breakdown() {
+        let t = Instant::now();
+        let machine = crate::ambient::ambient();
+        println!("PROBE lib-breakdown ambient {:.1}", ms(t));
+        let t = Instant::now();
+        let sources = toolchain_sources(machine);
+        println!(
+            "PROBE lib-breakdown toolchain_sources {:.1} ({} found)",
+            ms(t),
+            sources.len()
+        );
+        let t = Instant::now();
+        let dirs = toolchain_dirs(machine);
+        println!(
+            "PROBE lib-breakdown toolchain_dirs {:.1} ({} dirs)",
+            ms(t),
+            dirs.len()
+        );
+        let t = Instant::now();
+        let links = machine
+            .link_root
+            .as_deref()
+            .map(|r| link_folder(machine, r));
+        println!(
+            "PROBE lib-breakdown link_folder {:.1} (root {:?}, ok {:?})",
+            ms(t),
+            machine.link_root,
+            links.as_ref().map(|l| l.is_ok())
+        );
+        let t = Instant::now();
+        let git = git_root_of(machine);
+        println!("PROBE lib-breakdown git_root_of {:.1} ({git:?})", ms(t));
+        let t = Instant::now();
+        let tail = tail_dirs(machine, None, git.as_deref());
+        println!(
+            "PROBE lib-breakdown tail_dirs {:.1} ({} dirs)",
+            ms(t),
+            tail.len()
+        );
+        let t = Instant::now();
+        let c = TestCommand::new("cmd");
+        println!("PROBE lib-breakdown new_after_parts {:.1}", ms(t));
+        let t = Instant::now();
+        drop(c);
+        println!("PROBE lib-breakdown drop {:.1}", ms(t));
+        println!(
+            "PROBE lib-breakdown path_len {}",
+            machine
+                .path
+                .as_ref()
+                .map_or(0, |p| std::env::split_paths(p).count())
+        );
+    }
+
+    #[test]
+    fn probe_lib_new_first() {
+        let t = Instant::now();
+        let c = TestCommand::new("git");
+        println!("PROBE lib-new-first first_new {:.1}", ms(t));
+        drop(c);
+        let t = Instant::now();
+        let c = TestCommand::new("git");
+        println!("PROBE lib-new-first second_new {:.1}", ms(t));
+        drop(c);
+        let program = if cfg!(windows) { "cmd" } else { "true" };
+        let args: &[&str] = if cfg!(windows) {
+            &["/d", "/c", "exit 0"]
+        } else {
+            &[]
+        };
+        let t = Instant::now();
+        let out = TestCommand::new(program).args(args).output();
+        println!(
+            "PROBE lib-new-first testcommand_start {:.1} ({:?})",
+            ms(t),
+            out.map(|o| o.status.success())
+        );
+        let t = Instant::now();
+        let out = paddock_env::command::command(program).args(args).output();
+        println!(
+            "PROBE lib-new-first plain_start {:.1} ({:?})",
+            ms(t),
+            out.map(|o| o.status.success())
+        );
+    }
+}

@@ -119,3 +119,8 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 platform = "cfg(windows)"
 filter = "package(paddock-testkit)"
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# EXPERIMENT (exp/testcommand-first-cost, never merged): show the first-cost probes' PROBE lines in the job log.
+[[profile.ci.overrides]]
+filter = "package(paddock-testkit) & test(/probe_(lib|it)_/)"
+success-output = "final"
