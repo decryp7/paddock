@@ -79,7 +79,6 @@ export function createEchartsTheme(t: PaddockChartTokens): Record<string, unknow
       axisPointer: { lineStyle: { color: t.borderStrong, width: 1, type: 'solid' }, crossStyle: { color: t.borderStrong }, label: { show: false } },
     },
     toolbox: { iconStyle: { borderColor: t.textMuted } },
-    dataZoom: { show: false },
   };
 }
 
