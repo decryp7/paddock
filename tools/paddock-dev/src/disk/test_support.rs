@@ -11,6 +11,8 @@ use std::time::SystemTime;
 /// read-only open does not ask for. So on Windows the folder is opened for attribute writes only, with that flag (as Debrief's
 /// `app_dirs::set_folder_mtime` does); elsewhere a plain open is enough.
 /// CI run 8976 (job 48913, windows-latest) failed two `disk::temp` tests on both tries with that error before they used this.
+/// Nightly 9727 (job 59783, windows-latest) failed `heavy_install`'s download-folder sweep test the same way: every test that ages a
+/// folder uses this one setter.
 pub(crate) fn set_folder_time(dir: &Path, time: SystemTime) {
     #[cfg(windows)]
     let file = {
