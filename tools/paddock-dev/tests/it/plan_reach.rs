@@ -174,10 +174,6 @@ fn graph_every_file_a_text_audit_reads_plans_that_audit() {
 
 /// Every tracked file of the repository, for the globs of a declaration.
 fn graph_files(root: &std::path::Path) -> Vec<String> {
-    let out = std::process::Command::new("git")
-        .args(["ls-files"])
-        .current_dir(root)
-        .output()
-        .unwrap();
+    let out = paddock_proc::command("git").args(["ls-files"]).current_dir(root).output().unwrap();
     String::from_utf8(out.stdout).unwrap().lines().map(str::to_string).collect()
 }

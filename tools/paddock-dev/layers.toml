@@ -105,6 +105,7 @@ modules = [
     "run_scope",
     "subject",
     "test_features",
+    "text_audits",
 ]
 
 [[layer]]
