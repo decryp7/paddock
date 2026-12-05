@@ -84,7 +84,7 @@ impl Rig {
             "Model",
             Box::new(backend),
             // Never written: the record is the in-memory one below.
-            std::path::Path::new("/nonexistent/model"),
+            &paddock_testkit::path::abs(["nonexistent", "model"]),
             LABEL,
             version,
             move || ctl.active() == Active::Active,
