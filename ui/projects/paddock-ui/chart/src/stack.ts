@@ -85,12 +85,57 @@ export interface StackLayoutChart {
           getData(): {
             count(): number;
             getItemLayout(k: number): { x?: number; y?: number; width?: number; height?: number } | null;
+            /** The rectangle ECharts drew for item `k` (zrender's Rect): read and moved by {@link crispStacks} only. */
+            getItemGraphicEl?(k: number): CrispElement | null | undefined;
           };
         },
         i: number,
       ) => void,
     ): void;
   };
+}
+
+/** A drawn bar as zrender holds it: its shape (the layout less half its border on each side), its border and the call that moves it. */
+export interface CrispElement {
+  shape?: { x: number; y: number; width: number; height: number };
+  style?: { lineWidth?: number; stroke?: unknown };
+  setShape?(shape: { y: number; height: number }): void;
+}
+
+/**
+ * Puts every horizontal edge of every stack segment on a whole device pixel, as Highcharts' `crisp` does (user decision 279, which
+ * partly reverses 278): a segment boundary laid out between two rows blended the 1 px gap (or an edge) over both at half its colour, and
+ * two edged segments (Failed on Cancelled, Debug on Information) touched. Only the vertical edges move, each by at most half a device
+ * pixel, so a stack's top stays within that of its value (rule NEW-stack-top-true); widths stay ECharts options ({@link stackLayoutPatch}).
+ * It relies on two facts of ECharts' BarView, pinned by a spec against the real library: the drawn rectangle is the layout less
+ * `min(borderWidth, |width|, |height|) / 2` on each side, and `setShape` on it draws until the next render. pd-chart calls it after each
+ * `finished` (no setOption, so no timer); it returns how many segments it moved, 0 once all are in place.
+ */
+export function crispStacks(chart: StackLayoutChart, dpr: number): number {
+  let moved = 0;
+  const snap = (v: number) => Math.round(v * dpr) / dpr;
+  chart.getModel()?.eachSeries((s) => {
+    if (s.subType !== 'bar' || !s.get('stack')) return;
+    const data = s.getData();
+    // Reads each bar's layout and drawn element in memory (no request per bar).
+    for (let k = 0; k < data.count(); k += 1) {
+      const l = data.getItemLayout(k);
+      const el = data.getItemGraphicEl?.(k);
+      if (!l || !el?.shape || !el.setShape || !l.height || !Number.isFinite(l.y) || !Number.isFinite(l.height)) continue;
+      const [top, bottom] = l.height < 0 ? [l.y! + l.height, l.y!] : [l.y!, l.y! + l.height];
+      const stroke = el.style?.stroke && el.style.stroke !== 'none' ? (el.style.lineWidth ?? 0) : 0;
+      const inset = Math.min(stroke, Math.abs(l.width ?? 0), Math.abs(l.height)) / 2;
+      // A boundary shared by two segments rounds the same for both, so they stay flush (or 1 px apart by the gap inside one of them).
+      const [t, b] = [snap(top), snap(bottom)];
+      const next = { y: t + inset, height: Math.max(0, b - t - 2 * inset) };
+      const sh = el.shape;
+      const [nowTop, nowH] = sh.height < 0 ? [sh.y + sh.height, -sh.height] : [sh.y, sh.height];
+      if (Math.abs(nowTop - next.y) < 1e-6 && Math.abs(nowH - next.height) < 1e-6) continue;
+      el.setShape(next);
+      moved += 1;
+    }
+  });
+  return moved;
 }
 
 /**
