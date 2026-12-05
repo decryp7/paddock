@@ -1,4 +1,4 @@
-import { maxBucketsForWidth, MIN_BAR_PX } from '@decryp7/paddock-ui/chart';
+import { BUCKET_BAR_PX, maxBucketsForWidth, MIN_BAR_PX, PATTERN_BAR_PX } from '@decryp7/paddock-ui/chart';
 import { bucketsForWidth, chartBucketsForWidth } from './bucket-count';
 
 describe('bucket counts', () => {
@@ -7,7 +7,10 @@ describe('bucket counts', () => {
       const n = chartBucketsForWidth(width);
       expect(n).toBeLessThanOrEqual(maxBucketsForWidth(width));
       expect(n % 10).toBe(0);
-      expect((width / n) * 0.8).toBeGreaterThanOrEqual(MIN_BAR_PX);
+      expect((width / n) * 0.8).toBeGreaterThanOrEqual(BUCKET_BAR_PX);
+      expect(BUCKET_BAR_PX).toBeGreaterThan(MIN_BAR_PX);
+      // A chart that may draw Other's hatch keeps room for the pattern inside its 2 px edge.
+      expect((width / chartBucketsForWidth(width, true)) * 0.8).toBeGreaterThanOrEqual(PATTERN_BAR_PX);
     }
     expect(chartBucketsForWidth(0)).toBe(10);
   });

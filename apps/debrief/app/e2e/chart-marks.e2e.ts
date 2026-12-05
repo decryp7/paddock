@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { openApp, openView } from './app';
 import { flame, openProfiles, runCommand } from './profiling-support';
-import { controlProblems, drawnChartProblems, greyAt, waitChartsSettled, type DrawnChartsReport } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
+import { controlCue, controlProblems, DRAWN_CONTROLS, drawnChartProblems, greyAt, waitChartsSettled, type DrawnChartsReport } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
 
 /**
  * What Debrief's charts DRAW (decisions 250, 252, 267 and 269), measured where each mark was laid out (rule
@@ -94,28 +94,23 @@ for (const dpr of [1, 2]) {
     // The controls must stay red (rule NEW-drawn-check-uses-layout). The metrics and Home charts take their colours from the theme's
     // compiled TypeScript token set, which nothing changes at run time, so their controls paint the live charts (repaintBars). The
     // flame graph reads its palette from CSS custom properties, so its control goes through those.
-    for (const control of ['1.25:1 bars', '2:1 bars'] as const) {
-      test(`control: ${control} turns the level chart and Home's history red`, async ({ page }) => {
-        await themed(page, 'calm', 'light');
-        await openApp(page);
-        await metricsReport(page, 3);
-        const metrics = await controlProblems(page, 'debrief-chart-card:has-text("by level") pd-chart', control);
-        expect(metrics.problems.some((p) => /top edge is/.test(p)), metrics.problems.join('\n')).toBe(true);
-        await openHome(page);
-        const home = await controlProblems(page, 'debrief-home-view pd-chart', control);
-        expect(home.problems.some((p) => /top edge is/.test(p)), home.problems.join('\n')).toBe(true);
-      });
-    }
-
-    // The gap control on a stack whose bars and segments are tall and wide enough for the gap at ratio 1 too: the level chart, whose
-    // buckets keep every bar 4 px wide and whose segments pd-chart draws at least 3 device pixels of fill tall (decision 272).
-    test('control: the level chart without its gap fails at its joins', async ({ page }) => {
-      await themed(page, 'calm', 'light');
-      await openApp(page);
-      await metricsReport(page, 3);
-      const r = await controlProblems(page, 'debrief-chart-card:has-text("by level") pd-chart', 'no gap');
-      expect(r.problems.some((p) => /touch with no gap drawn/.test(p)), r.problems.join('\n')).toBe(true);
-    });
+    // Every control, light and dark (decision 277), each chart on its own: the level chart and Home's history each red for the
+    // control's cue (never `some` problem across them).
+    for (const scheme of ['light', 'dark'] as const)
+      for (const control of DRAWN_CONTROLS)
+        test(`control (${scheme}): ${control} turns the level chart and Home's history red`, async ({ page }) => {
+          await themed(page, 'calm', scheme);
+          await openApp(page);
+          await metricsReport(page, 3);
+          const cue = controlCue(control);
+          const metrics = await controlProblems(page, 'debrief-chart-card:has-text("by level") pd-chart', control);
+          expect(metrics.charts.length, metrics.charts.join(' | ')).toBe(1);
+          for (const name of metrics.charts) expect(metrics.problems.some((p) => p.startsWith(name) && cue.test(p)), `${name}: ${metrics.problems.join('\n')}`).toBe(true);
+          await openHome(page);
+          const home = await controlProblems(page, 'debrief-home-view pd-chart', control);
+          expect(home.charts.length, home.charts.join(' | ')).toBeGreaterThan(0);
+          for (const name of home.charts) expect(home.problems.some((p) => p.startsWith(name) && cue.test(p)), `${name}: ${home.problems.join('\n')}`).toBe(true);
+        });
 
     test('control: flame frames at 2:1 through the palette tokens fail their top edge', async ({ page }) => {
       await themed(page, 'calm', 'light');

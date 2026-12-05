@@ -1,5 +1,5 @@
 import { CdkFixedSizeVirtualScroll, CdkVirtualForOf, CdkVirtualScrollViewport } from '@angular/cdk/scrolling';
-import { ChangeDetectionStrategy, Component, computed, inject, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { AiButton } from '../ai/ai-button';
 import { AiLauncher } from '../ai/ai-launcher';
 import { AnalysisState } from '../analysis/analysis-state';
@@ -89,7 +89,7 @@ const VISIBLE_ROWS = 6;
             <debrief-coverage-note [coverage]="s.coverage" />
 
             @if (option(); as o) {
-              <section class="history" aria-labelledby="home-history">
+              <section class="history" aria-labelledby="home-history" debriefMeasuredWidth #historyWidth="debriefMeasuredWidth">
                 <h3 id="home-history"><span i18n="@@home.view.history">Events over time</span> <span class="faint hint" i18n="@@home.view.historyHint">Click a bar to show that period, or drag across the chart to select a range.</span></h3>
                 <debrief-echart class="chart" data-testid="home-history" [label]="historyLabel" [options]="o" (plotClick)="selectBucket($event)" (brushed)="selectRange($event)" />
               </section>
@@ -118,7 +118,7 @@ const VISIBLE_ROWS = 6;
           }
         }
 
-        <section class="health" [class.narrow]="narrow()" aria-labelledby="home-health" debriefMeasuredWidth>
+        <section class="health" [class.narrow]="narrow()" aria-labelledby="home-health" debriefMeasuredWidth #healthWidth="debriefMeasuredWidth">
           <h3 id="home-health" i18n="@@home.view.health">Health check</h3>
           <debrief-coverage-note [coverage]="home.health.coverage()" />
           <debrief-analysis-state [loading]="home.health.loading()" [error]="home.health.error()" [retryable]="home.health.retryable()" [hasData]="!!findings()" [empty]="false" (retry)="home.health.retry()">
@@ -266,7 +266,8 @@ export class HomeView {
 
   protected readonly count = formatCount;
   protected readonly bytes = formatBytes;
-  private readonly healthWidth = viewChild(MeasuredWidthOf);
+  private readonly healthWidth = viewChild('healthWidth', { read: MeasuredWidthOf });
+  private readonly historyWidth = viewChild('historyWidth', { read: MeasuredWidthOf });
   /** The Health column (not the pane: it shares the row with Needs attention) is too narrow for the actions beside the text. */
   protected readonly narrow = computed(() => (this.healthWidth()?.width() ?? NARROW_PANE_PX) < NARROW_PANE_PX);
   protected readonly rowPx = computed(() => (this.narrow() ? NARROW_ROW_PX : ROW_PX));
@@ -324,6 +325,11 @@ export class HomeView {
 
   constructor() {
     this.home.gate.use();
+    // The history's width sets how many buckets Home asks for (its bars stay wide enough for the gap, decision 272).
+    effect(() => {
+      const w = this.historyWidth()?.width() ?? 0;
+      if (w > 0) untracked(() => this.home.setChartWidth(w));
+    });
   }
 
   protected show(view: string): void {

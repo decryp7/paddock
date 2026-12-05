@@ -152,11 +152,15 @@ export class ChartCard {
 
   /** Resolves the export and report services on first use (they need the share and analysis backends). */
   private readonly injector = inject(Injector);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   /** Saves what the chart shows as an image (theme-aware; re-rendered off screen). */
   protected exportImage(kind: VisualFormat): void {
     const o = this.option();
-    if (o) void this.injector.get(VisualExportService).exportChart(o, this.def().title, kind);
+    // At the card's own size and pixel ratio: the export draws the buckets and bar widths the card shows (decision 278).
+    const box = this.host.nativeElement.querySelector('pd-chart')?.getBoundingClientRect();
+    const size = box && box.width > 0 && box.height > 0 ? { width: Math.round(box.width), height: Math.round(box.height) } : undefined;
+    if (o) void this.injector.get(VisualExportService).exportChart(o, this.def().title, kind, size, window.devicePixelRatio || 1);
   }
 
   /** Adds the chart (its definition and an SVG snapshot) to the active report. */
@@ -236,7 +240,10 @@ export class ChartCard {
       const plotWidth = () => host.nativeElement.getBoundingClientRect().width - CHART_GRID.left - CHART_GRID.right;
       const measure = () => {
         const width = plotWidth();
-        return width > 0 ? chartBucketsForWidth(width) : CHART_DEFAULT_BUCKETS;
+        // A split other than by level may fold its rest into Other, drawn hatched: its bars keep room for the pattern.
+        const split = this.def().splitBy;
+        const patterned = split.length > 0 && !(split.length === 1 && split[0] === '@level');
+        return width > 0 ? chartBucketsForWidth(width, patterned) : CHART_DEFAULT_BUCKETS;
       };
       this.buckets.set(measure());
       if (typeof ResizeObserver === 'undefined') return;
