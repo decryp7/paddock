@@ -166,6 +166,8 @@ mutants.out.old/
 .cargo/libduckdb.toml
 # The CI job's build folder (the shared build-folder action)
 .cargo/ci.toml
+# The worktree's test setup written by `./dev debrief test-setup` (build folder, libduckdb, DEBRIEF_PLUGINS)
+.cargo/dev-test.toml
 
 # macOS Finder metadata
 .DS_Store

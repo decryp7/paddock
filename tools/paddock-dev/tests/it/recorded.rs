@@ -152,7 +152,9 @@ pub(crate) fn normal(report: &Value) -> Value {
                 && f["file"]
                     .as_str()
                     .is_some_and(|p| p.is_empty() || !p.contains('.') || p.ends_with("workflows"));
-            if refused && (m.contains("was found to read") || m.contains("its precondition failed")) {
+            // The finding says it did not look by its typed `outcome` (the JS host's `unwaivable(f, outcome)`, the Rust host's
+            // `with_outcome`), never by its words (ER-42).
+            if refused && f["outcome"].is_string() {
                 m = "a check that could not look refuses to pass".to_string();
                 f["file"] = serde_json::json!("");
                 f["fix"] = serde_json::json!("");

@@ -207,6 +207,24 @@ pub fn grade_fields(reached: &Reached, graph: &RepoGraph) -> Map<String, Value> 
     out
 }
 
+/// The Cargo workspace each project's CI runs as its own, with the project's id: a project whose declared folder (`[[project]]` of
+/// `docs/repo-graph.toml`) is a workspace the graph holds, and each app's contract workspace (`cargo` of its `paddock.ci.json`). A nested
+/// fixture, a fuzz or a research workspace has a job of its own or none. The one place that says which workspaces a project reached in
+/// full stands for (no path is written here).
+fn primary_workspaces(graph: &RepoGraph, projects: &[paddock_repo_graph::model::inputs::ProjectDecl]) -> Vec<(String, String)> {
+    let held: BTreeSet<&str> = graph.cargo.iter().map(|(_, n)| n.workspace.as_str()).collect();
+    let apps = graph
+        .configs
+        .iter()
+        .map(|(a, c)| (format!("app:{a}"), crate::plan_ci::app_cargo_dir(c)));
+    projects
+        .iter()
+        .map(|p| (p.id.clone(), p.folder.clone()))
+        .chain(apps)
+        .filter(|(_, ws)| held.contains(ws.as_str()))
+        .collect()
+}
+
 /// The graph's plan in the rule tables' JSON shape (`plan.rs` `affected`): the project flags, the apps and their halves, the reached
 /// packages and the reasons, plus `graph` (each narrowed project's [`narrowed`] record) and `planner: "graph"`; `root` holds the root
 /// projects' contracts. Every field comes from the model: the rule tables' plan is read for nothing.
@@ -274,13 +292,21 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
         v.sort();
         v.dedup();
     });
-    out.insert("packages".into(), json!(packages));
     // Only a project reached through its crates alone may run a subset of its packages.
     let cargo_only: Vec<&String> = sel
         .iter()
         .filter(|(id, s)| s.full && !reached.whole.contains(*id) && !reached.everything)
         .map(|(id, _)| id)
         .collect();
+    // A project that runs in full names each of its workspaces (ER-33): one reached by a root file, a register or a workflow has no
+    // reached crate, and an absent workspace is read as "nothing reached" (`dev` once planned `packages: {}` and the push gate skipped
+    // fmt, Clippy and the tests). An empty list is "the workspace in full"; a workspace that names packages keeps them.
+    for (id, ws) in primary_workspaces(graph, &world.inputs.projects) {
+        if runs(&id) && !detail.contains_key(&id) {
+            packages.entry(ws).or_default();
+        }
+    }
+    out.insert("packages".into(), json!(packages));
     out.insert("cargoOnly".into(), json!(cargo_only));
     let why: Map<String, Value> = reached.nodes.iter().map(|(id, n)| (id.clone(), json!(n.why))).collect();
     out.insert("why".into(), Value::Object(why));
@@ -294,6 +320,10 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
     }
     out.insert("graph".into(), Value::Object(detail));
     out.insert("planner".into(), json!("graph"));
+    if !reached.comment_only.is_empty() {
+        let named: Vec<String> = reached.comment_only.iter().map(|f| format!("comment-only change: {f}")).collect();
+        out.insert("commentOnly".into(), json!(named));
+    }
     out.extend(grade_fields(reached, graph));
     Value::Object(out)
 }
@@ -342,7 +372,9 @@ pub fn whole(graph: &RepoGraph, reason: &str) -> Value {
     out.insert("apps".into(), json!(apps));
     let kinds: Map<String, Value> = apps.iter().map(|a| (a.to_string(), json!(["rust", "ui"]))).collect();
     out.insert("kinds".into(), Value::Object(kinds));
-    out.insert("packages".into(), json!({}));
+    // Everything is reached: every workspace is named, in full (an empty list), never left out (ER-33).
+    let workspaces: BTreeMap<&str, Vec<String>> = graph.cargo.iter().map(|(_, n)| (n.workspace.as_str(), Vec::new())).collect();
+    out.insert("packages".into(), json!(workspaces));
     out.insert("cargoOnly".into(), json!([]));
     out.insert("gradePackages".into(), json!({}));
     out.insert("why".into(), Value::Object(why));

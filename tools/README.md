@@ -8,7 +8,6 @@ a bad option and never touches anything outside what it names.
 |---|---|---|
 | `bootstrap.sh --name Pitcrew [--check]` | check the prerequisites (macOS or Linux), `npm ci`, build the installers, print where they are and the next steps | Pitcrew `macos-bootstrap.sh`, `linux-bootstrap.sh`; Pitwall `linux-bootstrap.sh` |
 | `verify-installed.sh --name Pitcrew --label ... --unit ... --service ...` | read-only check of an installed app: bundle, launchd agent or systemd user unit, socket, service answer, log tail | Pitcrew/Pitwall `macos-verify.sh`, `linux-verify.sh`; Dyno `linux-verify.sh` |
-| `macos-vm-smoke.sh --old <N> --new <N+1> [--guest macos\|linux]` | run a smoke that registers real services (launch agent, systemd user unit) in a fresh, always-deleted Tart VM from a pinned image; disk, load and one-VM-at-a-time checks | the service-after-update smoke (rule 7) |
 | `prune-build-folders.sh <folder> <max-gb>` (CI runs `./dev ci prune-folder`; this script is the release-path copy until WP-11) | keep a persistent CI build folder under a cap (incremental caches first, then the folder) | Dyno `ci-prune.sh` |
 | `prune-ci-build-folder.sh <folder> <max-gb> [--drop-bundles]` | the CI form: caps only a kept build folder of this job's slot (`job-isolation.sh owns <folder> target`: `target-<name>-<slot>` in the CI home, resolved, no symlinks), else leaves it alone | the `prune-build-folder` action |
 | `./dev ci prune-agent-builds --app debrief [--remove --keep 6c]` | list and remove build folders of finished worktrees (every OS; the port of `prune-build-folders.ps1`, WP-4) | Debrief `clean-build-dirs.ps1` |
@@ -24,20 +23,6 @@ Tests: `node --test tools/test/*.test.mjs`. They run every script in a scratch f
 script is not run on the Mac; it is a parameterised port of Debrief's, reviewed by reading, and runs on the Windows runner.
 `mac-runner-move.test.mjs` runs on macOS only: it checks the rendered plist with the real `plutil` (lint and parse), so CI's
 Linux `tools` job skips it and says why.
-
-## macos-vm-smoke.sh
-
-Rule 7 forbids registering real launch agents or user units on a developer's or the shared runner's session, so those
-smokes run in a throw-away VM: [Tart](https://tart.run) (Apple Virtualization.framework, Apple silicon, `brew install
-cirruslabs/cli/tart`). Tart's licence is the Fair Source licence: free on personal computers and for organisations up to
-100 CPU cores of Tart hosts (the repository's LICENSE file is FSL-1.1-ALv2, "internal use" permitted). Images are pinned by
-digest in the script (`macos-tahoe-base`, `ubuntu` 24.04; the Cirrus images log in as `admin`/`admin` and carry the guest
-agent `tart exec` needs). A run: a host-wide VM slot (`./dev ci slot` under `TART_HOME`, an OS lock, waited for; `PADDOCK_VM_MAX` 1 or 2), at least 60 GB free under `TART_HOME`, wait while the 1-minute
-load is above 16, pull, clone, `tart run --no-graphics` with the staged builds shared read-only, `tart exec` the smoke,
-then stop and delete the VM from a trap (success, failure, Ctrl-C, timeout). It cannot cover x86_64-only issues (the guests
-are arm64) or Windows (Tart has no Windows guests); the Windows service path stays on the Windows runner.
-`--guest linux` gives a real `systemd --user` session (`scripts/shell-demo/smoke-service-update-linux.sh`); a tray or
-notification smoke on a desktop session is not written yet.
 
 ## paddock-dev (`./dev`)
 

@@ -176,11 +176,9 @@ fn live_c178_the_real_tree_has_no_back_edge_and_the_table_is_complete() {
         }
     });
     assert_eq!(r.errors(), 0, "{:?}", r.findings);
-    assert!(r.findings.is_empty(), "{:?}", r.findings);
-    let table: Vec<_> = r
-        .findings
-        .iter()
-        .filter(|f| f.message.contains("is in no layer") || f.message.contains("does not have"))
-        .collect();
-    assert!(table.is_empty(), "the layer table lags src/: {table:?}");
+    assert!(
+        r.findings.is_empty(),
+        "the layer table lags src/ or the check has another finding: {:?}",
+        r.findings
+    );
 }

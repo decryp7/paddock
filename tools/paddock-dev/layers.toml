@@ -18,6 +18,7 @@ modules = [
     "ci_server",
     "curl_config",
     "full_tree",
+    "gate_rows",
     "git",
     "git_diff",
     "git_env",
@@ -58,6 +59,8 @@ modules = [
     "ci_s3_guard",
     "ci_setup_rust",
     "ci_tool",
+    "debrief_test_setup",
+    "deny_policy",
     "deps_cache",
     "disk",
     "health",
@@ -82,6 +85,7 @@ name = "repo"
 uses = ["core"]
 modules = [
     "active_apps",
+    "append_driver",
     "check",
     "check_ids",
     "ci_run",
