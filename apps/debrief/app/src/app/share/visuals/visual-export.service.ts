@@ -1,5 +1,6 @@
 import { inject, Injectable, InjectionToken } from '@angular/core';
 import type { ECharts, EChartsCoreOption } from 'echarts/core';
+import { settleStackDrawing } from '@decryp7/paddock-ui/chart';
 import { WorkspaceStore } from '../../core/workspace.store';
 import { ThemeService } from '../../core/workspace/theme.service';
 import { Platform } from '../../core/platform';
@@ -104,11 +105,22 @@ export class VisualExportService {
     return rest as EChartsCoreOption;
   }
 
+  /**
+   * pd-chart's post-draw pass on an off-screen chart (`settleStackDrawing`): the stack gap where it fits, every segment on whole pixels at
+   * its true height, empty values left out, so an exported chart draws its stacks as the screen does (review 2026-12-05: the export
+   * skipped it). A stand-in chart without a model is left as it is.
+   */
+  private static settle(chart: ECharts, dpr: number): void {
+    const drawn = chart as unknown as Parameters<typeof settleStackDrawing>[0];
+    if (typeof drawn.getModel === 'function') settleStackDrawing(drawn, dpr);
+  }
+
   /** The chart as SVG markup (server-side rendering, nothing attached to the page). */
   async chartSvg(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE): Promise<string> {
     const chart = (await this.loadECharts())(null, undefined, { renderer: 'svg', ssr: true, ...size });
     try {
       chart.setOption(VisualExportService.staticOption(option));
+      VisualExportService.settle(chart, 1);
       return chart.renderToSVGString();
     } finally {
       chart.dispose();
@@ -124,6 +136,7 @@ export class VisualExportService {
     const chart = init(host, undefined, { renderer: 'canvas', ...size });
     try {
       chart.setOption(VisualExportService.staticOption(option));
+      VisualExportService.settle(chart, 2);
       return chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: SVG_PALETTES[this.theme()].background });
     } finally {
       chart.dispose();
@@ -167,8 +180,7 @@ export class VisualExportService {
   }
 
   exportChart(option: EChartsCoreOption, title: string, kind: VisualFormat): Promise<string | null> {
-    const drawn = option;
-    return this.save(kind, title, () => (kind === 'svg' ? this.chartSvg(drawn) : this.chartPng(drawn)));
+    return this.save(kind, title, () => (kind === 'svg' ? this.chartSvg(option) : this.chartPng(option)));
   }
 
   exportTimeline(kind: VisualFormat): Promise<string | null> {

@@ -27,6 +27,24 @@ describe('VisualExportService', () => {
     expect(document.body.children.length).toBe(before);
   });
 
+  it('draws an exported stack as the screen does: on whole pixels, at its true height (pd-chart\'s post-draw pass)', async () => {
+    const [core, charts, components, renderers, pd] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers'), import('@decryp7/paddock-ui/chart')]);
+    core.use([charts.BarChart, components.GridComponent, renderers.SVGRenderer]);
+    const { service } = setupVisuals(undefined, [{ provide: VISUAL_ECHARTS, useValue: async () => core.init }]);
+    const series = pd.withStackGap(
+      [
+        { name: 'a', type: 'bar', stack: 's', data: [97.3, 41.7, 63.1] },
+        { name: 'b', type: 'bar', stack: 's', data: [13.9, 0, 1] },
+      ],
+      '#ffffff',
+    );
+    const svg = await service.chartSvg({ grid: { left: 33.3, right: 17.7, top: 11.1, bottom: 19.9 }, xAxis: { type: 'category', data: ['x', 'y', 'z'] }, yAxis: { type: 'value', max: 113 }, series }, { width: 301, height: 197 });
+    const bars = [...svg.matchAll(/<path d="M([\d.]+) ([\d.]+)L([\d.]+) ([\d.]+)L([\d.]+) ([\d.]+)L([\d.]+) ([\d.]+)Z"[^>]*>/g)].map((m) => m.slice(1).map(Number));
+    expect(bars.length).toBeGreaterThan(0);
+    // An outer edge on a whole pixel, or a border's centre half a pixel in.
+    for (const b of bars) for (const v of b) expect([0, 0.5]).toContain(Math.round((v % 1) * 1000) / 1000);
+  });
+
   it('exports a chart through the save dialog and the engine', async () => {
     const { service, share, picks } = setupVisuals();
     const store = TestBed.inject(WorkspaceStore);

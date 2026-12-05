@@ -102,7 +102,8 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     name: p.name,
     type: isLine ? 'line' : 'bar',
     stack: stacked ? 'total' : undefined,
-    data: p.points,
+    // A zero bar is empty data, not a bar of height 0: its border would draw a line across its neighbour (outcomeCount's rule).
+    data: isLine ? p.points : p.points.map(([x, v]): [number, number | null] => [x, v === 0 ? null : v]),
     showSymbol: false,
     // The hover symbol and emphasis the paddock theme used to supply (it carries look only now, user decision 254).
     ...(isLine ? { symbol: 'circle', symbolSize: 4, smooth: false } : {}),
