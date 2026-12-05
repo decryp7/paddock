@@ -5166,7 +5166,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   a second wait from the same worktree is refused at once with one `::error::` line naming the first (pid, start time, target, `--max`, time left). Another worktree
   is unaffected; a dead holder's lock is taken over. A kernel lock rather than a pid file judged later (ER-51, rule 53). Tests: `wait_lock::tests::*worktree*`,
   `wait::tests::a_second_wait_in_one_worktree_is_refused_*` and `tests/it/wait_worktree.rs` (real binary: refusal, another worktree, a signal frees the lock).
-  Rule NEW-wait-one-per-worktree; `docs/kept-folders.toml` entry `wait-locks`.
+  Rule 110; `docs/kept-folders.toml` entry `wait-locks`.
 - **Class (ER-21).** A guard written for one key (the target) while the failure came from the actor (one agent, many waits). Earlier instances of "stacked waiters": the
   per-target lock (43c43031f, 5c3ee8c7a) and the `pgrep -f` loops it replaced.
 
@@ -5211,7 +5211,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21).** A selection removed by a policy after it was computed: this is the first instance recorded; the rule-54 throwaway run is the
   safety net that found it.
 
-## A reader skipped the line it could not read (2026-12-04, fix/readers-report-unparsed-lines, rule NEW-unparsed-line-not-measured, ER-33, decision 268)
+## A reader skipped the line it could not read (2026-12-04, fix/readers-report-unparsed-lines, rule 111, ER-33, decision 268)
 - **What happened.** Two readers skipped a line they could not parse and answered from what was left. `ci triage` read a skipped job as a
   pass (2026-11-25, above), and `wait_status` in `tools/paddock-dev/src/throttle.rs` skipped a line with a second ` waiting ` and showed an
   older load-gate line as the live queue reason (fix/gate-shows-live-queue-reason, 69398f961).
@@ -5221,7 +5221,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   dropped, so the push skipped the landing check), the test-cache shadow lines (`read_shadow`, a line with an unreadable count was left out of
   the sums the switch reads), the cache audit (`cache_audit::parse`), cargo deny's JSON lines (`parse_deny`: an unreadable advisory line was
   left out of the findings) and the mutants result line (`parse_result`: a later unreadable line gave way to an older one).
-- **Fix.** Rule NEW-unparsed-line-not-measured: a line that names what the reader looks for and does not parse is `not measured`, with the
+- **Fix.** Rule 111: a line that names what the reader looks for and does not parse is `not measured`, with the
   line named; "the latest" is the last such line; skipping is allowed only for free-form output whose skipped lines cannot change the answer,
   with a `// skip-ok: <why>` comment. Each fixed reader has a test that feeds it an unreadable line and fails when the skip is put back.
 - **Class (ER-21, ER-33).** A reader answers from the lines it could read. Instances: `ci triage` (2026-11-25), `wait_status`, and the seven
