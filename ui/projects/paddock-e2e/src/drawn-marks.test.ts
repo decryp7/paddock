@@ -295,6 +295,20 @@ for (const dpr of [1, 2])
     assert.deepEqual(marked(true, 16).problems, []);
     const covered = marked(true, 5);
     assert.deepEqual(covered.problems, []);
+    // On a dark surface, a stack whose top is wholly under the line still finds its ground for its joins.
+    // The line covers the gapped top's inner columns (6 to 8) but not the edged segments' outer ones (5 and 9).
+    const dark = chart(
+      [
+        { x: 5, y: 40, w: 5, h: 10, c: [98, 103, 113], stack: 's', series: 1 },
+        { x: 5, y: 24, w: 5, h: 15, c: [107, 112, 121], stack: 's', series: 2 },
+        { x: 5, y: 10, w: 5, h: 14, c: [200, 80, 80], gap: true, stack: 's', series: 3 },
+      ],
+      { dpr, ground: DARK_SURFACE },
+    );
+    dark.layout.bars[0]!.edge = 1;
+    dark.layout.bars[1]!.edge = 1;
+    dark.layout.overlays = [{ x: 7.5, half: 1 }];
+    assert.deepEqual(check(dark).problems.filter((p) => /join/.test(p)), []);
     assert.match(covered.slivers.join('\n'), /under a line drawn over it/);
   });
 

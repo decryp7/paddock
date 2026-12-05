@@ -269,10 +269,10 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
   };
   // A column under a line drawn over the bars belongs to that line (and its halo), not to the bar.
   const overlaid = (x: number) => (layout.overlays ?? []).some((o) => Math.abs((x + 0.5) / dpr - o.x) <= o.half + 0.5 / dpr);
-  const row = (y: number, x0: number, x1: number): Rgb[] => {
+  const row = (y: number, x0: number, x1: number, all = false): Rgb[] => {
     const out: Rgb[] = [];
     for (let x = x0; x <= x1; x += 1) {
-      if (overlaid(x)) continue;
+      if (!all && overlaid(x)) continue;
       const c = at(x, y);
       if (c) out.push(c);
     }
@@ -294,8 +294,10 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
   const behind = (x0: number, x1: number, topY: number): Rgb => {
     if (named) return named;
     const seen = new Map<string, { c: Rgb; n: number }>();
+    // Every column: the most common colour is the ground even where a line and its halo (in the ground's own colour) cross it; with the
+    // crossed columns left out, a bar wholly under a line had no ground and was judged against white.
     for (let y = topY - Math.max(2, Math.round(4 * dpr)); y < topY - 1; y += 1)
-      for (const c of row(y, x0, x1)) {
+      for (const c of row(y, x0, x1, true)) {
         const k = c.join(',');
         const e = seen.get(k);
         if (e) e.n += 1;
