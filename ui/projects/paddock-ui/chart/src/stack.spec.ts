@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MIN_BAR_PX, maxBucketsForWidth, PD_BAR_RADIUS, snapStackBars, stackMinSegmentPx, stackSegmentRects, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackGapPatch, stackTops, withStackGap, type StackGapChart } from './stack';
+import { MIN_BAR_PX, maxBucketsForWidth, PATTERN_EDGE_PX, PD_BAR_RADIUS, snapStackBars, stackMinSegmentPx, stackSegmentRects, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackGapPatch, stackTops, withStackGap, type StackGapChart } from './stack';
 
 describe('stack corners', () => {
   it('finds the top segment of each stack, skipping empty series', () => {
@@ -48,7 +48,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect(line).toEqual({ type: 'line', stack: 's' });
     // A patterned series without an edge gets one in its own colour, not the gap.
     const [hatched] = withStackGap([{ type: 'bar', stack: 's', itemStyle: { color: '#c00', decal: { symbol: 'rect' } } }], '#fff') as Record<string, unknown>[];
-    expect(hatched!['itemStyle']).toEqual({ color: '#c00', decal: { symbol: 'rect' }, borderColor: '#c00', borderWidth: 1 });
+    expect(hatched!['itemStyle']).toEqual({ color: '#c00', decal: { symbol: 'rect' }, borderColor: '#c00', borderWidth: 2 });
   });
 
   it('fits a bar that keeps 3 device pixels of fill inside it, at each device pixel ratio', () => {
@@ -138,7 +138,8 @@ describe('the stack gap (user decisions 267 and 269)', () => {
   });
 
   it('withPatternEdge edges a patterned style in its own colour, and leaves others alone (rule NEW-pattern-has-edge)', () => {
-    expect(withPatternEdge({ color: '#c00', decal: { symbol: 'rect' } })).toEqual({ color: '#c00', decal: { symbol: 'rect' }, borderColor: '#c00', borderWidth: 1 });
+    expect(withPatternEdge({ color: '#c00', decal: { symbol: 'rect' } })).toEqual({ color: '#c00', decal: { symbol: 'rect' }, borderColor: '#c00', borderWidth: PATTERN_EDGE_PX });
+    expect(PATTERN_EDGE_PX).toBe(2);
     expect(withPatternEdge({ color: '#c00' })).toEqual({ color: '#c00' });
     expect(withPatternEdge({ color: '#fff', decal: {}, borderColor: '#888', borderWidth: 2 })).toEqual({ color: '#fff', decal: {}, borderColor: '#888', borderWidth: 2 });
   });

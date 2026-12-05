@@ -638,7 +638,8 @@ Status: in force.
 
 NEW-pattern-has-edge. **A patterned (decal) mark always has an edge in its own colour** (user decision 272, 2026-12-05, in chat; rule
 NEW-drawn-check-uses-layout, rule 108). A pattern drawn in the surface colour (Failed's hatch, Cancelled's dots, Other's hatch) reaches
-the mark's outline and breaks its silhouette; a 1 px border in the mark's fill keeps it whole. `withPatternEdge` in
+the mark's outline and breaks its silhouette; a 2 px border in the mark's fill keeps it whole (ECharts draws the pattern over the bar's
+shape, inset by half its border, so one whole row of a 2 px edge lies outside the pattern). `withPatternEdge` in
 `@decryp7/paddock-ui/chart` adds the edge to any style with a decal, and `withStackGap` applies it to every stacked series; a chart drawn
 without ECharts (Debrief's flame graph) strokes the edge itself. The drawn check measures it: a top edge must reach the mark contrast in
 80% of its columns, and its fixture of a decal without an edge stays red. *Why:* the Failed hatch drew its top edge at 1.1 to 2.8:1 at a
