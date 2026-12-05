@@ -128,6 +128,8 @@ describe('the stack gap (user decisions 267 and 269)', () => {
   it('plotArea is the grid ECharts laid out, or null before', () => {
     expect(plotArea(laid([{ xs: [1], w: 1, hs: [1] }], { x: 3, y: 4, width: 500, height: 90 }))).toEqual({ x: 3, y: 4, width: 500, height: 90 });
     expect(plotArea({ getModel: () => ({ eachSeries: () => undefined }) })).toBeNull();
+    // An instance with no option yet has no model (ECharts' getModel() before the first setOption): nothing read, nothing thrown.
+    expect([plotArea({ getModel: () => undefined }), stackLayoutPatch({ getModel: () => undefined }, 1)]).toEqual([null, null]);
   });
 
   it('maxBucketsForWidth gives a bar 6 px of its slot (5 px drawn after a whole-pixel width), 9 px for a patterned chart', () => {
