@@ -205,14 +205,16 @@ export function parseColour(c: string): Rgb | null {
 
 /** The geometry of one bar in device pixels: its inner columns and rows (inside its border). */
 function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; bottom: number; band: number } {
-  const half = Math.max(b.border, b.edge ?? 0) / 2;
+  // ECharts draws a bar's border inside its laid-out rectangle (BarView insets the shape by half the border, the stroke straddles it).
+  const inset = Math.max(b.border, b.edge ?? 0);
   return {
-    x0: Math.ceil((b.x + half) * dpr),
-    x1: Math.floor((b.x + b.width - half) * dpr) - 1,
-    top: Math.ceil((b.y + half) * dpr),
-    bottom: Math.floor((b.y + b.height - half) * dpr) - 1,
-    // The first row the bar's outline can reach: a border or an outline drawn over it (Debrief's quiet levels) straddles its top.
-    band: Math.floor((b.y - Math.max(half, 0.5)) * dpr),
+    x0: Math.ceil((b.x + inset) * dpr),
+    x1: Math.floor((b.x + b.width - inset) * dpr) - 1,
+    top: Math.ceil((b.y + inset) * dpr),
+    bottom: Math.floor((b.y + b.height - inset) * dpr) - 1,
+    // The first row an outline can reach: pd-chart snaps a stack to the pixel grid (up to half a pixel), and an outline drawn over a
+    // bar's top (Debrief's quiet levels) straddles it.
+    band: Math.floor((b.y - 0.5) * dpr),
   };
 }
 
@@ -420,16 +422,25 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeo
     (sel) => {
       const hosts = [...document.querySelectorAll(sel)];
       if (hosts.length === 0) return false;
+      // A cheap signature that sees colour as well as shape: each canvas drawn down to 96 x 48 and summed (a full-size read every
+      // frame at a device pixel ratio of 2 made a spec run past its time limit under load), each SVG's markup hashed.
+      const small = Object.assign(document.createElement('canvas'), { width: 96, height: 48 });
+      const sctx = small.getContext('2d', { willReadFrequently: true });
       const sig = hosts
         .map((h) => {
           const cv = h.querySelector('canvas');
-          if (cv) {
-            const d = cv.getContext('2d')?.getImageData(0, 0, cv.width, cv.height).data;
+          if (cv && sctx) {
+            sctx.clearRect(0, 0, 96, 48);
+            sctx.drawImage(cv, 0, 0, 96, 48);
+            const d = sctx.getImageData(0, 0, 96, 48).data;
             let n = 0;
-            if (d) for (let i = 3; i < d.length; i += 4) if ((d[i] ?? 0) > 0) n += 1;
+            for (let i = 0; i < d.length; i += 1) n = (n * 31 + (d[i] ?? 0)) | 0;
             return `c${n}`;
           }
-          return `s${h.querySelector('svg')?.outerHTML.length ?? 0}`;
+          const svg = h.querySelector('svg')?.outerHTML ?? '';
+          let n = 0;
+          for (let i = 0; i < svg.length; i += 1) n = (n * 31 + svg.charCodeAt(i)) | 0;
+          return `s${n}`;
         })
         .join(',');
       const w = window as unknown as { __pdSettle: { sig: string; same: number } };
@@ -500,7 +511,7 @@ export function greyAt(ratio: number, ground: Rgb): Rgb {
   return [v, v, v];
 }
 
-/** What a control does to the drawn bars: take the stack gap out, or paint every bar one colour (`#rrggbb`, its pattern off). */
+/** What a control does to the drawn bars: take the stack gap out, or paint every bar one colour (`#rrggbb`). */
 export interface BarRepaint {
   gap?: false;
   color?: string;
@@ -522,7 +533,8 @@ export async function repaintBars(page: Page, selector: string, o: BarRepaint): 
       const series = (inst.getOption().series as any[]).map((s) => {
         if (s.type !== 'bar') return {};
         n += 1;
-        const style = { ...(r.gap === false ? { borderWidth: 0 } : {}), ...(r.color ? { color: r.color, decal: 'none' } : {}) };
+        // A pattern (Failed's hatch) stays: it only adds surface-coloured stripes, so a control bar fails all the more.
+        const style = { ...(r.gap === false ? { borderWidth: 0 } : {}), ...(r.color ? { color: r.color } : {}) };
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const data = (s.data as any[]).map((d) => (d !== null && typeof d === 'object' && !Array.isArray(d) ? { ...d, itemStyle: { ...d.itemStyle, ...style } } : d));
         return { ...(r.gap === false ? { pdStackGap: false } : {}), itemStyle: style, data };

@@ -21,7 +21,7 @@ interface Seg {
   w: number;
   h: number;
   c: Rgb;
-  /** A 1 CSS px border in the surface colour (the stack gap), its inner half painted on the rectangle's edge. */
+  /** A 1 CSS px border in the surface colour (the stack gap), inside the rectangle, as ECharts draws a bar's border. */
   gap?: boolean;
   stack?: string;
   index?: number;
@@ -44,7 +44,7 @@ function chart(segs: Seg[], o: { dpr?: number; ground?: Rgb; expected?: number }
   for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) paint(x, y, ground);
   for (const s of segs) {
     const [x0, x1, y0, y1] = [s.x * dpr, (s.x + s.w) * dpr, s.y * dpr, (s.y + s.h) * dpr];
-    const b = s.gap ? Math.max(1, Math.round(dpr / 2)) : 0;
+    const b = s.gap ? dpr : 0;
     for (let y = y0; y < y1; y += 1)
       for (let x = x0; x < x1; x += 1) paint(x, y, y < y0 + b || y >= y1 - b || x < x0 + b || x >= x1 - b ? ground : s.c);
   }
