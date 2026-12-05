@@ -73,9 +73,9 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect(o['series'].some((s: Opt) => s.type === 'custom')).toBe(false);
   });
 
-  it('a failed segment is never thinner than 4 px, so 3 px of fill shows inside its gap (decision 269)', () => {
-    const o = jobsPerDayOption([day(0, { success: 200, failure: 1 })], t, false) as Opt;
-    expect(o['series'].find((s: Opt) => s.name === 'Failed').barMinHeight).toBe(4);
+  it('a failed, cancelled or unknown segment is never thinner than 4 px, so 3 px of fill shows inside its gap (decision 269)', () => {
+    const o = jobsPerDayOption([day(0, { success: 200, failure: 1, cancelled: 1, unknown: 1 })], t, false) as Opt;
+    expect(o['series'].map((s: Opt) => [s.name, s.barMinHeight])).toEqual([['Succeeded', undefined], ['Failed', 4], ['Cancelled', 4], ['Outcome unknown', 4]]);
   });
 });
 
@@ -242,7 +242,7 @@ describe('outcome series never take a palette slot, and never a green next to a 
     expect(byName.get('Succeeded').color).not.toBe(t.success);
     expect(byName.get('Cancelled').color).toBe(t.neutralBarAlt);
     // Sparse dots as well as its grey, so grey shade is never Cancelled's only cue (user decision 269).
-    expect(byName.get('Cancelled').decal).toMatchObject({ dashArrayX: [1, 3], dashArrayY: [1, 3] });
+    expect(byName.get('Cancelled').decal).toMatchObject({ dashArrayX: [1, 5], dashArrayY: [1, 5] });
     expect(byName.get('Outcome unknown').color).toBe(t.surface);
     expect(byName.get('Outcome unknown').borderColor).toBe(t.neutralBar);
     for (const name of ['Succeeded', 'Failed', 'Cancelled']) expect(t.series).not.toContain(byName.get(name).color);
