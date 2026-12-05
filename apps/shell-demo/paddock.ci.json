@@ -17,5 +17,17 @@
       ],
       "nextest": "package(=paddock-shell-demo)"
     }
-  }
+  },
+  "textAudits": [
+    {
+      "package": "paddock-shell-demo",
+      "test": "the_uis_command_names_are_generated_from_the_apps_table",
+      "reads": ["ui/projects/shell-demo/src/app/generated/app-commands.ts"]
+    },
+    {
+      "package": "paddock-shell-demo",
+      "test": "the_uis_dialog_contracts_are_generated_from_the_apps_table",
+      "reads": ["ui/projects/shell-demo/src/app/generated/dialog-contracts.ts"]
+    }
+  ]
 }

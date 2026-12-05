@@ -274,7 +274,14 @@ pub fn planned_on_graph(root: &Path, history: &dyn History, req: &Request, graph
         req.files.clone()
     };
     let (world, reached) = crate::repo_model::world_reach(root, history, req, graph, &changed).map_err(unreadable)?;
-    Ok(crate::plan_graph::plan(&reached, &world, graph, root, &planner.lint_phases))
+    let mut plan = crate::plan_graph::plan(&reached, &world, graph, root, &planner.lint_phases);
+    // The text audits (crate::text_audits): app tests that read outside files as text. An unreadable declaration fails the plan
+    // (ER-33), never reads as "no audit".
+    let audits = crate::text_audits::of_contracts(graph.configs.iter()).map_err(unreadable)?;
+    if let Some(hit) = crate::text_audits::plan_value(&audits, &changed) {
+        plan["textAudits"] = hit;
+    }
+    Ok(plan)
 }
 
 /// The graph planner's plan for each file of `files` changed alone, on a graph already read: the world is built once and the reach is

@@ -120,3 +120,64 @@ fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
     }
     assert!(missed.is_empty(), "a change to these files plans no paddock-dev tests: {missed:?}");
 }
+
+/// Decision 270 (2026-12-05, option B; ER-33, ER-52): every file a declared text audit reads reaches that audit in the plan (`textAudits`),
+/// so an inactive app's test that reads it is named NOT MEASURED in CI and run by the gates. The audits come from the contracts through
+/// the accessor, the files from their `reads` (a glob is planned through a file it matches). Positive control: the list is not empty and
+/// holds Pitwall's elevated-registration test, the trigger of the decision (trial 9746 green, rule-54 run 9765 red).
+#[test]
+fn graph_every_file_a_text_audit_reads_plans_that_audit() {
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let graph = read_graph(&root, &history).unwrap();
+    let audits = paddock_dev::text_audits::of_contracts(graph.configs.iter()).unwrap();
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.app == "pitwall" && a.function() == "the_elevated_registration_touches_no_folder_the_user_controls"),
+        "positive control: the declarations hold the trigger of decision 270: {audits:?}"
+    );
+    let mut missed = Vec::new();
+    for a in &audits {
+        // A committed workflow cannot be planned in files mode (the model reads it from a commit range): the existing derivation of
+        // the paddock-dev reads skips `.gitea/` the same way.
+        for read in a.reads.iter().filter(|r| !r.starts_with(".gitea/")) {
+            // A glob is planned through a file of the tree it matches (none matching is a stale declaration).
+            let re = paddock_dev::gates::tree::glob_regex(read);
+            let Some(file) = (if read.contains('*') {
+                graph_files(&root).into_iter().find(|f| re.is_match(f))
+            } else {
+                Some(read.clone())
+            }) else {
+                missed.push(format!("{}: `{read}` matches no file", a.test));
+                continue;
+            };
+            let req = Request {
+                files: vec![file.clone()],
+                all: false,
+                explain: true,
+                root: None,
+                base: None,
+                head: "HEAD".into(),
+            };
+            let plan = planned_on_graph(&root, &history, &req, &graph).unwrap();
+            let named = paddock_dev::text_audits::from_plan(&plan)
+                .iter()
+                .any(|h| h.app == a.app && h.test == a.test && h.files.contains(&file));
+            if !named {
+                missed.push(format!("{}: a change to {file} does not plan it", a.test));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// Every tracked file of the repository, for the globs of a declaration.
+fn graph_files(root: &std::path::Path) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .args(["ls-files"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().lines().map(str::to_string).collect()
+}

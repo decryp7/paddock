@@ -1283,3 +1283,11 @@ owner = "ER-21 class: state removed because its owner looked gone (rule 105; rep
 since = 2026-12-02
 review_by = 2026-12-16
 approved = "user"
+
+[[report_only]]
+id = "C189"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c189.rs, then flip the mode to Gate. In test code of an app (apps/<app>), an include_str!/include_bytes! or a string literal with a .. segment that resolves outside apps/<app> must be named by a `reads` entry of `textAudits` in apps/<app>/paddock.ci.json; a textAudits entry whose test function does not exist is flagged too. Lexical (syn): a root made in one function and joined in another is seen as a read of that folder, a root computed at run time is a documented blind spot. Positive control in the check: an include_str! out of the app, a .. literal out of the app and a stale declaration must be flagged, a declared read, a read inside the app and production code must not, else check broken. Decision 270 (user, 2026-12-05, in chat, option B), relayed by the coordinator"
+owner = "ER-21 class: a shared file that an inactive app's test reads as text changes with no test run (Pitwall service::tests, trial 9746 green, rule-54 run 9765 red; decision 270, branch feat/plan-text-audit-inputs)"
+since = 2026-12-05
+review_by = 2026-12-19
+approved = "coordinator"

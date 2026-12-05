@@ -5139,3 +5139,16 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Rule of thumb.** A cue is what the eye sees against its neighbour, so it is measured there, never from its token alone.
 - **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
   recorded as one class.
+
+## An inactive app's test that reads shared files as text ran nowhere: trial 9746 green, rule-54 run 9765 red (2026-12-05, feat/plan-text-audit-inputs, ER-21, ER-33, ER-52, decision 270)
+- **What happened.** A change to `crates/paddock-proc/src/identity.rs` passed its own CI trial (9746) and failed only on rule-54 run 9765:
+  Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls` reads the non-test text of that file, and Pitwall is
+  inactive, so the plan removed every job of it.
+- **Cause.** The graph already sees `include_str!` as a reads edge, but `active_apps::apply` strips an inactive app from the plan after the reach is
+  computed, so the reached test was dropped with the app. The planner selects projects and packages, never one app test.
+- **Fix (option B, user decision 270).** The rule that inactive apps run nothing in CI stays. Each such test is declared once in `textAudits` of the
+  app's `paddock.ci.json`; the plan names it NOT MEASURED in CI (`::notice::`, `--explain` `textAudits`); the push and member gate run it (row
+  `text-audits`); conformance C189 (report-only) finds an undeclared outside read. 14 tests of 5 apps (Pitwall, Dyno, Pitcrew and the two demos) were found and declared.
+- **Rule of thumb.** What an inactive app's tests read from the shared tree is a declared input, never an accident of what the plan kept.
+- **Class (ER-21).** A selection removed by a policy after it was computed: this is the first instance recorded; the rule-54 throwaway run is the
+  safety net that found it.

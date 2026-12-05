@@ -350,6 +350,16 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             crate::log_text::oline(&format!("::notice::{l}"))
         }
     }
+    // The tests of an inactive app that read the changed files as text (crate::text_audits): CI runs nothing of that app, so each is
+    // NOT MEASURED here (ER-33); the member gate and the push gate run them (row `text-audits`).
+    for hit in crate::text_audits::from_plan(&plan).iter().filter(|h| inactive.contains(&h.app)) {
+        let line = crate::text_audits::not_measured_line(&hit.app, &hit.test, &hit.files);
+        if app.is_some() {
+            log(&line)
+        } else {
+            crate::log_text::oline(&format!("::notice::{line}"))
+        }
+    }
     log(&serde_json::to_string_pretty(&plan).unwrap_or_default());
     if let Some(app) = app {
         if !graph.apps.contains(app) {
