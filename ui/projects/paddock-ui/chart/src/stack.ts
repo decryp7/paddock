@@ -31,6 +31,8 @@ export function stackCorners(tops: readonly number[], s: number, k: number, radi
  * The gap between touching stacked segments (user decisions 267 and 269): a 1 px border in the chart's background colour on every
  * stacked segment, ECharts' own `itemStyle` border, as Highcharts draws its stacks. Drawn at a device pixel ratio of 1, palette
  * neighbours a colour-vision deficiency cannot tell apart (Pitwall's green on orange under protanopia) merged where they touched.
+ * ECharts draws a bar's border inside its rectangle (BarView insets the shape by half the border), so two plain segments are 2 px
+ * apart (1 px of each) and a plain segment next to one with its own edge 1 px.
  */
 export const STACK_GAP_PX = 1;
 
@@ -51,30 +53,65 @@ export function stackGap(surface: string): { borderColor: string; borderWidth: n
   return { borderColor: surface, borderWidth: STACK_GAP_PX };
 }
 
-/** The `z` of a stacked series that draws its own edge: under the other bars (ECharts' default 2), whose gap borders then cover its joins. */
-export const STACK_EDGED_Z = 1;
-
 /**
  * The series of a chart with the gap on every stacked bar series: its `itemStyle` gets {@link stackGap}, and the series is marked
  * `pdStackGap` so pd-chart drops the border where the drawn bars are too thin for it ({@link stackGapPatch}). A series that draws its
- * own edge (Failed's danger edge, which keeps its hatch from breaking its silhouette; Unknown's outline) keeps it and is drawn under
- * the others ({@link STACK_EDGED_Z}): their gap borders, drawn later, cover its joins, so the gap still shows there. Other series pass
- * through.
+ * own edge (Failed's danger edge, which keeps its hatch from breaking its silhouette; Unknown's outline) keeps it: ECharts draws every
+ * border inside its bar, so its neighbours' gap borders still keep 1 px of surface at its joins. Other series pass through.
  */
 export function withStackGap<T extends object>(series: readonly T[], surface: string): T[] {
   return series.map((s) => {
     const o = s as { type?: unknown; stack?: unknown; itemStyle?: { borderColor?: unknown } };
     if (o.type !== 'bar' || !o.stack) return s;
-    if (o.itemStyle?.borderColor !== undefined) return { ...s, z: STACK_EDGED_Z } as T;
+    if (o.itemStyle?.borderColor !== undefined) return s;
     return { ...s, pdStackGap: true, itemStyle: { ...stackGap(surface), ...o.itemStyle } } as T;
   });
 }
 
-/** What {@link stackGapPatch} reads of a drawn chart: ECharts' instance, typed to the calls it makes. */
+/** A drawn bar as zrender holds it: the flag that snaps its rectangle and border to the pixel grid, and the call that redraws it. */
+export interface StackGapElement {
+  subPixelOptimize?: boolean;
+  dirtyShape?(): void;
+}
+
+/** What {@link stackGapPatch} and {@link snapStackBars} read of a drawn chart: ECharts' instance, typed to the calls they make. */
 export interface StackGapChart {
   getModel(): {
-    eachSeries(cb: (s: { subType: string; get(path: string | string[]): unknown; getData(): { count(): number; getItemLayout(k: number): { width?: number } | null } }, i: number) => void): void;
+    eachSeries(
+      cb: (
+        s: {
+          subType: string;
+          get(path: string | string[]): unknown;
+          getData(): { count(): number; getItemLayout(k: number): { width?: number } | null; getItemGraphicEl?(k: number): StackGapElement | null | undefined };
+        },
+        i: number,
+      ) => void,
+    ): void;
   };
+}
+
+/**
+ * Snaps every drawn segment of a stack to the pixel grid (zrender's own `subPixelOptimize`, which ECharts sets for its axis lines but
+ * not for bars), so the 1 px gap border is one whole row of the surface colour, not two rows at half of it: drawn at a device pixel
+ * ratio of 1 unsnapped, the gap at a fractional join blended into a soft line that the drawn check measured as no gap (Pitcrew's jobs
+ * chart, 2026-12-05). Highcharts snaps its columns the same way ("crisp"). Returns how many segments it snapped; 0 when all already
+ * were, so calling it after every draw settles.
+ */
+export function snapStackBars(chart: StackGapChart): number {
+  let snapped = 0;
+  chart.getModel().eachSeries((s) => {
+    if (s.subType !== 'bar' || !s.get('stack')) return;
+    const data = s.getData();
+    // per-item: flips a flag on each drawn element ECharts already holds, in memory.
+    for (let k = 0; k < data.count(); k += 1) {
+      const el = data.getItemGraphicEl?.(k);
+      if (!el || el.subPixelOptimize) continue;
+      el.subPixelOptimize = true;
+      el.dirtyShape?.();
+      snapped += 1;
+    }
+  });
+  return snapped;
 }
 
 /**

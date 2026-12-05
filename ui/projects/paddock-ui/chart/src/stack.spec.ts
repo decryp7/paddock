@@ -1,4 +1,5 @@
-import { PD_BAR_RADIUS, STACK_EDGED_Z, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackGapPatch, stackTops, withStackGap, type StackGapChart } from './stack';
+import { describe, expect, it, vi } from 'vitest';
+import { PD_BAR_RADIUS, snapStackBars, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackGapPatch, stackTops, withStackGap, type StackGapChart } from './stack';
 
 describe('stack corners', () => {
   it('finds the top segment of each stack, skipping empty series', () => {
@@ -41,8 +42,8 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       '#fff',
     ) as Record<string, unknown>[];
     expect(stacked).toEqual({ type: 'bar', stack: 's', pdStackGap: true, itemStyle: { color: '#123', borderColor: '#fff', borderWidth: 1 } });
-    // A series with its own edge keeps it and goes under the others, whose gap borders cover its joins.
-    expect(hollow).toEqual({ type: 'bar', stack: 's', z: STACK_EDGED_Z, itemStyle: { color: '#fff', borderColor: '#888', borderWidth: 2 } });
+    // A series with its own edge keeps it: ECharts draws borders inside the bar, so its neighbours' gaps still show at its joins.
+    expect(hollow).toEqual({ type: 'bar', stack: 's', itemStyle: { color: '#fff', borderColor: '#888', borderWidth: 2 } });
     expect(alone).toEqual({ type: 'bar', itemStyle: { color: '#123' } });
     expect(line).toEqual({ type: 'line', stack: 's' });
   });
@@ -67,6 +68,23 @@ describe('the stack gap (user decisions 267 and 269)', () => {
           ),
         ),
     }),
+  });
+
+  it('snaps every drawn segment of a stack to the pixel grid once, and leaves bars outside a stack alone', () => {
+    const els = [[{ dirtyShape: vi.fn() }, null], [{ dirtyShape: vi.fn() }]] as { subPixelOptimize?: boolean; dirtyShape: () => void }[][];
+    const chart: StackGapChart = {
+      getModel: () => ({
+        eachSeries: (cb) =>
+          [{ stack: 's', els: els[0]! }, { stack: undefined, els: els[1]! }].forEach((s, i) =>
+            cb({ subType: 'bar', get: (p) => (p === 'stack' ? s.stack : undefined), getData: () => ({ count: () => s.els.length, getItemLayout: () => null, getItemGraphicEl: (k) => s.els[k] }) }, i),
+          ),
+      }),
+    };
+    expect(snapStackBars(chart)).toBe(1);
+    expect(els[0]![0]!.subPixelOptimize).toBe(true);
+    expect(els[0]![0]!.dirtyShape).toHaveBeenCalledTimes(1);
+    expect(els[1]![0]!.subPixelOptimize).toBeUndefined();
+    expect(snapStackBars(chart), 'a second call after the redraw changes nothing').toBe(0);
   });
 
   it('drops the border of a series whose narrowest drawn bar is too thin, and puts it back when it is wide enough', () => {
