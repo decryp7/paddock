@@ -307,9 +307,7 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
             }
         }
         // Dated just before the build started: a file saved while it ran is newer, so the next run builds again.
-        let wrote = std::fs::write(places.stamp(), &want)
-            .and_then(|()| std::fs::File::options().write(true).open(places.stamp()))
-            .and_then(|f| f.set_modified(started));
+        let wrote = std::fs::write(places.stamp(), &want).and_then(|()| paddock_env::file_time::set_modified(&places.stamp(), started));
         if let Err(e) = wrote {
             // Not fatal: without a stamp the next run asks cargo again.
             eprintln!("::warning::debrief test-setup: cannot record the build ({e}); the next run builds again");

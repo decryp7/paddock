@@ -22,8 +22,6 @@ pub mod scan;
 pub mod self_clean;
 pub mod state;
 pub mod temp;
-#[cfg(test)]
-mod test_support;
 
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
