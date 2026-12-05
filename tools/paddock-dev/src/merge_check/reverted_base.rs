@@ -164,9 +164,18 @@ fn holds(git: &Git, merge: &str, member: &str) -> Result<bool, String> {
     Ok(count(true)? < count(false)?)
 }
 
+/// A live revert of a merge the member holds: `(merge, revert, merge subject, branch)`.
+pub(super) type LiveRevert = (String, String, String, String);
+
 /// The live reverts of merges that `member` holds, as `(merge, revert, merge subject, branch)`, oldest revert first (the order
 /// they were made on the train): what `merge sync-member` lists. Reads the same history as the report-only step ([`run`]).
-pub(super) fn live_for_member(git: &Git, target: &str, member: &str) -> Result<Vec<(String, String, String, String)>, String> {
+pub(super) fn live_for_member(git: &Git, target: &str, member: &str) -> Result<Vec<LiveRevert>, String> {
+    look(git, target, member).map(|(live, _)| live)
+}
+
+/// [`live_for_member`] and the reverts it could not resolve (a revert whose target this clone lacks): a reader that reports must say
+/// what it could not read (ER-33).
+pub(super) fn look(git: &Git, target: &str, member: &str) -> Result<(Vec<LiveRevert>, Vec<String>), String> {
     let found = find(git, target, member)?;
     let mut out = Vec::new();
     for r in found.reverted.iter().rev() {
@@ -177,7 +186,23 @@ pub(super) fn live_for_member(git: &Git, target: &str, member: &str) -> Result<V
             r.branch.clone(),
         ));
     }
-    Ok(out)
+    Ok((out, found.unresolved))
+}
+
+/// Whether a commit in `after..head` re-applies `revert` (git's `This reverts commit <revert>`: the `git revert <revert>` that
+/// `merge sync-member` tells the author to run). The one reader of "already re-applied" for `sync-member` and the intake warning.
+pub(super) fn reapplied(git: &Git, revert: &str, after: &str, head: &str) -> Result<bool, String> {
+    let hits = git.text(&[
+        "log",
+        "-n",
+        "1",
+        "--format=%H",
+        "--fixed-strings",
+        "--grep",
+        &format!("This reverts commit {revert}"),
+        &format!("{after}..{head}"),
+    ])?;
+    Ok(!hits.trim().is_empty())
 }
 
 fn find(git: &Git, target: &str, member: &str) -> Result<Found, String> {

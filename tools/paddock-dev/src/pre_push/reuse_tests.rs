@@ -105,6 +105,7 @@ fn gate(id: &str, cwd: &str) -> Gate {
         build_dir: None,
         ci_env: false,
         children_queue: false,
+        reads_not_measured: false,
     }
 }
 
@@ -302,7 +303,7 @@ fn not_measured_and_inactive_are_never_reused() {
     let planned = vec![
         Planned::Skip {
             id: "fmt app".into(),
-            reason: format!("{} (the app is not active)", crate::pre_push::gates::inactive_label()),
+            reason: crate::pre_push::skip::SkipReason::InactiveApp("app".into()),
         },
         Planned::NotMeasured {
             id: "conformance".into(),
@@ -351,7 +352,7 @@ fn only_a_fresh_pass_is_stored() {
     for row in [
         Row::not_measured("no docker", "start it"),
         Row::broken("cannot read", "fix"),
-        Row::skipped("not reached"),
+        Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly),
         Row::failed("gates-register", &test_subject(), "red".into(), String::new(), String::new(), 1.0),
         Row::reused("gates-register", &test_subject(), green),
         excused,
@@ -816,20 +817,31 @@ fn the_member_audits_are_reused_on_the_same_tree_and_run_again_when_the_tree_cha
     assert_eq!(ex.take(), all(&["member-audits"]), "a changed tree: the audits run again");
 }
 
-/// The class of each repository-wide row is declared in one place ([`BASE_READING_ROWS`], [`TREE_ONLY_ROWS`]): the rows that read the
-/// base's files key on its tip ([`Class::Whole`]), the rest on the merge base ([`Class::WholeTree`]); no row is in both.
+/// The class of each repository-wide row is declared in one place (the row table, `Reads`): the rows that read the base's files key on
+/// its tip ([`Class::Whole`]), the rest on the merge base ([`Class::WholeTree`]). Read through the table, never a typed list (ER-42).
 #[test]
 fn each_whole_tree_row_is_in_exactly_one_class_by_whether_it_reads_the_base() {
+    use crate::gate_rows::{ROWS, Reads};
     let c = |id: &str| class_of(&gate(id, ""));
-    for id in BASE_READING_ROWS {
+    let base: Vec<&str> = ROWS
+        .iter()
+        .filter(|k| !k.per_workspace && k.reads == Reads::Base)
+        .map(|k| k.name)
+        .collect();
+    let tree: Vec<&str> = ROWS
+        .iter()
+        .filter(|k| !k.per_workspace && k.reads == Reads::Tree)
+        .map(|k| k.name)
+        .collect();
+    assert!(!base.is_empty() && !tree.is_empty(), "the table declares both classes");
+    for id in &base {
         assert_eq!(c(id), Some(Class::Whole), "{id} reads the base's files");
-        assert!(!TREE_ONLY_ROWS.contains(id), "{id} is in both lists");
     }
-    for id in TREE_ONLY_ROWS {
+    for id in &tree {
         assert_eq!(c(id), Some(Class::WholeTree), "{id} reads only the tree");
     }
     for id in ["conformance", "gates-register", "member-audits"] {
-        assert!(BASE_READING_ROWS.contains(&id), "{id}: the base's tip stays in its key");
+        assert!(base.contains(&id), "{id}: the base's tip stays in its key");
     }
 }
 

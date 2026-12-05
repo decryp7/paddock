@@ -338,7 +338,8 @@ impl AllowList {
                         ),
                         format!("Remove the added entries or lower the raised counts and fix the sites. Growing the list needs the user's approval. {ask}"),
                     )
-                    .unwaivable(),
+                    .unwaivable()
+                    .as_base_growth(),
                     stage_severity,
                 )]
             }

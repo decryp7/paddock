@@ -60,6 +60,58 @@ pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), Stri
     record::write(dir, &r)
 }
 
+/// The container under the dev-targets folder that holds each worktree's test temp folder ([`test_tmp`]). Short on purpose: a Unix
+/// socket path is capped at 104 bytes on macOS (`sun_path`), and .NET's diagnostic socket, `debrief-ipc`'s tests and others put theirs
+/// in `$TMPDIR` (`dotnet-diagnostic-<pid>-<time>-socket` is about 40 bytes). The first long folder
+/// (`<dev-targets>/test-tmp/<worktree name>-<hash>`) failed `debrief-ipc`'s `a_failing_step_after_making_the_folder_removes_it_again`
+/// and the .NET real-runtime test.
+pub const TEST_TMP_CONTAINER: &str = "tt";
+
+/// The longest test temp folder, in bytes, that leaves room for the longest socket name in `$TMPDIR` (about 40 bytes) under the
+/// 104-byte `sun_path` cap, a separator and the terminating NUL. A longer one is refused ([`test_tmp`] says so), never used.
+pub const TEST_TMP_MAX_LEN: usize = 60;
+
+/// The test temp folder of `worktree`: `<dev-targets>/tt/<8 hex digits of the worktree key>` (pure; [`test_tmp`] makes it). Only the
+/// hash of [`worktree_key`] names it, to stay short; the owner record's `link` names the worktree, so a drop finds it.
+pub fn test_tmp_folder(dev_targets: &Path, worktree: &Path) -> PathBuf {
+    let key = worktree_key(worktree);
+    let hash = key.rsplit('-').next().unwrap_or(&key);
+    dev_targets.join(TEST_TMP_CONTAINER).join(hash)
+}
+
+/// Whether `env` is a CI job's: the runner's per-job `TMPDIR` is its own and stays (`job-tmpdir`, docs/lessons.md).
+fn in_ci(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let set = |k: &str| env(k).is_some_and(|v| !v.is_empty());
+    set("PADDOCK_JOB_TEMP") || set("GITEA_ACTIONS") || set("CI")
+}
+
+/// The folder a test run started by `./dev throttle` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI (it keeps
+/// its own), else the worktree's folder under the dev-targets folder, made with its owner record so `./dev worktree drop` removes it
+/// with the worktree (docs/kept-folders.toml entry `test-tmp`; research note fseventsd-growth-2026-11-30, WP-1: fixtures in the
+/// per-user temp folder were about a fifth of fseventsd's events, on the volume Time Machine backs up).
+pub fn test_tmp(worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, String> {
+    test_tmp_capped(worktree, env, TEST_TMP_MAX_LEN)
+}
+
+/// [`test_tmp`] with the folder's length cap given (a test's own folders are longer than a real dev-targets folder).
+fn test_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_len: usize) -> Result<Option<PathBuf>, String> {
+    if in_ci(env) {
+        return Ok(None);
+    }
+    let targets = crate::places::dev_targets(worktree, env).map_err(|e| format!("no dev-targets folder for the test temp folder: {e}"))?;
+    let dir = test_tmp_folder(&targets, worktree);
+    if dir.as_os_str().len() > max_len {
+        return Err(format!(
+            "the test temp folder {} is {} bytes, over the {max_len} that keep a socket path under macOS's 104-byte limit; \
+             point paddock.worktreeRoot or PADDOCK_DEV_TARGETS at a shorter folder",
+            dir.display(),
+            dir.as_os_str().len()
+        ));
+    }
+    record_owner(&dir, "dev:test-tmp", worktree)?;
+    Ok(Some(dir))
+}
+
 /// One folder a drop removed (or would remove).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evicted {
@@ -85,19 +137,69 @@ impl Eviction {
     }
 }
 
-/// The recorded folders under `dev_targets` (directly, and inside the containers of [`crate::disk::config::DEFAULT_CONTAINERS`])
-/// whose owner record says they serve `worktree`: the build and scratch folders of that worktree. A folder with no record, with
-/// another worktree's link or of another kind is never named here.
+/// The folders that serve `worktree`: the recorded ones (directly under `dev_targets` and inside the containers of
+/// [`crate::disk::config::DEFAULT_CONTAINERS`]) whose owner record says so (kind build or scratch, `link` the worktree), and the
+/// ones named by [`worktree_key`] (`<container>/<key>` or `<key>`): that name carries a hash of the worktree's path, so it is the
+/// worktree's whatever its record says. A folder with no record, with another worktree's link or of another kind is never named
+/// here by its record; see [`lookalikes`] for what stays.
 pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
     let wanted = key(worktree);
     let containers: Vec<String> = crate::disk::config::DEFAULT_CONTAINERS.iter().map(|s| (*s).to_string()).collect();
-    crate::disk::scan::discover_in(&[dev_targets.to_path_buf()], &containers)
+    let mut out: Vec<PathBuf> = crate::disk::scan::discover_in(&[dev_targets.to_path_buf()], &containers)
         .into_iter()
         .filter_map(|f| f.record.map(|r| (f.path, r)))
         .filter(|(_, r)| matches!(r.kind, Kind::Build | Kind::Scratch) && !r.link.is_empty())
         .filter(|(_, r)| r.link == wanted || key(Path::new(&r.link)) == wanted)
         .map(|(p, _)| p)
-        .collect()
+        .collect();
+    let name = worktree_key(worktree);
+    for base in std::iter::once(dev_targets.to_path_buf()).chain(containers.iter().map(|c| dev_targets.join(c))) {
+        let p = base.join(&name);
+        if p.is_dir() && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The most lookalikes one report names.
+const MAX_LOOKALIKES: usize = 20;
+
+/// Folders directly under `dev_targets` (and its `build` folder) named like `worktree` (`<name>` or `<name>-...`) that no owner
+/// record links to it and that [`folders_of`] did not name: they may be its build folders (an agent's own `--config build.target-dir`),
+/// but nothing proves it, so a drop leaves them and says so (ER-27). At most [`MAX_LOOKALIKES`].
+pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)> {
+    let Some(name) = worktree
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+    else {
+        return Vec::new();
+    };
+    let named = folders_of(dev_targets, worktree);
+    let wanted = key(worktree);
+    let mut out = Vec::new();
+    for base in [dev_targets.to_path_buf(), dev_targets.join("build")] {
+        let Ok(rd) = std::fs::read_dir(&base) else { continue };
+        let mut names: Vec<_> = rd.filter_map(Result::ok).collect();
+        names.sort_by_key(std::fs::DirEntry::file_name);
+        for e in names {
+            let (p, n) = (e.path(), e.file_name().to_string_lossy().to_string());
+            if !p.is_dir() || named.contains(&p) || !(n == name || n.starts_with(&format!("{name}-"))) {
+                continue;
+            }
+            // A record that links another worktree makes it that one's; none or an empty link proves nothing.
+            let other = matches!(record::read(&p), Ok(Some(r)) if !r.link.is_empty() && r.link != wanted);
+            if other || out.len() >= MAX_LOOKALIKES {
+                continue;
+            }
+            out.push((
+                p,
+                format!("named like {name} but no owner record links it to this worktree, so it is not proven its; check it and remove it by hand"),
+            ));
+        }
+    }
+    out
 }
 
 /// What a drop of `worktree` would reclaim, removing nothing.
@@ -110,7 +212,7 @@ pub fn plan_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
                 path: p,
             })
             .collect(),
-        kept: Vec::new(),
+        kept: lookalikes(dev_targets, worktree),
     }
 }
 
@@ -125,12 +227,18 @@ pub fn evict_with(dev_targets: &Path, worktree: &Path, processes: crate::safe_re
     let mut out = Eviction::default();
     let roots = [dev_targets.to_path_buf()];
     for p in folders_of(dev_targets, worktree) {
+        // A folder found by its name only has no record of its own (the one on its workspace folder does not count): the name's
+        // hash proves it is this worktree's, so it takes the record the removal needs.
+        if !matches!(record::read(&p), Ok(Some(_))) {
+            let _ = record_owner(&p, "dev:keyed", worktree);
+        }
         let bytes = folder_size(&p, MEASURE_LIMIT).bytes;
         match crate::safe_remove::remove_with(&p, &roots, processes.clone()) {
             Ok(r) => out.removed.push(Evicted { path: r.path, bytes }),
             Err(why) => out.kept.push((p, why)),
         }
     }
+    out.kept.extend(lookalikes(dev_targets, worktree));
     out
 }
 

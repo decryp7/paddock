@@ -359,6 +359,30 @@ impl ReachedWorkspaces {
     }
 }
 
+/// The projects `plan` reaches in full (their flag is set and no narrowed record is in `graph`) that hold a Cargo workspace while the
+/// plan names no workspace at all: a plan that says so is broken (the planner names each such project's workspaces, an empty list for
+/// "in full"), and a gate that read it as "no workspace" would skip every check (ER-33). Empty for a sound plan.
+pub fn whole_reach_without_workspace(plan: &Value) -> Vec<String> {
+    if reached_workspaces(plan).names().next().is_some() {
+        return Vec::new();
+    }
+    let whole = |id: &str| plan["graph"].get(id).is_none();
+    let mut out: Vec<String> = ["crates", "paddockDev"]
+        .iter()
+        .filter(|k| plan[**k].as_bool().unwrap_or(false))
+        .map(|k| if *k == "crates" { "crates" } else { "paddock-dev" })
+        .filter(|id| whole(id))
+        .map(str::to_string)
+        .collect();
+    out.extend(
+        string_set(&plan["apps"])
+            .into_iter()
+            .map(|a| format!("app:{a}"))
+            .filter(|id| whole(id)),
+    );
+    out
+}
+
 fn string_set(v: &Value) -> BTreeSet<String> {
     v.as_array()
         .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
