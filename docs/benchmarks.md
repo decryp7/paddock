@@ -84,6 +84,37 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-05, the first TestCommand of a test process on Windows (exp/testcommand-first-cost, fix/testkit-toolchain-lookup-once)
+
+- **Question:** why paddock-testkit's tests that make a `TestCommand` took 5 to 8 s (median) on the Windows runner and 0.01 s on macOS
+  (the entry below), and why the lib binary's `every_command_names_this_test_process_as_the_lifeline` took 5.0 s against 0.5 s for the
+  `it` binary's `env::the_kits_folders_...`.
+- **Method:** probe tests on exp/testcommand-first-cost (never merged; commit 64846c97e plus its waiver line), each its own nextest
+  process, printing the time of each phase of the first `TestCommand` with `success-output = "final"`. Windows: CI trial 9800, job 60996
+  (`crate (windows-latest)`, 5 test threads, the full crates run beside it). macOS: the Mac mini, one local run (1-minute load about 20).
+- **Windows, run 9800 (ms):** first `TestCommand::new` 13072 (lib), 12581 (`it`), 14122 (`it`, after `env_lock`); the second 143 and 91;
+  a `TestCommand` start of `cmd /d /c exit 0` 430 and 244 against 205 for a plain start. The lib breakdown: `ambient` 0.8,
+  `toolchain_sources` 3586 (8 programs), `toolchain_dirs` 3670, `link_folder` 6066, `git_root_of` 189, `tail_dirs` 270, then `curated`
+  again 10691. The `PATH` had 36 folders.
+- **macOS (ms):** first `TestCommand::new` 2.7 to 3.1, every phase under 1.
+- **Cause:** `toolchain_sources` tried each of the 8 toolchain names in every `PATH` folder with every `PATHEXT` suffix, one file look
+  each (up to 36 x 13 per name on the runner), and `curated` ran it three times (itself, through `toolchain_dirs`, and twice more inside
+  `link_folder`). The lib against `it` difference was not the binary: the same first use costs 12.6 to 14.1 s in both; the readings that
+  looked cheap ran when the host was quieter.
+- **Fix (fix/testkit-toolchain-lookup-once):** `resolve_all` finds many names with one listing of each `PATH` folder and one look at
+  each file found (the same answers as one name at a time: a test keeps the old lookup as its reference); the toolchain is found once per
+  set of machine values and handed to `link_folder`; the `NAMED_TOOLS` are found in one pass too. Budget test: working out the curated
+  `PATH` for 20 folders looked 240 times before and at most 76 (3 per folder plus 16) after. Windows after, CI trial 9802 of the fix
+  (job 61038, 5 test threads, one reading): the 247 kit tests' median 0.12 s, p90 1.41 s, longest 2.80 s
+  (`process::a_childs_shell_finds_the_tools_the_scripts_call`); `env::the_kits_folders_...` 0.92 s, `a_child_sees_only_listed_...`
+  1.60 s, the lifeline test 0.75 s (before: medians 0.5 to 7.6 s, worst passes 41 to 57 s). The crate job's nextest run took 187 s
+  for 3974 tests (run 9800, the same job before the fix: 298 s for 4585). That trial was red on one assertion of the new behaviour
+  test that compared the found path's text (`tool.EXE` against `tool.exe`; the found spelling is the old one), fixed to compare
+  paths. With the cause gone, the Windows-only 300 s class for paddock-testkit is removed: the kit's tests keep the profile's 60 s.
+- **Side finding:** a build folder made by `./dev worktree build-dir` has no `CACHEDIR.TAG` (the tool makes the folder, so cargo does not
+  tag it), so locally every `TestCommand` links the toolchain into its own folder ("has no CACHEDIR.TAG" note in the Mac probe run); cheap
+  on macOS, the cost ADR 0107 removed on the CI runner.
+
 ### 2026-12-05, paddock-testkit and the Linux service model on Windows (fix/crates-windows-test-cost-class)
 
 - **Why measured:** CI trial 9796 (job 60915, `crate (windows-latest)`) failed on the 60 s stop of the crates' ci profile:

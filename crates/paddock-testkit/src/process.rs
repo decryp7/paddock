@@ -1461,14 +1461,22 @@ mod tests {
                 "{name}: resolve is resolve_all of one name"
             );
         }
-        assert_eq!(
-            PathBuf::from(&all[0]),
-            b.join(format!("tool{}", std::env::consts::EXE_SUFFIX)),
-            "a folder named like the program is skipped"
+        // On Windows the answer is spelled with the `PATHEXT` suffix that found it (`tool.EXE`), as before: compared as paths.
+        assert!(
+            crate::path::same_path(
+                PathBuf::from(&all[0]),
+                b.join(format!("tool{}", std::env::consts::EXE_SUFFIX))
+            ),
+            "a folder named like the program is skipped: {:?}",
+            all[0]
         );
-        assert_eq!(
-            PathBuf::from(&all[1]),
-            a.join(format!("first{}", std::env::consts::EXE_SUFFIX))
+        assert!(
+            crate::path::same_path(
+                PathBuf::from(&all[1]),
+                a.join(format!("first{}", std::env::consts::EXE_SUFFIX))
+            ),
+            "the first folder wins: {:?}",
+            all[1]
         );
         assert_eq!(all[2], OsString::from("absent"));
         assert_eq!(all[3], OsString::from("sub/tool"));
