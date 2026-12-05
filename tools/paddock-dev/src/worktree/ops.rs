@@ -788,13 +788,17 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, Cli
     ))
 }
 
+/// The dev-targets folder: `PADDOCK_DEV_TARGETS`, else the parent of the worktree root (the one derivation, [`crate::places`]).
+pub(super) fn dev_targets(repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
+    let root = resolve_root(repo, None, env).ok();
+    crate::places::dev_targets_of(env(crate::places::DEV_TARGETS_ENV).filter(|v| !v.trim().is_empty()), root)
+}
+
 /// The kept folders of the worktree `k` (its recorded build and scratch folders under the dev-targets folder,
 /// [`crate::kept_folders`]): removed, or with `plan` only counted. Returns the text for the report and the JSON of what was
 /// found. Never an error: the worktree is already gone, so a folder that stays is said, not failed (ER-27).
 pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_json::Value) {
-    let env = |n: &str| std::env::var(n).ok();
-    let root = resolve_root(repo, None, &env).ok();
-    let targets = match crate::places::dev_targets_of(env(crate::places::DEV_TARGETS_ENV).filter(|v| !v.trim().is_empty()), root) {
+    let targets = match dev_targets(repo, &|n| std::env::var(n).ok()) {
         Ok(t) => t,
         Err(e) => {
             return (
