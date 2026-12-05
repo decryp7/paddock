@@ -323,15 +323,39 @@ export function foldKeyed(series: KeyedSeries[], max = MAX_KEYED): KeyedSeries[]
 /** At most this many bars per chart, however wide: more steps are summed into buckets (thin bars read as noise). */
 export const MAX_BARS = 48;
 
-/** What the requests chart's grid and its value labels take from the chart's width (8 px left, 12 px right, about 40 px of labels). */
-export const REQUESTS_PLOT_INSET_PX = 60;
-
 /**
- * The bars a requests chart `chartPx` wide shows: as many as keep every bar wide enough for the stack gap (`maxBucketsForWidth`, user
- * decision 272; bars take 75% of their slot), at most {@link MAX_BARS}. Without a measured width it is {@link MAX_BARS}.
+ * The bars a requests chart whose plot is `plotPx` wide shows: as many as keep every bar wide enough for the stack gap
+ * (`maxBucketsForWidth`, user decision 272; bars take 75% of their slot), at most {@link MAX_BARS}. The plot's width is pd-chart's
+ * `plotWidth` (ECharts' grid); until the chart is laid out it is {@link MAX_BARS}.
  */
-export function requestBars(chartPx: number | undefined): number {
-  return chartPx && chartPx > REQUESTS_PLOT_INSET_PX ? Math.min(MAX_BARS, maxBucketsForWidth(chartPx - REQUESTS_PLOT_INSET_PX, 0.75)) : MAX_BARS;
+export function requestBars(plotPx: number | undefined): number {
+  return plotPx && plotPx > 0 ? Math.min(MAX_BARS, maxBucketsForWidth(plotPx, 0.75)) : MAX_BARS;
+}
+
+/** The time one request bar spans, in ms: the history's step times the steps summed into it ({@link bucketKeyed}). */
+export function requestBucketMs(at: readonly number[], plotPx: number | undefined): number {
+  const step = at.length >= 2 ? at[1]! - at[0]! : 0;
+  const max = requestBars(plotPx);
+  return step * (at.length <= max ? 1 : Math.ceil(at.length / max));
+}
+
+/** A bucket's span in words, for a chart's name and title: "30 s", "40 min", "2 h", "1 day", "3 days". */
+export function bucketSpan(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  if (s < 86_400) return `${+(s / 3600).toFixed(1)} h`;
+  const d = +(s / 86_400).toFixed(1);
+  return `${d} ${d === 1 ? 'day' : 'days'}`;
+}
+
+/** The range a bucket ending at `end` covers, for a tooltip's header: "14:00–14:40", or the dates for a bucket of a day or more. */
+export function bucketRange(end: number, ms: number): string {
+  const f = (t: number) => {
+    const d = new Date(t);
+    return ms >= 86_400_000 ? `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+  return `${f(end - ms)}–${f(end)}`;
 }
 
 /** Sums consecutive steps into at most `max` buckets, each stamped with its last step's time. */
@@ -362,10 +386,12 @@ export function stackedRequestsChart(
   range: HistoryRange,
   t: ThemeTokens,
   nameOf: (key: string) => string = (k) => k,
-  chartPx?: number,
+  plotPx?: number,
 ): EChartsCoreOption {
-  // As many bars as the chart's measured width keeps wide enough for the gap (pd-chart's `width`).
-  const { at, series: bucketed } = bucketKeyed(points.map((p) => p.at), foldKeyed(series), requestBars(chartPx));
+  // As many bars as the plot's width keeps wide enough for the gap (pd-chart's `plotWidth`, ECharts' grid).
+  const steps = points.map((p) => p.at);
+  const { at, series: bucketed } = bucketKeyed(steps, foldKeyed(series), requestBars(plotPx));
+  const bucketMs = requestBucketMs(steps, plotPx);
   const folded = bucketed.map((s) => ({ ...s, key: s.key === OTHER ? OTHER : nameOf(s.key) }));
   const requestTops = stackTops(folded.map((s) => s.values));
   return {
@@ -373,7 +399,12 @@ export function stackedRequestsChart(
     tooltip: {
       ...(base(t)['tooltip'] as object),
       axisPointer: { type: 'shadow', shadowStyle: { color: `${t.text3}14` } },
-      formatter: (p: unknown) => tooltipRows(p, (v) => `${Math.round(v)}`),
+      // The bucket's range heads the rows: a bar is the sum of its steps (decision 277 review: name the bucket drawn).
+      formatter: (p: unknown) => {
+        const end = (Array.isArray(p) ? (p[0] as { value?: [number, number] } | undefined) : (p as { value?: [number, number] }))?.value?.[0];
+        const head = end !== undefined && bucketMs > 0 ? `<div style="margin-bottom:4px">${bucketRange(end, bucketMs)}</div>` : '';
+        return head + tooltipRows(p, (v) => `${Math.round(v)}`);
+      },
     },
     legend: { show: false },
     grid: { left: 8, right: 12, top: 10, bottom: 4, containLabel: true },

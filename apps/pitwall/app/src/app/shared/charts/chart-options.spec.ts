@@ -1,7 +1,8 @@
+import { BUCKET_BAR_PX } from '@decryp7/paddock-ui/chart';
 import type { HistoryPoint, PitwallEvent } from '../../core/api.types';
 import { demoHistory, demoUsageSeries } from '../../core/mock-data';
 import { THEME_TOKENS } from '../theme-tokens';
-import { MAX_BARS, REQUESTS_PLOT_INSET_PX, bucketKeyed, requestBars, eventMark, foldKeyed, latencyChart, latencyUnit, memoryChart, stackedLegend, stackedRequestsChart, throughputChart, timeLabel, usageChart } from './chart-options';
+import { MAX_BARS, bucketKeyed, bucketRange, bucketSpan, requestBars, requestBucketMs, eventMark, foldKeyed, latencyChart, latencyUnit, memoryChart, stackedLegend, stackedRequestsChart, throughputChart, timeLabel, usageChart } from './chart-options';
 
 const t = THEME_TOKENS.dark;
 const NOW = new Date(2026, 9, 22, 14, 30).getTime();
@@ -85,11 +86,19 @@ describe('chart options', () => {
     expect(sliders[0]!.get('show')).toBe(true);
   });
 
-  it('chooses the request bars from the chart\'s measured width, at most 48 (decision 272)', () => {
-    expect([requestBars(undefined), requestBars(0), requestBars(500), requestBars(1200)]).toEqual([MAX_BARS, MAX_BARS, 47, MAX_BARS]);
-    expect(((500 - REQUESTS_PLOT_INSET_PX) / requestBars(500)) * 0.75).toBeGreaterThanOrEqual(7);
+  it('chooses the request bars from the plot width ECharts laid out, at most 48, and names the bucket drawn (decisions 272, 277)', () => {
+    expect([requestBars(undefined), requestBars(0), requestBars(300), requestBars(1200)]).toEqual([MAX_BARS, MAX_BARS, 37, MAX_BARS]);
+    expect((300 / requestBars(300)) * 0.75).toBeGreaterThanOrEqual(BUCKET_BAR_PX);
     const narrow = stackedRequestsChart(h.points, h.requestsByApp, '1h', t, (k) => k, 300) as unknown as Opt;
     expect((narrow.series[0]!['data'] as unknown[]).length).toBeLessThanOrEqual(requestBars(300));
+    // 60 steps of a minute in 37 bars: 2 steps a bar, "per 2 min"; the tooltip heads its rows with the bucket's range.
+    const at = Array.from({ length: 60 }, (_, i) => Date.UTC(2026, 0, 1, 14, i));
+    expect(bucketSpan(requestBucketMs(at, 300))).toBe('2 min');
+    expect([bucketSpan(30_000), bucketSpan(40 * 60_000), bucketSpan(2 * 3_600_000), bucketSpan(86_400_000), bucketSpan(3 * 86_400_000)]).toEqual(['30 s', '40 min', '2 h', '1 day', '3 days']);
+    const end = new Date(2026, 0, 1, 14, 40).getTime();
+    expect(bucketRange(end, 40 * 60_000)).toBe('14:00–14:40');
+    const tip = (narrow['tooltip'] as { formatter: (p: unknown) => string }).formatter([{ marker: '', seriesName: 'a', value: [end, 3] }]);
+    expect(tip).toMatch(/^<div style="margin-bottom:4px">\d\d:\d\d–\d\d:\d\d<\/div>/);
   });
 
   it('formats the zoom slider labels', () => {

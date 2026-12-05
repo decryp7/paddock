@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { openApp } from './app';
-import { controlProblems, drawnChartProblems, waitChartsSettled, type DrawnChartsReport } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
+import { controlCue, controlProblems, DRAWN_CONTROLS, drawnChartProblems, waitChartsSettled, type DrawnChartsReport } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
 
 /**
  * What Pitwall's charts DRAW (decisions 250, 252, 267 and 269), measured where ECharts laid each bar out (rule
@@ -11,7 +11,7 @@ import { controlProblems, drawnChartProblems, waitChartsSettled, type DrawnChart
  */
 test.use({ viewport: { width: 1440, height: 1400 } });
 const ROUTES: readonly { route: string; charts: RegExp[] }[] = [
-  { route: '/', charts: [/^Requests per interval by app/, /^Requests per interval by model/, /^Tokens per app over the last 24 hours/] },
+  { route: '/', charts: [/^Requests per \d.* by app/, /^Requests per \d.* by model/, /^Tokens per app over the last 24 hours/] },
   { route: '/apps', charts: [/^Prompt and completion tokens of /] },
 ];
 
@@ -42,15 +42,17 @@ for (const dpr of [1, 2]) {
 
     // The controls must stay red (rule NEW-drawn-check-uses-layout). Pitwall's chart colours are a compiled TypeScript token table
     // (theme-tokens.ts) with no way in at run time, so the controls paint the live charts (repaintBars).
-    for (const control of ['no gap', '1.25:1 bars', '2:1 bars'] as const) {
-      test(`control: ${control} turns every measured chart red`, async ({ page }) => {
+    // Every control, light and dark (decision 277: the colour controls dark at ratio 2 too), each chart red for its own cue.
+    for (const scheme of ['light', 'dark'] as const)
+    for (const control of DRAWN_CONTROLS) {
+      test(`control (${scheme}): ${control} turns every measured chart red`, async ({ page }) => {
         for (const { route, charts } of ROUTES) {
-          await open(page, route, 'light');
+          await open(page, route, scheme);
           const r = await controlProblems(page, 'pd-chart', control);
           // Every named chart measured first: a control that measured nothing would pass (review 2026-12-05).
           expect(r.charts.length, `${route}: measured ${r.charts.join(' | ')}`).toBe(charts.length);
           expect(r.measured).toBeGreaterThan(0);
-          const cue = control === 'no gap' ? /touch with no gap drawn/ : /top edge is/;
+          const cue = controlCue(control);
           for (const name of r.charts) expect(r.problems.some((p) => p.startsWith(name) && cue.test(p)), `${route} ${name}: ${r.problems.join('\n')}`).toBe(true);
         }
       });
