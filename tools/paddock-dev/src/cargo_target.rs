@@ -136,7 +136,7 @@ mod tests {
             &["hakari", "verify"],
             &["xwin", "nextest"],
             &["about"],
-            &["xtask", "libduckdb"],
+            &["xtask", "gen-samples"],
             &[],
         ] {
             let a = v(a);
