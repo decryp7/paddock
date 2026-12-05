@@ -50,6 +50,8 @@ export interface LaidBar {
   edge?: number;
   /** The radius of its top corners in CSS pixels (a stack's top segment is rounded): those columns are left out of its top edge. */
   radius?: number;
+  /** The height its value lays out to, in CSS pixels, when the drawn rectangle differs (a small segment drawn at its minimum). */
+  valueHeight?: number;
 }
 
 /** A chart's laid-out bars and how many bars its data holds. */
@@ -306,8 +308,11 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     const g = inner(top, dpr);
     const ground = behind(g.x0, g.x1, Math.floor(top.y * dpr));
     // A segment under one device pixel either way is a sliver: antialiased into its neighbours, it shows no mark of its own.
-    for (const b of segs)
-      if (b.width * dpr < 1 || b.height * dpr < 1) slivers.push(`${layout.name}: ${label(b)} (${b.width.toFixed(1)} x ${b.height.toFixed(1)} px)`);
+    // A value under one device pixel is listed apart (counted, never failed); it is judged as well wherever the chart draws it larger.
+    for (const b of segs) {
+      const value = b.valueHeight ?? b.height;
+      if (b.width * dpr < 1 || value * dpr < 1) slivers.push(`${layout.name}: ${label(b)} (${b.width.toFixed(1)} x ${value.toFixed(1)} px)`);
+    }
     // The top edge: per column the best of the rows from the outline band at the laid-out top down to the first whole row inside the
     // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
     // contrast: the check takes the column at the 20th percentile, so a hatch whose stripes reach the top (40% of the columns) fails,
@@ -411,11 +416,16 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         const stroke = style.stroke && style.stroke !== 'none' ? Number(style.lineWidth) || 0 : 0;
         // pd-chart's gap border marks its series (withStackGap); any other border is the bar's own drawn edge.
         const [border, edge] = s.get('pdStackGap') ? [stroke, 0] : [0, stroke];
-        const [y, height] = l.height < 0 ? [l.y + l.height, -l.height] : [l.y, l.height];
-        const [x, width] = l.width < 0 ? [l.x + l.width, -l.width] : [l.x, l.width];
+        // The value's own height, from the layout; the rectangle drawn, from the element ECharts drew (pd-chart moves a stack's
+        // segments onto whole pixels and gives a small one its minimum height): its shape is the rectangle less half its border.
+        const valueHeight = Math.abs(l.height);
+        const sh = data.getItemGraphicEl(k)?.shape;
+        const drawn = sh && [sh.x, sh.y, sh.width, sh.height].every(Number.isFinite) ? { x: sh.x - stroke / 2, y: sh.y - stroke / 2, width: sh.width + stroke, height: sh.height + stroke } : l;
+        const [y, height] = drawn.height < 0 ? [drawn.y + drawn.height, -drawn.height] : [drawn.y, drawn.height];
+        const [x, width] = drawn.width < 0 ? [drawn.x + drawn.width, -drawn.width] : [drawn.x, drawn.width];
         const corners = data.getItemModel(k).get(['itemStyle', 'borderRadius']);
         const radius = Array.isArray(corners) ? Math.max(Number(corners[0]) || 0, Number(corners[1]) || 0) : Number(corners) || 0;
-        bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge, radius });
+        bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge, radius, valueHeight });
       }
     });
     return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal };

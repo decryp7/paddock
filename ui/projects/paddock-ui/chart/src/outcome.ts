@@ -1,4 +1,5 @@
 import type { PaddockChartTokens } from '@decryp7/paddock-ui';
+import { withPatternEdge } from './stack';
 
 /** Every outcome of a job, check or download a chart series can show (the token test measures each pair of them). */
 export const PD_OUTCOMES = ['succeeded', 'failed', 'cancelled', 'unknown'] as const;
@@ -53,9 +54,9 @@ export function outcomeItemStyle(outcome: PdOutcome, c: PdOutcomeColors): PdOutc
     case 'failed':
       // An edge in its own colour: the stripes reach the bar's sides and top, and would break its silhouette there (at a device pixel
       // ratio of 2 its top edge measured 1.1 to 2.8:1 without it).
-      return { color: c.danger, decal: failedDecal(c.surface1), borderColor: c.danger, borderWidth: 1 };
+      return withPatternEdge({ color: c.danger, decal: failedDecal(c.surface1) });
     case 'cancelled':
-      return { color: c.neutralBarAlt, decal: { ...CANCELLED_DECAL, color: c.surface1 } };
+      return withPatternEdge({ color: c.neutralBarAlt, decal: { ...CANCELLED_DECAL, color: c.surface1 } });
     case 'unknown':
       // 2 px: a 1.5 px outline lands across two pixel rows at a device pixel ratio of 1 and drew 2.6:1 there.
       return { color: c.surface1, borderColor: c.neutralBar, borderWidth: 2 };

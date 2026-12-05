@@ -47,6 +47,8 @@ describe('outcomeItemStyle', () => {
     // And by a pattern, so grey shade is never the only cue (decision 269): sparse surface-coloured dots, unlike Failed's stripes.
     expect(cancelled.decal).toMatchObject({ ...CANCELLED_DECAL, color: colours.surface1 });
     expect(cancelled.decal).not.toMatchObject({ dashArrayY: FAILED_DECAL.dashArrayY });
+    // A pattern always has an edge in its own colour (rule NEW-pattern-has-edge).
+    expect([cancelled.borderColor, cancelled.borderWidth]).toEqual([cancelled.color, 1]);
   });
 
   it('draws unknown hollow: the surface inside a neutral outline, never a pale fill', () => {
