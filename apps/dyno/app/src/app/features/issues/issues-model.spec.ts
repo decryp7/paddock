@@ -85,7 +85,7 @@ describe('issues model', () => {
     const line = o.series[0]!.markLine!;
     expect(line.data).toEqual([{ yAxis: 90 }]);
     expect(line.lineStyle).toEqual({ type: 'dashed', width: 1, color: DARK.text3 });
-    expect([line.label.formatter, line.label.position, line.silent, line.symbol]).toEqual(['90', 'insideEndTop', true, 'none']);
+    expect([line.label.formatter, line.label.position, line.silent, line.symbol]).toEqual(['90', 'end', true, 'none']);
   });
 
   it('explains unusual programs with reasons, never verdicts', () => {

@@ -102,7 +102,8 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
   const last = daily.length - 1;
   return {
     animation: false,
-    grid: { left: 36, right: 8, top: 8, bottom: 22, containLabel: true },
+    // Right 28: room for the reference line's label at its end (a label inside the plot was cut off above it, at the top).
+    grid: { left: 36, right: 28, top: 8, bottom: 22, containLabel: true },
     tooltip: {
       trigger: 'axis',
       confine: true,
@@ -147,7 +148,7 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
           animation: false,
           data: [{ yAxis: 90 }],
           lineStyle: { type: 'dashed', width: 1, color: t.text3 },
-          label: { formatter: '90', position: 'insideEndTop', color: t.text3, fontFamily: font, fontSize: 11 },
+          label: { formatter: '90', position: 'end', distance: 4, color: t.text3, fontFamily: font, fontSize: 11 },
         },
       },
     ],
