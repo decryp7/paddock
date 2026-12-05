@@ -383,6 +383,9 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       else if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
     }
     measured += segs.length;
+    // The stack's width: its plain segments' outer width; an edged segment is drawn 1 px in on each side (as wide as a plain fill), so
+    // it is counted at its outer width. The gap rule is pd-chart's, by the bar's width, not by an edged segment's inset.
+    const columnWidth = Math.max(...segs.map((s) => s.width + (s.edge ? 2 : 0)));
     // The joins, bottom to top.
     for (let s = 1; s < segs.length; s += 1) {
       const [lo, up] = [segs[s - 1]!, segs[s]!];
@@ -400,7 +403,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       const fillUp = mid(row(rowUp, x0, x1));
       // The design rule decides, not the border the chart claims: a stack wide enough for the gap must draw it (a chart that set no
       // border fails here), and only a stack too dense for it is judged by its colours.
-      if (gapFits(Math.min(lo.width, up.width), dpr) && gapFitsTall(lo.height, dpr) && gapFitsTall(up.height, dpr)) {
+      if (gapFits(columnWidth, dpr) && gapFitsTall(lo.height, dpr) && gapFitsTall(up.height, dpr)) {
         // The gap: some row of the join is closer to the ground than half the way from either fill.
         const d = (c: Rgb) => Math.abs(luminance(c) - luminance(ground));
         const need = 0.5 * Math.min(d(fillLo), d(fillUp));
