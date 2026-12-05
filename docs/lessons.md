@@ -4929,3 +4929,14 @@ While making the comparison sheet, a capture script checked `main`'s `ui` and `a
 commit lacked it, and left main-only files staged in other worktrees. Fix: captures of another commit run in their own detached worktree
 (`./dev worktree add --detach`), never by checking files out over a working tree.
 **Class: a check that infers what it measures (ER-33): read the geometry from its source. A capture that rewrites a working tree (ER-2): its own copy.**
+
+### 2026-12-05: making small values visible moved the bar tops (user decision 276)
+
+Decision 272 drew every stack segment at least 5 px tall so a small value kept its gap and colour. A 1 px value then pushed its bar's top
+4 px above its value: Debrief's level chart showed a cap on every bar and no longer read true against its axis. The drawn check measured
+contrast and gaps, never where the top was. Grafana and Kibana draw a small value at its true height and leave it to the tooltip. Fix:
+true heights (rule NEW-stack-top-true); a segment below the minimum loses its gap border instead of growing; the drawn check asserts
+every stack's drawn top within one device pixel of its value, with a fixture of the inflated top that stays red. In the same review the
+family theme's `dataZoom: { show: false }` (a look-only theme setting layout) hid two apps' zoom sliders, and three fixes of the round
+before (zero bars hidden, the 2 px pattern edge, square short tops) had no test that failed without them; they were shown red afterwards.
+**Class: a visual fix judged by one property (visible) changed another (true). A check states every property a mark must keep.**

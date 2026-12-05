@@ -50,8 +50,10 @@ export interface LaidBar {
   edge?: number;
   /** The radius of its top corners in CSS pixels (a stack's top segment is rounded): those columns are left out of its top edge. */
   radius?: number;
-  /** The height its value lays out to, in CSS pixels, when the drawn rectangle differs (a small segment drawn at its minimum). */
+  /** The height its value lays out to, in CSS pixels, when the drawn rectangle differs. */
   valueHeight?: number;
+  /** The top its value lays out to, in CSS pixels: a stack's drawn top stays within a device pixel of it (rule NEW-stack-top-true). */
+  valueY?: number;
 }
 
 /** A chart's laid-out bars and how many bars its data holds. */
@@ -69,6 +71,8 @@ export interface ChartLayout {
    * they cover (half the line and its halo). Their columns are another mark's: left out of the bars they cross.
    */
   overlays?: { x: number; half: number }[];
+  /** Horizontal lines drawn over the bars (a `markLine` at a y value: Dyno's reference line at 90), with the half height they cover. */
+  overlaysY?: { y: number; half: number }[];
   /** Bar series laid out horizontally: not measured by this check (named in the report). */
   horizontal: number;
   /**
@@ -203,11 +207,11 @@ export function drawnDeltaE(x: Rgb, y: Rgb): number {
 const hex = ([r, g, b]: Rgb): string => `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
 
 /**
- * Whether a bar `widthPx` wide at `dpr` keeps the stack gap: 3 device pixels of fill inside a 1 px border. A registered copy of
+ * Whether a bar `widthPx` wide at `dpr` keeps the stack gap: 3 device pixels of fill inside a 1 px border on both sides. A registered copy of
  * `stackGapFits` in @decryp7/paddock-ui/chart (`stack-gap-fits` in docs/known-copies.toml), checked against it by the unit test.
  */
 export function gapFits(widthPx: number, dpr: number): boolean {
-  return (widthPx - 1) * dpr >= 3;
+  return (widthPx - 2) * dpr >= 3;
 }
 
 /**
@@ -269,6 +273,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
   };
   // A column under a line drawn over the bars belongs to that line (and its halo), not to the bar.
   const overlaid = (x: number) => (layout.overlays ?? []).some((o) => Math.abs((x + 0.5) / dpr - o.x) <= o.half + 0.5 / dpr);
+  const overlaidRow = (y: number) => (layout.overlaysY ?? []).some((o) => Math.abs((y + 0.5) / dpr - o.y) <= o.half + 0.5 / dpr);
   const row = (y: number, x0: number, x1: number, all = false): Rgb[] => {
     const out: Rgb[] = [];
     for (let x = x0; x <= x1; x += 1) {
@@ -311,6 +316,24 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     const key = b.stack === null ? `alone|${b.series}|${b.index}` : `${b.grid}|${b.stack}|${b.index}`;
     groups.set(key, [...(groups.get(key) ?? []), b]);
   }
+  // Neighbouring categories of a stack keep at least 1 device pixel between them (bars are drawn inside their layout): two stacks that
+  // touch read as one (Debrief's contrast theme at a device pixel ratio of 1, review 2026-12-05).
+  const columns = new Map<string, { l: number; r: number; b: LaidBar }[]>();
+  for (const segs of groups.values()) {
+    const b = segs[0]!;
+    if (b.stack === null) continue;
+    const half = (s: LaidBar) => (s.border || s.edge || 0) / 2;
+    const col = { l: Math.min(...segs.map((s) => s.x - half(s))), r: Math.max(...segs.map((s) => s.x + s.width + half(s))), b };
+    const key = `${b.grid}|${b.stack}`;
+    columns.set(key, [...(columns.get(key) ?? []), col]);
+  }
+  for (const cols of columns.values()) {
+    cols.sort((a, b) => a.l - b.l);
+    for (let i = 1; i < cols.length; i += 1) {
+      const space = cols[i]!.l - cols[i - 1]!.r;
+      if (space * dpr < 1 - 1e-6) problems.push(`${layout.name}: ${label(cols[i]!.b)}: ${Math.max(0, space).toFixed(1)} px from the category before it (at least 1 device pixel)`);
+    }
+  }
   let measured = 0;
   for (const segs of groups.values()) {
     segs.sort((a, b) => b.y + b.height - (a.y + a.height)); // bottom first (larger y is lower)
@@ -319,15 +342,22 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     const ground = behind(g.x0, g.x1, Math.floor(top.y * dpr));
     // A segment under one device pixel either way is a sliver: antialiased into its neighbours, it shows no mark of its own.
     // A value under one device pixel is listed apart (counted, never failed); it is judged as well wherever the chart draws it larger.
+    // A segment below the stack minimum (3 device pixels of fill inside a gap at its top and bottom) is drawn at its true height without
+    // its gap and is read from the tooltip (rule NEW-stack-top-true, as Grafana and Kibana draw small values): listed, counted, not judged.
+    const short = (b: LaidBar) => b.stack !== null && !gapFitsTall(b.height, dpr);
     for (const b of segs) {
       const value = b.valueHeight ?? b.height;
       if (b.width * dpr < 1 || value * dpr < 1) slivers.push(`${layout.name}: ${label(b)} (${b.width.toFixed(1)} x ${value.toFixed(1)} px)`);
+      else if (short(b)) slivers.push(`${layout.name}: ${label(b)} (${value.toFixed(1)} px, below the stack minimum: read from the tooltip)`);
     }
+    // The stack's drawn top is within a device pixel of its value (rule NEW-stack-top-true): no small value inflates the bar.
+    if (top.valueY !== undefined && Math.abs(top.y - top.valueY) * dpr > 1 + 1e-6)
+      problems.push(`${layout.name}: ${label(top)}: its drawn top is ${Math.abs(top.y - top.valueY).toFixed(1)} px from its value (at most 1 device pixel)`);
     // The top edge: per column the best of the rows from the outline band at the laid-out top down to the first whole row inside the
     // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
     // contrast: the check takes the column at the 20th percentile, so a hatch whose stripes reach the top (40% of the columns) fails,
     // while a marker crossing a few columns does not decide it.
-    if (top.width * dpr >= 1 && top.height * dpr >= 1) {
+    if (top.width * dpr >= 1 && top.height * dpr >= 1 && !short(top)) {
       // Rounded top corners are left out: their columns curve away from the top row. A bar narrower than its corners keeps its middle.
       const cut = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       let [c0, c1] = [Math.ceil(g.x0 + cut), Math.floor(g.x1 - cut)];
@@ -339,6 +369,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
         if (overlaid(x)) continue;
         let best = 0;
         for (let y = g.band; y <= lastRow; y += 1) {
+          if (overlaidRow(y)) continue;
           const c = at(x, y);
           if (c) best = Math.max(best, drawnContrast(c, ground));
         }
@@ -358,7 +389,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       const gl = inner(lo, dpr);
       const gu = inner(up, dpr);
       const [x0, x1] = [Math.max(gl.x0, gu.x0), Math.min(gl.x1, gu.x1)];
-      if (x1 < x0 || lo.height * dpr < 1 || up.height * dpr < 1) continue; // no shared column, or a sliver (reported above)
+      if (x1 < x0 || short(lo) || short(up)) continue; // no shared column, or a segment below the minimum (listed above)
       // What touches at the join: the lower segment's first row and the upper one's last, inside a gap border (an edge is part of it).
       const rowLo = Math.min(Math.ceil((join + lo.border) * dpr), gl.last);
       const rowUp = Math.max(Math.floor((joinTop - up.border) * dpr) - 1, Math.floor(up.y * dpr));
@@ -430,14 +461,17 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         if (Number.isFinite(v) && v > 0) expected += 1;
         const l = data.getItemLayout(k);
         if (!l || !Number.isFinite(l.height) || l.height === 0) continue;
-        const style = data.getItemVisual(k, 'style') ?? {};
+        // The border as drawn: the element's own style (pd-chart draws a segment below the minimum without its gap border).
+        const el = data.getItemGraphicEl(k);
+        const style = el?.style ?? data.getItemVisual(k, 'style') ?? {};
         const stroke = style.stroke && style.stroke !== 'none' ? Number(style.lineWidth) || 0 : 0;
         // pd-chart's gap border marks its series (withStackGap); any other border is the bar's own drawn edge.
         const [border, edge] = s.get('pdStackGap') ? [stroke, 0] : [0, stroke];
-        // The value's own height, from the layout; the rectangle drawn, from the element ECharts drew (pd-chart moves a stack's
-        // segments onto whole pixels and gives a small one its minimum height): its shape is the rectangle less half its border.
+        // The value's own top and height, from the layout; the rectangle drawn, from the element ECharts drew (pd-chart moves a
+        // stack's segments onto whole pixels): its shape is the rectangle less half its border.
         const valueHeight = Math.abs(l.height);
-        const sh = data.getItemGraphicEl(k)?.shape;
+        const valueY = l.height < 0 ? l.y + l.height : l.y;
+        const sh = el?.shape;
         const drawn = sh && [sh.x, sh.y, sh.width, sh.height].every(Number.isFinite) ? { x: sh.x - stroke / 2, y: sh.y - stroke / 2, width: sh.width + stroke, height: sh.height + stroke } : l;
         const [y, height] = drawn.height < 0 ? [drawn.y + drawn.height, -drawn.height] : [drawn.y, drawn.height];
         const [x0, w0] = drawn.width < 0 ? [drawn.x + drawn.width, -drawn.width] : [drawn.x, drawn.width];
@@ -449,24 +483,32 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         }
         const corners = data.getItemModel(k).get(['itemStyle', 'borderRadius']);
         const radius = Array.isArray(corners) ? Math.max(Number(corners[0]) || 0, Number(corners[1]) || 0) : Number(corners) || 0;
-        bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge, radius, valueHeight });
+        bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge, radius, valueHeight, valueY });
       }
     });
     // Vertical lines a series draws over the plot (markLine at an x value), and what they cover: half the line and its halo.
     const overlays: { x: number; half: number }[] = [];
+    const overlaysY: { y: number; half: number }[] = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     model.eachSeries((s: any, i: number) => {
       const ml = s.get('markLine');
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       for (const d of (ml?.data ?? []) as any[]) {
-        if (d === null || typeof d !== 'object' || Array.isArray(d) || d.xAxis === undefined) continue;
+        if (d === null || typeof d !== 'object' || Array.isArray(d)) continue;
+        if (d.yAxis !== undefined) {
+          const yAt = inst.convertToPixel({ seriesIndex: i }, [0, d.yAxis])?.[1];
+          const ys = { ...ml.lineStyle, ...d.lineStyle };
+          if (Number.isFinite(yAt)) overlaysY.push({ y: yAt, half: (Number(ys.width) || 1) / 2 + 1.5 * (Number(ys.shadowBlur) || 0) });
+          continue;
+        }
+        if (d.xAxis === undefined) continue;
         const at = inst.convertToPixel({ seriesIndex: i }, [d.xAxis, 0])?.[0];
         const style = { ...ml.lineStyle, ...d.lineStyle };
         // A canvas shadow of blur b is a Gaussian of sigma b / 2 (HTML canvas, "shadowBlur"): it reaches about 3 sigma, 1.5 b.
         if (Number.isFinite(at)) overlays.push({ x: at, half: (Number(style.width) || 1) / 2 + 1.5 * (Number(style.shadowBlur) || 0) });
       }
     });
-    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal, overlays };
+    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal, overlays, overlaysY };
   });
 }
 

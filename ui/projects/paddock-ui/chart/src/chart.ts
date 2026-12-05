@@ -217,6 +217,11 @@ export class PdChart {
   /** The box is narrower than 400 px: a donut puts its list under the ring. */
   private readonly narrow = signal(false);
   private readonly boxWidth = signal(320);
+  /**
+   * The chart's measured width in CSS pixels (its host box, followed on resize): an app chooses its time buckets from it
+   * (`maxBucketsForWidth`, user decision 272) instead of a fixed count.
+   */
+  readonly width = this.boxWidth.asReadonly();
   private static readonly TITLE_PX = 30;
   /** The host's height: the asked one, or more for a narrow donut (ring on top, list under it, all inside the card). */
   protected readonly hostHeight = computed(() => {

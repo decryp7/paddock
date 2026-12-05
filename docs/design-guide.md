@@ -268,23 +268,31 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   pd-chart reads the drawn bars after each draw and keeps the border only where the narrowest bar keeps 3 device pixels of fill inside it
   (`stackGapPatch`, `STACK_GAP_MIN_FILL_DEVICE_PX`); those thin bars keep their segments apart by colour, measured in every vision. After each draw
   pd-chart also snaps every segment of a stack to the pixel grid (`snapStackBars`, as Highcharts' "crisp" does): unsnapped at a device
-  pixel ratio of 1, a border at a fractional join blended over two rows at half its colour. Every segment is drawn at least 3 device
-  pixels of fill tall inside its border (`stackSegmentRects`; see Time buckets below), so a small value keeps its gap and its colour,
-  and never shrinks to a colour fleck. A value under one device pixel is counted and listed apart by the drawn check (`slivers`),
-  never failed; drawn at the minimum it is judged as well. A series that draws its own edge (Failed, Unknown) keeps it. ECharts draws a bar's
-  border inside the bar, so two plain segments are 2 px apart (1 px of each) and a plain segment next to an edged one 1 px.
+  pixel ratio of 1, a border at a fractional join blended over two rows at half its colour. **True heights** (rule
+  NEW-stack-top-true, user decision 276): every segment is drawn at its true height (`stackSegmentRects`), so a stack's top is never
+  more than 1 device pixel from its value; a segment below the minimum (3 device pixels of fill inside a gap at its top and bottom) is
+  drawn without its gap border and read from the tooltip, as Grafana and Kibana draw small values. Bars are drawn inside their layout
+  (edges taken in, ceil and floor), so at least 1 px stays between two categories. A series that draws its own edge (Failed,
+  Cancelled, Unknown) keeps it and is drawn 1 px in on each side, as wide as a plain segment's fill, so a stack's outline is straight;
+  ECharts draws a bar's border inside the bar, so two plain segments are 2 px apart (1 px of each), a plain and an edged one 1 px, and
+  two edged ones keep 1 px taken from the upper one.
 - **Patterns have edges** (rule NEW-pattern-has-edge): a mark with a decal is edged in its own colour, 2 px (`withPatternEdge`,
   applied by `outcomeItemStyle` and `withStackGap`); a pattern in the surface colour would otherwise break its outline.
 - **Time buckets** (user decision 272): a time bar chart chooses its buckets so every bar is at least 4 px wide at its actual width
-  (`maxBucketsForWidth`, `MIN_BAR_PX`; laid out 5 px wide, since whole pixels can take 1 px off), as Kibana's auto interval does; a fixed bucket a user chose widens to the next multiple that
-  fits, and the title names the bucket drawn. A small value in a stack is drawn at the segment minimum (`stackSegmentRects`: 3 device
-  pixels of fill inside its gap), its height taken from the segment above it; only a squeezed top segment makes the bar grow.
+  (`maxBucketsForWidth`, `MIN_BAR_PX`), as Kibana's auto interval does: a bar is laid out `BUCKET_BAR_PX` (7 px) wide, so it is drawn
+  5 px wide after whole pixels take up to 2 px, room for the gap (3 px of fill inside 1 px on each side). A fixed bucket a user chose
+  widens to the next multiple that fits, and the title names the bucket drawn. Exception: Debrief's timeline histogram (SVG paths
+  under the timeline, not a pd-chart) keeps 2 px a bucket: it is a density strip read as a shape, with no gap and no stack to
+  read bar by bar; its quiet levels' outline is its cue. It also keeps its minimum heights for Warning, Error and Fatal
+  (`MIN_SEGMENT` in Debrief's `timeline/histogram.ts`, the one make-small-visible mechanism left outside rule NEW-stack-top-true): the strip
+  has no value axis to read a height against, and its point is to show that a single problem happened among thousands of events.
 - **Outcomes** (`outcomeItemStyle`): Succeeded the neutral bar; Failed the danger colour hatched with surface-coloured diagonal stripes
   and edged in the danger colour (without the edge the stripes broke its top edge to 1.1 to 2.8:1 at a device pixel ratio of 2);
-  Cancelled a second neutral (1.3:1 from Succeeded) with sparse surface-coloured dots (`CANCELLED_DECAL`), so grey shade is never the
+  Cancelled a second neutral (1.3:1 from Succeeded) with surface-coloured dots 2 px square, 2 in 6 (`CANCELLED_DECAL`), so grey shade is never the
   only cue (decision 269); Unknown hollow inside a 2 px outline. The legend and the tooltip name each one.
 - **Reference lines**: a target or threshold a reader judges a series against is a dashed 1 px line with its label at the right end
-  ("90", "limit 90%"), in the subtle text colour; Dyno's stability score has one at 90.
+  ("90", "limit 90%"), in the subtle text colour, drawn above the bars on a 1 px halo in the surface colour; Dyno's stability score
+  has one at 90.
 - **The drawn check** (`drawnChartProblems` in `@decryp7/paddock-e2e`, rule NEW-drawn-check-uses-layout): each app's chart spec reads every
   bar's rectangle from ECharts' layout (`getItemLayout` through the instance on `.pd-surface`, per series and grid, times the device pixel
   ratio) and samples the pixels it names: each bar's top edge reaches 3:1 (4.5:1 in a high contrast theme) against what it is drawn on in

@@ -192,8 +192,16 @@ describe('createEchartsTheme', () => {
     expect(svg).not.toContain(tokens().neutralBar);
   });
 
-  it('has no slider chrome by default', () => {
-    expect(theme['dataZoom'].show).toBe(false);
+  it('sets nothing on dataZoom, so a chart\'s own slider is drawn (Pitwall\'s zoom slider was hidden by a theme default, review 2026-12-05)', async () => {
+    expect(theme['dataZoom']).toBeUndefined();
+    const [core, charts, components, renderers] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
+    core.use([charts.LineChart, components.GridComponent, components.DataZoomComponent, renderers.SVGRenderer]);
+    core.registerTheme('slider-spec', theme);
+    const chart = core.init(null, 'slider-spec', { renderer: 'svg', ssr: true, width: 300, height: 160 });
+    chart.setOption({ animation: false, xAxis: { type: 'value' }, yAxis: { type: 'value' }, series: [{ type: 'line', data: [[0, 1], [10, 2]] }], dataZoom: [{ type: 'slider', bottom: 4 }] });
+    const shown = (chart as unknown as { getModel(): { getComponent(t: string): { get(k: string): unknown } } }).getModel().getComponent('dataZoom').get('show');
+    chart.dispose();
+    expect(shown).toBe(true);
   });
 });
 
