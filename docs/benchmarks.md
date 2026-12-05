@@ -111,6 +111,8 @@ uses it, results in
   for 3974 tests (run 9800, the same job before the fix: 298 s for 4585). That trial was red on one assertion of the new behaviour
   test that compared the found path's text (`tool.EXE` against `tool.exe`; the found spelling is the old one), fixed to compare
   paths. With the cause gone, the Windows-only 300 s class for paddock-testkit is removed: the kit's tests keep the profile's 60 s.
+  Confirming trial 9805 on 1b4df7d59 (job 61114, green, 3974 tests in 163 s): the 220 kit tests' median 0.10 s, p90 0.87 s, longest
+  1.79 s.
 - **Side finding:** a build folder made by `./dev worktree build-dir` has no `CACHEDIR.TAG` (the tool makes the folder, so cargo does not
   tag it), so locally every `TestCommand` links the toolchain into its own folder ("has no CACHEDIR.TAG" note in the Mac probe run); cheap
   on macOS, the cost ADR 0107 removed on the CI runner.
