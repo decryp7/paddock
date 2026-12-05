@@ -221,14 +221,12 @@ describe('pd-chart', () => {
     const before = options().length;
     // Too thin for the gap: the hook patches the border off on the next task.
     chart.handlers['finished']!(undefined);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(options().length).toBe(before + 1);
+    await expect.poll(() => options().length).toBe(before + 1);
     expect(options().at(-1)).toEqual({ series: [{ itemStyle: { borderWidth: 0 } }] });
     // Wide enough and already bordered: no patch, the stack is laid out on whole pixels.
     [width, border] = [15.4, 1];
     chart.handlers['finished']!(undefined);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(el.setShape).toHaveBeenCalled();
+    await expect.poll(() => el.setShape.mock.calls.length).toBeGreaterThan(0);
     expect(el.shape.y % 1).toBe(0.5);
   });
 
