@@ -1,6 +1,6 @@
 import type { ChartTokens } from '../../core/theme.service';
 import { PATTERN_BAR_PX } from '@decryp7/paddock-ui/chart';
-import { daysPerBar, groupDaysToFit, repoDaysOption, SPARK_MIN_PX } from './repo-days-option';
+import { daysPerBar, groupDaysToFit, repoDaysOption, SPARK_MIN_PX, SPARK_RADIUS_PX } from './repo-days-option';
 
 describe('repoDaysOption', () => {
   it('stacks succeeded under failed jobs per day without axes', () => {
@@ -52,10 +52,11 @@ describe('repoDaysOption', () => {
       t,
     ) as { series: { data: (number | null | { value: number | null; itemStyle: object })[] }[] };
     const corners = (v: unknown) => (typeof v === 'object' && v !== null ? (v as { itemStyle: { borderRadius?: unknown } }).itemStyle.borderRadius : undefined);
-    // Day 1: the failures are on top; day 2 has none, so the successes are.
+    // Day 1: the failures are on top; day 2 has none, so the successes are. A 2 px radius: 4 px made domes of narrow bars.
+    expect(SPARK_RADIUS_PX).toBe(2);
     expect(o.series.slice(0, 2).map((s) => s.data.map(corners))).toEqual([
-      [undefined, [4, 4, 0, 0]],
-      [[4, 4, 0, 0], undefined],
+      [undefined, [2, 2, 0, 0]],
+      [[2, 2, 0, 0], undefined],
     ]);
   });
 });
