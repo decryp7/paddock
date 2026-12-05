@@ -1,50 +1,82 @@
+import type { Page } from '@playwright/test';
 import { expect, test } from './test';
-import { drawnChartProblems, waitChartsSettled } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
+import { chartGround, controlProblems, drawnChartProblems, greyAt, waitChartsSettled, type DrawnChartsReport } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
 
 /**
- * What the Pitcrew charts DRAW at a device pixel ratio of 1 (decisions 250 and 252, extended to every app): every bar's top edge is
- * 3:1 on the chart surface, and touching segments stay apart in every vision or rest on a cue that is not colour (the Failed
- * hatch). The token test measures the tokens; this measures their pixels.
+ * What the Pitcrew charts DRAW (decisions 250, 252, 267 and 269), measured where ECharts laid each bar out (rule
+ * NEW-drawn-check-uses-layout), at device pixel ratios 1 and 2: every bar's top edge is 3:1 on the chart surface, every join of a
+ * stack shows its gap (or, in a stack too dense for it, its segments stay apart in every vision), and every bar the data holds is
+ * measured. The line and area charts have no bars and are named as left out.
  */
-test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 1400 } });
-/** Pitcrew's line and area charts, left out of a check of bar tops and stack joins. */
-const LINES = /^(Average |CPU use|Memory use|Size of each)/;
-const ROUTES: readonly string[] = ['/', '/#/activity', '/#/insights'];
+test.use({ viewport: { width: 1440, height: 1400 } });
+/** Each route and the bar charts it draws, by accessible name. */
+const ROUTES: readonly { route: string; charts: RegExp[] }[] = [
+  { route: '/', charts: [/^Jobs per day by outcome/] },
+  { route: '/#/activity', charts: [/^Jobs per day by outcome/] },
+  // One small stack of succeeded and failed jobs per day for each repository.
+  { route: '/#/insights', charts: [/^acme\/storefront: /, /^acme\/payments-api: /, /^acme\/design-system: /, /^acme\/mobile-app: /] },
+];
 
-for (const scheme of ['light', 'dark'] as const) {
-  test(`${scheme}: every chart draws its marks at full contrast`, async ({ page }) => {
-    await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
-    let bars = 0;
-    const problems: string[] = [];
-    for (const route of ROUTES) {
-      await page.goto(route);
-      await expect(page.locator('pd-chart canvas, pd-chart svg').first()).toBeVisible();
-      await waitChartsSettled(page);
-      // Vertical bars only (the jobs chart and the Insights sparklines): the line and area charts have no bar tops to measure.
-      const r = await drawnChartProblems(page, 'pd-chart', { exclude: LINES });
-      bars += r.bars;
-      problems.push(...r.problems.map((p) => `${route} ${p}`));
-    }
-    expect(bars, 'bars measured').toBeGreaterThan(0);
-    expect(problems).toEqual([]);
-  });
-}
-
-test('positive control: with the neutral bar a pale grey (1.7:1), the drawn check goes red', async ({ page }) => {
-  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
-  await page.addInitScript(() => {
-    const style = () => {
-      const s = document.createElement('style');
-      s.textContent = ':root, :root * { --pd-chart-neutral-bar: #c8c8c8 !important; }';
-      document.head.appendChild(s);
-    };
-    if (document.head) style();
-    else document.addEventListener('DOMContentLoaded', style);
-  });
-  await page.goto(ROUTES[0]!);
+async function open(page: Page, route: string, scheme: 'light' | 'dark'): Promise<void> {
+  await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+  await page.goto(route);
   await expect(page.locator('pd-chart canvas, pd-chart svg').first()).toBeVisible();
   await waitChartsSettled(page);
-  const r = await drawnChartProblems(page, 'pd-chart', { exclude: LINES });
-  expect(r.bars).toBeGreaterThan(0);
-  expect(r.problems.length, 'the check sees bars drawn in a pale grey').toBeGreaterThan(0);
-});
+}
+
+async function measured(page: Page, scheme: 'light' | 'dark'): Promise<{ problems: string[]; charts: string[]; reports: DrawnChartsReport[] }> {
+  const out = { problems: [] as string[], charts: [] as string[], reports: [] as DrawnChartsReport[] };
+  for (const { route } of ROUTES) {
+    await open(page, route, scheme);
+    const r = await drawnChartProblems(page);
+    out.reports.push(r);
+    out.charts.push(...r.charts.map((c) => `${route} ${c}`));
+    out.problems.push(...r.problems.map((p) => `${route} ${p}`));
+  }
+  return out;
+}
+
+for (const dpr of [1, 2]) {
+  test.describe(`device pixel ratio ${dpr}`, () => {
+    test.use({ deviceScaleFactor: dpr });
+
+    for (const scheme of ['light', 'dark'] as const) {
+      test(`${scheme}: every bar draws its top at full contrast and every join its gap`, async ({ page }) => {
+        const m = await measured(page, scheme);
+        ROUTES.forEach(({ route, charts }, i) => {
+          const r = m.reports[i]!;
+          expect.soft(r.charts.length, `${route}: measured ${r.charts.join(' | ')}; left out ${r.skipped.join(' | ')}`).toBe(charts.length);
+          charts.forEach((name, k) => expect.soft(r.charts[k]).toMatch(name));
+        });
+        expect(m.problems).toEqual([]);
+      });
+    }
+
+    // The controls must stay red (rule NEW-drawn-check-uses-layout). The colours go through Pitcrew's own token table, its CSS custom
+    // properties; the gap through the live chart, since a token cannot take the border out.
+    for (const ratio of [1.25, 2] as const) {
+      test(`control: neutral bars at ${ratio}:1 through the token table fail their top edge`, async ({ page }) => {
+        await open(page, '/', 'light');
+        const grey = greyAt(ratio, await chartGround(page));
+        await page.addInitScript((c) => {
+          const style = () => {
+            const s = document.createElement('style');
+            s.textContent = `:root, :root * { --pd-chart-neutral-bar: ${c} !important; }`;
+            document.head.appendChild(s);
+          };
+          if (document.head) style();
+          else document.addEventListener('DOMContentLoaded', style);
+        }, `rgb(${grey.join(', ')})`);
+        await open(page, '/', 'light');
+        const r = await drawnChartProblems(page);
+        expect(r.problems.filter((p) => /top edge is/.test(p)).length, r.problems.join('\n')).toBeGreaterThan(0);
+      });
+    }
+
+    test('control: the jobs stack without its gap fails at its joins', async ({ page }) => {
+      await open(page, '/', 'light');
+      const r = await controlProblems(page, 'pd-chart', 'no gap');
+      expect(r.problems.filter((p) => /touch with no gap drawn|merge for/.test(p)).length, r.problems.join('\n')).toBeGreaterThan(0);
+    });
+  });
+}
