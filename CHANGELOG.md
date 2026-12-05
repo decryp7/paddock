@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-env`: `file_time::set_modified`, a folder's or file's modification time on every OS (ER-21, ER-22)
+- New `paddock_env::file_time::set_modified(path, time) -> io::Result<()>`. On Windows a plain `File::open` cannot open a folder
+  (`CreateFileW` needs `FILE_FLAG_BACKUP_SEMANTICS`) nor set a time (`FILE_WRITE_ATTRIBUTES`), so it opens for attribute writes with that
+  flag; elsewhere it is a plain open. The error is returned for the caller to report. `paddock_testkit::file_time::set_folder_time`
+  delegates to it, and `paddock-dev`'s tool cache, dev-tool store and CI job isolation, Debrief's `app_dirs::set_folder_mtime`, Dyno's
+  helper-sweep test and Pitcrew's cache test use it. Before it, the tool cache's and the store's "used now" marks were silently lost on
+  Windows (the error was discarded). The report-only audit `folder_time_lint` now reads `tools/`, `crates/` and `apps/`, production and
+  test code, and follows a handle kept in a variable.
+
 ### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
 - `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side
   is empty (both sides only added lines, kept ours then theirs, with a blank line before an entry heading). The same entry edited, a changed

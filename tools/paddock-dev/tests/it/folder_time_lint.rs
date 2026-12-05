@@ -9,12 +9,14 @@
 //! code the error was discarded (`let _ = ..`), so the time was silently never set: the tool cache's and the dev-tool store's "used
 //! now" marks (the eviction order) were lost on Windows.
 //!
-//! What it reads: every Rust file under `tools/` and `crates/`, parsed with `syn` (the language's own parser, ER-42). A finding is a
+//! What it reads: every Rust file under `tools/`, `crates/` and `apps/`, parsed with `syn` (the language's own parser, ER-42). A finding is a
 //! `.set_modified(..)` called on the handle of a `File::open(..)` call (directly, through `.unwrap()`, `.expect(..)` or `?`, or in the
 //! closure of `.and_then(..)` or `.map(..)` on it), in test or product code. An item gated off Windows (`#[cfg(unix)]`,
-//! `#[cfg(all(test, unix))]`, `#[cfg(not(windows))]`) is not a finding. The apps' own folders (`apps/`) are not read. Blind spots, so
-//! a finding is a place to read and a clean scan is not a proof: a handle kept in a variable first (`let f = File::open(..)?;
-//! f.set_modified(..)`), and a runtime guard (`if cfg!(windows) { return; }`).
+//! `#[cfg(all(test, unix))]`, `#[cfg(not(windows))]`) is not a finding. A handle kept in a variable of the same function is
+//! followed too (`let f = File::open(..)?; f.set_modified(..)`, `if let Ok(f) = File::open(..) { f.set_modified(..) }`): a read-only
+//! handle cannot set a time on a file either (no `FILE_WRITE_ATTRIBUTES`), so it is no false positive on files. Blind spots, so a
+//! finding is a place to read and a clean scan is not a proof: a handle passed to another function or returned, and a runtime guard
+//! (`if cfg!(windows) { return; }`).
 //!
 //! Report-only (ER-41): from 2026-12-05, the day it was written (branch fix/heavy-install-windows-folder-time), the live test prints each
 //! finding as a `::warning::` line and passes. It blocks once its first green run on the real tree is recorded here ([`REPORT_ONLY`]
@@ -99,6 +101,9 @@ struct Analysis {
 }
 
 struct Scan {
+    /// Per function: the names bound to a `File::open(..)` handle (`let f = File::open(p)?;`, `if let Ok(f) = File::open(p)`), so
+    /// `f.set_modified(..)` later in the same function is a finding. A name bound again to something else is dropped.
+    opened: Vec<std::collections::HashSet<String>>,
     /// Inside test code (an enclosing item, or the file's own inner attributes).
     test: Vec<bool>,
     /// Inside an item gated off Windows.
@@ -120,7 +125,9 @@ impl Scan {
 
 impl<'ast> Visit<'ast> for Scan {
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
+        self.opened.push(Default::default());
         self.within(&i.attrs, |s| syn::visit::visit_item_fn(s, i));
+        self.opened.pop();
     }
     fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
         self.within(&i.attrs, |s| {
@@ -135,10 +142,34 @@ impl<'ast> Visit<'ast> for Scan {
         self.within(&i.attrs, |s| syn::visit::visit_item_impl(s, i));
     }
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        self.opened.push(Default::default());
         self.within(&i.attrs, |s| syn::visit::visit_impl_item_fn(s, i));
+        self.opened.pop();
     }
     fn visit_local(&mut self, i: &'ast syn::Local) {
+        if let syn::Pat::Ident(id) = &i.pat {
+            let name = id.ident.to_string();
+            let opens = i.init.as_ref().is_some_and(|init| is_file_open(peeled(&init.expr)));
+            if let Some(set) = self.opened.last_mut() {
+                if opens {
+                    set.insert(name);
+                } else {
+                    set.remove(&name);
+                }
+            }
+        }
         self.within(&i.attrs, |s| syn::visit::visit_local(s, i));
+    }
+    fn visit_expr_let(&mut self, i: &'ast syn::ExprLet) {
+        // `if let Ok(f) = File::open(p)`
+        if let (syn::Pat::TupleStruct(ts), true) = (&*i.pat, is_file_open(peeled(&i.expr)))
+            && ts.path.is_ident("Ok")
+            && let Some(syn::Pat::Ident(id)) = ts.elems.first()
+            && let Some(set) = self.opened.last_mut()
+        {
+            set.insert(id.ident.to_string());
+        }
+        syn::visit::visit_expr_let(self, i);
     }
     fn visit_expr_block(&mut self, i: &'ast syn::ExprBlock) {
         self.within(&i.attrs, |s| syn::visit::visit_expr_block(s, i));
@@ -146,7 +177,10 @@ impl<'ast> Visit<'ast> for Scan {
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         // An attribute on the statement's expression (`#[cfg(unix)] File::open(..)...;`) stands on its outermost call.
         self.within(&m.attrs, |s| {
-            let hand_made = (m.method == "set_modified" && is_file_open(peeled(&m.receiver)))
+            let on_kept_handle = m.method == "set_modified"
+                && matches!(&*m.receiver, syn::Expr::Path(p) if p.path.get_ident().is_some_and(|id| s.opened.last().is_some_and(|set| set.contains(&id.to_string()))));
+            let hand_made = on_kept_handle
+                || (m.method == "set_modified" && is_file_open(peeled(&m.receiver)))
                 || ((m.method == "and_then" || m.method == "map")
                     && is_file_open(peeled(&m.receiver))
                     && m.args.iter().any(calls_set_modified));
@@ -163,6 +197,7 @@ impl<'ast> Visit<'ast> for Scan {
 fn analyse(text: &str) -> Result<Analysis, String> {
     let file = syn::parse_file(text).map_err(|e| e.to_string())?;
     let mut s = Scan {
+        opened: Vec::new(),
         test: vec![false],
         off_windows: vec![false],
         found: Analysis::default(),
@@ -213,11 +248,12 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// `(file, line, in test code)` of every finding under `root`'s `tools` and `crates`, files relative to `root` with `/`, and the count of files read.
+/// `(file, line, in test code)` of every finding under `root`'s `tools`, `crates` and `apps`, files relative to `root` with `/`, and the count of files read.
 fn scan(root: &Path) -> (Vec<(String, usize, bool)>, usize) {
     let mut files = Vec::new();
     rust_files(&root.join("tools"), &mut files);
     rust_files(&root.join("crates"), &mut files);
+    rust_files(&root.join("apps"), &mut files);
     let rel = |f: &Path| paddock_testkit::path::text(f.strip_prefix(root).unwrap());
     let mut parsed = std::collections::BTreeMap::new();
     for f in &files {
@@ -259,10 +295,10 @@ fn scan(root: &Path) -> (Vec<(String, usize, bool)>, usize) {
 }
 
 #[test]
-fn no_code_under_tools_or_crates_sets_a_time_through_file_open() {
+fn no_code_under_tools_crates_or_apps_sets_a_time_through_file_open() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let (found, read) = scan(&repo);
-    assert!(read > 500, "the scan read only {read} files: wrong root?");
+    assert!(read > 1500, "the scan read only {read} files: wrong root?");
     for (file, line, test) in &found {
         let what = if *test { "a test" } else { "production code" };
         println!(
@@ -296,12 +332,22 @@ fn each_hand_made_form_is_found_and_the_allowed_forms_are_not() {
         "fn touch(p: &Path) {\n    if let Ok(f) = std::fs::File::open(p) {\n        let _ = f.set_modified(t);\n    }\n}\n",
         "fn touch(p: &Path) -> std::io::Result<()> {\n    File::open(p)?.set_modified(t)\n}\n",
     ];
-    // The second form keeps its handle in a variable first: the documented blind spot, so only the others are found.
     assert_eq!(hand_made(product[0], false).unwrap(), [(2, false)], "product code is not found");
+    // A handle kept in a variable of the same function: `if let Ok(f)` and `let f = ..?` (line of the `set_modified`).
+    assert_eq!(
+        hand_made(product[1], false).unwrap(),
+        [(3, false)],
+        "the if-let handle is not found"
+    );
     assert_eq!(hand_made(product[2], false).unwrap(), [(2, false)], "product code is not found");
-    assert!(
-        hand_made(product[1], false).unwrap().is_empty(),
-        "the documented blind spot became visible: update the docs"
+    assert_eq!(
+        hand_made(
+            "fn touch(p: &Path) -> std::io::Result<()> {\n    let f = File::open(p)?;\n    f.set_modified(t)\n}\n",
+            false
+        )
+        .unwrap(),
+        [(3, false)],
+        "the let handle is not found"
     );
     assert_eq!(
         hand_made(
@@ -324,6 +370,9 @@ fn each_hand_made_form_is_found_and_the_allowed_forms_are_not() {
         // The shared setter, and a handle opened through `File::options` (outside this audit: writing a file's time that way works).
         "#[test]\nfn t() { paddock_testkit::file_time::set_folder_time(&p, t); }\n",
         "#[test]\nfn t() { File::options().write(true).open(&p).unwrap().set_modified(t).unwrap(); }\n",
+        // A name bound again to a writable handle is not the opened one; a handle of another function is not followed.
+        "fn touch(p: &Path) {\n    let f = File::open(p).unwrap();\n    let f = File::options().write(true).open(p).unwrap();\n    f.set_modified(t).unwrap();\n}\n",
+        "fn a(p: &Path) { let f = File::open(p).unwrap(); drop(f); }\nfn b(f: &File) { f.set_modified(t).unwrap(); }\n",
         // Another method of an opened file.
         "#[test]\nfn t() { File::open(&p).unwrap().set_len(0).unwrap(); }\n",
     ];
