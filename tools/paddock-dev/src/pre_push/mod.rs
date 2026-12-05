@@ -408,7 +408,20 @@ fn command_in(
     let stop = Arc::new(AtomicBool::new(false));
     crate::stop_signals::stop_on_signals(&stop);
     let state = state_dir(&root);
-    let pushes = if args.refs_from_stdin { parse_push(stdin) } else { Vec::new() };
+    let pushes = if args.refs_from_stdin {
+        match parse_push(stdin) {
+            Ok(p) => p,
+            Err(why) => {
+                return Ok(Report::new(
+                    json!({"gates": [], "changed": 0, "outcome": "not measured"}),
+                    format!("::error::pre-push: not measured: {why}. Next step: push again; report it if git sent this line."),
+                )
+                .with_exit(Exit::NotMeasured));
+            }
+        }
+    } else {
+        Vec::new()
+    };
     let pushed: Vec<String> = pushes.iter().map(|p| p.sha.clone()).collect();
     // Every pushed commit's base comes first: a pass record counts only when it was measured from that base or an older one.
     let bases: Vec<(String, String)> = match &args.base {
@@ -866,14 +879,17 @@ pub struct Pushed {
 }
 
 /// The refs of a push that send a commit (deletions are left out), once per commit.
-pub fn parse_push(input: &str) -> Vec<Pushed> {
+/// A non-blank line that is not git's four words is `Err` naming it (decision 268), never dropped.
+pub fn parse_push(input: &str) -> Result<Vec<Pushed>, String> {
     let mut out: Vec<Pushed> = Vec::new();
-    for l in input.lines() {
+    for l in input.lines().filter(|l| !l.trim().is_empty()) {
         let f: Vec<&str> = l.split_whitespace().collect();
-        if let [local_ref, sha, remote_ref, remote_sha] = f[..]
-            && sha.chars().any(|c| c != '0')
-            && !out.iter().any(|p| p.sha == sha)
-        {
+        let [local_ref, sha, remote_ref, remote_sha] = f[..] else {
+            return Err(format!(
+                "a line of git's pre-push input is not `<local ref> <local sha> <remote ref> <remote sha>`: {l:?}"
+            ));
+        };
+        if sha.chars().any(|c| c != '0') && !out.iter().any(|p| p.sha == sha) {
             out.push(Pushed {
                 local_ref: local_ref.into(),
                 sha: sha.into(),
@@ -882,7 +898,7 @@ pub fn parse_push(input: &str) -> Vec<Pushed> {
             });
         }
     }
-    out
+    Ok(out)
 }
 
 /// Where a push is measured from, and why (printed at the top of the run, ER-27): one definition, as git's pre-push.sample has it.

@@ -239,6 +239,22 @@ pub fn run_bounded_with_input(
     input: Vec<u8>,
     limits: Limits,
 ) -> Result<Output, RunError> {
+    run_bounded_with_input_noting(cmd, input, limits, &|_| {})
+}
+
+/// [`run_bounded_with_input`] that tells `on_start` the program's identity right after it started, as [`run_bounded_noting`] does.
+/// The limit's clock starts after `on_start` returns and the input is written after it too, so a caller may wait in it for an event
+/// of the program's own (a test waits for a helper to report) without spending the limit on that wait.
+///
+/// # Errors
+///
+/// As [`run_bounded_with_input`].
+pub fn run_bounded_with_input_noting(
+    cmd: Command,
+    input: Vec<u8>,
+    limits: Limits,
+    on_start: &dyn Fn(Option<ProcessId>),
+) -> Result<Output, RunError> {
     if input.len() > MAX_INPUT {
         return Err(RunError::Spawn(
             program_name(&cmd),
@@ -248,7 +264,7 @@ pub fn run_bounded_with_input(
             )),
         ));
     }
-    run_bounded_inner(cmd, limits, Some(input), &|_| {})
+    run_bounded_inner(cmd, limits, Some(input), on_start)
 }
 
 fn run_bounded_inner(
@@ -569,6 +585,32 @@ mod tests {
         // The run returns when the pipes closed and the status arrived; Windows still lists an ended process while any handle to it is
         // open (the run's own waiter thread drops its `Child` a moment after it reports), so "gone" is awaited on the signal Windows
         // documents, the process handle (WaitForSingleObject), with a hang guard: never read once, right after the return.
+        assert!(
+            crate::statewait::wait_exited(id, paddock_testkit::HANG_GUARD),
+            "the timed-out program is gone: {id:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_with_input_tells_its_caller_who_it_started_before_the_limit_runs() {
+        // The same hand-over as `run_bounded_noting`, for a run with input; the caller is told once, while the program runs.
+        let told = Mutex::new(Vec::new());
+        let o = run_bounded_with_input_noting(
+            child(Mode::Sleep),
+            b"x".to_vec(),
+            Limits::new(Duration::from_millis(300)),
+            &|id| {
+                told.lock()
+                    .unwrap()
+                    .push(id.map(|id| (id, id.confirmed_running())));
+            },
+        )
+        .unwrap();
+        assert_eq!(o.outcome, Outcome::TimedOut);
+        let told = told.into_inner().unwrap();
+        assert_eq!(told.len(), 1, "told once: {told:?}");
+        let (id, running) = told[0].expect("the start time of a child of this test is readable");
+        assert!(running, "the program ran when the caller was told: {id:?}");
         assert!(
             crate::statewait::wait_exited(id, paddock_testkit::HANG_GUARD),
             "the timed-out program is gone: {id:?}"
