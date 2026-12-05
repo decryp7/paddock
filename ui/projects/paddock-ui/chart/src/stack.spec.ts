@@ -121,6 +121,12 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       { x: 10.5, y: 55.5, width: 15, height: 4 },
     ]);
     expect(c.setShape, 'a bar outside a stack is left alone').not.toHaveBeenCalled();
+    // A zero value (height 0) is left out of the drawing: its border would draw a line over its neighbour.
+    const empty = { ...el(), ignore: false, markRedraw: vi.fn() };
+    const one: StackGapChart = { getModel: () => ({ eachSeries: (cb) => cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : true), getData: () => ({ count: () => 1, getItemLayout: () => ({ x: 1, y: 50, width: 4, height: 0 }), getItemGraphicEl: () => empty }) }, 0) }) };
+    expect(snapStackBars(one, 1)).toBe(1);
+    expect(empty.ignore).toBe(true);
+    expect(snapStackBars(one, 1)).toBe(0);
     expect(snapStackBars(chart, 1), 'settled').toBe(0);
   });
 
