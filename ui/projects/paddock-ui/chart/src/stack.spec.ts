@@ -96,14 +96,14 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect(stackLayoutPatch(laid([{ border: 0, xs: [100, 105, 110], w: 4, hs: [40, 30, 20], barWidth: 4 }]), 2)).toEqual({ series: [{ itemStyle: { borderWidth: 1 } }] });
   });
 
-  it('stackLayoutPatch draws a short segment and a zero at their true height without the border, square, and restores them (rule NEW-stack-top-true)', () => {
+  it('stackLayoutPatch draws a short segment and a zero at their true height without the gap, keeps an own edge, and restores them (rule NEW-stack-top-true)', () => {
     const xs = [100, 110, 120, 130];
     const data = [40, { value: 2, itemStyle: { borderRadius: [4, 4, 0, 0] } }, 0, null];
     const p = stackLayoutPatch(laid([{ xs, w: 8, hs: [40, 2.4, 0, Number.NaN], barWidth: 8, data }]), 1)!;
     expect(stackMinSegmentPx(1, 1)).toBe(5);
     expect((p.series[0] as { data: unknown[] }).data).toEqual([
       40,
-      { value: 2, pdItemStyle: { borderRadius: [4, 4, 0, 0] }, itemStyle: { borderRadius: 0, borderWidth: 0 } },
+      { value: 2, pdItemStyle: { borderRadius: [4, 4, 0, 0] }, itemStyle: { borderRadius: [4, 4, 0, 0], borderWidth: 0 } },
       { value: 0, pdItemStyle: {}, itemStyle: { borderWidth: 0 } },
       null,
     ]);
@@ -112,6 +112,9 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect(stackLayoutPatch(laid([{ xs, w: 8, hs: [40, 2.4, 0, Number.NaN], barWidth: 8, data: patched }]), 1)).toBeNull();
     const grown = stackLayoutPatch(laid([{ xs, w: 8, hs: [40, 20, 0, Number.NaN], barWidth: 8, data: patched }]), 1)!;
     expect((grown.series[0] as { data: unknown[] }).data[1]).toEqual({ value: 2, itemStyle: { borderRadius: [4, 4, 0, 0] } });
+    // A series with its own 2 px edge (Unknown's hollow outline): a 3 px segment keeps a 1 px edge, a zero none.
+    const edged = stackLayoutPatch(laid([{ gap: false, border: 2, xs: [100, 110], w: 8, hs: [3, 0], barWidth: 8, data: [3, 0] }]), 1)!;
+    expect((edged.series[0] as { data: unknown[] }).data).toEqual([{ value: 3, pdItemStyle: {}, itemStyle: { borderWidth: 1 } }, { value: 0, pdItemStyle: {}, itemStyle: { borderWidth: 0 } }]);
   });
 
   it('stackLayoutPatch keeps an all-small stack at its true height: the patch never moves a bar, it only changes styles', () => {
