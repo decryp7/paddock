@@ -31,6 +31,8 @@ export {
   PATTERN_BAR_PX,
   PATTERN_EDGE_PX,
   maxBucketsForWidth,
+  crispStacks,
+  type CrispElement,
   plotArea,
   stackMinSegmentPx,
   withPatternEdge,

@@ -724,7 +724,8 @@ Status: in force.
 
 NEW-stack-top-true. **A stack's drawn top is never more than 1 device pixel from its value** (user decision 276, 2026-12-05, in chat;
 rule NEW-drawn-check-uses-layout). ECharts draws every segment at its true height; pd-chart only sets ECharts options after the
-layout (`stackLayoutPatch` in `@decryp7/paddock-ui/chart`, user decision 278: a whole-pixel `barWidth`, the gap where it fits, and a
+layout (`stackLayoutPatch` in `@decryp7/paddock-ui/chart`, user decision 278, and `crispStacks`, decision 279, which moves each
+horizontal edge at most half a device pixel onto the grid: a whole-pixel `barWidth`, the gap where it fits, and a
 segment below the stack minimum, 3 device pixels of fill inside its border at its top and bottom, drawn without that border and read
 from the tooltip, as Grafana and Kibana draw small values). No mechanism makes a small value visible by drawing it larger. The drawn
 check asserts |drawn top − value top| ≤ 1 device pixel for every stack, the value's top taken from the stack's sum through the axis

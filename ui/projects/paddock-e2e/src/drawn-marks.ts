@@ -21,7 +21,7 @@ import type { Locator, Page } from '@playwright/test';
  *   (pd-chart's `stackLayoutPatch`), so its joins are judged by colour in every vision instead.
  * - **Every segment, every width, every top** (rule NEW-check-tests-promises, decision 277): each segment's own mark (fill or edge) at
  *   3:1 against the gap, each bar laid out at least `MIN_BAR_PX` wide, and each stack's drawn top within a device pixel of the stack's
- *   sum through the axis (`convertToPixel`). Every skip carries its approval or is marked pending.
+ *   sum through the axis (`convertToPixel`). Every skip carries the user decision that approved it (269, 276, 280).
  */
 
 export interface Pixels {
@@ -267,7 +267,7 @@ function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; 
 }
 
 /** The share of a top edge's columns allowed under the mark contrast: a marker or label crossing a few columns, never a pattern. */
-// Exemption pending the user's approval (rule NEW-check-tests-promises; asked in the round-6 report, 2026-12-05): a top edge passes with up to 20% of its columns under 3:1 (a marker or label crossing it).
+// Exemption approved by the user (user decision 280, 2026-12-06; rule NEW-check-tests-promises): a top edge passes with up to 20% of its columns under 3:1 (a marker or label crossing it).
 export const EDGE_PERCENTILE = 0.2;
 
 const percentile = (xs: number[], q: number): number => [...xs].sort((a, b) => a - b)[Math.floor(xs.length * q)] ?? 0;
@@ -288,7 +288,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     return [Number(px.data[i]), Number(px.data[i + 1]), Number(px.data[i + 2])];
   };
   // A column under a line drawn over the bars belongs to that line (and its halo), not to the bar.
-  // Exemption pending the user's approval (rule NEW-check-tests-promises; asked in the round-6 report, 2026-12-05): columns under a vertical markLine (Debrief's lifecycle markers) are left out.
+  // Exemption approved by the user (user decision 280, 2026-12-06; rule NEW-check-tests-promises): columns under a vertical markLine (Debrief's lifecycle markers) are left out.
   const overlaid = (x: number) => (layout.overlays ?? []).some((o) => Math.abs((x + 0.5) / dpr - o.x) <= o.half + 0.5 / dpr);
   const row = (y: number, x0: number, x1: number, all = false): Rgb[] => {
     const out: Rgb[] = [];
@@ -379,7 +379,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     // short went unjudged, and its control stayed green: Pitwall's tokens per app, review of decision 276).
     if (top.width * dpr >= 1 && top.height * dpr >= 1) {
       // Rounded top corners are left out: their columns curve away from the top row. A bar narrower than its corners keeps its middle.
-      // Exemption pending the user's approval (rule NEW-check-tests-promises; asked in the round-6 report, 2026-12-05): the columns of rounded top corners are left out.
+      // Exemption approved by the user (user decision 280, 2026-12-06; rule NEW-check-tests-promises): the columns of rounded top corners are left out.
       const cut = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       let [c0, c1] = [Math.ceil(g.x0 + cut), Math.floor(g.x1 - cut)];
       if (c1 < c0) c0 = c1 = Math.floor((top.x + top.width / 2) * dpr);
@@ -396,7 +396,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
         cols.push(best);
       }
       const m = percentile(cols, EDGE_PERCENTILE);
-      // A bar wholly under an overlaid line shows no top of its own: listed with the slivers, counted, not judged.
+      // A bar wholly under a vertical marker line shows no top of its own: listed, counted, not judged (user decision 280).
       if (cols.length === 0) slivers.push(`${layout.name}: ${label(top)} (under a line drawn over it)`);
       else if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
     }
@@ -440,7 +440,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       // What touches at the join: the lower segment's first row and the upper one's last, inside a gap border (an edge is part of it).
       const rowLo = Math.min(Math.ceil((join + lo.border) * dpr), gl.last);
       const rowUp = Math.max(Math.floor((joinTop - up.border) * dpr) - 1, Math.floor(up.y * dpr));
-      if (row(rowLo, x0, x1).length === 0) continue; // the join lies wholly under an overlaid line
+      if (row(rowLo, x0, x1).length === 0) continue; // the join lies wholly under a vertical marker line (user decision 280)
       const fillLo = mid(row(rowLo, x0, x1));
       const fillUp = mid(row(rowUp, x0, x1));
       // Exemption approved by the user (decision 269, 2026-12-05): a stack too thin for the gap is judged by its colours instead.
@@ -502,7 +502,7 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
       const data = s.getData();
       const base = s.getBaseAxis?.();
       if (base && base.dim !== 'x') {
-        // Exemption pending the user's approval (rule NEW-check-tests-promises; asked in the round-6 report, 2026-12-05): horizontal bar series are named, not measured.
+        // Exemption approved by the user (user decision 280, 2026-12-06; rule NEW-check-tests-promises): horizontal bar series are named, not measured.
         horizontal += 1;
         return;
       }
@@ -530,8 +530,13 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         const sum = Number(sumDim ? data.get(sumDim, k) : v);
         const xv = data.get(data.mapDimension('x'), k);
         const valueY = Number(inst.convertToPixel({ seriesIndex: i }, [xv, sum])?.[1]);
-        // The rectangle drawn is ECharts' layout (pd-chart moves no bar since decision 278; a border is drawn inside it).
-        const drawn = l;
+        // The rectangle drawn: x and width from ECharts' layout; its top and bottom from the drawn element, which pd-chart puts on whole
+        // device pixels (crispStacks, user decision 279). ECharts draws the shape inside the layout by min(border, |width|, |height|) / 2.
+        const sh = el?.shape;
+        const inset = Math.min(drawnBorder, Math.abs(l.width), Math.abs(l.height)) / 2;
+        const drawn = sh && [sh.y, sh.height].every(Number.isFinite)
+          ? { x: l.x, width: l.width, y: Math.min(sh.y, sh.y + sh.height) - inset, height: Math.abs(sh.height) + 2 * inset }
+          : l;
         const [y, height] = drawn.height < 0 ? [drawn.y + drawn.height, -drawn.height] : [drawn.y, drawn.height];
         const [x0, w0] = drawn.width < 0 ? [drawn.x + drawn.width, -drawn.width] : [drawn.x, drawn.width];
         const [x, right] = area ? [Math.max(x0, area.x), Math.min(x0 + w0, area.x + area.width)] : [x0, x0 + w0];
