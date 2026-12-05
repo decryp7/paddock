@@ -677,6 +677,28 @@ cannot be read is `not measured` too; a failed test stays failed. C188 (report-o
 *Why:* the store-worker test fell to its early return under nextest after the Debrief test setup (feat/dev-debrief-test-setup) and nobody noticed; only its run time, 0.03 s instead of 1.4 s, gave it away.
 Status: in force for the rows named; CI's own nextest steps do not read the file yet (docs/lessons.md, "A test that could not measure").
 
+## Waiting (user decision 260, 2026-12-04)
+110. **At most one `./dev wait` runs in a worktree at a time** (user decision 260, 2026-12-04; ER-32, ER-51, rule 53). A running wait holds
+a kernel lock keyed by the worktree root, for the whole wait, freed by the kernel on any exit (`--max`, a signal, a crash); a second `./dev wait` from the same
+worktree is refused at once with one `::error::` line naming the running waiter (pid, start time, target, `--max`, time left) and the next step: let it finish,
+or stop it through the task that started it. A wait in another worktree is unaffected; a holder that is gone is taken over. An agent that needs two events waits on
+one at a time, or on one signal that covers both. *Why:* three agents ran several `./dev wait` processes at once on one worktree on 2026-12-04, which ER-32 forbids; the
+existing guard was per target, so waits on different targets stacked ([lessons.md](lessons.md#stacked-dev-wait-processes-on-one-worktree-the-guard-was-per-target-2026-12-04-er-32-decision-260)).
+Status: in force.
+
+## A reader reports a line it cannot read (user decision 268, 2026-12-04)
+111. **A reader of a log, tool output or CI text that cannot parse a line it is looking for reports `not measured`
+with that line, and never skips it, falls back to an older line or counts it as absent** (user decision 268, 2026-12-04, in chat; ER-33, ER-21, ER-42).
+(1) A line that names what the reader looks for (its prefix, its key, its `{` of a JSON line) but does not parse is a finding of the read: the
+reader returns `not measured` or its typed equivalent (`Err`, `Verdict::Broken`, `Exit::NotMeasured`), naming the line, in one place. (2) "The
+latest of something" is the last line that names it; if that line cannot be read, the answer is not measured, never the line before it. (3) A
+reader that collects only the lines that match free-form output may skip the others, and says why in a `// skip-ok: <why>` comment at the site;
+skipping is allowed only when no skipped line can change a verdict, a status, a count or "the latest". (4) A new reader lands with a test that
+feeds it one unreadable line beside a readable one and expects `not measured`, which fails when the skip is put back. *Why:* a skipped line
+looks like a pass. `ci triage` read a skipped job as a pass (docs/lessons.md, 2026-11-25), and `wait_status` skipped a line with a second
+` waiting ` and showed an old load-gate line (fix/gate-shows-live-queue-reason); the sweep that followed found the same shape in eight readers
+(docs/lessons.md, "A reader skipped the line it could not read"). Status: in force.
+
 ## Drawn checks (user decision 269, 2026-12-05)
 NEW-drawn-check-uses-layout. **A drawn check takes geometry from the chart's layout, never by guessing from pixels; every threshold change lands
 with a fixture just inside the old blind spot that must stay red** (user decision 269, 2026-12-05, in chat; ER-33, rule 108). The check reads where

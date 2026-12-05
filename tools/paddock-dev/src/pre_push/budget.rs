@@ -39,16 +39,19 @@ pub enum Slot {
 }
 
 /// `throttle`'s `<agent> timing queued 12.3 s, ran 45.6 s` line, the last one in `log`.
-pub fn parse_throttle_timing(log: &str) -> Option<Timing> {
-    log.lines().rev().find_map(|l| {
-        let rest = l.split(" timing queued ").nth(1)?;
+/// `None` when there is no such line; `Err` naming the line when the last one cannot be read (never an older line instead).
+pub fn parse_throttle_timing(log: &str) -> Option<Result<Timing, String>> {
+    let line = log.lines().rev().find(|l| l.contains(" timing queued "))?;
+    let read = || {
+        let rest = line.split(" timing queued ").nth(1)?;
         let (q, rest) = rest.split_once(" s, ran ")?;
         let (r, _) = rest.split_once(" s")?;
         Some(Timing {
             queued: q.trim().parse().ok()?,
             ran: r.trim().parse().ok()?,
         })
-    })
+    };
+    Some(read().ok_or_else(|| format!("throttle's timing line is not `queued Q s, ran R s`: {:?}", line.trim())))
 }
 
 /// Whether a push to `remote_ref` is a landing: a `train/*` branch, `main`, or a release tag (`<app>-vX.Y.Z` or `vX.Y.Z`).
@@ -148,9 +151,20 @@ mod tests {
     #[test]
     fn heavys_timing_line_is_read_and_the_last_one_wins() {
         let log = "throttle: X timing queued 1.0 s, ran 2.0 s\nnoise\nthrottle: pre-push timing queued 12.3 s, ran 45.6 s\n";
-        assert_eq!(parse_throttle_timing(log), Some(Timing { queued: 12.3, ran: 45.6 }));
+        assert_eq!(parse_throttle_timing(log), Some(Ok(Timing { queued: 12.3, ran: 45.6 })));
         assert_eq!(parse_throttle_timing("throttle: nothing here\n"), None);
-        assert_eq!(parse_throttle_timing("a timing queued x s, ran 1.0 s"), None);
+    }
+
+    /// Decision 268 (ER-33): the last timing line is the one that counts; one that cannot be read is not measured and names the line,
+    /// never an older line used in its place.
+    #[test]
+    fn a_last_timing_line_that_cannot_be_read_is_not_measured_and_never_an_older_line() {
+        let log = "throttle: X timing queued 1.0 s, ran 2.0 s\nthrottle: pre-push timing queued x s, ran 3.0 s\n";
+        let Some(Err(why)) = parse_throttle_timing(log) else {
+            panic!("an older line was used")
+        };
+        assert!(why.contains("timing queued x s, ran 3.0 s"), "{why}");
+        assert!(matches!(parse_throttle_timing("a timing queued x s, ran 1.0 s"), Some(Err(_))));
     }
 
     #[test]
