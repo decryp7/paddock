@@ -215,9 +215,8 @@ export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boole
       stack: 'jobs',
       barMaxWidth: 24,
       itemStyle: styles[s.key],
-      // An outcome other than success is never under 4 px: 3 px of fill inside its gap border, so one failed or cancelled job among
-      // hundreds still shows with its cue (decision 269; at 1.7 px a cancelled segment kept no fill inside the gap).
-      ...(s.key === 'success' ? {} : { barMinHeight: 4 }),
+      // A small outcome is drawn at the stack minimum by pd-chart (stackSegmentRects), so one failed or cancelled job among hundreds
+      // still shows with its cue; barMinHeight overlapped the segment above it in a stack.
       emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
       data: days.map((d, di) => ({ value: outcomeCount(d[s.key]), itemStyle: { borderRadius: stackCorners(tops, si, di) } })),
     })),

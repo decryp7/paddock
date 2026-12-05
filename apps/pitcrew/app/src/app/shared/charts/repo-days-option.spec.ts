@@ -1,5 +1,6 @@
 import type { ChartTokens } from '../../core/theme.service';
-import { repoDaysOption } from './repo-days-option';
+import { MIN_BAR_PX } from '@decryp7/paddock-ui/chart';
+import { groupDaysToFit, repoDaysOption, SPARK_MIN_PX } from './repo-days-option';
 
 describe('repoDaysOption', () => {
   it('stacks succeeded under failed jobs per day without axes', () => {
@@ -25,11 +26,16 @@ describe('repoDaysOption', () => {
     expect(o.xAxis.show).toBe(false);
   });
 
-  it('draws a failure at least 4 px tall (3 px of fill inside its gap), so its hatch shows on a short sparkline', () => {
+  it('groups the days so every bar is at least 4 px wide on the narrowest sparkline (user decision 272)', () => {
+    const days = (n: number) => Array.from({ length: n }, (_, i) => ({ start: i, success: 1, failure: i % 2 }));
+    expect([7, 14, 30, 90].map((n) => groupDaysToFit(days(n)).length)).toEqual([7, 14, 15, 18]);
+    for (const n of [7, 14, 30, 90]) expect((SPARK_MIN_PX / groupDaysToFit(days(n)).length) * 0.75).toBeGreaterThanOrEqual(MIN_BAR_PX);
+    // Sums kept, the newest group whole and last, each group named by its first day.
+    const g = groupDaysToFit(days(30));
+    expect([g.reduce((a, d) => a + d.success, 0), g.reduce((a, d) => a + d.failure, 0)]).toEqual([30, 15]);
+    expect(g.at(-1)).toEqual({ start: 28, success: 2, failure: 1 });
     const t = { muted: '#888', neutralBar: '#868f9d', neutralBarAlt: '#5a6270', surface: '#fff', danger: '#a00', series: [] as string[] } as unknown as ChartTokens;
-    const o = repoDaysOption([{ start: 1, success: 400, failure: 1 }], t) as { series: { barMinHeight?: number }[] };
-    expect(o.series[1]!.barMinHeight).toBe(4);
-    expect(o.series[0]!.barMinHeight).toBeUndefined();
+    expect(((repoDaysOption(days(30), t) as { xAxis: { data: unknown[] } }).xAxis.data).length).toBe(15);
   });
 
   it('rounds only the top of each day\'s stack, as the jobs chart does', () => {

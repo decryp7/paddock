@@ -69,16 +69,13 @@ describe('sumJobDays', () => {
 describe('the stack gap (user decisions 267 and 269)', () => {
   it('the jobs chart draws a 1 px border in the card colour on every plain segment, ECharts\' own, with no custom series', () => {
     const o = jobsPerDayOption([day(0, { success: 2, failure: 1, cancelled: 1, unknown: 1 })], t, false) as Opt;
-    // Failed and Outcome unknown keep their own edges (the hatch's silhouette, the hollow outline); the others carry the gap.
-    const own: Record<string, string> = { Failed: t.danger, 'Outcome unknown': t.neutralBar };
+    // Patterned Failed and Cancelled are edged in their own colour (rule NEW-pattern-has-edge), Outcome unknown keeps its outline; the
+    // others carry the gap.
+    const own: Record<string, string> = { Failed: t.danger, Cancelled: t.neutralBarAlt, 'Outcome unknown': t.neutralBar };
     for (const s of o['series'].filter((x: Opt) => x.type === 'bar')) expect(s.itemStyle.borderColor, s.name).toBe(own[s.name] ?? t.surface);
     expect(o['series'].some((s: Opt) => s.type === 'custom')).toBe(false);
   });
 
-  it('a failed, cancelled or unknown segment is never thinner than 4 px, so 3 px of fill shows inside its gap (decision 269)', () => {
-    const o = jobsPerDayOption([day(0, { success: 200, failure: 1, cancelled: 1, unknown: 1 })], t, false) as Opt;
-    expect(o['series'].map((s: Opt) => [s.name, s.barMinHeight])).toEqual([['Succeeded', undefined], ['Failed', 4], ['Cancelled', 4], ['Outcome unknown', 4]]);
-  });
 });
 
 describe('jobsPerDayOption', () => {

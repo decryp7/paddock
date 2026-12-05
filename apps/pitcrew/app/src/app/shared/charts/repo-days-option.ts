@@ -1,21 +1,45 @@
-import { outcomeCount, outcomeItemStyle, stackCorners, stackTops, withStackGap } from '@decryp7/paddock-ui/chart';
+import { maxBucketsForWidth, outcomeCount, outcomeItemStyle, stackCorners, stackTops, withStackGap } from '@decryp7/paddock-ui/chart';
 import { outcomeColors } from './chart-options';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { RepoDay } from '../../core/api.types';
 import type { ChartTokens } from '../../core/theme.service';
 
 
-/** Small stacked bars of jobs per day, neutral with failures hatched in the danger colour only: a sparkline-sized chart without axes or tooltips. */
-export function repoDaysOption(days: readonly RepoDay[], t: ChartTokens): EChartsCoreOption {
+/** The narrowest the sparkline cell is drawn (`.spark`'s min-width in insights-page.scss): the bars are chosen to fit it. */
+export const SPARK_MIN_PX = 120;
+/** The share of its slot a sparkline bar takes (its `barCategoryGap` of 25%). */
+const SPARK_BAR_SHARE = 0.75;
+
+/**
+ * The days grouped so every bar is at least 4 px wide at `plotPx` (user decision 272, `maxBucketsForWidth`): consecutive days are summed,
+ * newest group last, each group starting on its first day. 7 and 14 days keep a bar a day; 30 days draw 2 days a bar. Pure.
+ */
+export function groupDaysToFit(days: readonly RepoDay[], plotPx = SPARK_MIN_PX): RepoDay[] {
+  const per = Math.max(1, Math.ceil(days.length / maxBucketsForWidth(plotPx, SPARK_BAR_SHARE)));
+  if (per === 1) return [...days];
+  const out: RepoDay[] = [];
+  // Groups end at the newest day, so the latest bar is always whole.
+  for (let end = days.length; end > 0; end -= per) {
+    const group = days.slice(Math.max(0, end - per), end);
+    out.unshift({ start: group[0]!.start, success: group.reduce((a, d) => a + d.success, 0), failure: group.reduce((a, d) => a + d.failure, 0) });
+  }
+  return out;
+}
+
+/**
+ * Small stacked bars of jobs per day (or per group of days, so a bar is never under 4 px), neutral with failures hatched in the danger
+ * colour only: a sparkline-sized chart without axes or tooltips.
+ */
+export function repoDaysOption(all: readonly RepoDay[], t: ChartTokens, plotPx = SPARK_MIN_PX): EChartsCoreOption {
+  const days = groupDaysToFit(all, plotPx);
   // Only the top of each day's stack is rounded (stackCorners, the family rule, as in the jobs chart).
   const tops = stackTops([days.map((d) => d.success), days.map((d) => d.failure)]);
-  const bars = (key: 'success' | 'failure', s: number, itemStyle: object, extra: object = {}) => ({
+  const bars = (key: 'success' | 'failure', s: number, itemStyle: object) => ({
     type: 'bar',
     stack: 'jobs',
     silent: true,
     barCategoryGap: '25%',
     itemStyle,
-    ...extra,
     data: days.map((d, k) => (tops[k] === s ? { value: outcomeCount(d[key]), itemStyle: { borderRadius: stackCorners(tops, s, k) } } : outcomeCount(d[key]))),
   });
   return {
@@ -24,7 +48,7 @@ export function repoDaysOption(days: readonly RepoDay[], t: ChartTokens): EChart
     xAxis: { type: 'category', show: false, data: days.map((d) => d.start) },
     yAxis: { type: 'value', show: false },
     tooltip: { show: false },
-    // A failure is at least 4 px tall, 3 px of fill inside its gap border: under that its hatch drew 1 to 2 px tips with holes.
-    series: withStackGap([bars('success', 0, outcomeItemStyle('succeeded', outcomeColors(t))), bars('failure', 1, outcomeItemStyle('failed', outcomeColors(t)), { barMinHeight: 4 })], t.surface),
+    // pd-chart draws a small failure at the stack minimum (3 device pixels of fill inside its edge), so its hatch shows.
+    series: withStackGap([bars('success', 0, outcomeItemStyle('succeeded', outcomeColors(t))), bars('failure', 1, outcomeItemStyle('failed', outcomeColors(t)))], t.surface),
   };
 }
