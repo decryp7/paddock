@@ -2834,6 +2834,47 @@ mod sync_static {
         assert!(log.contains(&format!("--overlap-since {fork}")), "{fork}: {log}");
     }
 
+    /// A register with one eager prerequisite whose setup leaves nothing (`./dev --version`), so what is observed is that sync-member made
+    /// the tree ready before its rows and never ran them on a tree that is not (ADR NEW-worktree-ready, WP-2).
+    const DEMO_REGISTER: &str = "version = 1\n[[prerequisite]]\nid = \"demo\"\nwhat = \"d\"\nscope = \"worktree\"\nwhen = \"eager\"\ncost = \"fast\"\nprovides = [\"made.txt\"]\ncheck = \"files\"\nsetup = \"./dev --version\"\nlock = \"none\"\nowner = \"test\"\n";
+
+    #[test]
+    fn the_tree_is_made_ready_before_the_rows_and_a_tree_that_is_not_ready_runs_none() {
+        let r = merged();
+        r.write("docs/prerequisites.toml", DEMO_REGISTER);
+        let (code, text, log) = run(&r, GREEN, "0", &[]);
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains("ready: demo FAILED") && text.contains("static rows not run"),
+            "{text}"
+        );
+        assert!(log.is_empty(), "the rows never ran on a tree that is not ready: {log}");
+        // Positive control (ER-33): with what the prerequisite provides in place the same run is current and the rows run.
+        r.write("made.txt", "x\n");
+        let (code, text, log) = run(&r, GREEN, "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("ready: demo current") && text.contains("static rows: passed"),
+            "{text}"
+        );
+        assert!(log.contains("--only"), "the rows ran after it: {log}");
+    }
+
+    #[test]
+    fn no_register_means_no_readiness_step_and_no_static_skips_it() {
+        let r = merged();
+        let (code, text, _) = run(&r, GREEN, "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(!text.contains("ready:"), "{text}");
+        r.write("docs/prerequisites.toml", DEMO_REGISTER);
+        let (code, text, log) = run(&r, "[]", "0", &["--no-static", "fixture: the readiness step is under test"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            !text.contains("ready:") && log.is_empty(),
+            "--no-static runs neither the step nor the rows: {text}"
+        );
+    }
+
     #[test]
     fn a_failing_row_ends_non_zero_with_one_error_and_the_next_step() {
         let r = merged();

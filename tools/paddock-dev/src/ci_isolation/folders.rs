@@ -202,25 +202,8 @@ mod tests {
 
     fn aged(path: &Path, days: u64) {
         let t = SystemTime::now() - Duration::from_secs(days * 86_400 + 60);
-        open_folder(path).set_modified(t).unwrap();
-    }
-
-    /// A handle that may set the folder's modification time: Windows opens a folder only with `FILE_FLAG_BACKUP_SEMANTICS`, and
-    /// `File::open` without it is "Access is denied" (run 7904).
-    fn open_folder(path: &Path) -> std::fs::File {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
-                .open(path)
-                .unwrap()
-        }
-        #[cfg(not(windows))]
-        {
-            std::fs::File::open(path).unwrap()
-        }
+        // The shared setter: `File::open` of a folder is "Access is denied" on Windows (run 7904).
+        paddock_testkit::file_time::set_folder_time(path, t);
     }
 
     /// `p` below `home` as text with `/` between the parts, whatever the platform joined it with.

@@ -311,7 +311,7 @@ fn nothing_is_written_outside_the_worktree_and_the_build_folder() {
 #[test]
 fn the_config_keeps_awkward_paths_intact() {
     let t = Path::new("a b/\"q\"/t");
-    let text = render_config(t, Path::new("l\\x"), Path::new("p"));
+    let text = render_config(t, Path::new("l\\x"), Some(Path::new("p")));
     let table: toml::Table = text.parse().unwrap();
     assert_eq!(table["build"]["target-dir"].as_str().unwrap(), "a b/\"q\"/t");
     assert_eq!(table["env"]["DUCKDB_LIB_DIR"].as_str().unwrap(), "l/x");

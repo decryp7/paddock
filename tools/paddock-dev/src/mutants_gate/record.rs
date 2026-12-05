@@ -49,20 +49,18 @@ pub struct ShardResult {
 /// The result line of `shard` in a job's log: the last one with [`RESULT_PREFIX`] (a log line may start with the runner's timestamp).
 /// `None` when the log has none for that shard; `Err` when the line is there but is not the JSON [`result_line`] writes (ER-42).
 pub fn parse_result(log: &str, shard: &str) -> Option<Result<ShardResult, String>> {
-    let text = log
+    let named = format!("\"shard\":\"{shard}\"");
+    // The last line that is this shard's: JSON with its shard, or one that names it and is not JSON (an error, not an older line).
+    let last = log
         .lines()
         .filter_map(|l| l.find(RESULT_PREFIX).map(|i| &l[i + RESULT_PREFIX.len()..]))
-        .filter_map(|rest| serde_json::from_str::<Value>(rest.trim()).ok().map(|v| (rest, v)))
-        .rfind(|(_, v)| v["shard"].as_str() == Some(shard));
-    let (_, v) = match text {
-        Some(t) => t,
-        None => {
-            // A line that names the prefix but does not parse is an error, not "no line".
-            return log
-                .lines()
-                .any(|l| l.contains(RESULT_PREFIX) && l.contains(&format!("\"shard\":\"{shard}\"")))
-                .then(|| Err(format!("the result line of shard {shard} is not JSON")));
-        }
+        .rev()
+        .find_map(|rest| match serde_json::from_str::<Value>(rest.trim()) {
+            Ok(v) => (v["shard"].as_str() == Some(shard)).then_some(Some(v)),
+            Err(_) => rest.contains(&named).then_some(None),
+        })?;
+    let Some(v) = last else {
+        return Some(Err(format!("the result line of shard {shard} is not JSON")));
     };
     let n = |k: &str| {
         v[k].as_u64()
@@ -326,6 +324,19 @@ mod tests {
         assert_eq!((r.tested, r.caught, r.missed, r.over_cap, r.secs), (4, 3, 1, 0, 240));
         assert!(parse_result(&log, "3/5").is_none(), "another shard's line is not this one's");
         assert!(parse_result("mutants shard result: {\"shard\":\"2/5\"", "2/5").unwrap().is_err());
+    }
+
+    /// Decision 268 (ER-33): a later result line of the shard that cannot be read is the shard's answer: an error, never the older line.
+    #[test]
+    fn a_later_result_line_of_the_shard_that_cannot_be_read_is_an_error_never_the_older_one() {
+        let good = result_line("2/5", &summary(4, 1, 0, &[]), 240);
+        let log = format!("{good}\nmutants shard result: {{\"shard\":\"2/5\",\"tested\":\n");
+        assert!(parse_result(&log, "2/5").unwrap().is_err(), "the older line was used");
+        let other = format!("{good}\nmutants shard result: {{\"shard\":\"3/5\",\"tested\":\n");
+        assert!(
+            parse_result(&other, "2/5").unwrap().is_ok(),
+            "another shard's broken line is not this shard's"
+        );
     }
 
     /// The silent losses of runs 9393 and 9400: a shard that yielded, one cancelled before it started, one that refused its slice for the

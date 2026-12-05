@@ -85,6 +85,16 @@ fn cargo_deny_that_counts_errors_but_prints_none_is_not_measured() {
     assert!(matches!(parse_deny("s", text), Measure::NotMeasured(_)));
 }
 
+/// Decision 268 (ER-33): a JSON line cargo deny printed that cannot be read may be an advisory; the run is not measured and names it.
+#[test]
+fn a_cargo_deny_line_that_cannot_be_read_is_not_measured_and_named() {
+    let text = deny_json(Some("RUSTSEC-2020-0071")).replacen(r#""type":"diagnostic"}"#, r#""type":"diagnostic""#, 1);
+    let Measure::NotMeasured(why) = parse_deny("s", &text) else {
+        panic!("an unreadable advisory line was skipped")
+    };
+    assert!(why.contains("RUSTSEC-2020-0071"), "{why}");
+}
+
 #[test]
 fn a_warning_severity_advisory_is_not_a_finding() {
     let text = deny_json(Some("RUSTSEC-2020-0071"))

@@ -73,6 +73,7 @@ modules = [
     "locks",
     "locks_guard",
     "places",
+    "prerequisites",
     "release_isolation",
     "safe_remove",
     "slots",
@@ -105,6 +106,7 @@ modules = [
     "run_scope",
     "subject",
     "test_features",
+    "text_audits",
 ]
 
 [[layer]]
