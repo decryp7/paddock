@@ -11,12 +11,19 @@ import {
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { createEchartsTheme, readPaddockTokens, registerPaddockTheme, type PaddockChartTokens } from '@decryp7/paddock-ui';
 import { PdStatusGlyph } from '@decryp7/paddock-ui/icons';
 import { chartOption, chartSummary, donutNarrowHeight, optionHasData, type PdChartSpec } from './options';
-import { snapStackBars, stackGapPatch, type StackGapChart } from './stack';
+import { plotArea, stackLayoutPatch, type StackLayoutChart } from './stack';
+
+/** Whether an option has a stacked bar series (pd-chart lays those out with options after the draw, stackLayoutPatch). */
+function hasStackedBars(option: Record<string, unknown>): boolean {
+  const series = option['series'];
+  return Array.isArray(series) && series.some((s) => !!s && typeof s === 'object' && (s as { type?: unknown }).type === 'bar' && !!(s as { stack?: unknown }).stack);
+}
 
 /** The part of an ECharts instance `pd-chart` calls (`FakeChart` of the test kit has the same shape). */
 export interface PdChartInstance {
@@ -217,11 +224,13 @@ export class PdChart {
   /** The box is narrower than 400 px: a donut puts its list under the ring. */
   private readonly narrow = signal(false);
   private readonly boxWidth = signal(320);
+  private readonly plot = signal<number | undefined>(undefined);
   /**
-   * The chart's measured width in CSS pixels (its host box, followed on resize): an app chooses its time buckets from it
-   * (`maxBucketsForWidth`, user decision 272) instead of a fixed count.
+   * The width of the chart's plot in CSS pixels, from ECharts' grid (`coordinateSystem.getArea()`, after each draw and resize), or
+   * undefined until it is laid out: an app chooses its time buckets from it (`maxBucketsForWidth`, user decision 272), never from the
+   * host's width less constants.
    */
-  readonly width = this.boxWidth.asReadonly();
+  readonly plotWidth = this.plot.asReadonly();
   private static readonly TITLE_PX = 30;
   /** The host's height: the asked one, or more for a narrow donut (ring on top, list under it, all inside the card). */
   protected readonly hostHeight = computed(() => {
@@ -263,9 +272,14 @@ export class PdChart {
           if (drawn) instance.setOption(drawn, { notMerge: true, lazyUpdate: true });
           instance.setTheme(createEchartsTheme(tokens));
           this.themed = tokens;
+          this.layOut(instance);
         } else if (drawn) {
           const replace = this.replaceKey() !== this.lastKey;
-          instance.setOption(drawn, this.merge() && !replace ? { notMerge: false, replaceMerge: ['series'], lazyUpdate: true } : { notMerge: true });
+          // A chart with stacked bars is laid out at once (no lazyUpdate): their whole-pixel widths and borders are read from this
+          // layout (stackLayoutPatch). Others keep the lazy merge of live updates.
+          const lazy = !hasStackedBars(drawn);
+          instance.setOption(drawn, this.merge() && !replace ? { notMerge: false, replaceMerge: ['series'], ...(lazy ? { lazyUpdate: true } : {}) } : { notMerge: true });
+          this.layOut(instance);
         }
         this.lastKey = this.replaceKey();
         if (drawn) this.chartDrawn.emit();
@@ -274,7 +288,10 @@ export class PdChart {
         this.failed.set(true);
       }
       // A chart that was hidden (loading, error) has no size to follow: measure it when it is shown again.
-      if (ready && this.hidden) instance.resize();
+      if (ready && this.hidden) {
+        instance.resize();
+        this.layOut(instance);
+      }
       this.hidden = !ready;
     });
     this.destroyRef.onDestroy(() => {
@@ -322,18 +339,6 @@ export class PdChart {
     const instance = lib.init(this.surface().nativeElement, theme);
     instance.on('click', (e) => this.chartClick.emit(e));
     instance.on('datazoom', () => this.chartZoom.emit());
-    // The stack gap fits the drawn bars (withStackGap): a stack too dense for a border drops it, one wide enough gets it back.
-    // ECharts refuses setOption while it is still rendering, so the patch goes in on the next task.
-    instance.on('finished', () => {
-      const drawn = instance as Partial<StackGapChart>;
-      if (typeof drawn.getModel !== 'function') return; // a test kit's fake has no model
-      setTimeout(() => {
-        if (this.instance !== instance) return;
-        const patch = stackGapPatch(drawn as StackGapChart, window.devicePixelRatio || 1);
-        if (patch) instance.setOption(patch);
-        else snapStackBars(drawn as StackGapChart, window.devicePixelRatio || 1);
-      });
-    });
     this.instance = instance;
     // The instance on its drawing surface too, for tools outside Angular (a production build has no `ng` global): the drawn check reads
     // the bars' layout through it (`.pd-surface`'s `pdEcharts`).
@@ -357,6 +362,20 @@ export class PdChart {
     this.tokens.set(readPaddockTokens(this.host));
   }
 
+  /**
+   * After ECharts laid the chart out (setOption, setTheme or resize, all synchronous): the stacks get their whole-pixel widths, gap and
+   * short segments as ECharts options (stackLayoutPatch, user decision 278), and the plot's width is published. A test kit's fake has
+   * no model and is left as it is.
+   */
+  private layOut(instance: PdChartInstance): void {
+    const laid = instance as Partial<StackLayoutChart> & PdChartInstance;
+    if (typeof laid.getModel !== 'function') return;
+    const patch = stackLayoutPatch(laid as StackLayoutChart, window.devicePixelRatio || 1);
+    if (patch) instance.setOption(patch);
+    const area = plotArea(laid as StackLayoutChart);
+    if (area && area.width > 0 && Math.round(area.width) !== untracked(this.plot)) this.plot.set(Math.round(area.width));
+  }
+
   /** Remembers the box's width; the narrow layout starts under 400 px. */
   private measured(width: number): void {
     this.boxWidth.set(width);
@@ -371,7 +390,10 @@ export class PdChart {
         if (width > 0) this.measured(width);
         const box = entries[0]?.contentRect;
         // A box with no size (detached, or a panel's skeleton showing) would leave a 0 px canvas: wait for a real size.
-        if (!box || (box.width > 0 && box.height > 0)) this.instance?.resize();
+        if (this.instance && (!box || (box.width > 0 && box.height > 0))) {
+          this.instance.resize();
+          this.layOut(this.instance);
+        }
       });
       resize.observe(this.host);
       this.destroyRef.onDestroy(() => resize.disconnect());
