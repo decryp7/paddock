@@ -99,14 +99,13 @@ describe('stacked bars round only the top of each stack (the family rule, stackC
   });
 });
 
-describe('stack separators (user decision 267)', () => {
-  it('both stacks draw a 1 px gap in the card colour at every join', () => {
-    for (const o of [reliabilityOption(d, colors), downloadsOption(d, colors)] as { series: { type: string; renderItem?: (p: unknown, a: unknown) => { style: { fill: string } } | null; data?: unknown[] }[] }[]) {
-      const sep = o.series.find((s) => s.type === 'custom');
-      expect(sep, 'a separator series').toBeDefined();
-      expect(sep!.data!.length).toBeGreaterThan(0);
-      const shape = sep!.renderItem!(null, { value: (i: number) => [1, 4, 4, 1][i], coord: () => [10, 20.5], size: ([dx = 0, dy = 0]: number[]) => [dx * 8, dy * 10] });
-      expect(shape!.style.fill).toBe(colors.surface1);
+describe('the stack gap (user decisions 267 and 269)', () => {
+  it('both stacks draw a 1 px border in the card colour on every segment, ECharts\' own, with no custom series', () => {
+    for (const o of [reliabilityOption(d, colors), downloadsOption(d, colors)] as { series: { type: string; stack?: string; itemStyle?: object }[] }[]) {
+      const stacked = o.series.filter((s) => s.type === 'bar' && s.stack);
+      expect(stacked.length).toBeGreaterThan(1);
+      for (const s of stacked) expect(s.itemStyle).toMatchObject({ borderColor: colors.surface1, borderWidth: 1 });
+      expect(o.series.some((s) => s.type === 'custom')).toBe(false);
     }
   });
 });
@@ -133,7 +132,7 @@ describe('downloads chart', () => {
     expect(o.xAxis[0]!.axisLabel).toEqual({ show: false });
     expect(o.yAxis.map((a) => a.name)).toEqual(['Downloads per day', 'Downloaded (MiB)']);
     expect(o.yAxis.every((a) => a.min === 0)).toBe(true);
-    expect(o.series.filter((s) => s.type !== 'custom').map((s) => [s.name, s.type, s.xAxisIndex])).toEqual([
+    expect(o.series.map((s) => [s.name, s.type, s.xAxisIndex])).toEqual([
       ['Completed', 'bar', 0],
       ['Failed', 'bar', 0],
       ['Downloaded', 'line', 1],

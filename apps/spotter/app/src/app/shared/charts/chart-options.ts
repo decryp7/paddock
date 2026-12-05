@@ -1,5 +1,5 @@
 import { PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT, type PaddockChartTokens } from '@decryp7/paddock-ui';
-import { outcomeCount, outcomeItemStyle, stackCorners, stackSeparatorSeries, stackTops } from '@decryp7/paddock-ui/chart';
+import { outcomeCount, outcomeItemStyle, stackCorners, stackTops, withStackGap } from '@decryp7/paddock-ui/chart';
 import type { Dashboard, WatchSummary } from '../../core/api.types';
 import { bucketLabel } from '../format';
 
@@ -14,8 +14,6 @@ const GRID = { containLabel: true } as const;
 const BAR = { barCategoryGap: '25%', emphasis: { itemStyle: { opacity: 0.85 } } } as const;
 const BAR_CORNERS = { borderRadius: [4, 4, 0, 0] } as const;
 /** A stack's data with the family's corner rule (stackCorners): only the top segment of each bar is rounded, never a join. */
-/** A stack's series with its separator gaps (stackSeparatorSeries, user decision 267): touching segments never touch. */
-const withGaps = (series: object[], surface: string): object[] => [...series, ...stackSeparatorSeries(series, surface)];
 const stacked = (values: readonly (number | null)[], tops: readonly number[], s: number) => values.map((value, k) => ({ value, itemStyle: { borderRadius: stackCorners(tops, s, k) } }));
 const LINE = { symbol: 'circle', symbolSize: 4, sampling: 'lttb', connectNulls: false, smooth: false, emphasis: { focus: 'series', lineStyle: { width: 2 } } } as const;
 
@@ -103,7 +101,7 @@ export function reliabilityOption(d: Dashboard, c: OutcomeColors): Record<string
     tooltip: { ...PD_AXIS_TOOLTIP, trigger: 'axis', axisPointer: { type: 'shadow' } },
     xAxis: { type: 'category', data: d.bucketsMs.map(bucketLabel), axisTick: { show: false } },
     yAxis: { type: 'value', minInterval: 1, min: 0, name: `Checks per ${unit}`, nameTextStyle: { align: 'left' } },
-    series: withGaps(
+    series: withStackGap(
       [
         { ...BAR, name: 'Succeeded', type: 'bar', stack: 'checks', data: stacked(t.succeeded.map(outcomeCount), tops, 0), barMaxWidth: 18, itemStyle: outcomeItemStyle('succeeded', c) },
         { ...BAR, name: 'Failed', type: 'bar', stack: 'checks', data: stacked(t.failed.map(outcomeCount), tops, 1), barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
@@ -160,7 +158,7 @@ export function downloadsOption(d: Dashboard, c: OutcomeColors): Record<string, 
       { type: 'value', gridIndex: 0, minInterval: 1, min: 0, name: `Downloads per ${unit}`, nameTextStyle: { align: 'left' } },
       { type: 'value', gridIndex: 1, min: 0, splitNumber: 2, name: 'Downloaded (MiB)', nameTextStyle: { align: 'left' } },
     ],
-    series: withGaps([
+    series: withStackGap([
       // Completed is an outcome (succeeded): the neutral bar, never a hue beside the red of Failed.
       { ...BAR, name: 'Completed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: stacked(t.completed.map(outcomeCount), tops, 0), barMaxWidth: 18, itemStyle: outcomeItemStyle('succeeded', c) },
       { ...BAR, name: 'Failed', type: 'bar', stack: 'count', xAxisIndex: 0, yAxisIndex: 0, data: stacked(t.failed.map(outcomeCount), tops, 1), barMaxWidth: 18, itemStyle: outcomeItemStyle('failed', c) },
