@@ -121,6 +121,7 @@ filter = "package(paddock-testkit)"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 # EXPERIMENT (exp/testcommand-first-cost, never merged): show the first-cost probes' PROBE lines in the job log.
+# waiver: not a longer budget, only output (the probes print their phase times; a passing test's output is hidden by default).
 [[profile.ci.overrides]]
 filter = "package(paddock-testkit) & test(/probe_(lib|it)_/)"
 success-output = "final"
