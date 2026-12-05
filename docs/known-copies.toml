@@ -1620,15 +1620,15 @@ status = "built"
 
 [[mechanism]]
 id = "stack-gap-fits"
-title = "Whether a stacked bar is wide enough for the 1 px gap border (user decisions 267 and 269)"
+title = "Whether a stacked bar is wide enough, and a segment tall enough, for the 1 px gap border (user decisions 267 and 269)"
 canonical = "@decryp7/paddock-ui"
 paths = ["ui/projects/paddock-ui/chart/src/stack.ts"]
 status = "built"
 
   [[mechanism.copy]]
   paths = ["ui/projects/paddock-e2e/src/drawn-marks.ts"]
-  symbols = ["item:gapFits"]
+  symbols = ["item:gapFits", "item:gapFitsTall"]
   kind = "copy"
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The drawn check judges a join by the same rule pd-chart drops the gap by; the published e2e package cannot import paddock-ui's sources. drawn-marks.test.ts checks the copy against stackGapFits on every run. It leaves with the colour-maths copy, when both move into a small framework-free package."
+  note = "The drawn check judges a join by the same rule pd-chart drops the gap by; the published e2e package cannot import paddock-ui's sources. drawn-marks.test.ts checks the copies against stackGapFits and snapStackBars' height rule on every run. It leaves with the colour-maths copy, when both move into a small framework-free package."
