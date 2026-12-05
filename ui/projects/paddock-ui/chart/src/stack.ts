@@ -123,8 +123,8 @@ function barShare(gap: unknown): number {
  *   width), at most its `barMaxWidth`, and at least 1 px less than the slot, so two categories never touch;
  * - a gap-marked series ({@link withStackGap}) keeps its 1 px border in the surface colour where that width fits it
  *   ({@link stackGapFits}), and drops it where the bars are too thin, as Highcharts does;
- * - an item laid out shorter than {@link stackMinSegmentPx} (a zero too) is drawn at its true height without its border, its corners
- *   square (rule NEW-stack-top-true), and gets its own style back once it is tall enough.
+ * - an item laid out shorter than {@link stackMinSegmentPx} (a zero too) is drawn at its true height without its gap border (an own
+ *   edge kept, no wider than half the segment; rule NEW-stack-top-true), and gets its own style back once it is tall enough.
  * Merged by series index. It reads only ECharts' layout, which `setOption` computes at once, so pd-chart applies it straight after: no
  * post-draw pass, no pixel snapping (the edges of a bar centred on a fractional x stay soft at a device pixel ratio of 2). Pure over
  * the chart it reads.
@@ -170,8 +170,11 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
         const { pdItemStyle, ...rest } = obj;
         return { ...rest, itemStyle: pdItemStyle };
       }
-      const want = { ...own, borderWidth: 0, ...(own?.['borderRadius'] ? { borderRadius: 0 } : {}) };
-      if (obj?.pdItemStyle && obj.itemStyle?.['borderWidth'] === 0) return item;
+      // The gap is dropped; a series' own edge (Failed's, Unknown's outline: its only mark when hollow) stays, no wider than half the
+      // segment. Corners stay: ECharts fits a radius into a short bar itself.
+      const edge = gapped ? 0 : Math.min(border, Math.floor(heights[k]! / 2));
+      const want = { ...own, borderWidth: edge };
+      if (obj?.pdItemStyle && obj.itemStyle?.['borderWidth'] === edge) return item;
       itemsChanged = true;
       return obj ? { ...obj, pdItemStyle: own ?? {}, itemStyle: want } : { value: item, pdItemStyle: {}, itemStyle: want };
     });

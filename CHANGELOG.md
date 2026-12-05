@@ -24,7 +24,7 @@ Conventional Commits; one semver tag for the whole repo.
   (undefined until laid out), for an app that chooses its buckets itself (Pitwall's request charts). `plotArea` reads it.
 - `stackLayoutPatch` (user decision 278) replaces the post-draw pixel snap: right after ECharts lays a chart out, pd-chart sets ECharts
   options only, a whole-pixel `barWidth` from the slot (at least 1 px under it), the gap where that width fits, and a segment below
-  `stackMinSegmentPx` drawn without its border and square (rule NEW-stack-top-true, true heights, as ECharts draws them). No setTimeout
+  `stackMinSegmentPx` drawn without its gap border, an own edge kept (rule NEW-stack-top-true, true heights, as ECharts draws them). No setTimeout
   after `finished`, no zrender internals; edges stay soft at a device pixel ratio of 2. `snapStackBars`, `stackSegmentRects`,
   `stackGapPatch` and `settleStackDrawing` are removed (no shims before v1).
 - `stackGapFits` counts the gap on both sides of the fill (`(w − 2 · STACK_GAP_PX) · dpr ≥ 3`); it was off by one.
