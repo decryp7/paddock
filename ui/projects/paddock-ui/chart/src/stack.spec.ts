@@ -101,6 +101,21 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect(snapStackBars(chart), 'a second call after the redraw changes nothing').toBe(0);
   });
 
+  it('draws a gap-bordered segment too short for 3 device pixels of fill without its border, over its whole rectangle', () => {
+    type Shape = { x: number; y: number; width: number; height: number };
+    const style = { lineWidth: 1, stroke: '#fff' };
+    const el = { shape: { x: 10.5, y: 20.5, width: 15, height: 2 } as Shape, style, setShape: vi.fn((s: Shape) => void (el.shape = s)), setStyle: vi.fn((s: { lineWidth: number }) => void (style.lineWidth = s.lineWidth)) };
+    const chart: StackGapChart = {
+      getModel: () => ({
+        eachSeries: (cb) => cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : p === 'pdStackGap'), getData: () => ({ count: () => 1, getItemLayout: () => null, getItemGraphicEl: () => el }) }, 0),
+      }),
+    };
+    // 3 px outer, 2 px inside the border: under 3 device pixels at a ratio of 1.
+    expect(snapStackBars(chart, 1)).toBe(1);
+    expect([el.shape, style.lineWidth]).toEqual([{ x: 10, y: 20, width: 16, height: 3 }, 0]);
+    expect(snapStackBars(chart, 1), 'settled').toBe(0);
+  });
+
   it('drops the border of a series whose narrowest drawn bar is too thin, and puts it back when it is wide enough', () => {
     expect(stackGapPatch(chart([{ gap: true, border: 1, widths: [10, 3] }, { gap: false, border: 1, widths: [3] }]), 1)).toEqual({ series: [{ itemStyle: { borderWidth: 0 } }, {}] });
     expect(stackGapPatch(chart([{ gap: true, border: 0, widths: [10, 3] }]), 2)).toEqual({ series: [{ itemStyle: { borderWidth: 1 } }] });
