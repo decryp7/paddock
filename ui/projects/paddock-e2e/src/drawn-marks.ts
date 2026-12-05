@@ -357,7 +357,9 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
     // contrast: the check takes the column at the 20th percentile, so a hatch whose stripes reach the top (40% of the columns) fails,
     // while a marker crossing a few columns does not decide it.
-    if (top.width * dpr >= 1 && top.height * dpr >= 1 && !short(top)) {
+    // A short top segment is judged too: drawn on whole pixels in its own colour, it is the stack's top edge (a stack whose tops were all
+    // short went unjudged, and its control stayed green: Pitwall's tokens per app, review of decision 276).
+    if (top.width * dpr >= 1 && top.height * dpr >= 1) {
       // Rounded top corners are left out: their columns curve away from the top row. A bar narrower than its corners keeps its middle.
       const cut = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       let [c0, c1] = [Math.ceil(g.x0 + cut), Math.floor(g.x1 - cut)];
@@ -421,6 +423,12 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     }
   }
   if (measured === 0) problems.push(`${layout.name}: no bar was measured (not measured is never a pass)`);
+  // A value whose true height rounds to no pixel is drawn at 0 px (rule NEW-stack-top-true): counted, listed, read from the tooltip.
+  for (const b of layout.bars)
+    if (b.width > 0 && b.height <= 0 && (b.valueHeight ?? 0) > 0) {
+      slivers.push(`${layout.name}: ${label(b)} (${(b.valueHeight ?? 0).toFixed(2)} px, drawn at 0 px: read from the tooltip)`);
+      measured += 1;
+    }
   if (measured !== layout.expected) problems.push(`${layout.name}: ${measured} bars measured, the data holds ${layout.expected}`);
   return { measured, expected: layout.expected, problems, slivers };
 }

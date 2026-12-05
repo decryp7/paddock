@@ -358,6 +358,16 @@ for (const dpr of [1, 2]) {
     assert.ok(!check(truth).problems.some((p) => /drawn top/.test(p)), check(truth).problems.join('\n'));
   });
 
+  test(`a value drawn at 0 px is counted and listed; a short top segment is judged (ratio ${dpr})`, () => {
+    const zero = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 30, w: 10, h: 0, c: GOOD, stack: 's', series: 2 }], { dpr, expected: 2 });
+    zero.layout.bars[1]!.valueHeight = 0.3;
+    const r = check(zero);
+    assert.equal(r.measured, 2, r.problems.join('\n'));
+    assert.match(r.slivers.join('\n'), /s2 #0.*drawn at 0 px/);
+    const pale = check(chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 28, w: 10, h: 2, c: PALE, stack: 's', series: 2 }], { dpr }));
+    assert.match(pale.problems.join('\n'), /s2 #0 \(grid 0\): its top edge is 1\./);
+  });
+
   test(`two stacks that touch fail; 1 px apart they pass (ratio ${dpr})`, () => {
     const pair = (gap: number) => chart([0, 1].map((i) => ({ x: 5 + i * (10 + gap), y: 20, w: 10, h: 30, c: GOOD, stack: 's', series: 0, index: i })), { dpr, expected: 2 });
     assert.match(check(pair(0)).problems.join('\n'), /s0 #1 \(grid 0\): 0\.0 px from the category before it/);
@@ -365,7 +375,7 @@ for (const dpr of [1, 2]) {
   });
 
   test(`an all-small stack is counted, listed and kept at its true height (ratio ${dpr})`, () => {
-    const small = chart([0, 1, 2].map((i) => ({ x: 5, y: 47 - i, w: 10, h: 1, c: ([GOOD, RED, MID] as Rgb[])[i]!, stack: 's', series: i })), { dpr, expected: 3 });
+    const small = chart([0, 1, 2].map((i) => ({ x: 5, y: 47 - i, w: 10, h: 1, c: ([MID, RED, GOOD] as Rgb[])[i]!, stack: 's', series: i })), { dpr, expected: 3 });
     small.layout.bars.forEach((b, i) => (b.valueY = 47 - i - 0.2));
     const r = check(small);
     assert.equal(r.measured, 3);
