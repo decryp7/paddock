@@ -38,7 +38,8 @@
 //! binary's one source file with `rustc` (std only, about a second) into the build folder the test program is in, under a name
 //! that holds a hash of the source, so an edited stand-in is rebuilt and an unchanged one is found by every later test process.
 //! The stand-in finds its script beside itself, so install it where the code under test will look for the program; copying or moving
-//! the installed program alone leaves the script behind. It is installed as a hard link (a copy when the folders are on different volumes), never a symlink: the stand-in finds its
+//! the installed program alone leaves the script behind. It is installed as a hard link (a copy when the folders are on different volumes; always a copy on macOS, see
+//! `installs_by_hard_link`), never a symlink: the stand-in finds its
 //! script from its own path. The copy is the fallback only: a process that forks while another thread of the same process has the
 //! copy open for writing can make that thread's first run of it fail with "Text file busy" (ETXTBSY) on Linux, so tests in one process
 //! that install across volumes take turns (nextest runs each test in its own process, where this cannot happen).
@@ -926,7 +927,7 @@ impl StandIn {
         let record = self.dir.join(format!("{stem}.stand-in.calls"));
         let _ = std::fs::remove_file(&program);
         let _ = std::fs::remove_file(&record);
-        if std::fs::hard_link(&stub, &program).is_err() {
+        if !installs_by_hard_link() || std::fs::hard_link(&stub, &program).is_err() {
             std::fs::copy(&stub, &program).map_err(|e| {
                 io::Error::new(
                     e.kind(),
@@ -1073,6 +1074,19 @@ fn strs(v: &[String]) -> Value {
 
 fn text(p: &Path) -> String {
     p.to_string_lossy().into_owned()
+}
+
+/// Whether [`StandIn::install`] hard-links the kit's binary (free, one inode for every install) or copies it (a file of its own).
+///
+/// macOS copies: syspolicyd scans a provenance-tagged program when it starts, and when the path it scans is gone (another test removed
+/// its scratch folder, and with it its own link of the same inode) it ends a process that shares the inode with SIGKILL
+/// ("Unable (errno: 2) to read file ...", "Terminating process due to Malware rejection"). A copy on APFS is a clone
+/// (`fclonefileat`): no bytes are written and each program is an inode no other test removes. Measured on the Mac mini, 16 to 24
+/// workers: hard links whose folders are removed, 14 kills in 26,000 starts; copies, 0 in 26,000 (docs/lessons.md, "A removed hard
+/// link of a program gets its siblings killed on macOS"; the same report: <https://developer.apple.com/forums/thread/663456>).
+/// Elsewhere a hard link has no such cost and saves a 1 MB write per install.
+const fn installs_by_hard_link() -> bool {
+    !cfg!(target_os = "macos")
 }
 
 static STUB: OnceLock<Result<PathBuf, String>> = OnceLock::new();
