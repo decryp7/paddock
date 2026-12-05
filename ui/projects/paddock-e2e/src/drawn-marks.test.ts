@@ -180,7 +180,7 @@ test('greyAt: the control colours sit at the ratio asked, on light and dark grou
 });
 
 for (const dpr of [1, 2])
-  test(`a hatched bar: stripes in the surface colour break its top edge, its own edge makes it whole (ratio ${dpr})`, () => {
+  test(`rule NEW-pattern-has-edge: a decal without an edge in its own colour goes red, with the edge it is whole (ratio ${dpr})`, () => {
     const hatched = (edge: boolean) => {
       const fx = chart([{ x: 5, y: 10, w: 20, h: 30, c: RED }], { dpr });
       const d = fx.px.data as number[];
@@ -260,6 +260,56 @@ for (const dpr of [1, 2])
     };
     assert.deepEqual(narrow([122, 131, 145]), []);
     assert.match(narrow(GREY2).join('\n'), /top edge is 2\.\d\d:1/);
+  });
+
+for (const dpr of [1, 2])
+  test(`two edged segments 1 px apart show their gap; touching, they fail (ratio ${dpr})`, () => {
+    // Quiet levels edged in a grey: pd-chart leaves 1 px between two edged segments (stackSegmentRects).
+    const pair = (apart: number) => {
+      const fx = chart([{ x: 5, y: 30, w: 10, h: 20, c: [216, 220, 227], stack: 's', series: 1 }, { x: 5, y: 15 - apart, w: 10, h: 15, c: [216, 220, 227], stack: 's', series: 2 }], { dpr });
+      const d = fx.px.data as number[];
+      // Each edged in [137, 142, 152], inside its own rectangle.
+      for (const b of fx.layout.bars) {
+        b.edge = 1;
+        for (let y = b.y * dpr; y < (b.y + b.height) * dpr; y += 1)
+          for (let x = b.x * dpr; x < (b.x + b.width) * dpr; x += 1)
+            if (y < (b.y + 1) * dpr || y >= (b.y + b.height - 1) * dpr || x < (b.x + 1) * dpr || x >= (b.x + b.width - 1) * dpr) [d[(y * fx.px.width + x) * 4], d[(y * fx.px.width + x) * 4 + 1], d[(y * fx.px.width + x) * 4 + 2]] = [137, 142, 152];
+      }
+      return check(fx).problems.filter((p) => /join/.test(p));
+    };
+    assert.deepEqual(pair(1), []);
+    assert.match(pair(0).join('\n'), /touch with no gap drawn/);
+  });
+
+for (const dpr of [1, 2])
+  test(`a line drawn over the bars (a marker and its halo) takes its columns out of them; a bar wholly under it is listed (ratio ${dpr})`, () => {
+    const marked = (overlay: boolean, w: number) => {
+      const fx = chart([{ x: 5, y: 10, w, h: 30, c: GOOD }], { dpr });
+      const d = fx.px.data as number[];
+      // A marker at x 7 with a 2 px halo washing the bar out to near the surface.
+      for (let y = 0; y < 40 * dpr; y += 1) for (let x = 5 * dpr; x < 10 * dpr; x += 1) [d[(y * fx.px.width + x) * 4], d[(y * fx.px.width + x) * 4 + 1], d[(y * fx.px.width + x) * 4 + 2]] = [240, 240, 240];
+      if (overlay) fx.layout.overlays = [{ x: 7.5, half: 2.5 }];
+      return check(fx);
+    };
+    assert.match(marked(false, 16).problems.join('\n'), /top edge is 1\.\d\d:1/);
+    assert.deepEqual(marked(true, 16).problems, []);
+    const covered = marked(true, 5);
+    assert.deepEqual(covered.problems, []);
+    // On a dark surface, a stack whose top is wholly under the line still finds its ground for its joins.
+    // The line covers the gapped top's inner columns (6 to 8) but not the edged segments' outer ones (5 and 9).
+    const dark = chart(
+      [
+        { x: 5, y: 40, w: 5, h: 10, c: [98, 103, 113], stack: 's', series: 1 },
+        { x: 5, y: 24, w: 5, h: 15, c: [107, 112, 121], stack: 's', series: 2 },
+        { x: 5, y: 10, w: 5, h: 14, c: [200, 80, 80], gap: true, stack: 's', series: 3 },
+      ],
+      { dpr, ground: DARK_SURFACE },
+    );
+    dark.layout.bars[0]!.edge = 1;
+    dark.layout.bars[1]!.edge = 1;
+    dark.layout.overlays = [{ x: 7.5, half: 1 }];
+    assert.deepEqual(check(dark).problems.filter((p) => /join/.test(p)), []);
+    assert.match(covered.slivers.join('\n'), /under a line drawn over it/);
   });
 
 test('a count that differs from the data, or nothing measured, fails', () => {

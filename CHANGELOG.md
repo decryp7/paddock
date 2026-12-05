@@ -18,6 +18,11 @@ Conventional Commits; one semver tag for the whole repo.
   (`{ left: 0, top: 0, itemGap: 12 }`) are the layouts the theme used to set, to spread first into an option's own.
 
 ### `pd-chart`: stack corners, outcome series and the grid rule
+- `maxBucketsForWidth` and `MIN_BAR_PX` (user decision 272): the most time buckets a plot can show with every bar at least 4 px wide;
+  every app's time-bucket choice reads it. `stackSegmentRects` and `stackMinSegmentPx`: after each draw pd-chart lays each stack out
+  on whole pixels with a minimum segment height (3 device pixels of fill inside its gap), taken from the segment above.
+- `withPatternEdge` and `PATTERN_EDGE_PX` (rule NEW-pattern-has-edge): a style with a decal gets a 2 px edge in its own colour; `outcomeItemStyle` (Failed,
+  Cancelled) and `withStackGap` apply it.
 - `stackTops` and `stackCorners` (and `PD_BAR_RADIUS`) in `@decryp7/paddock-ui/chart`: the one rule for stacked bars in every app. Only
   the top segment of each stack has rounded top corners; a corner on every segment notched the joins (Spotter), one on the last
   series alone left square tops where it was empty. `pd-chart`'s stacked bars use it.

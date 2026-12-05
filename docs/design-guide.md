@@ -268,14 +268,17 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   pd-chart reads the drawn bars after each draw and keeps the border only where the narrowest bar keeps 3 device pixels of fill inside it
   (`stackGapPatch`, `STACK_GAP_MIN_FILL_DEVICE_PX`); those thin bars keep their segments apart by colour, measured in every vision. After each draw
   pd-chart also snaps every segment of a stack to the pixel grid (`snapStackBars`, as Highcharts' "crisp" does): unsnapped at a device
-  pixel ratio of 1, a border at a fractional join blended over two rows at half its colour. A segment too short to keep 3 device
-  pixels of fill inside its border is drawn without it, over its whole rectangle: its neighbours' borders still keep it apart, and its
-  value shows as fill, not as a gap-coloured sliver; its joins are judged by colour, as a thin stack's are. A value under one device
-  pixel draws nothing visible in any chart library; the drawn check counts it and lists it apart (`slivers`), and the tooltip and the
-  table carry it. A
-  series whose segments can be 1 or 2 px tall (Pitcrew's failed jobs) gets a minimum drawn height (`barMinHeight` 4: 3 px of fill inside
-  the gap), so it never shrinks to a colour fleck. A series that draws its own edge (Failed, Unknown) keeps it. ECharts draws a bar's
+  pixel ratio of 1, a border at a fractional join blended over two rows at half its colour. Every segment is drawn at least 3 device
+  pixels of fill tall inside its border (`stackSegmentRects`; see Time buckets below), so a small value keeps its gap and its colour,
+  and never shrinks to a colour fleck. A value under one device pixel is counted and listed apart by the drawn check (`slivers`),
+  never failed; drawn at the minimum it is judged as well. A series that draws its own edge (Failed, Unknown) keeps it. ECharts draws a bar's
   border inside the bar, so two plain segments are 2 px apart (1 px of each) and a plain segment next to an edged one 1 px.
+- **Patterns have edges** (rule NEW-pattern-has-edge): a mark with a decal is edged in its own colour, 2 px (`withPatternEdge`,
+  applied by `outcomeItemStyle` and `withStackGap`); a pattern in the surface colour would otherwise break its outline.
+- **Time buckets** (user decision 272): a time bar chart chooses its buckets so every bar is at least 4 px wide at its actual width
+  (`maxBucketsForWidth`, `MIN_BAR_PX`; laid out 5 px wide, since whole pixels can take 1 px off), as Kibana's auto interval does; a fixed bucket a user chose widens to the next multiple that
+  fits, and the title names the bucket drawn. A small value in a stack is drawn at the segment minimum (`stackSegmentRects`: 3 device
+  pixels of fill inside its gap), its height taken from the segment above it; only a squeezed top segment makes the bar grow.
 - **Outcomes** (`outcomeItemStyle`): Succeeded the neutral bar; Failed the danger colour hatched with surface-coloured diagonal stripes
   and edged in the danger colour (without the edge the stripes broke its top edge to 1.1 to 2.8:1 at a device pixel ratio of 2);
   Cancelled a second neutral (1.3:1 from Succeeded) with sparse surface-coloured dots (`CANCELLED_DECAL`), so grey shade is never the
@@ -286,7 +289,9 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   bar's rectangle from ECharts' layout (`getItemLayout` through the instance on `.pd-surface`, per series and grid, times the device pixel
   ratio) and samples the pixels it names: each bar's top edge reaches 3:1 (4.5:1 in a high contrast theme) against what it is drawn on in
   at least 80% of its columns (a hatch reaching the top fails), and
-  each join shows the gap. Every bar is judged alone and counted against the data; a chart with none measured fails. It runs at device
+  each join shows the gap. Every bar is judged alone and counted against the data; a chart with none measured fails. A bar is
+  clipped to its plot as ECharts draws it, and the columns under a line drawn over the bars (a marker and its halo) belong to that
+  line; a bar wholly under one is listed with the slivers. It runs at device
   pixel ratios 1 and 2, and each app keeps a control that must fail (a stack with no gap, a 1.25:1 bar and a 2:1 bar through its own
   token table).
 - **Grids**: the theme sets no layout. A one-grid chart may use `containLabel: true`. A chart with **several grids** states

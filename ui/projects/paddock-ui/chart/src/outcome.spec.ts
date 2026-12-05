@@ -20,7 +20,7 @@ describe('outcomeItemStyle', () => {
     // measured 2.3 to 2.8:1 drawn at a device pixel ratio of 1, as Debrief's Other did before its own edge).
     // An edge in its own colour: drawn at a device pixel ratio of 2 without it, the stripes broke the top edge to 1.1 to 2.8:1. In a
     // stack its neighbours' gap borders, drawn inside their own bars, keep 1 px of surface at its joins (withStackGap).
-    expect([failed.borderColor, failed.borderWidth]).toEqual([colours.danger, 1]);
+    expect([failed.borderColor, failed.borderWidth]).toEqual([colours.danger, 2]);
   });
 
   it('draws the hatch of Failed in the surface colour: the stripes are as far from the danger fill as the fill is from the surface (3:1)', () => {
@@ -47,6 +47,8 @@ describe('outcomeItemStyle', () => {
     // And by a pattern, so grey shade is never the only cue (decision 269): sparse surface-coloured dots, unlike Failed's stripes.
     expect(cancelled.decal).toMatchObject({ ...CANCELLED_DECAL, color: colours.surface1 });
     expect(cancelled.decal).not.toMatchObject({ dashArrayY: FAILED_DECAL.dashArrayY });
+    // A pattern always has an edge in its own colour (rule NEW-pattern-has-edge).
+    expect([cancelled.borderColor, cancelled.borderWidth]).toEqual([cancelled.color, 2]);
   });
 
   it('draws unknown hollow: the surface inside a neutral outline, never a pale fill', () => {

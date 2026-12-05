@@ -635,3 +635,14 @@ check (a guessed baseline, backdrop, band and edge rows) passed a 1.25:1 bar bes
 segment of 2 px, a missing gap beside a drawn one and Spotter's whole upper grid, each patched by another guess (docs/lessons.md, "The drawn check
 guessed geometry from pixels").
 Status: in force.
+
+NEW-pattern-has-edge. **A patterned (decal) mark always has an edge in its own colour** (user decision 272, 2026-12-05, in chat; rule
+NEW-drawn-check-uses-layout, rule 108). A pattern drawn in the surface colour (Failed's hatch, Cancelled's dots, Other's hatch) reaches
+the mark's outline and breaks its silhouette; a 2 px border in the mark's fill keeps it whole (ECharts draws the pattern over the bar's
+shape, inset by half its border, so one whole row of a 2 px edge lies outside the pattern). `withPatternEdge` in
+`@decryp7/paddock-ui/chart` adds the edge to any style with a decal, and `withStackGap` applies it to every stacked series; a chart drawn
+without ECharts (Debrief's flame graph) strokes the edge itself. The drawn check measures it: a top edge must reach the mark contrast in
+80% of its columns, and its fixture of a decal without an edge stays red. *Why:* the Failed hatch drew its top edge at 1.1 to 2.8:1 at a
+device pixel ratio of 2 and Debrief's flame Other at 1.10:1, the third and fourth time a pattern broke a mark (docs/lessons.md, "The
+drawn check guessed geometry from pixels").
+Status: in force.
