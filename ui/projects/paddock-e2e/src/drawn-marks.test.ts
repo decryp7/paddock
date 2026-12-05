@@ -244,6 +244,21 @@ for (const dpr of [1, 2]) {
   });
 }
 
+for (const dpr of [1, 2])
+  test(`a narrow rounded bar: its antialiased first row is read with the next, a pale fill still fails (ratio ${dpr})`, () => {
+    const narrow = (c: Rgb) => {
+      const fx = chart([{ x: 5, y: 10, w: 4, h: 30, c }], { dpr });
+      const d = fx.px.data as number[];
+      // The first row of the arc: a 75% blend of the fill over the surface in every column.
+      const mix = c.map((v) => Math.round(v * 0.75 + 255 * 0.25)) as Rgb;
+      for (let x = 5 * dpr; x < 9 * dpr; x += 1) [d[(10 * dpr * fx.px.width + x) * 4], d[(10 * dpr * fx.px.width + x) * 4 + 1], d[(10 * dpr * fx.px.width + x) * 4 + 2]] = mix;
+      fx.layout.bars[0]!.radius = 2;
+      return check(fx).problems;
+    };
+    assert.deepEqual(narrow([122, 131, 145]), []);
+    assert.match(narrow(GREY2).join('\n'), /top edge is 2\.\d\d:1/);
+  });
+
 test('a count that differs from the data, or nothing measured, fails', () => {
   assert.match(check(chart([{ x: 5, y: 10, w: 8, h: 29, c: GOOD }], { expected: 2 })).problems.join('\n'), /1 bars measured, the data holds 2/);
   assert.match(check(chart([], { expected: 0 })).problems.join('\n'), /no bar was measured/);
