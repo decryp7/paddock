@@ -109,11 +109,13 @@ test("attack B: a 1.35:1 top segment over a dark one is its stack's top edge, no
   const r = check(chart([{ x: 5, y: 20, w: 8, h: 19, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 5, w: 8, h: 15, c: [220, 220, 220], gap: true, stack: 's', series: 2 }]));
   assert.match(r.problems.join('\n'), /s2 #0 \(grid 0\): its top edge is 1\.\d\d:1/);
 });
-test('attack C and C2: a 2.3:1 top segment fails at 3 px and at 10 px', () => {
-  for (const h of [3, 10]) {
+test('attack C and C2: a 2.3:1 top segment fails at 5 px (the stack minimum) and at 10 px; at 3 px it is listed, read from the tooltip', () => {
+  for (const h of [5, 10]) {
     const r = check(chart([{ x: 5, y: 20, w: 8, h: 19, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 20 - h, w: 8, h, c: MID, stack: 's', series: 2 }]));
     assert.match(r.problems.join('\n'), /s2 #0.*top edge is 2\.\d\d:1/, `height ${h}`);
   }
+  const small = check(chart([{ x: 5, y: 20, w: 8, h: 19, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 17, w: 8, h: 3, c: MID, stack: 's', series: 2 }]));
+  assert.match(small.slivers.join('\n'), /s2 #0.*below the stack minimum/);
 });
 test('attack D: a gap at one join does not excuse a missing gap at the next', () => {
   const fx = chart([
@@ -135,10 +137,13 @@ test('attack E: A, B, A in one gap-less stack is two merging joins, not a patter
   const r = check(chart([{ x: 5, y: 25, w: 8, h: 24, c: A, stack: 's', series: 1 }, { x: 5, y: 15, w: 8, h: 10, c: B, stack: 's', series: 2 }, { x: 5, y: 5, w: 8, h: 10, c: A, stack: 's', series: 3 }]));
   assert.equal(r.problems.filter((p) => /touch with no gap drawn/.test(p)).length, 2);
 });
-test('attack F: a 2 px segment merging on top is measured, not skipped for its height', () => {
+test('attack F: a 2 px segment on top is counted and listed, read from the tooltip (rule NEW-stack-top-true, decision 276)', () => {
   const r = check(chart([{ x: 5, y: 25, w: 8, h: 24, c: B, stack: 's', series: 1 }, { x: 5, y: 23, w: 8, h: 2, c: A, stack: 's', series: 2 }]));
-  // Too short for a gap, it is judged by colour, and these two merge in every vision.
-  assert.ok(r.problems.some((p) => /merge for normal/.test(p)), r.problems.join('\n'));
+  assert.equal(r.measured, 2);
+  assert.match(r.slivers.join('\n'), /s2 #0.*below the stack minimum/);
+  // A 5 px one (the minimum) is judged: these two merge where they touch without a gap.
+  const judged = check(chart([{ x: 5, y: 25, w: 8, h: 24, c: B, stack: 's', series: 1 }, { x: 5, y: 20, w: 8, h: 5, c: A, stack: 's', series: 2 }]));
+  assert.ok(judged.problems.some((p) => /touch with no gap drawn/.test(p)), judged.problems.join('\n'));
 });
 test('attack G: a 2 px wide 2.3:1 bar fails', () => {
   assert.match(check(chart([{ x: 5, y: 10, w: 2, h: 29, c: MID }])).problems.join('\n'), /top edge is 2\.\d\d:1/);
@@ -342,13 +347,31 @@ test("gapFitsTall agrees with the border rule of paddock-ui's snapStackBars (the
   for (const dpr of [1, 1.25, 1.5, 2, 3]) for (let h = 0; h <= 8; h += 0.125) assert.equal(gapFitsTall(h, dpr), (h - 1 - 1) * dpr >= 3, `${h} at ${dpr}`);
 });
 
-for (const dpr of [1, 2])
-  test(`a segment too short for its gap is judged by colour at its joins, not by a gap (ratio ${dpr})`, () => {
-    const short = (c: Rgb) => chart([{ x: 5, y: 20, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 18, w: 10, h: 2, c, stack: 's', series: 2 }], { dpr });
-    const apart = short(RED);
-    apart.layout.bars[1]!.border = 1; // the series has the gap; the segment drew without it
-    assert.ok(!check(apart).problems.some((p) => /no gap drawn/.test(p)), check(apart).problems.join('\n'));
-    const merging = short([95, 104, 124]);
-    merging.layout.bars[1]!.border = 1;
-    assert.match(check(merging).problems.join('\n'), /merge for/);
+for (const dpr of [1, 2]) {
+  test(`rule NEW-stack-top-true: a stack drawn taller than its value fails; drawn at its value it passes (ratio ${dpr})`, () => {
+    // Today's inflation (decision 272): a 1 px value drawn 5 px tall pushed the top 4 px above the value.
+    const inflated = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 25, w: 10, h: 5, c: RED, gap: true, stack: 's', series: 2 }], { dpr });
+    inflated.layout.bars[1]!.valueY = 29;
+    assert.match(check(inflated).problems.join('\n'), /s2 #0 \(grid 0\): its drawn top is 4\.0 px from its value/);
+    const truth = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 29, w: 10, h: 1, c: RED, stack: 's', series: 2 }], { dpr });
+    truth.layout.bars[1]!.valueY = 29.2;
+    assert.ok(!check(truth).problems.some((p) => /drawn top/.test(p)), check(truth).problems.join('\n'));
   });
+
+  test(`two stacks that touch fail; 1 px apart they pass (ratio ${dpr})`, () => {
+    const pair = (gap: number) => chart([0, 1].map((i) => ({ x: 5 + i * (10 + gap), y: 20, w: 10, h: 30, c: GOOD, stack: 's', series: 0, index: i })), { dpr, expected: 2 });
+    assert.match(check(pair(0)).problems.join('\n'), /s0 #1 \(grid 0\): 0\.0 px from the category before it/);
+    assert.ok(!check(pair(1)).problems.some((p) => /category before/.test(p)), check(pair(1)).problems.join('\n'));
+  });
+
+  test(`an all-small stack is counted, listed and kept at its true height (ratio ${dpr})`, () => {
+    const small = chart([0, 1, 2].map((i) => ({ x: 5, y: 47 - i, w: 10, h: 1, c: ([GOOD, RED, MID] as Rgb[])[i]!, stack: 's', series: i })), { dpr, expected: 3 });
+    small.layout.bars.forEach((b, i) => (b.valueY = 47 - i - 0.2));
+    const r = check(small);
+    assert.equal(r.measured, 3);
+    assert.equal(r.slivers.length, 3);
+    assert.deepEqual(r.problems, []);
+  });
+}
+
+
