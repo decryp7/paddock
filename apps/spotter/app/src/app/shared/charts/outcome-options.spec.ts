@@ -100,11 +100,12 @@ describe('stacked bars round only the top of each stack (the family rule, stackC
 });
 
 describe('the stack gap (user decisions 267 and 269)', () => {
-  it('both stacks draw a 1 px border in the card colour on every segment, ECharts\' own, with no custom series', () => {
-    for (const o of [reliabilityOption(d, colors), downloadsOption(d, colors)] as { series: { type: string; stack?: string; itemStyle?: object }[] }[]) {
+  it('both stacks draw a 1 px border in the card colour on every plain segment, ECharts\' own, with no custom series', () => {
+    for (const o of [reliabilityOption(d, colors), downloadsOption(d, colors)] as { series: { name: string; type: string; stack?: string; itemStyle?: object }[] }[]) {
       const stacked = o.series.filter((s) => s.type === 'bar' && s.stack);
       expect(stacked.length).toBeGreaterThan(1);
-      for (const s of stacked) expect(s.itemStyle).toMatchObject({ borderColor: colors.surface1, borderWidth: 1 });
+      // Failed keeps its own danger edge (its hatch never breaks its silhouette); its neighbours' gaps keep it apart.
+      for (const s of stacked) expect(s.itemStyle).toMatchObject({ borderColor: s.name === 'Failed' ? colors.danger : colors.surface1, borderWidth: 1 });
       expect(o.series.some((s) => s.type === 'custom')).toBe(false);
     }
   });
