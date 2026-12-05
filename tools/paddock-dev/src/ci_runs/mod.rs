@@ -90,7 +90,11 @@ pub struct TestCostArgs {
     /// The nextest profile of the run.
     #[arg(long, default_value = "ci")]
     profile: String,
-    /// Also list every assert on elapsed wall time inside paddock-dev's tests (`src`, `tests`): a test a busy host can fail without a bug.
+    /// The Cargo workspace whose tests are judged, against its own `.config/nextest.toml` unless `--config` names another: `paddock-dev`
+    /// or `crates` (ADR 0121's tiers; the crates since user decision 274).
+    #[arg(long, default_value = "paddock-dev", value_parser = ["paddock-dev", "crates"])]
+    workspace: String,
+    /// Also list every assert on elapsed wall time inside the workspace's tests (`src`, `tests`): a test a busy host can fail without a bug.
     /// Report-only: a `::warning::` each, with the next step.
     #[arg(long)]
     wall_asserts: bool,
@@ -152,18 +156,55 @@ pub fn test_cost(a: &TestCostArgs) -> Result<Report, CliError> {
         return Err(CliError::usage("nothing to read").with_hint("Pass --run <id>, --log <file>, --report <file> or --wall-asserts."));
     }
     let root = std::env::current_dir().ok().and_then(|d| find_root(&d));
+    let workspace = if a.workspace == "crates" {
+        let Some(root) = &root else {
+            return Err(CliError::usage("--workspace crates reads the crates' manifests").with_hint("Run it inside the checkout."));
+        };
+        let dir = root.join("crates");
+        let packages = std::fs::read_to_string(dir.join("Cargo.toml"))
+            .map_err(|e| e.to_string())
+            .and_then(|t| crate::test_cost::packages_of(&t, &|m| std::fs::read_to_string(dir.join(m).join("Cargo.toml")).ok()))
+            .map_err(|e| {
+                CliError::failure(format!("the crates' packages could not be read: {e}"))
+                    .with_hint("Check crates/Cargo.toml and its members' manifests.")
+            })?;
+        crate::test_cost::Workspace::Crates(packages)
+    } else {
+        crate::test_cost::Workspace::PaddockDev
+    };
     let mut wall = String::new();
     if a.wall_asserts {
         let Some(root) = &root else {
             return Err(CliError::usage("--wall-asserts reads the repository").with_hint("Run it inside the checkout."));
         };
-        let found = crate::test_cost::wall_asserts_in(&root.join("tools/paddock-dev"), &["src", "tests"]);
-        wall.push_str(&format!("\n{} assert(s) on elapsed wall time in paddock-dev's tests", found.len()));
+        let dirs: Vec<String> = match &workspace {
+            crate::test_cost::Workspace::PaddockDev => vec!["src".into(), "tests".into()],
+            crate::test_cost::Workspace::Crates(_) => std::fs::read_dir(root.join("crates"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.path().join("Cargo.toml").is_file())
+                .flat_map(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    [format!("{n}/src"), format!("{n}/tests")]
+                })
+                .collect(),
+        };
+        let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+        let found = crate::test_cost::wall_asserts_in(&root.join(workspace.dir()), &dirs);
+        wall.push_str(&format!(
+            "\n{} assert(s) on elapsed wall time in {}'s tests",
+            found.len(),
+            workspace.dir()
+        ));
         for w in &found {
             wall.push_str(&format!(
-                "\n::warning file=tools/paddock-dev/{},line={}::ci test-cost: {} asserts on elapsed wall time, which a busy host can fail \
+                "\n::warning file={}/{},line={}::ci test-cost: {} asserts on elapsed wall time, which a busy host can fail \
                  without a bug (ADR 0121). Next step: inject a clock (pass time in) or bound the CPU time it spends, not the wall time.",
-                w.file, w.line, w.test
+                workspace.dir(),
+                w.file,
+                w.line,
+                w.test
             ));
         }
     }
@@ -224,7 +265,7 @@ pub fn test_cost(a: &TestCostArgs) -> Result<Report, CliError> {
     let config_path = a
         .config
         .clone()
-        .or_else(|| root.as_ref().map(|r| r.join("tools/paddock-dev/.config/nextest.toml")))
+        .or_else(|| root.as_ref().map(|r| r.join(workspace.dir()).join(".config/nextest.toml")))
         .ok_or_else(|| CliError::usage("no nextest configuration").with_hint("Pass --config <file>, or run it inside the checkout."))?;
     let stops = std::fs::read_to_string(&config_path)
         .map_err(|e| e.to_string())
@@ -233,11 +274,16 @@ pub fn test_cost(a: &TestCostArgs) -> Result<Report, CliError> {
             CliError::failure(format!("the stops of {} could not be read: {e}", config_path.display()))
                 .with_hint("Point --config at the nextest configuration of the run.")
         })?;
-    let r = crate::test_cost::report(&timed, &stops);
+    let r = crate::test_cost::report_in(&timed, &stops, &workspace);
     if !text.is_empty() {
         text.push('\n');
     }
-    text.push_str(&format!("{} nextest log(s) read, {} paddock-dev test(s)", read.len(), r.tests));
+    text.push_str(&format!(
+        "{} nextest log(s) read, {} test(s) of {}",
+        read.len(),
+        r.tests,
+        workspace.dir()
+    ));
     for u in &unreadable {
         text.push_str(&format!("\n::warning::ci test-cost: {u} (not read, so not counted)"));
     }
@@ -263,7 +309,8 @@ pub fn test_cost(a: &TestCostArgs) -> Result<Report, CliError> {
     }
     let exit = if r.tests == 0 {
         text.push_str(&format!(
-            "\n::{level}::ci test-cost: not measured: no whole nextest run of paddock-dev was read. Next step: point it at the paddock-dev job's log."
+            "\n::{level}::ci test-cost: not measured: no whole nextest run of {} was read. Next step: point it at that workspace's job log.",
+            workspace.dir()
         ));
         if a.fail_on_findings { Exit::NotMeasured } else { Exit::Ok }
     } else if a.fail_on_findings && (!r.findings.is_empty() || charges_found > 0) {

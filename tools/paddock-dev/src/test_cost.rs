@@ -332,9 +332,62 @@ pub fn charge_argv<S: AsRef<str>>(site: &str, program: &str, args: &[S]) -> Resu
     }
 }
 
-/// The binary ids of this workspace's tests in nextest's output (`paddock-dev`, `paddock-dev::it`, `paddock-dev::bin/dev`).
-fn ours(binary: &str) -> bool {
-    binary == "paddock-dev" || binary.starts_with("paddock-dev::")
+/// A Cargo workspace whose tests `ci test-cost` judges against its own `.config/nextest.toml` (ADR 0121's tiers; the crates since user
+/// decision 274, 2026-12-05).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Workspace {
+    /// `tools/paddock-dev`: its binaries are `paddock-dev`, `paddock-dev::it`, `paddock-dev::bin/dev`.
+    PaddockDev,
+    /// `crates`: the binaries of these packages (`paddock-testkit`, `paddock-testkit::it`, ...), read from the workspace's members
+    /// ([`packages_of`]).
+    Crates(Vec<String>),
+}
+
+impl Workspace {
+    /// The workspace's folder in the repository.
+    pub fn dir(&self) -> &'static str {
+        match self {
+            Workspace::PaddockDev => "tools/paddock-dev",
+            Workspace::Crates(_) => "crates",
+        }
+    }
+
+    /// Whether a binary id of nextest's output (`<package>` or `<package>::<binary>`) is one of this workspace's.
+    pub fn owns(&self, binary: &str) -> bool {
+        let package = binary.split("::").next().unwrap_or(binary);
+        match self {
+            Workspace::PaddockDev => package == "paddock-dev",
+            Workspace::Crates(packages) => packages.iter().any(|p| p == package),
+        }
+    }
+}
+
+/// The package names of a Cargo workspace: its root manifest's `workspace.members`, each member's `package.name` (both read with the
+/// TOML parser, ER-42; `manifest` gives a member's `Cargo.toml` text). An error when there are no members or a member's manifest cannot
+/// be read, never a shorter list (a missing package would make its tests disappear from the report, not pass).
+pub fn packages_of(root_manifest: &str, manifest: &dyn Fn(&str) -> Option<String>) -> Result<Vec<String>, String> {
+    let doc: toml::Table = toml::from_str(root_manifest).map_err(|e| format!("the workspace manifest does not parse: {e}"))?;
+    let members: Vec<&str> = doc
+        .get("workspace")
+        .and_then(|w| w.get("members"))
+        .and_then(toml::Value::as_array)
+        .map(|a| a.iter().filter_map(toml::Value::as_str).collect())
+        .unwrap_or_default();
+    if members.is_empty() {
+        return Err("the workspace manifest lists no members".into());
+    }
+    members
+        .into_iter()
+        .map(|m| {
+            let text = manifest(m).ok_or_else(|| format!("the manifest of member {m} cannot be read"))?;
+            let t: toml::Table = toml::from_str(&text).map_err(|e| format!("the manifest of member {m} does not parse: {e}"))?;
+            t.get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(toml::Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("the manifest of member {m} names no package"))
+        })
+        .collect()
 }
 
 /// One class's longest test in a report.
@@ -363,7 +416,12 @@ pub struct CostReport {
 /// passes its stop is a finding, for it has no margin on a loaded host (whole-tree tests ran 5 to 15 times slower in jobs 47411 and
 /// 47644). Bazel warns the same way when a test's time does not match its size. Other workspaces' tests in the same log are ignored.
 pub fn report(timed: &[crate::nextest_log::Timed], stops: &Stops) -> CostReport {
-    let mine: Vec<_> = timed.iter().filter(|t| ours(&t.id.0)).collect();
+    report_in(timed, stops, &Workspace::PaddockDev)
+}
+
+/// [`report`] for the tests of `workspace` (the others in the same log are ignored).
+pub fn report_in(timed: &[crate::nextest_log::Timed], stops: &Stops, workspace: &Workspace) -> CostReport {
+    let mine: Vec<_> = timed.iter().filter(|t| workspace.owns(&t.id.0)).collect();
     let mut classes = Vec::new();
     for c in [Some(Class::Graph), Some(Class::Tree), None] {
         let of: Vec<_> = mine.iter().filter(|t| declared(&t.id.1) == c).collect();
@@ -785,6 +843,61 @@ slow-timeout = { period = "60s", terminate-after = 5 }
         assert_eq!(r.classes[0].class, "graph");
         assert_eq!(r.classes[0].longest, Some(("net::graph_replay_all".to_string(), 200.0)));
         assert_eq!(r.classes[2].tests, 4);
+    }
+
+    // The crates workspace takes the same tiers (user decision 274): its report counts the crates' binaries, by their package, and none of
+    // paddock-dev's; a crates test whose time times the contention passes the stop is a finding as in paddock-dev.
+    #[test]
+    fn the_crates_workspace_is_judged_by_its_own_packages_and_stops() {
+        let crates = Workspace::Crates(vec!["paddock-testkit".into(), "paddock-service".into()]);
+        let st = stops(CONFIG, "ci").unwrap();
+        let r = report_in(
+            &[
+                timed("paddock-testkit::it", "process::a_child_sees_only_listed_names", 7.2),
+                timed("paddock-service::it", "model::the_crash_model_linux", 21.0),
+                timed("paddock-testkit", "process::tests::lifeline", 0.1),
+                timed("paddock-dev::it", "check::live_tree_is_clean", 48.0),
+                timed("paddock-chromium::it", "real_browser::slow", 50.0),
+            ],
+            &st,
+            &crates,
+        );
+        assert_eq!(r.tests, 3, "only the crates' own binaries, by package");
+        assert_eq!(r.findings, vec![("model::the_crash_model_linux".to_string(), 21.0)]);
+        assert_eq!(
+            report_in(&[timed("paddock-dev::it", "x", 1.0)], &st, &Workspace::PaddockDev).tests,
+            1
+        );
+        assert_eq!(Workspace::PaddockDev.dir(), "tools/paddock-dev");
+        assert_eq!(crates.dir(), "crates");
+    }
+
+    #[test]
+    fn the_crates_packages_are_read_from_the_workspace_members_with_the_toml_parser() {
+        let root = r#"
+[workspace]
+members = [
+    "paddock-testkit",
+    "paddock-service", # a comment
+]
+"#;
+        let manifests = |member: &str| match member {
+            "paddock-testkit" => Some("[package]\nname = \"paddock-testkit\"\n".to_string()),
+            "paddock-service" => Some("[package]\nname = \"paddock-service\"\n".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            packages_of(root, &manifests).unwrap(),
+            vec!["paddock-testkit".to_string(), "paddock-service".to_string()]
+        );
+        assert!(
+            packages_of("[workspace]\n", &manifests).is_err(),
+            "no members is an error, never an empty set"
+        );
+        assert!(
+            packages_of("[workspace]\nmembers = [\"gone\"]\n", &manifests).is_err(),
+            "a member whose manifest cannot be read is an error"
+        );
     }
 
     /// The real configuration parses into stops, and every class row and the named rows are modelled (a filter the reader cannot read

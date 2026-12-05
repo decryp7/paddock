@@ -536,9 +536,9 @@ enum CiCommand {
     /// Record finished runs as test fixtures (run, jobs, failed-job logs), with people, e-mail addresses, avatars and runner names
     /// replaced by invented values on capture. Conformance C110 fails a fixture that holds a real one.
     RecordFixture(ci_runs::RecordArgs),
-    /// The cost classes of paddock-dev's tests against what they took (ADR 0121): per class the longest test, and every unclassed test
-    /// over a quarter of its stop, from a run's job logs or a saved nextest output. Report-only (exit 0) unless --fail-on-findings (5);
-    /// 6 when no whole nextest run of paddock-dev was read.
+    /// The cost classes and time tiers of a workspace's tests (paddock-dev, or the crates with --workspace crates) against what they took
+    /// (ADR 0121): per class the longest test, and every test whose time times the measured contention passes its stop, from a run's job
+    /// logs or a saved nextest output. Report-only (exit 0) unless --fail-on-findings (5); 6 when no whole nextest run of it was read.
     TestCost(ci_runs::TestCostArgs),
     /// Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A
     /// cancelled run reads as "cancelled: not measured". Exit 0 sent or already finished, 6 not measured.
