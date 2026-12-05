@@ -129,6 +129,7 @@ impl Procs for OsProcs<'_> {
 
 /// The lines of a process listing as (pid, command line, line) (blank and malformed lines are dropped, carriage returns removed).
 pub fn parse_table(text: &str) -> Vec<(u32, String, String)> {
+    // skip-ok: the header and blank lines are not processes; a process missing from the table is not ended, which is the safe side.
     text.lines()
         .filter_map(|raw| {
             let line = raw.trim_end_matches('\r');
