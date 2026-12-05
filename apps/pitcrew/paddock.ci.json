@@ -35,5 +35,17 @@
       "nextest": "package(=pitcrew-core)"
     }
   },
-  "hostTests": {}
+  "hostTests": {},
+  "textAudits": [
+    {
+      "package": "pitcrew-app",
+      "test": "service_repair::tests::a_real_running_print_reads_as_running_and_not_stale",
+      "reads": ["crates/paddock-service/tests/fixtures/launchctl-print-running.txt"]
+    },
+    {
+      "package": "pitcrew-app",
+      "test": "service_repair::tests::a_pending_job_with_a_constraint_is_not_stale",
+      "reads": ["crates/paddock-service/tests/fixtures/launchctl-print-running.txt"]
+    }
+  ]
 }

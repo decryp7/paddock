@@ -38,6 +38,12 @@ Tests and measurements
 - Tests never leave processes behind (kill children on harness Drop) and never touch real user folders
   (temp dirs / env overrides; a test once created ~/Library/Application Support/playbooks).
 - Tests are timezone-independent (run the suite once with another TZ).
+- A test of a runner's time limit starts the limit's clock only after the helper it needs has reported (2026-12-05, ER-12/ER-28):
+  `input_hash::tests::a_program_that_reads_its_input_but_never_ends_...` re-executes the test binary as a grandchild and failed on
+  Linux in ci.yml run 9767 (a release gate loading the runner) because the 500 ms limit, started at spawn, fired before the binary had
+  loaded and reported. The hook `run_bounded_with_input_noting` runs before the clock starts, so the test waits there for the report.
+  The same race in `ci_tool`'s waited-run test is fixed the same way, through `ToolCall::on_start` (`run_waited_noting` already ran its hook
+  before the clock). The two are the only tests that use `test_sleeper`.
 - Memory/speed budgets are measured on release builds, in CI on the target OS, and only at low machine load
   (check `sysctl -n vm.loadavg`); report the load next to every number.
 - Give real-process tests generous deadlines (Windows `ping -n N` ≈ N s; loaded CI runners are slow).
@@ -4258,7 +4264,7 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
 - **Also found by the first real `tests-linux` run.** nextest keeps its run store in the workspace (`target/nextest`), which is
   read-only in the container (fixed: a tool configuration moves it into the build volume). `wrapper::the_cached_tool_holds_itself...`
   writes a waiter lock into the repository's own `.git/paddock/waits` (read-only there; a test that writes into the real repository,
-  ER-45), and `host_steps::guardian_as_user_matches_the_shell` compares a printed duration (`1 s` against `0 s`, ER-12). Both are open
+  ER-45; closed by ba1eb09fc: the test runs `wait` in a repository of its own and asserts the lock lands there), and `host_steps::guardian_as_user_matches_the_shell` compares a printed duration (`1 s` against `0 s`, ER-12). Both are open
   fix items; until they are fixed, the Linux row of a paddock-dev member fails on them.
   **Closed for the second (2026-12-04, branch test/guardian-shell-linux-only, ER-12, ER-33, ER-52):** the printed durations are masked by
   `host_steps::norm` (`norm_masks_the_run_time_in_the_guardians_failure_line`), and the test is now `#[cfg(target_os = "linux")]` with no early
@@ -5182,6 +5188,19 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21, third instance of "the planner's reach read as none").** Instances: 6909d89ac and the overlap row (one accessor), this one (a reach the planner
   never wrote). The invariant is now in the planner: every project the plan runs in full names its workspaces.
 
+## Stacked `./dev wait` processes on one worktree: the guard was per target (2026-12-04, ER-32, decision 260)
+- **What happened.** Three agents each ran several `./dev wait` processes at once on one worktree (a wait on a log line, another on a pid, another on a CI run),
+  which ER-32 forbids ("never stacked waiters"). Each wait held capacity and polled; none was wrong alone.
+- **Cause.** `wait_lock.rs` allowed one waiter per target (a hash of the pid, file and line, plock job or CI run). Two waits on different targets in one worktree
+  each held their own lock, so the guard never fired. The rule was written for one event; the failure was one agent waiting on many.
+- **Fix.** `./dev wait` also takes a kernel lock keyed by the worktree root (`wait_lock::acquire_worktree`): held for the whole wait, freed by the kernel on any exit, and
+  a second wait from the same worktree is refused at once with one `::error::` line naming the first (pid, start time, target, `--max`, time left). Another worktree
+  is unaffected; a dead holder's lock is taken over. A kernel lock rather than a pid file judged later (ER-51, rule 53). Tests: `wait_lock::tests::*worktree*`,
+  `wait::tests::a_second_wait_in_one_worktree_is_refused_*` and `tests/it/wait_worktree.rs` (real binary: refusal, another worktree, a signal frees the lock).
+  Rule 110; `docs/kept-folders.toml` entry `wait-locks`.
+- **Class (ER-21).** A guard written for one key (the target) while the failure came from the actor (one agent, many waits). Earlier instances of "stacked waiters": the
+  per-target lock (43c43031f, 5c3ee8c7a) and the `pgrep -f` loops it replaced.
+
 ## A test that could not measure: nextest counted it as a pass (2026-12-04, feat/testkit-not-measured, ER-33, ER-21, ER-44, build decision 255)
 
 - **What happened.** The store-worker test (408a78528 on feat/dev-debrief-test-setup, not landed) printed `NOT MEASURED` and returned when nextest did not pass cargo's `[env]` on,
@@ -5219,3 +5238,32 @@ and an export had to repeat that pass. Fix: the check asserts each promise of th
 approval (rule NEW-check-tests-promises); the reference line is drawn under the bars; pd-chart sets ECharts options only
 (`stackLayoutPatch`: whole-pixel `barWidth`, the gap, short segments without a border), so an export at the card's size draws the same.
 **Class: a check or a mechanism that works around what it measures (a skip, a private pass) instead of the rule's own terms.**
+
+## An inactive app's test that reads shared files as text ran nowhere: trial 9746 green, rule-54 run 9765 red (2026-12-05, feat/plan-text-audit-inputs, ER-21, ER-33, ER-52, decision 270)
+- **What happened.** A change to `crates/paddock-proc/src/identity.rs` passed its own CI trial (9746) and failed only on rule-54 run 9765:
+  Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls` reads the non-test text of that file, and Pitwall is
+  inactive, so the plan removed every job of it.
+- **Cause.** The graph already sees `include_str!` as a reads edge, but `active_apps::apply` strips an inactive app from the plan after the reach is
+  computed, so the reached test was dropped with the app. The planner selects projects and packages, never one app test.
+- **Fix (option B, user decision 270).** The rule that inactive apps run nothing in CI stays. Each such test is declared once in `textAudits` of the
+  app's `paddock.ci.json`; the plan names it NOT MEASURED in CI (`::notice::`, `--explain` `textAudits`); the push and member gate run it (row
+  `text-audits`); conformance C189 (report-only) finds an undeclared outside read. 14 tests of 5 apps (Pitwall, Dyno, Pitcrew and the two demos) were found and declared.
+- **Rule of thumb.** What an inactive app's tests read from the shared tree is a declared input, never an accident of what the plan kept.
+- **Class (ER-21).** A selection removed by a policy after it was computed: this is the first instance recorded; the rule-54 throwaway run is the
+  safety net that found it.
+
+## A reader skipped the line it could not read (2026-12-04, fix/readers-report-unparsed-lines, rule 111, ER-33, decision 268)
+- **What happened.** Two readers skipped a line they could not parse and answered from what was left. `ci triage` read a skipped job as a
+  pass (2026-11-25, above), and `wait_status` in `tools/paddock-dev/src/throttle.rs` skipped a line with a second ` waiting ` and showed an
+  older load-gate line as the live queue reason (fix/gate-shows-live-queue-reason, 69398f961).
+- **Sweep.** The same shape (`filter_map`, `find_map` or `.ok()` over lines, then the answer from the rest) was in seven more readers whose
+  answer a skipped line changes: heavy's timing line (`parse_throttle_timing`, the last line was skipped for an older one), the pre-push
+  stdin readers (`main_guard::check`, `push_shape::classify`, `parse_push`: a line of a push to main that did not split into four words was
+  dropped, so the push skipped the landing check), the test-cache shadow lines (`read_shadow`, a line with an unreadable count was left out of
+  the sums the switch reads), the cache audit (`cache_audit::parse`), cargo deny's JSON lines (`parse_deny`: an unreadable advisory line was
+  left out of the findings) and the mutants result line (`parse_result`: a later unreadable line gave way to an older one).
+- **Fix.** Rule 111: a line that names what the reader looks for and does not parse is `not measured`, with the
+  line named; "the latest" is the last such line; skipping is allowed only for free-form output whose skipped lines cannot change the answer,
+  with a `// skip-ok: <why>` comment. Each fixed reader has a test that feeds it an unreadable line and fails when the skip is put back.
+- **Class (ER-21, ER-33).** A reader answers from the lines it could read. Instances: `ci triage` (2026-11-25), `wait_status`, and the seven
+  above; this is the third time the class is written down, so it is now a rule and not another fix.
