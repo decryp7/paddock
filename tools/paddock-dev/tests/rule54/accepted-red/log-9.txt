@@ -1,3 +1,18 @@
-Run the acting tests
-::error::guardian did not act
+Starting 2 tests across 1 binary
+        PASS [   0.050s] (1/2) pitcrew-service::endings ends_cleanly
+        FAIL [   0.050s] (2/2) pitcrew-service::endings the_act_gate_sees_a_wedged_child
+  stdout ───
+
+    running 1 test
+    test the_act_gate_sees_a_wedged_child ... FAILED
+
+  stderr ───
+
+    thread 'the_act_gate_sees_a_wedged_child' panicked at tests/endings.rs:9:5:
+    the guardian did not act
+
+────────────
+     Summary [   0.100s] 2 tests run: 1 passed, 1 failed, 0 skipped
+        FAIL [   0.050s] (2/2) pitcrew-service::endings the_act_gate_sees_a_wedged_child
+error: test run failed
 Job failed

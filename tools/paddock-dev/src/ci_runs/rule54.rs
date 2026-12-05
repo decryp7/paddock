@@ -16,9 +16,14 @@
 //! `accepted: <reason>`, `not measured: <why>` (never a pass, ER-33). Exit 5 on a red, 6 on a not-measured, else 0. The throwaway ref
 //! is never deleted here: it is listed at the end and the user removes it.
 //!
+//! It runs inside the integrator's train sequence, which holds the train's CI reservation, so it does not wait on that reservation
+//! itself (user, 2026-12-05). It starts no dispatch in the quiet window of the nightly ([`QUIET_WINDOW`]), and it records its result
+//! for `./dev ci landing-held` ([`record`], keyed by the train tip): a landing needs rule 54 green or accepted when it applies.
+//!
 //! This is a tool, not a check: it has no report-only phase (ER-41).
 
 mod real;
+pub mod record;
 #[cfg(test)]
 mod tests;
 
@@ -40,27 +45,52 @@ pub use crate::registers::RULE54 as REGISTER;
 /// Failed jobs whose log is read for their first error; a run that fails in more reads this many (the others are counted).
 pub const MAX_LOGS: usize = 5;
 
+/// The nightly's quiet window in local time, `((hour, minute) from, (hour, minute) to)`, start included and end excluded (the nightly runs at
+/// 05:03): no dispatch of this command starts inside it.
+pub const QUIET_WINDOW: ((u32, u32), (u32, u32)) = ((4, 30), (6, 30));
+
+/// Whether local `hour:minute` is inside [`QUIET_WINDOW`].
+pub fn in_quiet_window(hour: u32, minute: u32) -> bool {
+    let at = hour * 60 + minute;
+    let ((fh, fm), (th, tm)) = QUIET_WINDOW;
+    at >= fh * 60 + fm && at < th * 60 + tm
+}
+
+/// The text that refuses a dispatch at local `hour:minute`, or `None` outside the window.
+pub fn window_refusal(hour: u32, minute: u32) -> Option<String> {
+    in_quiet_window(hour, minute).then(|| {
+        let ((fh, fm), (th, tm)) = QUIET_WINDOW;
+        format!(
+            "it is {hour:02}:{minute:02} local, inside the nightly's quiet window {fh:02}:{fm:02} to {th:02}:{tm:02}: no dispatch starts now; run it again after {th:02}:{tm:02}"
+        )
+    })
+}
+
 /// What the artifact upload prints when the server does not answer (`@actions/artifact` v2 through the runner): both parts must be
 /// in the log, and the failed step must be an upload step ([`classify`]).
 const UPLOAD_TIMEOUT: [&str; 2] = ["Failed to CreateArtifact", "Request timeout"];
 
 // ---- the register ----
 
-/// A red the user accepted (ER-46: the register only shrinks; each entry names its user decision and a review date).
+/// A red the user accepted (ER-46: the register only shrinks; each entry names its user decision and a review date). It is matched on
+/// the failing TEST read from the job's log, never on job or step words: the job must have exactly one failing test, that test must be
+/// in a binary whose id holds `binary` and its name must start with `test_prefix`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Accepted {
     /// The app.
     pub app: String,
-    /// Words that must all be in the failed job's name (lower case).
-    pub job: Vec<String>,
-    /// Words that must all be in a failed step's name (lower case); empty: any step.
-    pub step: Vec<String>,
+    /// A word of the nextest binary id of the test (`endings`).
+    pub binary: String,
+    /// The start of the test's name (`the_act_gate_sees_`).
+    pub test_prefix: String,
     /// The user decision number.
     pub decision: u32,
     /// The day it was decided.
     pub decided: String,
     /// The day it is reviewed again (ER-41): past it, the line says so.
     pub review: String,
+    /// When the acceptance ends.
+    pub ends: String,
     /// Why.
     pub reason: String,
 }
@@ -139,7 +169,7 @@ impl Register {
             let e = entry.as_table().ok_or_else(|| format!("{REGISTER}: {what} is not a table"))?;
             if let Some(k) = e
                 .keys()
-                .find(|k| !["app", "job", "step", "decision", "decided", "review", "reason"].contains(&k.as_str()))
+                .find(|k| !["app", "binary", "test_prefix", "decision", "decided", "review", "ends", "reason"].contains(&k.as_str()))
             {
                 return Err(format!("{REGISTER}: {what}: unknown key {k:?}"));
             }
@@ -159,11 +189,12 @@ impl Register {
                 .ok_or_else(|| format!("{REGISTER}: {what} has no `decision` (the user decision number)"))?;
             accepted.push(Accepted {
                 app: text_of("app")?,
-                job: words(e, "job", &what, true)?,
-                step: words(e, "step", &what, false)?,
+                binary: text_of("binary")?,
+                test_prefix: text_of("test_prefix")?,
                 decision,
                 decided: day(e, "decided", &what)?,
                 review: day(e, "review", &what)?,
+                ends: text_of("ends")?,
                 reason: text_of("reason")?,
             });
         }
@@ -176,18 +207,13 @@ impl Register {
         Register::parse(&text)
     }
 
-    /// The entry that accepts a red of `app`'s job `job` whose failed steps are `steps`, if any.
-    pub fn accepts(&self, app: &str, job: &str, steps: &[String]) -> Option<&Accepted> {
-        let job = job.to_ascii_lowercase();
-        self.accepted.iter().find(|a| {
-            a.app == app
-                && a.job.iter().all(|w| job.contains(w.as_str()))
-                && (a.step.is_empty()
-                    || steps.iter().any(|s| {
-                        let s = s.to_ascii_lowercase();
-                        a.step.iter().all(|w| s.contains(w.as_str()))
-                    }))
-        })
+    /// The entry that accepts a red of `app`'s job whose log names `tests` as its failing tests, if any: `tests` is `None` when the log
+    /// has no whole nextest run (then nothing is accepted), and the job must have exactly one failing test.
+    pub fn accepts(&self, app: &str, tests: Option<&[(String, String)]>) -> Option<&Accepted> {
+        let [(binary, test)] = tests? else { return None };
+        self.accepted
+            .iter()
+            .find(|a| a.app == app && binary.contains(a.binary.as_str()) && test.starts_with(a.test_prefix.as_str()))
     }
 }
 
@@ -202,30 +228,42 @@ pub struct Target {
     pub workflow: String,
     /// Whether the workflow declares the `gates` input (the demos' do not: their gates job always runs).
     pub takes_gates: bool,
+    /// Whether it declares the `bundles` input (Debrief's way to ask for the installers on a manual run).
+    pub takes_bundles: bool,
 }
 
-/// The release workflows of the checkout: `<app>-release.yml` for every `apps/<app>` that has a `paddock.ci.json` (so the shared
-/// `app-release.yml` and the tool releases are not apps), with whether each declares `gates`. Read through the job model's trigger
-/// reader, never by matching text (ER-42).
+/// The release workflow of each app, from the app's declared contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief's
+/// `debrief.yml`) or else the app's own `<app>-release.yml` (AGENTS.md, "Workflows are named after their app": an app whose gates
+/// fit one Linux job, or that is a leg of ci.yml, releases through it). An app with neither has no release workflow. The inputs it
+/// takes are read through the job model's trigger reader, never by matching text (ER-42).
 pub fn release_workflows(root: &std::path::Path) -> Result<BTreeMap<String, Target>, String> {
-    let dir = root.join(".gitea/workflows");
     let mut out = BTreeMap::new();
-    for e in std::fs::read_dir(&dir).map_err(|e| format!("{} cannot be read ({e})", dir.display()))? {
-        let name = e.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
-        let Some(app) = name.strip_suffix("-release.yml") else { continue };
-        if !root.join("apps").join(app).join("paddock.ci.json").is_file() {
-            continue;
-        }
-        let text = std::fs::read_to_string(dir.join(&name)).map_err(|e| format!("{name} cannot be read ({e})"))?;
-        let takes_gates = triggers(&text)
-            .map_err(|_| format!("workflow file {name} is not read by the CI job model"))?
-            .takes_input("gates");
+    let apps = root.join("apps");
+    for e in std::fs::read_dir(&apps).map_err(|e| format!("{} cannot be read ({e})", apps.display()))? {
+        let app = e.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
+        let contract = apps.join(&app).join("paddock.ci.json");
+        let Ok(text) = std::fs::read_to_string(&contract) else { continue };
+        let declared =
+            serde_json::from_str::<Value>(&text).map_err(|e| format!("apps/{app}/paddock.ci.json is not JSON: {e}"))?["workflow"]
+                .as_str()
+                .filter(|w| !w.is_empty() && w.ends_with(".yml") && !w.contains('/'))
+                .map(str::to_string);
+        let own = format!("{app}-release.yml");
+        let workflow = match declared {
+            Some(w) => w,
+            None if root.join(".gitea/workflows").join(&own).is_file() => own,
+            None => continue,
+        };
+        let path = root.join(".gitea/workflows").join(&workflow);
+        let wf = std::fs::read_to_string(&path).map_err(|e| format!("{workflow} (the release workflow of {app}) cannot be read ({e})"))?;
+        let t = triggers(&wf).map_err(|_| format!("workflow file {workflow} is not read by the CI job model"))?;
         out.insert(
-            app.to_string(),
+            app.clone(),
             Target {
-                app: app.to_string(),
-                workflow: name,
-                takes_gates,
+                app,
+                takes_gates: t.takes_input("gates"),
+                takes_bundles: t.takes_input("bundles"),
+                workflow,
             },
         );
     }
@@ -256,7 +294,7 @@ pub fn select(reached: &BTreeSet<String>, release: &BTreeMap<String, Target>, re
             Some(_) => {}
             None => skipped.push((
                 app.clone(),
-                format!("no .gitea/workflows/{app}-release.yml: nothing to dispatch (build its installers by hand if it has any)"),
+                format!("no release workflow declared (no `workflow` in apps/{app}/paddock.ci.json and no {app}-release.yml): nothing to dispatch"),
             )),
         }
     }
@@ -331,6 +369,8 @@ pub struct FailedJob {
     pub fault: Fault,
     /// Its first error.
     pub error: String,
+    /// The tests its nextest log shows failed, `None` when the log has no whole nextest run (or no log): nothing is accepted then.
+    pub tests: Option<Vec<(String, String)>>,
 }
 
 /// A finished run, read once: its conclusion, its failed jobs and whether a bundle job passed.
@@ -376,9 +416,14 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
             Ok(l) => (l, None),
             Err(e) => (None, Some(format!("its log could not be read: {e}"))),
         };
+        let tests = log
+            .as_deref()
+            .and_then(|l| crate::nextest_log::read(l).ok())
+            .map(|n| n.failed.into_iter().collect::<Vec<_>>());
         failed.push(FailedJob {
             name: j.name.clone(),
             steps: j.failed_steps.clone(),
+            tests,
             fault: classify(&j.failed_steps, log.as_deref()),
             error: note.unwrap_or_else(|| first_error(log.as_deref(), &j.failed_steps)),
         });
@@ -459,14 +504,15 @@ pub fn judge(read: &RunRead, app: &str, register: &Register, today: &str) -> Ver
             }
             let mut accepted = Vec::new();
             for j in &read.failed {
-                match register.accepts(app, &j.name, &j.steps) {
+                match register.accepts(app, j.tests.as_deref()) {
                     Some(a) => accepted.push(format!(
-                        "{}: decision {} ({}; review {}{}): {}",
+                        "{}: decision {} ({}; review {}{}; {}): {}",
                         j.name,
                         a.decision,
                         a.decided,
                         a.review,
                         if a.review.as_str() < today { ", OVERDUE" } else { "" },
+                        a.ends,
                         a.reason
                     )),
                     None => {
@@ -504,7 +550,7 @@ pub fn infra_only(read: &RunRead, app: &str, register: &Register) -> bool {
     let open: Vec<&FailedJob> = read
         .failed
         .iter()
-        .filter(|j| register.accepts(app, &j.name, &j.steps).is_none())
+        .filter(|j| register.accepts(app, j.tests.as_deref()).is_none())
         .collect();
     !open.is_empty() && read.unread == 0 && open.iter().all(|j| matches!(j.fault, Fault::Infra(_)))
 }
@@ -579,6 +625,8 @@ pub trait Ports {
     fn wait(&mut self, run: u64) -> Waited;
     /// Reads the finished run.
     fn read(&mut self, run: u64) -> Result<RunRead, String>;
+    /// `Some(why)` while a dispatch may not start (the quiet window), `Err` when the local time cannot be read (nothing starts then).
+    fn window(&mut self) -> Result<Option<String>, String>;
     /// Reruns the failed jobs of `run` (after attempt `after_attempt`) and returns once the next attempt has started.
     fn rerun_failed(&mut self, run: u64, after_attempt: u64) -> Result<(), String>;
 }
@@ -603,6 +651,19 @@ pub fn execute(
             reran: None,
             verdict: Verdict::NotMeasured("not started".into()),
         };
+        match ports.window() {
+            Ok(None) => {}
+            Ok(Some(why)) => {
+                row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}"));
+                rows.push(row);
+                continue;
+            }
+            Err(e) => {
+                row.verdict = Verdict::NotMeasured(format!("not dispatched: the local time could not be read ({e})"));
+                rows.push(row);
+                continue;
+            }
+        }
         let _ = writeln!(log, "rule54: {}: dispatching {} on {git_ref}", t.app, t.workflow);
         let run = match ports.dispatch(t, git_ref, gates && t.takes_gates) {
             Sent::Yes { run } => run,
@@ -663,6 +724,42 @@ pub fn execute(
         rows.push(row);
     }
     rows
+}
+
+// ---- what a landing asks ----
+
+/// Rule 54's answer for a train tip, for `ci landing-held`: whether it applies (the planner reaches an app that has a release workflow),
+/// and if so what the recorded run says ([`record`]). `plan` is the planner's answer for `base..tip`, `Err` when it could not run (not
+/// held: nothing is assumed, ER-33).
+pub fn landing_state_with(
+    state: &std::path::Path,
+    tip: &str,
+    release: &BTreeMap<String, Target>,
+    plan: Result<Value, String>,
+) -> record::Rule54State {
+    use record::Rule54State;
+    let plan = match plan {
+        Ok(p) => p,
+        Err(e) => return Rule54State::NotHeld(format!("rule 54: the planner could not say whether it applies ({e})")),
+    };
+    let required: BTreeSet<String> = reached_apps(&plan, release)
+        .into_iter()
+        .filter(|a| release.contains_key(a))
+        .collect();
+    if required.is_empty() {
+        return Rule54State::NotApplicable;
+    }
+    record::read(state, tip, &required)
+}
+
+/// [`landing_state_with`] for the checkout at `root`: the planner is run for `origin/main..tip` and the record read from its state folder.
+pub fn landing_state(root: &std::path::Path, tip: &str) -> record::Rule54State {
+    let release = match release_workflows(root) {
+        Ok(r) => r,
+        Err(e) => return record::Rule54State::NotHeld(format!("rule 54: the release workflows could not be read ({e})")),
+    };
+    let plan = crate::queue::real::run_planner(root, "origin/main", tip);
+    landing_state_with(&crate::git::state_dir(root), tip, &release, plan)
 }
 
 // ---- the command ----

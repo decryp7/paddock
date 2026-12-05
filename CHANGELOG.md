@@ -15,6 +15,11 @@ Conventional Commits; one semver tag for the whole repo.
 - One line per app: `green`, `red: <job>: <first error>`, `accepted: <reason>` (a red listed in `docs/ci-rule54.toml` with its user decision
   and review date; starts with decision 226, Pitcrew's Windows act-gate), `not measured: <why>` or `skipped:` (no `<app>-release.yml`).
   A green run with no passed bundle job is not green. Exit 5 on a red, 6 on a not-measured. The throwaway ref is listed, never deleted.
+- The release workflow of an app is read from its contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief: `debrief.yml`, dispatched with
+  `bundles=true`) else `<app>-release.yml`; the inputs it takes (`gates`, `bundles`) come from the job model. A red is accepted only by test: the
+  register entry (decision 226) names the binary (`endings`) and test prefix (`the_act_gate_sees_`), and the job must have exactly that one failing test.
+- No dispatch starts from 04:30 to 06:30 local (`QUIET_WINDOW`). The result is recorded per train tip in the state folder; `./dev ci landing-held`
+  refuses while rule 54 is red and holds (exit 6) while it is missing, unfinished or not covering a reached app, for a train that reaches an app with a release workflow.
 - A tool, not a check: no report-only phase. The register's growth is read by hand in review until a check reads it (ER-46).
 
 ### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)

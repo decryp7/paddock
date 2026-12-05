@@ -3,9 +3,10 @@
 # `last` is the order of the apps dispatched after all others (one run at a time, ER-24): Pitcrew's installers build last.
 #
 # `[[accepted]]` is the list of reds the user accepted. An app whose failed jobs are all named here reads `accepted: <reason>` in the
-# command's answer, never `green`; any other red stays red. An entry matches an app and a failed job whose name holds every word of
-# `job` (lower case) and, when `step` is given, a failed step whose name holds every word of `step`. Each entry names the user
-# decision, the day it was decided and the day it is reviewed (ER-41: past it the answer says OVERDUE).
+# command's answer, never `green`; any other red stays red. An entry is matched on the failing TEST read from the job's nextest log,
+# never on job or step words: the job must have exactly one failing test, in a binary whose id holds `binary`, with a name that starts
+# with `test_prefix`; a log with no whole nextest run accepts nothing. Each entry names the user decision, the day it was decided, the
+# day it is reviewed (ER-41: past it the answer says OVERDUE) and when it ends.
 #
 # Policy: this list only shrinks (ER-46). An entry is added only with the user's decision, never by an agent; a narrower entry or a
 # removed one needs no approval. Growth against the merge base is read by hand in review until a check reads it (not built yet).
@@ -14,9 +15,10 @@ last = ["pitcrew"]
 
 [[accepted]]
 app = "pitcrew"
-job = ["windows"]
-step = ["act"]
+binary = "endings"
+test_prefix = "the_act_gate_sees_"
 decision = 226
 decided = "2026-12-03"
 review = "2026-12-19"
-reason = "Pitcrew's Windows act-gate is red and accepted until the Windows runner fix lands"
+ends = "ends when the Pitcrew pipe train lands its fix"
+reason = "a train whose Pitcrew release run is red ONLY on the known Windows act-gate test (endings.rs the_act_gate_sees_...) may land; log it as the one accepted red"

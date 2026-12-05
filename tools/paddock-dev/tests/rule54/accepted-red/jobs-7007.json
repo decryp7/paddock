@@ -14,7 +14,7 @@
    "runner_name": "runner-1",
    "steps": [
     {
-     "name": "Orphan guardian acting tests",
+     "name": "Run the tests",
      "number": 0,
      "status": "completed",
      "conclusion": "failure",

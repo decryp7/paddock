@@ -30,11 +30,12 @@ fn app_register() -> Register {
 last = ["pitcrew"]
 [[accepted]]
 app = "pitcrew"
-job = ["windows"]
-step = ["act"]
+binary = "endings"
+test_prefix = "the_act_gate_sees_"
 decision = 226
 decided = "2026-12-03"
 review = "2026-12-19"
+ends = "ends when the fix lands"
 reason = "accepted for the test"
 "#,
     )
@@ -49,6 +50,11 @@ fn the_repositorys_register_parses_and_starts_with_decision_226() {
     assert_eq!(r.last, ["pitcrew"]);
     assert_eq!(r.accepted.len(), 1);
     assert_eq!((r.accepted[0].app.as_str(), r.accepted[0].decision), ("pitcrew", 226));
+    assert_eq!(
+        (r.accepted[0].binary.as_str(), r.accepted[0].test_prefix.as_str()),
+        ("endings", "the_act_gate_sees_")
+    );
+    assert!(r.accepted[0].ends.contains("Pitcrew pipe train"), "{}", r.accepted[0].ends);
     assert!(r.policy.contains("shrink-only"), "{}", r.policy);
 }
 
@@ -63,16 +69,16 @@ last = ["pitcrew"]
         ("policy = \"p\"\n", "last"),
         ("policy = \"p\"\nlast = [\"a\"]\nextra = 1\n", "unknown key"),
         (
-            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\njob = [\"x\"]\ndecision = 1\ndecided = \"soon\"\nreview = \"2026-12-19\"\nreason = \"r\"\n",
+            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecision = 1\ndecided = \"soon\"\nreview = \"2026-12-19\"\nends = \"e\"\nreason = \"r\"\n",
             "not a day",
         ),
         (
-            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\njob = [\"x\"]\ndecided = \"2026-12-01\"\nreview = \"2026-12-19\"\nreason = \"r\"\n",
+            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecided = \"2026-12-01\"\nreview = \"2026-12-19\"\nends = \"e\"\nreason = \"r\"\n",
             "decision",
         ),
         (
             "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\njob = []\ndecision = 1\ndecided = \"2026-12-01\"\nreview = \"2026-12-19\"\nreason = \"r\"\n",
-            "empty",
+            "unknown key",
         ),
     ] {
         let e = Register::parse(bad).unwrap_err();
@@ -81,35 +87,28 @@ last = ["pitcrew"]
 }
 
 #[test]
-fn an_entry_accepts_only_its_app_job_and_step() {
+fn an_entry_accepts_only_its_app_and_exactly_one_failing_test_of_its_binary_and_prefix() {
     let r = app_register();
-    let steps = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let t = |b: &str, n: &str| (b.to_string(), n.to_string());
+    let one = [t("pitcrew-service::endings", "the_act_gate_sees_a_wedged_child")];
+    assert!(r.accepts("pitcrew", Some(&one)).is_some());
+    assert!(r.accepts("dyno", Some(&one)).is_none(), "another app");
     assert!(
-        r.accepts(
-            "pitcrew",
-            "crate (pitcrew, windows-latest)",
-            &steps(&["Orphan guardian acting tests"])
-        )
-        .is_some()
-    );
-    assert!(
-        r.accepts("dyno", "crate (dyno, windows-latest)", &steps(&["Orphan guardian acting tests"]))
+        r.accepts("pitcrew", Some(&[t("pitcrew-service::supervision", "the_act_gate_sees_x")]))
             .is_none(),
-        "another app"
+        "another binary"
     );
     assert!(
-        r.accepts(
-            "pitcrew",
-            "crate (pitcrew, macos-latest)",
-            &steps(&["Orphan guardian acting tests"])
-        )
-        .is_none(),
-        "another OS"
-    );
-    assert!(
-        r.accepts("pitcrew", "crate (pitcrew, windows-latest)", &steps(&["Build"]))
+        r.accepts("pitcrew", Some(&[t("pitcrew-service::endings", "supervision_restarts")]))
             .is_none(),
-        "another step"
+        "another test"
+    );
+    let two = [one[0].clone(), t("pitcrew-service::endings", "the_act_gate_sees_b")];
+    assert!(r.accepts("pitcrew", Some(&two)).is_none(), "it must be the job's only failing test");
+    assert!(r.accepts("pitcrew", Some(&[])).is_none(), "no failing test");
+    assert!(
+        r.accepts("pitcrew", None).is_none(),
+        "no whole nextest run in the log: nothing is accepted"
     );
 }
 
@@ -184,20 +183,40 @@ fn a_cancelled_run_is_not_measured() {
 }
 
 #[test]
-fn a_red_the_register_accepts_reads_accepted_with_its_decision_and_without_the_entry_it_is_red() {
+fn a_red_on_the_one_act_gate_test_reads_accepted_with_its_decision_and_when_it_ends() {
     let (read, _) = read_shape("accepted-red", 7007);
+    assert_eq!(read.failed[0].tests.as_ref().map(Vec::len), Some(1), "{:?}", read.failed);
     match judge(&read, "pitcrew", &register(), TODAY) {
-        Verdict::Accepted(why) => assert!(why.contains("decision 226"), "{why}"),
+        Verdict::Accepted(why) => assert!(why.contains("decision 226") && why.contains("Pitcrew pipe train"), "{why}"),
         other => panic!("{other:?}"),
     }
     let empty = Register::parse("policy = \"p\"\nlast = [\"pitcrew\"]\n").unwrap();
     assert!(matches!(judge(&read, "pitcrew", &empty, TODAY), Verdict::Red { .. }));
-    // Another app with the same failure is not covered by Pitcrew's entry.
-    assert!(matches!(judge(&read, "dyno", &register(), TODAY), Verdict::Red { .. }));
-    // A past review date is said, and still accepted until the user decides.
+    assert!(
+        matches!(judge(&read, "dyno", &register(), TODAY), Verdict::Red { .. }),
+        "another app"
+    );
     match judge(&read, "pitcrew", &register(), "2027-01-01") {
         Verdict::Accepted(why) => assert!(why.contains("OVERDUE"), "{why}"),
         other => panic!("{other:?}"),
+    }
+}
+
+/// Positive control: the act-gate test beside another failing test, another test alone, or the name only in an error line of a log with
+/// no nextest run are all red, never accepted.
+#[test]
+fn a_red_that_is_not_only_the_act_gate_test_stays_red() {
+    for (shape, run) in [
+        ("act-gate-and-another", 7009),
+        ("other-test-red", 7010),
+        ("act-gate-no-nextest", 7011),
+    ] {
+        let (read, _) = read_shape(shape, run);
+        assert!(
+            matches!(judge(&read, "pitcrew", &register(), TODAY), Verdict::Red { .. }),
+            "{shape}: {:?}",
+            read.failed
+        );
     }
 }
 
@@ -210,6 +229,7 @@ fn target(app: &str, takes_gates: bool) -> (String, Target) {
             app: app.to_string(),
             workflow: format!("{app}-release.yml"),
             takes_gates,
+            takes_bundles: false,
         },
     )
 }
@@ -248,15 +268,30 @@ fn the_planner_names_the_apps_and_a_whole_tree_plan_names_every_release_app() {
 }
 
 #[test]
-fn the_release_workflows_of_the_tree_are_its_apps_not_the_shared_workflow() {
+fn the_release_workflows_come_from_each_apps_declared_contract_and_the_seven_gates_are_found() {
     let release = release_workflows(&repo_root()).unwrap();
     for app in ["dyno", "pitcrew", "pitwall", "spotter"] {
         assert!(release[app].takes_gates, "{app} takes gates");
         assert_eq!(release[app].workflow, format!("{app}-release.yml"));
     }
+    assert_eq!(
+        release["debrief"].workflow, "debrief.yml",
+        "Debrief's contract declares its own workflow"
+    );
+    assert!(
+        release["debrief"].takes_bundles && !release["debrief"].takes_gates,
+        "debrief.yml takes bundles, not gates"
+    );
     assert!(!release["shell-demo"].takes_gates, "the demos have no gates input");
+    assert_eq!(
+        release.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
+    );
     assert!(!release.contains_key("app"), "app-release.yml is the shared workflow, not an app");
-    assert!(!release.contains_key("throttle"));
+    assert!(
+        !release.contains_key("pacenotes") && !release.contains_key("sighter"),
+        "no contract names a release workflow for them"
+    );
 }
 
 #[test]
@@ -394,6 +429,7 @@ struct Script {
     reruns: Vec<(u64, u64)>,
     rerun_fails: bool,
     calls: usize,
+    window: Option<String>,
 }
 
 impl Ports for Script {
@@ -409,6 +445,9 @@ impl Ports for Script {
     fn read(&mut self, _run: u64) -> Result<RunRead, String> {
         self.calls += 1;
         Ok(self.reads.pop_front().expect("a scripted read"))
+    }
+    fn window(&mut self) -> Result<Option<String>, String> {
+        Ok(self.window.clone())
     }
     fn rerun_failed(&mut self, run: u64, after: u64) -> Result<(), String> {
         self.calls += 1;
@@ -439,6 +478,7 @@ fn failed(name: &str, fault: Fault) -> FailedJob {
         steps: vec!["Run actions/upload-artifact@v4".into()],
         fault,
         error: "boom".into(),
+        tests: None,
     }
 }
 
@@ -485,6 +525,7 @@ fn an_app_without_a_gates_input_is_dispatched_without_gates() {
         app: "shell-demo".into(),
         workflow: "shell-demo-release.yml".into(),
         takes_gates: false,
+        takes_bundles: false,
     }];
     execute(&t, "throwaway/x", true, &mut s, &register(), TODAY, &mut Vec::new());
     assert_eq!(s.dispatched, [("shell-demo".to_string(), false)]);
@@ -665,12 +706,19 @@ fn cli(args: &[&str]) -> (i32, String, String) {
 fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_no_token() {
     let (code, out, err) = cli(&["--train", "HEAD", "--apps", "pitcrew,dyno,debrief", "--dry-run"]);
     assert_eq!(code, 0, "{err}{out}");
-    let (dyno, pitcrew) = (out.find("1. dyno").expect(&out), out.find("2. pitcrew").expect(&out));
+    let (dyno, pitcrew) = (out.find("1. debrief").expect(&out), out.find("3. pitcrew").expect(&out));
+    assert!(out.contains("2. dyno"), "{out}");
     assert!(dyno < pitcrew, "Pitcrew is last: {out}");
     assert!(out.contains("throwaway/rule54-HEAD-") || out.contains("throwaway/rule54-"), "{out}");
     assert!(
-        out.contains("debrief: skipped"),
-        "an app without a release workflow is shown: {out}"
+        out.contains("debrief.yml"),
+        "Debrief is a target through its declared workflow: {out}"
+    );
+    let (code, out2, _) = cli(&["--train", "HEAD", "--apps", "pacenotes", "--dry-run"]);
+    assert_eq!(code, 0);
+    assert!(
+        out2.contains("pacenotes: skipped"),
+        "an app without a release workflow is shown: {out2}"
     );
     assert!(out.contains("gates=true"), "{out}");
     assert!(out.contains("dry run: nothing was pushed or dispatched"), "{out}");
@@ -691,4 +739,163 @@ fn bad_arguments_are_refused_before_anything_runs() {
     assert_eq!(code, Exit::Usage.code());
     let (code, _, err) = cli(&["--train", "HEAD", "--apps", "dyno", "--max", "0s", "--dry-run"]);
     assert_eq!(code, Exit::Usage.code(), "{err}");
+}
+
+// ---- the quiet window ----
+
+#[test]
+fn no_dispatch_starts_from_04_30_up_to_06_30_local() {
+    for (h, m, inside) in [
+        (4, 29, false),
+        (4, 30, true),
+        (5, 3, true),
+        (6, 29, true),
+        (6, 30, false),
+        (0, 0, false),
+        (23, 59, false),
+    ] {
+        assert_eq!(in_quiet_window(h, m), inside, "{h:02}:{m:02}");
+        assert_eq!(window_refusal(h, m).is_some(), inside, "{h:02}:{m:02}");
+    }
+    let why = window_refusal(5, 3).unwrap();
+    assert!(why.contains("05:03") && why.contains("06:30"), "{why}");
+    assert_eq!(super::real::parse_clock("05:03\n").unwrap(), (5, 3));
+    for bad in ["", "5", "24:00", "12:60", "ab:cd"] {
+        assert!(super::real::parse_clock(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn inside_the_window_nothing_is_dispatched_and_each_app_is_not_measured() {
+    let mut s = Script {
+        window: Some("inside the quiet window".into()),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "pitcrew"]);
+    assert!(s.dispatched.is_empty(), "no dispatch was started");
+    assert!(
+        rows.iter()
+            .all(|r| matches!(&r.verdict, Verdict::NotMeasured(w) if w.contains("quiet window"))),
+        "{rows:?}"
+    );
+    assert_eq!(exit_of(&rows), Exit::NotMeasured);
+}
+
+// ---- the record for landing-held ----
+
+fn row(app: &str, v: Verdict) -> Row {
+    Row {
+        app: app.into(),
+        workflow: None,
+        run: None,
+        reran: None,
+        verdict: v,
+    }
+}
+
+fn required(apps: &[&str]) -> BTreeSet<String> {
+    apps.iter().map(|a| a.to_string()).collect()
+}
+
+const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
+
+#[test]
+fn the_record_says_not_held_until_the_run_finished_and_holds_each_verdict_by_the_tip() {
+    use record::Rule54State as S;
+    let dir = tempfile::tempdir().unwrap();
+    let need = required(&["dyno", "pitcrew"]);
+    assert!(
+        matches!(record::read(dir.path(), TIP, &need), S::NotHeld(w) if w.contains("no run of it is recorded")),
+        "missing"
+    );
+    record::start(dir.path(), TIP).unwrap();
+    assert!(
+        matches!(record::read(dir.path(), TIP, &need), S::NotHeld(w) if w.contains("not finished")),
+        "unfinished"
+    );
+    let green = [
+        row("dyno", Verdict::Green),
+        row("pitcrew", Verdict::Accepted("226".into())),
+        row("pacenotes", Verdict::Skipped("s".into())),
+    ];
+    record::finish(dir.path(), TIP, &green).unwrap();
+    assert_eq!(record::read(dir.path(), TIP, &need), S::Green);
+    assert!(
+        matches!(
+            record::read(dir.path(), "f123456789abcdef0123456789abcdef01234567", &need),
+            S::NotHeld(_)
+        ),
+        "another tip has no record"
+    );
+    // An app the train reaches but the run did not cover.
+    assert!(matches!(record::read(dir.path(), TIP, &required(&["dyno", "pitcrew", "spotter"])), S::NotHeld(w) if w.contains("spotter")));
+    record::finish(
+        dir.path(),
+        TIP,
+        &[
+            row("dyno", Verdict::Green),
+            row(
+                "pitcrew",
+                Verdict::Red {
+                    job: "j".into(),
+                    error: "e".into(),
+                },
+            ),
+        ],
+    )
+    .unwrap();
+    assert_eq!(record::read(dir.path(), TIP, &need), S::Failed(vec!["pitcrew".into()]));
+    record::finish(
+        dir.path(),
+        TIP,
+        &[row("dyno", Verdict::Green), row("pitcrew", Verdict::NotMeasured("busy".into()))],
+    )
+    .unwrap();
+    assert!(matches!(record::read(dir.path(), TIP, &need), S::NotHeld(w) if w.contains("pitcrew")));
+    // A record of another commit in this commit's file.
+    std::fs::write(record::path(dir.path(), TIP), r#"{"sha":"other","finished":true,"apps":[]}"#).unwrap();
+    assert!(matches!(record::read(dir.path(), TIP, &need), S::NotHeld(w) if w.contains("another commit")));
+}
+
+#[test]
+fn a_landing_asks_rule_54_only_when_the_train_reaches_an_app_with_a_release_workflow() {
+    use record::Rule54State as S;
+    let dir = tempfile::tempdir().unwrap();
+    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
+    let plan = |apps: &[&str]| Ok(json!({"all": false, "apps": apps}));
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &release, plan(&[])),
+        S::NotApplicable,
+        "nothing reached"
+    );
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &release, plan(&["pacenotes"])),
+        S::NotApplicable,
+        "an app with no release workflow"
+    );
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan(&["dyno"])), S::NotHeld(_)),
+        "applies, nothing recorded"
+    );
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, Err("planner down".into())), S::NotHeld(w) if w.contains("planner down"))
+    );
+    record::finish(dir.path(), TIP, &[row("dyno", Verdict::Green)]).unwrap();
+    assert_eq!(landing_state_with(dir.path(), TIP, &release, plan(&["dyno"])), S::Green);
+    record::finish(
+        dir.path(),
+        TIP,
+        &[row(
+            "dyno",
+            Verdict::Red {
+                job: "j".into(),
+                error: "e".into(),
+            },
+        )],
+    )
+    .unwrap();
+    assert!(matches!(
+        landing_state_with(dir.path(), TIP, &release, plan(&["dyno"])),
+        S::Failed(_)
+    ));
 }

@@ -21,6 +21,30 @@ const INTERVAL: Duration = Duration::from_secs(30);
 /// How long a rerun may take to show its next attempt: the server answers within seconds, so this only ends a hang.
 const RERUN_START_MAX: Duration = Duration::from_secs(120);
 
+/// The local hour and minute, read from the system's `date` (the crate forbids unsafe code, so no `localtime` call); bounded.
+pub fn local_time() -> Result<(u32, u32), String> {
+    let mut cmd = paddock_proc::command("date");
+    cmd.arg("+%H:%M");
+    let out =
+        paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10))).map_err(|e| format!("cannot run date: {e}"))?;
+    if !out.success() {
+        return Err(format!("date failed: {}", out.stderr_text().trim()));
+    }
+    parse_clock(&out.stdout_text())
+}
+
+/// `HH:MM` as `(hour, minute)`.
+pub fn parse_clock(text: &str) -> Result<(u32, u32), String> {
+    let (h, m) = text
+        .trim()
+        .split_once(':')
+        .ok_or_else(|| format!("the time {text:?} is not HH:MM"))?;
+    match (h.parse::<u32>(), m.parse::<u32>()) {
+        (Ok(h), Ok(m)) if h < 24 && m < 60 => Ok((h, m)),
+        _ => Err(format!("the time {text:?} is not HH:MM")),
+    }
+}
+
 /// Today as `YYYY-MM-DD` (UTC), what a register's review date is compared with.
 pub fn today() -> String {
     jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date().to_string()
@@ -221,6 +245,11 @@ impl Ports for HttpPorts<'_> {
         read_run(&mut Client::new(self.http, self.server, self.repo, self.token), run)
     }
 
+    fn window(&mut self) -> Result<Option<String>, String> {
+        let (h, m) = local_time()?;
+        Ok(super::window_refusal(h, m))
+    }
+
     fn rerun_failed(&mut self, run: u64, after_attempt: u64) -> Result<(), String> {
         // Only this run's own rerun URL on the configured server is posted to (ER-51: the handle, never "the newest run").
         let url = format!(
@@ -275,6 +304,14 @@ pub fn run(
         eprintln!("::error::rule54: {why}");
         CliError::failure(why).with_hint("Check GITEA_TOKEN's write scope, that the train is pushed to origin, and the network.")
     };
+    // Before anything is pushed or recorded: inside the nightly's quiet window nothing starts (each dispatch asks again).
+    let (h, m) = local_time().map_err(|e| fail(format!("the local time could not be read ({e}); nothing starts blind")))?;
+    if let Some(why) = super::window_refusal(h, m) {
+        return Err(CliError::refused(format!("::error::rule54: {why}"))
+            .with_hint("Run it again after the window; nothing was pushed or dispatched."));
+    }
+    let state = crate::git::state_dir(root);
+    super::record::start(&state, tip).map_err(fail)?;
     let mut g = GitTrain::open(&url, &scratch, Some(token.clone()), true, false).map_err(fail)?;
     g.push_hold = Some(max);
     let train_branch = a.train.strip_prefix("origin/").unwrap_or(&a.train);
@@ -317,6 +354,9 @@ pub fn run(
     };
     let mut rows = execute(targets, git_ref, gates, &mut ports, register, &today(), &mut std::io::stderr());
     rows.extend(skipped);
+    if let Err(e) = super::record::finish(&state, tip, &rows) {
+        eprintln!("::warning::rule54: the result could not be recorded for ci landing-held ({e}); landing reads it as not held");
+    }
     let exit = exit_of(&rows);
     let mut text = String::from(plan);
     for r in &rows {
