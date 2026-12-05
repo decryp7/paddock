@@ -84,6 +84,196 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-04, ready-check lanes, cold against warm (`./dev merge ready-check`, user decision 259)
+
+- **Commit:** `feat/merge-ready-check` at the stable-lanes commit (its tip is in the hand-off), base origin/main c4d4c9289.
+- **What ran:** the same command twice in a row, `./dev merge ready-check fix/dyno-lost-wakeups fix/assistant-gate-stop-wins perf/throttle-dynamic-share`
+  (3 branches, 3 lanes, the real rows: fmt, conformance, gates-register, clippy, goldens, overlap-tests through the shared throttle queue).
+  Cold: no `ready-check-lane-*` worktree and no `gen-check/ready-check-lane-*` folder existed, so each lane was made and every generator and
+  build folder of it started empty (sccache's machine-wide cache was on in both). Warm: the three lanes and their folders were the cold run's.
+- **Machine:** the shared Mac mini (Apple M4 Pro, 14 cores, 64 GiB), other agents' gates in the same queue throughout. 1-minute load at start:
+  8.9 (cold), 9.3 (warm).
+- **Result (wall clock, one run each):** cold 2276 s (37.9 min), warm 558 s (9.3 min): 4.1 times faster. Both: 3 ok, exit 0.
+- **Reading it:** the wall time includes time queued in throttle behind other agents' steps, which this run could not remove, so the
+  ratio is a measurement of one busy afternoon, not a constant. The earlier pid-named scratch worktrees (every run cold) took 3 h 30 min for
+  13 branches (one `debrief-app` generator build alone ran 40 minutes cold). Not measured: a warm run when `main` has moved (the lane resets
+  to the new base; folders are kept, so only what changed rebuilds).
+
+### 2026-12-04, `incremental = false` for the test builds of `crates` (perf/fseventsd-churn, WP-3 of docs/research/fseventsd-growth-2026-11-30.md, user decision 185)
+
+- **Verdict: not changed.** Turning incremental compilation off cuts the cold build's file events by 73%, its folder by 42% and its files by 87%,
+  and a cold build is 10 to 15% faster, but a warm rebuild after a one-line change is 3 times slower (20 to 21 s against 63 to 72 s). The
+  setting stays at cargo's default. A repeat of the measurement is worth it only with a different warm change or a remote build cache.
+- **Commit:** c4d4c9289 (origin/main) plus the WP-1 commit; A = the default, B = `--config profile.dev.incremental=false`; nothing else differs.
+- **Machine (read at run time):** Apple M4 Pro, 14 cores, macOS 27.2.1; cargo 1.100.0, sccache 0.20.1 (not used for the measured runs).
+- **Load:** every run was admitted by a 5-minute load under 12 (read just before it started: 7.1 to 11.9, loads.txt of the run). The 5-minute load
+  was not held under 12 during the runs: other agents' trains ran through the same queue (a run waited 12 to 35 min for its slot, shown in
+  the wall_total column of the raw rows, never in `ran`). This is a shared machine, so the numbers are an indication; the interleaving is
+  what makes the pairs comparable.
+- **Build:** debug (the `test` profile inherits `dev`: `debug = "line-tables-only"`), `RUSTC_WRAPPER` off (`--config build.rustc-wrapper=''`), so
+  every crate was compiled. `CARGO_BUILD_JOBS` not set (cargo's default, 14).
+- **Command:** `cd crates && ./dev throttle -- cargo test --workspace --exclude paddock-startup --no-run --locked --config
+  "build.target-dir='<own folder per variant and pair, from ./dev worktree build-dir>'" [--config profile.dev.incremental=false]`.
+  `paddock-startup` is left out because `--workspace` without `--all-features` does not compile its `tauri` tests (an existing fault of that
+  command, found by this run's first attempt, 142 s lost; not in scope).
+- **Warm change:** one `const _: u32 = <random>;` line appended to `paddock-proc/src/lib.rs` (a crate many others depend on), removed again after
+  the run; each variant's warm run follows its own cold run in the same folder.
+- **Runs:** 2 pairs interleaved (pair 1: A then B, pair 2: B then A), cold then warm in each. Time is `ran` from throttle's summary (the queue wait
+  taken out). CPU is user plus system of the whole process tree (`/usr/bin/time -l`), valid here because no sccache server compiles for us.
+  Events are file-level FSEvents counted by a stream on the variant's own build folder only (a small Swift subscriber, 0.2 s latency,
+  started before and flushed after each run; 0 events dropped in every run), so other agents' churn is not in the count. Size and files are
+  `du -sk` and `find -type f` of the folder after the run.
+- **Numbers (pair 1 / pair 2):**
+
+  | Measure | A default | B incremental off | B against A |
+  |---|---|---|---|
+  | Cold, wall | 206.0 / 202.2 s | 176.0 / 182.2 s | -15% / -10% |
+  | Cold, CPU | 439.2 / 442.6 s | 376.3 / 392.4 s | -14% / -11% |
+  | Cold, FSEvents | 71,851 / 71,846 | 19,377 / 19,326 | -73% |
+  | Cold, folder | 6.05 GB, 58,650 files | 3.52 GB, 7,854 files | -42%, -87% |
+  | Warm (one change in paddock-proc), wall | 21.4 / 20.2 s | 62.6 / 71.7 s | +193% / +255% |
+  | Warm, CPU | 75.4 / 73.8 s | 158.3 / 168.1 s | +110% / +128% |
+  | Warm, FSEvents | 42,291 / 42,284 | 2,776 / 2,823 | -93% |
+  | Warm, folder after the rebuild | 5.96 GB, 71,206 files | 3.62 GB, 7,854 files | -39%, -89% |
+
+- **Reading:** both directions are real. Without incremental compilation a build writes no per-crate incremental session folders, which are most of the
+  files and events; but a rebuild then compiles each changed crate and every dependent in full instead of reusing sessions. The test builds
+  of an agent are mostly this warm kind (edit, rebuild, run), so the cost lands on the common step. The fseventsd saving is real but small
+  against the build-time cost and is better taken from the sources that need no trade (WP-1).
+- **Not measured:** the same with sccache on (B's cold build then reads the cache and A's incremental crates are never cached, so the cold
+  direction would favour B further; the warm cost does not change, the changed crates miss the cache either way); other workspaces and
+  the apps; a one-line change in a leaf crate (the warm cost would be smaller for both); `cargo nextest` run time (the tests' own time does
+  not depend on the incremental setting, only link-time artefacts do).
+- **Raw rows** (variant, scenario, pair, wall, ran, cpu, events, KiB, files), kept with the run's scratch folder, not committed.
+
+### 2026-12-03, a test step that grows its threads when it is left alone (perf/throttle-dynamic-share, user decision 253)
+
+- **Question:** throttle gives an admitted step `cores / share` test threads (`gate::step_threads`), fixed at admission. Would a step
+  that took 7 of 14 threads gain enough, once the other step ends, to be worth building a "grow when alone" share?
+- **Commit:** origin/main 785f69c95 (no code change; this branch only records the result).
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2, other agents' gates running (not a quiet machine).
+- **Common practice:** the GNU make jobserver hands out tokens a client may take more of while it runs
+  ([POSIX jobserver](https://www.gnu.org/software/make/manual/html_node/POSIX-Jobserver.html): "To obtain an extra slot you must read a
+  single character from the jobserver"); cargo and rustc use that protocol for compiler processes and build scripts, capped by `-j`
+  ([build scripts, jobserver](https://doc.rust-lang.org/cargo/reference/build-scripts.html#jobserver),
+  [`build.jobs`](https://doc.rust-lang.org/cargo/reference/config.html#buildjobs)); rustc's parallel front end (`-Z threads`) also
+  takes jobserver tokens but is nightly-only ([parallel rustc](https://blog.rust-lang.org/2023/11/09/parallel-rustc/)). The test runners
+  take a fixed count at start: nextest's `-j/--test-threads` and `NEXTEST_TEST_THREADS` ([running](https://nexte.st/docs/running/);
+  no jobserver client, the only tracker hit is [#27](https://github.com/nextest-rs/nextest/issues/27)) and libtest's `--test-threads`
+  ([tests](https://doc.rust-lang.org/rustc/tests/index.html)). So only a build phase could grow mid-run, and Paddock's steps cap build
+  jobs at `CORES_PER_SLOT = 2` whatever their share; a test phase cannot.
+- **How often a shared step runs alone:** throttle's own logs, 2026-11-26 to 2026-12-03 (181 h, 7,408 slot-lane steps), replayed
+  machine-wide (`command started` to `command ended`, slot and quick lanes; scripts in the agent's scratch folder, not kept). Test steps
+  (`nextest`, `cargo test` or `ci test-cache run`) with share 2 ran 46.8 h, of which 18.9 h (40 %) with no other heavy step; 338 nextest
+  steps were admitted with nothing else running but share 2 (the load rule allowed 2). Share-1 test steps (28.4 h) already had 14 threads.
+  Per push or member gate with such a step (282 gates over 300 s): gate span median 491 s, mean 836 s; its share-2 test steps ran alone
+  median 124 s, mean 142 s, of which test execution (nextest's `Summary` time, median 0.99 of the step) mean 82 s; that is 9.8 % of all
+  gate time.
+- **A/B, the step alone at 7 against 14 test threads:** `cargo nextest run --profile ci --locked --no-fail-fast -j <7|14>` in
+  `tools/paddock-dev` (3,321 tests, debug, binaries prebuilt and not rebuilt), each run its own `./dev throttle` step, started only under
+  a 5-minute load of 12 and ended if it passed 20 (3 runs at 14 ended so and are not counted). Interleaved 7, 14, 14, 7, 7; wall and
+  CPU (user + sys) from `/usr/bin/time -l`; "other step" is the time another throttle step ran beside it.
+
+  | Run | Test threads | Wall s | CPU s | Load 1/5/15 at start | Other step beside it |
+  |---|---|---|---|---|---|
+  | 1 | 7 | 396.2 | 1,719 | 9.7 / 10.8 / 10.6 | 61 % |
+  | 2 | 14 | 256.5 | 1,730 | 3.7 / 11.1 / 13.3 | 20 % |
+  | 3 | 14 | 254.5 | 1,716 | 5.6 / 11.5 / 13.4 | 67 % |
+  | 4 | 7 | 347.0 | 1,666 | 4.5 / 11.8 / 13.5 | 100 % |
+  | 5 | 7 | 347.2 | 1,653 | 3.6 / 10.0 / 12.4 | 92 % |
+
+  14 threads took 26 to 36 % less wall time than 7 (254 to 257 s against 347 to 396 s) for 0 to 5 % more CPU.
+- **Gain per gate (an upper bound):** the alone test execution of a gate (mean 82 s) times 26 to 36 % is 21 to 30 s a gate, 2.5 to 3.5 %
+  of gate time (9.8 % x 26 to 36 %); a train of 8 members saves at most 3 to 4 minutes of summed member-gate time, less where its gates
+  overlap. It is the ideal: nextest cannot take threads mid-run, so a real build would get less.
+- **Reading:** under the 5 % bar of the brief; not built, no ADR. Not measured: a quiet machine (every run had another step beside it for
+  20 to 100 % of its time, so these are indications), a second workspace (`crates`), the CI runners (they do not run throttle's shared
+  slots), and two steps of 14 threads at once (oversubscription instead of a share).
+
+### 2026-12-03, three heavy slots against two on the shared Mac (docs/bench-heavy-slots, user decision 219)
+
+- **Commit:** 7ce037363 (origin/main). A = 2 slots, B = 3 slots, the same throttle binary for both.
+- **Machine (read at run time):** Mac16,11, Apple M4 Pro, 14 cores (10 performance, 4 efficiency), 64 GiB, macOS 27.2.1 (26B131);
+  cargo 1.100.0, cargo-nextest 0.9.152.
+- **Load:** every run started at a 1-minute load under 3, a 5-minute load under 8 (series 2; under 12 in series 1) and no step in the
+  shared queue. No run was fully quiet: other agents' push gates and UI tests ran through the shared queue during 12 of the 13 runs (the
+  overlap column below, read from the shared queue's log). B3 and A5 are left out: the 5-minute load passed the 11.9 brake (`gate.rs`
+  `SLOT_LOAD_SHARE`), so B3 ran one step at a time and A5's third step waited 388 s. W1 was a warm-up.
+- **Build:** debug, no sccache for the measured steps (`RUSTC_WRAPPER=` set empty), build folders warmed once before the series.
+- **The knob:** `THROTTLE_SLOTS` accepts 1..64 but `gate::allowed_slots` never goes above `MAX_AUTO_SLOTS` (2), so the documented knob
+  cannot give 3. B needed a scratch build of `tools/throttle` with `MAX_AUTO_SLOTS = 3` and `SLOT_LOAD_SHARE = [0.85, 0.85]` (the same brake
+  for the third slot). Not committed. Both arms used that binary with `THROTTLE_SLOTS=2` or `3` and a private `THROTTLE_DIR`, so the
+  benchmark held no shared slot.
+- **Workload (per run, in this order, 1 s apart):** `touch crates/*/src/lib.rs tools/paddock-dev/src/lib.rs`, then three steps, each
+  `throttle run` with its own build folder: (1) `cargo nextest run --profile ci --workspace --all-features --locked --no-fail-fast` in
+  `crates` (5627 tests); (2) the same without `--workspace --all-features` in `tools/paddock-dev` (3262 tests); (3) `./dev gen check
+  --only planner-golden,ci-host-golden,hakari,shared-crate-features,rust-check-lists`. throttle set the threads (`step_threads`): A
+  `NEXTEST_TEST_THREADS=7`, B `4`, `CARGO_BUILD_JOBS=2` in both (checked in each run's throttle log).
+- **Measures:** total wall until all three steps ended; each step's queue and run seconds from `THROTTLE_STATUS_FILE`; CPU (user + sys)
+  per step from `/usr/bin/time -l`; every 5 s the load average, `memory_pressure -Q` free share, `vm.swapusage` and the compressor's pages.
+- **Runs:** 13 runs in two series, interleaved: W1 A1 B1 A2 B2 A3 B3, then B4 A4 B5 A5 B6 A6. 5 valid runs each.
+- **Per run** (queue / run seconds; CPU is all three steps):
+
+  | Run | Slots | Total wall (s) | crates tests | paddock-dev tests | gen check | CPU (s) | Load at start (1/5/15) | 1-min load mean / peak | Min free memory | Other agents' steps overlapping |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | A1 | 2 | 381 | 0 / 108 | 0 / 380 | 106 / 81 | 2309 | 2.9 / 9.5 / 9.7 | 19.1 / 54.0 | 90 % | none |
+  | B1 | 3 | 533 | 0 / 146 | 0 / 532 | 0 / 61 | 2249 | 2.7 / 11.4 / 11.8 | 10.7 / 25.5 | 89 % | 13 steps, 123 s |
+  | A2 | 2 | 395 | 0 / 106 | 0 / 393 | 106 / 85 | 2329 | 2.7 / 5.4 / 8.5 | 18.2 / 46.1 | 89 % | 1 step, 6 s |
+  | B2 | 3 | 532 | 0 / 146 | 0 / 531 | 0 / 63 | 2242 | 3.0 / 9.1 / 10.5 | 10.1 / 20.6 | 89 % | 12 steps, 140 s |
+  | A3 | 2 | 439 | 0 / 115 | 0 / 438 | 117 / 112 | 2353 | 2.9 / 7.2 / 9.3 | 25.9 / 58.0 | 89 % | 15 steps, 248 s |
+  | B3 | 3 | 539 | left out: brake, one step at a time | | | 2423 | 13.6 / 16.0 / 15.2 | 37.9 / 83.7 | 89 % | 6 steps, 532 s |
+  | B4 | 3 | 547 | 0 / 155 | 0 / 546 | 0 / 66 | 2263 | 2.9 / 7.1 / 14.0 | 14.3 / 31.5 | 89 % | 9 steps, 370 s |
+  | A4 | 2 | 390 | 0 / 117 | 0 / 389 | 117 / 85 | 2330 | 2.5 / 7.2 / 11.6 | 19.6 / 46.5 | 88 % | 10 steps, 214 s |
+  | B5 | 3 | 570 | 0 / 153 | 0 / 569 | 0 / 63 | 2302 | 2.7 / 5.1 / 8.5 | 14.2 / 22.3 | 88 % | 6 steps, 107 s |
+  | A5 | 2 | 440 | left out: brake, gen queued 388 s | | | 2362 | 2.9 / 4.8 / 6.8 | 16.3 / 33.3 | 88 % | 6 steps, 144 s |
+  | B6 | 3 | 572 | 0 / 150 | 0 / 571 | 0 / 61 | 2280 | 2.3 / 8.0 / 9.2 | 14.1 / 28.9 | 85 % | 13 steps, 245 s |
+  | A6 | 2 | 384 | 0 / 108 | 0 / 383 | 106 / 81 | 2310 | 2.7 / 6.0 / 8.7 | 17.1 / 46.2 | 87 % | 7 steps, 12 s |
+
+- **Numbers (medians of the 5 valid runs each; range in brackets):**
+
+  | Measure | A: 2 slots | B: 3 slots | Verdict |
+  |---|---|---|---|
+  | Total wall | 390 s (381 to 439) | 547 s (532 to 572) | B 40 % slower; the ranges do not overlap |
+  | Total wall, the 3 least-overlapped runs | 384 s (A1, A6, A2) | 533 s (B5, B1, B2) | same |
+  | paddock-dev tests, run | 389 s | 546 s | 4 test threads against 7 |
+  | crates tests, run | 108 s | 150 s | |
+  | gen check, queue / run | 106 / 85 s | 0 / 63 s | B starts it at once and ends it 2 min sooner |
+  | CPU, all three steps | 2329 s | 2263 s | 3 % less in B: the same work, not contention |
+  | 1-minute load, mean / peak | 19.1 / 46.5 | 14.1 / 25.5 | B leaves cores idle |
+  | Memory free, lowest | 87 % | 85 % | never short; swap used stayed at 1 MB; compressor 2.7 to 4.2 GiB |
+
+- **Memory measure:** system-wide (`memory_pressure` free share, `vm.swapusage`, compressor pages); no per-process footprint.
+- **Notes:** the wall time is the longest step's, and that step is slower with three slots: throttle gives each step `cores / n` test
+  threads when it is admitted (`gate::step_threads`), and the share does not grow when the other steps end. In B the crates tests and the
+  gen check ended after 150 s and 63 s, and the paddock-dev tests then ran alone on 4 threads of 14 for about 400 s (mean load 14 against
+  19). The same CPU in a longer wall is idle cores, not contention. Other agents' steps do not explain the gap: A3 and A4, with 214 to
+  248 s of overlap, were 9 to 58 s slower than A1; the B runs were 150 to 190 s slower with 107 to 370 s of overlap, and B5 (107 s) was
+  among the slowest. This matches the 2026-11-25 measurement
+  ([Concurrent push-gate test rows](#concurrent-push-gate-test-rows-on-the-shared-mac-2026-11-25-featheavy-two-slots-when-idle-base-4284e23d5)):
+  three at once finished fewer gates an hour than two. Not measured: a continuous queue (where a freed slot is taken at once), Windows
+  and Linux, and a mix of steps of equal length. Raw output: the run folders under `<dev-targets>/bench-heavy-slots/runs` (not kept).
+- **Recommendation: keep 2 slots** (`MAX_AUTO_SLOTS = 2`). ER-48 would allow 3 here (3 x 4 test threads = 12 of 14 cores, 3 x 2 build
+  jobs, memory never below 85 % free of 64 GiB), but on this mix 3 slots were 40 % slower end to end for the same CPU. Raising it would
+  need `MAX_AUTO_SLOTS` and a third `SLOT_LOAD_SHARE` entry in `crates/paddock-throttle/src/gate.rs` (lines 160 and 164), not a
+  configuration line; the user decides.
+
+### 2026-12-02, the Windows Clippy of an inactive app in a push (feat/push-xwin-inactive-apps, user decision 218)
+
+- **Commit:** this branch, base 4d75d2277 (`refactor/gate-rows-one-table`). The `clippy-windows <ws>` row now runs for an app that opts in with `windowsClippy` while the app is inactive; `fmt` and `clippy` stay left out.
+- **Machine:** Mac mini M4 Pro, 14 cores, macOS 27.2, 1-minute load about 7 to 10 (other agents), so an indication only; debug build through sccache, `cargo xwin` with the warm Windows SDK cache.
+- **Command:** `./dev check --pre-push --no-reuse --files apps/dyno/crates/dyno-core/src/lib.rs --only clippy-windows` (one comment line appended to the file, reverted after each run); this is the one row a push that touches only Dyno adds.
+- **Runs:** 3, single.
+- **Numbers (row run time, seconds, 0.0 s queued each time):**
+
+  | Run | State of the worktree's xwin build folder | `clippy-windows apps/dyno` |
+  |---|---|---|
+  | 1 | cold (first run in this worktree) | 139.9 |
+  | 2 | warm, no source change | 0.5 |
+  | 3 | warm, one comment line added to `dyno-core/src/lib.rs` | 9.9 |
+
+- **Positive control:** a fixture app (one crate whose helper is used only by a `cfg(unix)` `main`) is green under `cargo clippy --locked --all-targets -- -D warnings` on the host and red under the row's own command (`cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`: "function `only_unix_calls_this` is never used"). Run by hand once; the standing tests plan the row and fail the push when it fails (a Windows SDK download is not a hermetic test, ER-14, and CI has no xwin).
+- **Notes:** a cold folder costs about 2.3 minutes once per worktree and app, then 0.5 to 10 s a push; `kept-folders.toml` already declares the xwin folder. Not measured: Pitwall's row, a push touching both apps, and a run on a loaded host.
+
 ### 2026-11-30, the git fixtures of the paddock-git reader tests (test/paddock-git-reader-fixture)
 
 - **Commit:** this branch, base f94b1f276. Rule 102 (`git_fixture::template`); the incident was Windows runs 9530 and 9532, where these tests went from 3 to 6 s to 20 to 60 s.
@@ -1000,6 +1190,7 @@ Results of shared crates (rule 48: shared code records here), newest first.
 - **Notes:** measured on macOS, not on the CI image. Check on the first CI run that the Linux host's
   `cargo tree --target aarch64-apple-darwin` prints the same line shape; a different shape shows as "check broken: the
   cargo tree output has a line this probe cannot read", never as a pass. No budget until the CI number exists (rule 48).
+
 ### 2026-11-09, paddock-proc: the orphan guardian's cost per child (fix/chromium-orphan-guard)
 
 - **Commits:** A, the first shape (21abc8d71: a keeper and a guardian `sh` per child). B, the Rust guardian (69205f941:
@@ -1129,6 +1320,7 @@ Quoted by `conformance/ci/build-jobs.sh` (the macOS layout) and the fix/main-aft
   - probe beside dyno-bench's cpu and memory tests: 3.85, 3.55 (load 4.1 before, 8.1 after)
   - dyno lib tests without the model tests: 14 threads 20.77 (load 4.3), 4 threads 47.77 (5.9), 8 threads 15.65 (3.8)
   - The job-log figures (7–27 s, the overlaps) are from the logs of runs 7690–7782 on Gitea.
+
 ### 2026-11-09, the first start of a freshly linked program on macOS (docs/adr-0071-ready-or-exit)
 
 Quoted by [ADR 0071](adr/0071-ready-or-exit-never-a-fixed-start-budget.md) (context and "Parallelism and cost").
@@ -1211,6 +1403,7 @@ job logs say, so the ADR can quote them.
 - **Memory measure:** not applicable (test durations from logs).
 - **Notes:** the job logs are kept in the coordinator's scratch folders (`main-after-7761/logs`, `pitwall-e2e-health`),
   not in the repository; Gitea keeps them for its retention period.
+
 ### 2026-11-09, test-double survey: scan and shipped feature trees
 
 Quoted by [ADR 0073](adr/0073-no-test-doubles-in-a-shipped-build.md) ("Parallelism and cost").
@@ -1241,6 +1434,7 @@ Quoted by [ADR 0073](adr/0073-no-test-doubles-in-a-shipped-build.md) ("Paralleli
 - **Memory measure:** not measured.
 - **Notes:** round 3 was about 15 to 120 times slower in every workspace at once (2.7 to 50.5 s against 0.10 to 0.82 s). The cause was not diagnosed; most likely
   `cargo metadata` waited on a Cargo lock held by another agent's build. These are indications under load, not budgets.
+
 ### 2026-11-09, C58 prototype: unit walk and mode b (ADR 0075)
 
 Quoted by [ADR 0075](adr/0075-copy-waivers-are-data-bound-to-the-landing-unit.md) (Parallelism and cost).
@@ -1272,6 +1466,7 @@ Quoted by [ADR 0075](adr/0075-copy-waivers-are-data-bound-to-the-landing-unit.md
   two large union units of the Pitwall line (52 and 56 commits); the ADR's WP-3 batches them, and the same ranges are
   re-measured (time and memory) after WP-3, as a new block here. Raw output in the change's
   scratch folder, not kept in the repository.
+
 ### 2026-11-09, a syn scan of every spawn site in the monorepo (docs/adr-0076-owned-background-work)
 
 Quoted by [ADR 0076](adr/0076-owned-background-work.md) ("Parallelism and cost", the cost of check C42).
@@ -3887,6 +4082,42 @@ waiting for its first event; 25 green runs at this load say nothing about the 1-
   test. The ER-48 rule that fixes it is the layout file read on every host.
 - **After the fix (trial run 9538):** the Windows `crate` and `paddock-dev` jobs set `NEXTEST_TEST_THREADS=5` and `CARGO_BUILD_JOBS=5`, the macOS jobs 3 and 3, and no job prints "fleet layout is not held"; the Windows crate job ran 4534 tests.
 - **Not measured:** a repeat of the 16-thread runs.
+
+## C187 per run (2026-12-02, feat/owned-records-check, rule 105)
+What a run of the owned-records check costs, against the push gate's conformance run. Method: the live test `live_c187_the_real_tree_runs_and_blocks_nothing`
+(`cargo nextest run -E 'test(c187) | test(c181)'`, macOS, a loaded shared machine: one run, wall time, not interleaved, so a guide and not a
+claim, ER-28). Results:
+- C187 over the live tree (tree open, file list, 3933 tracked `.rs` files read, 412 of them parsed with `syn` because they hold one of the five words): 0.72 s.
+- C181, the comparable `syn` check over the same files, in the same run: 0.96 s.
+- Added to a push: one more check in the conformance row, which already reads every `.rs` file for C174 to C181; the text prefilter keeps the parse to 10.5% of the files.
+No other check is removed. It is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 of ADR NEW-owned-records, which no other check sees (PRINCIPLES, one in, one out).
+
+## Kept-clone history fetch for origin/main (2026-12-02, ci/kept-clone-has-main)
+
+- **Why measured:** the macOS and Windows kept clone is fetched at depth 1 for speed (ADR 0025); the fix adds a second fetch of commits only
+  (`--filter=tree:0`, `--unshallow`, the job's commit and `+refs/heads/main:refs/remotes/origin/main`) so `git merge-base HEAD origin/main`
+  works as on Linux. Does it keep the speed reasons?
+- **Commit:** base b4bb34e2a; the fetch of `fetch_history` in `tools/paddock-dev/src/ci_host/kept_clone.rs` and `conformance/ci/kept-clone.sh`.
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2.1; 1-minute load 17 to 30 (other agents' gates running), so the times are upper readings.
+- **Corpus:** a temporary bare copy of this repository (10 735 commits on main) as a `file://` origin with `uploadpack.allowFilter` and
+  `allowAnySHA1InWant`, as the kept-clone tests do, and temporary clones of it under the session scratch folder. The runner's own folders and
+  the Gitea server were not touched; a `file://` origin has no network time, so seconds are the server-side and local work only, and the
+  transfer is the pack size.
+- **Command:** per job, A: `git fetch -q --depth=1 --no-tags --filter=blob:none origin <sha>`; B: A, then
+  `git fetch -q --no-tags --filter=tree:0 [--unshallow] origin <sha> +refs/heads/main:refs/remotes/origin/main` and
+  `git merge-base <sha> refs/remotes/origin/main`. Five jobs in turn on one reused clone each (A and B alternating), the origin's `main` moved to the job's commit before each (20, 20, 15 then 5 commits apart).
+- **Runs:** one sequence, five jobs, plus an earlier two-job sequence that gave the same first-job numbers (history fetch 0.78 s and 0.81 s, 4.40 MiB).
+- **Numbers:**
+
+  | Measure | A (depth 1 only) | B (with history) |
+  |---|---|---|
+  | First job on a new clone: extra fetch | none | 1.2 to 1.4 s, 4.4 MiB (commits only) |
+  | Later jobs on the reused clone: extra fetch | none | 0.12 to 0.17 s |
+  | Later jobs: extra bytes in `.git` per job | none | about 10 to 20 KiB (the unshallow resends nothing it holds) |
+  | Clone size (pack) after five jobs | 0.9 MiB | 4.4 MiB |
+  | `git merge-base <sha> origin/main` | fails (no parent) | the fork point |
+
+- **Notes:** a tag run (`fresh: true`) and a clone remade over `PADDOCK_KEPT_CLONE_MAX_MIB` pay the first-job cost again (1 to 2 s, 4.4 MiB, growing about 0.4 MiB per 1 000 commits). Not measured: the transfer on the runner's network to Gitea, and the Windows runner. The run's own `fetch <sha>` phase line in the job log carries the real figure and now includes this fetch.
 
 ## Chart theme switch: re-theme the live charts instead of creating them again (2026-12-03, fix/chart-theme-redraw-block)
 

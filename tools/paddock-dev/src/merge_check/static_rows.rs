@@ -10,43 +10,35 @@
 //! or could not look is NOT MEASURED, never a pass (ER-33). The escape is `--no-static "<reason>"`, logged like `--old-base-anyway`.
 
 use super::gates::{GateRun, run_pre_push_with};
+use crate::gate_rows as rows;
+use crate::priority::Priority;
 use paddock_cli::Exit;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-/// The `--only` selectors: whole row names or a row's first word. `fmt`, `clippy` and `clippy-windows` are per workspace, and the plan
-/// keeps only the workspaces the change reaches. `fmt` is in because a formatting failure is the cheapest to find here and was the
-/// one static row train z's members lacked.
-pub const SELECTORS: &[&str] = &[
-    "fmt",
-    "conformance",
-    "gates-register",
-    "clippy",
-    "clippy-windows",
-    "goldens",
-    "overlap-tests",
-];
-
-/// The arguments after `check --pre-push` for the rows: the train's lane of `throttle` (`--priority train`, so the rows go before
-/// normal waiters instead of waiting 50 minutes in the queue, train z), the selected rows and the member's fork point from main
-/// (`--overlap-since`, what the `overlap-tests` row measures main's side from).
-fn extra_args(since: &str) -> Vec<String> {
-    ["--priority", "train", "--only", &SELECTORS.join(","), "--overlap-since", since]
-        .map(String::from)
-        .to_vec()
+/// The `--only` selectors: whole row names or a row's first word, read from the row table (`sync` of [`crate::gate_rows::ROWS`]).
+/// `fmt`, `clippy` and `clippy-windows` are per workspace, and the plan keeps only the workspaces the change reaches. `fmt` is in
+/// because a formatting failure is the cheapest to find here and was the one static row train z's members lacked.
+pub fn selectors() -> Vec<&'static str> {
+    rows::sync_selectors()
 }
 
-/// Rows that are always in the plan: a pass without both of them is not measured.
-const REQUIRED: &[&str] = &["conformance", "gates-register"];
-
-/// Rows that are always in the answer, passed or skipped with a reason (the `goldens` row skips when no golden's inputs changed, the
-/// `overlap-tests` row when the member and main share no package): an answer without one is not measured (ER-33), as a tool that
-/// dropped the row would otherwise read as a pass.
-const PRESENT: &[&str] = &["goldens", "overlap-tests"];
+/// The arguments after `check --pre-push` for the rows: the lane of `throttle` (`merge sync-member` asks for the train's, so the rows go
+/// before normal waiters instead of waiting 50 minutes in the queue, train z; `merge ready-check` asks for the normal one), the selected
+/// rows and the member's fork point from main (`--overlap-since`, what the `overlap-tests` row measures main's side from).
+fn extra_args(since: &str, priority: Priority) -> Vec<String> {
+    priority
+        .args()
+        .iter()
+        .copied()
+        .chain(["--only", &selectors().join(","), "--overlap-since", since])
+        .map(String::from)
+        .collect()
+}
 
 /// Starts the static rows of a checkout against a base.
 pub trait StaticGates {
-    /// Runs `check --pre-push --only <SELECTORS> --base <base>` in `root`; `since` is the member's fork point from main, or why it could
+    /// Runs `check --pre-push --only <selectors()> --base <base>` in `root`; `since` is the member's fork point from main, or why it could
     /// not be found (not measured). An error is a failure to start.
     fn run(&self, root: &Path, base: &str, since: &Result<String, String>) -> Result<GateRun, String>;
 }
@@ -57,16 +49,27 @@ fn program_for_tip(root: &Path, stand_in: Option<std::ffi::OsString>) -> PathBuf
     stand_in.map_or_else(|| root.join("dev"), PathBuf::from)
 }
 
-/// The real run: the sync tip's own `./dev` (or `PADDOCK_MERGE_CHECK_GATES`, the stand-in the tests use).
+/// The real run in the train's lane of the queue (`merge sync-member`): the sync tip's own `./dev` (or `PADDOCK_MERGE_CHECK_GATES`, the
+/// stand-in the tests use).
 pub struct Real;
 
 impl StaticGates for Real {
+    fn run(&self, root: &Path, base: &str, since: &Result<String, String>) -> Result<GateRun, String> {
+        RealIn(Priority::Train).run(root, base, since)
+    }
+}
+
+/// The real run in the given lane of the queue: `merge sync-member` is [`Real`] (the train's), `merge ready-check` runs in the normal one so
+/// that its pre-checks wait behind a train's steps.
+pub struct RealIn(pub Priority);
+
+impl StaticGates for RealIn {
     fn run(&self, root: &Path, base: &str, since: &Result<String, String>) -> Result<GateRun, String> {
         let since = since
             .as_ref()
             .map_err(|why| format!("the member's fork point from main is unknown ({why}), so the overlap with main cannot be told"))?;
         let program = program_for_tip(root, std::env::var_os("PADDOCK_MERGE_CHECK_GATES"));
-        let extra = extra_args(since);
+        let extra = extra_args(since, self.0);
         run_pre_push_with(&program, root, base, &extra.iter().map(String::as_str).collect::<Vec<_>>())
     }
 }
@@ -105,7 +108,7 @@ pub fn not_yet(train: &str) -> Step {
 pub fn interpret(answer: Result<GateRun, String>, base: &str) -> Step {
     let cmd = format!(
         "./dev check --pre-push --priority train --only {} --base {base}",
-        SELECTORS.join(",")
+        selectors().join(",")
     );
     let not_measured = |why: String, mut text: Vec<String>| {
         text.push(format!(
@@ -133,15 +136,18 @@ pub fn interpret(answer: Result<GateRun, String>, base: &str) -> Step {
         .collect();
     // A row's one-line cause and the log of its step, as `check --pre-push --json` names them (ER-27): without them a failed row is
     // only a name (train z's failed `gates-register`). An older sync tip's tool prints neither, and the line says so.
-    let why = |id: &str| -> String {
+    let cause_of = |id: &str| -> (String, Option<String>) {
         let row = gates.iter().find(|g| g.get("id").and_then(|i| i.as_str()) == Some(id));
         let field = |k: &str| row.and_then(|r| r.get(k)).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
         let cause = field("reason").map_or("no cause in the row's answer".to_string(), |r| {
             r.lines().next().unwrap_or(r).to_string()
         });
-        match field("log") {
-            Some(log) => format!("{id}: {cause} (log: {log})"),
-            None => format!("{id}: {cause}"),
+        (cause, field("log").map(str::to_string))
+    };
+    let why = |id: &str| -> String {
+        match cause_of(id) {
+            (cause, Some(log)) => format!("{id}: {cause} (log: {log})"),
+            (cause, None) => format!("{id}: {cause}"),
         }
     };
     let mut text: Vec<String> = rows.iter().map(|(id, v)| format!("static row  {v:<13} {id}")).collect();
@@ -149,18 +155,34 @@ pub fn interpret(answer: Result<GateRun, String>, base: &str) -> Step {
     let broken = named(&|v| v == "broken");
     let failed = named(&|v| v == "failed");
     let unproven = named(&|v| matches!(v, "not measured" | "accepted"));
-    let missing: Vec<&str> = REQUIRED
-        .iter()
-        .copied()
+    let missing: Vec<&str> = rows::sync_required()
+        .into_iter()
         .filter(|r| !rows.iter().any(|(id, v)| id == r && v == "passed"))
         .chain(
-            PRESENT
-                .iter()
-                .copied()
+            rows::sync_present()
+                .into_iter()
                 .filter(|r| !rows.iter().any(|(id, _)| id.split(' ').next() == Some(*r))),
         )
         .collect();
-    let data = |outcome: &str| json!({"outcome": outcome, "base": base, "rows": rows.iter().map(|(id, v)| json!({"id": id, "verdict": v})).collect::<Vec<_>>()});
+    // The rows that stopped it, structured (ER-42: a reader such as `merge ready-check` never parses the text above): the row, its verdict,
+    // the first line of its cause and its log; a row the answer lacks says so.
+    let problem = |id: &str, verdict: &str| {
+        let (cause, log) = cause_of(id);
+        json!({"row": id, "verdict": verdict, "cause": cause, "log": log})
+    };
+    let mut problems: Vec<serde_json::Value> = broken.iter().map(|id| problem(id, "broken")).collect();
+    problems.extend(failed.iter().map(|id| problem(id, "failed")));
+    problems.extend(
+        rows.iter()
+            .filter(|(_, v)| matches!(v.as_str(), "not measured" | "accepted"))
+            .map(|(id, v)| problem(id, v)),
+    );
+    problems.extend(
+        missing
+            .iter()
+            .map(|r| json!({"row": r, "verdict": "missing", "cause": "no passed row", "log": null})),
+    );
+    let data = |outcome: &str| json!({"outcome": outcome, "base": base, "rows": rows.iter().map(|(id, v)| json!({"id": id, "verdict": v})).collect::<Vec<_>>(), "problems": problems});
     let fail = |ids: Vec<&str>, exit: Exit, outcome: &str, text: &mut Vec<String>| {
         text.push(format!(
             "::error::merge sync-member: static rows {outcome}: {}. Next step: fix on the member, then re-sync (merge the train again and run this command again); `{cmd}` reproduces it.",
@@ -240,32 +262,47 @@ mod tests {
         assert_eq!(program_for_tip(root, Some(stand_in)), Path::new("x/rows"));
     }
 
-    #[test]
-    fn the_rows_asked_are_rustfmt_conformance_the_gate_register_and_both_clippy_kinds() {
-        assert_eq!(
-            SELECTORS,
-            [
-                "fmt",
-                "conformance",
-                "gates-register",
-                "clippy",
-                "clippy-windows",
-                "goldens",
-                "overlap-tests"
-            ]
-        );
-    }
-
     /// The rows go through the train's lane of `throttle`: run outside it, they waited 50 minutes in a 20-entry queue on train z.
     #[test]
     fn the_rows_run_in_the_trains_lane_of_the_queue() {
-        let args = extra_args("abc123");
+        let args = extra_args("abc123", Priority::Train);
         let at = args.iter().position(|a| a == "--priority").expect("--priority");
         assert_eq!(args[at + 1], "train", "{args:?}");
         let only = args.iter().position(|a| a == "--only").expect("--only");
-        assert_eq!(args[only + 1], SELECTORS.join(","), "{args:?}");
+        assert_eq!(args[only + 1], selectors().join(","), "{args:?}");
         let since = args.iter().position(|a| a == "--overlap-since").expect("--overlap-since");
         assert_eq!(args[since + 1], "abc123", "{args:?}");
+        // `merge ready-check` asks for the normal lane: no `--priority` at all.
+        assert!(!extra_args("abc123", Priority::Normal).iter().any(|a| a == "--priority"));
+    }
+
+    /// The structured causes `merge ready-check` reads: the failing row, its first cause line and its log; a dropped row is `missing`.
+    #[test]
+    fn the_answer_names_each_problem_row_with_its_cause_and_log() {
+        let gates = vec![
+            json!({"id": "conformance", "verdict": "passed"}),
+            json!({"id": "gates-register", "verdict": "passed"}),
+            json!({"id": "clippy crates", "verdict": "failed", "reason": "error[E0425]: cannot find value `x`\nsecond", "log": "/runs/c.log"}),
+        ];
+        let answer = Ok(GateRun {
+            code: Some(5),
+            text: String::new(),
+            wire: Some(json!({"gates": gates})),
+        });
+        let s = interpret(answer, "abc");
+        let p = &s.data["problems"];
+        assert_eq!(p[0]["row"], "clippy crates", "{p}");
+        assert_eq!(p[0]["verdict"], "failed");
+        assert_eq!(p[0]["cause"], "error[E0425]: cannot find value `x`");
+        assert_eq!(p[0]["log"], "/runs/c.log");
+        // goldens and overlap-tests are absent from that answer: named as missing rows, after the failed one.
+        assert!(
+            p.as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["verdict"] == "missing" && r["row"] == "goldens"),
+            "{p}"
+        );
     }
 
     /// Without the member's fork point there is no overlap to measure: not measured, never a pass (ER-33).

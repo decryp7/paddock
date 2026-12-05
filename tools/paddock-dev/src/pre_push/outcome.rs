@@ -148,7 +148,13 @@ mod tests {
 
     #[test]
     fn all_passed_is_a_pass_with_the_commit_and_tree() {
-        let (v, run) = fold(&rows(vec![("fmt", passed()), ("skip", Row::skipped("no"))]), &subject());
+        let (v, run) = fold(
+            &rows(vec![
+                ("fmt", passed()),
+                ("skip", Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+            ]),
+            &subject(),
+        );
         assert_eq!(v.exit(), Exit::Ok);
         let j = run.json();
         assert_eq!(j["status"], "clean");
@@ -190,7 +196,13 @@ mod tests {
     /// ADR 0089: a pass comes only from a gate that ran and passed; a run of only skipped rows reached nothing.
     #[test]
     fn all_skipped_is_not_applicable_never_a_pass() {
-        let (v, run) = fold(&rows(vec![("a", Row::skipped("no")), ("b", Row::skipped("no"))]), &subject());
+        let (v, run) = fold(
+            &rows(vec![
+                ("a", Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+                ("b", Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+            ]),
+            &subject(),
+        );
         assert_eq!(run.json()["status"], "not-applicable");
         assert_eq!(v.exit(), Exit::Ok);
         assert!(!leaves_record(&run));
@@ -208,14 +220,26 @@ mod tests {
         assert_eq!(run.json()["status"], "not-measured");
         assert_eq!(v.exit(), Exit::Ok);
         assert!(!leaves_record(&run));
-        let (_, run) = fold(&rows(vec![("a", excused("no vm")), ("b", Row::skipped("no"))]), &subject());
+        let (_, run) = fold(
+            &rows(vec![
+                ("a", excused("no vm")),
+                ("b", Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+            ]),
+            &subject(),
+        );
         assert_eq!(run.json()["status"], "not-measured");
         assert!(!leaves_record(&run));
     }
 
     #[test]
     fn a_pass_leaves_a_record() {
-        let (_, run) = fold(&rows(vec![("fmt", passed()), ("skip", Row::skipped("no"))]), &subject());
+        let (_, run) = fold(
+            &rows(vec![
+                ("fmt", passed()),
+                ("skip", Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+            ]),
+            &subject(),
+        );
         assert!(leaves_record(&run));
     }
 

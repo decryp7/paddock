@@ -5,7 +5,7 @@
 //! usual: a newly added offending line is still a finding. List growth (a new entry) is unchanged.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::check::config::Config;
-use paddock_dev::check::finding::Severity;
+use paddock_dev::check::finding::{BaseFinding, Severity};
 use paddock_dev::check::{RunOptions, registry, run_checks};
 use paddock_testkit::TestCommand;
 use paddock_testkit::git_fixture::{copy_tree, template};
@@ -69,8 +69,8 @@ fn commit(d: &Path) {
     git(d, &["commit", "-q", "-m", "topic"]);
 }
 
-/// The C131 findings of `root` against `main`: `(severity, file, message)`.
-fn findings(root: &Path) -> Vec<(Severity, String, String)> {
+/// The C131 findings of `root` against `main`: `(severity, file, message, what it says about the base)`.
+fn findings(root: &Path) -> Vec<(Severity, String, String, Option<BaseFinding>)> {
     let o = RunOptions {
         root: root.to_path_buf(),
         config: Config::bare("fixture"),
@@ -82,7 +82,10 @@ fn findings(root: &Path) -> Vec<(Severity, String, String)> {
         ci: Some(false),
     };
     let r = run_checks(&o, &registry()).unwrap();
-    r.findings.iter().map(|f| (f.severity, f.file.clone(), f.message.clone())).collect()
+    r.findings
+        .iter()
+        .map(|f| (f.severity, f.file.clone(), f.message.clone(), f.base))
+        .collect()
 }
 
 fn errors(root: &Path) -> Vec<String> {
@@ -139,8 +142,11 @@ fn a_new_entry_is_still_growth_in_a_branch_that_moves_files() {
     mv(d.path());
     std::fs::write(d.path().join(ALLOW), allow(NEW, "z/tests/golden/other.json")).unwrap();
     commit(d.path());
-    let e = errors(d.path());
-    assert!(e.iter().any(|m| m.contains("the allow list grew: 1 entry")), "{e:?}");
+    let said = findings(d.path());
+    let growth: Vec<_> = said.iter().filter(|f| f.3 == Some(BaseFinding::Growth)).collect();
+    assert!(growth.len() == 1 && growth[0].0 == Severity::Error, "{said:?}");
+    // The wording the user reads: what grew and by how much.
+    assert!(growth[0].2.contains("the allow list grew: 1 entry"), "{said:?}");
 }
 
 #[test]

@@ -138,7 +138,12 @@ fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_n
 
     let done = evict_with(&dt, &alpha, Ok(Vec::new()));
     assert_eq!(done.removed.len(), 3, "{done:?}");
-    assert!(done.kept.is_empty(), "{done:?}");
+    // The unrecorded `alpha-unrecorded` is named, with its reason, and never removed (the lookalike rule, user 2026-12-03).
+    assert_eq!(done.kept.len(), 1, "{done:?}");
+    assert!(
+        done.kept[0].0.ends_with("alpha-unrecorded") && done.kept[0].1.contains("no owner record"),
+        "{done:?}"
+    );
     assert!(done.bytes() >= 3 * 4096);
     for gone in [&gen_alpha, &top_alpha, &scratch_alpha] {
         assert!(!gone.exists(), "{} should be gone", gone.display());
@@ -207,4 +212,109 @@ fn a_worktree_key_is_stable_and_differs_by_place() {
         "the same name in another place is another worktree"
     );
     assert!(worktree_key(&a).starts_with("alpha-"));
+}
+
+#[test]
+fn a_folder_named_by_the_worktree_key_goes_with_it_though_its_record_is_missing_or_unlinked() {
+    // The 2026-12-03 drop of 100 worktrees left gen-check folders whose only record sat on the workspace folder, with no link.
+    let d = tempfile::tempdir().unwrap();
+    let wt = d.path().join("wt/alpha");
+    std::fs::create_dir_all(&wt).unwrap();
+    let keyed = d.path().join("gen-check").join(worktree_key(&wt));
+    std::fs::create_dir_all(keyed.join("crates")).unwrap();
+    std::fs::write(keyed.join("crates/artifact"), b"x").unwrap();
+    record::write(&keyed.join("crates"), &Record::new(Kind::Build, "dev:gen-check")).unwrap();
+    let other = d.path().join("gen-check/beta-00000000");
+    std::fs::create_dir_all(&other).unwrap();
+    let ev = evict_with(d.path(), &wt, Ok(vec![]));
+    assert!(!keyed.exists(), "the key-named folder goes: {ev:?}");
+    assert!(other.exists(), "another worktree's keyed folder stays");
+    assert_eq!(ev.removed.len(), 1, "{ev:?}");
+}
+
+#[test]
+fn a_folder_that_stays_is_named_with_its_reason_in_the_plan_and_the_eviction() {
+    // `build/notify-9-crates` and the like: named after the worktree, no owner record, so nothing proves them its.
+    let d = tempfile::tempdir().unwrap();
+    let wt = d.path().join("wt/notify-9");
+    std::fs::create_dir_all(&wt).unwrap();
+    let unrecorded = d.path().join("build/notify-9-crates");
+    let top = d.path().join("notify-9-debrief");
+    let longer_name = d.path().join("notify-90-crates");
+    let theirs = d.path().join("notify-9-other");
+    for p in [&unrecorded, &top, &longer_name, &theirs] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    let mut r = Record::new(Kind::Build, "x");
+    r.link = key(&d.path().join("wt/notify-9-other-wt"));
+    record::write(&theirs, &r).unwrap();
+    for ev in [plan_for_worktree(d.path(), &wt), evict_with(d.path(), &wt, Ok(vec![]))] {
+        let names: Vec<_> = ev.kept.iter().map(|(p, _)| p.clone()).collect();
+        assert_eq!(names.len(), 2, "{ev:?}");
+        assert!(names.contains(&unrecorded) && names.contains(&top), "{ev:?}");
+        assert!(ev.kept.iter().all(|(_, why)| why.contains("no owner record")), "{ev:?}");
+    }
+    assert!(unrecorded.exists() && top.exists(), "never removed on a name alone");
+}
+
+/// WP-1 (fseventsd churn): a worktree's test temp folder is made under `<dev-targets>/test-tmp/<key>` with an owner record, a neighbour's
+/// is another folder, and a drop removes this one and not the neighbour's (the control).
+#[test]
+fn a_worktrees_test_temp_folder_is_made_under_dev_targets_and_a_drop_removes_it() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| dt.to_string_lossy().into_owned());
+    let (alpha, beta) = (dt.join("wt/alpha"), dt.join("wt/beta"));
+    let a = test_tmp_capped(&alpha, &env, usize::MAX)
+        .unwrap()
+        .expect("outside CI a folder is made");
+    let b = test_tmp_capped(&beta, &env, usize::MAX).unwrap().unwrap();
+    assert_eq!(a, test_tmp_folder(&dt, &alpha));
+    assert!(a.starts_with(dt.join("tt")), "{a:?}");
+    assert_ne!(a, b, "two worktrees never share one");
+    assert!(
+        a.is_dir() && matches!(record::read(&a), Ok(Some(_))),
+        "the folder has its owner record"
+    );
+    std::fs::write(a.join("fixture"), vec![1u8; 4096]).unwrap();
+
+    let done = evict_with(&dt, &alpha, Ok(Vec::new()));
+    assert!(done.removed.iter().any(|e| e.path == a), "{done:?}");
+    assert!(!a.exists(), "the drop removed the worktree's test temp folder");
+    assert!(b.is_dir(), "a neighbour's folder stays");
+}
+
+/// CI keeps its own `TMPDIR` (the runner's per-job folder): in a job nothing is made and nothing is set.
+#[test]
+fn in_ci_the_test_temp_folder_is_left_to_the_runner() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = d.path().to_string_lossy().into_owned();
+    for var in ["PADDOCK_JOB_TEMP", "GITEA_ACTIONS", "CI"] {
+        let env = |k: &str| match k {
+            "PADDOCK_DEV_TARGETS" => Some(dt.clone()),
+            k if k == var => Some("true".to_string()),
+            _ => None,
+        };
+        assert_eq!(test_tmp_capped(&d.path().join("wt/alpha"), &env, usize::MAX), Ok(None), "{var}");
+    }
+    assert!(!d.path().join("tt").exists(), "nothing was made");
+}
+
+/// A socket path is capped at 104 bytes on macOS: the folder is short, a folder over the cap is refused with its cause (never used), and
+/// the worktree's name stays out of it, whatever its length.
+#[test]
+fn the_test_temp_folder_stays_short_for_sockets_and_a_too_long_root_is_refused() {
+    let short = paddock_testkit::path::abs(["dt"]);
+    let long_name = paddock_testkit::path::abs(["wt", &"w".repeat(120)]);
+    let f = test_tmp_folder(&short, &long_name);
+    assert!(f.as_os_str().len() <= TEST_TMP_MAX_LEN, "{f:?}");
+    assert!(!f.to_string_lossy().contains("www"), "the name is not in the folder: {f:?}");
+
+    let d = tempfile::tempdir().unwrap();
+    let deep = d.path().join("x".repeat(80));
+    let deep_s = deep.to_string_lossy().into_owned();
+    let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| deep_s.clone());
+    let err = test_tmp(&d.path().join("wt/alpha"), &env).unwrap_err();
+    assert!(err.contains("104-byte") && err.contains("shorter folder"), "{err}");
+    assert!(!deep.exists(), "a refused folder is not made");
 }

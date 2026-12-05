@@ -642,6 +642,29 @@ fn the_inactive_app_recordings_are_green_marked_runs_in_which_only_the_plan_job_
     }
 }
 
+/// Decision 198: the flake history leaves a real plan-only run out of its count, and asks the server for one job list to know it. The same
+/// two recordings as above (9548 a push, 9525 a schedule): Gitea shows success, only `plan` ran, so the run says nothing about a test.
+#[test]
+fn the_flake_history_does_not_count_the_real_plan_only_runs() {
+    use super::flakes;
+    for (name, run) in [("inactive-app-push-plan-only", 9548_u64), ("inactive-app-schedule-plan-only", 9525)] {
+        let mut f = serve(name);
+        let req = flakes::Request {
+            app: "debrief".into(),
+            days: 30,
+            until: flakes::Until::Now,
+            repo: "example/paddock".into(),
+            now_secs: 1_796_126_400, // 2026-12-01T12:00:00Z
+            preconditions: Vec::new(),
+            config_source: "replay".into(),
+        };
+        let r = flakes::collect(&mut client(&mut f), &req, &mut |_| {}).unwrap();
+        assert_eq!((r.plan_only, r.runs), (1, 0), "{name}: run {run} is not a run of the app");
+        let lists = f.requested().iter().filter(|u| u.contains("/jobs?")).count();
+        assert_eq!(lists, 1, "{name}: one job list for the one run, {:?}", f.requested());
+    }
+}
+
 #[test]
 fn a_wrong_answer_is_caught() {
     // The positive control (ER-33): the comparison goes red when the answer differs, so a table row cannot pass by accident.
