@@ -745,7 +745,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
         .clone()
         .or_else(|| std::env::current_dir().ok().and_then(|d| super::find_root(&d)))
         .ok_or_else(|| usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
-    let max = crate::wait::parse_duration(&a.max).map_err(|e| usage(e))?;
+    let max = crate::wait::parse_duration(&a.max).map_err(usage)?;
     if max.is_zero() || max > crate::wait::MAX_LIMIT {
         return Err(usage(format!("--max {} is out of range: use 1s to 24h.", a.max)));
     }

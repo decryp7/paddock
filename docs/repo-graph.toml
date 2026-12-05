@@ -200,6 +200,12 @@ files = ["docs/ci-dispatch-guards.toml"]
 reaches = ["project:paddock-dev"]
 
 [[input]]
+# Rule 54's accepted reds and dispatch order (tools/paddock-dev/src/ci_runs/rule54.rs, its one reader; `./dev ci rule54`): shrink-only (ER-46).
+name = "ci-rule54"
+files = ["docs/ci-rule54.toml"]
+reaches = ["project:paddock-dev"]
+
+[[input]]
 # The test-result cache's settings and its shadow switch (tools/paddock-dev/src/test_cache/config.rs, its one accessor; `ci test-cache
 # shadow-run --write` its one writer). Declared here since its tests read it through that accessor, not by include_str! (C177).
 name = "test-cache-config"

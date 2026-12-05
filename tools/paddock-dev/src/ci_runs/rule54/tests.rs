@@ -1,3 +1,4 @@
+// ci-runs-reader: the tests of ./dev ci rule54 read recorded run shapes of its own dispatches
 use super::real::{active_text, make_throwaway};
 use super::*;
 use crate::ci_runs::testutil::Fake;

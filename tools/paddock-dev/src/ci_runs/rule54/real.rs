@@ -1,3 +1,4 @@
+// ci-runs-reader: the real adapters of ./dev ci rule54: it waits for and reads the runs it dispatched on its throwaway ref (the verdict of a train is ./dev ci verdict)
 //! The real world of `ci rule54`: the throwaway ref made and pushed in the tool's own clone, and the Gitea Actions API behind
 //! [`super::Ports`]. No decision lives here; they are in the parent module.
 
