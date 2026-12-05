@@ -84,6 +84,84 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-05, the first TestCommand of a test process on Windows (exp/testcommand-first-cost, fix/testkit-toolchain-lookup-once)
+
+- **Question:** why paddock-testkit's tests that make a `TestCommand` took 5 to 8 s (median) on the Windows runner and 0.01 s on macOS
+  (the entry below), and why the lib binary's `every_command_names_this_test_process_as_the_lifeline` took 5.0 s against 0.5 s for the
+  `it` binary's `env::the_kits_folders_...`.
+- **Method:** probe tests on exp/testcommand-first-cost (never merged; commit 64846c97e plus its waiver line), each its own nextest
+  process, printing the time of each phase of the first `TestCommand` with `success-output = "final"`. Windows: CI trial 9800, job 60996
+  (`crate (windows-latest)`, 5 test threads, the full crates run beside it). macOS: the Mac mini, one local run (1-minute load about 20).
+- **Windows, run 9800 (ms):** first `TestCommand::new` 13072 (lib), 12581 (`it`), 14122 (`it`, after `env_lock`); the second 143 and 91;
+  a `TestCommand` start of `cmd /d /c exit 0` 430 and 244 against 205 for a plain start. The lib breakdown: `ambient` 0.8,
+  `toolchain_sources` 3586 (8 programs), `toolchain_dirs` 3670, `link_folder` 6066, `git_root_of` 189, `tail_dirs` 270, then `curated`
+  again 10691. The `PATH` had 36 folders.
+- **macOS (ms):** first `TestCommand::new` 2.7 to 3.1, every phase under 1.
+- **Cause:** `toolchain_sources` tried each of the 8 toolchain names in every `PATH` folder with every `PATHEXT` suffix, one file look
+  each (up to 36 x 13 per name on the runner), and `curated` ran it three times (itself, through `toolchain_dirs`, and twice more inside
+  `link_folder`). The lib against `it` difference was not the binary: the same first use costs 12.6 to 14.1 s in both; the readings that
+  looked cheap ran when the host was quieter.
+- **Fix (fix/testkit-toolchain-lookup-once):** `resolve_all` finds many names with one listing of each `PATH` folder and one look at
+  each file found (the same answers as one name at a time: a test keeps the old lookup as its reference); the toolchain is found once per
+  set of machine values and handed to `link_folder`; the `NAMED_TOOLS` are found in one pass too. Budget test: working out the curated
+  `PATH` for 20 folders looked 240 times before and at most 76 (3 per folder plus 16) after. Windows after, CI trial 9802 of the fix
+  (job 61038, 5 test threads, one reading): the 247 kit tests' median 0.12 s, p90 1.41 s, longest 2.80 s
+  (`process::a_childs_shell_finds_the_tools_the_scripts_call`); `env::the_kits_folders_...` 0.92 s, `a_child_sees_only_listed_...`
+  1.60 s, the lifeline test 0.75 s (before: medians 0.5 to 7.6 s, worst passes 41 to 57 s). The crate job's nextest run took 187 s
+  for 3974 tests (run 9800, the same job before the fix: 298 s for 4585). That trial was red on one assertion of the new behaviour
+  test that compared the found path's text (`tool.EXE` against `tool.exe`; the found spelling is the old one), fixed to compare
+  paths. With the cause gone, the Windows-only 300 s class for paddock-testkit is removed: the kit's tests keep the profile's 60 s.
+- **Side finding:** a build folder made by `./dev worktree build-dir` has no `CACHEDIR.TAG` (the tool makes the folder, so cargo does not
+  tag it), so locally every `TestCommand` links the toolchain into its own folder ("has no CACHEDIR.TAG" note in the Mac probe run); cheap
+  on macOS, the cost ADR 0107 removed on the CI runner.
+
+### 2026-12-05, paddock-testkit and the Linux service model on Windows (fix/crates-windows-test-cost-class)
+
+- **Why measured:** CI trial 9796 (job 60915, `crate (windows-latest)`) failed on the 60 s stop of the crates' ci profile:
+  paddock-service `model_linux::every_sequence_of_the_linux_alphabet_keeps_the_invariants` on both tries, and four paddock-testkit `it`
+  tests (`env::the_kits_folders_use_the_captured_temp_folder_not_a_changed_tmpdir`, `process::a_child_sees_only_listed_names_whatever_the_machine_has`,
+  `process::a_build_child_gets_the_runs_target_folder_and_build_variables_but_a_plain_one_does_not`,
+  `process::a_builder_childs_git_has_no_background_maintenance_and_a_test_identity`) on the first try (FLAKY, 27.6 to 48.2 s on the second).
+- **Source:** the `PASS`/`TMT` lines of nextest in the job logs of every completed `crate (<os>-latest)` job of ci.yml and nightly.yml runs
+  9323 to 9796 (among the last 350 runs of the repository, read through the Gitea API on 2026-12-05); the readings per test are in the
+  tables. The 16-thread Windows runs 9529, 9530, 9532 and 9533 (the layout fault of 2026-11-30, above) are left out of the Windows
+  figures unless named. One reading per test per run; the runner's load is not in the logs (not measured).
+- **The trial's host:** three Windows jobs of run 9796 on the 16-vCPU runner at once (`paddock-dev`, `crate`, `app dyno`; no other run's
+  Windows job overlapped, read from the jobs' start and end times). From 03:48 to 03:52 UTC the crate job's five test threads stayed busy
+  (about 300 thread-seconds a minute) but finished 6 to 93 tests a minute against 400 to 900 before: the host was saturated for four minutes,
+  and every test that ran then was slow.
+- **The Linux model (paddock-service), seconds:**
+
+  | OS | readings | median | p90 | max |
+  |---|---:|---:|---:|---:|
+  | Linux | 17 | 0.26 | 0.34 | 0.36 |
+  | macOS | 103 | 0.61 | 0.88 | 11.5 |
+  | Windows | 104 | 8.5 | 23.0 | 55.0 (9532, 16 threads); 46.5 (nightly 9578); stopped at 60 s twice in 9796 |
+
+  33 times Linux on Windows for pure in-memory work: each of its 4760 runs (2 starts x every sequence of 13 events up to depth 3) made a
+  real temporary folder, and every manager call read the system clock five to seven times (the cost the crash model removed with a fixed
+  clock, CI run 7646: 13 to 25 microseconds a reading on the Windows runner). **Change:** the rig keeps no folder (the record is in memory,
+  the data folder is never written) and its managers read a fixed clock, as the crash model's do. Local, Mac mini (M4 Pro, 14 cores),
+  `cargo nextest run -p paddock-service -E 'test(every_sequence_of_the_linux_alphabet)'`, debug test build, warm, five runs each in turn in one throttle slot (1-minute load about 8 to 10): before 0.43 to 0.47 s, after 0.10 s (0.101 to
+  0.104 s), 4.5 times less; the same 4760 runs and invariants.
+  Windows, CI trial 9797 of this branch (job 60951, 5 test threads, two Windows jobs on the runner): 0.305 s (median before 8.5 s), all
+  4581 tests passed; the four kit tests that stopped in 9796 took 10.7 to 11.3 s.
+- **paddock-testkit, seconds (Windows, 5 test threads):** the tests that make a `TestCommand` or start a child are bimodal: 84 tests have a
+  median over 0.4 s (0.4 to 7.6 s), the rest 0.04 to 0.2 s. The same tests take 0.01 to 0.05 s on macOS and 0.003 to 0.01 s on Linux. The
+  `it` binary alone is 557 s of test time per Windows job (the sum of its tests' times over its 88 runs, divided by 88), the largest of the
+  workspace (paddock-git `it` 64 s, paddock-throttle `it` 84 s). Quietest run (9619): longest kit test 5.4 s; worst pass 41.3 s (nightly
+  9727); in 9796, four stopped at 60 s and a fifth passed in 57.0 s.
+- **Reading:** a busy host, not a hang and not the tests' own work, is what reached 60 s (ER-12). The model was doing needless work, so it
+  was made cheaper and keeps the 60 s stop. The kit's tests are a Windows cost class: their cost is the OS's process start and folder work
+  (a quiet process start is 28 to 45 ms on that runner, "Batched git reads" above), multiplied by the other jobs on the host. They get ADR
+  0103's size class as a waivered override in `crates/.config/nextest.toml`, Windows only: ADR 0121's rule, the quiet longest (5.4 s)
+  times the worst measured contention (15), 81 s, rounded up to the moderate tier, 300 s.
+- **Not measured:** why a first `TestCommand::new` without a child costs 5.0 s (median) in the lib binary's
+  `process::tests::every_command_names_this_test_process_as_the_lifeline` but 0.5 s in the `it` binary's `env::the_kits_folders_...` on the
+  same runs (both build the curated toolchain parts once per process); the runner's load per run; that the Windows-only override is
+  applied on the runner (trial 9797 passed with no test over 30 s, so no SLOW line shows which period it had); more than one reading after
+  the change.
+
 ### 2026-12-04, ready-check lanes, cold against warm (`./dev merge ready-check`, user decision 259)
 
 - **Commit:** `feat/merge-ready-check` at the stable-lanes commit (its tip is in the hand-off), base origin/main c4d4c9289.
