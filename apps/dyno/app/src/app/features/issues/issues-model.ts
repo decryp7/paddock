@@ -146,7 +146,9 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
           silent: true,
           symbol: 'none',
           animation: false,
-          data: [{ yAxis: 90 }],
+          // Above the bars, on a 1 px halo in the card colour: crossing the grey bars it measured 1.37:1 (review 2026-12-05).
+          z: 5,
+          data: [{ yAxis: 90, lineStyle: { type: 'solid', width: 3, color: t.surface2 }, label: { show: false } }, { yAxis: 90 }],
           lineStyle: { type: 'dashed', width: 1, color: t.text3 },
           label: { formatter: '90', position: 'end', distance: 4, color: t.text3, fontFamily: font, fontSize: 11 },
         },

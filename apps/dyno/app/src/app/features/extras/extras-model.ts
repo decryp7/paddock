@@ -110,7 +110,8 @@ export function bootOption(boots: readonly BootRow[], t: ThemeTokens): EChartsCo
   const last = rows.length - 1;
   return {
     animation: false,
-    grid: { left: 44, right: 8, top: 16, bottom: 24, containLabel: true },
+    // Room above the plot for the axis name "seconds" (containLabel keeps the tick labels in, not the name: it sat above the chart).
+    grid: { left: 44, right: 8, top: 22, bottom: 24, containLabel: true },
     tooltip: {
       trigger: 'axis',
       confine: true,
@@ -135,6 +136,7 @@ export function bootOption(boots: readonly BootRow[], t: ThemeTokens): EChartsCo
       type: 'value',
       min: 0,
       name: 'seconds',
+      nameGap: 8,
       nameTextStyle: { ...text, align: 'right' },
       axisLabel: text,
       splitLine: { lineStyle: { color: t.chartGrid } },
