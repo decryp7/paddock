@@ -30,6 +30,7 @@ pub mod record;
 mod replay;
 pub mod reservation;
 pub mod reuse;
+pub mod rule54;
 pub mod schedule_skip;
 #[cfg(test)]
 mod testutil;

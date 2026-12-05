@@ -4,6 +4,19 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `./dev ci rule54`: rule 54 in one command (user decision 271, 2026-12-05)
+- `./dev ci rule54 --train <ref> [--apps a,b | --all] [--no-gates] [--max <dur>] [--dry-run] [--json]` replaces the hand steps of rule 54
+  (a throwaway branch of the train tip with every app active, `<app>-release.yml` dispatched with gates on and the bundle built, Pitcrew
+  last, the runs waited on and read). The apps come from the planner (`./dev plan origin/main <train tip>`) unless `--apps` names them;
+  the throwaway `throwaway/rule54-<train>-<short sha>` is made and pushed in the tool's own clone (hooks off, as a trial ref is) with the
+  reached apps active and `by = "user"` untouched; each release workflow is dispatched through the shared held dispatch (runner-busy
+  guard, dispatch token, run id held), one at a time, in the order of `docs/ci-rule54.toml` (`last`); a run whose failed jobs all show the
+  artifact upload timing out (CreateArtifact, an upload step) is rerun once with `rerun-failed-jobs`, never more.
+- One line per app: `green`, `red: <job>: <first error>`, `accepted: <reason>` (a red listed in `docs/ci-rule54.toml` with its user decision
+  and review date; starts with decision 226, Pitcrew's Windows act-gate), `not measured: <why>` or `skipped:` (no `<app>-release.yml`).
+  A green run with no passed bundle job is not green. Exit 5 on a red, 6 on a not-measured. The throwaway ref is listed, never deleted.
+- A tool, not a check: no report-only phase. The register's growth is read by hand in review until a check reads it (ER-46).
+
 ### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
 - `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side
   is empty (both sides only added lines, kept ours then theirs, with a blank line before an entry heading). The same entry edited, a changed

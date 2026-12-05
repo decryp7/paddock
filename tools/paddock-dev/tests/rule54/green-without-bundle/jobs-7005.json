@@ -1,0 +1,46 @@
+{
+ "total_count": 2,
+ "jobs": [
+  {
+   "id": 6,
+   "name": "plan",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1,
+   "runner_name": "runner-1",
+   "steps": [
+    {
+     "name": "Run plan",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T10:00:00Z",
+     "completed_at": "2026-12-01T10:00:30Z"
+    }
+   ],
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/0/jobs/6",
+   "started_at": "2026-12-01T10:00:00Z",
+   "completed_at": "2026-12-01T10:01:00Z"
+  },
+  {
+   "id": 7,
+   "name": "installers / bundle (macos-latest)",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "skipped",
+   "runner_id": 1,
+   "runner_name": "runner-1",
+   "steps": [],
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/0/jobs/7",
+   "started_at": "2026-12-01T10:00:00Z",
+   "completed_at": "2026-12-01T10:01:00Z"
+  }
+ ]
+}
