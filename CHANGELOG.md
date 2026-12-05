@@ -18,9 +18,16 @@ Conventional Commits; one semver tag for the whole repo.
   (`{ left: 0, top: 0, itemGap: 12 }`) are the layouts the theme used to set, to spread first into an option's own.
 
 ### `pd-chart`: stack corners, outcome series and the grid rule
-- `maxBucketsForWidth` and `MIN_BAR_PX` (user decision 272): the most time buckets a plot can show with every bar at least 4 px wide;
-  every app's time-bucket choice reads it. `stackSegmentRects` and `stackMinSegmentPx`: after each draw pd-chart lays each stack out
-  on whole pixels with a minimum segment height (3 device pixels of fill inside its gap), taken from the segment above.
+- `maxBucketsForWidth`, `MIN_BAR_PX` and `BUCKET_BAR_PX` (user decision 272): the most time buckets a plot can show with every bar
+  laid out 7 px wide, so it is drawn at least 5 px wide with room for the gap; every app's time-bucket choice reads it. `PdChart.width`:
+  the chart's measured width, for an app that chooses its buckets itself (Pitwall's request charts).
+- True heights (rule NEW-stack-top-true, user decision 276): `stackSegmentRects` and `snapStackBars` draw every segment of a stack at its
+  true height on whole pixels, inside its layout (at least 1 px between two categories); a segment below `stackMinSegmentPx` is drawn
+  without its gap border and read from the tooltip. The minimum segment height of decision 272 is gone: it drew a stack's top up to 4 px
+  above its value. `settleStackDrawing`: the post-draw pass for a chart drawn outside pd-chart (an off-screen export).
+- `stackGapFits` counts the gap on both sides of the fill (`(w − 2 · STACK_GAP_PX) · dpr ≥ 3`); it was off by one.
+- The family ECharts theme no longer hides the dataZoom slider (`dataZoom: { show: false }` hid Pitwall's and Pitcrew's zoom sliders).
+- `CANCELLED_DECAL`: dots 2 px square, 2 in 6 (1 px dots blurred to 1.61:1 at a device pixel ratio of 1).
 - `withPatternEdge` and `PATTERN_EDGE_PX` (rule NEW-pattern-has-edge): a style with a decal gets a 2 px edge in its own colour; `outcomeItemStyle` (Failed,
   Cancelled) and `withStackGap` apply it.
 - `stackTops` and `stackCorners` (and `PD_BAR_RADIUS`) in `@decryp7/paddock-ui/chart`: the one rule for stacked bars in every app. Only

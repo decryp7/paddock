@@ -646,3 +646,13 @@ without ECharts (Debrief's flame graph) strokes the edge itself. The drawn check
 device pixel ratio of 2 and Debrief's flame Other at 1.10:1, the third and fourth time a pattern broke a mark (docs/lessons.md, "The
 drawn check guessed geometry from pixels").
 Status: in force.
+
+NEW-stack-top-true. **A stack's drawn top is never more than 1 device pixel from its value** (user decision 276, 2026-12-05, in chat;
+rule NEW-drawn-check-uses-layout). Every segment is drawn at its true height on whole pixels (`stackSegmentRects` in
+`@decryp7/paddock-ui/chart`); a segment below the stack minimum (3 device pixels of fill inside a 1 px gap at its top and bottom) is
+drawn at its true height without its gap border and is read from the tooltip, as Grafana and Kibana draw small values. No mechanism
+makes a small value visible by drawing it larger. The drawn check asserts |drawn top − value top| ≤ 1 device pixel for every stack and
+lists a segment below the minimum apart (counted, not judged); its fixture of an inflated top stays red. *Why:* the minimum segment
+height of decision 272 drew a 1 px value 5 px tall and pushed the bar's top up to 4 px above its value (Debrief's level chart: a cap
+on every bar), so the chart no longer read true against its axis.
+Status: in force.
