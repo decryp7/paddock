@@ -64,6 +64,11 @@ export interface ChartLayout {
   expected: number;
   /** Bar series laid out vertically: what this check measures. */
   barSeries: number;
+  /**
+   * Vertical lines drawn over the bars (a series' `markLine` at an x value: Debrief's lifecycle markers), in CSS px, with the half width
+   * they cover (half the line and its halo). Their columns are another mark's: left out of the bars they cross.
+   */
+  overlays?: { x: number; half: number }[];
   /** Bar series laid out horizontally: not measured by this check (named in the report). */
   horizontal: number;
   /**
@@ -262,9 +267,12 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     const i = (y * px.width + x) * 4;
     return [Number(px.data[i]), Number(px.data[i + 1]), Number(px.data[i + 2])];
   };
+  // A column under a line drawn over the bars belongs to that line (and its halo), not to the bar.
+  const overlaid = (x: number) => (layout.overlays ?? []).some((o) => Math.abs((x + 0.5) / dpr - o.x) <= o.half + 0.5 / dpr);
   const row = (y: number, x0: number, x1: number): Rgb[] => {
     const out: Rgb[] = [];
     for (let x = x0; x <= x1; x += 1) {
+      if (overlaid(x)) continue;
       const c = at(x, y);
       if (c) out.push(c);
     }
@@ -326,6 +334,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       const lastRow = Math.max(g.band, Math.min(g.top + ((top.radius ?? 0) > 0 ? 1 : 0), g.last));
       const cols: number[] = [];
       for (let x = c0; x <= c1; x += 1) {
+        if (overlaid(x)) continue;
         let best = 0;
         for (let y = g.band; y <= lastRow; y += 1) {
           const c = at(x, y);
@@ -334,7 +343,9 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
         cols.push(best);
       }
       const m = percentile(cols, EDGE_PERCENTILE);
-      if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
+      // A bar wholly under an overlaid line shows no top of its own: listed with the slivers, counted, not judged.
+      if (cols.length === 0) slivers.push(`${layout.name}: ${label(top)} (under a line drawn over it)`);
+      else if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
     }
     measured += segs.length;
     // The joins, bottom to top.
@@ -349,6 +360,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       // What touches at the join: the lower segment's first row and the upper one's last, inside a gap border (an edge is part of it).
       const rowLo = Math.min(Math.ceil((join + lo.border) * dpr), gl.last);
       const rowUp = Math.max(Math.floor((joinTop - up.border) * dpr) - 1, Math.floor(up.y * dpr));
+      if (row(rowLo, x0, x1).length === 0) continue; // the join lies wholly under an overlaid line
       const fillLo = mid(row(rowLo, x0, x1));
       const fillUp = mid(row(rowUp, x0, x1));
       // The design rule decides, not the border the chart claims: a stack wide enough for the gap must draw it (a chart that set no
@@ -438,7 +450,20 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge, radius, valueHeight });
       }
     });
-    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal };
+    // Vertical lines a series draws over the plot (markLine at an x value), and what they cover: half the line and its halo.
+    const overlays: { x: number; half: number }[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    model.eachSeries((s: any, i: number) => {
+      const ml = s.get('markLine');
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      for (const d of (ml?.data ?? []) as any[]) {
+        if (d === null || typeof d !== 'object' || Array.isArray(d) || d.xAxis === undefined) continue;
+        const at = inst.convertToPixel({ seriesIndex: i }, [d.xAxis, 0])?.[0];
+        const style = { ...ml.lineStyle, ...d.lineStyle };
+        if (Number.isFinite(at)) overlays.push({ x: at, half: (Number(style.width) || 1) / 2 + (Number(style.shadowBlur) || 0) });
+      }
+    });
+    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal, overlays };
   });
 }
 
