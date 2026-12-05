@@ -154,7 +154,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - **Dispatching workflows.** Integrators dispatch through `./dev ci dispatch <workflow>.yml --ref <ref> --max <duration>`, never by a bare API call: it waits while another run has an unfinished job on the same single runner (the Mac runner took overlapping runs 7960/7961 and 7969-7971/7967 and timed out tests) and ends at `--max` with an `::error::` naming the busy run. A `train/*` run of a workflow whose first job runs the `runner-wait` action is sent at once and waits in that Linux job instead (`./dev ci runner-wait`, only for older runs), so scheduled runs see the train queued and yield to it. A full dispatch of `ci.yml` on a `train/*` ref (no `base`, no `since_run`) is complete without WebKit, as a push to main's scope has none since 2026-11-24 (the nightly runs it), so the landed train's push to main can reuse it (ER-49, docs/ci-schedules.md). It prints `run <id>`: the run whose title carries the `dispatch_id` token it sent (never "the newest run", ER-51). On a
   `train/*` ref it first runs the failed-first and green-main guards (docs/ci-dispatch-guards.toml: report-only until
   `./dev ci guard-record` records their first green use; overrides `--full-anyway` and `--red-main-anyway` take a logged reason).
-- **Rule 54 is `./dev ci rule54` (user decision 271, 2026-12-05).** `./dev ci rule54 --train <train-branch> --max <duration>` (add `--dry-run` to
+- **Rule 54 is `./dev ci rule54` (user decision 271, 2026-12-05; for a member branch too, decision 281, 2026-12-06: `--member <branch>`, the record keyed by its head).** `./dev ci rule54 --train <train-branch> --max <duration>` (add `--dry-run` to
   see the plan first, `--no-gates` once the counting full `ci.yml` run is green on that exact commit, rule 54 (a3)) does what the integrator did by hand: it
   asks the planner which apps the train reaches (`--apps a,b` or `--all` instead), makes the throwaway ref `throwaway/rule54-<train>-<short sha>` (the train
   tip plus one commit that makes those apps active, pushed from the tool's own clone, never by hand) and dispatches each app's release workflow (its `workflow` in `apps/<app>/paddock.ci.json`, else `<app>-release.yml`: Debrief's is `debrief.yml`) on it one at a
@@ -290,6 +290,12 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 - `./dev ci conformance-args` prints the conformance line of `.gitea/workflows/ci.yml`; run that line over the whole tree, not only the touched files.
 - `./dev gates check`: the gate register (an ignored test needs its gates.toml entry).
 - After a change to any `Cargo.toml`: `cargo metadata --locked --format-version 1 >/dev/null` in its workspace and in each workspace whose Cargo.lock lists the changed crate (`grep -l 'name = "<crate>"' $(git ls-files '*Cargo.lock')`, run in each lockfile's folder).
+- `./dev ci rule54 --member <your branch> --max 3h` (user decision 281), when your branch touches a shared crate or changes what an inactive
+  app builds (the planner's reach names a release app through a shared crate or an inactive app: `./dev plan origin/main <head>`), after the
+  branch is pushed and before hand-back; `--dry-run` shows the apps. The paddock-proc start-time fix was pulled from trains az and ba because it broke
+  the release gate of an inactive app (Pitwall run 9765, Pitcrew run 9811) that its own trial never ran. `./dev merge check --gates` and
+  `merge sync-member` refuse the member without a green or accepted record for its head (a head whose only differences are merges of main
+  counts); `--no-rule54 "<reason>"` is the logged escape. List the apps and the lines in the hand-off.
 - `./dev check --pre-push` before every push.
 - Last, on a branch for a train: merge `origin/main` into the branch, then run `./dev check --pre-push --member-gate --base origin/main`
   on that head (user, 2026-11-25). The train's member gate reuses its green rows for every workspace only this branch touched; a

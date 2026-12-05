@@ -1517,6 +1517,7 @@ fn trial_merge(
             write_reverted: None,
             old_base_anyway: None,
             no_trial: None,
+            no_rule54: None,
             heavy_generators: false,
             gates_base: None,
         })

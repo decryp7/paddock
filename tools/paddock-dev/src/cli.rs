@@ -359,6 +359,10 @@ struct SyncMemberArgs {
     /// printed. After the static rows pass the trial is dispatched from the sync tip, pushed as `sync/<member>/<short sha>` (integrator role only); `merge check --gates` reads it.
     #[arg(long, value_name = "REASON")]
     no_trial: Option<String>,
+    /// Do not require the member's rule 54 record (decision 281: a member whose plan reaches a release app through a shared crate or an
+    /// inactive app's build inputs needs a green or accepted `./dev ci rule54 --member <branch>` record for its head); the reason is printed.
+    #[arg(long, value_name = "REASON")]
+    no_rule54: Option<String>,
     /// The longest the trial's dispatch waits for a busy runner (default 30m).
     #[arg(long, value_name = "DURATION", default_value = merge_check::trial_dispatch::DEFAULT_MAX)]
     trial_max: String,
@@ -438,6 +442,10 @@ struct MergeCheckArgs {
     /// (like `--old-base-anyway`). A red trial otherwise blocks the member, a running one is not a pass.
     #[arg(long, value_name = "REASON")]
     no_trial: Option<String>,
+    /// Do not require the member's rule 54 record (decision 281: a member whose plan reaches a release app through a shared crate or an
+    /// inactive app's build inputs needs a green or accepted `./dev ci rule54 --member <branch>` record for its head); the reason is printed.
+    #[arg(long, value_name = "REASON")]
+    no_rule54: Option<String>,
     /// With `--gates`: measure the member gate from this ref (`origin/main`) instead of the merge's first parent, so it plans the whole
     /// train's rows and leaves a pass for each: the push hook and the train-audits guard then reuse them on the same tree.
     #[arg(long, value_name = "REF")]
@@ -926,6 +934,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                     write_reverted: a.write_reverted,
                     old_base_anyway: a.old_base_anyway,
                     no_trial: a.no_trial,
+                    no_rule54: a.no_rule54,
                     gates_base: a.gates_base,
                 },
                 out,
@@ -1201,6 +1210,7 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             write_reverted: a.write_reverted,
             old_base_anyway: a.old_base_anyway,
             no_trial: a.no_trial,
+            no_rule54: a.no_rule54,
             gates_base: a.gates_base,
         }),
         Command::Merge {
@@ -1212,6 +1222,7 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             &merge_check::sync_member::Options {
                 no_static: a.no_static.as_deref(),
                 no_trial: a.no_trial.as_deref(),
+                no_rule54: a.no_rule54.as_deref(),
                 trial_max: &a.trial_max,
                 relands: &a.reland,
             },
