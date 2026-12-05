@@ -105,8 +105,9 @@ export interface CrispElement {
 /**
  * Puts every horizontal edge of every stack segment on a whole device pixel, as Highcharts' `crisp` does (user decision 279, which
  * partly reverses 278): a segment boundary laid out between two rows blended the 1 px gap (or an edge) over both at half its colour, and
- * two edged segments (Failed on Cancelled, Debug on Information) touched. Only the vertical edges move, each by at most half a device
- * pixel, so a stack's top stays within that of its value (rule NEW-stack-top-true); widths stay ECharts options ({@link stackLayoutPatch}).
+ * two edged segments (Failed on Cancelled, Debug on Information) touched: of two edged segments the upper one is drawn from 1 px higher. Every other
+ * edge moves at most half a device pixel, so a stack's top stays within that of its value (rule NEW-stack-top-true); widths stay
+ * ECharts options ({@link stackLayoutPatch}).
  * It relies on two facts of ECharts' BarView, pinned by a spec against the real library: the drawn rectangle is the layout less
  * `min(borderWidth, |width|, |height|) / 2` on each side, and `setShape` on it draws until the next render. pd-chart calls it after each
  * `finished` (no setOption, so no timer); it returns how many segments it moved, 0 once all are in place.
@@ -114,9 +115,12 @@ export interface CrispElement {
 export function crispStacks(chart: StackLayoutChart, dpr: number): number {
   let moved = 0;
   const snap = (v: number) => Math.round(v * dpr) / dpr;
+  type Seg = { el: CrispElement; top: number; bottom: number; inset: number; edged: boolean };
+  const stacks = new Map<string, Seg[]>();
   chart.getModel()?.eachSeries((s) => {
     if (s.subType !== 'bar' || !s.get('stack')) return;
     const data = s.getData();
+    const gapped = !!s.get('pdStackGap');
     // Reads each bar's layout and drawn element in memory (no request per bar).
     for (let k = 0; k < data.count(); k += 1) {
       const l = data.getItemLayout(k);
@@ -125,16 +129,27 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
       const [top, bottom] = l.height < 0 ? [l.y! + l.height, l.y!] : [l.y!, l.y! + l.height];
       const stroke = el.style?.stroke && el.style.stroke !== 'none' ? (el.style.lineWidth ?? 0) : 0;
       const inset = Math.min(stroke, Math.abs(l.width ?? 0), Math.abs(l.height)) / 2;
-      // A boundary shared by two segments rounds the same for both, so they stay flush (or 1 px apart by the gap inside one of them).
-      const [t, b] = [snap(top), snap(bottom)];
-      const next = { y: t + inset, height: Math.max(0, b - t - 2 * inset) };
-      const sh = el.shape;
-      const [nowTop, nowH] = sh.height < 0 ? [sh.y + sh.height, -sh.height] : [sh.y, sh.height];
-      if (Math.abs(nowTop - next.y) < 1e-6 && Math.abs(nowH - next.height) < 1e-6) continue;
-      el.setShape(next);
-      moved += 1;
+      const key = `${String(s.get('stack'))}|${Math.round((l.x ?? 0) * 2)}`;
+      stacks.set(key, [...(stacks.get(key) ?? []), { el, top, bottom, inset, edged: !gapped && stroke > 0 }]);
     }
   });
+  for (const segs of stacks.values()) {
+    segs.sort((a, b) => b.bottom - a.bottom); // bottom first
+    segs.forEach((g, i) => {
+      // A boundary shared by two segments rounds the same for both, so they stay flush; where two segments that each draw their own
+      // edge meet, the upper one starts 1 px higher, so its edge and the lower one's never touch (the gap a surface border gives).
+      const below = segs[i - 1];
+      const [t, b0] = [snap(g.top), snap(g.bottom)];
+      const b = below && below.edged && g.edged ? Math.max(t, b0 - STACK_GAP_PX) : b0;
+      const inset = Math.min(g.inset, (b - t) / 2);
+      const next = { y: t + inset, height: Math.max(0, b - t - 2 * inset) };
+      const sh = g.el.shape!;
+      const [nowTop, nowH] = sh.height < 0 ? [sh.y + sh.height, -sh.height] : [sh.y, sh.height];
+      if (Math.abs(nowTop - next.y) < 1e-6 && Math.abs(nowH - next.height) < 1e-6) return;
+      g.el.setShape!(next);
+      moved += 1;
+    });
+  }
   return moved;
 }
 
