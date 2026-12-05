@@ -25,7 +25,7 @@ export {
 export { CANCELLED_DECAL, FAILED_DECAL, failedDecal, outcomeCount, PD_OUTCOMES, outcomeItemStyle, type PdOutcome, type PdOutcomeColors, type PdOutcomeStyle } from './src/outcome';
 export {
   PD_BAR_RADIUS,
-  STACK_EDGED_Z,
+  snapStackBars,
   STACK_GAP_MIN_FILL_DEVICE_PX,
   STACK_GAP_PX,
   stackCorners,
@@ -35,6 +35,7 @@ export {
   stackTops,
   withStackGap,
   type StackGapChart,
+  type StackGapElement,
 } from './src/stack';
 export { PdSunburst, PdSunburstCentre } from './src/sunburst';
 export {
