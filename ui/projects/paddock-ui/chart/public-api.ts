@@ -27,6 +27,7 @@ export {
   PD_BAR_RADIUS,
   BAR_ROUNDING_PX,
   MIN_BAR_PX,
+  PATTERN_EDGE_PX,
   maxBucketsForWidth,
   stackMinSegmentPx,
   stackSegmentRects,
