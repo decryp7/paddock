@@ -157,6 +157,11 @@ files = ["docs/generators.toml"]
 reaches = ["project:paddock-dev"]
 
 [[input]]
+name = "prerequisites-register"
+files = ["docs/prerequisites.toml"]
+reaches = ["project:paddock-dev"]
+
+[[input]]
 name = "kept-folders-register"
 files = ["docs/kept-folders.toml"]
 reaches = ["project:paddock-dev"]

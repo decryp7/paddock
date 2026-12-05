@@ -39,6 +39,14 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `add` also prints a WARNING (never a refusal) naming another locked worktree, its owner and the shared files when it changes files the new base
   carries or its branch has the same topic (`tools/paddock-dev/src/worktree/overlap.rs`).
   Never work in the main checkout; never `git stash`.
+- **A worktree is made ready from one register (user decision 263, 2026-12-04; ADR NEW-worktree-ready).** [docs/prerequisites.toml](docs/prerequisites.toml)
+  declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, `ui/dist`, libduckdb, the Debrief test binaries, cargo-about): what each
+  provides, how to tell it is there, its setup command and its lock and owner. `./dev worktree add` makes the eager ones (`node-modules`, `sccache-config`),
+  `./dev merge sync-member` makes those and what the generators its change makes due `need` before its rows, and
+  `./dev worktree ready [--needs <id>,...]` makes any of them by hand, once each under one lock of the worktree. A generator's `needs` names the
+  ids; its NOT MEASURED line says `./dev worktree ready --needs <ids>`. **A check never prepares anything (ER-45):** no install, download or build runs
+  inside `gen check` or a push row. npm and `ui/dist` go through `./dev deps install` and `./dev deps ui`, never a bare `npm ci`; a machine tool
+  (cargo-about) is checked and named, never installed. A new prerequisite is one entry there, not a `setup` string in a check.
 - **A landed train drops its worktrees (user decision 235, 2026-12-03).** 267 of 280 worktrees were locked and never dropped, and
   their build folders filled the disk (72%, about 520 GiB dropped by hand). The last step of landing a train is
   `./dev worktree clean --landed <train> --member <branch>...` (land-train step 14), run by the integrator **from outside the train's
@@ -61,7 +69,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   **never as `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR`**: sccache 0.19 puts every `CARGO_*` variable into its cache key, so
   the variable gives 0% hits across worktrees and the configuration gives about 82% (ADR 0014 §1; docs/benchmarks.md). The
   tools do this themselves (push gates, `./dev gen check`, `./dev`'s own build). Your own cargo calls need nothing in a fresh shell: `./dev sccache env`
-  (run once on a machine, and after a worktree is added) installs the pinned sccache, starts the one local server and writes
+  (made by `./dev worktree add` itself, as the `sccache-config` prerequisite of [docs/prerequisites.toml](docs/prerequisites.toml); run it by hand only on a machine without a worktree) installs the pinned sccache, starts the one local server and writes
   `<worktree root>/.cargo/config.toml` with `build.rustc-wrapper`, so every cargo below the worktree root compiles through it; the
   wrapper starts the server again if it is down and runs plain rustc when it cannot, and an explicit `RUSTC_WRAPPER` wins
   ([docs/dev-setup.md](docs/dev-setup.md#local-sccache)). `eval "$(./dev sccache env)"` still sets the variables for one shell. Worktrees and build folders go in
@@ -104,6 +112,18 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   nightly, on a tag or manually are named as such in `--explain`; the reference apps' browser jobs (`e2e`, `e2e-webkit`) and the
   apps' WebKit legs run only in the nightly, on a `v*` tag and on a manual run with `webkit` (user, 2026-11-24). `./dev plan`
   (`tools/paddock-dev`) is the one planner, the repository graph's (`plan::planned`, user decision 178, 2026-11-30): CI, the gates and the FLAKY grade read its answer, and the rule tables of `plan.rs` and their `--compare` and `--replay` are deleted. Its recorded answers are `tools/paddock-dev/tests/golden`.
+- **Text audits of an inactive app (user decision 270, 2026-12-05, option B; ER-33, ER-42, ER-52).** CI plans nothing of an inactive app, so a
+  shared file that one of its tests reads as text (Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls`
+  reads `crates/paddock-proc/src/identity.rs`; trial 9746 green, rule-54 run 9765 red) changed with no test run. The rule that inactive apps run
+  nothing in CI stays. Instead each such test is declared once, with its name, in `textAudits` of the app's `paddock.ci.json` (`package`, `test`
+  as the path nextest prints inside the package, `reads`: repository-relative paths or globs; read only through
+  `tools/paddock-dev/src/text_audits.rs`). The planner puts the audits a change reaches into the plan as `textAudits`, so `./dev plan <base> --explain`
+  shows them; `./dev plan --ci` prints `::notice::<app>: text audit <test> NOT MEASURED in CI` for each one of an inactive app; and the push
+  gate and the member gate run exactly those tests for an inactive app in the row `text-audits <workspace>` (host target, through the test
+  cache and throttle, filterset `package(=<p>) & test(=<t>)`; a missing nextest is not measured, an active app's audits are CI's). Conformance
+  C189 (report-only until its first green run, ER-41) finds a test in `apps/<app>` that reads a path outside the app (`include_str!`, a
+  `..` literal joined to `CARGO_MANIFEST_DIR`) with no declaration, and a declaration whose test does not exist. A new test that reads an
+  outside file adds its entry in the same change. Cost of the row: docs/benchmarks.md, "text-audits row".
 - **Merge queue: parked (user, 2026-11-24).** `./dev queue` and `./dev pr` (docs/plans/merge-queue.md) stay in the tool, but
   nothing runs them and CI does not test them; trains are built by hand with the member gate (`./dev merge check --gates`).
   A member merges current main and re-runs its member gate on that tip before it joins a train (rule 100). `./dev merge sync-member <train>`, run after the merge, runs the
@@ -400,5 +420,5 @@ Apply these deliberately. They are not decoration:
   for a screen to fill: requests, probes, a sampler, a page refresh) may use the first two but stays at the normal level
   on Windows; a thread holding a lock that live work waits on is live, or must not hold the lock across slow work; a
   starvable level only for work nobody waits on, with a `conformance: background-qos — <why>` comment (C54).
-- Wait with `./dev wait`; never `pgrep -f` on a string your own command contains. `./dev wait --plock <name> | --pid <pid> | --file <path> --line <regex> | --ci-run <id> --max <duration>` always ends at `--max` with an `::error::` and the next step (a `pgrep -f` loop matches its own command line and never ends).
+- Wait with `./dev wait`; never `pgrep -f` on a string your own command contains. `./dev wait --plock <name> | --pid <pid> | --file <path> --line <regex> | --ci-run <id> --max <duration>` always ends at `--max` with an `::error::` and the next step (a `pgrep -f` loop matches its own command line and never ends). One wait at a time per worktree (build decision 260, user 2026-12-04; ER-32): a running `./dev wait` holds a kernel lock keyed by the worktree root (`wait_lock::acquire_worktree`, held for the whole wait and freed by the kernel on any exit, a signal included), and a second one from the same worktree is refused at once with one `::error::` line naming the running waiter (pid, start time, target, `--max`, time left); a wait in another worktree is unaffected, and a holder that is gone is taken over.
 - Spawn subagents by role: implementer (Sonnet, mechanical), designer, reviewer, researcher (Opus).
