@@ -1632,3 +1632,18 @@ status = "built"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "The drawn check judges a join by the same rule pd-chart drops the gap by; the published e2e package cannot import paddock-ui's sources. drawn-marks.test.ts checks the copies against stackGapFits, stackMinSegmentPx and MIN_BAR_PX on every run. It leaves with the colour-maths copy, when both move into a small framework-free package."
+
+[[mechanism]]
+id = "debrief-nice-bucket"
+title = "A round automatic time bucket that splits a range into at most n buckets (Debrief's charts)"
+canonical = "debrief-core"
+paths = ["apps/debrief/crates/debrief-core/src/chart.rs"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/app/src/app/core/mock/mock-engine.ts"]
+  symbols = ["item:niceBucket"]
+  kind = "copy"
+  owner = "debrief"
+  delete_by = "debrief-v1.3.0"
+  note = "The browser mock mimics the engine's chart::nice_bucket so it never shows a bucket the engine would not ('per 2 min 34 s'); mock-engine.spec.ts checks the engine's own examples (60 s for 3 h in 200, 1 ms, 41 days). It leaves when the mock reads the engine's bucket from a generated table."
