@@ -273,7 +273,8 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
   };
   // A column under a line drawn over the bars belongs to that line (and its halo), not to the bar.
   const overlaid = (x: number) => (layout.overlays ?? []).some((o) => Math.abs((x + 0.5) / dpr - o.x) <= o.half + 0.5 / dpr);
-  const overlaidRow = (y: number) => (layout.overlaysY ?? []).some((o) => Math.abs((y + 0.5) / dpr - o.y) <= o.half + 0.5 / dpr);
+  // A row any part of which a horizontal line (and its halo) covers, with one device pixel more for its antialiased edge.
+  const overlaidRow = (y: number) => (layout.overlaysY ?? []).some((o) => Math.abs((y + 0.5) / dpr - o.y) <= o.half + 1.5 / dpr);
   const row = (y: number, x0: number, x1: number, all = false): Rgb[] => {
     const out: Rgb[] = [];
     for (let x = x0; x <= x1; x += 1) {
@@ -370,12 +371,15 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       for (let x = c0; x <= c1; x += 1) {
         if (overlaid(x)) continue;
         let best = 0;
-        for (let y = g.band; y <= lastRow; y += 1) {
+        let read = false;
+        // Where a horizontal line lies across the top (Dyno's 90 on its halo), the first rows below it are the bar's top as seen.
+        for (let y = g.band; y <= g.last && (y <= lastRow || !read); y += 1) {
           if (overlaidRow(y)) continue;
           const c = at(x, y);
           if (c) best = Math.max(best, drawnContrast(c, ground));
+          read = true;
         }
-        cols.push(best);
+        if (read) cols.push(best);
       }
       const m = percentile(cols, EDGE_PERCENTILE);
       // A bar wholly under an overlaid line shows no top of its own: listed with the slivers, counted, not judged.

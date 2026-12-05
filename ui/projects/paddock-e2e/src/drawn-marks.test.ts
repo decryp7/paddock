@@ -376,6 +376,18 @@ for (const dpr of [1, 2]) {
     assert.match(check(pair).problems.join('\n'), /touch with no gap drawn/);
   });
 
+  test(`a reference line on a halo across a bar's top: the top is read below it (ratio ${dpr})`, () => {
+    const lined = (c: Rgb) => {
+      const fx = chart([{ x: 5, y: 20, w: 10, h: 30, c }], { dpr });
+      // The halo (3 px in the surface colour) and the 1 px line at y 21, over the bar's top rows.
+      for (let y = 19 * dpr; y < 23 * dpr; y += 1) for (let x = 0; x < 80 * dpr; x += 1) fx.px.data.splice((y * 80 * dpr + x) * 4, 3, ...(y >= 21 * dpr && y < 22 * dpr ? MID : WHITE));
+      fx.layout.overlaysY = [{ y: 21.5, half: 1.5 }];
+      return check(fx);
+    };
+    assert.deepEqual(lined(GOOD).problems, []);
+    assert.match(lined(PALE).problems.join('\n'), /top edge is 1\./);
+  });
+
   test(`two stacks that touch fail; 1 px apart they pass (ratio ${dpr})`, () => {
     const pair = (gap: number) => chart([0, 1].map((i) => ({ x: 5 + i * (10 + gap), y: 20, w: 10, h: 30, c: GOOD, stack: 's', series: 0, index: i })), { dpr, expected: 2 });
     assert.match(check(pair(0)).problems.join('\n'), /s0 #1 \(grid 0\): 0\.0 px from the category before it/);
