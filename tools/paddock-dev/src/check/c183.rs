@@ -270,7 +270,8 @@ impl Check for C183 {
                         1,
                         format!("not measured: the files git sees renamed or deleted could not be read ({why}), so no register line was judged"),
                         "Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with.",
-                    ));
+                    )
+                    .as_base_note());
                     Vec::new()
                 }
             }

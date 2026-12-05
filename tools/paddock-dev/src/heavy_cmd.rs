@@ -66,7 +66,17 @@ pub fn command(a: &ThrottleArgs) -> Result<Report, CliError> {
     let (program, args) = line.split_first().ok_or_else(|| CliError::failure("dev throttle: no command"))?;
     let mut cmd = paddock_proc::command(program);
     cmd.args(args);
-    for (k, v) in child_env(a.stall, &env, &|| crate::places::dev_targets(&cwd, &|k| env.get(k).cloned()).ok()) {
+    // WP-1 (fseventsd churn): the run's `TMPDIR` is its worktree's folder on the dev volume; a failure to make it is said, never silent (ER-27).
+    let tmp = crate::kept_folders::test_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
+        eprintln!("::warning::dev throttle: {why}. Next: the run keeps this shell's TMPDIR; set PADDOCK_DEV_TARGETS or `git config paddock.worktreeRoot`.");
+        None
+    });
+    for (k, v) in child_env(
+        a.stall,
+        &env,
+        &|| crate::places::dev_targets(&cwd, &|k| env.get(k).cloned()).ok(),
+        tmp.as_deref(),
+    ) {
         cmd.env(k, v);
     }
     let status = cmd
@@ -86,10 +96,18 @@ pub fn command(a: &ThrottleArgs) -> Result<Report, CliError> {
     std::process::exit(code);
 }
 
-/// What `dev heavy` adds to heavy's environment: `THROTTLE_STALL` from `--stall`, and `PADDOCK_DEV_TARGETS` (where heavy writes its run
+/// What `dev heavy` adds to heavy's environment: `TMPDIR` (the worktree's test temp folder, [`crate::kept_folders::test_tmp`]), `THROTTLE_STALL` from `--stall`, and `PADDOCK_DEV_TARGETS` (where heavy writes its run
 /// logs, `<dev-targets>/runs`) from the one derivation, `places.rs`, unless the caller set it (ER-47: the caller's value wins).
-fn child_env(stall: Option<f64>, env: &HashMap<String, String>, dev_targets: &dyn Fn() -> Option<PathBuf>) -> Vec<(String, String)> {
+fn child_env(
+    stall: Option<f64>,
+    env: &HashMap<String, String>,
+    dev_targets: &dyn Fn() -> Option<PathBuf>,
+    test_tmp: Option<&Path>,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
+    if let Some(t) = test_tmp {
+        out.push(("TMPDIR".to_string(), t.to_string_lossy().into_owned()));
+    }
     if let Some(s) = stall {
         out.push(("THROTTLE_STALL".to_string(), s.to_string()));
     }
@@ -154,15 +172,24 @@ mod tests {
     fn stall_and_the_dev_targets_folder_reach_heavy_and_a_callers_folder_wins() {
         let found = || Some(PathBuf::from("/dt"));
         assert_eq!(
-            child_env(Some(600.0), &HashMap::new(), &found),
+            child_env(Some(600.0), &HashMap::new(), &found, None),
             [
                 ("THROTTLE_STALL".to_string(), "600".to_string()),
                 ("PADDOCK_DEV_TARGETS".to_string(), "/dt".to_string())
             ]
         );
         let env = HashMap::from([("PADDOCK_DEV_TARGETS".to_string(), "/mine".to_string())]);
-        assert_eq!(child_env(None, &env, &found), []);
-        assert_eq!(child_env(None, &HashMap::new(), &|| None), []);
+        assert_eq!(child_env(None, &env, &found, None), []);
+        assert_eq!(child_env(None, &HashMap::new(), &|| None, None), []);
+    }
+
+    /// WP-1: the runner hands the command the worktree's test temp folder as `TMPDIR`, and nothing when there is none (CI).
+    #[test]
+    fn the_runner_sets_tmpdir_to_the_worktrees_test_temp_folder() {
+        let tmp = paddock_testkit::path::abs(["dt", "test-tmp", "wt-1"]);
+        let got = child_env(None, &HashMap::new(), &|| None, Some(&tmp));
+        assert_eq!(got, [("TMPDIR".to_string(), tmp.to_string_lossy().into_owned())]);
+        assert!(child_env(None, &HashMap::new(), &|| None, None).iter().all(|(k, _)| k != "TMPDIR"));
     }
 
     #[test]
