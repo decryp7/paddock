@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
-import { controlProblems, drawnChartProblems, waitChartsSettled, type DrawnChartsReport } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
+import { controlCue, controlProblems, drawnChartProblems, waitChartsSettled, type DrawnChartsReport } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
 
 /**
  * What Dyno's charts DRAW (decisions 250, 252 and 269), measured where ECharts laid each bar out (rule NEW-drawn-check-uses-layout),
@@ -41,15 +41,17 @@ for (const dpr of [1, 2]) {
 
     // The controls must stay red (rule NEW-drawn-check-uses-layout). Dyno's chart colours are a compiled TypeScript token table
     // (shared/tokens.ts) with no way in at run time, so the controls paint the live charts (repaintBars).
-    for (const control of ['1.25:1 bars', '2:1 bars'] as const) {
-      test(`control: ${control} fail their top edge on every chart`, async ({ page }) => {
+    // Dyno draws no stacks, so the gap controls do not apply; every other control, light and dark (decision 277).
+    for (const scheme of ['light', 'dark'] as const)
+    for (const control of ['1.25:1 bars', '2:1 bars', '3 px bars', 'inflated tops'] as const) {
+      test(`control (${scheme}): ${control} turns every chart red`, async ({ page }) => {
         for (const { route, charts } of ROUTES) {
-          await open(page, route, 'light');
+          await open(page, route, scheme);
           const r = await controlProblems(page, 'pd-chart', control);
           // Every named chart measured first: a control that measured nothing would pass (review 2026-12-05).
           expect(r.charts.length, `${route}: measured ${r.charts.join(' | ')}`).toBe(charts.length);
           expect(r.measured).toBeGreaterThan(0);
-          for (const name of r.charts) expect(r.problems.some((p) => p.startsWith(name) && /top edge is/.test(p)), `${route} ${name}: ${r.problems.join('\n')}`).toBe(true);
+          for (const name of r.charts) expect(r.problems.some((p) => p.startsWith(name) && controlCue(control).test(p)), `${route} ${name}: ${r.problems.join('\n')}`).toBe(true);
         }
       });
     }
