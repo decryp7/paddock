@@ -89,7 +89,7 @@ describe('bucketRange and bucketAt', () => {
 });
 
 describe('historyOption', () => {
-  it('stacks the levels present in the one level order (quiet at the baseline), with anomalies on the first series and markers on their own lane', () => {
+  it('stacks the levels present in the one level order (quiet at the baseline), with anomalies and markers on their own lane', () => {
     const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as {
       series: { name: string; stack?: string; type: string; markLine?: unknown; markArea?: { data: unknown[] }; data: unknown[] }[];
       xAxis: { min: number; max: number }[];
@@ -102,8 +102,9 @@ describe('historyOption', () => {
     expect(option.series.some((x) => x.markLine)).toBe(false);
     const lane = option.series.find((x) => x.type === 'scatter');
     expect(lane?.data).toHaveLength(2);
-    expect(bars[0]?.markArea?.data).toHaveLength(1);
-    expect(bars[1]?.markArea).toBeUndefined();
+    // The anomaly band is on the lane, never a tint behind the bars (a bar on it lost its 3:1).
+    expect((lane as { markArea?: { data: unknown[] } } | undefined)?.markArea?.data).toHaveLength(1);
+    expect(bars.some((x) => x.markArea)).toBe(false);
     // Bucket centres on the x axis.
     // A zero is empty data: the outline of a quiet level would draw a zero-height bar as a line.
     expect(bars.find((x) => x.name === 'L:Error')?.data[0]).toMatchObject({ value: [1500, null] });
@@ -131,16 +132,18 @@ describe('historyOption', () => {
     const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { type: string; stack?: string; itemStyle?: { borderColor?: string; borderWidth?: number } }[] };
     const levels = option.series.filter((x) => x.type === 'bar');
     expect(levels.length).toBeGreaterThan(1);
-    for (const s of levels) expect(s.itemStyle).toMatchObject({ borderColor: TOKENS.surface, borderWidth: 1 });
+    // The quiet levels' border is their edge in the quiet edge colour; pd-chart keeps the gap beside an edged segment.
+    for (const s of levels) expect(s.itemStyle).toMatchObject({ borderColor: (s as { name?: string }).name === 'L:Information' ? TOKENS.quietEdge : TOKENS.surface, borderWidth: 1 });
     expect(option.series.some((x) => x.type === 'custom'), 'no custom series').toBe(false);
   });
 
-  it('flags the quiet levels (Information) for an outline in the quiet edge colour (not Other) and leaves Error and Warning plain', () => {
-    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { name: string; type: string; debriefOutline?: string }[] };
-    const flag = (name: string) => option.series.find((x) => x.name === name)?.debriefOutline;
-    expect(flag('L:Information')).toBe(TOKENS.quietEdge);
-    expect(flag('L:Warning')).toBeUndefined();
-    expect(flag('L:Error')).toBeUndefined();
+  it('edges the quiet levels (Information) in the quiet edge colour, as ECharts\' own border, and gives Error and Warning the gap', () => {
+    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { name: string; type: string; itemStyle?: { borderColor?: string } }[] };
+    const edge = (name: string) => option.series.find((x) => x.name === name)?.itemStyle?.borderColor;
+    expect(edge('L:Information')).toBe(TOKENS.quietEdge);
+    expect(edge('L:Warning')).toBe(TOKENS.surface);
+    expect(edge('L:Error')).toBe(TOKENS.surface);
+    expect(option.series.some((x) => x.type === 'custom'), 'no outline series').toBe(false);
   });
 
   it('has nothing to draw without timestamps or events', () => {

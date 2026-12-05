@@ -279,6 +279,14 @@ describe('MockEngine', () => {
   describe('charts', () => {
     const e = engine();
 
+    it('widens a fixed bucket to the next multiple that fits the bucket count asked for, as the engine does (decision 272)', () => {
+      const asked = e.chart({ query: query(), chartId: null, def: { id: 'x', title: 'x', y: 'count()', bucket: '1s', splitBy: [], type: 'stacked', unit: '' }, buckets: 10 });
+      const span = asked.to - asked.from;
+      expect(asked.bucketMs % 1000).toBe(0);
+      expect(span / asked.bucketMs).toBeLessThanOrEqual(10);
+      expect(span / (asked.bucketMs - 1000)).toBeGreaterThan(10);
+    });
+
     it('aggregates by bucket and split', () => {
       const d = e.chart({ query: query(), chartId: 'cpu', buckets: 10 });
       expect(d.bucketMs).toBe(60 * SEC);

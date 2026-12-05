@@ -443,8 +443,12 @@ export class MockEngine {
       to ??= ext[1];
     }
     const span = Math.max(1, to - from);
-    let bucketMs = parseBucket(def.bucket) ?? span / Math.max(10, Math.min(2000, req.buckets));
+    const most = Math.max(10, Math.min(2000, req.buckets));
+    const fixed = parseBucket(def.bucket);
+    let bucketMs = fixed ?? span / most;
     if (span / bucketMs > 5000) bucketMs = span / 5000;
+    // As the engine: a fixed bucket widens to the next multiple of itself that fits the bucket count asked for (decision 272).
+    if (fixed && span / bucketMs > most) bucketMs *= Math.ceil(span / most / bucketMs);
     const n = Math.max(1, Math.ceil(span / bucketMs));
     type Acc = { count: number; sum: number; min: number; max: number; last: number };
     const series = new Map<string, { acc: Acc[]; total: number }>();

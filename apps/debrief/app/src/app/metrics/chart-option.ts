@@ -1,5 +1,5 @@
 import { PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT } from '@decryp7/paddock-ui';
-import { withStackGap } from '@decryp7/paddock-ui/chart';
+import { withPatternEdge, withStackGap } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import { ChartData, ChartDef, ChartSeries, Level } from '../core/api.types';
 import { formatDateTime, formatNumber } from '../core/format';
@@ -114,10 +114,17 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     // 3:1 where it is drawn. Width and the direct labels tell the named lines from Other without colour.
     lineStyle: isLine ? { width: p.other ? 1 : 2, ...(halo && !p.other ? { shadowColor: t.surface, shadowBlur: HALO_BLUR_PX } : {}) } : undefined,
     ...(isLine ? { z: p.other ? LINE_Z.other : LINE_Z.named } : {}),
-    // Other's bars carry the surface-coloured hatch (the cue that is not colour), and their legend key with them.
-    itemStyle: !isLine ? { borderRadius: stacked ? 0 : [2, 2, 0, 0], ...(p.other ? { decal: otherDecal(t.surface) } : {}) } : undefined,
-    // A quiet level's pale fill gets the quiet edge; Other gets an edge in its own fill colour, so the hatch never breaks its outline.
-    debriefOutline: !isLine ? (p.level ? levelOutline(p.level, t.quietEdge) : p.other ? t.other : undefined) : undefined,
+    // Other's bars carry the surface-coloured hatch (the cue that is not colour), and their legend key with them, edged in their own
+    // colour so the hatch never breaks their outline (rule NEW-pattern-has-edge, withPatternEdge).
+    // A quiet level's pale fill is edged in the quiet edge colour (its 3:1 mark), as ECharts' own border: pd-chart draws it on whole
+    // pixels and keeps a gap between two edged levels (stackSegmentRects).
+    itemStyle: !isLine
+      ? {
+          borderRadius: stacked ? 0 : [2, 2, 0, 0],
+          ...(p.other ? withPatternEdge({ color: p.color, decal: otherDecal(t.surface) }) : {}),
+          ...(p.level && levelOutline(p.level, t.quietEdge) ? { borderColor: t.quietEdge, borderWidth: 1 } : {}),
+        }
+      : undefined,
     emphasis: isLine ? { focus: 'series', lineStyle: { width: 2 } } : { focus: 'series', itemStyle: { opacity: 0.85 } },
     endLabel: directLabels && !p.other ? { show: true, formatter: '{a}', color: t.text, fontSize: 10.5, fontFamily: t.fontMono } : undefined,
     labelLayout: directLabels && !p.other ? { moveOverlap: 'shiftY', hideOverlap: true } : undefined,

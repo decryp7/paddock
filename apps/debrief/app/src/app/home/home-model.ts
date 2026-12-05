@@ -93,11 +93,11 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     barCategoryGap: '20%',
     color: t.levels[level],
     // Rounded data end on the top segment of each bucket only (stackCorners, the family rule): where Error is empty, Warning's.
-    debriefOutline: levelOutline(level, t.quietEdge),
+    // A quiet level's pale fill is edged in the quiet edge colour, as ECharts' own border (pd-chart draws it on whole pixels).
+    itemStyle: levelOutline(level, t.quietEdge) ? { borderColor: t.quietEdge, borderWidth: 1 } : undefined,
     emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
     // A zero is empty data: an outline would draw a zero-height bar as a line.
     data: summary.histogram.map((b, x) => ({ value: [mid(x), outcomeCount(b[LEVELS.indexOf(level)] ?? 0)], itemStyle: { borderRadius: stackCorners(tops, i, x, 2) } })),
-    markArea: i === 0 ? markArea : undefined,
   }));
   // Markers sit on their own lane under the plot, shape-coded, never as rules through the bars.
   const markers = {
@@ -109,6 +109,8 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     // A 1 px edge in the chart surface keeps touching markers apart (the paddock theme used to supply it).
     itemStyle: { borderColor: t.surface, borderWidth: 1 },
     z: 4,
+    // Anomalies are a band on this lane, not a tint behind the bars: a bar on the tint lost its 3:1 (Error 2.62:1, decision 272).
+    markArea: summary.anomalies.length ? markArea : undefined,
     data: summary.markers.map((m) => ({
       value: [m.ts, 0],
       symbol: markerSymbol(m.kind),
@@ -116,7 +118,7 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
       tooltip: { formatter: `${labels.marker(m.kind)} · ${formatDateTime(m.ts, tz)}${m.count > 1 ? ` ×${m.count}` : ''}` },
     })),
   };
-  const laneH = summary.markers.length ? MARKER_LANE : 0;
+  const laneH = summary.markers.length || summary.anomalies.length ? MARKER_LANE : 0;
   return {
     animation: false,
     textStyle: { fontFamily: t.fontSans, color: t.muted },
@@ -154,7 +156,7 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     brush: { xAxisIndex: [0, 1], brushType: 'lineX', brushMode: 'single', throttleType: 'debounce', brushStyle: { color: t.accentSoft, borderColor: t.accent, borderWidth: 1 }, outOfBrush: { colorAlpha: 1 } },
     toolbox: { show: false },
     // The level segments never touch: a 1 px border in the chart surface on each (withStackGap, user decisions 267 and 269).
-    series: [...withStackGap(series, t.surface), ...(summary.markers.length ? [markers] : [])],
+    series: [...withStackGap(series, t.surface), ...(laneH ? [markers] : [])],
   };
 }
 
