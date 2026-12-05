@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { contrast, deltaE2000, simulate } from '../../paddock-ui/shell/src/theme/color.ts';
 import { stackGapFits } from '../../paddock-ui/chart/src/stack.ts';
-import { drawnContrast, drawnDeltaE, gapFits, greyAt, layoutProblems, parseColour, seenBy, type ChartLayout, type LaidBar, type Pixels } from './drawn-marks.ts';
+import { drawnContrast, drawnDeltaE, gapFits, gapFitsTall, greyAt, layoutProblems, parseColour, seenBy, type ChartLayout, type LaidBar, type Pixels } from './drawn-marks.ts';
 
 type Rgb = [number, number, number];
 const WHITE: Rgb = [255, 255, 255];
@@ -70,7 +70,7 @@ const stack = (gap: boolean, dpr = 1) =>
 for (const dpr of [1, 2]) {
   test(`good bars and a gapped stack pass, every bar measured (ratio ${dpr})`, () => {
     const r = check(chart([{ x: 5, y: 10, w: 10, h: 40, c: GOOD }, { x: 30, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 30, y: 15, w: 10, h: 15, c: RED, gap: true, stack: 's', series: 2 }], { dpr }));
-    assert.deepEqual(r, { measured: 3, expected: 3, problems: [] });
+    assert.deepEqual(r, { measured: 3, expected: 3, problems: [], slivers: [] });
   });
 
   test(`control: a stack wide enough for the gap that draws none fails at its join, whatever border it claims (ratio ${dpr})`, () => {
@@ -137,13 +137,14 @@ test('attack E: A, B, A in one gap-less stack is two merging joins, not a patter
 });
 test('attack F: a 2 px segment merging on top is measured, not skipped for its height', () => {
   const r = check(chart([{ x: 5, y: 25, w: 8, h: 24, c: B, stack: 's', series: 1 }, { x: 5, y: 23, w: 8, h: 2, c: A, stack: 's', series: 2 }]));
-  assert.ok(r.problems.some((p) => /touch with no gap drawn/.test(p)), r.problems.join('\n'));
+  // Too short for a gap, it is judged by colour, and these two merge in every vision.
+  assert.ok(r.problems.some((p) => /merge for normal/.test(p)), r.problems.join('\n'));
 });
 test('attack G: a 2 px wide 2.3:1 bar fails', () => {
   assert.match(check(chart([{ x: 5, y: 10, w: 2, h: 29, c: MID }])).problems.join('\n'), /top edge is 2\.\d\d:1/);
 });
 test('attack H: bars with no axis line are measured', () => {
-  assert.deepEqual(check(chart([{ x: 5, y: 10, w: 8, h: 50, c: GOOD }, { x: 30, y: 20, w: 8, h: 40, c: GOOD }])), { measured: 2, expected: 2, problems: [] });
+  assert.deepEqual(check(chart([{ x: 5, y: 10, w: 8, h: 50, c: GOOD }, { x: 30, y: 20, w: 8, h: 40, c: GOOD }])), { measured: 2, expected: 2, problems: [], slivers: [] });
 });
 test('attack K: a 1.25:1 bar on a dark surface fails', () => {
   const r = check(chart([{ x: 5, y: 10, w: 8, h: 29, c: [200, 200, 210] }, { x: 30, y: 10, w: 8, h: 29, c: [48, 48, 54] }], { ground: DARK_SURFACE }));
@@ -231,10 +232,12 @@ for (const dpr of [1, 2]) {
     assert.match(dotted(4).join('\n'), /top edge is 1\.00:1/);
   });
 
-  test(`a sliver under one device pixel is reported as too small to see (ratio ${dpr})`, () => {
+  test(`a sliver under one device pixel is counted and listed apart, judged by nothing (ratio ${dpr})`, () => {
     const fx = chart([{ x: 5, y: 20, w: 8, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 19, w: 8, h: 1, c: RED, stack: 's', series: 2 }], { dpr });
     fx.layout.bars[1]!.height = 0.3 / dpr;
-    assert.match(check(fx).problems.join('\n'), /s2 #0 \(grid 0\) is drawn under one device pixel/);
+    const res = check(fx);
+    assert.match(res.slivers.join('\n'), /s2 #0 \(grid 0\) \(8\.0 x 0\.\d px\)/);
+    assert.equal(res.measured, 2, 'counted as measured');
   });
 
   test(`a thin edged bar (3.4 px, its own 1 px edge) is judged on its edge, not as too small (ratio ${dpr})`, () => {
@@ -243,6 +246,21 @@ for (const dpr of [1, 2]) {
     assert.deepEqual(check(fx).problems, []);
   });
 }
+
+for (const dpr of [1, 2])
+  test(`a narrow rounded bar: its antialiased first row is read with the next, a pale fill still fails (ratio ${dpr})`, () => {
+    const narrow = (c: Rgb) => {
+      const fx = chart([{ x: 5, y: 10, w: 4, h: 30, c }], { dpr });
+      const d = fx.px.data as number[];
+      // The first row of the arc: a 75% blend of the fill over the surface in every column.
+      const mix = c.map((v) => Math.round(v * 0.75 + 255 * 0.25)) as Rgb;
+      for (let x = 5 * dpr; x < 9 * dpr; x += 1) [d[(10 * dpr * fx.px.width + x) * 4], d[(10 * dpr * fx.px.width + x) * 4 + 1], d[(10 * dpr * fx.px.width + x) * 4 + 2]] = mix;
+      fx.layout.bars[0]!.radius = 2;
+      return check(fx).problems;
+    };
+    assert.deepEqual(narrow([122, 131, 145]), []);
+    assert.match(narrow(GREY2).join('\n'), /top edge is 2\.\d\d:1/);
+  });
 
 test('a count that differs from the data, or nothing measured, fails', () => {
   assert.match(check(chart([{ x: 5, y: 10, w: 8, h: 29, c: GOOD }], { expected: 2 })).problems.join('\n'), /1 bars measured, the data holds 2/);
@@ -267,3 +285,20 @@ test("the colour maths agree with paddock-ui's (the registered copy)", () => {
 test("gapFits agrees with paddock-ui's stackGapFits (the registered copy)", () => {
   for (const dpr of [1, 1.25, 1.5, 2, 3]) for (let w = 0; w <= 8; w += 0.125) assert.equal(gapFits(w, dpr), stackGapFits(w, dpr), `${w} at ${dpr}`);
 });
+
+test("gapFitsTall agrees with the border rule of paddock-ui's snapStackBars (the registered copy)", () => {
+  // snapStackBars drops the border when the shape inside it, (outer height - border), keeps under 3 device pixels inside the
+  // other border: (h - 1 - 1) * dpr < 3.
+  for (const dpr of [1, 1.25, 1.5, 2, 3]) for (let h = 0; h <= 8; h += 0.125) assert.equal(gapFitsTall(h, dpr), (h - 1 - 1) * dpr >= 3, `${h} at ${dpr}`);
+});
+
+for (const dpr of [1, 2])
+  test(`a segment too short for its gap is judged by colour at its joins, not by a gap (ratio ${dpr})`, () => {
+    const short = (c: Rgb) => chart([{ x: 5, y: 20, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 18, w: 10, h: 2, c, stack: 's', series: 2 }], { dpr });
+    const apart = short(RED);
+    apart.layout.bars[1]!.border = 1; // the series has the gap; the segment drew without it
+    assert.ok(!check(apart).problems.some((p) => /no gap drawn/.test(p)), check(apart).problems.join('\n'));
+    const merging = short([95, 104, 124]);
+    merging.layout.bars[1]!.border = 1;
+    assert.match(check(merging).problems.join('\n'), /merge for/);
+  });

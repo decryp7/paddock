@@ -15,7 +15,10 @@ import type { Locator, Page } from '@playwright/test';
  *   what the stack is drawn on than half the way from either segment's fill. A bar too thin for the gap (`stackGapFits` false, the
  *   rule pd-chart drops the border by, `gapFits`) keeps its segments apart in every vision instead: a luminance step of `minPair` or a CIEDE2000 of
  *   `minDeltaE` on the drawn fills as each vision sees them (Machado 2009).
- * - **Count**: every bar the data holds (a value above zero) is laid out and measured; a chart where nothing was measured fails.
+ * - **Count**: every bar the data holds (a value above zero) is laid out and measured; a chart where nothing was measured fails. A
+ *   segment under one device pixel is counted and listed apart (`slivers`): no chart draws it as a mark.
+ * - **Short or thin segments**: a stack too narrow (`gapFits`) or a segment too short (`gapFitsTall`) for the gap is drawn without it
+ *   (pd-chart's `stackGapPatch` and `snapStackBars`), so its joins are judged by colour in every vision instead.
  */
 
 export interface Pixels {
@@ -84,6 +87,11 @@ export interface DrawnMarkReport {
   expected: number;
   /** One line per failing bar or join, and a line when the counts differ or nothing was measured. */
   problems: string[];
+  /**
+   * Segments laid out under one device pixel either way: counted as measured, judged by nothing (no chart library draws them as a
+   * mark), and named here so a spec shows how many values a chart cannot draw; the tooltip and the table carry them.
+   */
+  slivers: string[];
 }
 
 type Rgb = [number, number, number];
@@ -195,6 +203,14 @@ export function gapFits(widthPx: number, dpr: number): boolean {
   return (widthPx - 1) * dpr >= 3;
 }
 
+/**
+ * Whether a segment `heightPx` tall at `dpr` keeps its gap border: 3 device pixels of fill inside a 1 px border at its top and its
+ * bottom. A registered copy of the rule in `snapStackBars` (@decryp7/paddock-ui/chart), which draws a shorter segment without its border.
+ */
+export function gapFitsTall(heightPx: number, dpr: number): boolean {
+  return (heightPx - 2) * dpr >= 3;
+}
+
 /** `#rgb`, `#rrggbb` or `rgb(r, g, b)` as a colour, or null. */
 export function parseColour(c: string): Rgb | null {
   const t = c.trim();
@@ -259,6 +275,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     return cs[L.indexOf(m)] ?? cs[0]!;
   };
   const problems: string[] = [];
+  const slivers: string[] = [];
   const label = (b: LaidBar) => `${b.seriesName || `series ${b.series}`} #${b.index} (grid ${b.grid})`;
   const visible = layout.bars.filter((b) => b.height > 0 && b.width > 0);
   // What each bar is drawn on: the most common colour a few device pixels above its stack (or itself).
@@ -290,8 +307,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     const ground = behind(g.x0, g.x1, Math.floor(top.y * dpr));
     // A segment under one device pixel either way is a sliver: antialiased into its neighbours, it shows no mark of its own.
     for (const b of segs)
-      if (b.width * dpr < 1 || b.height * dpr < 1)
-        problems.push(`${layout.name}: ${label(b)} is drawn under one device pixel (${b.width.toFixed(1)} x ${b.height.toFixed(1)} px): too small to see`);
+      if (b.width * dpr < 1 || b.height * dpr < 1) slivers.push(`${layout.name}: ${label(b)} (${b.width.toFixed(1)} x ${b.height.toFixed(1)} px)`);
     // The top edge: per column the best of the rows from the outline band at the laid-out top down to the first whole row inside the
     // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
     // contrast: the check takes the column at the 20th percentile, so a hatch whose stripes reach the top (40% of the columns) fails,
@@ -301,7 +317,8 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       const cut = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       let [c0, c1] = [Math.ceil(g.x0 + cut), Math.floor(g.x1 - cut)];
       if (c1 < c0) c0 = c1 = Math.floor((top.x + top.width / 2) * dpr);
-      const lastRow = Math.max(g.band, Math.min(g.top, g.last));
+      // A rounded top is an arc across a narrow bar: its first row is antialiased in every column, so one more row is read there.
+      const lastRow = Math.max(g.band, Math.min(g.top + ((top.radius ?? 0) > 0 ? 1 : 0), g.last));
       const cols: number[] = [];
       for (let x = c0; x <= c1; x += 1) {
         let best = 0;
@@ -331,7 +348,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       // The design rule decides, not the border the chart claims: a stack wide enough for the gap must draw it (a chart that set no
       // border fails here), and only a stack too dense for it is judged by its colours.
       const width = Math.max(lo.border, up.border, 1);
-      if (gapFits(Math.min(lo.width, up.width), dpr)) {
+      if (gapFits(Math.min(lo.width, up.width), dpr) && gapFitsTall(lo.height, dpr) && gapFitsTall(up.height, dpr)) {
         // The gap: some row of the join is closer to the ground than half the way from either fill.
         const d = (c: Rgb) => Math.abs(luminance(c) - luminance(ground));
         const need = 0.5 * Math.min(d(fillLo), d(fillUp));
@@ -353,7 +370,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
   }
   if (measured === 0) problems.push(`${layout.name}: no bar was measured (not measured is never a pass)`);
   if (measured !== layout.expected) problems.push(`${layout.name}: ${measured} bars measured, the data holds ${layout.expected}`);
-  return { measured, expected: layout.expected, problems };
+  return { measured, expected: layout.expected, problems, slivers };
 }
 
 /**
@@ -521,7 +538,7 @@ export interface ChartFilter {
  */
 export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: DrawnMarkOptions & ChartFilter = {}): Promise<DrawnChartsReport> {
   const hosts = page.locator(selector);
-  const out: DrawnChartsReport = { measured: 0, expected: 0, problems: [], charts: [], skipped: [] };
+  const out: DrawnChartsReport = { measured: 0, expected: 0, problems: [], slivers: [], charts: [], skipped: [] };
   for (let i = 0; i < (await hosts.count()); i += 1) {
     const host = hosts.nth(i);
     if (!(await host.isVisible())) continue;
@@ -545,6 +562,7 @@ export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: D
     out.measured += r.measured;
     out.expected += r.expected;
     out.problems.push(...r.problems);
+    out.slivers.push(...r.slivers);
   }
   return out;
 }

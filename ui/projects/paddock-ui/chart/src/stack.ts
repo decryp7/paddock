@@ -73,6 +73,7 @@ export interface StackGapElement {
   shape?: { x: number; y: number; width: number; height: number };
   style?: { lineWidth?: number; stroke?: unknown };
   setShape?(shape: { x: number; y: number; width: number; height: number }): void;
+  setStyle?(style: { lineWidth: number }): void;
 }
 
 /** What {@link stackGapPatch} and {@link snapStackBars} read of a drawn chart: ECharts' instance, typed to the calls they make. */
@@ -109,13 +110,18 @@ export function snappedBar(shape: { x: number; y: number; width: number; height:
  * Snaps every drawn segment of a stack to the pixel grid, so a 1 px border (the gap, Failed's edge) is one whole row, not two rows at
  * half its colour: drawn at a device pixel ratio of 1 unsnapped, a border at a fractional join blended into a soft line. Highcharts
  * snaps its columns the same way ("crisp"). zrender's own `subPixelOptimize` cannot be used: it collapses a negative height, which is
- * how ECharts lays out a bar drawn up from its base, to 1 px. Returns how many segments moved; 0 once all are on the grid, so calling
- * it after every draw settles.
+ * how ECharts lays out a bar drawn up from its base, to 1 px.
+ *
+ * A gap-bordered segment too short to keep {@link STACK_GAP_MIN_FILL_DEVICE_PX} of fill inside its border at the top and the bottom is
+ * drawn without its border, over its whole rectangle: its neighbours' borders, drawn inside their own bars, still keep it apart, and
+ * its value shows as fill instead of a gap-coloured sliver (Pitwall's 1 to 2 px token segments drew no fill at all). A series' own edge
+ * (Failed) is never dropped. Returns how many segments changed; 0 once all are done, so calling it after every draw settles.
  */
-export function snapStackBars(chart: StackGapChart): number {
+export function snapStackBars(chart: StackGapChart, dpr = 1): number {
   let moved = 0;
   chart.getModel().eachSeries((s) => {
     if (s.subType !== 'bar' || !s.get('stack')) return;
+    const gapped = !!s.get('pdStackGap');
     const data = s.getData();
     // per-item: reads and sets the shape of each drawn element ECharts already holds, in memory.
     for (let k = 0; k < data.count(); k += 1) {
@@ -123,7 +129,12 @@ export function snapStackBars(chart: StackGapChart): number {
       const shape = el?.shape;
       if (!el?.setShape || !shape || !Number.isFinite(shape.height) || shape.height === 0) continue;
       const lineWidth = el.style?.stroke && el.style.stroke !== 'none' ? (el.style.lineWidth ?? 0) : 0;
-      const next = snappedBar(shape, lineWidth);
+      let next = snappedBar(shape, lineWidth);
+      if (gapped && lineWidth > 0 && el.setStyle && (next.height - lineWidth) * dpr < STACK_GAP_MIN_FILL_DEVICE_PX) {
+        // Too short for its gap: the whole rectangle in its fill, no border.
+        next = { x: next.x - lineWidth / 2, y: next.y - lineWidth / 2, width: next.width + lineWidth, height: next.height + lineWidth };
+        el.setStyle({ lineWidth: 0 });
+      }
       if (next.x === shape.x && next.y === shape.y && next.width === shape.width && next.height === shape.height) continue;
       el.setShape(next);
       moved += 1;
