@@ -75,6 +75,9 @@ export interface StackGapElement {
   shape?: { x: number; y: number; width: number; height: number };
   style?: { lineWidth?: number; stroke?: unknown };
   setShape?(shape: { x: number; y: number; width: number; height: number }): void;
+  /** zrender's flag that leaves an element out of the drawing. */
+  ignore?: boolean;
+  markRedraw?(): void;
 }
 
 /** What {@link stackGapPatch} and {@link snapStackBars} read of a drawn chart: ECharts' instance, typed to the calls they make. */
@@ -143,6 +146,7 @@ export function stackSegmentRects(stack: readonly StackSegment[], dpr: number): 
  */
 export function snapStackBars(chart: StackGapChart, dpr = 1): number {
   const stacks = new Map<string, { el: StackGapElement; seg: StackSegment }[]>();
+  let moved = 0;
   chart.getModel().eachSeries((s) => {
     const stack = s.get('stack');
     if (s.subType !== 'bar' || !stack) return;
@@ -151,14 +155,21 @@ export function snapStackBars(chart: StackGapChart, dpr = 1): number {
     for (let k = 0; k < data.count(); k += 1) {
       const el = data.getItemGraphicEl?.(k);
       const l = data.getItemLayout(k) as { x?: number; y?: number; width?: number; height?: number } | null;
-      if (!el?.setShape || !l || !Number.isFinite(l.height) || !l.height || !Number.isFinite(l.y)) continue;
+      // A zero value laid out at height 0 still strokes its border: a 1 px line in the gap colour across its neighbour's edge
+      // (Debrief's empty Error and Fatal drew a white line over Information's top). It is left out of the drawing.
+      const empty = !l || !Number.isFinite(l.height) || !l.height;
+      if (el && !!el.ignore !== empty) {
+        el.ignore = empty;
+        el.markRedraw?.();
+        moved += 1;
+      }
+      if (!el?.setShape || empty || !Number.isFinite(l.y)) continue;
       const lineWidth = el.style?.stroke && el.style.stroke !== 'none' ? (el.style.lineWidth ?? 0) : 0;
       const key = `${String(stack)}|${Math.round(l.x ?? 0)}`;
       const edged = lineWidth > 0 && !s.get('pdStackGap');
       stacks.set(key, [...(stacks.get(key) ?? []), { el, seg: { x: l.x ?? 0, y: l.y ?? 0, width: l.width ?? 0, height: l.height ?? 0, lineWidth, edged } }]);
     }
   });
-  let moved = 0;
   for (const members of stacks.values()) {
     // Bottom to top: the segment whose base is lowest on screen first.
     members.sort((a, b) => Math.max(b.seg.y, b.seg.y + b.seg.height) - Math.max(a.seg.y, a.seg.y + a.seg.height));
