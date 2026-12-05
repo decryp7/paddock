@@ -281,7 +281,7 @@ impl Scope {
         std::fs::create_dir_all(under)?;
         let folder = under.join(format!("scope-{safe}-{}", &marker[MARKER_PREFIX.len()..]));
         std::fs::create_dir(&folder)?;
-        // Linux reads a start time from a boot time in whole seconds: one second of slack, as the Reaper takes.
+        // One second of slack, as the Reaper takes (a start time is read after the child was started; the margin is kept).
         let since = StartTime::from_micros(began.as_micros().saturating_sub(1_000_000));
         let mut unit = Unit::new(since, me);
         unit.set_marker(&marker, "1");

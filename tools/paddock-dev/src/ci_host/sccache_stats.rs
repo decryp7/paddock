@@ -32,6 +32,7 @@ const MISS_WARNING_ABOVE: u64 = 20;
 /// The value of the stats line that starts with exactly `label` (`Cache hits   277`, not `Cache hits rate   82.69 %` or
 /// `Cache hits (Rust)   271`), as `sccache --show-stats` prints it. `None` when no such line has a whole number.
 fn stat(text: &str, label: &str) -> Option<u64> {
+    // skip-ok: the doc says it: a line that merely starts with the label (`Cache hits rate`) is another counter, and `None` is "not measured".
     text.lines()
         .find_map(|l| l.trim_start().strip_prefix(label).and_then(|rest| rest.trim().parse().ok()))
 }

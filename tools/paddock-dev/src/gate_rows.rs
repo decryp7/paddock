@@ -130,6 +130,11 @@ pub const ROWS: &[RowKind] = &[
         ..per_workspace("tests")
     },
     fixed("commit-lint"),
+    // Decision 270 (2026-12-05): an inactive app's tests that read outside files as text run here (CI runs nothing of that app).
+    RowKind {
+        inactive: Inactive::Runs,
+        ..per_workspace("text-audits")
+    },
     RowKind {
         reads: Reads::Tree,
         ..fixed("conformance-tests")
