@@ -4899,7 +4899,10 @@ Spotter's Downloads chart was measured on its lower grid only. Fix: the check re
 (`getItemLayout`, per series and grid, times the device pixel ratio) and samples the top edge and the joins at the positions it gives; every
 bar is judged alone and counted against the data (rule NEW-drawn-check-uses-layout). The review's cases are fixtures in
 `ui/projects/paddock-e2e/src/drawn-marks.test.ts` that must stay red. The gap itself became ECharts' own border (`withStackGap`), not a custom
-series: the custom series kept rows it had computed before a legend toggle, and Debrief's outline series had the same bug.
+series: the custom series kept rows it had computed before a legend toggle, and Debrief's outline series had the same bug. Decision 272
+then made every edge ECharts' own border too (Debrief's quiet levels and Other included) and deleted the outline series, so no
+precomputed rows are left to go stale; pd-chart lays each stack out on whole pixels with a minimum segment height (`stackSegmentRects`)
+and keeps 1 px between two edged segments, and a time chart's buckets keep every bar 4 px wide (`maxBucketsForWidth`).
 
 While making the comparison sheet, a capture script checked `main`'s `ui` and `apps/<app>` out over the branch worktrees
 (`git checkout <main> -- ...`, then `git checkout HEAD -- ...`) to shoot both states. It wiped an uncommitted fix (Debrief's `pointOf`), so a pushed

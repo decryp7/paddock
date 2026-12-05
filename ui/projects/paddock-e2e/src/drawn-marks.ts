@@ -340,25 +340,27 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     // The joins, bottom to top.
     for (let s = 1; s < segs.length; s += 1) {
       const [lo, up] = [segs[s - 1]!, segs[s]!];
-      const join = lo.y; // the lower segment's top is the upper one's bottom
+      // The join: from the upper segment's bottom to the lower one's top (one line, or the gap pd-chart leaves between two edged ones).
+      const [joinTop, join] = [Math.min(up.y + up.height, lo.y), lo.y];
       const gl = inner(lo, dpr);
       const gu = inner(up, dpr);
       const [x0, x1] = [Math.max(gl.x0, gu.x0), Math.min(gl.x1, gu.x1)];
       if (x1 < x0 || lo.height * dpr < 1 || up.height * dpr < 1) continue; // no shared column, or a sliver (reported above)
       // What touches at the join: the lower segment's first row and the upper one's last, inside a gap border (an edge is part of it).
       const rowLo = Math.min(Math.ceil((join + lo.border) * dpr), gl.last);
-      const rowUp = Math.max(Math.floor((join - up.border) * dpr) - 1, Math.floor(up.y * dpr));
+      const rowUp = Math.max(Math.floor((joinTop - up.border) * dpr) - 1, Math.floor(up.y * dpr));
       const fillLo = mid(row(rowLo, x0, x1));
       const fillUp = mid(row(rowUp, x0, x1));
       // The design rule decides, not the border the chart claims: a stack wide enough for the gap must draw it (a chart that set no
       // border fails here), and only a stack too dense for it is judged by its colours.
-      const width = Math.max(lo.border, up.border, 1);
       if (gapFits(Math.min(lo.width, up.width), dpr) && gapFitsTall(lo.height, dpr) && gapFitsTall(up.height, dpr)) {
         // The gap: some row of the join is closer to the ground than half the way from either fill.
         const d = (c: Rgb) => Math.abs(luminance(c) - luminance(ground));
         const need = 0.5 * Math.min(d(fillLo), d(fillUp));
         let shown = false;
-        for (let y = Math.floor((join - width) * dpr); y <= Math.ceil((join + width) * dpr); y += 1) {
+        // Only the rows between the two segments' touching rows: their borders, or the gap left between them. A pale fill further in
+        // is not a gap (two touching quiet levels would pass on their own pale fill).
+        for (let y = rowUp + 1; y < rowLo; y += 1) {
           const c = mid(row(y, x0, x1));
           if (d(c) <= need) shown = true;
         }

@@ -215,12 +215,18 @@ export function stackGapPatch(chart: StackGapChart, dpr: number): { series: obje
 export const MIN_BAR_PX = 4;
 
 /**
+ * What drawing a bar on whole pixels can take off its width (`stackSegmentRects` rounds both edges): a bar laid out 4.2 px wide was
+ * drawn 3 or 4 px wide, and at 3.9 px pd-chart dropped its gap (Debrief's 1 min 30 s buckets). The bucket rule keeps this margin.
+ */
+export const BAR_ROUNDING_PX = 1;
+
+/**
  * The most time buckets a plot `plotPx` wide can show with every bar at least {@link MIN_BAR_PX} wide, when a bar takes `barShare`
  * of its slot (ECharts' default gap between categories is 20%). Every app's time-bucket choice reads this. Pure.
  */
 export function maxBucketsForWidth(plotPx: number, barShare = 0.8): number {
   if (!Number.isFinite(plotPx) || plotPx <= 0) return 1;
-  return Math.max(1, Math.floor((plotPx * barShare) / MIN_BAR_PX));
+  return Math.max(1, Math.floor((plotPx * barShare) / (MIN_BAR_PX + BAR_ROUNDING_PX)));
 }
 
 /**
