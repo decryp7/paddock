@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
-import { chartGround, controlProblems, drawnChartProblems, greyAt, waitChartsSettled, type DrawnChartsReport } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
+import { chartGround, controlCue, controlProblems, DRAWN_CONTROLS, drawnChartProblems, greyAt, waitChartsSettled, type DrawnChartsReport } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
 
 /**
  * What the Pitcrew charts DRAW (decisions 250, 252, 267 and 269), measured where ECharts laid each bar out (rule
@@ -73,10 +73,18 @@ for (const dpr of [1, 2]) {
       });
     }
 
-    test('control: the jobs stack without its gap fails at its joins', async ({ page }) => {
-      await open(page, '/', 'light');
-      const r = await controlProblems(page, 'pd-chart', 'no gap');
-      expect(r.problems.filter((p) => /touch with no gap drawn|merge for/.test(p)).length, r.problems.join('\n')).toBeGreaterThan(0);
-    });
+    // Every control on every route with bars (the activity page and the sparklines too), light and dark (decision 277): each chart
+    // measured, and each one red for the control's own cue.
+    for (const scheme of ['light', 'dark'] as const)
+      for (const control of DRAWN_CONTROLS)
+        test(`control (${scheme}): ${control} turns every chart red`, async ({ page }) => {
+          for (const { route, charts } of ROUTES) {
+            await open(page, route, scheme);
+            const r = await controlProblems(page, 'pd-chart', control);
+            expect(r.charts.length, `${route}: measured ${r.charts.join(' | ')}`).toBe(charts.length);
+            expect(r.measured).toBeGreaterThan(0);
+            for (const name of r.charts) expect(r.problems.some((p) => p.startsWith(name) && controlCue(control).test(p)), `${route} ${name}: ${r.problems.join('\n')}`).toBe(true);
+          }
+        });
   });
 }
