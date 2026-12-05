@@ -281,6 +281,23 @@ for (const dpr of [1, 2])
     assert.match(pair(0).join('\n'), /touch with no gap drawn/);
   });
 
+for (const dpr of [1, 2])
+  test(`a line drawn over the bars (a marker and its halo) takes its columns out of them; a bar wholly under it is listed (ratio ${dpr})`, () => {
+    const marked = (overlay: boolean, w: number) => {
+      const fx = chart([{ x: 5, y: 10, w, h: 30, c: GOOD }], { dpr });
+      const d = fx.px.data as number[];
+      // A marker at x 7 with a 2 px halo washing the bar out to near the surface.
+      for (let y = 0; y < 40 * dpr; y += 1) for (let x = 5 * dpr; x < 10 * dpr; x += 1) [d[(y * fx.px.width + x) * 4], d[(y * fx.px.width + x) * 4 + 1], d[(y * fx.px.width + x) * 4 + 2]] = [240, 240, 240];
+      if (overlay) fx.layout.overlays = [{ x: 7.5, half: 2.5 }];
+      return check(fx);
+    };
+    assert.match(marked(false, 16).problems.join('\n'), /top edge is 1\.\d\d:1/);
+    assert.deepEqual(marked(true, 16).problems, []);
+    const covered = marked(true, 5);
+    assert.deepEqual(covered.problems, []);
+    assert.match(covered.slivers.join('\n'), /under a line drawn over it/);
+  });
+
 test('a count that differs from the data, or nothing measured, fails', () => {
   assert.match(check(chart([{ x: 5, y: 10, w: 8, h: 29, c: GOOD }], { expected: 2 })).problems.join('\n'), /1 bars measured, the data holds 2/);
   assert.match(check(chart([], { expected: 0 })).problems.join('\n'), /no bar was measured/);
