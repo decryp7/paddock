@@ -260,7 +260,13 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let planner = crate::repo_inputs::load_planner(root).map_err(fail)?;
     let reach_model = graph_reach(root, &history, &req, &graph);
     let planned = match &reach_model {
-        Ok((world, reached)) => crate::plan_graph::plan(reached, world, &graph, root, &planner.lint_phases),
+        Ok((world, reached)) => {
+            let mut plan = crate::plan_graph::plan(reached, world, &graph, root, &planner.lint_phases);
+            // The text audits of the changed files (crate::text_audits): named NOT MEASURED below for an inactive app.
+            let changed = crate::repo_model::changed_files(&history, &req).map_err(fail)?;
+            crate::text_audits::annotate(&mut plan, &graph, &changed).map_err(fail)?;
+            plan
+        }
         // The model could not be built: every project in full (fail closed), said in the log.
         Err(e) => {
             log(&format!(

@@ -152,6 +152,16 @@ pub struct Reached {
     pub files: Vec<String>,
 }
 
+/// Writes the `textAudits` of `changed` into `plan` (the one place, ER-22: the pre-push gate and `./dev plan` plan through
+/// [`crate::plan::planned_on_graph`], the CI plan through `plan_cmd::ci`). An unreadable declaration is an error, never "no audit".
+pub fn annotate(plan: &mut Value, graph: &crate::plan::RepoGraph, changed: &[String]) -> Result<(), String> {
+    let audits = of_contracts(graph.configs.iter())?;
+    if let Some(hit) = plan_value(&audits, changed) {
+        plan["textAudits"] = hit;
+    }
+    Ok(())
+}
+
 /// The audits a plan names. A plan without the key names none.
 pub fn from_plan(plan: &Value) -> Vec<Reached> {
     plan["textAudits"]
