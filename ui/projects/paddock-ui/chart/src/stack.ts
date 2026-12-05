@@ -43,9 +43,9 @@ export const STACK_GAP_PX = 1;
  */
 export const STACK_GAP_MIN_FILL_DEVICE_PX = 3;
 
-/** Whether a bar `widthPx` CSS pixels wide, drawn at `dpr`, keeps the gap: its fill inside the border is wide enough. */
+/** Whether a bar `widthPx` CSS pixels wide, drawn at `dpr`, keeps the gap: its fill inside the border on both sides is wide enough. */
 export function stackGapFits(widthPx: number, dpr: number): boolean {
-  return (widthPx - STACK_GAP_PX) * dpr >= STACK_GAP_MIN_FILL_DEVICE_PX;
+  return (widthPx - 2 * STACK_GAP_PX) * dpr >= STACK_GAP_MIN_FILL_DEVICE_PX;
 }
 
 /** The item style of the gap in the chart background colour `surface`. */
@@ -75,6 +75,7 @@ export interface StackGapElement {
   shape?: { x: number; y: number; width: number; height: number; r?: number | number[] };
   style?: { lineWidth?: number; stroke?: unknown };
   setShape?(shape: { x: number; y: number; width: number; height: number; r?: number | number[] }): void;
+  setStyle?(style: { lineWidth: number }): void;
   /** zrender's flag that leaves an element out of the drawing. */
   ignore?: boolean;
   markRedraw?(): void;
@@ -88,7 +89,12 @@ export interface StackGapChart {
         s: {
           subType: string;
           get(path: string | string[]): unknown;
-          getData(): { count(): number; getItemLayout(k: number): { x?: number; y?: number; width?: number; height?: number } | null; getItemGraphicEl?(k: number): StackGapElement | null | undefined };
+          getData(): {
+            count(): number;
+            getItemLayout(k: number): { x?: number; y?: number; width?: number; height?: number } | null;
+            getItemGraphicEl?(k: number): StackGapElement | null | undefined;
+            getItemVisual?(k: number, key: 'style'): { lineWidth?: number; stroke?: unknown } | undefined;
+          };
         },
         i: number,
       ) => void,
@@ -116,40 +122,58 @@ export interface StackSegment {
   edged?: boolean;
 }
 
+/** A segment of a stack as drawn: its outer rectangle (CSS px, top-down), and whether it is below the stack minimum. */
+export interface StackSegmentRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Below {@link stackMinSegmentPx}: drawn at its true height without its gap border, its value read from the tooltip. */
+  short: boolean;
+}
+
 /**
- * Where each segment of one stack (bottom to top) is drawn: on whole pixels, and never shorter than {@link stackMinSegmentPx}, so a
- * small value keeps its gap and shows its fill (user decision 272: a 1 to 2 px segment drew only its gap, or merged with its neighbour
- * for colour-vision deficiency without it). A segment pushed up takes its height from the one above it; only when the top segment is
- * squeezed does the bar grow, by at most the minimum per small segment, the way a chart's minimum point length does. Where two edged
- * segments meet (Failed on Cancelled), neither border is the surface colour, so a 1 px gap is left between them. The returned
- * rectangles are outer edges (the border is drawn inside them). Pure.
+ * Where each segment of one stack (bottom to top) is drawn: on whole pixels, at its true height (rule NEW-stack-top-true, user
+ * decision 276): the stack's drawn top is never more than half a pixel from its value. A segment below {@link stackMinSegmentPx} is
+ * marked `short`: it is drawn without its gap border, at its true height, and read from the tooltip, as Grafana and Kibana draw small
+ * values. Where two edged segments meet (Failed on Cancelled), neither border is the surface colour, so 1 px is left between them,
+ * taken from the upper one, so the top does not move. The edges are taken inside the layout (ceil and floor), so at least 1 px stays
+ * between two categories (Debrief's contrast theme at a device pixel ratio of 1: rounded edges touched), and an edged segment is drawn 1
+ * px in on each side, as wide as a plain segment's fill inside its gap, so the stack's outline is straight. The returned rectangles are
+ * outer edges (a border is drawn inside them). Pure.
  */
-export function stackSegmentRects(stack: readonly StackSegment[], dpr: number): { x: number; y: number; width: number; height: number }[] {
+export function stackSegmentRects(stack: readonly StackSegment[], dpr: number): StackSegmentRect[] {
   let cursor = Number.NaN;
   return stack.map((seg, i) => {
     const [y0, y1] = seg.height < 0 ? [seg.y + seg.height, seg.y] : [seg.y, seg.y + seg.height];
     const [x0, x1] = seg.width < 0 ? [seg.x + seg.width, seg.x] : [seg.x, seg.x + seg.width];
     const gap = seg.edged && stack[i - 1]?.edged ? STACK_GAP_PX : 0;
-    const bottom = Number.isNaN(cursor) ? Math.round(y1) : cursor - gap;
-    const top = Math.min(Math.round(y0), bottom - stackMinSegmentPx(seg.lineWidth, dpr));
+    const base = Number.isNaN(cursor) ? Math.round(y1) : cursor;
+    const top = Math.min(Math.round(y0), base);
     cursor = top;
-    return { x: Math.round(x0), y: top, width: Math.round(x1) - Math.round(x0), height: bottom - top };
+    const bottom = Math.max(top, base - gap);
+    const inset = seg.edged ? STACK_GAP_PX : 0;
+    const [left, right] = [Math.ceil(x0) + inset, Math.floor(x1) - inset];
+    const height = bottom - top;
+    return { x: left, y: top, width: Math.max(0, right - left), height, short: seg.lineWidth > 0 && height < stackMinSegmentPx(seg.lineWidth, dpr) };
   });
 }
 
 /**
- * Draws every stack on the pixel grid with a minimum segment height ({@link stackSegmentRects}), so a 1 px border (the gap, Failed's
- * edge) is one whole row, not two rows at half its colour, and a small value is never a gap-coloured sliver. Highcharts snaps its
- * columns the same way ("crisp"); zrender's own `subPixelOptimize` cannot be used, it collapses ECharts' upward (negative-height) bars
- * to 1 px. The rectangles come from ECharts' layout each time, so calling this after every draw settles: it returns how many segments
- * it moved, 0 once all are in place.
+ * Draws every stack on the pixel grid at its true height ({@link stackSegmentRects}), so a 1 px border (the gap, Failed's edge) is one
+ * whole row, not two rows at half its colour. Highcharts snaps its columns the same way ("crisp"); zrender's own `subPixelOptimize`
+ * cannot be used, it collapses ECharts' upward (negative-height) bars to 1 px. A segment below the minimum is drawn without its gap
+ * border (its whole rectangle in its fill; an edged one keeps an edge no wider than itself), and gets its border back once it is tall
+ * enough. The rectangles come from ECharts' layout each time, so calling this after every draw settles: it returns how many segments
+ * it changed, 0 once all are in place.
  */
 export function snapStackBars(chart: StackGapChart, dpr = 1): number {
-  const stacks = new Map<string, { el: StackGapElement; seg: StackSegment }[]>();
+  const stacks = new Map<string, { el: StackGapElement; seg: StackSegment; gapped: boolean }[]>();
   let moved = 0;
   chart.getModel().eachSeries((s) => {
     const stack = s.get('stack');
     if (s.subType !== 'bar' || !stack) return;
+    const gapped = !!s.get('pdStackGap');
     const data = s.getData();
     // Reads ECharts' layout and drawn element of each bar, in memory (no request per bar).
     for (let k = 0; k < data.count(); k += 1) {
@@ -164,10 +188,12 @@ export function snapStackBars(chart: StackGapChart, dpr = 1): number {
         moved += 1;
       }
       if (!el?.setShape || empty || !Number.isFinite(l.y)) continue;
-      const lineWidth = el.style?.stroke && el.style.stroke !== 'none' ? (el.style.lineWidth ?? 0) : 0;
+      // The border the series asks for (its visual style), not the one drawn now: a short segment's is set to 0 below.
+      const visual = data.getItemVisual?.(k, 'style') ?? el.style;
+      const lineWidth = visual?.stroke && visual.stroke !== 'none' ? (visual.lineWidth ?? 0) : 0;
       const key = `${String(stack)}|${Math.round(l.x ?? 0)}`;
-      const edged = lineWidth > 0 && !s.get('pdStackGap');
-      stacks.set(key, [...(stacks.get(key) ?? []), { el, seg: { x: l.x ?? 0, y: l.y ?? 0, width: l.width ?? 0, height: l.height ?? 0, lineWidth, edged } }]);
+      const edged = lineWidth > 0 && !gapped;
+      stacks.set(key, [...(stacks.get(key) ?? []), { el, gapped, seg: { x: l.x ?? 0, y: l.y ?? 0, width: l.width ?? 0, height: l.height ?? 0, lineWidth, edged } }]);
     }
   });
   for (const members of stacks.values()) {
@@ -179,16 +205,21 @@ export function snapStackBars(chart: StackGapChart, dpr = 1): number {
     );
     members.forEach(({ el, seg }, i) => {
       const r = rects[i]!;
-      const half = seg.lineWidth / 2;
+      // Below the minimum: no gap border (its fill is its whole rectangle); an edge no wider than the segment (it is the mark's colour).
+      const width = r.short ? (seg.edged ? Math.min(seg.lineWidth, r.height / 2) : 0) : seg.lineWidth;
+      const restyled = (el.style?.lineWidth ?? 0) !== width && !!el.setStyle;
+      if (restyled) el.setStyle!({ lineWidth: width });
+      const half = width / 2;
       // A segment too short for its rounded corners and its minimum fill is drawn square: an arc across all of a 4 px top left no row of
       // its colour whole (Debrief Home's small Error and Warning tops at 2.71 to 2.89:1).
       const radius = Array.isArray(el.shape?.r) ? Math.max(0, ...el.shape.r) : (el.shape?.r ?? 0);
       const square = radius > 0 && r.height < stackMinSegmentPx(seg.lineWidth, dpr) + 2 * radius;
-      const next = { x: r.x + half, y: r.y + half, width: Math.max(0, r.width - seg.lineWidth), height: Math.max(0, r.height - seg.lineWidth), ...(square ? { r: 0 } : {}) };
+      const next = { x: r.x + half, y: r.y + half, width: Math.max(0, r.width - width), height: Math.max(0, r.height - width), ...(square ? { r: 0 } : {}) };
       const now = el.shape;
-      if (now && now.x === next.x && now.y === next.y && now.width === next.width && now.height === next.height && (!square || !now.r)) return;
-      el.setShape!(next);
-      moved += 1;
+      const placed = now && now.x === next.x && now.y === next.y && now.width === next.width && now.height === next.height && (!square || !now.r);
+      if (!placed) el.setShape!(next);
+      // One count per segment changed, its border or its place.
+      if (restyled || !placed) moved += 1;
     });
   }
   return moved;
@@ -229,11 +260,19 @@ export function stackGapPatch(chart: StackGapChart, dpr: number): { series: obje
  */
 export const MIN_BAR_PX = 4;
 
+
 /**
- * What drawing a bar on whole pixels can take off its width (`stackSegmentRects` rounds both edges): a bar laid out 4.2 px wide was
- * drawn 3 or 4 px wide, and at 3.9 px pd-chart dropped its gap (Debrief's 1 min 30 s buckets). The bucket rule keeps this margin.
+ * What drawing a bar on whole pixels can take off its width: `stackSegmentRects` takes both edges inside the layout (ceil and floor),
+ * up to 1 px each, so 1 px always stays between two categories.
  */
-export const BAR_ROUNDING_PX = 1;
+export const BAR_ROUNDING_PX = 2;
+
+/**
+ * The width a time chart's buckets lay a bar out at, in CSS pixels: 5 px drawn (3 px of fill inside a 1 px gap on each side, at a
+ * device pixel ratio of 1, so the stack gap fits), plus what whole pixels can take ({@link BAR_ROUNDING_PX}). It is more than
+ * {@link MIN_BAR_PX}, the floor of the rule.
+ */
+export const BUCKET_BAR_PX = 2 * STACK_GAP_PX + STACK_GAP_MIN_FILL_DEVICE_PX + BAR_ROUNDING_PX;
 
 /**
  * The most time buckets a plot `plotPx` wide can show with every bar at least {@link MIN_BAR_PX} wide, when a bar takes `barShare`
@@ -241,7 +280,7 @@ export const BAR_ROUNDING_PX = 1;
  */
 export function maxBucketsForWidth(plotPx: number, barShare = 0.8): number {
   if (!Number.isFinite(plotPx) || plotPx <= 0) return 1;
-  return Math.max(1, Math.floor((plotPx * barShare) / (MIN_BAR_PX + BAR_ROUNDING_PX)));
+  return Math.max(1, Math.floor((plotPx * barShare) / BUCKET_BAR_PX));
 }
 
 /**
@@ -260,3 +299,19 @@ export function withPatternEdge<T extends { color?: unknown; decal?: unknown; bo
  * Other tops at 1.7 to 2.9:1).
  */
 export const PATTERN_EDGE_PX = 2;
+
+/**
+ * The post-draw pass of pd-chart ({@link stackGapPatch}, then {@link snapStackBars}) run to the end on a chart drawn outside pd-chart: an
+ * export rendered off-screen (Debrief's PNG and SVG) draws its stacks as the screen does. At most four passes; each settles in one.
+ */
+export function settleStackDrawing(chart: StackGapChart & { setOption(option: unknown): void }, dpr: number): void {
+  // Each pass reads the drawn chart in memory; the loop is bounded (no request per pass).
+  for (let pass = 0; pass < 4; pass += 1) {
+    const patch = stackGapPatch(chart, dpr);
+    if (patch) {
+      chart.setOption(patch);
+      continue;
+    }
+    if (snapStackBars(chart, dpr) === 0) return;
+  }
+}
