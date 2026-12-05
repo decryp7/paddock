@@ -113,6 +113,8 @@ uses it, results in
   the data folder is never written) and its managers read a fixed clock, as the crash model's do. Local, Mac mini (M4 Pro, 14 cores),
   `cargo nextest run -p paddock-service -E 'test(every_sequence_of_the_linux_alphabet)'`, debug test build, warm, five runs each in turn in one throttle slot (1-minute load about 8 to 10): before 0.43 to 0.47 s, after 0.10 s (0.101 to
   0.104 s), 4.5 times less; the same 4760 runs and invariants.
+  Windows, CI trial 9797 of this branch (job 60951, 5 test threads, two Windows jobs on the runner): 0.305 s (median before 8.5 s), all
+  4581 tests passed; the four kit tests that stopped in 9796 took 10.7 to 11.3 s.
 - **paddock-testkit, seconds (Windows, 5 test threads):** the tests that make a `TestCommand` or start a child are bimodal: 84 tests have a
   median over 0.4 s (0.4 to 7.6 s), the rest 0.04 to 0.2 s. The same tests take 0.01 to 0.05 s on macOS and 0.003 to 0.01 s on Linux. The
   `it` binary alone is 557 s of test time per Windows job (the sum of its tests' times over its 88 runs, divided by 88), the largest of the
@@ -125,8 +127,9 @@ uses it, results in
   times the worst measured contention (15), 81 s, rounded up to the moderate tier, 300 s.
 - **Not measured:** why a first `TestCommand::new` without a child costs 5.0 s (median) in the lib binary's
   `process::tests::every_command_names_this_test_process_as_the_lifeline` but 0.5 s in the `it` binary's `env::the_kits_folders_...` on the
-  same runs (both build the curated toolchain parts once per process); the runner's load per run; the model's time on Windows after the
-  change (the next Windows crate job, read the same way, is the first reading).
+  same runs (both build the curated toolchain parts once per process); the runner's load per run; that the Windows-only override is
+  applied on the runner (trial 9797 passed with no test over 30 s, so no SLOW line shows which period it had); more than one reading after
+  the change.
 
 ### 2026-12-04, ready-check lanes, cold against warm (`./dev merge ready-check`, user decision 259)
 
