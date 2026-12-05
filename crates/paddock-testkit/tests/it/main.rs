@@ -6,6 +6,7 @@ mod canonical_tempdir;
 mod cargo_layout;
 mod env;
 mod exe;
+mod first_cost_probe;
 mod golden;
 mod hostile;
 mod limits;
