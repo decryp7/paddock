@@ -70,8 +70,9 @@ export function withStackGap<T extends object>(series: readonly T[], surface: st
 
 /** A drawn bar as zrender holds it: the flag that snaps its rectangle and border to the pixel grid, and the call that redraws it. */
 export interface StackGapElement {
-  subPixelOptimize?: boolean;
-  dirtyShape?(): void;
+  shape?: { x: number; y: number; width: number; height: number };
+  style?: { lineWidth?: number; stroke?: unknown };
+  setShape?(shape: { x: number; y: number; width: number; height: number }): void;
 }
 
 /** What {@link stackGapPatch} and {@link snapStackBars} read of a drawn chart: ECharts' instance, typed to the calls they make. */
@@ -91,27 +92,44 @@ export interface StackGapChart {
 }
 
 /**
- * Snaps every drawn segment of a stack to the pixel grid (zrender's own `subPixelOptimize`, which ECharts sets for its axis lines but
- * not for bars), so the 1 px gap border is one whole row of the surface colour, not two rows at half of it: drawn at a device pixel
- * ratio of 1 unsnapped, the gap at a fractional join blended into a soft line that the drawn check measured as no gap (Pitcrew's jobs
- * chart, 2026-12-05). Highcharts snaps its columns the same way ("crisp"). Returns how many segments it snapped; 0 when all already
- * were, so calling it after every draw settles.
+ * The rectangle of a drawn bar with its outer edges on whole CSS pixels: ECharts draws a bar's border inside its rectangle (the shape
+ * is the layout inset by half the border, the stroke straddles it), so the outer edge is the shape less half the border. A negative
+ * height (a bar drawn up from its base, as ECharts lays them out) is turned positive first. Pure.
+ */
+export function snappedBar(shape: { x: number; y: number; width: number; height: number }, lineWidth: number): { x: number; y: number; width: number; height: number } {
+  const [x, w] = shape.width < 0 ? [shape.x + shape.width, -shape.width] : [shape.x, shape.width];
+  const [y, h] = shape.height < 0 ? [shape.y + shape.height, -shape.height] : [shape.y, shape.height];
+  const half = lineWidth / 2;
+  const [left, right] = [Math.round(x - half), Math.round(x + w + half)];
+  const [top, bottom] = [Math.round(y - half), Math.round(y + h + half)];
+  return { x: left + half, y: top + half, width: Math.max(0, right - left - lineWidth), height: Math.max(0, bottom - top - lineWidth) };
+}
+
+/**
+ * Snaps every drawn segment of a stack to the pixel grid, so a 1 px border (the gap, Failed's edge) is one whole row, not two rows at
+ * half its colour: drawn at a device pixel ratio of 1 unsnapped, a border at a fractional join blended into a soft line. Highcharts
+ * snaps its columns the same way ("crisp"). zrender's own `subPixelOptimize` cannot be used: it collapses a negative height, which is
+ * how ECharts lays out a bar drawn up from its base, to 1 px. Returns how many segments moved; 0 once all are on the grid, so calling
+ * it after every draw settles.
  */
 export function snapStackBars(chart: StackGapChart): number {
-  let snapped = 0;
+  let moved = 0;
   chart.getModel().eachSeries((s) => {
     if (s.subType !== 'bar' || !s.get('stack')) return;
     const data = s.getData();
-    // per-item: flips a flag on each drawn element ECharts already holds, in memory.
+    // per-item: reads and sets the shape of each drawn element ECharts already holds, in memory.
     for (let k = 0; k < data.count(); k += 1) {
       const el = data.getItemGraphicEl?.(k);
-      if (!el || el.subPixelOptimize) continue;
-      el.subPixelOptimize = true;
-      el.dirtyShape?.();
-      snapped += 1;
+      const shape = el?.shape;
+      if (!el?.setShape || !shape || !Number.isFinite(shape.height) || shape.height === 0) continue;
+      const lineWidth = el.style?.stroke && el.style.stroke !== 'none' ? (el.style.lineWidth ?? 0) : 0;
+      const next = snappedBar(shape, lineWidth);
+      if (next.x === shape.x && next.y === shape.y && next.width === shape.width && next.height === shape.height) continue;
+      el.setShape(next);
+      moved += 1;
     }
   });
-  return snapped;
+  return moved;
 }
 
 /**
