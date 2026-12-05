@@ -38,6 +38,12 @@ Tests and measurements
 - Tests never leave processes behind (kill children on harness Drop) and never touch real user folders
   (temp dirs / env overrides; a test once created ~/Library/Application Support/playbooks).
 - Tests are timezone-independent (run the suite once with another TZ).
+- A test of a runner's time limit starts the limit's clock only after the helper it needs has reported (2026-12-05, ER-12/ER-28):
+  `input_hash::tests::a_program_that_reads_its_input_but_never_ends_...` re-executes the test binary as a grandchild and failed on
+  Linux in ci.yml run 9767 (a release gate loading the runner) because the 500 ms limit, started at spawn, fired before the binary had
+  loaded and reported. The hook `run_bounded_with_input_noting` runs before the clock starts, so the test waits there for the report.
+  The same race in `ci_tool`'s waited-run test is fixed the same way, through `ToolCall::on_start` (`run_waited_noting` already ran its hook
+  before the clock). The two are the only tests that use `test_sleeper`.
 - Memory/speed budgets are measured on release builds, in CI on the target OS, and only at low machine load
   (check `sysctl -n vm.loadavg`); report the load next to every number.
 - Give real-process tests generous deadlines (Windows `ping -n N` ≈ N s; loaded CI runners are slow).
