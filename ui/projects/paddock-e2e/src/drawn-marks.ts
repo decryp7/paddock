@@ -18,7 +18,10 @@ import type { Locator, Page } from '@playwright/test';
  * - **Count**: every bar the data holds (a value above zero) is laid out and measured; a chart where nothing was measured fails. A
  *   segment under one device pixel is counted and listed apart (`slivers`): no chart draws it as a mark.
  * - **Short or thin segments**: a stack too narrow (`gapFits`) or a segment too short (`gapFitsTall`) for the gap is drawn without it
- *   (pd-chart's `stackGapPatch` and `snapStackBars`), so its joins are judged by colour in every vision instead.
+ *   (pd-chart's `stackLayoutPatch`), so its joins are judged by colour in every vision instead.
+ * - **Every segment, every width, every top** (rule NEW-check-tests-promises, decision 277): each segment's own mark (fill or edge) at
+ *   3:1 against the gap, each bar laid out at least `MIN_BAR_PX` wide, and each stack's drawn top within a device pixel of the stack's
+ *   sum through the axis (`convertToPixel`). Every skip carries its approval or is marked pending.
  */
 
 export interface Pixels {
@@ -52,8 +55,15 @@ export interface LaidBar {
   radius?: number;
   /** The height its value lays out to, in CSS pixels, when the drawn rectangle differs. */
   valueHeight?: number;
-  /** The top its value lays out to, in CSS pixels: a stack's drawn top stays within a device pixel of it (rule NEW-stack-top-true). */
+  /**
+   * The top its value reaches, in CSS pixels: the stack's sum at its x, through `convertToPixel`, never the layout (a `barMinHeight`
+   * would move both). A stack's drawn top stays within a device pixel of it (rule NEW-stack-top-true).
+   */
   valueY?: number;
+  /** Its laid-out width before the plot clips it: every bar is at least {@link MIN_BAR_PX} wide (user decision 272). */
+  layoutWidth?: number;
+  /** The border it is drawn with (a short segment is drawn without its series' border, rule NEW-stack-top-true); else `border`/`edge`. */
+  drawnBorder?: number;
 }
 
 /** A chart's laid-out bars and how many bars its data holds. */
@@ -71,8 +81,6 @@ export interface ChartLayout {
    * they cover (half the line and its halo). Their columns are another mark's: left out of the bars they cross.
    */
   overlays?: { x: number; half: number }[];
-  /** Horizontal lines drawn over the bars (a `markLine` at a y value: Dyno's reference line at 90), with the half height they cover. */
-  overlaysY?: { y: number; half: number }[];
   /** Bar series laid out horizontally: not measured by this check (named in the report). */
   horizontal: number;
   /**
@@ -215,12 +223,16 @@ export function gapFits(widthPx: number, dpr: number): boolean {
 }
 
 /**
- * Whether a segment `heightPx` tall at `dpr` keeps its gap border: 3 device pixels of fill inside a 1 px border at its top and its
- * bottom. A registered copy of the rule in `snapStackBars` (@decryp7/paddock-ui/chart), which draws a shorter segment without its border.
+ * Whether a segment `heightPx` tall at `dpr` keeps its border of `lineWidth`: 3 device pixels of fill inside it at its top and its
+ * bottom. A registered copy of `stackMinSegmentPx` (@decryp7/paddock-ui/chart), by which `stackLayoutPatch` draws a shorter segment
+ * without its border.
  */
-export function gapFitsTall(heightPx: number, dpr: number): boolean {
-  return (heightPx - 2) * dpr >= 3;
+export function gapFitsTall(heightPx: number, dpr: number, lineWidth = 1): boolean {
+  return (heightPx - 2 * lineWidth) * dpr >= 3;
 }
+
+/** The narrowest a bar is laid out, in CSS pixels (user decision 272): a registered copy of `MIN_BAR_PX` in @decryp7/paddock-ui/chart. */
+export const MIN_BAR_PX = 4;
 
 /** `#rgb`, `#rrggbb` or `rgb(r, g, b)` as a colour, or null. */
 export function parseColour(c: string): Rgb | null {
@@ -237,21 +249,25 @@ export function parseColour(c: string): Rgb | null {
 function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; bottom: number; band: number; last: number } {
   // ECharts draws a bar's border inside its laid-out rectangle (BarView insets the shape by half the border, the stroke straddles it).
   // The columns leave out a gap border only: a drawn edge is the mark's own colour, part of what the top edge shows.
-  const inset = Math.max(b.border, b.edge ?? 0);
+  // A short segment is drawn without its border (drawnBorder 0): its columns and rows are all fill.
+  const gap = b.border > 0 ? (b.drawnBorder ?? b.border) : 0;
+  const edge = (b.edge ?? 0) > 0 ? (b.drawnBorder ?? b.edge ?? 0) : 0;
+  const inset = Math.max(gap, edge);
   return {
-    x0: Math.ceil((b.x + b.border) * dpr),
-    x1: Math.floor((b.x + b.width - b.border) * dpr) - 1,
+    x0: Math.ceil((b.x + gap) * dpr),
+    x1: Math.floor((b.x + b.width - gap) * dpr) - 1,
     top: Math.ceil((b.y + inset) * dpr),
     bottom: Math.floor((b.y + b.height - inset) * dpr) - 1,
     // The last row inside the bar's rectangle.
     last: Math.ceil((b.y + b.height) * dpr) - 1,
-    // The first row an outline can reach: pd-chart snaps a stack to the pixel grid (up to half a pixel), and an outline drawn over a
+    // The first row an outline can reach: a bar's top on a fractional y antialiases into the row above, and an outline drawn over a
     // bar's top (Debrief's quiet levels) straddles it.
     band: Math.floor((b.y - 0.5) * dpr),
   };
 }
 
 /** The share of a top edge's columns allowed under the mark contrast: a marker or label crossing a few columns, never a pattern. */
+// Exemption pending the user's approval (rule NEW-check-tests-promises; asked in the round-6 report, 2026-12-05): a top edge passes with up to 20% of its columns under 3:1 (a marker or label crossing it).
 export const EDGE_PERCENTILE = 0.2;
 
 const percentile = (xs: number[], q: number): number => [...xs].sort((a, b) => a - b)[Math.floor(xs.length * q)] ?? 0;
@@ -272,9 +288,8 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     return [Number(px.data[i]), Number(px.data[i + 1]), Number(px.data[i + 2])];
   };
   // A column under a line drawn over the bars belongs to that line (and its halo), not to the bar.
+  // Exemption pending the user's approval (rule NEW-check-tests-promises; asked in the round-6 report, 2026-12-05): columns under a vertical markLine (Debrief's lifecycle markers) are left out.
   const overlaid = (x: number) => (layout.overlays ?? []).some((o) => Math.abs((x + 0.5) / dpr - o.x) <= o.half + 0.5 / dpr);
-  // A row any part of which a horizontal line (and its halo) covers, with one device pixel more for its antialiased edge.
-  const overlaidRow = (y: number) => (layout.overlaysY ?? []).some((o) => Math.abs((y + 0.5) / dpr - o.y) <= o.half + 1.5 / dpr);
   const row = (y: number, x0: number, x1: number, all = false): Rgb[] => {
     const out: Rgb[] = [];
     for (let x = x0; x <= x1; x += 1) {
@@ -323,8 +338,8 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
   for (const segs of groups.values()) {
     const b = segs[0]!;
     if (b.stack === null) continue;
-    const half = (s: LaidBar) => (s.border || s.edge || 0) / 2;
-    const col = { l: Math.min(...segs.map((s) => s.x - half(s))), r: Math.max(...segs.map((s) => s.x + s.width + half(s))), b };
+    // The rectangles are outer edges already (a border is drawn inside them).
+    const col = { l: Math.min(...segs.map((s) => s.x)), r: Math.max(...segs.map((s) => s.x + s.width)), b };
     const key = `${b.grid}|${b.stack}`;
     columns.set(key, [...(columns.get(key) ?? []), col]);
   }
@@ -345,9 +360,11 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     // A value under one device pixel is listed apart (counted, never failed); it is judged as well wherever the chart draws it larger.
     // A segment below the stack minimum (3 device pixels of fill inside a gap at its top and bottom) is drawn at its true height without
     // its gap and is read from the tooltip (rule NEW-stack-top-true, as Grafana and Kibana draw small values): listed, counted, not judged.
-    const short = (b: LaidBar) => b.stack !== null && !gapFitsTall(b.height, dpr);
+    // Exemption approved by the user (decision 276, 2026-12-05): a short segment is read from the tooltip, its joins not judged.
+    const short = (b: LaidBar) => b.stack !== null && !gapFitsTall(b.height, dpr, Math.max(b.border, b.edge ?? 0));
     for (const b of segs) {
       const value = b.valueHeight ?? b.height;
+      // Exemption approved by the user (decision 276, 2026-12-05): a value under a device pixel is listed, read from the tooltip.
       if (b.width * dpr < 1 || value * dpr < 1) slivers.push(`${layout.name}: ${label(b)} (${b.width.toFixed(1)} x ${value.toFixed(1)} px)`);
       else if (short(b)) slivers.push(`${layout.name}: ${label(b)} (${value.toFixed(1)} px, below the stack minimum: read from the tooltip)`);
     }
@@ -358,10 +375,11 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
     // contrast: the check takes the column at the 20th percentile, so a hatch whose stripes reach the top (40% of the columns) fails,
     // while a marker crossing a few columns does not decide it.
-    // A short top segment is judged too: drawn on whole pixels in its own colour, it is the stack's top edge (a stack whose tops were all
+    // A short top segment is judged too: drawn in its own colour without a border, it is the stack's top edge (a stack whose tops were all
     // short went unjudged, and its control stayed green: Pitwall's tokens per app, review of decision 276).
     if (top.width * dpr >= 1 && top.height * dpr >= 1) {
       // Rounded top corners are left out: their columns curve away from the top row. A bar narrower than its corners keeps its middle.
+      // Exemption pending the user's approval (rule NEW-check-tests-promises; asked in the round-6 report, 2026-12-05): the columns of rounded top corners are left out.
       const cut = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       let [c0, c1] = [Math.ceil(g.x0 + cut), Math.floor(g.x1 - cut)];
       if (c1 < c0) c0 = c1 = Math.floor((top.x + top.width / 2) * dpr);
@@ -371,16 +389,11 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       for (let x = c0; x <= c1; x += 1) {
         if (overlaid(x)) continue;
         let best = 0;
-        let read = false;
-        // Where a horizontal line lies across the top (Dyno's 90 on its halo), the first rows below it are the bar's top as seen.
-        for (let y = g.band; y <= g.last && (y <= lastRow || !read); y += 1) {
-          if (overlaidRow(y)) continue;
+        for (let y = g.band; y <= lastRow; y += 1) {
           const c = at(x, y);
           if (c) best = Math.max(best, drawnContrast(c, ground));
-          // Read once a row inside the bar is seen: rows of the band above it alone are the ground.
-          if (y >= g.top) read = true;
         }
-        if (read) cols.push(best);
+        cols.push(best);
       }
       const m = percentile(cols, EDGE_PERCENTILE);
       // A bar wholly under an overlaid line shows no top of its own: listed with the slivers, counted, not judged.
@@ -388,9 +401,25 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       else if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
     }
     measured += segs.length;
-    // The stack's width: its plain segments' outer width; an edged segment is drawn 1 px in on each side (as wide as a plain fill), so
-    // it is counted at its outer width. The gap rule is pd-chart's, by the bar's width, not by an edged segment's inset.
-    const columnWidth = Math.max(...segs.map((s) => s.width + (s.edge ? 2 : 0)));
+    // Every bar at least MIN_BAR_PX wide as laid out (user decision 272): the time buckets are chosen so.
+    const laidWidth = Math.max(...segs.map((s) => s.layoutWidth ?? s.width));
+    if (laidWidth < MIN_BAR_PX - 1e-6) problems.push(`${layout.name}: ${label(top)}: it is ${laidWidth.toFixed(1)} px wide (at least ${MIN_BAR_PX})`);
+    // Every other segment's own mark against the gap colour, as the top one's (rule NEW-check-tests-promises, decision 277): its first
+    // row inside its border (or its own edge), at the 20th percentile of its columns. A short one is read from the tooltip (decision 276).
+    for (const b of segs.slice(0, -1)) {
+      if (short(b) || b.width * dpr < 1) continue;
+      const gb = inner(b, dpr);
+      const marks: number[] = [];
+      for (let x = gb.x0; x <= gb.x1; x += 1) {
+        if (overlaid(x)) continue;
+        const c = at(x, Math.min(gb.top, gb.last));
+        if (c) marks.push(drawnContrast(c, ground));
+      }
+      const m = percentile(marks, EDGE_PERCENTILE);
+      if (marks.length && m < minMark) problems.push(`${layout.name}: ${label(b)}: its fill is ${m.toFixed(2)}:1 against the gap ${hex(ground)} (needs ${minMark})`);
+    }
+    // The stack's width, as pd-chart's gap rule takes it.
+    const columnWidth = Math.max(...segs.map((s) => s.width));
     // The joins, bottom to top.
     for (let s = 1; s < segs.length; s += 1) {
       const [lo, up] = [segs[s - 1]!, segs[s]!];
@@ -406,6 +435,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
       if (row(rowLo, x0, x1).length === 0) continue; // the join lies wholly under an overlaid line
       const fillLo = mid(row(rowLo, x0, x1));
       const fillUp = mid(row(rowUp, x0, x1));
+      // Exemption approved by the user (decision 269, 2026-12-05): a stack too thin for the gap is judged by its colours instead.
       // The design rule decides, not the border the chart claims: a stack wide enough for the gap must draw it (a chart that set no
       // border fails here), and only a stack too dense for it is judged by its colours.
       if (gapFits(columnWidth, dpr) && gapFitsTall(lo.height, dpr) && gapFitsTall(up.height, dpr)) {
@@ -432,6 +462,7 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
   }
   if (measured === 0) problems.push(`${layout.name}: no bar was measured (not measured is never a pass)`);
   // A value whose true height rounds to no pixel is drawn at 0 px (rule NEW-stack-top-true): counted, listed, read from the tooltip.
+  // Exemption approved by the user (decision 276, 2026-12-05).
   for (const b of layout.bars)
     if (b.width > 0 && b.height <= 0 && (b.valueHeight ?? 0) > 0) {
       slivers.push(`${layout.name}: ${label(b)} (${(b.valueHeight ?? 0).toFixed(2)} px, drawn at 0 px: read from the tooltip)`);
@@ -463,6 +494,7 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
       const data = s.getData();
       const base = s.getBaseAxis?.();
       if (base && base.dim !== 'x') {
+        // Exemption pending the user's approval (rule NEW-check-tests-promises; asked in the round-6 report, 2026-12-05): horizontal bar series are named, not measured.
         horizontal += 1;
         return;
       }
@@ -477,18 +509,21 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         if (Number.isFinite(v) && v > 0) expected += 1;
         const l = data.getItemLayout(k);
         if (!l || !Number.isFinite(l.height) || l.height === 0) continue;
-        // The border as drawn: the element's own style (pd-chart draws a segment below the minimum without its gap border).
+        // The series' border (the gap, or the bar's own edge) and the one this bar is drawn with (a short one has none).
         const el = data.getItemGraphicEl(k);
         const style = el?.style ?? data.getItemVisual(k, 'style') ?? {};
-        const stroke = style.stroke && style.stroke !== 'none' ? Number(style.lineWidth) || 0 : 0;
+        const drawnBorder = style.stroke && style.stroke !== 'none' ? Number(style.lineWidth) || 0 : 0;
+        const stroke = s.get(['itemStyle', 'borderColor']) && s.get(['itemStyle', 'borderColor']) !== 'none' ? Number(s.get(['itemStyle', 'borderWidth'])) || 0 : 0;
         // pd-chart's gap border marks its series (withStackGap); any other border is the bar's own drawn edge.
         const [border, edge] = s.get('pdStackGap') ? [stroke, 0] : [0, stroke];
-        // The value's own top and height, from the layout; the rectangle drawn, from the element ECharts drew (pd-chart moves a
-        // stack's segments onto whole pixels): its shape is the rectangle less half its border.
+        // The value's top: the stack's sum at this x, through the axis (convertToPixel), never the layout.
         const valueHeight = Math.abs(l.height);
-        const valueY = l.height < 0 ? l.y + l.height : l.y;
+        const sumDim = data.getCalculationInfo?.('stackResultDimension');
+        const sum = Number(sumDim ? data.get(sumDim, k) : v);
+        const xv = data.get(data.mapDimension('x'), k);
+        const valueY = Number(inst.convertToPixel({ seriesIndex: i }, [xv, sum])?.[1]);
         const sh = el?.shape;
-        const drawn = sh && [sh.x, sh.y, sh.width, sh.height].every(Number.isFinite) ? { x: sh.x - stroke / 2, y: sh.y - stroke / 2, width: sh.width + stroke, height: sh.height + stroke } : l;
+        const drawn = sh && [sh.x, sh.y, sh.width, sh.height].every(Number.isFinite) ? { x: sh.x - drawnBorder / 2, y: sh.y - drawnBorder / 2, width: sh.width + drawnBorder, height: sh.height + drawnBorder } : l;
         const [y, height] = drawn.height < 0 ? [drawn.y + drawn.height, -drawn.height] : [drawn.y, drawn.height];
         const [x0, w0] = drawn.width < 0 ? [drawn.x + drawn.width, -drawn.width] : [drawn.x, drawn.width];
         const [x, right] = area ? [Math.max(x0, area.x), Math.min(x0 + w0, area.x + area.width)] : [x0, x0 + w0];
@@ -499,24 +534,17 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         }
         const corners = data.getItemModel(k).get(['itemStyle', 'borderRadius']);
         const radius = Array.isArray(corners) ? Math.max(Number(corners[0]) || 0, Number(corners[1]) || 0) : Number(corners) || 0;
-        bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge, radius, valueHeight, valueY });
+        bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge, radius, valueHeight, valueY: Number.isFinite(valueY) ? valueY : undefined, layoutWidth: w0, drawnBorder });
       }
     });
     // Vertical lines a series draws over the plot (markLine at an x value), and what they cover: half the line and its halo.
     const overlays: { x: number; half: number }[] = [];
-    const overlaysY: { y: number; half: number }[] = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     model.eachSeries((s: any, i: number) => {
       const ml = s.get('markLine');
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       for (const d of (ml?.data ?? []) as any[]) {
         if (d === null || typeof d !== 'object' || Array.isArray(d)) continue;
-        if (d.yAxis !== undefined) {
-          const yAt = inst.convertToPixel({ seriesIndex: i }, [0, d.yAxis])?.[1];
-          const ys = { ...ml.lineStyle, ...d.lineStyle };
-          if (Number.isFinite(yAt)) overlaysY.push({ y: yAt, half: (Number(ys.width) || 1) / 2 + 1.5 * (Number(ys.shadowBlur) || 0) });
-          continue;
-        }
         if (d.xAxis === undefined) continue;
         const at = inst.convertToPixel({ seriesIndex: i }, [d.xAxis, 0])?.[0];
         const style = { ...ml.lineStyle, ...d.lineStyle };
@@ -524,7 +552,7 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         if (Number.isFinite(at)) overlays.push({ x: at, half: (Number(style.width) || 1) / 2 + 1.5 * (Number(style.shadowBlur) || 0) });
       }
     });
-    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal, overlays, overlaysY };
+    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal, overlays };
   });
 }
 
@@ -681,10 +709,17 @@ export function greyAt(ratio: number, ground: Rgb): Rgb {
   return [v, v, v];
 }
 
-/** What a control does to the drawn bars: take the stack gap out, or paint every bar one colour (`#rrggbb`). */
+/**
+ * What a control does to the drawn bars: take the stack gap out, keep it but paint it in each segment's own fill (the geometry
+ * unchanged, only the pixels show no gap), paint every bar one colour (`#rrggbb`), lay every bar out `width` px wide, or raise every
+ * bar to `minHeight` px (`barMinHeight`: a drawn top far from its value).
+ */
 export interface BarRepaint {
   gap?: false;
+  gapInFill?: true;
   color?: string;
+  width?: number;
+  minHeight?: number;
 }
 
 /**
@@ -699,15 +734,18 @@ export async function repaintBars(page: Page, selector: string, o: BarRepaint): 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const inst = (surface as any).pdEcharts;
       if (!inst) continue;
+      const model = inst.getModel();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const series = (inst.getOption().series as any[]).map((s) => {
+      const series = (inst.getOption().series as any[]).map((s, i) => {
         if (s.type !== 'bar') return {};
         n += 1;
+        // The series' fill as drawn (its own colour, or the palette's), for the gap painted in it.
+        const fill = model.getSeriesByIndex(i)?.getData().getVisual('style')?.fill;
         // A pattern (Failed's hatch) stays: it only adds surface-coloured stripes, so a control bar fails all the more.
-        const style = { ...(r.gap === false ? { borderWidth: 0 } : {}), ...(r.color ? { color: r.color } : {}) };
+        const style = { ...(r.gap === false ? { borderWidth: 0 } : {}), ...(r.color ? { color: r.color } : {}), ...(r.gapInFill && typeof fill === 'string' ? { borderColor: fill } : {}) };
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const data = (s.data as any[]).map((d) => (d !== null && typeof d === 'object' && !Array.isArray(d) ? { ...d, itemStyle: { ...d.itemStyle, ...style } } : d));
-        return { ...(r.gap === false ? { pdStackGap: false } : {}), itemStyle: style, data };
+        const data = (s.data as any[]).map((d) => (d !== null && typeof d === 'object' && !Array.isArray(d) ? { ...d, itemStyle: { ...d.itemStyle, ...style, ...(r.gapInFill && d.itemStyle?.color ? { borderColor: d.itemStyle.color } : {}) } } : d));
+        return { ...(r.gap === false ? { pdStackGap: false } : {}), ...(r.width ? { barWidth: r.width } : {}), ...(r.minHeight ? { barMinHeight: r.minHeight } : {}), itemStyle: style, data };
       });
       inst.setOption({ series });
     }
@@ -722,8 +760,23 @@ export async function chartGround(page: Page, selector = 'pd-chart'): Promise<Rg
 }
 
 /** The controls every app's drawn spec keeps (rule NEW-drawn-check-uses-layout): each must turn the check red. */
-export const DRAWN_CONTROLS = ['no gap', '1.25:1 bars', '2:1 bars'] as const;
+export const DRAWN_CONTROLS = ['no gap', 'gap in fill colour', '1.25:1 bars', '2:1 bars', '3 px bars', 'inflated tops'] as const;
 export type DrawnControl = (typeof DRAWN_CONTROLS)[number];
+
+/** The problem each control must raise on every chart it touches: what a control spec asserts per chart (never `some` chart). */
+export function controlCue(control: DrawnControl): RegExp {
+  switch (control) {
+    case 'no gap':
+    case 'gap in fill colour':
+      return /touch with no gap drawn|touch without a gap/;
+    case '3 px bars':
+      return /px wide \(at least/;
+    case 'inflated tops':
+      return /drawn top is/;
+    default:
+      return /top edge is|its fill is/;
+  }
+}
 
 /**
  * Applies `control` to the charts under `selector` through their live instances ({@link repaintBars}) and measures them again. A
@@ -731,6 +784,9 @@ export type DrawnControl = (typeof DRAWN_CONTROLS)[number];
  */
 export async function controlProblems(page: Page, selector: string, control: DrawnControl, o: DrawnMarkOptions & ChartFilter = {}): Promise<DrawnChartsReport> {
   if (control === 'no gap') await repaintBars(page, selector, { gap: false });
+  else if (control === 'gap in fill colour') await repaintBars(page, selector, { gapInFill: true });
+  else if (control === '3 px bars') await repaintBars(page, selector, { width: 3 });
+  else if (control === 'inflated tops') await repaintBars(page, selector, { minHeight: 10_000 });
   else await repaintBars(page, selector, { color: hex(greyAt(control === '1.25:1 bars' ? 1.25 : 2, await chartGround(page, selector))) });
   // The settle wait reads the DOM with querySelectorAll: every chart, since `selector` may use Playwright's own syntax (:has-text).
   await waitChartsSettled(page);
