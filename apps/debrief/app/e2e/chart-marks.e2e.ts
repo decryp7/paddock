@@ -2,17 +2,16 @@ import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { openApp, openView } from './app';
 import { flame, openProfiles, runCommand } from './profiling-support';
-import { drawnChartProblems, waitChartsSettled, type DrawnMarkReport } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
+import { controlProblems, drawnChartProblems, greyAt, waitChartsSettled, type DrawnChartsReport } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
 
 /**
- * What Debrief's charts DRAW at a device pixel ratio of 1 (decisions 250 and 252, extended to every chart): the metrics charts
- * (levels, Other on thin and wide bars), Home's history and the flame graph. Every bar's top edge is 3:1 on the surface (4.5:1 in the
- * high contrast theme), and touching segments stay apart in every vision or rest on a cue that is not colour (the separator gap, a
- * hatch, an outline). The token test measures
- * the tokens; this measures their pixels, where antialiasing gives a thin bar or a 1 px edge only a share of its colour.
+ * What Debrief's charts DRAW (decisions 250, 252, 267 and 269), measured where each mark was laid out (rule
+ * NEW-drawn-check-uses-layout: ECharts' layout for the metrics charts and Home's history, the flame graph's own frame layout), at
+ * device pixel ratios 1 and 2: every bar's top edge is 3:1 on the surface (4.5:1 in the high contrast theme), every join of a stack
+ * shows its gap (or, too dense for one, its segments stay apart in every vision), and every bar the data holds is measured.
  */
 const THEMES = ['calm', 'console', 'precision', 'contrast'] as const;
-test.use({ deviceScaleFactor: 1, viewport: { width: 1500, height: 1000 } });
+test.use({ viewport: { width: 1500, height: 1000 } });
 
 async function themed(page: Page, theme: string, scheme: 'light' | 'dark'): Promise<void> {
   await page.addInitScript(([t, s]) => localStorage.setItem('debrief.prefs.v1', JSON.stringify({ theme: t, scheme: s })), [theme, scheme]);
@@ -33,57 +32,105 @@ async function addOtherChart(page: Page, title: string, bucket: string): Promise
 }
 
 /** The level chart's drawn marks, or with `others` the two stacks of named series and Other (wide and thin bars). */
-async function metricsReport(page: Page, minMark: number, others = false, pairs = true): Promise<DrawnMarkReport> {
+async function metricsReport(page: Page, minMark: number, others = false): Promise<DrawnChartsReport> {
   await openView(page, 'metrics');
   await expect.poll(() => page.locator('debrief-chart-card').count()).toBeGreaterThanOrEqual(2);
   if (others) for (const [title, bucket] of [['ThreadId wide', '1h'], ['ThreadId thin', '30s']] as const) await addOtherChart(page, title, bucket);
   // Bar charts only (the default line charts have no bar tops to measure).
   const bars = others ? 'debrief-chart-card:has-text("ThreadId") pd-chart' : 'debrief-chart-card:has-text("by level") pd-chart';
   await waitChartsSettled(page, 'debrief-chart-card pd-chart');
-  return drawnChartProblems(page, bars, { minMark, pairs });
+  return drawnChartProblems(page, bars, { minMark });
 }
 
-for (const theme of THEMES) {
-  for (const scheme of ['light', 'dark'] as const) {
-    const minMark = theme === 'contrast' ? 4.5 : 3;
-    test(`${theme} ${scheme}: the level chart and Home's history draw their bar tops at full contrast, their segments apart`, async ({ page }) => {
-      await themed(page, theme, scheme);
-      await openApp(page);
-      const metrics = await metricsReport(page, minMark);
-      await page.locator('debrief-sidebar').getByRole('button', { name: 'Open files' }).click();
-      await expect(page.locator('debrief-home-view [data-testid=home-history] canvas').first()).toBeVisible();
-      await waitChartsSettled(page, 'debrief-home-view pd-chart');
-      // Home's marker lane sits under the plot (14 px and its gap): left out, so the plot's own baseline is read.
-      const home = await drawnChartProblems(page, 'debrief-home-view pd-chart', { minMark, insetBottom: 32 });
-      expect(metrics.bars, 'metrics bars measured').toBeGreaterThan(0);
-      expect(home.bars, 'Home history bars measured').toBeGreaterThan(0);
-      expect([...metrics.problems, ...home.problems]).toEqual([]);
-    });
-
-    test(`${theme} ${scheme}: the stacks of named series and Other keep their segments apart`, async ({ page }) => {
-      // Drawn at a device pixel ratio of 1, touching segments merged: palette series for a colour-vision deficiency (series 3 green on
-      // series 2 orange, 1.06:1 under deuteranopia), antialiased thin level segments under their tokens' steps. Every join now has a
-      // 1 px gap in the chart surface (stackSeparatorSeries, user decision 267); this goes red with the gap taken out.
-      await themed(page, theme, scheme);
-      await openApp(page);
-      const r = await metricsReport(page, minMark, true);
-      expect(r.bars).toBeGreaterThan(0);
-      expect(r.problems).toEqual([]);
-    });
-
-    test(`${theme} ${scheme}: the flame graph draws its frames apart`, async ({ page }) => {
-      await themed(page, theme, scheme);
-      await openProfiles(page);
-      await runCommand(page, 'Profiling: flame graph');
-      await expect(flame(page).locator('canvas')).toBeVisible();
-      await waitChartsSettled(page, 'debrief-flame-view');
-      const r = await drawnChartProblems(page, 'debrief-flame-view', { minMark });
-      expect(r.bars, 'flame frames measured').toBeGreaterThan(0);
-      expect(r.problems).toEqual([]);
-    });
-  }
+async function openHome(page: Page): Promise<void> {
+  await page.locator('debrief-sidebar').getByRole('button', { name: 'Open files' }).click();
+  await expect(page.locator('debrief-home-view [data-testid=home-history] canvas').first()).toBeVisible();
+  await waitChartsSettled(page, 'debrief-home-view pd-chart');
 }
 
-// No CSS positive control here: Debrief's charts take their colours from the theme's TypeScript token set, which a stylesheet
-// cannot override (a control that painted CSS variables drew nothing differently and passed on other findings). The check's
-// controls are its unit tests and the Pitcrew and Spotter specs; this file goes red with the separator gap taken out.
+async function openFlame(page: Page): Promise<void> {
+  await openProfiles(page);
+  await runCommand(page, 'Profiling: flame graph');
+  await expect(flame(page).locator('canvas')).toBeVisible();
+  await waitChartsSettled(page, 'debrief-flame-view');
+}
+
+for (const dpr of [1, 2]) {
+  test.describe(`device pixel ratio ${dpr}`, () => {
+    test.use({ deviceScaleFactor: dpr });
+
+    for (const theme of THEMES) {
+      for (const scheme of ['light', 'dark'] as const) {
+        const minMark = theme === 'contrast' ? 4.5 : 3;
+        test(`${theme} ${scheme}: the level chart and Home's history draw their bar tops at full contrast, every join its gap`, async ({ page }) => {
+          await themed(page, theme, scheme);
+          await openApp(page);
+          const metrics = await metricsReport(page, minMark);
+          await openHome(page);
+          const home = await drawnChartProblems(page, 'debrief-home-view pd-chart', { minMark });
+          expect(metrics.charts.length, `level charts: ${metrics.charts.join(' | ')}`).toBe(1);
+          expect(home.charts.length, `Home charts: ${home.charts.join(' | ')}; left out ${home.skipped.join(' | ')}`).toBe(1);
+          expect([...metrics.problems, ...home.problems]).toEqual([]);
+        });
+
+        test(`${theme} ${scheme}: the stacks of named series and Other draw every join's gap`, async ({ page }) => {
+          await themed(page, theme, scheme);
+          await openApp(page);
+          const r = await metricsReport(page, minMark, true);
+          expect(r.charts.length, `charts: ${r.charts.join(' | ')}`).toBe(2);
+          expect(r.problems).toEqual([]);
+        });
+
+        test(`${theme} ${scheme}: the flame graph draws its frames at full contrast`, async ({ page }) => {
+          await themed(page, theme, scheme);
+          await openFlame(page);
+          const r = await drawnChartProblems(page, 'debrief-flame-view', { minMark });
+          expect(r.charts, 'the flame graph states its layout').toEqual(['Flame graph']);
+          expect(r.problems).toEqual([]);
+        });
+      }
+    }
+
+    // The controls must stay red (rule NEW-drawn-check-uses-layout). The metrics and Home charts take their colours from the theme's
+    // compiled TypeScript token set, which nothing changes at run time, so their controls paint the live charts (repaintBars). The
+    // flame graph reads its palette from CSS custom properties, so its control goes through those.
+    for (const control of ['1.25:1 bars', '2:1 bars'] as const) {
+      test(`control: ${control} turns the level chart and Home's history red`, async ({ page }) => {
+        await themed(page, 'calm', 'light');
+        await openApp(page);
+        await metricsReport(page, 3);
+        const metrics = await controlProblems(page, 'debrief-chart-card:has-text("by level") pd-chart', control);
+        expect(metrics.problems.some((p) => /top edge is/.test(p)), metrics.problems.join('\n')).toBe(true);
+        await openHome(page);
+        const home = await controlProblems(page, 'debrief-home-view pd-chart', control);
+        expect(home.problems.some((p) => /top edge is/.test(p)), home.problems.join('\n')).toBe(true);
+      });
+    }
+
+    // The level chart's bars are too thin for a gap at this width (judged by colour), so the gap control takes the wide-bar stack.
+    test('control: the wide stack of named series and Other without its gap fails at its joins', async ({ page }) => {
+      await themed(page, 'calm', 'light');
+      await openApp(page);
+      await metricsReport(page, 3, true);
+      const r = await controlProblems(page, 'debrief-chart-card:has-text("ThreadId wide") pd-chart', 'no gap');
+      expect(r.problems.some((p) => /touch with no gap drawn/.test(p)), r.problems.join('\n')).toBe(true);
+    });
+
+    test('control: flame frames at 2:1 through the palette tokens fail their top edge', async ({ page }) => {
+      await themed(page, 'calm', 'light');
+      const grey = greyAt(2, [255, 255, 255]);
+      await page.addInitScript((c) => {
+        const style = () => {
+          const s = document.createElement('style');
+          s.textContent = `:root, :root * { --s1: ${c} !important; --s2: ${c} !important; --s3: ${c} !important; --s4: ${c} !important; --s-other: ${c} !important; }`;
+          document.head.appendChild(s);
+        };
+        if (document.head) style();
+        else document.addEventListener('DOMContentLoaded', style);
+      }, `rgb(${grey.join(', ')})`);
+      await openFlame(page);
+      const r = await drawnChartProblems(page, 'debrief-flame-view', { minMark: 3 });
+      expect(r.problems.filter((p) => /top edge is/.test(p)).length, r.problems.join('\n')).toBeGreaterThan(0);
+    });
+  });
+}
