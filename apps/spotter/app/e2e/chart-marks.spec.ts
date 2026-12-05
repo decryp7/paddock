@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
-import { chartGround, controlProblems, drawnChartProblems, greyAt, waitChartsSettled } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
+import { chartGround, controlCue, controlProblems, DRAWN_CONTROLS, drawnChartProblems, greyAt, waitChartsSettled } from '../../../../ui/projects/paddock-e2e/src/drawn-marks.ts';
 
 /**
  * What the Spotter charts DRAW (decisions 250, 252, 267 and 269), measured where ECharts laid each bar out (rule
@@ -58,10 +58,14 @@ for (const dpr of [1, 2]) {
       });
     }
 
-    test('control: the stacks without their gap fail at every join', async ({ page }) => {
-      await open(page, 'light');
-      const r = await controlProblems(page, 'pd-chart', 'no gap');
-      expect(r.problems.filter((p) => /touch with no gap drawn/.test(p)).length, r.problems.join('\n')).toBeGreaterThan(0);
-    });
+    // Every control through the live charts, light and dark (decision 277): each chart measured and red for the control's own cue.
+    for (const scheme of ['light', 'dark'] as const)
+      for (const control of DRAWN_CONTROLS)
+        test(`control (${scheme}): ${control} turns every chart red`, async ({ page }) => {
+          await open(page, scheme);
+          const r = await controlProblems(page, 'pd-chart', control);
+          expect(r.charts.length, `measured ${r.charts.join(' | ')}`).toBe(CHARTS.length);
+          for (const name of r.charts) expect(r.problems.some((p) => p.startsWith(name) && controlCue(control).test(p)), `${name}: ${r.problems.join('\n')}`).toBe(true);
+        });
   });
 }
