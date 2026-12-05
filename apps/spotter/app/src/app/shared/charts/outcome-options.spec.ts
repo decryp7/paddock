@@ -105,7 +105,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       const stacked = o.series.filter((s) => s.type === 'bar' && s.stack);
       expect(stacked.length).toBeGreaterThan(1);
       // Failed keeps its own danger edge (its hatch never breaks its silhouette); its neighbours' gaps keep it apart.
-      for (const s of stacked) expect(s.itemStyle).toMatchObject({ borderColor: s.name === 'Failed' ? colors.danger : colors.surface1, borderWidth: 1 });
+      for (const s of stacked) expect(s.itemStyle).toMatchObject(s.name === 'Failed' ? { borderColor: colors.danger, borderWidth: 2 } : { borderColor: colors.surface1, borderWidth: 1 });
       expect(o.series.some((s) => s.type === 'custom')).toBe(false);
     }
   });
