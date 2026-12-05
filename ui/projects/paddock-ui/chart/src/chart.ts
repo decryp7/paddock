@@ -17,7 +17,7 @@ import {
 import { createEchartsTheme, readPaddockTokens, registerPaddockTheme, type PaddockChartTokens } from '@decryp7/paddock-ui';
 import { PdStatusGlyph } from '@decryp7/paddock-ui/icons';
 import { chartOption, chartSummary, donutNarrowHeight, optionHasData, type PdChartSpec } from './options';
-import { plotArea, stackLayoutPatch, type StackLayoutChart } from './stack';
+import { crispStacks, plotArea, stackLayoutPatch, type StackLayoutChart } from './stack';
 
 /** Whether an option has a stacked bar series (pd-chart lays those out with options after the draw, stackLayoutPatch). */
 function hasStackedBars(option: Record<string, unknown>): boolean {
@@ -339,6 +339,12 @@ export class PdChart {
     const instance = lib.init(this.surface().nativeElement, theme);
     instance.on('click', (e) => this.chartClick.emit(e));
     instance.on('datazoom', () => this.chartZoom.emit());
+    // After each draw (a legend toggle and a zoom included), every stack's horizontal edges on whole device pixels (user decision 279).
+    // Shapes only, no setOption, so it runs inside the event; it settles in one pass.
+    instance.on('finished', () => {
+      const laid = instance as Partial<StackLayoutChart>;
+      if (typeof laid.getModel === 'function') crispStacks(laid as StackLayoutChart, window.devicePixelRatio || 1);
+    });
     this.instance = instance;
     // The instance on its drawing surface too, for tools outside Angular (a production build has no `ng` global): the drawn check reads
     // the bars' layout through it (`.pd-surface`'s `pdEcharts`).

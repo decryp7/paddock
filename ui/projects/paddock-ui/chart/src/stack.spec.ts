@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX, PATTERN_EDGE_PX, PD_BAR_RADIUS, plotArea, stackLayoutPatch, stackMinSegmentPx, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackTops, withStackGap, type StackLayoutChart } from './stack';
+import { crispStacks, BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX, PATTERN_EDGE_PX, PD_BAR_RADIUS, plotArea, stackLayoutPatch, stackMinSegmentPx, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackTops, withStackGap, type StackLayoutChart } from './stack';
 
 describe('stack corners', () => {
   it('finds the top segment of each stack, skipping empty series', () => {
@@ -123,6 +123,73 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       expect(s.barWidth).toBeUndefined();
       expect(s.data).toEqual([{ value: 1.2, pdItemStyle: {}, itemStyle: { borderWidth: 0 } }]);
     }
+  });
+
+  it('crispStacks puts every horizontal edge on a whole device pixel, flush between segments, once (user decision 279)', () => {
+    type Shape = { x: number; y: number; width: number; height: number };
+    const el = (sh: Shape, lineWidth: number) => {
+      const e = { shape: sh, style: { lineWidth, stroke: '#fff' }, setShape: (n: { y: number; height: number }) => void (e.shape = { ...e.shape, ...n }) };
+      return e;
+    };
+    // Two segments of one stack laid out upward (negative heights) on fractional rows; ECharts insets each by half its border.
+    const layouts = [
+      { x: 10, y: 100.3, width: 8, height: -20.4 },
+      { x: 10, y: 79.9, width: 8, height: -10.2 },
+    ];
+    const els = layouts.map((l) => el({ x: l.x + 0.5, y: l.y - 0.5, width: l.width - 1, height: l.height + 1 }, 1));
+    const chart = (dpr: number): [StackLayoutChart, number] => [
+      {
+        getModel: () => ({
+          eachSeries: (cb) =>
+            layouts.forEach((l, i) =>
+              cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : undefined), getData: () => ({ count: () => 1, getItemLayout: () => l, getItemGraphicEl: () => els[i] }) }, i),
+            ),
+        }),
+      },
+      dpr,
+    ];
+    expect(crispStacks(...chart(1))).toBe(2);
+    // Bottom 100, shared boundary 80, top 70: shapes 0.5 px inside them; x and width untouched.
+    expect(els.map((e) => e.shape)).toEqual([
+      { x: 10.5, y: 80.5, width: 7, height: 19 },
+      { x: 10.5, y: 70.5, width: 7, height: 9 },
+    ]);
+    expect(crispStacks(...chart(1)), 'settled').toBe(0);
+    // At a device pixel ratio of 2 the edges land on half CSS pixels: 100.5, 80, 69.5.
+    crispStacks(...chart(2));
+    expect(els.map((e) => [e.shape.y, e.shape.y + e.shape.height])).toEqual([
+      [80.5, 100],
+      [70, 79.5],
+    ]);
+  });
+
+  it('crispStacks relies on ECharts\' BarView: shape = layout less min(border, width, height) / 2, moved by setShape (fails on an upgrade that changes it)', async () => {
+    const [core, charts, components, renderers] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
+    core.use([charts.BarChart, components.GridComponent, renderers.SVGRenderer]);
+    const chart = core.init(null, undefined, { renderer: 'svg', ssr: true, width: 300, height: 200 });
+    chart.setOption({ animation: false, xAxis: { type: 'category', data: ['a', 'b'] }, yAxis: { type: 'value', max: 113 }, series: [
+      { type: 'bar', stack: 's', barWidth: 1.5, data: [41.7, 3], itemStyle: { borderColor: '#fff', borderWidth: 2 } },
+      { type: 'bar', stack: 's', barWidth: 1.5, data: [13.9, 7], itemStyle: { borderColor: '#fff', borderWidth: 2 } },
+    ] });
+    const laid = chart as unknown as StackLayoutChart;
+    laid.getModel()!.eachSeries((s) => {
+      const data = s.getData();
+      for (let k = 0; k < data.count(); k += 1) {
+        const l = data.getItemLayout(k)!;
+        const sh = data.getItemGraphicEl!(k)!.shape!;
+        const inset = Math.min(2, Math.abs(l.width!), Math.abs(l.height!)) / 2;
+        expect([sh.x, sh.width, Math.min(sh.y, sh.y + sh.height), Math.abs(sh.height)].map((v) => +v.toFixed(6))).toEqual(
+          [l.x! + inset, Math.abs(l.width!) - 2 * inset, Math.min(l.y!, l.y! + l.height!) + inset, Math.abs(l.height!) - 2 * inset].map((v) => +v.toFixed(6)),
+        );
+      }
+    });
+    expect(crispStacks(laid, 1)).toBeGreaterThan(0);
+    // The moved shapes are what ECharts draws: each bar's outer top (its path's y less the clamped inset, 0.75 px for a 1.5 px bar
+    // with a 2 px border) on a whole pixel, within the SVG's rounding.
+    const ys = [...chart.renderToSVGString().matchAll(/<path d="M[\d.]+ ([\d.]+)l[\d.]+ 0l0 (-?[\d.]+)/g)].map((m) => Number(m[1]));
+    chart.dispose();
+    expect(ys.length).toBe(4);
+    for (const y of ys) expect(Math.abs(y - 0.75 - Math.round(y - 0.75)), String(y)).toBeLessThanOrEqual(0.06);
   });
 
   it('plotArea is the grid ECharts laid out, or null before', () => {
