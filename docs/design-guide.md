@@ -269,7 +269,13 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   snapping, no post-draw pass): a whole-pixel `barWidth` from the slot ECharts laid the bars in (the grid's plot, never the host's
   width), at least 1 px under the slot so two categories never touch; the border only where that width keeps 3 device pixels of fill
   inside it (`STACK_GAP_MIN_FILL_DEVICE_PX`), those thin bars keeping their segments apart by colour, measured in every vision. A bar
-  centred on a fractional x keeps soft edges at a device pixel ratio of 2 (accepted, decision 278). **True heights** (rule
+  centred on a fractional x keeps soft edges at a device pixel ratio of 2 (accepted, decision 278). **Vertical crisping** (user
+  decision 279, which partly reverses 278): after each draw pd-chart puts every horizontal edge of every stack segment on a whole
+  device pixel (`crispStacks`, as Highcharts' `crisp`), moving it at most half a device pixel. With options alone two segments that
+  each draw their own edge (Failed on Cancelled, Debrief's Debug on Information) touched, since ECharts gives a segment one border,
+  and a 1 px gap or edge laid out between two rows blended into both at half its colour (Debrief's quiet edges read 2.6 to 2.8:1).
+  Widths stay ECharts options; a spec against the real library pins the two facts the pass relies on (the drawn rectangle is the
+  layout less `min(border, |width|, |height|) / 2`, and `setShape` draws it), so an ECharts upgrade that changes them goes red. **True heights** (rule
   NEW-stack-top-true, user decision 276): ECharts draws every segment at its true height, so a stack's top is never more than 1 device
   pixel from its value; a segment below the minimum (3 device pixels of fill inside its border at its top and bottom) is drawn without
   that gap border (a series' own edge kept, no wider than half the segment), and read from the tooltip, as Grafana and Kibana draw small values. A series that draws its own edge
