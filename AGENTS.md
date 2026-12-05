@@ -39,6 +39,14 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `add` also prints a WARNING (never a refusal) naming another locked worktree, its owner and the shared files when it changes files the new base
   carries or its branch has the same topic (`tools/paddock-dev/src/worktree/overlap.rs`).
   Never work in the main checkout; never `git stash`.
+- **A worktree is made ready from one register (user decision 263, 2026-12-04; ADR NEW-worktree-ready).** [docs/prerequisites.toml](docs/prerequisites.toml)
+  declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, `ui/dist`, libduckdb, the Debrief test binaries, cargo-about): what each
+  provides, how to tell it is there, its setup command and its lock and owner. `./dev worktree add` makes the eager ones (`node-modules`, `sccache-config`),
+  `./dev merge sync-member` makes those and what the generators its change makes due `need` before its rows, and
+  `./dev worktree ready [--needs <id>,...]` makes any of them by hand, once each under one lock of the worktree. A generator's `needs` names the
+  ids; its NOT MEASURED line says `./dev worktree ready --needs <ids>`. **A check never prepares anything (ER-45):** no install, download or build runs
+  inside `gen check` or a push row. npm and `ui/dist` go through `./dev deps install` and `./dev deps ui`, never a bare `npm ci`; a machine tool
+  (cargo-about) is checked and named, never installed. A new prerequisite is one entry there, not a `setup` string in a check.
 - **A landed train drops its worktrees (user decision 235, 2026-12-03).** 267 of 280 worktrees were locked and never dropped, and
   their build folders filled the disk (72%, about 520 GiB dropped by hand). The last step of landing a train is
   `./dev worktree clean --landed <train> --member <branch>...` (land-train step 14), run by the integrator **from outside the train's
@@ -61,7 +69,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   **never as `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR`**: sccache 0.19 puts every `CARGO_*` variable into its cache key, so
   the variable gives 0% hits across worktrees and the configuration gives about 82% (ADR 0014 §1; docs/benchmarks.md). The
   tools do this themselves (push gates, `./dev gen check`, `./dev`'s own build). Your own cargo calls need nothing in a fresh shell: `./dev sccache env`
-  (run once on a machine, and after a worktree is added) installs the pinned sccache, starts the one local server and writes
+  (made by `./dev worktree add` itself, as the `sccache-config` prerequisite of [docs/prerequisites.toml](docs/prerequisites.toml); run it by hand only on a machine without a worktree) installs the pinned sccache, starts the one local server and writes
   `<worktree root>/.cargo/config.toml` with `build.rustc-wrapper`, so every cargo below the worktree root compiles through it; the
   wrapper starts the server again if it is down and runs plain rustc when it cannot, and an explicit `RUSTC_WRAPPER` wins
   ([docs/dev-setup.md](docs/dev-setup.md#local-sccache)). `eval "$(./dev sccache env)"` still sets the variables for one shell. Worktrees and build folders go in

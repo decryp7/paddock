@@ -16,9 +16,12 @@
 //!    and packages, dated just before the build started, and the build is skipped only while both binaries exist, the stamp says the same
 //!    and no file of the app, `crates/`, the lock or the toolchain pin is newer than the stamp (the same mtime test cargo makes; a file it
 //!    cannot read, or no stamp, builds). Anything else goes to cargo.
-//! 3. `apps/debrief/.cargo/dev-test.toml` (git-ignored, included by the committed `.cargo/config.toml`): `build.target-dir`,
+//! 3. `apps/debrief/.cargo/dev-test.toml` (git-ignored, included by the committed `.cargo/config.toml`; the one writer of Debrief's
+//!    machine-local cargo settings since user decision 263, which retired `cargo xtask libduckdb` and its `libduckdb.toml`): `build.target-dir`,
 //!    `DUCKDB_LIB_DIR`, `DUCKDB_INCLUDE_DIR` and `DEBRIEF_PLUGINS`, so a plain `cargo nextest run` in `apps/debrief` finds all of it, in any
 //!    shell. It is written only when its text changes. `--print` prints the same as `KEY=value` lines and writes nothing.
+//!
+//! `--lib-only` is step 1 and the config without `DEBRIEF_PLUGINS`: the `libduckdb` entry of docs/prerequisites.toml.
 //!
 //! Everything is written below the worktree or its recorded build folder; HOME and the primary checkout are never touched (ER-45), and no
 //! machine path is in this code (ER-62): the folders come from the worktree and the build-folder tool.
@@ -55,6 +58,10 @@ pub struct TestSetupArgs {
     /// Print the environment the tests need as `KEY=value` lines and write no config file (the libduckdb fetch and the build still run).
     #[arg(long)]
     pub print: bool,
+    /// Only the pinned libduckdb and the config that points cargo at it (no build): the `libduckdb` prerequisite of
+    /// docs/prerequisites.toml, which `ts-debrief-wire` needs to link.
+    #[arg(long, conflicts_with = "print")]
+    pub lib_only: bool,
 }
 
 /// The two things the setup starts. Behind a trait so the tests run the whole flow with invented data and no network.
@@ -218,9 +225,13 @@ fn toml_string(s: &str) -> String {
     out
 }
 
-/// The whole of `.cargo/dev-test.toml`. The command owns the file and rewrites it only when this text changes.
-pub fn render_config(target: &Path, lib: &Path, plugins: &Path) -> String {
+/// The whole of `.cargo/dev-test.toml`: the one writer of Debrief's machine-local cargo settings (user decision 263, 2026-12-04: it
+/// replaced `.cargo/libduckdb.toml`, which `cargo xtask libduckdb` wrote). `plugins` is `None` until the plugins binary is built (the
+/// `libduckdb` prerequisite's `--lib-only` run), so the library settings and `DEBRIEF_PLUGINS` come from one function. The command owns the
+/// file and rewrites it only when this text changes.
+pub fn render_config(target: &Path, lib: &Path, plugins: Option<&Path>) -> String {
     let slashes = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let plugins_line = plugins.map_or(String::new(), |p| format!("DEBRIEF_PLUGINS = {}\n", toml_string(&slashes(p))));
     format!(
         "# Written by `./dev debrief test-setup`; run it again to update, delete the file to stop using it. Machine-local: git-ignored,\n\
          # included last by .cargo/config.toml, so its build folder is the one the setup built into. A DUCKDB_LIB_DIR or DEBRIEF_PLUGINS\n\
@@ -231,26 +242,24 @@ pub fn render_config(target: &Path, lib: &Path, plugins: &Path) -> String {
          [env]\n\
          DUCKDB_LIB_DIR = {}\n\
          DUCKDB_INCLUDE_DIR = {}\n\
-         DEBRIEF_PLUGINS = {}\n",
+         {plugins_line}",
         toml_string(&slashes(target)),
         toml_string(&slashes(lib)),
         toml_string(&slashes(lib)),
-        toml_string(&slashes(plugins)),
     )
 }
 
-/// Runs the setup in `places` with `steps`.
-pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Outcome, CliError> {
+/// Step 1: libduckdb. A verified copy of the pinned version under the build folder, or the pin script's fetch (its SHA-256 check).
+/// Returns the pinned version, the folder and whether it was already there.
+pub fn libduckdb(places: &Places, steps: &dyn Steps) -> Result<(String, PathBuf, bool), CliError> {
     let script_path = places.script();
     let script = std::fs::read_to_string(&script_path).map_err(|e| {
         CliError::failure(format!("Cannot read {}: {e}.", script_path.display()))
             .with_hint("Run it inside a full worktree (`./dev worktree add`).")
     })?;
     let version = pinned_version(&script).map_err(CliError::failure)?;
-
-    // 1. libduckdb: a verified copy of the pinned version, or the pin script's fetch (its SHA-256 check).
-    let (lib_dir, lib_present) = match present_lib(&places.cache(), &version) {
-        Some(dir) => (dir, true),
+    match present_lib(&places.cache(), &version) {
+        Some(dir) => Ok((version, dir, true)),
         None => {
             let out = steps.fetch(&script_path, &places.cache()).map_err(|why| {
                 CliError::failure(format!("Could not get libduckdb {version}: {why}."))
@@ -271,9 +280,38 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
                 ))
                 .with_hint("Delete that folder and run it again."));
             }
-            (dir, false)
+            Ok((version, dir, false))
         }
-    };
+    }
+}
+
+/// Writes `.cargo/dev-test.toml` when its text changed; `true` when it was written.
+fn write_config(places: &Places, lib: &Path, plugins: Option<&Path>) -> Result<bool, CliError> {
+    let text = render_config(&places.target, lib, plugins);
+    let file = places.config();
+    if std::fs::read_to_string(&file).ok().as_deref() == Some(text.as_str()) {
+        return Ok(false);
+    }
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| CliError::failure(format!("Cannot make {}: {e}.", parent.display())))?;
+    }
+    std::fs::write(&file, text).map_err(|e| CliError::failure(format!("Cannot write {}: {e}.", file.display())))?;
+    Ok(true)
+}
+
+/// `--lib-only`: step 1 and the config without `DEBRIEF_PLUGINS`; nothing is built. This is the `libduckdb` prerequisite
+/// (docs/prerequisites.toml): what `ts-debrief-wire` needs to link. Returns the version, the folder, whether it was present and whether
+/// the config was written.
+pub fn lib_only(places: &Places, steps: &dyn Steps) -> Result<(String, PathBuf, bool, bool), CliError> {
+    let (version, lib_dir, present) = libduckdb(places, steps)?;
+    let written = write_config(places, &lib_dir, None)?;
+    Ok((version, lib_dir, present, written))
+}
+
+/// Runs the setup in `places` with `steps`.
+pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Outcome, CliError> {
+    // 1. libduckdb: a verified copy of the pinned version, or the pin script's fetch (its SHA-256 check).
+    let (version, lib_dir, lib_present) = libduckdb(places, steps)?;
 
     // 2. The store worker and the plugins, into the recorded build folder: cargo's own up-to-date check decides what is rebuilt; a build
     // that cannot have anything to do is not queued for the heavy slot (see the module comment).
@@ -324,18 +362,11 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
         ("DUCKDB_INCLUDE_DIR".to_owned(), slashes(&lib_dir)),
         ("DEBRIEF_PLUGINS".to_owned(), slashes(&plugins)),
     ];
-    let mut config_written = false;
-    if !print_only {
-        let text = render_config(&places.target, &lib_dir, &plugins);
-        let file = places.config();
-        if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
-            if let Some(parent) = file.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| CliError::failure(format!("Cannot make {}: {e}.", parent.display())))?;
-            }
-            std::fs::write(&file, text).map_err(|e| CliError::failure(format!("Cannot write {}: {e}.", file.display())))?;
-            config_written = true;
-        }
-    }
+    let config_written = if print_only {
+        false
+    } else {
+        write_config(places, &lib_dir, Some(&plugins))?
+    };
     Ok(Outcome {
         version,
         lib_dir,
@@ -422,6 +453,20 @@ pub fn command(a: &TestSetupArgs) -> Result<Report, CliError> {
     };
     let started = std::time::Instant::now();
     let steps = Real { root: worktree, env };
+    if a.lib_only {
+        let (version, lib_dir, present, written) = lib_only(&places, &steps)?;
+        let secs = started.elapsed().as_secs_f64();
+        return Ok(Report::new(
+            json!({"version": version, "libduckdb": lib_dir.display().to_string(), "libduckdb_present": present, "config_written": written, "seconds": secs}),
+            format!(
+                "debrief test-setup --lib-only: libduckdb {version} {} ({}); {} {} ({secs:.1} s)",
+                if present { "present" } else { "fetched" },
+                lib_dir.display(),
+                places.config().display(),
+                if written { "written" } else { "unchanged" },
+            ),
+        ));
+    }
     let o = setup(&places, &steps, a.print)?;
     let secs = started.elapsed().as_secs_f64();
     let mut text = String::new();
