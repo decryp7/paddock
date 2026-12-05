@@ -137,12 +137,13 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       { x: 10, y: 79.9, width: 8, height: -10.2 },
     ];
     const els = layouts.map((l) => el({ x: l.x + 0.5, y: l.y - 0.5, width: l.width - 1, height: l.height + 1 }, 1));
+    let gapped = true;
     const chart = (dpr: number): [StackLayoutChart, number] => [
       {
         getModel: () => ({
           eachSeries: (cb) =>
             layouts.forEach((l, i) =>
-              cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : undefined), getData: () => ({ count: () => 1, getItemLayout: () => l, getItemGraphicEl: () => els[i] }) }, i),
+              cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : p === 'pdStackGap' ? gapped : undefined), getData: () => ({ count: () => 1, getItemLayout: () => l, getItemGraphicEl: () => els[i] }) }, i),
             ),
         }),
       },
@@ -161,6 +162,13 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       [80.5, 100],
       [70, 79.5],
     ]);
+    // Two segments that each draw their own edge (no surface gap between them): the upper one ends 1 px above the boundary.
+    gapped = false;
+    crispStacks(...chart(1));
+    expect(els.map((e) => [e.shape.y, e.shape.y + e.shape.height])).toEqual([
+      [80.5, 99.5],
+      [70.5, 78.5],
+    ]);
   });
 
   it('crispStacks relies on ECharts\' BarView: shape = layout less min(border, width, height) / 2, moved by setShape (fails on an upgrade that changes it)', async () => {
@@ -168,8 +176,8 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     core.use([charts.BarChart, components.GridComponent, renderers.SVGRenderer]);
     const chart = core.init(null, undefined, { renderer: 'svg', ssr: true, width: 300, height: 200 });
     chart.setOption({ animation: false, xAxis: { type: 'category', data: ['a', 'b'] }, yAxis: { type: 'value', max: 113 }, series: [
-      { type: 'bar', stack: 's', barWidth: 1.5, data: [41.7, 3], itemStyle: { borderColor: '#fff', borderWidth: 2 } },
-      { type: 'bar', stack: 's', barWidth: 1.5, data: [13.9, 7], itemStyle: { borderColor: '#fff', borderWidth: 2 } },
+      { type: 'bar', stack: 's', pdStackGap: true, barWidth: 1.5, data: [41.7, 3], itemStyle: { borderColor: '#fff', borderWidth: 2 } },
+      { type: 'bar', stack: 's', pdStackGap: true, barWidth: 1.5, data: [13.9, 7], itemStyle: { borderColor: '#fff', borderWidth: 2 } },
     ] });
     const laid = chart as unknown as StackLayoutChart;
     laid.getModel()!.eachSeries((s) => {
@@ -184,12 +192,16 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       }
     });
     expect(crispStacks(laid, 1)).toBeGreaterThan(0);
-    // The moved shapes are what ECharts draws: each bar's outer top (its path's y less the clamped inset, 0.75 px for a 1.5 px bar
-    // with a 2 px border) on a whole pixel, within the SVG's rounding.
+    // The moved shapes are what ECharts draws: every element's new top is a bar path's y in the SVG (within its rounding).
+    const tops: number[] = [];
+    laid.getModel()!.eachSeries((s) => {
+      const data = s.getData();
+      for (let k = 0; k < data.count(); k += 1) tops.push(data.getItemGraphicEl!(k)!.shape!.y);
+    });
     const ys = [...chart.renderToSVGString().matchAll(/<path d="M[\d.]+ ([\d.]+)l[\d.]+ 0l0 (-?[\d.]+)/g)].map((m) => Number(m[1]));
     chart.dispose();
     expect(ys.length).toBe(4);
-    for (const y of ys) expect(Math.abs(y - 0.75 - Math.round(y - 0.75)), String(y)).toBeLessThanOrEqual(0.06);
+    for (const t of tops) expect(ys.some((y) => Math.abs(y - t) <= 0.06), `${t} in ${ys.join(' ')}`).toBe(true);
   });
 
   it('plotArea is the grid ECharts laid out, or null before', () => {
