@@ -80,6 +80,14 @@ describe('issues model', () => {
     expect(long.xAxis.axisLabel.interval).toBe(1);
   });
 
+  it('draws a labelled dashed reference line at 90, the score under which a day is marked (user decision 269)', () => {
+    const o = scoreOption([{ day: NOW, score: 80, issues: 2 }], DARK) as { series: { markLine?: { silent: boolean; symbol: string; data: { yAxis: number }[]; lineStyle: { type: string; width: number; color: string }; label: { formatter: string; position: string } } }[] };
+    const line = o.series[0]!.markLine!;
+    expect(line.data).toEqual([{ yAxis: 90 }]);
+    expect(line.lineStyle).toEqual({ type: 'dashed', width: 1, color: DARK.text3 });
+    expect([line.label.formatter, line.label.position, line.silent, line.symbol]).toEqual(['90', 'end', true, 'none']);
+  });
+
   it('explains unusual programs with reasons, never verdicts', () => {
     expect(whyText({ level: 'unusual', reasons: ['runs from a temporary folder', 'was not seen on this computer before'] })).toBe('Unusual because it runs from a temporary folder');
     expect(whyText({ level: 'new', reasons: ['was not seen on this computer before'] })).toBe('New on this computer');

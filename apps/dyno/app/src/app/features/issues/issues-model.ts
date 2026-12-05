@@ -102,7 +102,8 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
   const last = daily.length - 1;
   return {
     animation: false,
-    grid: { left: 36, right: 8, top: 8, bottom: 22, containLabel: true },
+    // Right 28: room for the reference line's label at its end (a label inside the plot was cut off above it, at the top).
+    grid: { left: 36, right: 28, top: 8, bottom: 22, containLabel: true },
     tooltip: {
       trigger: 'axis',
       confine: true,
@@ -140,6 +141,15 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
           value: d.score,
           itemStyle: { color: i === last ? t.accent : d.score < 90 ? t.warn : t.chartNeutral, borderRadius: [2, 2, 0, 0] },
         })),
+        // The line a day is judged against (design guide, section 7, reference lines): days under it are marked in the warning colour.
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          animation: false,
+          data: [{ yAxis: 90 }],
+          lineStyle: { type: 'dashed', width: 1, color: t.text3 },
+          label: { formatter: '90', position: 'end', distance: 4, color: t.text3, fontFamily: font, fontSize: 11 },
+        },
       },
     ],
   };
