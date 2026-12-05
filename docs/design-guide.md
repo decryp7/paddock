@@ -272,7 +272,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   centred on a fractional x keeps soft edges at a device pixel ratio of 2 (accepted, decision 278). **True heights** (rule
   NEW-stack-top-true, user decision 276): ECharts draws every segment at its true height, so a stack's top is never more than 1 device
   pixel from its value; a segment below the minimum (3 device pixels of fill inside its border at its top and bottom) is drawn without
-  that border, its corners square, and read from the tooltip, as Grafana and Kibana draw small values. A series that draws its own edge
+  that gap border (a series' own edge kept, no wider than half the segment), and read from the tooltip, as Grafana and Kibana draw small values. A series that draws its own edge
   (Failed, Cancelled, Unknown) keeps it; ECharts draws a bar's border inside the bar, so two plain segments are 2 px apart (1 px of
   each), a plain and an edged one 1 px.
 - **Patterns have edges** (rule NEW-pattern-has-edge): a mark with a decal is edged in its own colour, 2 px (`withPatternEdge`,
