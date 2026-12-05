@@ -273,7 +273,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   and never shrinks to a colour fleck. A value under one device pixel is counted and listed apart by the drawn check (`slivers`),
   never failed; drawn at the minimum it is judged as well. A series that draws its own edge (Failed, Unknown) keeps it. ECharts draws a bar's
   border inside the bar, so two plain segments are 2 px apart (1 px of each) and a plain segment next to an edged one 1 px.
-- **Patterns have edges** (rule NEW-pattern-has-edge): a mark with a decal is edged in its own colour, 1 px (`withPatternEdge`,
+- **Patterns have edges** (rule NEW-pattern-has-edge): a mark with a decal is edged in its own colour, 2 px (`withPatternEdge`,
   applied by `outcomeItemStyle` and `withStackGap`); a pattern in the surface colour would otherwise break its outline.
 - **Time buckets** (user decision 272): a time bar chart chooses its buckets so every bar is at least 4 px wide at its actual width
   (`maxBucketsForWidth`, `MIN_BAR_PX`; laid out 5 px wide, since whole pixels can take 1 px off), as Kibana's auto interval does; a fixed bucket a user chose widens to the next multiple that
