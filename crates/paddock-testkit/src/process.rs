@@ -233,7 +233,7 @@ impl TestCommand {
         let links = if curated.shared {
             curated.links.clone()
         } else {
-            link_folder(machine, &private.path().join("toolchain"))
+            link_folder(&curated.toolchain, &private.path().join("toolchain"))
                 .ok()
                 .flatten()
         };
@@ -779,6 +779,9 @@ struct Curated {
     tail: Vec<PathBuf>,
     /// Git for Windows' install folder, when one was found.
     git_root: Option<PathBuf>,
+    /// The toolchain found for these values, for a command that links into its own folder ([`TestCommand::on`] without a shared
+    /// link folder).
+    toolchain: Toolchain,
 }
 
 /// The [`Curated`] parts for `machine`, worked out on first use; a cached link folder that is gone or no longer valid (another
@@ -802,9 +805,10 @@ fn curated(machine: &Ambient) -> Curated {
     {
         return c.clone();
     }
+    let toolchain = Toolchain::of(machine);
     let (links, shared) = match machine.link_root.as_deref() {
         None => (None, false),
-        Some(root) => match link_folder(machine, root) {
+        Some(root) => match link_folder(&toolchain, root) {
             Ok(links) => (links, true),
             Err(e) => {
                 log_once(&format!(
@@ -818,10 +822,11 @@ fn curated(machine: &Ambient) -> Curated {
     let git_root = git_root_of(machine);
     let made = Curated {
         tail: tail_dirs(machine, links.as_deref(), git_root.as_deref()),
-        toolchain_dirs: toolchain_dirs(machine),
+        toolchain_dirs: toolchain.dirs.clone(),
         links,
         shared,
         git_root,
+        toolchain,
     };
     seen.insert(key, made.clone());
     made
@@ -865,15 +870,36 @@ fn folder_is_valid(dir: &Path) -> bool {
         })
 }
 
+/// The [`TOOLCHAIN`] programs a machine has and, on Windows, the folders of them that go on the `PATH` as they are: found once per
+/// set of machine values ([`Curated`]) and handed to [`link_folder`], which used to find them again (twice) itself.
+#[derive(Clone, Debug, Default)]
+struct Toolchain {
+    /// Each program found, with the name its link gets ([`toolchain_sources`]).
+    sources: Vec<(PathBuf, String)>,
+    /// [`toolchain_dirs`] of them.
+    dirs: Vec<PathBuf>,
+}
+
+impl Toolchain {
+    fn of(machine: &Ambient) -> Toolchain {
+        let sources = toolchain_sources(machine);
+        let dirs = toolchain_dirs(&sources);
+        Toolchain { sources, dirs }
+    }
+}
+
 /// The [`TOOLCHAIN`] programs `machine` has, each with the name its link gets (`cargo`: [`Ambient::cargo`], the cargo that runs
-/// the tests).
+/// the tests), found with one pass over the `PATH` ([`resolve_all`]).
 fn toolchain_sources(machine: &Ambient) -> Vec<(PathBuf, String)> {
+    let names: Vec<&OsStr> = TOOLCHAIN.iter().map(OsStr::new).collect();
+    let found = resolve_all(&names, machine.path.as_deref(), machine.var("PATHEXT"));
     TOOLCHAIN
         .iter()
-        .map(|name| {
+        .zip(found)
+        .map(|(name, resolved)| {
             let source = match &machine.cargo {
                 Some(c) if *name == "cargo" => c.clone(),
-                _ => PathBuf::from(resolve_on(OsStr::new(name), machine)),
+                _ => PathBuf::from(resolved),
             };
             (source, format!("{name}{}", std::env::consts::EXE_SUFFIX))
         })
@@ -886,12 +912,12 @@ fn toolchain_sources(machine: &Ambient) -> Vec<(PathBuf, String)> {
 /// 0xC0000135, STATUS_DLL_NOT_FOUND, on the test VM, whose toolchain has no rustup). Such a folder holds only the toolchain's
 /// programs, never a `cargo install`ed tool, so it goes on the `PATH` as it is. Empty elsewhere (a symbolic link starts the program
 /// from its own folder) and for rustup's proxies, which need no DLL.
-fn toolchain_dirs(machine: &Ambient) -> Vec<PathBuf> {
+fn toolchain_dirs(sources: &[(PathBuf, String)]) -> Vec<PathBuf> {
     if !cfg!(windows) {
         return Vec::new();
     }
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for (source, _) in toolchain_sources(machine) {
+    for (source, _) in sources {
         let Some(dir) = source.parent() else { continue };
         let holds_driver = std::fs::read_dir(dir).is_ok_and(|entries| {
             entries.flatten().any(|e| {
@@ -911,14 +937,16 @@ fn toolchain_dirs(machine: &Ambient) -> Vec<PathBuf> {
 /// of this process, then renamed into place) and reused by every later command and test process that use the same `root`.
 /// Symbolic links on Unix; on Windows hard links, else a copy, logged with its error. `Ok(None)` when the machine has none of
 /// the programs; `Err` when `root`, a link or the record cannot be written (the caller links into the command's own folder).
-fn link_folder(machine: &Ambient, root: &Path) -> std::io::Result<Option<PathBuf>> {
+fn link_folder(toolchain: &Toolchain, root: &Path) -> std::io::Result<Option<PathBuf>> {
     use std::hash::{Hash, Hasher};
     // Each link is named for its program plus the platform's suffix (`rustc.exe`), never after the spelling that found it
     // (`rustc.EXE` through `PATHEXT`; ci.yml run 8154), so `linked_program` finds it by the same name on every file system.
-    let in_place = toolchain_dirs(machine);
-    let (sources, names): (Vec<PathBuf>, Vec<String>) = toolchain_sources(machine)
-        .into_iter()
+    let in_place = &toolchain.dirs;
+    let (sources, names): (Vec<PathBuf>, Vec<String>) = toolchain
+        .sources
+        .iter()
         .filter(|(p, _)| p.parent().is_none_or(|d| !in_place.iter().any(|t| t == d)))
+        .cloned()
         .unzip();
     if sources.is_empty() {
         return Ok(None);
@@ -1205,8 +1233,10 @@ fn tail_dirs(machine: &Ambient, links: Option<&Path>, git_root: Option<&Path>) -
     let mut dirs: Vec<PathBuf> = Vec::new();
     let system = system_dirs(machine);
     let system_keys: Vec<String> = system.iter().map(|d| path_key(d)).collect();
-    for tool in NAMED_TOOLS {
-        let found = PathBuf::from(resolve_on(OsStr::new(tool), machine));
+    let names: Vec<&OsStr> = NAMED_TOOLS.iter().map(OsStr::new).collect();
+    let found_all = resolve_all(&names, machine.path.as_deref(), machine.var("PATHEXT"));
+    for (tool, found) in NAMED_TOOLS.iter().zip(found_all) {
+        let found = PathBuf::from(found);
         // `resolve` returns the bare name when the tool is not on the PATH: no folder then.
         if !found.is_absolute() {
             continue;
@@ -1259,6 +1289,19 @@ fn join_paths(dirs: &[PathBuf]) -> OsString {
         .unwrap_or_else(|e| panic!("TestCommand: a PATH folder holds the separator: {e}"))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread looked at a `PATH` folder to find a program (a listing of the folder or a look at one file in
+    /// it): the budget test of [`curated`] reads it (ER-20, rule 85).
+    static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one look at a `PATH` folder ([`LOOKS`]); nothing outside the tests.
+fn count_look() {
+    #[cfg(test)]
+    LOOKS.with(|c| c.set(c.get() + 1));
+}
+
 /// [`resolve`] on `machine`'s `PATH` and `PATHEXT`.
 pub(crate) fn resolve_on(program: &OsStr, machine: &Ambient) -> OsString {
     resolve(program, machine.path.as_deref(), machine.var("PATHEXT"))
@@ -1267,10 +1310,20 @@ pub(crate) fn resolve_on(program: &OsStr, machine: &Ambient) -> OsString {
 /// `program` as a full path when it is a bare name found in `path` (on Windows also with each `pathext` suffix); anything with
 /// a separator, or not found, as given.
 pub(crate) fn resolve(program: &OsStr, path: Option<&OsStr>, pathext: Option<&OsStr>) -> OsString {
-    let p = Path::new(program);
-    if p.components().count() != 1 || p.is_absolute() {
-        return program.to_os_string();
-    }
+    resolve_all(&[program], path, pathext)
+        .pop()
+        .unwrap_or_else(|| program.to_os_string())
+}
+
+/// [`resolve`] for many programs at once, each answer the same as [`resolve`]'s (the first `PATH` folder that has the name, the
+/// bare name before the `pathext` suffixes in their order), with one listing of each `PATH` folder for all of them instead of a
+/// file look per name, folder and suffix (ER-20). A found name is confirmed with one look at the file (a folder of that name is not a
+/// program). A folder that cannot be listed is looked at file by file, as [`resolve`] did.
+pub(crate) fn resolve_all(
+    programs: &[&OsStr],
+    path: Option<&OsStr>,
+    pathext: Option<&OsStr>,
+) -> Vec<OsString> {
     let exts: Vec<String> = if cfg!(windows) {
         let pathext = pathext.map_or_else(
             || ".COM;.EXE;.BAT;.CMD".to_string(),
@@ -1287,22 +1340,173 @@ pub(crate) fn resolve(program: &OsStr, path: Option<&OsStr>, pathext: Option<&Os
     } else {
         vec![String::new()]
     };
+    // The listing only narrows the looks, and without case: Windows and macOS find a file whatever its case, and the one look at the
+    // file decides, so a case-sensitive file system still answers exactly.
+    let key = |n: &OsStr| n.to_string_lossy().to_lowercase();
+    let mut out: Vec<Option<OsString>> = programs
+        .iter()
+        .map(|p| {
+            let bare = Path::new(p);
+            (bare.components().count() != 1 || bare.is_absolute()).then(|| p.to_os_string())
+        })
+        .collect();
+    // per-item: one listing per PATH folder, for all the programs together
     for dir in path.map(std::env::split_paths).into_iter().flatten() {
-        for ext in &exts {
-            let mut name = program.to_os_string();
-            name.push(ext);
-            let candidate = dir.join(&name);
-            if candidate.is_file() {
-                return candidate.into_os_string();
+        if out.iter().all(Option::is_some) {
+            break;
+        }
+        count_look();
+        let listed: Option<std::collections::HashSet<String>> = std::fs::read_dir(&dir)
+            .ok()
+            .map(|rd| rd.flatten().map(|e| key(&e.file_name())).collect());
+        for (i, program) in programs.iter().enumerate() {
+            if out[i].is_some() {
+                continue;
+            }
+            for ext in &exts {
+                let mut name = program.to_os_string();
+                name.push(ext);
+                if listed.as_ref().is_some_and(|l| !l.contains(&key(&name))) {
+                    continue;
+                }
+                let candidate = dir.join(&name);
+                count_look();
+                if candidate.is_file() {
+                    out[i] = Some(candidate.into_os_string());
+                    break;
+                }
             }
         }
     }
-    program.to_os_string()
+    out.into_iter()
+        .zip(programs)
+        .map(|(found, p)| found.unwrap_or_else(|| p.to_os_string()))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lookup [`resolve`] did before [`resolve_all`] (kept here as the reference of the behaviour test below): a file look per
+    /// folder and suffix, the first one that is a file wins.
+    fn one_at_a_time(program: &OsStr, path: Option<&OsStr>, pathext: Option<&OsStr>) -> OsString {
+        let p = Path::new(program);
+        if p.components().count() != 1 || p.is_absolute() {
+            return program.to_os_string();
+        }
+        let exts: Vec<String> = if cfg!(windows) {
+            std::iter::once(String::new())
+                .chain(
+                    pathext
+                        .map_or_else(
+                            || ".COM;.EXE;.BAT;.CMD".to_string(),
+                            |v| v.to_string_lossy().into_owned(),
+                        )
+                        .split(';')
+                        .filter(|e| !e.is_empty())
+                        .map(str::to_string),
+                )
+                .collect()
+        } else {
+            vec![String::new()]
+        };
+        for dir in path.map(std::env::split_paths).into_iter().flatten() {
+            for ext in &exts {
+                let mut name = program.to_os_string();
+                name.push(ext);
+                let candidate = dir.join(&name);
+                if candidate.is_file() {
+                    return candidate.into_os_string();
+                }
+            }
+        }
+        program.to_os_string()
+    }
+
+    /// Moved behaviour keeps every case (PRINCIPLES, contracts): [`resolve_all`] answers each name as [`resolve`] did, one name at a
+    /// time with a file look per folder and suffix: the first folder that has it wins, a folder of that name is no program, a missing
+    /// folder is skipped, a name with a separator is given back as it is, and on Windows the bare name comes before the suffixes, in
+    /// their order, compared without case.
+    #[test]
+    fn resolving_many_names_at_once_answers_each_as_one_at_a_time_did() {
+        let base = crate::ambient::tempdir();
+        let (a, b) = (base.path().join("a"), base.path().join("b"));
+        std::fs::create_dir_all(a.join(format!("tool{}", std::env::consts::EXE_SUFFIX))).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        for (dir, name) in [(&b, "tool"), (&a, "first"), (&b, "first")] {
+            let file = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            crate::exe::write_program(&file, b"").unwrap();
+        }
+        if cfg!(windows) {
+            crate::exe::write_program(b.join("CASED.CMD"), b"").unwrap();
+            crate::exe::write_program(b.join("both"), b"").unwrap();
+            crate::exe::write_program(b.join("both.exe"), b"").unwrap();
+        }
+        let path =
+            std::env::join_paths([base.path().join("missing"), a.clone(), b.clone()]).unwrap();
+        let names = ["tool", "first", "absent", "sub/tool", "cased", "both"];
+        let os: Vec<&OsStr> = names.iter().map(OsStr::new).collect();
+        let pathext = Some(OsStr::new(".EXE;.CMD"));
+        let all = resolve_all(&os, Some(&path), pathext);
+        for (name, got) in names.iter().zip(&all) {
+            assert_eq!(
+                *got,
+                one_at_a_time(OsStr::new(name), Some(&path), pathext),
+                "{name}"
+            );
+            assert_eq!(
+                *got,
+                resolve(OsStr::new(name), Some(&path), pathext),
+                "{name}: resolve is resolve_all of one name"
+            );
+        }
+        assert_eq!(
+            PathBuf::from(&all[0]),
+            b.join(format!("tool{}", std::env::consts::EXE_SUFFIX)),
+            "a folder named like the program is skipped"
+        );
+        assert_eq!(
+            PathBuf::from(&all[1]),
+            a.join(format!("first{}", std::env::consts::EXE_SUFFIX))
+        );
+        assert_eq!(all[2], OsString::from("absent"));
+        assert_eq!(all[3], OsString::from("sub/tool"));
+    }
+
+    /// ER-20 and rule 85: working out the curated `PATH` looks at each `PATH` folder a bounded number of times, whatever the number of
+    /// programs it looks for. On the Windows runner the first `TestCommand` of a test process took 12.6 to 14.1 s (CI run 9800, the
+    /// exp/testcommand-first-cost probes): the eight toolchain names were each tried in every `PATH` folder with every `PATHEXT`
+    /// suffix, a file look each, and that three times (`curated`, `toolchain_dirs` and `link_folder` each asked again).
+    #[test]
+    fn working_out_the_curated_path_looks_at_each_path_folder_a_bounded_number_of_times() {
+        let base = crate::ambient::tempdir();
+        let dirs: Vec<PathBuf> = (0..20)
+            .map(|i| {
+                let d = base.path().join(format!("p{i:02}"));
+                std::fs::create_dir_all(&d).unwrap();
+                d
+            })
+            .collect();
+        let rustc = dirs[19].join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+        crate::exe::write_program(&rustc, b"").unwrap();
+        let machine = Ambient {
+            path: Some(std::env::join_paths(&dirs).unwrap()),
+            cargo: None,
+            link_root: Some(base.path().join("links")),
+            ..crate::ambient::ambient().clone()
+        };
+        LOOKS.with(|c| c.set(0));
+        let made = curated(&machine);
+        let looks = LOOKS.with(std::cell::Cell::get);
+        assert!(made.links.is_some(), "the fixture's rustc is linked");
+        let budget = 3 * dirs.len() + 16;
+        assert!(
+            looks <= budget,
+            "{looks} looks at the PATH folders for {} folders (budget {budget})",
+            dirs.len()
+        );
+    }
 
     /// Runs `git config test.mark hostile` in `work` as a [`TestCommand`] made on `machine`, with `extra` set on it afterwards.
     fn mark(work: &Path, machine: &Ambient, extra: &[(&str, &Path)]) {
