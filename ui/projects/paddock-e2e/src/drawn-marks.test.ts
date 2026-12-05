@@ -391,6 +391,11 @@ for (const dpr of [1, 2]) {
     assert.match(pale.problems.join('\n'), /s1 #0 \(grid 0\): its fill is 1\.\d\d:1 against the gap/);
     const good = check(chart([{ x: 5, y: 30, w: 10, h: 20, c: RED, gap: true, stack: 's', series: 1 }, { x: 5, y: 15, w: 10, h: 15, c: GOOD, gap: true, stack: 's', series: 2 }], { dpr }));
     assert.deepEqual(good.problems, []);
+    // An edged segment (a pale fill inside a 3:1 edge, Debrief's quiet levels) is read by its edge, not its fill.
+    const edged = chart([{ x: 5, y: 30, w: 10, h: 20, c: PALE, stack: 's', series: 1 }, { x: 5, y: 15, w: 10, h: 15, c: GOOD, gap: true, stack: 's', series: 2 }], { dpr });
+    for (let y = 30 * dpr; y < 31 * dpr; y += 1) for (let x = 5 * dpr; x < 15 * dpr; x += 1) (edged.px.data as number[]).splice((y * 80 * dpr + x) * 4, 3, ...GOOD);
+    edged.layout.bars[0]!.edge = 1;
+    assert.ok(!check(edged).problems.some((p) => /its fill is/.test(p)), check(edged).problems.join('\n')); // message-filter: this rule's own fixture
   });
 
   test(`two stacks that touch fail; 1 px apart they pass (ratio ${dpr})`, () => {
