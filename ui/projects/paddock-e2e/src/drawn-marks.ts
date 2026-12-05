@@ -460,7 +460,8 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         if (d === null || typeof d !== 'object' || Array.isArray(d) || d.xAxis === undefined) continue;
         const at = inst.convertToPixel({ seriesIndex: i }, [d.xAxis, 0])?.[0];
         const style = { ...ml.lineStyle, ...d.lineStyle };
-        if (Number.isFinite(at)) overlays.push({ x: at, half: (Number(style.width) || 1) / 2 + (Number(style.shadowBlur) || 0) });
+        // A canvas shadow of blur b is a Gaussian of sigma b / 2 (HTML canvas, "shadowBlur"): it reaches about 3 sigma, 1.5 b.
+        if (Number.isFinite(at)) overlays.push({ x: at, half: (Number(style.width) || 1) / 2 + 1.5 * (Number(style.shadowBlur) || 0) });
       }
     });
     return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal, overlays };
