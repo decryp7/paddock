@@ -11,6 +11,7 @@
 
 use super::exec::{Kind, Row};
 use super::gates::Planned;
+use crate::gate_rows::is_slow;
 use clap::ValueEnum;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -21,16 +22,11 @@ pub enum RowSet {
     /// Every row (a developer's push, the member gate as before).
     #[default]
     All,
-    /// Everything but the slow rows: fmt, lockfiles, commit-lint, gates-register, conformance, Clippy (host and Windows),
-    /// conformance-tests, member-audits and the merge-check rows. Run first; CI is dispatched when it is green.
+    /// Everything but the slow rows (the rows `gate_rows.rs` marks `slow`) and the merge-check rows. Run first; CI is dispatched
+    /// when it is green.
     Fast,
     /// The slow rows: the host tests (`tests <ws>`). Run beside CI after the dispatch.
     Slow,
-}
-
-/// Whether the row `id` is a slow row: the macOS host tests of the member gate, `tests` and `tests <workspace>`.
-pub fn is_slow(id: &str) -> bool {
-    id == "tests" || id.starts_with("tests ")
 }
 
 fn id_of(p: &Planned) -> &str {
@@ -241,14 +237,14 @@ mod tests {
     use super::*;
 
     fn ok() -> Row {
-        Row::skipped("n/a".to_string())
+        Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)
     }
 
     #[test]
     fn the_sets_split_the_plan_at_the_host_tests() {
         let skip = |id: &str| Planned::Skip {
             id: id.into(),
-            reason: "r".into(),
+            reason: crate::pre_push::skip::SkipReason::DocsOnly,
         };
         let plan = vec![
             skip("fmt crates"),
@@ -305,7 +301,10 @@ mod tests {
         finish(
             d.path(),
             "abc",
-            &[("tests crates".into(), Row::skipped("x")), ("fmt crates".into(), ok())],
+            &[
+                ("tests crates".into(), Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+                ("fmt crates".into(), ok()),
+            ],
         )
         .unwrap();
         assert_eq!(read(d.path(), "abc"), SlowState::Green);

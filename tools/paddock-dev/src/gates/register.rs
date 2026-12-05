@@ -596,6 +596,12 @@ fn entry_key_matches(key: &str, id: &str) -> bool {
 /// <coordinator|user>` trailer in the commit that made it, and a second move of the same entry needs `approved: user`.
 /// `versions` are oldest first.
 pub fn date_history(versions: &[Version]) -> Vec<Problem> {
+    date_history_by_commit(versions).into_iter().map(|(_, p)| p).collect()
+}
+
+/// [`date_history`] with the commit each problem is about, as its full sha: a reader that wants the commits of the problems (a test) reads
+/// it here and never from the problem's text (ER-42).
+pub fn date_history_by_commit(versions: &[Version]) -> Vec<(String, Problem)> {
     let mut out = Vec::new();
     let mut moves: BTreeMap<String, u32> = BTreeMap::new();
     let mut prev: Option<BTreeMap<String, Date>> = None;
@@ -626,11 +632,15 @@ pub fn date_history(versions: &[Version]) -> Vec<Problem> {
                     let line = format!("{GATES_DATE}: {move_}; approved: user");
                     let verdict = date_move_claim(&v.trailers, GATES_DATE, &move_).verdict("approved", Approver::User, line.clone());
                     if verdict != Verdict::Approved {
-                        out.push(Problem {
-                            message: format!("commit {} {what} without a `{line}` trailer", short(&v.sha)),
-                            fix: "Make the change in a commit whose message carries the trailer (approved by the user), or put it back."
-                                .into(),
-                        });
+                        out.push((
+                            v.sha.clone(),
+                            Problem {
+                                message: format!("commit {} {what} without a `{line}` trailer", short(&v.sha)),
+                                fix:
+                                    "Make the change in a commit whose message carries the trailer (approved by the user), or put it back."
+                                        .into(),
+                            },
+                        ));
                     }
                 }
             }
@@ -648,20 +658,26 @@ pub fn date_history(versions: &[Version]) -> Vec<Problem> {
                     let line = format!("{GATES_DATE}: {move_}; approved: {}", needs.as_str());
                     match date_move_claim(&v.trailers, GATES_DATE, &move_).verdict("approved", needs, line) {
                         Verdict::Approved => {}
-                        Verdict::Mismatch { why } if *n >= 2 => out.push(Problem {
-                            message: format!(
-                                "commit {} moved review_by of {k} a second time and needs `approved: user` ({why})",
-                                short(&v.sha)
-                            ),
-                            fix: "A second move of the same entry is approved by the user.".into(),
-                        }),
-                        _ => out.push(Problem {
-                            message: format!(
-                                "commit {} moved review_by of {k} from {old} to {new} without a `{GATES_DATE}: {move_}; approved: <coordinator|user>` trailer",
-                                short(&v.sha)
-                            ),
-                            fix: "Make the move in a commit whose message carries the trailer, or put the old date back.".into(),
-                        }),
+                        Verdict::Mismatch { why } if *n >= 2 => out.push((
+                            v.sha.clone(),
+                            Problem {
+                                message: format!(
+                                    "commit {} moved review_by of {k} a second time and needs `approved: user` ({why})",
+                                    short(&v.sha)
+                                ),
+                                fix: "A second move of the same entry is approved by the user.".into(),
+                            },
+                        )),
+                        _ => out.push((
+                            v.sha.clone(),
+                            Problem {
+                                message: format!(
+                                    "commit {} moved review_by of {k} from {old} to {new} without a `{GATES_DATE}: {move_}; approved: <coordinator|user>` trailer",
+                                    short(&v.sha)
+                                ),
+                                fix: "Make the move in a commit whose message carries the trailer, or put the old date back.".into(),
+                            },
+                        )),
                     }
                 }
             }

@@ -311,7 +311,8 @@ impl C155 {
                             ),
                             "Remove the entries, or get the user's approval for the removal (ER-46); `add` needs none.".into(),
                         )
-                        .unwaivable(),
+                        .unwaivable()
+                        .as_base_growth(),
                         severity,
                     ));
                 }
@@ -370,7 +371,8 @@ fn register_growth(ctx: &Ctx, register: &OsRemovals) -> Option<Finding> {
                     ),
                     format!("Remove the added approvals. {ask}"),
                 )
-                .unwaivable(),
+                .unwaivable()
+                .as_base_growth(),
                 severity,
             ))
         }
