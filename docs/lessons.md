@@ -5189,3 +5189,13 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Rule of thumb.** A cue is what the eye sees against its neighbour, so it is measured there, never from its token alone.
 - **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
   recorded as one class.
+
+### 2026-12-05: a check that skips what it cannot explain hides the fault (user decisions 277 and 278)
+
+The drawn check skipped the rows under Dyno's reference line once a halo was drawn over the bars: the halo hid the tops of healthy bars
+near 90, and the skip made that invisible. It took a value's top from the same layout a `barMinHeight` would move, and judged only the
+top segment of each stack. Separately, pd-chart snapped stacks to the pixel grid after each draw through zrender internals and a timer,
+and an export had to repeat that pass. Fix: the check asserts each promise of the chart rules and every skip carries the user's
+approval (rule NEW-check-tests-promises); the reference line is drawn under the bars; pd-chart sets ECharts options only
+(`stackLayoutPatch`: whole-pixel `barWidth`, the gap, short segments without a border), so an export at the card's size draws the same.
+**Class: a check or a mechanism that works around what it measures (a skip, a private pass) instead of the rule's own terms.**

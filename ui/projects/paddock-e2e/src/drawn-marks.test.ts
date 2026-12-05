@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { contrast, deltaE2000, simulate } from '../../paddock-ui/shell/src/theme/color.ts';
-import { stackGapFits } from '../../paddock-ui/chart/src/stack.ts';
-import { drawnContrast, drawnDeltaE, gapFits, gapFitsTall, greyAt, layoutProblems, parseColour, seenBy, type ChartLayout, type LaidBar, type Pixels } from './drawn-marks.ts';
+import { MIN_BAR_PX as UI_MIN_BAR_PX, stackGapFits, stackMinSegmentPx } from '../../paddock-ui/chart/src/stack.ts';
+import { drawnContrast, drawnDeltaE, gapFits, gapFitsTall, MIN_BAR_PX, greyAt, layoutProblems, parseColour, seenBy, type ChartLayout, type LaidBar, type Pixels } from './drawn-marks.ts';
 
 type Rgb = [number, number, number];
 const WHITE: Rgb = [255, 255, 255];
@@ -82,9 +82,13 @@ for (const dpr of [1, 2]) {
   });
 
   test(`a stack too dense for the gap is judged by its colours: apart passes, merging fails (ratio ${dpr})`, () => {
-    const thin = (c: Rgb) => chart([{ x: 30, y: 30, w: 2, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 30, y: 15, w: 2, h: 15, c, stack: 's', series: 2 }], { dpr });
-    assert.deepEqual(check(thin(RED)).problems, []);
-    assert.match(check(thin([95, 104, 124])).problems.join('\n'), /touch without a gap and merge for normal/);
+    // 4 px wide (MIN_BAR_PX): too dense for the gap at a ratio of 1; at 2 a 3.5 px bar keeps it, so 4 px is the densest it has.
+    const w = dpr === 1 ? 4 : 3.4;
+    const thin = (c: Rgb) => chart([{ x: 30, y: 30, w, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 30, y: 15, w, h: 15, c, stack: 's', series: 2 }], { dpr });
+    // The 3.4 px bar at a ratio of 2 is under MIN_BAR_PX: that problem is its own assertion, left out here.
+    const rest = (r: { problems: string[] }) => r.problems.filter((p) => !/px wide \(at least/.test(p)); // message-filter: the width rule is tested apart
+    assert.deepEqual(rest(check(thin(RED))), []);
+    assert.match(rest(check(thin([95, 104, 124]))).join('\n'), /touch without a gap and merge for normal/);
   });
 
   test(`control: a 1.25:1 bar and a 2:1 bar fail their top edge, a good bar passes (ratio ${dpr})`, () => {
@@ -111,10 +115,10 @@ test("attack B: a 1.35:1 top segment over a dark one is its stack's top edge, no
 });
 test('attack C and C2: a 2.3:1 top segment fails at 5 px (the stack minimum) and at 10 px; at 3 px it is listed, read from the tooltip', () => {
   for (const h of [5, 10]) {
-    const r = check(chart([{ x: 5, y: 20, w: 8, h: 19, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 20 - h, w: 8, h, c: MID, stack: 's', series: 2 }]));
+    const r = check(chart([{ x: 5, y: 20, w: 8, h: 19, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 20 - h, w: 8, h, c: MID, gap: true, stack: 's', series: 2 }]));
     assert.match(r.problems.join('\n'), /s2 #0.*top edge is 2\.\d\d:1/, `height ${h}`);
   }
-  const small = check(chart([{ x: 5, y: 20, w: 8, h: 19, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 17, w: 8, h: 3, c: MID, stack: 's', series: 2 }]));
+  const small = check(chart([{ x: 5, y: 20, w: 8, h: 19, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 17, w: 8, h: 3, c: MID, gap: true, stack: 's', series: 2 }]));
   assert.match(small.slivers.join('\n'), /s2 #0.*below the stack minimum/);
 });
 test('attack D: a gap at one join does not excuse a missing gap at the next', () => {
@@ -245,8 +249,8 @@ for (const dpr of [1, 2]) {
     assert.equal(res.measured, 2, 'counted as measured');
   });
 
-  test(`a thin edged bar (3.4 px, its own 1 px edge) is judged on its edge, not as too small (ratio ${dpr})`, () => {
-    const fx = chart([{ x: 5, y: 10, w: 3, h: 30, c: RED }], { dpr });
+  test(`a thin edged bar (4 px, its own 1 px edge) is judged on its edge, not as too small (ratio ${dpr})`, () => {
+    const fx = chart([{ x: 5, y: 10, w: 4, h: 30, c: RED }], { dpr });
     fx.layout.bars[0]!.edge = 1;
     assert.deepEqual(check(fx).problems, []);
   });
@@ -341,10 +345,9 @@ test("gapFits agrees with paddock-ui's stackGapFits (the registered copy)", () =
   for (const dpr of [1, 1.25, 1.5, 2, 3]) for (let w = 0; w <= 8; w += 0.125) assert.equal(gapFits(w, dpr), stackGapFits(w, dpr), `${w} at ${dpr}`);
 });
 
-test("gapFitsTall agrees with the border rule of paddock-ui's snapStackBars (the registered copy)", () => {
-  // snapStackBars drops the border when the shape inside it, (outer height - border), keeps under 3 device pixels inside the
-  // other border: (h - 1 - 1) * dpr < 3.
-  for (const dpr of [1, 1.25, 1.5, 2, 3]) for (let h = 0; h <= 8; h += 0.125) assert.equal(gapFitsTall(h, dpr), (h - 1 - 1) * dpr >= 3, `${h} at ${dpr}`);
+test("gapFitsTall and MIN_BAR_PX agree with paddock-ui's stackMinSegmentPx and MIN_BAR_PX (the registered copies)", () => {
+  for (const lw of [1, 2]) for (const dpr of [1, 1.25, 1.5, 2, 3]) for (let h = 0; h <= 10; h += 0.125) assert.equal(gapFitsTall(h, dpr, lw), h >= stackMinSegmentPx(lw, dpr) - 1e-9, `${h} at ${dpr}, ${lw}`);
+  assert.equal(MIN_BAR_PX, UI_MIN_BAR_PX);
 });
 
 for (const dpr of [1, 2]) {
@@ -376,21 +379,18 @@ for (const dpr of [1, 2]) {
     assert.match(check(pair).problems.join('\n'), /touch with no gap drawn/);
   });
 
-  test(`a reference line on a halo across a bar's top: the top is read below it (ratio ${dpr})`, () => {
-    const lined = (c: Rgb) => {
-      const fx = chart([{ x: 5, y: 20, w: 10, h: 30, c }], { dpr });
-      // The halo (3 px in the surface colour) and the 1 px line at y 21, over the bar's top rows.
-      for (let y = 19 * dpr; y < 23 * dpr; y += 1) for (let x = 0; x < 80 * dpr; x += 1) fx.px.data.splice((y * 80 * dpr + x) * 4, 3, ...(y >= 21 * dpr && y < 22 * dpr ? MID : WHITE));
-      fx.layout.overlaysY = [{ y: 21.5, half: 1.5 }];
-      return check(fx);
-    };
-    assert.deepEqual(lined(GOOD).problems, []);
-    assert.match(lined(PALE).problems.join('\n'), /top edge is 1\./);
-    // The line 3 px under the top: the band above is ground, the first rows of the bar are covered; read below the line.
-    const under = chart([{ x: 5, y: 20, w: 10, h: 30, c: GOOD }], { dpr });
-    for (let y = 20 * dpr; y < 26 * dpr; y += 1) for (let x = 0; Math.abs((y + 0.5) / dpr - 23) <= 2 && x < 80 * dpr; x += 1) under.px.data.splice((y * 80 * dpr + x) * 4, 3, ...WHITE);
-    under.layout.overlaysY = [{ y: 23, half: 1.5 }];
-    assert.deepEqual(check(under).problems, []);
+  test(`rule NEW-check-tests-promises: a bar laid out 3 px wide fails (MIN_BAR_PX), 4 px passes (ratio ${dpr})`, () => {
+    for (const [w, bad] of [[3, true], [4, false]] as const) {
+      const r = check(chart([{ x: 5, y: 10, w, h: 30, c: GOOD }], { dpr }));
+      assert.equal(r.problems.some((p) => /px wide \(at least 4\)/.test(p)), bad, `${w} px: ${r.problems.join('\n')}`); // message-filter: the width rule's own fixture
+    }
+  });
+
+  test(`rule NEW-check-tests-promises: every segment's fill is judged against the gap, not only the top one (ratio ${dpr})`, () => {
+    const pale = check(chart([{ x: 5, y: 30, w: 10, h: 20, c: PALE, gap: true, stack: 's', series: 1 }, { x: 5, y: 15, w: 10, h: 15, c: GOOD, gap: true, stack: 's', series: 2 }], { dpr }));
+    assert.match(pale.problems.join('\n'), /s1 #0 \(grid 0\): its fill is 1\.\d\d:1 against the gap/);
+    const good = check(chart([{ x: 5, y: 30, w: 10, h: 20, c: RED, gap: true, stack: 's', series: 1 }, { x: 5, y: 15, w: 10, h: 15, c: GOOD, gap: true, stack: 's', series: 2 }], { dpr }));
+    assert.deepEqual(good.problems, []);
   });
 
   test(`two stacks that touch fail; 1 px apart they pass (ratio ${dpr})`, () => {
