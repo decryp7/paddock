@@ -46,6 +46,8 @@
 //!   not).
 //! - [`lock`]: `await_free` and `await_held`, the one way a test reads a lock's state (a just-released lock can read held for a moment; conformance
 //!   C181 flags a direct read).
+//! - [`file_time`]: `set_folder_time`, a folder's or file's modification time set the same way on every OS (a plain `File::open` cannot
+//!   on Windows).
 //! - [`cargo_layout`]: `profile_dir()`, `sibling_bin` and `example_bin`, the programs cargo built for this test, found in both
 //!   build-folder layouts (before cargo 1.100 and after) and refusing any other shape.
 //!
@@ -61,6 +63,7 @@ pub mod cases;
 pub mod ci_server;
 pub mod env;
 pub mod exe;
+pub mod file_time;
 pub mod git_fixture;
 pub mod golden;
 pub mod hostile;

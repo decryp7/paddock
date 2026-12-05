@@ -130,9 +130,10 @@ fn drift_is_stale_with_the_regenerate_command_and_exit_5() {
 }
 
 /// Seen three times (train 2026-11-25-a and before): a fresh worktree had no `node_modules`, no libduckdb or no `ui/dist`, and the row
-/// said only NOT MEASURED. An entry's `setup` is the command that makes the check runnable; a not-measured row prints it.
+/// said only NOT MEASURED. An entry's `needs` names the prerequisites (docs/prerequisites.toml) that make the check runnable; a
+/// not-measured row names `./dev worktree ready --needs <ids>`.
 #[test]
-fn a_not_measured_check_prints_its_setup_command() {
+fn a_not_measured_check_names_the_ready_command_for_its_needs() {
     let reg = Registry::parse(
         r#"
 version = 1
@@ -144,10 +145,10 @@ regenerate = "node notices.mjs"
 paths = ["package-lock.json"]
 cost = "fast"
 requires = ["node_modules/@angular/core/package.json"]
-setup = "npm ci"
+needs = ["node-modules"]
 [[generator]]
 id = "plain"
-what = "no setup"
+what = "no needs"
 check = ["node", "plain.mjs"]
 regenerate = "node plain.mjs --write"
 paths = ["package-lock.json"]
@@ -171,19 +172,19 @@ requires = ["plain.mjs"]
     assert!(
         r.text.contains("::error::gen notices: NOT MEASURED")
             && r.text
-                .contains("Next step: run `npm ci` (from the repository root), then `./dev gen check --only notices`"),
+                .contains("Next step: run `./dev worktree ready --needs node-modules`, then `./dev gen check --only notices`"),
         "{}",
         r.text
     );
     let results = r.data["results"].as_array().unwrap();
-    assert_eq!(results[0]["setup"], "npm ci");
-    // Control: an entry without `setup` keeps the general next step.
+    assert_eq!(results[0]["needs"], json!(["node-modules"]));
+    // Control: an entry without `needs` keeps the general next step.
     assert!(
         r.text.contains("::error::gen plain: NOT MEASURED") && r.text.contains("make the check runnable"),
         "{}",
         r.text
     );
-    assert!(results[1]["setup"].is_null());
+    assert_eq!(results[1]["needs"], json!([]));
 }
 
 #[test]
@@ -691,7 +692,7 @@ fn a_deleted_check_and_a_skipped_worker_are_exit_6_not_a_pass() {
         outcome: paddock_cli::Outcome::NotMeasured(paddock_cli::Reason::new("the check did not run (a worker ended early)")),
         took: std::time::Duration::ZERO,
         built: None,
-        setup: None,
+        needs: Vec::new(),
     };
     assert_eq!(super::exit_of(&[lost]), Exit::NotMeasured);
 }
