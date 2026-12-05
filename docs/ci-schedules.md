@@ -117,6 +117,12 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   a debrief.yml run's jobs, not its mark. debrief.yml's schedule is enabled in Gitea (run 9557 ran on it), so the new cron needs no switch. **An app's other schedules follow the set** (user, 2026-11-25): those of debrief-bench, debrief-fuzz, debrief-corpus and debrief-mutants, pass `app: debrief` to the schedule-skip
   action (`./dev ci schedule-skip --app debrief`), which ends it with a notice while Debrief is inactive. Making the app active again
   turns its schedule back on with no edit of the workflow.
+- **Text audits of an inactive app (user decision 270, 2026-12-05).** The set above stays: CI plans nothing of an inactive app. A test of an app that
+  reads the source text of files outside the app is declared in `textAudits` of its `paddock.ci.json`; when a change touches such a file,
+  `./dev plan --ci` prints `::notice::<app>: text audit <test> NOT MEASURED in CI ...`, `./dev plan <base> --explain` lists it under `textAudits`, and
+  `./dev check --pre-push` and the member gate run exactly those tests (row `text-audits <workspace>`). A run that printed the notice is not complete
+  for that test; only the nightly and the local row measure it (ER-33). Why: a change to `crates/paddock-proc/src/identity.rs` passed its trial 9746 and failed
+  only on the rule-54 run 9765, on Pitwall's `service::tests`.
 - An app's own gates (`PLAN_APP`, a release workflow's tag gates) and an app's own workflow on a tag of the app run that app whatever
   the set says.
 - **The push gate and the member gate** (`./dev check --pre-push`, and `./dev merge check --gates`, which runs it with

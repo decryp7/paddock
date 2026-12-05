@@ -17,5 +17,17 @@
       ],
       "nextest": "package(=paddock-workbench-demo)"
     }
-  }
+  },
+  "textAudits": [
+    {
+      "package": "paddock-workbench-demo",
+      "test": "the_drag_ghosts_page_is_served_from_the_uis_public_folder_and_is_the_crates",
+      "reads": ["ui/projects/workbench-demo/public/*"]
+    },
+    {
+      "package": "paddock-workbench-demo",
+      "test": "the_uis_dialog_contracts_are_generated_from_the_apps_table",
+      "reads": ["ui/projects/workbench-demo/src/app/generated/dialog-contracts.ts"]
+    }
+  ]
 }

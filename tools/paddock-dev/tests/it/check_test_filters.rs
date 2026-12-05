@@ -148,7 +148,8 @@ fn scan(root: &Path) -> Vec<(String, usize)> {
             continue;
         }
         for line in message_filters(&text) {
-            out.push((f.strip_prefix(root).unwrap().display().to_string(), line));
+            // With `/` between the parts on every OS (Windows joined `tests/it` and the file name with `\`: trial 9795).
+            out.push((paddock_testkit::path::text(f.strip_prefix(root).unwrap()), line));
         }
     }
     out

@@ -950,6 +950,8 @@ pub struct Env<'a> {
     pub look: &'a dyn Fn(u32) -> Presence,
     /// Where the one-waiter-per-target locks are (`None`: outside a repository, no lock is taken).
     pub locks: Option<crate::wait_lock::Locks<'a>>,
+    /// Where the one-wait-per-worktree lock is (`None`: outside a repository, no lock is taken).
+    pub worktree: Option<crate::wait_lock::WorktreeLocks<'a>>,
     /// The services a `--ci-run` wait holds for while they are down ([`crate::health`]); `None`: no health check.
     pub health: Option<Health<'a>>,
 }
@@ -972,6 +974,7 @@ pub fn command(args: &WaitArgs) -> Result<Report, CliError> {
         process: &ProcessId::of,
         look: &paddock_proc::presence,
         locks: real_locks(&presence),
+        worktree: real_worktree_locks(&presence),
         health: args.ci_run.map(|_| Health::new(services, &mut reach)),
     };
     run_with(args, env, &mut SystemClock::new(), &mut std::io::stderr())
@@ -1000,6 +1003,23 @@ fn real_locks<'a>(presence: &'a dyn Fn(ProcessId) -> Presence) -> Option<crate::
     Some(crate::wait_lock::Locks {
         dir: crate::wait_lock::dir_for(&repo.common_dir),
         me: ProcessId::of(std::process::id())?,
+        presence,
+    })
+}
+
+/// The one-wait-per-worktree lock: keyed by the worktree root the wait runs in (`git rev-parse --show-toplevel`, canonical), kept in the
+/// same folder as the per-target locks. `None` outside a repository.
+fn real_worktree_locks<'a>(presence: &'a dyn Fn(ProcessId) -> Presence) -> Option<crate::wait_lock::WorktreeLocks<'a>> {
+    let cwd = std::env::current_dir().ok()?;
+    let repo = crate::worktree::git::Repo::discover(&cwd).ok()?;
+    let root = crate::worktree::git::git_at(&cwd).text(&["rev-parse", "--show-toplevel"]).ok()?;
+    Some(crate::wait_lock::WorktreeLocks {
+        dir: crate::wait_lock::dir_for(&repo.common_dir),
+        root: crate::worktree::git::canonical(Path::new(root.trim())),
+        me: ProcessId::of(std::process::id())?,
+        now_unix: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
         presence,
     })
 }
@@ -1040,6 +1060,39 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         format!("ci-run:{}/{}/{r}", args.server, args.repo)
     } else {
         String::new()
+    };
+    // One waiter per worktree (ER-32): held for the whole wait, released on every way out (`_worktree` drops, the kernel frees it on a signal).
+    let _worktree = match env
+        .worktree
+        .as_ref()
+        .map(|l| (l, crate::wait_lock::acquire_worktree(l, &target, max.as_secs())))
+    {
+        Some((l, Err(crate::wait_lock::WorktreeError::Held { holder, path }))) => {
+            let who = match &holder {
+                Some(h) => format!(
+                    "pid {} (started {}) waits for {} (--max {}, {} left)",
+                    h.id.pid(),
+                    jiff::Timestamp::from_second(i64::try_from(h.began_unix).unwrap_or(0))
+                        .map_or_else(|_| "unknown".into(), |t| t.to_string()),
+                    h.target,
+                    fmt_duration(Duration::from_secs(h.max_secs)),
+                    fmt_duration(Duration::from_secs(h.left_secs(l.now_unix)))
+                ),
+                None => "another waiter in this worktree has just started (its description is not readable yet)".to_string(),
+            };
+            let msg = format!("::error::wait: {who}; a second `./dev wait` from one worktree is refused (ER-32).");
+            // Not also written to the log: the error is printed once by the caller (one `::error::` line, not two).
+            return Err(CliError::failure(msg).with_hint(format!(
+                "Next: let it finish (it ends at its own --max), or stop it through the task that started it, then run `./dev wait` again; never start a second waiter. Lock file: {}.",
+                path.display()
+            )));
+        }
+        Some((_, Err(crate::wait_lock::WorktreeError::Io(e)))) => {
+            let _ = writeln!(log, "wait: no worktree lock ({e}); waiting without one");
+            None
+        }
+        Some((_, Ok(l))) => Some(l),
+        None => None,
     };
     let _lock = match env
         .locks
@@ -1775,6 +1828,7 @@ mod tests {
             process: &process,
             look,
             locks: None,
+            worktree: None,
             health: None,
         };
         let mut clock = FakeClock::default();
@@ -1797,6 +1851,7 @@ mod tests {
             process: &process,
             look: &|_| Presence::Running,
             locks: None,
+            worktree: None,
             health: Some(Health::new(crate::health::tests::both(), reach)),
         };
         let mut clock = FakeClock::default();
@@ -1906,6 +1961,7 @@ mod tests {
                 process: &process,
                 look: &|_| Presence::Running,
                 locks: None,
+                worktree: None,
                 health: Some(Health::new(services, &mut reach)),
             };
             let mut log = Vec::new();
@@ -2067,6 +2123,7 @@ mod tests {
                 process: &process,
                 look: &|_| Presence::Running,
                 locks,
+                worktree: None,
                 health: None,
             };
             let mut log = Vec::new();
@@ -2137,6 +2194,7 @@ mod tests {
                     me: ProcessId::new(5, StartTime::from_micros(9)),
                     presence: &running,
                 }),
+                worktree: None,
                 health: None,
             };
             run_with(&a, env, &mut FakeClock::default(), &mut Vec::new())
@@ -2155,5 +2213,109 @@ mod tests {
             "done",
             "another file (another worktree's) is another wait"
         );
+    }
+
+    /// Runs `argv` with only the worktree lock faked: `root` and `me` say which worktree and which waiter.
+    fn run_in_worktree(argv: &[&str], files: &FakeFiles, dir: &Path, root: &str, pid: u32) -> (Result<Report, CliError>, String) {
+        use crate::wait_lock::WorktreeLocks;
+        use paddock_proc::StartTime;
+        let a = args(argv);
+        let running = |_: ProcessId| Presence::Running;
+        let var = |_: &str| None;
+        let process = |_: u32| None;
+        let mut http = FakeHttp {
+            answers: vec![],
+            urls: vec![],
+        };
+        let env = Env {
+            var: &var,
+            throttle_dir: &|| None,
+            files,
+            http: &mut http,
+            alive: Box::new(|_| Presence::Running),
+            process: &process,
+            look: &|_| Presence::Running,
+            locks: None,
+            worktree: Some(WorktreeLocks {
+                dir: dir.into(),
+                root: PathBuf::from(root),
+                me: ProcessId::new(pid, StartTime::from_micros(9)),
+                now_unix: 1_100,
+                presence: &running,
+            }),
+            health: None,
+        };
+        let mut log = Vec::new();
+        let r = run_with(&a, env, &mut FakeClock::default(), &mut log);
+        (r, String::from_utf8(log).unwrap())
+    }
+
+    #[test]
+    fn a_second_wait_in_one_worktree_is_refused_with_one_error_line_naming_the_first_and_another_worktree_is_not() {
+        use crate::wait_lock::{WorktreeLocks, acquire_worktree};
+        use paddock_proc::StartTime;
+        let dir = tempfile::tempdir().unwrap();
+        // Real absolute paths of this OS (a literal `/w/one` is not absolute on Windows).
+        let one = dir.path().join("one").display().to_string();
+        let two = dir.path().join("two").display().to_string();
+        let running = |_: ProcessId| Presence::Running;
+        let first = acquire_worktree(
+            &WorktreeLocks {
+                dir: dir.path().into(),
+                root: PathBuf::from(&one),
+                me: ProcessId::new(4242, StartTime::from_micros(7)),
+                now_unix: 1_000,
+                presence: &running,
+            },
+            "pid:99",
+            300,
+        )
+        .unwrap();
+        let files = FakeFiles::default();
+        files.put("/l", "ready\n");
+        let argv = ["--file", "/l", "--line", "ready", "--include-past", "--max", "5s"];
+        let (r, log) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
+        let e = r.unwrap_err();
+        assert!(
+            e.message
+                .starts_with("::error::wait: pid 4242 (started 1970-01-01T00:16:40Z) waits for pid:99 (--max 5m, 3m20s left)"),
+            "{}",
+            e.message
+        );
+        assert!(
+            e.hint.contains("Next: let it finish") && e.hint.contains("stop it through the task that started it"),
+            "{}",
+            e.hint
+        );
+        assert_eq!(log.matches("::error::").count(), 0, "the caller prints the one error line: {log}");
+        let (other, _) = run_in_worktree(&argv, &files, dir.path(), &two, 5);
+        assert_eq!(other.unwrap().data["result"], "done", "a wait in another worktree is unaffected");
+        drop(first);
+        let (again, _) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
+        assert_eq!(again.unwrap().data["result"], "done", "free again once the first ended");
+    }
+
+    #[test]
+    fn the_worktree_lock_is_released_when_a_wait_ends_at_max() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let files = FakeFiles::default();
+        files.put("/l", "nothing\n");
+        let argv = [
+            "--file",
+            "/l",
+            "--line",
+            "ready",
+            "--include-past",
+            "--max",
+            "3s",
+            "--interval",
+            "1s",
+        ];
+        let (r, _) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
+        assert!(r.is_err(), "the wait ends at --max");
+        files.put("/l", "ready\n");
+        let (r, _) = run_in_worktree(&argv, &files, dir.path(), &one, 6);
+        assert_eq!(r.unwrap().data["result"], "done", "the next wait in the worktree is not refused");
     }
 }
