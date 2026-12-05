@@ -652,7 +652,8 @@ rule NEW-drawn-check-uses-layout). Every segment is drawn at its true height on 
 `@decryp7/paddock-ui/chart`); a segment below the stack minimum (3 device pixels of fill inside a 1 px gap at its top and bottom) is
 drawn at its true height without its gap border and is read from the tooltip, as Grafana and Kibana draw small values. No mechanism
 makes a small value visible by drawing it larger. The drawn check asserts |drawn top − value top| ≤ 1 device pixel for every stack and
-lists a segment below the minimum apart (counted, not judged); its fixture of an inflated top stays red. *Why:* the minimum segment
+lists a segment below the minimum apart (counted; its joins are not judged, but a short top is the stack's top edge and is), and
+counts a value drawn at 0 px as listed; its fixture of an inflated top stays red. *Why:* the minimum segment
 height of decision 272 drew a 1 px value 5 px tall and pushed the bar's top up to 4 px above its value (Debrief's level chart: a cap
 on every bar), so the chart no longer read true against its axis.
 Status: in force.
