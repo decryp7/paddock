@@ -383,8 +383,8 @@ describe('ChartCard time cursor', () => {
       fixture.componentRef.setInput('fromProfile', false);
       await fixture.whenStable();
       await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
-      // An 800 px plot asks for at most 160 buckets: every bar at least 4 px wide (user decision 272).
-      expect(at(query.mock.calls, 0)[0].buckets).toBe(160);
+      // An 800 px plot asks for at most 120 buckets: every bar laid out 5 px wide, 4 px on whole pixels (user decision 272).
+      expect(at(query.mock.calls, 0)[0].buckets).toBe(120);
       // The timeline's resolution changing does not re-query the chart.
       TestBed.inject(WorkspaceStore).setBuckets(1000);
       await fixture.whenStable();
@@ -399,7 +399,7 @@ describe('ChartCard time cursor', () => {
       await wait(RESIZE_SETTLE_MS + 20);
       await fixture.whenStable();
       await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2));
-      expect(at(query.mock.calls, 1)[0].buckets).toBe(200);
+      expect(at(query.mock.calls, 1)[0].buckets).toBe(160);
       // A resize that keeps the bucket step does not re-query.
       width = 1080;
       observed();
