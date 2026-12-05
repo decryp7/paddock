@@ -39,10 +39,12 @@ describe('VisualExportService', () => {
       '#ffffff',
     );
     const svg = await service.chartSvg({ grid: { left: 33.3, right: 17.7, top: 11.1, bottom: 19.9 }, xAxis: { type: 'category', data: ['x', 'y', 'z'] }, yAxis: { type: 'value', max: 113 }, series }, { width: 301, height: 197 });
-    const bars = [...svg.matchAll(/<path d="M([\d.]+) ([\d.]+)L([\d.]+) ([\d.]+)L([\d.]+) ([\d.]+)L([\d.]+) ([\d.]+)Z"[^>]*>/g)].map((m) => m.slice(1).map(Number));
-    expect(bars.length).toBeGreaterThan(0);
-    // An outer edge on a whole pixel, or a border's centre half a pixel in.
-    for (const b of bars) for (const v of b) expect([0, 0.5]).toContain(Math.round((v % 1) * 1000) / 1000);
+    // ECharts writes a bar as "M<x> <y>l<width> 0l0 <-height>l<-width> 0Z".
+    const bars = [...svg.matchAll(/<path d="M(-?[\d.]+) (-?[\d.]+)l(-?[\d.]+) 0l0 (-?[\d.]+)l-?[\d.]+ 0Z"[^>]*ecmeta_ssr_type="chart"/g)].map((m) => m.slice(1).map(Number));
+    expect(bars.length).toBe(5);
+    const frac = (v: number) => Math.round((Math.abs(v) % 1) * 1000) / 1000;
+    // A corner on a whole pixel, or a border's centre half a pixel in; a width and a height of whole pixels.
+    for (const [x, y, w, h] of bars) expect([[0, 0.5].includes(frac(x!)), [0, 0.5].includes(frac(y!)), frac(w!), frac(h!)], JSON.stringify(bars)).toEqual([true, true, 0, 0]);
   });
 
   it('exports a chart through the save dialog and the engine', async () => {
