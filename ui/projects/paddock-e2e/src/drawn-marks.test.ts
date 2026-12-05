@@ -358,6 +358,36 @@ for (const dpr of [1, 2]) {
     assert.ok(!check(truth).problems.some((p) => /drawn top/.test(p)), check(truth).problems.join('\n'));
   });
 
+  test(`a value drawn at 0 px is counted and listed; a short top segment is judged (ratio ${dpr})`, () => {
+    const zero = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 30, w: 10, h: 0, c: GOOD, stack: 's', series: 2 }], { dpr, expected: 2 });
+    zero.layout.bars[1]!.valueHeight = 0.3;
+    const r = check(zero);
+    assert.equal(r.measured, 2, r.problems.join('\n'));
+    assert.match(r.slivers.join('\n'), /s2 #0.*drawn at 0 px/);
+    const pale = check(chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 28, w: 10, h: 2, c: PALE, stack: 's', series: 2 }], { dpr }));
+    assert.match(pale.problems.join('\n'), /s2 #0 \(grid 0\): its top edge is 1\./);
+  });
+
+  test(`an edged segment drawn 1 px in on a 6 px bar is judged by the bar's width: its join must show the gap (ratio ${dpr})`, () => {
+    // A plain 6 px bar (gap fits: 4 px of fill) under an edged segment drawn 4 px wide, no gap painted between them: red for the gap,
+    // never excused as a thin bar by the edged segment's inset width.
+    const pair = chart([{ x: 5, y: 30, w: 6, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 6, y: 20, w: 4, h: 10, c: RED, stack: 's', series: 2 }], { dpr });
+    pair.layout.bars[1]!.edge = 1;
+    assert.match(check(pair).problems.join('\n'), /touch with no gap drawn/);
+  });
+
+  test(`a reference line on a halo across a bar's top: the top is read below it (ratio ${dpr})`, () => {
+    const lined = (c: Rgb) => {
+      const fx = chart([{ x: 5, y: 20, w: 10, h: 30, c }], { dpr });
+      // The halo (3 px in the surface colour) and the 1 px line at y 21, over the bar's top rows.
+      for (let y = 19 * dpr; y < 23 * dpr; y += 1) for (let x = 0; x < 80 * dpr; x += 1) fx.px.data.splice((y * 80 * dpr + x) * 4, 3, ...(y >= 21 * dpr && y < 22 * dpr ? MID : WHITE));
+      fx.layout.overlaysY = [{ y: 21.5, half: 1.5 }];
+      return check(fx);
+    };
+    assert.deepEqual(lined(GOOD).problems, []);
+    assert.match(lined(PALE).problems.join('\n'), /top edge is 1\./);
+  });
+
   test(`two stacks that touch fail; 1 px apart they pass (ratio ${dpr})`, () => {
     const pair = (gap: number) => chart([0, 1].map((i) => ({ x: 5 + i * (10 + gap), y: 20, w: 10, h: 30, c: GOOD, stack: 's', series: 0, index: i })), { dpr, expected: 2 });
     assert.match(check(pair(0)).problems.join('\n'), /s0 #1 \(grid 0\): 0\.0 px from the category before it/);
@@ -365,7 +395,7 @@ for (const dpr of [1, 2]) {
   });
 
   test(`an all-small stack is counted, listed and kept at its true height (ratio ${dpr})`, () => {
-    const small = chart([0, 1, 2].map((i) => ({ x: 5, y: 47 - i, w: 10, h: 1, c: ([GOOD, RED, MID] as Rgb[])[i]!, stack: 's', series: i })), { dpr, expected: 3 });
+    const small = chart([0, 1, 2].map((i) => ({ x: 5, y: 47 - i, w: 10, h: 1, c: ([MID, RED, GOOD] as Rgb[])[i]!, stack: 's', series: i })), { dpr, expected: 3 });
     small.layout.bars.forEach((b, i) => (b.valueY = 47 - i - 0.2));
     const r = check(small);
     assert.equal(r.measured, 3);
