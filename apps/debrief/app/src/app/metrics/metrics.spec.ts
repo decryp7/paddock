@@ -135,7 +135,7 @@ describe('buildOption', () => {
     expect(at(s, 4)['itemStyle'].decal.color).toBe(TOKENS.surface);
     // Its edge in its own colour is a border now (rule NEW-pattern-has-edge), not a drawn outline series.
     expect(at(s, 4)['debriefOutline']).toBeUndefined();
-    expect([at(s, 4)['itemStyle'].borderColor, at(s, 4)['itemStyle'].borderWidth]).toEqual([at(s, 4)['color'], 1]);
+    expect([at(s, 4)['itemStyle'].borderColor, at(s, 4)['itemStyle'].borderWidth]).toEqual([at(s, 4)['color'], 2]);
     expect(at(s, 0)['itemStyle'].decal).toBeUndefined();
     expect(at(s, 0)['itemStyle'].borderColor).toBe(TOKENS.surface);
     expect(at(s, 0)['stack']).toBe('total');
