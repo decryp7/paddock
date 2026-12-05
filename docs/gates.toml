@@ -270,15 +270,6 @@ since = 2026-11-08
 review_by = 2026-12-06
 approved = "coordinator"
 
-[[level]]
-id = "scripts/demo/check-agent-version.sh"
-level = "nightly"
-reason = "reads the built shell demo agent after the nightly service smoke: no branch run builds the agent bundle"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-review_by = 2026-12-06
-approved = "coordinator"
-
 [[not_gated]]
 id = "apps/debrief/app:check:dialog-weight"
 reason = "defined, but no reachable CI line runs this npm script or its command in the package folder"
@@ -1247,7 +1238,7 @@ approved = "user"
 
 [[report_only]]
 id = "C181"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c181.rs, then flip the mode to Gate. In test code (a tests folder, tests.rs, testutil*.rs, or a #[test] or #[cfg(test)] item) an assert, assert_eq, assert_ne or debug_assert* macro whose checked expression holds a direct lock-state read (a call named is_held, is_held_now, is_held_settled, is_locked or is_free with an argument, or is_err, is_ok, is_some, is_none, unwrap_err or expect_err on a chain that began with try_lock*) outside paddock_testkit::lock::await_free or await_held is one finding at the read: a just-released lock can read held for a moment, so one read after a release judges the wrong state (user, 2026-11-28, in chat). Read with syn (ER-42), lexical by design: a read bound to a name first, a probe under another name and a Mutex try_lock (in-process, no descriptor; written as a lock_is_held helper in Dyno) are not told apart or not seen. First count 2026-11-28 on fix/settled-lock-reads: 31 warnings (4 were Evidence::is_held, a precondition and no lock, now excluded by the argument rule) plus 17 reads behind the is_free helpers of tools/paddock-dev's slots and isolation tests, all converted to the helper the same day; real tree after conversion: 0 warnings. No baseline file (ER-46). Positive control in the check and tests/it/check_c181.rs: direct reads go red, the helper form, a read bound to a name, production code and an argument-less is_held stay green"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c181.rs, then flip the mode to Gate. In test code (a tests folder, tests.rs, testutil*.rs, or a #[test] or #[cfg(test)] item) an assert, assert_eq, assert_ne or debug_assert* macro whose checked expression holds a direct lock-state read (a call named is_held, is_held_now, is_held_settled, is_locked or is_free with an argument, or is_err, is_ok, is_some, is_none, unwrap_err or expect_err on a chain that began with try_lock*) outside paddock_testkit::lock::await_free or await_held is one finding at the read: a just-released lock can read held for a moment, so one read after a release judges the wrong state (user, 2026-11-28, in chat). Read with syn (ER-42), lexical by design: a read bound to a name first, a probe under another name and a Mutex try_lock (in-process, no descriptor; written as a lock_is_held helper in Dyno) are not told apart or not seen. First count 2026-11-28 on fix/settled-lock-reads: 31 warnings (4 were Evidence::is_held, a precondition and no lock, now excluded by the argument rule) plus 17 reads behind the is_free helpers of tools/paddock-dev's slots and isolation tests, all converted to the helper the same day; real tree after conversion: 0 warnings. Widened 2026-12-03 (fix/released-lock-reads-settle): the statement right after `drop(x)` of a lock guard (x calls try_lock*/lock*, or is bound from plant_*, claim*, acquire* or try_lock*) that holds a call named poll, try_hit or evict outside await_* is one finding at the read (an acquirer poll and a cache single try_lock call judged right after the release); first count 5 on the real tree (ported.rs, priority.rs x2, deps_cache/tests.rs x2), all converted to await_free the same day, 0 after. No baseline file (ER-46). Positive control in the check and tests/it/check_c181.rs: direct reads go red, the helper form, a read bound to a name, production code and an argument-less is_held stay green"
 owner = "ER-21 class, seen twice: a just-released flock reads held while another thread spawns (Dyno InstanceLock 2026-10-31; throttle filelock test 2026-11-28); each fix repaired one test"
 since = 2026-11-28
 review_by = 2026-12-12
@@ -1284,3 +1275,19 @@ owner = "ER-62 class: tools, CI and checks tied to one development PC (the S3 st
 since = 2026-11-29
 review_by = 2026-12-13
 approved = "coordinator"
+
+[[report_only]]
+id = "C187"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c187.rs, then flip the mode to Gate. In one function, a remove_dir_all, remove_file or safe_remove beside a judgement of a bare pid or a recorded start that is not == Gone, and create_new(true) beside a name ending .lock or .take, are flagged. Lexical (syn): a judgement made in another function is a documented blind spot. Positive control in the check: a sweep with sys.process(p), a delete beside a recorded start and two lock creates must be flagged, else check broken. A delete in the then-branch of an if whose condition reads an age and no process is accepted. Approved by the user (user, 2026-12-02, in chat, decision 217): C187 lands report-only; it blocks only after its first green run on the real tree, recorded here"
+owner = "ER-21 class: state removed because its owner looked gone (rule 105; reproduced rows E1 to E3, E5 to E8, E10, E11 of ADR NEW-owned-records, branch feat/owned-records-check)"
+since = 2026-12-02
+review_by = 2026-12-16
+approved = "user"
+
+[[report_only]]
+id = "C188"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c188.rs, then flip the mode to Gate. A print macro (println, eprintln, print, eprint, writeln, write) in Rust test code (a tests folder, tests.rs, *_tests.rs, testutil*.rs or a cfg(test) item) whose string literal holds NOT MEASURED, outside crates/paddock-testkit/src/not_measured.rs, is a test that says it did not look and does not tell its gate: nextest counts it as a pass (rule 109). Lexical: a print through a helper, a lower-case phrase or a message built from parts is not seen. No baseline file (ER-46). Positive control in the check and tests/it/check_c188.rs: a bare print goes red, the same test through paddock_testkit::not_measured stays green"
+owner = "ER-33 class: a test that returns early with a NOT MEASURED line passes under nextest (the store-worker test after the Debrief test setup, 0.03 s instead of 1.4 s; Debrief's real-browser tests without a pinned browser; build decision 255)"
+since = 2026-12-04
+review_by = 2026-12-18
+approved = "user"

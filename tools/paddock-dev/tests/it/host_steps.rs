@@ -76,6 +76,9 @@ fn fixture() -> Fx {
     fx
 }
 
+/// Files up to this many bytes are compared as text by [`tree`], bigger ones by length.
+const TEXT_LIMIT: u64 = 4096;
+
 /// What a run leaves: the exit code, the normalised output and the files the job reads, and the folders' state.
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
@@ -204,7 +207,11 @@ fn tree(fx: &Fx) -> Vec<String> {
             } else {
                 // The size of a file is its content: a blob compares by length, text by text.
                 let len = std::fs::metadata(&p).unwrap().len();
-                let content = if len < 400 {
+                // Text up to TEXT_LIMIT compares as text, with the fixture's folder and the step's own name normalised; a bigger file
+                // (a blob) compares by length. The limit was 400 bytes: `ci.toml` holds the fixture's folder twice and is 403 bytes
+                // (shell) against 411 (Rust, a longer header) under a test temp folder of this length, so its length differed
+                // by design and the test failed only for a longer `$TMPDIR` (the dev volume's, WP-1 of fseventsd-growth-2026-11-30).
+                let content = if len < TEXT_LIMIT {
                     let text = std::fs::read_to_string(&p)
                         .unwrap_or_default()
                         .replace(&root.display().to_string(), "<ROOT>");
@@ -1064,6 +1071,8 @@ fn kept_fixture(fx: &Fx) {
             &format!("file://{}", paddock_testkit::path::text(&origin)),
         ],
     );
+    // The server's main (the branch every CI job's base is): the fixture's first commit is on it, whatever the local default branch is.
+    git(fx, &repo, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
     fx.write("profiles.txt", KEPT_PROFILES);
     std::fs::remove_dir_all(fx.p("work/abc/hostexecutor")).unwrap();
     bootstrap_at(fx, &git(fx, &repo, &["rev-parse", "HEAD"]));
@@ -1176,6 +1185,20 @@ fn kept_facts(fx: &Fx) -> Vec<String> {
             q(&["status", "--porcelain", "--ignored"]).lines().collect::<Vec<_>>()
         ),
         format!("facts: marker {}", stable.join(".git/paddock-kept-clone").exists()),
+        // What the Linux legs' full checkout has and a job reads (`git merge-base HEAD origin/main`): `none` when git cannot say.
+        format!(
+            "facts: merge-base with origin/main {}",
+            Some(q(&["merge-base", "HEAD", "origin/main"]).trim().to_string())
+                .filter(|m| !m.is_empty())
+                .unwrap_or("none".into())
+        ),
+        // The commit's first parent: what `baseline::merge_base` reads where HEAD is main's tip (`none` when git cannot say).
+        format!(
+            "facts: first parent of HEAD {}",
+            Some(q(&["rev-parse", "--verify", "-q", "HEAD^1"]).trim().to_string())
+                .filter(|m| !m.is_empty())
+                .unwrap_or("none".into())
+        ),
         format!("facts: remote {}", q(&["config", "remote.origin.url"]).trim()),
     ]
 }
@@ -1288,6 +1311,87 @@ fn kept_clone_reuses_the_clone_and_leaves_a_clean_tree_whatever_the_last_job_lef
         "{:?}",
         seen.tree
     );
+}
+
+/// A job on a branch commit has the server's main in its kept clone, and git can tell the branch's fork point from it (what the Linux legs'
+/// full checkout gives): `git merge-base HEAD origin/main` is the commit the branch left main at. The clone is shallow and blobless (depth 1,
+/// the speed reasons of ADR 0025), so main arrives as commits only. Nightly 9578, job 56989 (macOS paddock-dev, C186's live test): the
+/// kept clone had no usable `origin/main`, `git merge-base HEAD origin/main` failed.
+#[test]
+fn kept_clone_has_the_servers_main_and_a_merge_base_with_it_for_a_branch_commit() {
+    let step = kept_step("macOS", "lean", vec![]);
+    let fork = std::sync::Mutex::new(String::new());
+    let seen = kept_twice(
+        &step,
+        &|fx| {
+            let repo = fx.p("work-repo");
+            // Main moves on; the next job runs at a commit of a branch that left main at the first commit.
+            *fork.lock().unwrap() = git(fx, &repo, &["rev-parse", "HEAD"]);
+            kept_commit(fx, "crates/a/lib.rs", "two", "two");
+            git(fx, &repo, &["checkout", "-q", "-b", "side", fork.lock().unwrap().as_str()]);
+            fx.write("work-repo/crates/a/side.rs", "side");
+            git(fx, &repo, &["add", "-A"]);
+            git(fx, &repo, &["commit", "-qm", "side"]);
+            git(fx, &repo, &["push", "-q", "origin", "HEAD:refs/heads/side"]);
+        },
+        &step,
+    );
+    let fork = fork.lock().unwrap().clone();
+    assert_eq!(seen.code, 0, "{seen:?}");
+    assert!(
+        seen.tree.contains(&format!("facts: merge-base with origin/main {fork}")),
+        "merge-base HEAD origin/main is the fork point {fork}: {:?}",
+        seen.tree
+    );
+}
+
+/// A job on main's own tip (a nightly of main): HEAD is its own merge base with `origin/main`, so the shrink-only checks
+/// (`baseline::merge_base`) take `HEAD^1`. The reused clone has the first parent after several commits landed since it was made, and the
+/// merge base is the tip. Control: a plain depth-1 clone of the same origin has no `HEAD^1`, so the probe can see the fault (nightlies 9578
+/// and 9661 reported "shrink-only rule is not enforced here" for that).
+#[test]
+fn kept_clone_has_the_first_parent_of_main_tip_after_a_reused_clone_and_several_landings() {
+    let step = kept_step("macOS", "lean", vec![]);
+    let tip = std::sync::Mutex::new((String::new(), String::new()));
+    let seen = kept_twice(
+        &step,
+        &|fx| {
+            let repo = fx.p("work-repo");
+            kept_commit(fx, "crates/a/lib.rs", "two", "two");
+            kept_commit(fx, "crates/a/lib.rs", "three", "three");
+            kept_commit(fx, "crates/a/lib.rs", "four", "four");
+            let head = kept_commit(fx, "crates/a/lib.rs", "five", "five");
+            let parent = git(fx, &repo, &["rev-parse", "HEAD^1"]);
+            *tip.lock().unwrap() = (head, parent);
+        },
+        &step,
+    );
+    let (head, parent) = tip.lock().unwrap().clone();
+    assert_eq!(seen.code, 0, "{seen:?}");
+    assert!(
+        seen.tree.contains(&format!("facts: merge-base with origin/main {head}")),
+        "HEAD is main's tip and its own merge base: {:?}",
+        seen.tree
+    );
+    assert!(
+        seen.tree.contains(&format!("facts: first parent of HEAD {parent}")),
+        "the first parent is there for baseline::merge_base: {:?}",
+        seen.tree
+    );
+    // The positive control: the old behaviour (a depth-1 clone of the commit) has no first parent.
+    let fx = fixture();
+    kept_fixture(&fx);
+    kept_commit(&fx, "crates/a/lib.rs", "two", "two");
+    let url = format!("file://{}", paddock_testkit::path::text(fx.p("origin.git")));
+    git(&fx, &fx.root(), &["clone", "-q", "--depth=1", "--no-tags", &url, "shallow"]);
+    let old = paddock_proc::command("git")
+        .args(["rev-parse", "--verify", "-q", "HEAD^1"])
+        .current_dir(fx.p("shallow"))
+        .env("HOME", fx.p("home"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(!old.status.success(), "a depth-1 clone has no first parent");
 }
 
 // The kept clone is made again, never reused, when it is foreign, unmarked, too big, broken or locked, and on a tag run. One test per
@@ -1961,15 +2065,6 @@ fn guardian() -> Step {
     }
 }
 
-/// bash before 4.4 (macOS ships 3.2) fails `"${as_user[@]}"` of an empty array under `set -u`: the script is for the Linux image (bash 5).
-fn bash_too_old_for_the_script() -> bool {
-    let out = TestCommand::new("bash")
-        .args(["-c", "echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().unwrap_or(0) < 404
-}
-
 /// The Rust command alone on a fixture (the checks of its own output).
 fn guardian_rust(setup: &dyn Fn(&Fx)) -> Seen {
     let fx = fixture();
@@ -1982,21 +2077,13 @@ fn guardian_broken_build(fx: &Fx) {
     fx.shim("cargo", |a| a.stderr("error[E0425]: nothing here").exit(101));
 }
 
-/// The script against the command on the same three fixtures. On a bash older than 4.4 the shell side cannot run, so the case is not
-/// measured: it returns early with the reason printed (an env-gated test in the gate register, like the repo's other environment-gated
-/// tests) unless `PADDOCK_REQUIRE_SHELL_PARITY` is set, which turns "not measured" into a failure (a Linux leg sets it).
+/// The script against the command on the same three fixtures. Linux only (ER-52): the script is for the Linux image (bash 5; bash before
+/// 4.4, as macOS ships 3.2, fails `"${as_user[@]}"` of an empty array under `set -u`), so the test runs where the script runs: the
+/// Linux leg of the `paddock-dev` job in `.gitea/workflows/ci.yml` (`runs-on: ${{ matrix.os }}` with the `paddock-ci` container) compiles
+/// and runs this binary. It has no early return, so it can never pass unmeasured (ER-33).
+#[cfg(target_os = "linux")]
 #[test]
 fn guardian_as_user_matches_the_shell() {
-    if bash_too_old_for_the_script() {
-        assert!(
-            std::env::var_os("PADDOCK_REQUIRE_SHELL_PARITY").is_none(),
-            "NOT MEASURED: bash is older than 4.4 and PADDOCK_REQUIRE_SHELL_PARITY demands the shell side"
-        );
-        eprintln!(
-            "NOT MEASURED: guardian-as-user.sh parity (bash < 4.4: empty-array expansion under set -u); set PADDOCK_REQUIRE_SHELL_PARITY=1 to fail instead"
-        );
-        return;
-    }
     same(&|fx| guardian_machine(fx, 0), &guardian());
     same(&|fx| guardian_machine(fx, 3), &guardian());
     same(&guardian_broken_build, &guardian());

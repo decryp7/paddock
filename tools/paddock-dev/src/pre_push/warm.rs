@@ -6,6 +6,7 @@
 use super::budget::with_throttle_flags;
 use super::exec::{Done, Ending, Row};
 use super::exec::docker_answers;
+use super::skip::{NotHere, SkipReason};
 use crate::heavy_tool::throttle_command_for;
 use crate::pathfind::on_path;
 use crate::throttle::QUEUE_STALL;
@@ -150,7 +151,7 @@ pub fn command(root: &Option<PathBuf>, named: &[String]) -> Result<Report, CliEr
     };
     let todo = targets(&root, named, &all)?;
     if todo.is_empty() {
-        return Ok(one_row("warm-linux", Row::skipped("no Cargo workspace to warm")));
+        return Ok(one_row("warm-linux", Row::skipped(SkipReason::NotHere(NotHere::NothingToWarm))));
     }
     if !docker_answers(&env) {
         return Ok(not_measured(
@@ -207,7 +208,7 @@ pub fn command(root: &Option<PathBuf>, named: &[String]) -> Result<Report, CliEr
         let Some(g) = g else {
             rows.push((
                 ws,
-                Row::skipped("only Tauri crates are left in this workspace: the container cannot lint them and CI's Linux legs do"),
+                Row::skipped(SkipReason::NotHere(NotHere::TauriOnly)),
             ));
             continue;
         };

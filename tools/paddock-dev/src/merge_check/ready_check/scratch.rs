@@ -1,0 +1,108 @@
+//! The lanes of `merge ready-check`: a few stable scratch worktrees, kept between branches and between runs, so their build and
+//! gen-check folders stay warm (a cold lane built `debrief-app` for 40 minutes; docs/benchmarks.md, "ready-check lanes").
+//!
+//! - **Owner:** the [`Lane`] value, one per lane index `k < MAX_LANES`; the worktree is `<worktree root>/ready-check-lane-<k>`, made
+//!   through the worktree tool ([`crate::worktree::ops::add`]: detached at the base, locked, owner `ready-check:ready-check-lane-<k>`, claimed
+//!   by that same name on every run), never by a bare `git worktree` (ER-2, ER-51).
+//! - **Lock:** a lane is held under ONE lock for its whole use (make, merge, rows, reset): an exclusive OS lock on
+//!   `<git common dir>/paddock/ready-check/lane-<k>.lock` ([`paddock_proc::InstanceLock`]). The kernel drops it when the holder ends, however
+//!   it ends, so a dead holder is taken over by the next run and nothing is judged from a pid read earlier (rule 53). A lane that is held
+//!   is skipped; with every lane held the run says so and measures nothing.
+//! - **Reset:** before each branch, `reset --hard <base>` and a clean of untracked files (not of ignored ones: build folders and
+//!   `node_modules` stay), so nothing of the previous branch is in the next one.
+//! - **Eviction:** at most [`super::MAX_LANES`] folders, kept on purpose; remove one with `./dev worktree release <path>` and `./dev worktree
+//!   drop <path>` when it is not wanted. A run that was killed leaves its lane, which the next run reuses: no new leftover.
+
+use crate::git::Git;
+use crate::worktree::git::Repo;
+use crate::worktree::ops::{self, Agent, Caller};
+use paddock_proc::{Claim, InstanceLock};
+use std::path::{Path, PathBuf};
+
+/// One held lane: the lock and its checkout.
+pub struct Lane {
+    _lock: InstanceLock,
+    path: PathBuf,
+}
+
+/// The first line of a failure, for one verdict line.
+fn first_line(text: &str) -> String {
+    text.lines().find(|l| !l.trim().is_empty()).unwrap_or(text).trim().to_string()
+}
+
+/// The folder name of lane `k`.
+pub fn lane_name(k: usize) -> String {
+    format!("ready-check-lane-{k}")
+}
+
+/// The lock file of lane `k`: under the repository's git folder, which every worktree shares.
+pub fn lock_path(repo: &Repo, k: usize) -> PathBuf {
+    repo.common_dir.join("paddock").join("ready-check").join(format!("lane-{k}.lock"))
+}
+
+impl Lane {
+    /// Takes lane `k`: `Ok(None)` when another run holds it. Makes the worktree (detached at `base_sha`) when the lane has none yet;
+    /// a lane that exists is used as it is.
+    pub fn claim(repo: &Repo, root: &Path, k: usize, base_sha: &str) -> Result<Option<Lane>, String> {
+        let name = lane_name(k);
+        let lock = match InstanceLock::claim(&lock_path(repo, k)) {
+            Ok(Claim::Acquired(l)) => l,
+            Ok(Claim::Held) => return Ok(None),
+            Ok(Claim::Unsupported) => {
+                return Err(format!(
+                    "the lock of {name} cannot be taken on this file system, so a lane cannot be held"
+                ));
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let wanted = root.join(&name);
+        if wanted.join(".git").exists() {
+            return Ok(Some(Lane { _lock: lock, path: wanted }));
+        }
+        let owner = format!("ready-check:{name}");
+        let caller = Caller {
+            agent: Some(Agent {
+                id: name.clone(),
+                kind: "ready-check".to_string(),
+            }),
+        };
+        let made = ops::add(
+            repo,
+            &caller,
+            &ops::AddRequest {
+                name: &name,
+                root,
+                branch: None,
+                base: base_sha,
+                owner: &owner,
+                sparse: &[],
+            },
+        )
+        .map_err(|e| format!("the lane {name} could not be made: {}", first_line(&e.message)))?;
+        let path = made.data["path"]
+            .as_str()
+            .map(PathBuf::from)
+            .ok_or_else(|| format!("the lane {name} was made but its path is unknown"))?;
+        Ok(Some(Lane { _lock: lock, path }))
+    }
+
+    /// The checkout.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Puts the lane at `base_sha` with no file of an earlier branch (two git starts, counted by `git`).
+    pub fn reset(&self, git: &Git, base_sha: &str) -> Result<(), String> {
+        let lane = self.path.display();
+        let fail = |what: &str, e: crate::git::GitError| {
+            format!(
+                "the lane {lane} could not be reset ({what}: {}). Next step: look at it, then `./dev worktree release {lane}` and `./dev worktree drop {lane}`; the next run makes it again",
+                first_line(&e.to_string())
+            )
+        };
+        git.text(&["reset", "--hard", base_sha]).map_err(|e| fail("reset", e))?;
+        // conformance: scoped-cleanup — the checkout is this command's own lane worktree (made and held by it under its lock), never a shared one; `-ff` also removes a nested repository a row left
+        git.text(&["clean", "-ffd"]).map_err(|e| fail("clean", e))?;
+        Ok(())
+    }
+}

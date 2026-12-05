@@ -14,6 +14,7 @@ use dyno_core::metrics::{Reading, SystemSample};
 use dyno_core::ports::{BatteryCapacitySource, DiskWearSource, ThrottleSignals};
 use dyno_core::throttle::{self, InputStatus, ThrottleInput, ThrottleOverview, ThrottleTracker, TrackerEvent, MAX_EPISODES};
 use dyno_core::time::{Timestamp, DAY, HOUR};
+use paddock_jobs::{Answer, SingleFlight};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,42 +51,74 @@ pub struct HardwareCentre {
     battery: Mutex<Box<dyn BatteryCapacitySource>>,
     state: Mutex<State>,
     /// A background re-read is running, or ran at this time.
-    reread: Mutex<Reread>,
+    reread: Reread,
 }
 
+/// The re-read guard: the shared single-flight guard with the time the last read began, kept under its lock so the gap is judged in
+/// the same hold as the request (Dyno ADR 0034, decision 3; [`SingleFlight`]).
 #[derive(Default)]
 struct Reread {
-    running: bool,
+    flight: SingleFlight<(), ReadGap>,
+}
+
+/// What the gap rule needs under the guard's lock.
+#[derive(Default)]
+struct ReadGap {
+    /// When the last read began (a request's read, or the one more that a request made while a read ran).
     last: Option<Instant>,
-    /// A request came while a read was running: that read may have started before the change the request is about (a tool
-    /// installed or removed), so one more read follows it (Dyno ADR 0034).
-    again: bool,
+}
+
+/// What the two rules that judge a request for a read take in, read in one hold of the lock that orders them (Dyno ADR 0034).
+struct ReadFacts {
+    /// A read is running.
+    running: bool,
+    /// The last read began less than the request's gap ago.
+    inside_gap: bool,
+}
+
+/// The one decision of a request for a read (ADR NEW-guard-order, option B: user, 2026-12-03, in chat). A request "at most once in
+/// its gap" never causes a read inside the gap, whether the read it follows has ended or not (run 9602); a request with no gap that
+/// meets a running read is not lost (the change it is about may be newer than that read). Pure; [`Reread::begin`] applies it.
+/// [`Answer::Start`]: nothing runs and the gap is over, a read starts. [`Answer::Remember`]: a read runs and the request has no gap
+/// to refuse it, one more read follows it. [`Answer::Refuse`]: nothing starts and nothing is remembered.
+fn decide(facts: ReadFacts) -> Answer {
+    let ReadFacts { running, inside_gap } = facts;
+    match (running, inside_gap) {
+        (false, false) => Answer::Start,
+        (false, true) => Answer::Refuse,
+        (true, false) => Answer::Remember,
+        (true, true) => Answer::Refuse,
+    }
 }
 
 impl Reread {
     /// Whether a read may start now (none runs and the last began at least `min_gap` ago); marks it running. A request that finds one
-    /// running is remembered for [`Reread::end`].
-    fn begin(&mut self, min_gap: Duration) -> bool {
-        if self.running {
-            self.again = true;
-            return false;
-        }
-        if self.last.is_some_and(|t| t.elapsed() < min_gap) {
-            return false;
-        }
-        self.running = true;
-        self.last = Some(Instant::now());
-        true
+    /// running is remembered for [`Reread::end`], unless its gap refuses it first (see [`decide`]).
+    fn begin(&self, min_gap: Duration) -> bool {
+        let answer = self.flight.ask_with((), |gap, running| {
+            let facts = ReadFacts {
+                running,
+                inside_gap: gap.last.is_some_and(|t| t.elapsed() < min_gap),
+            };
+            let answer = decide(facts);
+            if answer == Answer::Start {
+                gap.last = Some(Instant::now());
+            }
+            answer
+        });
+        answer == Answer::Start
     }
 
     /// The running read ended; true when a request came meanwhile and the caller reads once more (it stays running).
-    fn end(&mut self) -> bool {
-        if std::mem::take(&mut self.again) {
-            self.last = Some(Instant::now());
-            return true;
-        }
-        self.running = false;
-        false
+    fn end(&self) -> bool {
+        self.flight
+            .end_with(|gap, kept| {
+                if kept.is_some() {
+                    gap.last = Some(Instant::now());
+                }
+                None
+            })
+            .is_some()
     }
 }
 
@@ -100,7 +133,7 @@ impl HardwareCentre {
             signals: Mutex::new(signals),
             wear: Mutex::new(wear),
             battery: Mutex::new(battery),
-            reread: Mutex::new(Reread::default()),
+            reread: Reread::default(),
             state: Mutex::new(State {
                 tracker: ThrottleTracker::new(),
                 os: Reading::unavailable("Not read yet"),
@@ -130,12 +163,12 @@ impl HardwareCentre {
 
     /// Whether a re-read may start now: none is running and the last one began at least `min_gap` ago. Marks it running.
     fn begin_reread(&self, min_gap: Duration) -> bool {
-        lock(&self.reread).begin(min_gap)
+        self.reread.begin(min_gap)
     }
 
     /// The running re-read ended; true when another request came meanwhile and one more read is due.
     fn end_reread(&self) -> bool {
-        lock(&self.reread).end()
+        self.reread.end()
     }
 
     /// Remembers whether a battery-saving mode is on (from the facts, refreshed by the background cycle).
@@ -492,16 +525,31 @@ mod tests {
     /// read follows, and a request while it runs asks for no more than one.
     #[test]
     fn a_request_while_a_read_runs_asks_for_one_more_read() {
-        let mut r = Reread::default();
+        let r = Reread::default();
         assert!(r.begin(Duration::ZERO), "the first request starts a read");
         assert!(
             !r.begin(Duration::ZERO),
             "one is running: nothing starts, the request is remembered"
         );
-        assert!(!r.begin(Duration::from_secs(30)), "also for a request with a gap");
         assert!(r.end(), "the read ended and a request came meanwhile: read again");
         assert!(!r.end(), "that was one more read, not one per request");
         assert!(r.begin(Duration::ZERO), "idle again: the next request starts a read");
+    }
+
+    /// Flaky in run 9602 (`asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds`): a request with
+    /// a gap that came while the read it follows was still running (it began a moment ago, inside the gap) was remembered, and a second
+    /// read ran, so "not more than every 30 seconds" held only when the first read had already ended. The gap is judged first; the
+    /// huge gap makes the test independent of the clock.
+    #[test]
+    fn a_request_inside_its_gap_is_not_remembered_by_a_running_read() {
+        let r = Reread::default();
+        assert!(r.begin(Duration::ZERO), "the first request starts a read");
+        assert!(!r.begin(Duration::from_secs(3600)), "the read began inside the gap");
+        assert!(!r.end(), "the read ends alone: no second read inside the gap");
+        // A request with no gap (a tool installed or removed) is still remembered while a read runs.
+        assert!(r.begin(Duration::ZERO));
+        assert!(!r.begin(Duration::ZERO));
+        assert!(r.end());
     }
 
     /// Dyno ADR 0034: the scheduled slow cycle goes through the same guard as a requested read. With a requested read running it does not
@@ -531,13 +579,35 @@ mod tests {
         );
     }
 
+    /// Every combination of the two rules that judge a request (ADR NEW-guard-order, user decision 2026-12-03, option B), written out by
+    /// hand: a request inside its gap never causes a read, running or not (run 9602); a request with no gap is remembered while a
+    /// read runs and starts one when idle.
+    #[test]
+    fn a_request_is_decided_over_every_combination_of_running_and_gap() {
+        let table = [
+            // (running, inside_gap) -> decision
+            (false, false, Answer::Start),
+            (false, true, Answer::Refuse),
+            (true, false, Answer::Remember),
+            (true, true, Answer::Refuse),
+        ];
+        for (running, inside_gap, want) in table {
+            assert_eq!(
+                decide(ReadFacts { running, inside_gap }),
+                want,
+                "running={running} inside_gap={inside_gap}"
+            );
+        }
+    }
+
     #[test]
     fn a_request_inside_the_gap_of_an_idle_centre_starts_nothing_and_is_not_remembered() {
-        let mut r = Reread::default();
+        let r = Reread::default();
         assert!(r.begin(Duration::from_secs(30)));
         assert!(!r.end());
         assert!(!r.begin(Duration::from_secs(30)), "the last read began a moment ago");
-        assert!(!r.again);
+        assert!(!r.flight.is_running(), "and nothing is kept for a read that does not run");
+        assert!(!r.end());
     }
 
     use super::*;

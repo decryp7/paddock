@@ -7,7 +7,8 @@
 //! 2. hunks a parent added since the merge base that the result lacks ([`hunks`]); answered by `Hunks-dropped: <path>: <reason>`;
 //! 3. tests a parent has that the result lacks, three-way ([`lost_tests`]); answered by `Tests-removed: <name>: <reason>`;
 //! 4. files taken whole from one parent although the other changed them too ([`whole_file`]); answered by `Hunks-dropped`;
-//!    (and, report-only, a member built on a merge the target reverted: [`reverted_base`], a `::warning::` per merge);
+//!    (and, report-only, a member built on a merge the target reverted: [`reverted_base`], a `::warning::` per merge; the push gate's
+//!    same look at each merge of the pushed range, [`merged_intake`]);
 //! 5. a stale workspace-hack, which no merge message can excuse ([`hakari`]): the fix is `cargo hakari generate` (the check compares the
 //!    generated file only; refreshing the lockfiles is the author's step and is not verified).
 //!
@@ -44,6 +45,8 @@ mod hunks;
 mod lost_tests;
 pub mod member;
 mod member_trial;
+pub mod merged_intake;
+pub mod ready_check;
 mod reland;
 pub(crate) mod reverted_base;
 mod stale_base;
