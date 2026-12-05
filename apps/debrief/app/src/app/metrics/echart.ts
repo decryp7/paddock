@@ -105,8 +105,12 @@ export class EChart {
 
   /** The drawn width of the chart (px), which decides how a quiet level is outlined (a box on wide bars, a top line on thin ones). */
   private readonly width = signal(800);
-  /** `options` with the quiet levels' outline flag turned into what is drawn at this width. */
-  protected readonly chartOption = computed(() => applyLevelOutlines(plotBoxGrids(this.options()), this.width()));
+  /** The legend's choice (ECharts' `selected` map) since the last toggle: the outlines are recomputed from the shown series. */
+  private readonly selected = signal<Record<string, boolean> | undefined>(undefined);
+  /** `options` with the quiet levels' outline flag turned into what is drawn at this width and with the series the legend shows. */
+  protected readonly chartOption = computed(() =>
+    applyLevelOutlines(plotBoxGrids(this.options()), this.width(), { selected: this.selected(), dpr: typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1 }),
+  );
 
   constructor() {
     const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
@@ -129,6 +133,9 @@ export class EChart {
   protected attach(instance: PdChartInstance): void {
     const chart = instance as unknown as ECharts;
     this.chart = chart;
+    // A legend toggle hides a series: the outlines over the others are drawn again from what is shown (they are computed rows).
+    for (const name of ['legendselectchanged', 'legendselectall', 'legendinverseselect'])
+      chart.on(name, (e) => this.selected.set({ ...(e as { selected?: Record<string, boolean> }).selected }));
     chart.on('brushEnd', (e) => {
       const range = (e as BrushEndEvent).areas?.[0]?.coordRange;
       chart.dispatchAction({ type: 'brush', areas: [] });

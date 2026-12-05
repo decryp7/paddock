@@ -123,7 +123,7 @@ describe('buildOption', () => {
 
   it('sums extra bar series into one "Other" series', () => {
     const o = buildOption(data(['a', 'b', 'c', 'd', 'e', 'f'], { type: 'stacked', unit: '' }), TOKENS, 'utc', new Map()) as Opt;
-    const s = (o['series'] as Opt[]).filter((x) => x['type'] !== 'custom');
+    const s = o['series'] as Opt[];
     expect(s.map((x) => x['name'])).toEqual(['a', 'b', 'c', 'd', 'Other (2)']);
     expect(at(s, 4)['data']).toEqual([
       [0, 11],

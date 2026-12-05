@@ -1,5 +1,5 @@
 import type { EChartsCoreOption } from 'echarts/core';
-import { separatorDrawn } from '@decryp7/paddock-ui/chart';
+import { stackGapFits } from '@decryp7/paddock-ui/chart';
 import { MIN_BOX_OUTLINE_PX } from '../timeline/histogram';
 
 /** Bars use about this share of their slot (ECharts' default 20% gap between categories). */
@@ -58,27 +58,35 @@ function bucketOf(points: Point[]): number {
  * across two pixel rows at a share of it (at a device pixel ratio of 1 most of an unsnapped 1 px line fell under 3:1). A box is
  * stroked on the half pixel inside whole-pixel edges; a cap is a filled whole-pixel row. Pure: specs pass a fake `api`.
  */
-export function outlineShape(api: OutlineApi, bucket: number, colour: string, boxed: boolean): OutlineShape | null {
+export function outlineShape(api: OutlineApi, bucket: number, colour: string, boxed: boolean, dpr = 1): OutlineShape | null {
   const [ts, bottom, top] = [api.value(0), api.value(1), api.value(2)];
   if (!(top > bottom) || !Number.isFinite(ts)) return null;
-  // A segment with another on it has the stack's separator gap at its top (stackSeparatorSeries, user decision 267): its outline
-  // starts one row lower, under the gap, and never fills it.
-  const above = api.value(3);
-  const px = (v: number) => Math.abs(api.size([0, v])[1] ?? 0);
-  const gap = Number.isFinite(above) && above > 0 && separatorDrawn(px(top - bottom), px(above)) ? 1 : 0;
   const [cx = 0, yTop = 0] = api.coord([ts, top]);
   const [, yBottom = 0] = api.coord([ts, bottom]);
   const width = (api.size([bucket, 0])[0] ?? 0) * BAR_SHARE;
+  // A segment with another on it has the stack's gap at its top, a 1 px border in the surface colour centred on the join (withStackGap,
+  // user decisions 267 and 269): its outline starts on the first whole row below that border and never covers it. A stack too dense
+  // for the border has none (stackGapPatch), and the outline stays at the top row.
+  const above = api.value(3);
+  const gapped = Number.isFinite(above) && above > 0 && stackGapFits(width, dpr);
   // Floor and ceil: the outline covers every pixel the bar touches, its partly covered edge columns and top row too, which would
   // otherwise show the fill at a share of its contrast (Other's thin bars measured 1.5 to 1.7:1 at the top edge).
   const x0 = Math.floor(cx - width / 2);
   const x1 = Math.max(x0 + 1, Math.ceil(cx + width / 2));
-  const yT = Math.floor(yTop) + gap;
+  const yT = gapped ? Math.ceil(yTop + 0.5) : Math.floor(yTop);
   if (boxed) {
     const yB = Math.max(yT + 1, Math.round(yBottom));
     return { type: 'rect', shape: { x: x0 + 0.5, y: yT + 0.5, width: x1 - x0 - 1, height: yB - yT - 1 }, style: { fill: 'none', stroke: colour, lineWidth: 1 } };
   }
   return { type: 'rect', shape: { x: x0, y: yT, width: x1 - x0, height: 1 }, style: { fill: colour } };
+}
+
+/** What the outlines depend on besides the option: the legend's choice and the device pixel ratio. */
+export interface OutlineContext {
+  /** The legend's `selected` map (ECharts' `legendselectchanged`): a hidden series holds up nothing and draws no outline. */
+  selected?: Record<string, boolean>;
+  /** The device pixel ratio the chart is drawn at: whether a stack is dense enough to drop its gap is decided in device pixels. */
+  dpr?: number;
 }
 
 /**
@@ -90,16 +98,20 @@ export function outlineShape(api: OutlineApi, bucket: number, colour: string, bo
  * Both are drawn by one silent custom series per outlined series, snapped to the pixel grid (`outlineShape`); they are out of the
  * tooltip and out of the legend (the legend lists the bar series only, and an outlined series' legend key shows the outline).
  */
-export function applyLevelOutlines(option: EChartsCoreOption, plotPx: number): EChartsCoreOption {
+export function applyLevelOutlines(option: EChartsCoreOption, plotPx: number, o: OutlineContext = {}): EChartsCoreOption {
   const list = (option as { series?: unknown }).series;
   if (!Array.isArray(list) || !list.some((s) => (s as SeriesLike).debriefOutline)) return option;
+  const selected = o.selected ?? {};
+  const dpr = o.dpr ?? 1;
+  // A series hidden through the legend draws nothing, so it holds up nothing: its values count as zero.
+  const shownValues = (raw: SeriesLike) => (raw.data ?? []).map((d) => (raw.name !== undefined && selected[raw.name] === false ? 0 : (pointOf(d).y ?? 0)));
   const totals = new Map<string, number[]>();
   // Per stack, each member's values: the segment above a member's (its separator gap) is the next member with a value there.
   const members = new Map<string, number[][]>();
   for (const raw of list as SeriesLike[]) {
     if (raw.type !== 'bar' || !Array.isArray(raw.data)) continue;
     const key = raw.stack ?? raw.name ?? '';
-    members.set(key, [...(members.get(key) ?? []), raw.data.map((d) => pointOf(d).y ?? 0)]);
+    members.set(key, [...(members.get(key) ?? []), shownValues(raw)]);
   }
   const seen = new Map<string, number>();
   const out: SeriesLike[] = [];
@@ -112,7 +124,8 @@ export function applyLevelOutlines(option: EChartsCoreOption, plotPx: number): E
     out.push(series);
     if (series.name) names.push(series.name);
     if (series.type !== 'bar' || !Array.isArray(series.data)) continue;
-    const points = series.data.map(pointOf);
+    const values = shownValues(series);
+    const points = series.data.map((d, i) => ({ x: pointOf(d).x, y: values[i] ?? 0 }));
     const key = series.stack ?? series.name ?? '';
     const index = seen.get(key) ?? 0;
     seen.set(key, index + 1);
@@ -136,10 +149,12 @@ export function applyLevelOutlines(option: EChartsCoreOption, plotPx: number): E
       encode: { x: 0, y: [1, 2] },
       // [x, segment bottom, segment top, the segment on it]: where this series has no segment the two are equal and nothing is drawn.
       data: points.map((p, i) => [p.x, below[i] ?? 0, (p.y ?? 0) > 0 ? (above[i] ?? 0) : (below[i] ?? 0), aboveOf(i)]),
-      renderItem: (_params: unknown, api: OutlineApi) => outlineShape(api, bucket, debriefOutline, boxed),
+      renderItem: (_params: unknown, api: OutlineApi) => outlineShape(api, bucket, debriefOutline, boxed, dpr),
     });
   }
-  const legend = (option as { legend?: Record<string, unknown> }).legend;
+  const given = (option as { legend?: Record<string, unknown> }).legend;
+  // The legend keeps the reader's choice: each draw replaces the option, and with it the legend's own state.
+  const legend = given && o.selected ? { ...given, selected: { ...(given['selected'] as object | undefined), ...o.selected } } : given;
   if (!legend) return { ...option, series: [...out, ...outlines] } as EChartsCoreOption;
   const entries = ((legend['data'] as unknown[] | undefined) ?? names).map((e) => (typeof e === 'string' ? { name: e } : (e as { name: string })));
   const data = entries.map((e) => {

@@ -1,3 +1,4 @@
+import { gridLayoutProblems } from '@decryp7/paddock-ui/testing';
 import { HomeSummary } from '../core/api.types';
 import { ChartTokens } from '../metrics/chart-theme';
 import type { Breadcrumb } from '../core/activity/types';
@@ -117,16 +118,21 @@ describe('historyOption', () => {
     expect(option.series.find((x) => x.name === 'L:Error')!.itemStyle?.borderRadius, 'no corner on the whole series').toBeUndefined();
   });
 
+  it('lines the history plot and its markers lane up under one time axis, with no containLabel (design guide, section 7)', () => {
+    for (const width of [480, 1100]) expect(gridLayoutProblems(historyOption(summary(), TOKENS, 'utc', labels)!, { width, height: 220 })).toEqual([]);
+  });
+
   it('edges the markers on their lane in the chart surface, so a marker never merges with a bar of its colour', () => {
     const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { type: string; itemStyle?: { borderColor?: string; borderWidth?: number } }[] };
     expect(option.series.find((x) => x.type === 'scatter')!.itemStyle).toMatchObject({ borderColor: TOKENS.surface, borderWidth: 1 });
   });
 
-  it('separates the level segments with a 1 px gap in the chart surface (user decision 267)', () => {
-    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { type: string; data?: unknown[]; renderItem?: (p: unknown, a: unknown) => { style: { fill: string } } }[] };
-    const sep = option.series.find((x) => x.type === 'custom')!;
-    expect(sep.data!.length).toBeGreaterThan(0);
-    expect(sep.renderItem!(null, { value: (i: number) => [1500, 5, 5, 1][i], coord: () => [10, 20.5], size: ([dx = 0, dy = 0]: number[]) => [dx * 8, dy * 10] }).style.fill).toBe(TOKENS.surface);
+  it('separates the level segments with a 1 px border in the chart surface, ECharts\' own (user decisions 267 and 269)', () => {
+    const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { type: string; stack?: string; itemStyle?: { borderColor?: string; borderWidth?: number } }[] };
+    const levels = option.series.filter((x) => x.type === 'bar');
+    expect(levels.length).toBeGreaterThan(1);
+    for (const s of levels) expect(s.itemStyle).toMatchObject({ borderColor: TOKENS.surface, borderWidth: 1 });
+    expect(option.series.some((x) => x.type === 'custom'), 'no custom series').toBe(false);
   });
 
   it('flags the quiet levels (Information) for an outline in the quiet edge colour (not Other) and leaves Error and Warning plain', () => {
