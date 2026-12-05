@@ -1,4 +1,4 @@
-import { durationAxisInterval, outcomeCount, outcomeItemStyle, stackCorners, stackSeparatorSeries, stackTops, type PdOutcomeColors } from '@decryp7/paddock-ui/chart';
+import { durationAxisInterval, outcomeCount, outcomeItemStyle, stackCorners, stackTops, withStackGap, type PdOutcomeColors } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { JobDay } from '../../core/api.types';
 import type { ChartTokens } from '../../core/theme.service';
@@ -14,8 +14,6 @@ import { formatAxisDuration, formatBytes, formatDay, formatDuration, formatHour,
  * app's own value three times, user decision 254): sampled, gaps left open, straight, a 4 px circle on hover unless a series sets
  * its own, and the hovered series in front with a 2 px stroke. Spread first, so a series' own keys win.
  */
-/** A stack's series with its separator gaps (stackSeparatorSeries, user decision 267). */
-const withGaps = (series: object[], surface: string): object[] => [...series, ...stackSeparatorSeries(series, surface)];
 
 const LINE = { symbol: 'circle', symbolSize: 4, sampling: 'lttb', connectNulls: false, smooth: false, emphasis: { focus: 'series', lineStyle: { width: 2 } } } as const;
 
@@ -210,13 +208,16 @@ export function jobsPerDayOption(days: JobDay[], t: ChartTokens, withZoom: boole
     },
     yAxis: valueAxis(t, (v) => String(v)),
     dataZoom: zoom(withZoom, t),
-    // The segments never touch: a 1 px gap in the card colour at every join (stackSeparatorSeries, user decision 267).
-    series: withGaps(shown.map((s, si) => ({
+    // The segments never touch: a 1 px border in the card colour on each (withStackGap, user decisions 267 and 269).
+    series: withStackGap(shown.map((s, si) => ({
       name: s.label,
       type: 'bar',
       stack: 'jobs',
       barMaxWidth: 24,
-      itemStyle: styles[s.key], // the separator series draws the gaps between segments (a 1 px border blended across two rows)
+      itemStyle: styles[s.key],
+      // An outcome other than success is never under 4 px: 3 px of fill inside its gap border, so one failed or cancelled job among
+      // hundreds still shows with its cue (decision 269; at 1.7 px a cancelled segment kept no fill inside the gap).
+      ...(s.key === 'success' ? {} : { barMinHeight: 4 }),
       emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
       data: days.map((d, di) => ({ value: outcomeCount(d[s.key]), itemStyle: { borderRadius: stackCorners(tops, si, di) } })),
     })),

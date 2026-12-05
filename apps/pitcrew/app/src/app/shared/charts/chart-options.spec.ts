@@ -66,12 +66,16 @@ describe('sumJobDays', () => {
   });
 });
 
-describe('stack separators (user decision 267)', () => {
-  it('the jobs chart draws a 1 px gap in the card colour at every join', () => {
+describe('the stack gap (user decisions 267 and 269)', () => {
+  it('the jobs chart draws a 1 px border in the card colour on every segment, ECharts\' own, with no custom series', () => {
     const o = jobsPerDayOption([day(0, { success: 2, failure: 1 })], t, false) as Opt;
-    const sep = o['series'].find((s: Opt) => s.type === 'custom');
-    expect(sep.data).toEqual([[0, 2, 2, 1]]);
-    expect(sep.renderItem(null, { value: (i: number) => [0, 2, 2, 1][i], coord: () => [10, 20.5], size: ([dx = 0, dy = 0]: number[]) => [dx * 8, dy * 10] }).style.fill).toBe(t.surface);
+    for (const s of o['series'].filter((x: Opt) => x.type === 'bar')) expect(s.itemStyle).toMatchObject({ borderColor: t.surface, borderWidth: 1 });
+    expect(o['series'].some((s: Opt) => s.type === 'custom')).toBe(false);
+  });
+
+  it('a failed, cancelled or unknown segment is never thinner than 4 px, so 3 px of fill shows inside its gap (decision 269)', () => {
+    const o = jobsPerDayOption([day(0, { success: 200, failure: 1, cancelled: 1, unknown: 1 })], t, false) as Opt;
+    expect(o['series'].map((s: Opt) => [s.name, s.barMinHeight])).toEqual([['Succeeded', undefined], ['Failed', 4], ['Cancelled', 4], ['Outcome unknown', 4]]);
   });
 });
 
@@ -227,7 +231,7 @@ const lum = (hex: string): number => {
 const gap = (a: string, b: string): number => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
 
 describe('outcome series never take a palette slot, and never a green next to a red', () => {
-  it('hatches Failed, keeps Succeeded the plain neutral bar, gives Cancelled the second neutral and Unknown a hollow outline', () => {
+  it('hatches Failed, keeps Succeeded the plain neutral bar, gives Cancelled the second neutral with dots and Unknown a hollow outline', () => {
     const o = jobsPerDayOption([day(1, { success: 5, failure: 2, cancelled: 1, unknown: 1 })], t, false) as Opt;
     const byName = new Map<string, Opt>(o.series.filter((x: Opt) => x.type === 'bar').map((x: Opt) => [x.name, x.itemStyle]));
     expect([...byName.keys()]).toEqual(['Succeeded', 'Failed', 'Cancelled', 'Outcome unknown']);
@@ -237,7 +241,8 @@ describe('outcome series never take a palette slot, and never a green next to a 
     expect(byName.get('Succeeded').decal).toBeUndefined();
     expect(byName.get('Succeeded').color).not.toBe(t.success);
     expect(byName.get('Cancelled').color).toBe(t.neutralBarAlt);
-    expect(byName.get('Cancelled').decal).toBeUndefined();
+    // Sparse dots as well as its grey, so grey shade is never Cancelled's only cue (user decision 269).
+    expect(byName.get('Cancelled').decal).toMatchObject({ dashArrayX: [1, 5], dashArrayY: [1, 5] });
     expect(byName.get('Outcome unknown').color).toBe(t.surface);
     expect(byName.get('Outcome unknown').borderColor).toBe(t.neutralBar);
     for (const name of ['Succeeded', 'Failed', 'Cancelled']) expect(t.series).not.toContain(byName.get(name).color);
