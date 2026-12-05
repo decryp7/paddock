@@ -97,6 +97,19 @@ describe('jobsPerDayOption', () => {
     expect(o['dataZoom']).toHaveLength(2);
     expect(o['grid'].bottom).toBe(28);
   });
+  it('draws the zoom slider under the family theme (a theme default hid it, review 2026-12-05)', async () => {
+    const [core, charts, components, renderers, ui] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers'), import('@decryp7/paddock-ui')]);
+    core.use([charts.BarChart, components.GridComponent, components.DataZoomComponent, components.TooltipComponent, renderers.SVGRenderer]);
+    core.registerTheme('pitcrew-slider-spec', ui.createEchartsTheme(ui.readPaddockTokens()));
+    const chart = core.init(null, 'pitcrew-slider-spec', { renderer: 'svg', ssr: true, width: 700, height: 300 });
+    chart.setOption({ ...(jobsPerDayOption([day(0, { success: 2 }), day(1, { success: 3 })], t, true) as object), animation: false });
+    const model = (chart as unknown as { getModel(): { findComponents(q: { mainType: string; subType: string }): { get(k: string): unknown }[] } }).getModel();
+    const sliders = model.findComponents({ mainType: 'dataZoom', subType: 'slider' });
+    chart.dispose();
+    expect(sliders.length).toBe(1);
+    expect(sliders[0]!.get('show')).toBe(true);
+  });
+
   it('labels hourly buckets with the hour', () => {
     const o = jobsPerDayOption([day(0, { success: 1 })], t, false, true) as Opt;
     expect(o['xAxis'].data[0]).toMatch(/\d{2}[:.]\d{2}/);
@@ -241,7 +254,7 @@ describe('outcome series never take a palette slot, and never a green next to a 
     expect(byName.get('Succeeded').color).not.toBe(t.success);
     expect(byName.get('Cancelled').color).toBe(t.neutralBarAlt);
     // Sparse dots as well as its grey, so grey shade is never Cancelled's only cue (user decision 269).
-    expect(byName.get('Cancelled').decal).toMatchObject({ dashArrayX: [1, 5], dashArrayY: [1, 5] });
+    expect(byName.get('Cancelled').decal).toMatchObject({ dashArrayX: [2, 4], dashArrayY: [2, 4] });
     expect(byName.get('Outcome unknown').color).toBe(t.surface);
     expect(byName.get('Outcome unknown').borderColor).toBe(t.neutralBar);
     for (const name of ['Succeeded', 'Failed', 'Cancelled']) expect(t.series).not.toContain(byName.get(name).color);
