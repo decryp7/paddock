@@ -16,6 +16,7 @@ import {
 import { createEchartsTheme, readPaddockTokens, registerPaddockTheme, type PaddockChartTokens } from '@decryp7/paddock-ui';
 import { PdStatusGlyph } from '@decryp7/paddock-ui/icons';
 import { chartOption, chartSummary, donutNarrowHeight, optionHasData, type PdChartSpec } from './options';
+import { snapStackBars, stackGapPatch, type StackGapChart } from './stack';
 
 /** The part of an ECharts instance `pd-chart` calls (`FakeChart` of the test kit has the same shape). */
 export interface PdChartInstance {
@@ -35,13 +36,13 @@ export interface PdEchartsLib {
 
 /**
  * A tree-shaken ECharts for `pd-chart`: only the charts and components its kinds use (the Line, Bar, Pie and Scatter charts; the
- * Grid, Legend, Tooltip, DataZoom and Graphic components, the custom chart (a stack's separators); the canvas renderer), loaded on first use as lazy chunks. An app whose own
+ * Grid, Legend, Tooltip, DataZoom and Graphic components; the canvas renderer), loaded on first use as lazy chunks. An app whose own
  * options need other chart types provides its own loader over `echarts/core`. Importing the whole `echarts` package here would put
  * it, about 1 MB, into every app's build even when the app provides its own loader.
  */
 async function loadTreeShakenEcharts(): Promise<PdEchartsLib> {
   const [core, charts, components, renderers] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
-  core.use([charts.LineChart, charts.BarChart, charts.PieChart, charts.ScatterChart, charts.CustomChart, components.GridComponent, components.LegendComponent, components.TooltipComponent, components.DataZoomComponent, components.GraphicComponent, components.AriaComponent, renderers.CanvasRenderer]);
+  core.use([charts.LineChart, charts.BarChart, charts.PieChart, charts.ScatterChart, components.GridComponent, components.LegendComponent, components.TooltipComponent, components.DataZoomComponent, components.GraphicComponent, components.AriaComponent, renderers.CanvasRenderer]);
   return core as unknown as PdEchartsLib;
 }
 
@@ -179,6 +180,14 @@ export class PdChart {
 
   private lib: PdEchartsLib | null = null;
   private instance: PdChartInstance | null = null;
+
+  /**
+   * The ECharts instance this chart draws with (the one `chartReady` emits), or null before it exists. A drawn check reads the bars'
+   * layout through it (`getModel().getSeriesByIndex(i).getData().getItemLayout(k)`), never guessing geometry from pixels.
+   */
+  get echartsInstance(): PdChartInstance | null {
+    return this.instance;
+  }
   private destroyed = false;
   private hidden = false;
   /** Whether data was drawn once (the `first` animation). */
@@ -308,7 +317,22 @@ export class PdChart {
     const instance = lib.init(this.surface().nativeElement, theme);
     instance.on('click', (e) => this.chartClick.emit(e));
     instance.on('datazoom', () => this.chartZoom.emit());
+    // The stack gap fits the drawn bars (withStackGap): a stack too dense for a border drops it, one wide enough gets it back.
+    // ECharts refuses setOption while it is still rendering, so the patch goes in on the next task.
+    instance.on('finished', () => {
+      const drawn = instance as Partial<StackGapChart>;
+      if (typeof drawn.getModel !== 'function') return; // a test kit's fake has no model
+      setTimeout(() => {
+        if (this.instance !== instance) return;
+        const patch = stackGapPatch(drawn as StackGapChart, window.devicePixelRatio || 1);
+        if (patch) instance.setOption(patch);
+        else snapStackBars(drawn as StackGapChart, window.devicePixelRatio || 1);
+      });
+    });
     this.instance = instance;
+    // The instance on its drawing surface too, for tools outside Angular (a production build has no `ng` global): the drawn check reads
+    // the bars' layout through it (`.pd-surface`'s `pdEcharts`).
+    Object.defineProperty(this.surface().nativeElement, 'pdEcharts', { value: instance, configurable: true });
     this.themed = tokens;
     const width = Math.round(this.host.getBoundingClientRect().width);
     if (width > 0) this.measured(width);

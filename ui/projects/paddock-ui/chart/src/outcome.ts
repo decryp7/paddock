@@ -16,6 +16,14 @@ export type PdOutcomeColors = Pick<PaddockChartTokens, 'neutralBar' | 'neutralBa
  */
 export const FAILED_DECAL = { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [2, 3], rotation: Math.PI / 4 } as const;
 
+/**
+ * The pattern on a cancelled series: sparse dots, 1 px in every 6 px both ways, in the chart surface colour. Cancelled differs from
+ * succeeded by its grey (1.3:1) and by this pattern, so a grey shade is never the only cue (user decision 269); it is unlike
+ * Failed's dense diagonal stripes. Sparse enough that a row of dots at a bar's top leaves 5 in 6 of its columns whole (the drawn check
+ * allows 1 in 5); dots 1 in 4 broke the top edge of Pitcrew's cancelled segments to 1.0:1.
+ */
+export const CANCELLED_DECAL = { symbol: 'rect', symbolSize: 1, dashArrayX: [1, 5], dashArrayY: [1, 5], rotation: 0 } as const;
+
 /** The decal of a failure series and its legend key: {@link FAILED_DECAL} in the chart surface colour `surface`. */
 export function failedDecal(surface: string): typeof FAILED_DECAL & { color: string } {
   return { ...FAILED_DECAL, color: surface };
@@ -34,7 +42,7 @@ export interface PdOutcomeStyle {
  * to a red (that pair fails colour-vision deficiency). Every key is a mark the legend swatch shows too, and holds on a 3 px segment:
  * - succeeded: the neutral bar colour, plain;
  * - failed: the danger colour with a hatch of surface-coloured stripes, edged in the danger colour so the hatch never breaks its silhouette;
- * - cancelled: a second neutral tone (`neutralBarAlt`, 1.3:1 or more from the bar and 3:1 on the surfaces);
+ * - cancelled: a second neutral tone (`neutralBarAlt`, 1.3:1 or more from the bar and 3:1 on the surfaces) with sparse dots;
  * - unknown: hollow, the surface colour inside a neutral outline.
  * The words in the legend and the tooltip name them as well: a status is never colour alone.
  */
@@ -43,10 +51,11 @@ export function outcomeItemStyle(outcome: PdOutcome, c: PdOutcomeColors): PdOutc
     case 'succeeded':
       return { color: c.neutralBar };
     case 'failed':
-      // An edge in its own colour: the stripes reach the bar's sides and top, and would break its silhouette there.
+      // An edge in its own colour: the stripes reach the bar's sides and top, and would break its silhouette there (at a device pixel
+      // ratio of 2 its top edge measured 1.1 to 2.8:1 without it).
       return { color: c.danger, decal: failedDecal(c.surface1), borderColor: c.danger, borderWidth: 1 };
     case 'cancelled':
-      return { color: c.neutralBarAlt };
+      return { color: c.neutralBarAlt, decal: { ...CANCELLED_DECAL, color: c.surface1 } };
     case 'unknown':
       // 2 px: a 1.5 px outline lands across two pixel rows at a device pixel ratio of 1 and drew 2.6:1 there.
       return { color: c.surface1, borderColor: c.neutralBar, borderWidth: 2 };

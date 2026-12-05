@@ -623,3 +623,15 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     (user decision 197, 2026-12-01; ER-8, ER-33, ER-52). A skipped or not-measured row is not a pass. *Why:* a train's trial finds a platform-only failure
     too late to pull the member cheaply.
     Status: in force.
+
+## Drawn checks (user decision 269, 2026-12-05)
+NEW-drawn-check-uses-layout. **A drawn check takes geometry from the chart's layout, never by guessing from pixels; every threshold change lands
+with a fixture just inside the old blind spot that must stay red** (user decision 269, 2026-12-05, in chat; ER-33, rule 108). The check reads where
+each mark is from the chart library's own layout (ECharts' `getItemLayout` through the instance on pd-chart's `.pd-surface`), times the device
+pixel ratio, and samples the pixels it names; it judges every laid-out mark alone (never a median across marks), per series and per grid, counts
+the marks it measured against the data and fails on a difference or on none. Each app's drawn spec runs at device pixel ratios 1 and 2 and has one
+committed control that must fail (a stack with no gap, a 1.25:1 bar and a 2:1 bar, set through the app's own token table). *Why:* the pixel-guessing
+check (a guessed baseline, backdrop, band and edge rows) passed a 1.25:1 bar beside a good one, a chart of only pale bars as "0 bars", a 2.3:1 top
+segment of 2 px, a missing gap beside a drawn one and Spotter's whole upper grid, each patched by another guess (docs/lessons.md, "The drawn check
+guessed geometry from pixels").
+Status: in force.

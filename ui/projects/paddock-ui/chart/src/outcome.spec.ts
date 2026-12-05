@@ -1,6 +1,6 @@
 import { legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
 import { describe, expect, it } from 'vitest';
-import { FAILED_DECAL, failedDecal, outcomeCount, outcomeItemStyle, type PdOutcomeColors } from './outcome';
+import { CANCELLED_DECAL, FAILED_DECAL, failedDecal, outcomeCount, outcomeItemStyle, type PdOutcomeColors } from './outcome';
 
 const lum = (hex: string): number => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)) as [number, number, number];
@@ -18,6 +18,8 @@ describe('outcomeItemStyle', () => {
     expect(failed.decal).toMatchObject(FAILED_DECAL);
     // The stripes reach the bar's edges: an edge in the danger colour keeps the silhouette whole (the top edge of a hatched bar
     // measured 2.3 to 2.8:1 drawn at a device pixel ratio of 1, as Debrief's Other did before its own edge).
+    // An edge in its own colour: drawn at a device pixel ratio of 2 without it, the stripes broke the top edge to 1.1 to 2.8:1. In a
+    // stack its neighbours' gap borders, drawn inside their own bars, keep 1 px of surface at its joins (withStackGap).
     expect([failed.borderColor, failed.borderWidth]).toEqual([colours.danger, 1]);
   });
 
@@ -42,7 +44,9 @@ describe('outcomeItemStyle', () => {
     const [ok, cancelled] = [outcomeItemStyle('succeeded', colours), outcomeItemStyle('cancelled', colours)];
     expect(cancelled.color).not.toBe(ok.color);
     expect(ratio(cancelled.color, ok.color)).toBeGreaterThanOrEqual(1.3);
-    expect(cancelled.decal).toBeUndefined();
+    // And by a pattern, so grey shade is never the only cue (decision 269): sparse surface-coloured dots, unlike Failed's stripes.
+    expect(cancelled.decal).toMatchObject({ ...CANCELLED_DECAL, color: colours.surface1 });
+    expect(cancelled.decal).not.toMatchObject({ dashArrayY: FAILED_DECAL.dashArrayY });
   });
 
   it('draws unknown hollow: the surface inside a neutral outline, never a pale fill', () => {

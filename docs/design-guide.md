@@ -261,11 +261,34 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
 - **Bars** start at zero, 4 px top radius, gap 25%; **heatmaps** use the sequential ramp with a legend gradient.
   In a **stack**, only the top segment of each bar is rounded (`stackTops` and `stackCorners` in `@decryp7/paddock-ui/chart`,
   the one rule for every app): a corner on every segment notches the joins, one on the last series alone leaves a square top
-  where that series is empty. **Touching segments never touch** (user decision 267): every join gets a 1 px gap in the chart's
-  background colour, on the pixel grid (`stackSeparatorSeries`, a silent custom series over the bars; the chart registers
-  ECharts' `CustomChart`). Drawn at a device pixel ratio of 1, palette neighbours a colour-vision deficiency cannot tell apart, and
-  antialiased thin segments, merged where they touched. A segment under 3 px tall (`SEPARATOR_MIN_PX`) keeps its join without a gap:
-  one row of gap would leave it under 2 px of fill. An outline drawn at a segment's top (Debrief's quiet levels) moves below the gap.
+  where that series is empty. **Touching segments never touch** (user decisions 267 and 269): every stacked segment gets a 1 px
+  border in the chart's background colour, ECharts' own `itemStyle` border, as Highcharts draws its stacks (`withStackGap` in
+  `@decryp7/paddock-ui/chart`; no custom series). Drawn at a device pixel ratio of 1, palette neighbours a colour-vision deficiency cannot
+  tell apart, and antialiased thin segments, merged where they touched. A stack too dense for the border drops it, as Highcharts does:
+  pd-chart reads the drawn bars after each draw and keeps the border only where the narrowest bar keeps 3 device pixels of fill inside it
+  (`stackGapPatch`, `STACK_GAP_MIN_FILL_DEVICE_PX`); those thin bars keep their segments apart by colour, measured in every vision. After each draw
+  pd-chart also snaps every segment of a stack to the pixel grid (`snapStackBars`, as Highcharts' "crisp" does): unsnapped at a device
+  pixel ratio of 1, a border at a fractional join blended over two rows at half its colour. A segment too short to keep 3 device
+  pixels of fill inside its border is drawn without it, over its whole rectangle: its neighbours' borders still keep it apart, and its
+  value shows as fill, not as a gap-coloured sliver; its joins are judged by colour, as a thin stack's are. A value under one device
+  pixel draws nothing visible in any chart library; the drawn check counts it and lists it apart (`slivers`), and the tooltip and the
+  table carry it. A
+  series whose segments can be 1 or 2 px tall (Pitcrew's failed jobs) gets a minimum drawn height (`barMinHeight` 4: 3 px of fill inside
+  the gap), so it never shrinks to a colour fleck. A series that draws its own edge (Failed, Unknown) keeps it. ECharts draws a bar's
+  border inside the bar, so two plain segments are 2 px apart (1 px of each) and a plain segment next to an edged one 1 px.
+- **Outcomes** (`outcomeItemStyle`): Succeeded the neutral bar; Failed the danger colour hatched with surface-coloured diagonal stripes
+  and edged in the danger colour (without the edge the stripes broke its top edge to 1.1 to 2.8:1 at a device pixel ratio of 2);
+  Cancelled a second neutral (1.3:1 from Succeeded) with sparse surface-coloured dots (`CANCELLED_DECAL`), so grey shade is never the
+  only cue (decision 269); Unknown hollow inside a 2 px outline. The legend and the tooltip name each one.
+- **Reference lines**: a target or threshold a reader judges a series against is a dashed 1 px line with its label at the right end
+  ("90", "limit 90%"), in the subtle text colour; Dyno's stability score has one at 90.
+- **The drawn check** (`drawnChartProblems` in `@decryp7/paddock-e2e`, rule NEW-drawn-check-uses-layout): each app's chart spec reads every
+  bar's rectangle from ECharts' layout (`getItemLayout` through the instance on `.pd-surface`, per series and grid, times the device pixel
+  ratio) and samples the pixels it names: each bar's top edge reaches 3:1 (4.5:1 in a high contrast theme) against what it is drawn on in
+  at least 80% of its columns (a hatch reaching the top fails), and
+  each join shows the gap. Every bar is judged alone and counted against the data; a chart with none measured fails. It runs at device
+  pixel ratios 1 and 2, and each app keeps a control that must fail (a stack with no gap, a 1.25:1 bar and a 2:1 bar through its own
+  token table).
 - **Grids**: the theme sets no layout. A one-grid chart may use `containLabel: true`. A chart with **several grids** states
   each grid's insets and sets `containLabel: false`: each grid's labels would otherwise move its own plot, so panels that
   share a time axis stop lining up and a narrow grid can lose its plot (three times: Debrief's monitor plot, Dyno's

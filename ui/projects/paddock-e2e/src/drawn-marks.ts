@@ -1,49 +1,97 @@
 import type { Locator, Page } from '@playwright/test';
 
 /**
- * What a bar chart DRAWS, measured on its pixels at the device pixel ratio it is shown at (design guide, section 7; decisions 250 and
- * 252): a token check passes while the drawn result fails, because antialiasing gives a thin bar's edge, a 1 px outline or a stack
- * join only a share of its colour. The analysis is pure (`drawnMarkProblems` over RGBA pixels); `chartPixels` takes them from a
- * screenshot.
+ * What a bar chart DRAWS, measured at the device pixel ratio it is shown at (design guide, section 7; decisions 250, 252 and 269).
+ * The geometry comes from the chart's own layout, never from guessing at pixels (rule NEW-drawn-check-uses-layout): pd-chart puts
+ * its ECharts instance on its drawing surface (`.pd-surface`'s `pdEcharts`), and every laid-out bar is read with
+ * `getModel().getSeriesByIndex(i).getData().getItemLayout(k)`, per series and per grid. Its rectangle, times the device pixel ratio,
+ * says exactly which pixels to sample:
  *
- * - **Bar tops**: walking up from the baseline, the top edge of every bar (the best of its first three rows against the plot surface)
- *   reaches `minMark` (3:1, WCAG 1.4.11) in the median column of the bar. A bar's antialiased side columns are allowed below it.
- * - **Neighbours**: in every column of a bar drawn at its full top edge, each pair of touching segments (runs of `minRun` px or more,
- *   reported when it fails in two columns or in the only one measured) stays apart in
- *   every vision (normal and the three dichromacies, Machado 2009): a luminance step of `minPair` or a CIEDE2000 of `minDeltaE`,
- *   measured on the drawn colours as that vision sees them. A pair passes on a cue that is not colour: a separator line under
- *   `minRun` px that is `minMark` against both, or a hatch (a run in the surface colour inside either segment).
+ * - **Bar tops**: the top segment of every bar (a bar alone, or the last segment of a stack) is sampled on its first full row inside
+ *   its border (or on its own drawn edge), across its inner columns less its rounded corners; at least 80% of the columns (`EDGE_PERCENTILE`) reach `minMark`
+ *   against what it is drawn on, sampled just above it (3:1, WCAG 1.4.11; 4.5:1 in a high contrast theme). Each bar is judged on its
+ *   own, never as a median across bars.
+ * - **Joins**: where two segments of one stack touch, the rows of the join show the gap (user decisions 267 and 269): a row closer to
+ *   what the stack is drawn on than half the way from either segment's fill. A bar too thin for the gap (`stackGapFits` false, the
+ *   rule pd-chart drops the border by, `gapFits`) keeps its segments apart in every vision instead: a luminance step of `minPair` or a CIEDE2000 of
+ *   `minDeltaE` on the drawn fills as each vision sees them (Machado 2009).
+ * - **Count**: every bar the data holds (a value above zero) is laid out and measured; a chart where nothing was measured fails. A
+ *   segment under one device pixel is counted and listed apart (`slivers`): no chart draws it as a mark.
+ * - **Short or thin segments**: a stack too narrow (`gapFits`) or a segment too short (`gapFitsTall`) for the gap is drawn without it
+ *   (pd-chart's `stackGapPatch` and `snapStackBars`), so its joins are judged by colour in every vision instead.
  */
 
-/** RGBA pixels, row by row (what a canvas `getImageData` or a decoded PNG gives). */
 export interface Pixels {
   width: number;
   height: number;
   data: ArrayLike<number>;
+  /** Where the chart's own (0, 0) is in these pixels, in device pixels (a screenshot of an SVG chart at a fractional page offset). */
+  originX?: number;
+  originY?: number;
+}
+
+/** One bar segment as ECharts laid it out, in CSS pixels from the drawing surface's top left, with what it draws. */
+export interface LaidBar {
+  series: number;
+  seriesName: string;
+  /** The grid the bar's axes sit in: charts of several grids are measured per grid. */
+  grid: number;
+  /** The stack it belongs to, or null for a bar alone. */
+  stack: string | null;
+  /** Its data index. */
+  index: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** The width of its border in CSS pixels when the border is the stack gap (`pdStackGap`), else 0. */
+  border: number;
+  /** The width of its border in CSS pixels when the border is its own drawn edge (Failed's danger edge, Unknown's outline), else 0. */
+  edge?: number;
+  /** The radius of its top corners in CSS pixels (a stack's top segment is rounded): those columns are left out of its top edge. */
+  radius?: number;
+}
+
+/** A chart's laid-out bars and how many bars its data holds. */
+export interface ChartLayout {
+  /** The chart's accessible name (`.pd-surface`'s aria-label). */
+  name: string;
+  dpr: number;
+  bars: LaidBar[];
+  /** Data items above zero in the chart's vertical bar series: what must be measured. */
+  expected: number;
+  /** Bar series laid out vertically: what this check measures. */
+  barSeries: number;
+  /** Bar series laid out horizontally: not measured by this check (named in the report). */
+  horizontal: number;
+  /**
+   * What the bars are drawn on (`#rrggbb`), when the chart knows it: a chart whose marks sit on other marks with a gap between (a flame
+   * graph) names its surface, since the rows above a mark are another mark. Otherwise it is sampled just above each stack.
+   */
+  ground?: string;
 }
 
 export interface DrawnMarkOptions {
-  /** The plot box in pixels (default: the whole image). */
-  box?: { x: number; y: number; w: number; h: number };
-  /** The contrast a bar top must reach against the surface (3:1; 4.5:1 for a high contrast theme). */
+  /** The contrast a bar's top must reach against what it is drawn on (3:1; 4.5:1 for a high contrast theme). */
   minMark?: number;
-  /** The luminance step that keeps two touching segments apart (1.3:1; Debrief's problem levels ask 1.5:1). */
+  /** The luminance step that keeps two segments of a gap-less thin bar apart (1.3:1). */
   minPair?: number;
-  /** The CIEDE2000 distance that keeps two touching segments apart without a luminance step. */
+  /** The CIEDE2000 distance that keeps two segments of a gap-less thin bar apart without a luminance step. */
   minDeltaE?: number;
-  /** How many levels a channel may differ inside one run (antialiasing and compression noise). */
-  tolerance?: number;
-  /** The shortest run counted as a segment, in pixels: 3, as a segment under 3 px tall gets no separator gap (SEPARATOR_MIN_PX). */
-  minRun?: number;
-  /** Measure touching segments too (default); `false` measures bar tops only, for a chart whose joins are measured elsewhere. */
-  pairs?: boolean;
 }
 
 export interface DrawnMarkReport {
-  /** How many bars were found and measured (0 means nothing was measured: not a pass). */
-  bars: number;
-  /** One line per failing bar or pair. */
+  /** Bars measured (each bar's top and each join). */
+  measured: number;
+  /** Bars the data holds. */
+  expected: number;
+  /** One line per failing bar or join, and a line when the counts differ or nothing was measured. */
   problems: string[];
+  /**
+   * Segments laid out under one device pixel either way: counted as measured, judged by nothing (no chart library draws them as a
+   * mark), and named here so a spec shows how many values a chart cannot draw; the tooltip and the table carry them.
+   */
+  slivers: string[];
 }
 
 type Rgb = [number, number, number];
@@ -147,191 +195,271 @@ export function drawnDeltaE(x: Rgb, y: Rgb): number {
 
 const hex = ([r, g, b]: Rgb): string => `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
 
-/** Two runs closer than this (CIEDE2000) are shades of one mark (its edge drawn over its antialiased fill), never two marks. */
-const SAME_MARK_DELTA_E = 5;
-
-/** A band behind the bars is at most this far from the surface (WCAG contrast): Debrief's anomaly band is 1.17 to 1.33:1. A bar's own
- * top under it is never this faint (a faint fill is outlined, and the outline is what is drawn at its top). */
-const BAND_MAX_CONTRAST = 1.4;
-
-/** Colours this close to the surface (WCAG contrast) are background: bands, translucent fills and shades. A fill that faint is never a
- * mark on its own (a quiet level is outlined, and its outline is the mark measured). */
-const BACKDROP = 1.3;
-
-/** The rows a bar's top edge is read from: a partly covered row, a 1 px edge or border, then the mark itself. */
-const EDGE_ROWS = 3;
-
-interface Run {
-  colour: Rgb;
-  start: number;
-  len: number;
-}
-
-/** The bars and touching segments of a bar chart's pixels, measured (see the module comment). */
-export function drawnMarkProblems(px: Pixels, o: DrawnMarkOptions = {}): DrawnMarkReport {
-  const box = o.box ?? { x: 0, y: 0, w: px.width, h: px.height };
-  const [minMark, minPair, minDeltaE, tol, minRun] = [o.minMark ?? 3, o.minPair ?? 1.3, o.minDeltaE ?? 20, o.tolerance ?? 6, o.minRun ?? 3];
-  const at = (x: number, y: number): Rgb => {
-    const i = (y * px.width + x) * 4;
-    return [Number(px.data[i]), Number(px.data[i + 1]), Number(px.data[i + 2])];
-  };
-  const same = (a: Rgb, b: Rgb): boolean => Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol && Math.abs(a[2] - b[2]) <= tol;
-  const [x0, x1, y0, y1] = [Math.max(0, box.x), Math.min(px.width, box.x + box.w), Math.max(0, box.y), Math.min(px.height, box.y + box.h)];
-
-  // The plot surface: the most frequent colour in the box.
-  const counts = new Map<string, { c: Rgb; n: number }>();
-  for (let y = y0; y < y1; y += 1)
-    for (let x = x0; x < x1; x += 1) {
-      const c = at(x, y);
-      const k = c.join(',');
-      const e = counts.get(k);
-      if (e) e.n += 1;
-      else counts.set(k, { c, n: 1 });
-    }
-  const surface = [...counts.values()].sort((a, b) => b.n - a.n)[0]?.c ?? [255, 255, 255];
-  // The background: the surface, and anything within BACKDROP of it (a highlighted band, a translucent area fill, a hover shade). It is
-  // never a mark: a mark that faint fails as soon as it is anything else, and a band behind the bars must not be read as one.
-  const isSurface = (c: Rgb): boolean => same(c, surface) || drawnContrast(c, surface) < BACKDROP;
-
-  // The baseline: in the lower half, a row with a long unbroken drawn run (the x axis line, or the row every bar stands on), not the
-  // row with the most drawn pixels (a lane of event markers under the plot has more); axis labels under it are never walked into, as
-  // every bar is walked up from it.
-  // The lowest row whose run is at least half the longest one: a quiet level's outline over its feet is a full row too, and longer.
-  const longestRun = new Map<number, number>();
-  for (let y = y1 - 1; y >= y0 + Math.floor((y1 - y0) / 2); y -= 1) {
-    let [run, longest] = [0, 0];
-    for (let x = x0; x < x1; x += 1) {
-      run = isSurface(at(x, y)) ? 0 : run + 1;
-      longest = Math.max(longest, run);
-    }
-    longestRun.set(y, longest);
-  }
-  const most = Math.max(0, ...longestRun.values());
-  const baseline = [...longestRun.entries()].filter(([, n]) => n >= most / 2).map(([y]) => y).sort((a, b) => b - a)[0];
-  if (baseline === undefined || most < 2) return { bars: 0, problems: [] };
-  // The plot's x range: the longest drawn run on the baseline row (the axis line, or the bars' feet), so an axis label that ends on
-  // that row is never read as a bar.
-  let [runFrom, runTo, bestFrom, bestTo] = [-1, -1, x0, x0 - 1];
-  for (let x = x0; x <= x1; x += 1) {
-    const drawn = x < x1 && !isSurface(at(x, baseline));
-    if (drawn && runFrom < 0) runFrom = x;
-    if (drawn) runTo = x;
-    if ((!drawn || x === x1) && runFrom >= 0) {
-      if (runTo - runFrom > bestTo - bestFrom) [bestFrom, bestTo] = [runFrom, runTo];
-      runFrom = -1;
-    }
-  }
-
-  // Each column's bar: up from the baseline while the pixels are drawn, crossing surface-coloured gaps of up to 4 px (a hatch). A column
-  // drawn on the baseline row alone is the axis line, not a bar.
-  const behind = (_x: number): Rgb => surface;
-  const isBack = (_x: number, c: Rgb): boolean => isSurface(c);
-  const tops: (number | null)[] = [];
-  for (let x = x0; x < x1; x += 1) {
-    let top = baseline;
-    let gap = 0;
-    for (let y = baseline; y >= y0; y -= 1) {
-      if (isBack(x, at(x, y))) {
-        gap += 1;
-        if (gap > 4) break;
-      } else {
-        gap = 0;
-        top = y;
-      }
-    }
-    // A band behind the bars (an anomaly, a selection) is a faint run at the top of the column with nothing drawn above it: it is
-    // background, and the bar starts under it (over a tall bar only a pixel or two of the band shows).
-    for (;;) {
-      const c = at(x, top);
-      let end = top;
-      while (end + 1 < baseline && same(at(x, end + 1), c)) end += 1;
-      if (drawnContrast(c, surface) < BAND_MAX_CONTRAST && end + 1 < baseline) top = end + 1;
-      else break;
-    }
-    tops.push(baseline - top >= 1 && x >= bestFrom && x <= bestTo ? top : null);
-  }
-
-  // Bars: runs of columns with a bar.
-  const bars: { from: number; to: number }[] = [];
-  for (let i = 0; i < tops.length; i += 1) {
-    if (tops[i] === null) continue;
-    const from = i;
-    while (i + 1 < tops.length && tops[i + 1] !== null) i += 1;
-    bars.push({ from: from + x0, to: i + x0 });
-  }
-
-  const problems: string[] = [];
-  const pairSeen = new Map<string, number>();
-  for (const bar of bars) {
-    // The top edge, per column: the best of its first EDGE_ROWS rows against the surface (an antialiased row, then a 1 px border or
-    // edge, then the mark); the bar's median column must reach minMark.
-    const edge: number[] = [];
-    for (let x = bar.from; x <= bar.to; x += 1) {
-      const top = tops[x - x0]!;
-      let best = 0;
-      for (let y = top; y < Math.min(top + EDGE_ROWS, baseline + 1); y += 1) best = Math.max(best, drawnContrast(at(x, y), behind(x)));
-      edge.push(best);
-    }
-    // A bar's outermost columns are partly covered (its sides are on fractional pixels): from 3 px wide on they are left out.
-    const inner = edge.length >= 3 ? edge.slice(1, -1) : edge;
-    const median = [...inner].sort((a, b) => a - b)[Math.floor(inner.length / 2)] ?? 0;
-    if (median < minMark) problems.push(`bar at x ${bar.from}-${bar.to}: its top edge is ${median.toFixed(2)}:1 against what it is drawn on, ${hex(behind(bar.from + Math.floor((bar.to - bar.from) / 2)))} (needs ${minMark})`);
-
-    // Touching segments, in every column of the bar that is drawn at its full top edge (an antialiased side column blends the
-    // segments with the surface). A pair is reported when it fails in two columns or more, or in the only column measured.
-    const columns = o.pairs === false ? [] : edge.map((c, i) => ({ c, x: bar.from + i })).filter(({ c }) => c >= median);
-    const failing = new Map<string, { count: number; text: string }>();
-    for (const { x } of columns) {
-      const runs: Run[] = [];
-      for (let y = tops[x - x0]!; y <= baseline; y += 1) {
-        const c = at(x, y);
-        const last = runs[runs.length - 1];
-        if (last && same(last.colour, c)) last.len += 1;
-        else runs.push({ colour: c, start: y, len: 1 });
-      }
-      const hatched = (i: number): boolean => runs.some((r, j) => Math.abs(j - i) <= 2 && isSurface(r.colour));
-      const segments = runs.map((r, i) => ({ ...r, i })).filter((r) => r.len >= minRun && !isSurface(r.colour));
-      for (let k = 1; k < segments.length; k += 1) {
-        const [a, b] = [segments[k - 1]!, segments[k]!];
-        if (same(a.colour, b.colour) || drawnDeltaE(a.colour, b.colour) < SAME_MARK_DELTA_E) continue; // one mark: a thin line crossed it, or its own edge
-
-        const between = runs.slice(a.i + 1, b.i);
-        if (between.some((r) => isSurface(r.colour))) continue; // a hatch or a gap: not a join
-        if (hatched(a.i) || hatched(b.i)) continue; // a hatched segment is told apart by its pattern
-        // A pattern drawn too thin to keep its surface-coloured stripes (a hatch on a 1 to 2 px bar) alternates two shades: one mark.
-        const repeats = (i: number, c: Rgb) => [i - 2, i + 2].some((j) => runs[j] !== undefined && same(runs[j]!.colour, c));
-        if (repeats(a.i, a.colour) || repeats(b.i, b.colour)) continue;
-        if (between.some((r) => drawnContrast(r.colour, a.colour) >= minMark && drawnContrast(r.colour, b.colour) >= minMark)) continue; // a separator
-        const lost = VISIONS.filter((v) => {
-          const [sa, sb] = [seenBy(a.colour, v), seenBy(b.colour, v)];
-          return drawnContrast(sa, sb) < minPair && drawnDeltaE(sa, sb) < minDeltaE;
-        });
-        if (lost.length === 0) continue;
-        const key = `${hex(a.colour)} on ${hex(b.colour)}`;
-        const seen = failing.get(key);
-        if (seen) seen.count += 1;
-        else failing.set(key, { count: 1, text: `segments ${key} touch at x ${x} and merge for ${lost.join(', ')} (${drawnContrast(a.colour, b.colour).toFixed(2)}:1, delta-E ${drawnDeltaE(a.colour, b.colour).toFixed(1)})` });
-      }
-    }
-    for (const [key, f] of failing) {
-      if ((f.count >= 2 || columns.length === 1) && !pairSeen.has(key)) {
-        pairSeen.set(key, f.count);
-        problems.push(f.text);
-      }
-    }
-  }
-  return { bars: bars.length, problems };
+/**
+ * Whether a bar `widthPx` wide at `dpr` keeps the stack gap: 3 device pixels of fill inside a 1 px border. A registered copy of
+ * `stackGapFits` in @decryp7/paddock-ui/chart (`stack-gap-fits` in docs/known-copies.toml), checked against it by the unit test.
+ */
+export function gapFits(widthPx: number, dpr: number): boolean {
+  return (widthPx - 1) * dpr >= 3;
 }
 
 /**
- * The pixels of `target` as the page draws them, at the page's device pixel ratio: a screenshot decoded in a second page of the
- * same context (the app's page is left alone).
+ * Whether a segment `heightPx` tall at `dpr` keeps its gap border: 3 device pixels of fill inside a 1 px border at its top and its
+ * bottom. A registered copy of the rule in `snapStackBars` (@decryp7/paddock-ui/chart), which draws a shorter segment without its border.
+ */
+export function gapFitsTall(heightPx: number, dpr: number): boolean {
+  return (heightPx - 2) * dpr >= 3;
+}
+
+/** `#rgb`, `#rrggbb` or `rgb(r, g, b)` as a colour, or null. */
+export function parseColour(c: string): Rgb | null {
+  const t = c.trim();
+  const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(t);
+  if (short) return [1, 2, 3].map((i) => parseInt(short[i]! + short[i]!, 16)) as Rgb;
+  const long = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(t);
+  if (long) return [1, 2, 3].map((i) => parseInt(long[i]!, 16)) as Rgb;
+  const rgb = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(t);
+  return rgb ? ([1, 2, 3].map((i) => Number(rgb[i])) as Rgb) : null;
+}
+
+/** The geometry of one bar in device pixels: its inner columns and rows (inside its border). */
+function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; bottom: number; band: number; last: number } {
+  // ECharts draws a bar's border inside its laid-out rectangle (BarView insets the shape by half the border, the stroke straddles it).
+  // The columns leave out a gap border only: a drawn edge is the mark's own colour, part of what the top edge shows.
+  const inset = Math.max(b.border, b.edge ?? 0);
+  return {
+    x0: Math.ceil((b.x + b.border) * dpr),
+    x1: Math.floor((b.x + b.width - b.border) * dpr) - 1,
+    top: Math.ceil((b.y + inset) * dpr),
+    bottom: Math.floor((b.y + b.height - inset) * dpr) - 1,
+    // The last row inside the bar's rectangle.
+    last: Math.ceil((b.y + b.height) * dpr) - 1,
+    // The first row an outline can reach: pd-chart snaps a stack to the pixel grid (up to half a pixel), and an outline drawn over a
+    // bar's top (Debrief's quiet levels) straddles it.
+    band: Math.floor((b.y - 0.5) * dpr),
+  };
+}
+
+/** The share of a top edge's columns allowed under the mark contrast: a marker or label crossing a few columns, never a pattern. */
+export const EDGE_PERCENTILE = 0.2;
+
+const percentile = (xs: number[], q: number): number => [...xs].sort((a, b) => a - b)[Math.floor(xs.length * q)] ?? 0;
+const median = (xs: number[]): number => percentile(xs, 0.5);
+
+/**
+ * The problems of one chart: its laid-out bars sampled at the positions their layout gives (see the module comment). Pure: specs pass
+ * a layout and pixels.
+ */
+export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOptions = {}): DrawnMarkReport {
+  const [minMark, minPair, minDeltaE] = [o.minMark ?? 3, o.minPair ?? 1.3, o.minDeltaE ?? 20];
+  const { dpr } = layout;
+  const [ox, oy] = [Math.round(px.originX ?? 0), Math.round(px.originY ?? 0)];
+  const at = (cx: number, cy: number): Rgb | null => {
+    const [x, y] = [cx + ox, cy + oy];
+    if (x < 0 || y < 0 || x >= px.width || y >= px.height) return null;
+    const i = (y * px.width + x) * 4;
+    return [Number(px.data[i]), Number(px.data[i + 1]), Number(px.data[i + 2])];
+  };
+  const row = (y: number, x0: number, x1: number): Rgb[] => {
+    const out: Rgb[] = [];
+    for (let x = x0; x <= x1; x += 1) {
+      const c = at(x, y);
+      if (c) out.push(c);
+    }
+    return out;
+  };
+  const mid = (cs: Rgb[]): Rgb => {
+    if (cs.length === 0) return [0, 0, 0];
+    const L = cs.map((c) => drawnContrast(c, [0, 0, 0]));
+    const m = median(L);
+    return cs[L.indexOf(m)] ?? cs[0]!;
+  };
+  const problems: string[] = [];
+  const slivers: string[] = [];
+  const label = (b: LaidBar) => `${b.seriesName || `series ${b.series}`} #${b.index} (grid ${b.grid})`;
+  const visible = layout.bars.filter((b) => b.height > 0 && b.width > 0);
+  // What each bar is drawn on: the most common colour a few device pixels above its stack (or itself).
+  const named = layout.ground ? parseColour(layout.ground) : null;
+  if (layout.ground && !named) problems.push(`${layout.name}: its surface colour ${layout.ground} cannot be read (not measured)`);
+  const behind = (x0: number, x1: number, topY: number): Rgb => {
+    if (named) return named;
+    const seen = new Map<string, { c: Rgb; n: number }>();
+    for (let y = topY - Math.max(2, Math.round(4 * dpr)); y < topY - 1; y += 1)
+      for (const c of row(y, x0, x1)) {
+        const k = c.join(',');
+        const e = seen.get(k);
+        if (e) e.n += 1;
+        else seen.set(k, { c, n: 1 });
+      }
+    return [...seen.values()].sort((a, b) => b.n - a.n)[0]?.c ?? [255, 255, 255];
+  };
+  // Stacks: segments of one stack at one data index and grid, bottom to top.
+  const groups = new Map<string, LaidBar[]>();
+  for (const b of visible) {
+    const key = b.stack === null ? `alone|${b.series}|${b.index}` : `${b.grid}|${b.stack}|${b.index}`;
+    groups.set(key, [...(groups.get(key) ?? []), b]);
+  }
+  let measured = 0;
+  for (const segs of groups.values()) {
+    segs.sort((a, b) => b.y + b.height - (a.y + a.height)); // bottom first (larger y is lower)
+    const top = segs[segs.length - 1]!;
+    const g = inner(top, dpr);
+    const ground = behind(g.x0, g.x1, Math.floor(top.y * dpr));
+    // A segment under one device pixel either way is a sliver: antialiased into its neighbours, it shows no mark of its own.
+    for (const b of segs)
+      if (b.width * dpr < 1 || b.height * dpr < 1) slivers.push(`${layout.name}: ${label(b)} (${b.width.toFixed(1)} x ${b.height.toFixed(1)} px)`);
+    // The top edge: per column the best of the rows from the outline band at the laid-out top down to the first whole row inside the
+    // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
+    // contrast: the check takes the column at the 20th percentile, so a hatch whose stripes reach the top (40% of the columns) fails,
+    // while a marker crossing a few columns does not decide it.
+    if (top.width * dpr >= 1 && top.height * dpr >= 1) {
+      // Rounded top corners are left out: their columns curve away from the top row. A bar narrower than its corners keeps its middle.
+      const cut = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
+      let [c0, c1] = [Math.ceil(g.x0 + cut), Math.floor(g.x1 - cut)];
+      if (c1 < c0) c0 = c1 = Math.floor((top.x + top.width / 2) * dpr);
+      // A rounded top is an arc across a narrow bar: its first row is antialiased in every column, so one more row is read there.
+      const lastRow = Math.max(g.band, Math.min(g.top + ((top.radius ?? 0) > 0 ? 1 : 0), g.last));
+      const cols: number[] = [];
+      for (let x = c0; x <= c1; x += 1) {
+        let best = 0;
+        for (let y = g.band; y <= lastRow; y += 1) {
+          const c = at(x, y);
+          if (c) best = Math.max(best, drawnContrast(c, ground));
+        }
+        cols.push(best);
+      }
+      const m = percentile(cols, EDGE_PERCENTILE);
+      if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
+    }
+    measured += segs.length;
+    // The joins, bottom to top.
+    for (let s = 1; s < segs.length; s += 1) {
+      const [lo, up] = [segs[s - 1]!, segs[s]!];
+      const join = lo.y; // the lower segment's top is the upper one's bottom
+      const gl = inner(lo, dpr);
+      const gu = inner(up, dpr);
+      const [x0, x1] = [Math.max(gl.x0, gu.x0), Math.min(gl.x1, gu.x1)];
+      if (x1 < x0 || lo.height * dpr < 1 || up.height * dpr < 1) continue; // no shared column, or a sliver (reported above)
+      // What touches at the join: the lower segment's first row and the upper one's last, inside a gap border (an edge is part of it).
+      const rowLo = Math.min(Math.ceil((join + lo.border) * dpr), gl.last);
+      const rowUp = Math.max(Math.floor((join - up.border) * dpr) - 1, Math.floor(up.y * dpr));
+      const fillLo = mid(row(rowLo, x0, x1));
+      const fillUp = mid(row(rowUp, x0, x1));
+      // The design rule decides, not the border the chart claims: a stack wide enough for the gap must draw it (a chart that set no
+      // border fails here), and only a stack too dense for it is judged by its colours.
+      const width = Math.max(lo.border, up.border, 1);
+      if (gapFits(Math.min(lo.width, up.width), dpr) && gapFitsTall(lo.height, dpr) && gapFitsTall(up.height, dpr)) {
+        // The gap: some row of the join is closer to the ground than half the way from either fill.
+        const d = (c: Rgb) => Math.abs(luminance(c) - luminance(ground));
+        const need = 0.5 * Math.min(d(fillLo), d(fillUp));
+        let shown = false;
+        for (let y = Math.floor((join - width) * dpr); y <= Math.ceil((join + width) * dpr); y += 1) {
+          const c = mid(row(y, x0, x1));
+          if (d(c) <= need) shown = true;
+        }
+        if (!shown) problems.push(`${layout.name}: ${label(lo)} and ${label(up)} touch with no gap drawn at their join (y ${join.toFixed(1)})`);
+      } else {
+        // A thin bar without a gap: the two fills apart in every vision.
+        const lost = VISIONS.filter((v) => {
+          const [a, b] = [seenBy(fillLo, v), seenBy(fillUp, v)];
+          return drawnContrast(a, b) < minPair && drawnDeltaE(a, b) < minDeltaE;
+        });
+        if (lost.length) problems.push(`${layout.name}: ${label(lo)} ${hex(fillLo)} and ${label(up)} ${hex(fillUp)} touch without a gap and merge for ${lost.join(', ')}`);
+      }
+    }
+  }
+  if (measured === 0) problems.push(`${layout.name}: no bar was measured (not measured is never a pass)`);
+  if (measured !== layout.expected) problems.push(`${layout.name}: ${measured} bars measured, the data holds ${layout.expected}`);
+  return { measured, expected: layout.expected, problems, slivers };
+}
+
+/**
+ * The layout of the chart in `host` (a `pd-chart`, or anything that holds one), read through the ECharts instance pd-chart puts on its
+ * drawing surface: every vertical bar series' laid-out bars, per series and per grid, and how many bars the data holds.
+ */
+export async function chartLayout(host: Locator): Promise<ChartLayout> {
+  const own = host.locator('[data-drawn-layout]').first();
+  // A chart drawn without ECharts (Debrief's flame graph) states its own layout on its canvas (`pdLayout`, the same shape).
+  if ((await own.count()) > 0) return own.evaluate((el) => (el as unknown as { pdLayout: ChartLayout }).pdLayout);
+  return host.locator('.pd-surface').first().evaluate((surface) => {
+    // The ECharts model is walked untyped here: it is ECharts' own API, read in the page.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const inst = (surface as any).pdEcharts;
+    if (!inst) throw new Error('drawn check: no pdEcharts on .pd-surface (pd-chart has not drawn yet)');
+    const model = inst.getModel();
+    const bars: LaidBar[] = [];
+    let [expected, horizontal, barSeries] = [0, 0, 0];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    model.eachSeries((s: any, i: number) => {
+      if (s.subType !== 'bar') return;
+      const data = s.getData();
+      const base = s.getBaseAxis?.();
+      if (base && base.dim !== 'x') {
+        horizontal += 1;
+        return;
+      }
+      barSeries += 1;
+      const grid = s.getReferringComponents('xAxis', { useDefault: true }).models[0]?.get('gridIndex') ?? 0;
+      const valueDim = data.mapDimension('y');
+      const stack = s.get('stack') ?? null;
+      for (let k = 0; k < data.count(); k += 1) {
+        const v = Number(data.get(valueDim, k));
+        if (Number.isFinite(v) && v > 0) expected += 1;
+        const l = data.getItemLayout(k);
+        if (!l || !Number.isFinite(l.height) || l.height === 0) continue;
+        const style = data.getItemVisual(k, 'style') ?? {};
+        const stroke = style.stroke && style.stroke !== 'none' ? Number(style.lineWidth) || 0 : 0;
+        // pd-chart's gap border marks its series (withStackGap); any other border is the bar's own drawn edge.
+        const [border, edge] = s.get('pdStackGap') ? [stroke, 0] : [0, stroke];
+        const [y, height] = l.height < 0 ? [l.y + l.height, -l.height] : [l.y, l.height];
+        const [x, width] = l.width < 0 ? [l.x + l.width, -l.width] : [l.x, l.width];
+        const corners = data.getItemModel(k).get(['itemStyle', 'borderRadius']);
+        const radius = Array.isArray(corners) ? Math.max(Number(corners[0]) || 0, Number(corners[1]) || 0) : Number(corners) || 0;
+        bars.push({ series: i, seriesName: String(s.name ?? ''), grid, stack, index: k, x, y, width, height, border, edge, radius });
+      }
+    });
+    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal };
+  });
+}
+
+/**
+ * The pixels of `target` as the chart drew them, in its own device pixels (layout times the device pixel ratio). A canvas chart is read
+ * from its canvases, composited over the first opaque background behind it: exact, where a screenshot of an element at a fractional
+ * page offset was shifted a pixel against the layout (Dyno's score card at y 180.53). An SVG chart (Pitcrew) is a screenshot of the
+ * page around it, with the offset of the chart's origin in it.
  */
 export async function chartPixels(page: Page, target: Locator): Promise<Pixels> {
-  const b64 = (await target.screenshot({ animations: 'disabled' })).toString('base64');
+  const direct = await target.evaluate((el) => {
+    const canvases = el instanceof HTMLCanvasElement ? [el] : [...el.querySelectorAll('canvas')];
+    const first = canvases[0];
+    if (!first || first.width === 0 || first.height === 0) return null;
+    const out = document.createElement('canvas');
+    [out.width, out.height] = [first.width, first.height];
+    const ctx = out.getContext('2d');
+    if (!ctx) return null;
+    let bg = 'rgb(255, 255, 255)';
+    for (let e: Element | null = el; e; e = e.parentElement) {
+      const c = getComputedStyle(e).backgroundColor;
+      if (c && c !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(c)) {
+        bg = c;
+        break;
+      }
+    }
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, out.width, out.height);
+    for (const c of canvases) ctx.drawImage(c, 0, 0);
+    const img = ctx.getImageData(0, 0, out.width, out.height);
+    return { width: img.width, height: img.height, data: Array.from(img.data) };
+  });
+  if (direct) return direct;
+  const box = await target.boundingBox();
+  if (!box) throw new Error('drawn check: the chart has no box on the page (not visible)');
+  const dpr = await page.evaluate(() => window.devicePixelRatio);
+  const clip = { x: Math.floor(box.x), y: Math.floor(box.y), width: Math.ceil(box.x + box.width) - Math.floor(box.x), height: Math.ceil(box.y + box.height) - Math.floor(box.y) };
+  const b64 = (await page.screenshot({ clip, animations: 'disabled' })).toString('base64');
   const probe = await page.context().newPage();
   try {
-    return await probe.evaluate(async (png) => {
+    const decoded = await probe.evaluate(async (png) => {
       const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
       const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
       const ctx = canvas.getContext('2d')!;
@@ -339,6 +467,7 @@ export async function chartPixels(page: Page, target: Locator): Promise<Pixels> 
       const img = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
       return { width: img.width, height: img.height, data: Array.from(img.data) };
     }, b64);
+    return { ...decoded, originX: (box.x - clip.x) * dpr, originY: (box.y - clip.y) * dpr };
   } finally {
     await probe.close();
   }
@@ -356,16 +485,25 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeo
     (sel) => {
       const hosts = [...document.querySelectorAll(sel)];
       if (hosts.length === 0) return false;
+      // A cheap signature that sees colour as well as shape: each canvas drawn down to 96 x 48 and summed (a full-size read every
+      // frame at a device pixel ratio of 2 made a spec run past its time limit under load), each SVG's markup hashed.
+      const small = Object.assign(document.createElement('canvas'), { width: 96, height: 48 });
+      const sctx = small.getContext('2d', { willReadFrequently: true });
       const sig = hosts
         .map((h) => {
           const cv = h.querySelector('canvas');
-          if (cv) {
-            const d = cv.getContext('2d')?.getImageData(0, 0, cv.width, cv.height).data;
+          if (cv && sctx) {
+            sctx.clearRect(0, 0, 96, 48);
+            sctx.drawImage(cv, 0, 0, 96, 48);
+            const d = sctx.getImageData(0, 0, 96, 48).data;
             let n = 0;
-            if (d) for (let i = 3; i < d.length; i += 4) if ((d[i] ?? 0) > 0) n += 1;
+            for (let i = 0; i < d.length; i += 1) n = (n * 31 + (d[i] ?? 0)) | 0;
             return `c${n}`;
           }
-          return `s${h.querySelector('svg')?.outerHTML.length ?? 0}`;
+          const svg = h.querySelector('svg')?.outerHTML ?? '';
+          let n = 0;
+          for (let i = 0; i < svg.length; i += 1) n = (n * 31 + svg.charCodeAt(i)) | 0;
+          return `s${n}`;
         })
         .join(',');
       const w = window as unknown as { __pdSettle: { sig: string; same: number } };
@@ -378,36 +516,117 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeo
   );
 }
 
-/** Which charts `drawnChartProblems` measures: bar charts with vertical bars (lines, areas, heatmaps and horizontal bars are not). */
-export interface ChartFilter {
-  /** Measure only the charts whose accessible name (or `chart <index>`) matches. */
-  include?: RegExp;
-  /** Leave out the charts whose accessible name matches (with a reason in the caller's comment). */
-  exclude?: RegExp;
-  /** Pixels under the plot to leave out (a lane of event markers under it, which would otherwise read as the baseline). */
-  insetBottom?: number;
+/** The drawn check over several charts: what {@link layoutProblems} reports, summed, and the charts it measured and left out. */
+export interface DrawnChartsReport extends DrawnMarkReport {
+  /** The names of the charts measured, in page order. */
+  charts: string[];
+  /** The charts with no vertical bar series, with why. */
+  skipped: string[];
 }
 
-/** The problems of every drawn chart under `selector` on the page, each line prefixed with the chart's accessible name or index. */
-export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: DrawnMarkOptions & ChartFilter = {}): Promise<DrawnMarkReport> {
+/** Which charts `drawnChartProblems` measures, by the accessible name of their drawing surface. */
+export interface ChartFilter {
+  include?: RegExp;
+  /** Leave out the charts whose name matches (with a reason in the caller's comment). */
+  exclude?: RegExp;
+}
+
+/**
+ * The problems of every drawn chart under `selector` (pd-chart hosts): each chart's layout, its pixels, and the checks of the module
+ * comment, prefixed with the chart's name. Bars laid out horizontally are not measured; a chart whose vertical bars hold no data is
+ * reported, never passed (count every chart you mean to measure with `include`).
+ */
+export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: DrawnMarkOptions & ChartFilter = {}): Promise<DrawnChartsReport> {
   const hosts = page.locator(selector);
-  const out: DrawnMarkReport = { bars: 0, problems: [] };
+  const out: DrawnChartsReport = { measured: 0, expected: 0, problems: [], slivers: [], charts: [], skipped: [] };
   for (let i = 0; i < (await hosts.count()); i += 1) {
     const host = hosts.nth(i);
     if (!(await host.isVisible())) continue;
-    const surface = host.locator('canvas, svg').first();
+    const own = host.locator('[data-drawn-layout]').first();
+    const surface = (await own.count()) > 0 ? own : host.locator('.pd-surface').first();
     if ((await surface.count()) === 0) continue;
-    await surface.scrollIntoViewIfNeeded();
-    const name = (await host.getAttribute('label')) ?? (await host.getAttribute('aria-label')) ?? `chart ${i}`;
+    const name = (await surface.getAttribute('aria-label')) ?? (await surface.getAttribute('data-drawn-layout')) ?? `chart ${i}`;
     if ((o.include && !o.include.test(name)) || o.exclude?.test(name)) continue;
+    await surface.scrollIntoViewIfNeeded();
+    const layout = await chartLayout(host);
+    if (layout.barSeries === 0) {
+      // A line, area or horizontal bar chart: no bar tops to measure. Named, so a spec sees what it left out.
+      out.skipped.push(`${name} (${layout.horizontal > 0 ? 'horizontal bars' : 'no bars'})`);
+      continue;
+    }
     const px = await chartPixels(page, surface);
-    const box = o.insetBottom ? { x: 0, y: 0, w: px.width, h: Math.max(0, px.height - o.insetBottom) } : o.box;
-    const r = drawnMarkProblems(px, { ...o, box });
-    // The evidence, when asked for: the pixels measured, as PNG files in DRAWN_MARKS_OUT.
     const dir = process.env['DRAWN_MARKS_OUT'];
     if (dir) await surface.screenshot({ path: `${dir}/${name.replace(/[^\w-]+/g, '_').slice(0, 60)}-${i}-${Date.now()}.png`, animations: 'disabled' });
-    out.bars += r.bars;
-    out.problems.push(...r.problems.map((p) => `${name}: ${p}`));
+    const r = layoutProblems(layout, px, o);
+    out.charts.push(name);
+    out.measured += r.measured;
+    out.expected += r.expected;
+    out.problems.push(...r.problems);
+    out.slivers.push(...r.slivers);
   }
   return out;
+}
+
+/** A grey `ratio`:1 from `ground`: darker on a light ground, lighter on a dark one (a control colour). Pure. */
+export function greyAt(ratio: number, ground: Rgb): Rgb {
+  const lg = luminance(ground);
+  const target = lg > 0.18 ? (lg + 0.05) / ratio - 0.05 : (lg + 0.05) * ratio - 0.05;
+  const v = Math.round(delin(target));
+  return [v, v, v];
+}
+
+/** What a control does to the drawn bars: take the stack gap out, or paint every bar one colour (`#rrggbb`). */
+export interface BarRepaint {
+  gap?: false;
+  color?: string;
+}
+
+/**
+ * A control (rule NEW-drawn-check-uses-layout): repaints the bar series of every chart under `selector` through its live ECharts
+ * instance, so the drawn check must go red on the app's real charts. An app whose chart colours come from CSS tokens repaints them
+ * through its token table instead (Spotter, Pitcrew); this is the way in for the apps whose token tables are compiled TypeScript.
+ */
+export async function repaintBars(page: Page, selector: string, o: BarRepaint): Promise<number> {
+  return page.locator(`${selector} .pd-surface`).evaluateAll((surfaces, r: BarRepaint) => {
+    let n = 0;
+    for (const surface of surfaces) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const inst = (surface as any).pdEcharts;
+      if (!inst) continue;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const series = (inst.getOption().series as any[]).map((s) => {
+        if (s.type !== 'bar') return {};
+        n += 1;
+        // A pattern (Failed's hatch) stays: it only adds surface-coloured stripes, so a control bar fails all the more.
+        const style = { ...(r.gap === false ? { borderWidth: 0 } : {}), ...(r.color ? { color: r.color } : {}) };
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const data = (s.data as any[]).map((d) => (d !== null && typeof d === 'object' && !Array.isArray(d) ? { ...d, itemStyle: { ...d.itemStyle, ...style } } : d));
+        return { ...(r.gap === false ? { pdStackGap: false } : {}), itemStyle: style, data };
+      });
+      inst.setOption({ series });
+    }
+    return n;
+  }, o);
+}
+
+/** The colour of the page under the first chart's drawing surface, at its top left corner: what a control's grey is measured from. */
+export async function chartGround(page: Page, selector = 'pd-chart'): Promise<Rgb> {
+  const px = await chartPixels(page, page.locator(`${selector} .pd-surface`).first());
+  return [Number(px.data[0]), Number(px.data[1]), Number(px.data[2])];
+}
+
+/** The controls every app's drawn spec keeps (rule NEW-drawn-check-uses-layout): each must turn the check red. */
+export const DRAWN_CONTROLS = ['no gap', '1.25:1 bars', '2:1 bars'] as const;
+export type DrawnControl = (typeof DRAWN_CONTROLS)[number];
+
+/**
+ * Applies `control` to the charts under `selector` through their live instances ({@link repaintBars}) and measures them again. A
+ * colour control paints every bar a grey at that ratio to the chart's ground; the gap control takes the stack gap out.
+ */
+export async function controlProblems(page: Page, selector: string, control: DrawnControl, o: DrawnMarkOptions & ChartFilter = {}): Promise<DrawnChartsReport> {
+  if (control === 'no gap') await repaintBars(page, selector, { gap: false });
+  else await repaintBars(page, selector, { color: hex(greyAt(control === '1.25:1 bars' ? 1.25 : 2, await chartGround(page, selector))) });
+  // The settle wait reads the DOM with querySelectorAll: every chart, since `selector` may use Playwright's own syntax (:has-text).
+  await waitChartsSettled(page);
+  return drawnChartProblems(page, selector, o);
 }

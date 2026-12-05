@@ -28,114 +28,145 @@ export function stackCorners(tops: readonly number[], s: number, k: number, radi
 }
 
 /**
- * The gap between touching stacked segments (user decision 267, 2026-12-04): a 1 px row in the chart's background colour at every join,
- * on the pixel grid, so two segments never touch. Drawn at a device pixel ratio of 1, palette neighbours that a colour-vision
- * deficiency cannot tell apart (Pitwall's green on orange under protanopia) and antialiased thin segments merged where they touched.
- * A segment under SEPARATOR_MIN_PX tall keeps its join without a gap: one row of gap would leave it under 2 px of fill.
+ * The gap between touching stacked segments (user decisions 267 and 269): a 1 px border in the chart's background colour on every
+ * stacked segment, ECharts' own `itemStyle` border, as Highcharts draws its stacks. Drawn at a device pixel ratio of 1, palette
+ * neighbours a colour-vision deficiency cannot tell apart (Pitwall's green on orange under protanopia) merged where they touched.
+ * ECharts draws a bar's border inside its rectangle (BarView insets the shape by half the border), so two plain segments are 2 px
+ * apart (1 px of each) and a plain segment next to one with its own edge 1 px.
  */
-export const SEPARATOR_MIN_PX = 3;
+export const STACK_GAP_PX = 1;
 
-/** Whether a gap is drawn at a join between segments `belowPx` and `abovePx` tall (in pixels): both keep 2 px of fill or more. */
-export function separatorDrawn(belowPx: number, abovePx: number): boolean {
-  return belowPx >= SEPARATOR_MIN_PX && abovePx >= SEPARATOR_MIN_PX;
+/**
+ * The fill a bar keeps inside its gap border, in device pixels: a stack whose bars are narrower drops the gap (border 0), as Highcharts
+ * drops its column border "when the columns are so dense that a border would cover the next column". Those thin bars keep their
+ * segments apart by colour, every pair measured in each vision (the token test and the drawn check).
+ */
+export const STACK_GAP_MIN_FILL_DEVICE_PX = 3;
+
+/** Whether a bar `widthPx` CSS pixels wide, drawn at `dpr`, keeps the gap: its fill inside the border is wide enough. */
+export function stackGapFits(widthPx: number, dpr: number): boolean {
+  return (widthPx - STACK_GAP_PX) * dpr >= STACK_GAP_MIN_FILL_DEVICE_PX;
 }
 
-/** The part of ECharts' custom-series API the separators are drawn with. */
-export interface SeparatorApi {
-  value(dim: number): number;
-  coord(value: [number, number]): number[];
-  size(value: [number, number]): number[];
-}
-
-/** The 1 px row of one join: the slot's width (wider than the bar: the overhang is drawn in the background colour on background). */
-export interface SeparatorShape {
-  type: 'rect';
-  shape: { x: number; y: number; width: number; height: number };
-  style: { fill: string };
+/** The item style of the gap in the chart background colour `surface`. */
+export function stackGap(surface: string): { borderColor: string; borderWidth: number } {
+  return { borderColor: surface, borderWidth: STACK_GAP_PX };
 }
 
 /**
- * One join's gap on the pixel grid, or null when either segment is too short for one (`separatorDrawn`). The row is the one the join
- * line crosses (floor): the segment above keeps the rows over it, the one below the rows under it. Pure: specs pass a fake `api`.
+ * The series of a chart with the gap on every stacked bar series: its `itemStyle` gets {@link stackGap}, and the series is marked
+ * `pdStackGap` so pd-chart drops the border where the drawn bars are too thin for it ({@link stackGapPatch}). A series that draws its
+ * own edge (Failed's danger edge, which keeps its hatch from breaking its silhouette; Unknown's outline) keeps it: ECharts draws every
+ * border inside its bar, so its neighbours' gap borders still keep 1 px of surface at its joins. Other series pass through.
  */
-export function separatorShape(api: SeparatorApi, slot: number, colour: string): SeparatorShape | null {
-  const [x, join, below, above] = [api.value(0), api.value(1), api.value(2), api.value(3)];
-  if (![x, join, below, above].every(Number.isFinite)) return null;
-  const [cx = 0, y = 0] = api.coord([x, join]);
-  const px = (v: number) => Math.abs(api.size([0, v])[1] ?? 0);
-  if (!separatorDrawn(px(below), px(above))) return null;
-  const half = (api.size([slot, 0])[0] ?? 0) / 2;
-  const x0 = Math.floor(cx - half);
-  return { type: 'rect', shape: { x: x0, y: Math.floor(y), width: Math.max(1, Math.ceil(cx + half) - x0), height: 1 }, style: { fill: colour } };
+export function withStackGap<T extends object>(series: readonly T[], surface: string): T[] {
+  return series.map((s) => {
+    const o = s as { type?: unknown; stack?: unknown; itemStyle?: { borderColor?: unknown } };
+    if (o.type !== 'bar' || !o.stack) return s;
+    if (o.itemStyle?.borderColor !== undefined) return s;
+    return { ...s, pdStackGap: true, itemStyle: { ...stackGap(surface), ...o.itemStyle } } as T;
+  });
 }
 
-/** A stacked bar series as the separators read it. */
-interface StackedLike {
-  type?: string;
-  stack?: string;
-  data?: readonly unknown[];
-  xAxisIndex?: number;
-  yAxisIndex?: number;
+/** A drawn bar as zrender holds it: the flag that snaps its rectangle and border to the pixel grid, and the call that redraws it. */
+export interface StackGapElement {
+  shape?: { x: number; y: number; width: number; height: number };
+  style?: { lineWidth?: number; stroke?: unknown };
+  setShape?(shape: { x: number; y: number; width: number; height: number }): void;
+  setStyle?(style: { lineWidth: number }): void;
 }
 
-const xy = (d: unknown, k: number): [unknown, number] => {
-  const v = d !== null && typeof d === 'object' && !Array.isArray(d) && 'value' in d ? (d as { value: unknown }).value : d;
-  if (Array.isArray(v)) return [v[0], typeof v[1] === 'number' && v[1] > 0 ? v[1] : 0];
-  return [k, typeof v === 'number' && v > 0 ? v : 0];
-};
+/** What {@link stackGapPatch} and {@link snapStackBars} read of a drawn chart: ECharts' instance, typed to the calls they make. */
+export interface StackGapChart {
+  getModel(): {
+    eachSeries(
+      cb: (
+        s: {
+          subType: string;
+          get(path: string | string[]): unknown;
+          getData(): { count(): number; getItemLayout(k: number): { width?: number } | null; getItemGraphicEl?(k: number): StackGapElement | null | undefined };
+        },
+        i: number,
+      ) => void,
+    ): void;
+  };
+}
 
 /**
- * The custom series that draws the gaps of every stack in `series` (one per stack and axis pair): silent, out of the tooltip and the
- * legend, over the bars. Its data is one row per join, `[x, join value, segment below, segment above]`. Empty when nothing is stacked.
- * The chart must register ECharts' custom chart (`CustomChart`).
+ * The rectangle of a drawn bar with its outer edges on whole CSS pixels: ECharts draws a bar's border inside its rectangle (the shape
+ * is the layout inset by half the border, the stroke straddles it), so the outer edge is the shape less half the border. A negative
+ * height (a bar drawn up from its base, as ECharts lays them out) is turned positive first. Pure.
  */
-export function stackSeparatorSeries(series: readonly unknown[], colour: string, z = 3): object[] {
-  const groups = new Map<string, { axes: StackedLike; members: StackedLike[] }>();
-  for (const s of series as StackedLike[]) {
-    if (s?.type !== 'bar' || !s.stack || !Array.isArray(s.data)) continue;
-    const key = `${s.stack}|${s.xAxisIndex ?? 0}|${s.yAxisIndex ?? 0}`;
-    const g = groups.get(key) ?? { axes: s, members: [] };
-    g.members.push(s);
-    groups.set(key, g);
-  }
-  const out: object[] = [];
-  for (const { axes, members } of groups.values()) {
-    if (members.length < 2) continue;
-    const width = Math.max(0, ...members.map((m) => m.data!.length));
-    const xs: unknown[] = [];
-    const rows: [unknown, number, number, number][] = [];
-    for (let k = 0; k < width; k += 1) {
-      let total = 0;
-      let below = 0;
-      for (const m of members) {
-        const [x, v] = xy(m.data![k], k);
-        xs[k] ??= x;
-        if (v <= 0) continue;
-        if (below > 0) rows.push([x, total, below, v]);
-        total += v;
-        below = v;
+export function snappedBar(shape: { x: number; y: number; width: number; height: number }, lineWidth: number): { x: number; y: number; width: number; height: number } {
+  const [x, w] = shape.width < 0 ? [shape.x + shape.width, -shape.width] : [shape.x, shape.width];
+  const [y, h] = shape.height < 0 ? [shape.y + shape.height, -shape.height] : [shape.y, shape.height];
+  const half = lineWidth / 2;
+  const [left, right] = [Math.round(x - half), Math.round(x + w + half)];
+  const [top, bottom] = [Math.round(y - half), Math.round(y + h + half)];
+  return { x: left + half, y: top + half, width: Math.max(0, right - left - lineWidth), height: Math.max(0, bottom - top - lineWidth) };
+}
+
+/**
+ * Snaps every drawn segment of a stack to the pixel grid, so a 1 px border (the gap, Failed's edge) is one whole row, not two rows at
+ * half its colour: drawn at a device pixel ratio of 1 unsnapped, a border at a fractional join blended into a soft line. Highcharts
+ * snaps its columns the same way ("crisp"). zrender's own `subPixelOptimize` cannot be used: it collapses a negative height, which is
+ * how ECharts lays out a bar drawn up from its base, to 1 px.
+ *
+ * A gap-bordered segment too short to keep {@link STACK_GAP_MIN_FILL_DEVICE_PX} of fill inside its border at the top and the bottom is
+ * drawn without its border, over its whole rectangle: its neighbours' borders, drawn inside their own bars, still keep it apart, and
+ * its value shows as fill instead of a gap-coloured sliver (Pitwall's 1 to 2 px token segments drew no fill at all). A series' own edge
+ * (Failed) is never dropped. Returns how many segments changed; 0 once all are done, so calling it after every draw settles.
+ */
+export function snapStackBars(chart: StackGapChart, dpr = 1): number {
+  let moved = 0;
+  chart.getModel().eachSeries((s) => {
+    if (s.subType !== 'bar' || !s.get('stack')) return;
+    const gapped = !!s.get('pdStackGap');
+    const data = s.getData();
+    // per-item: reads and sets the shape of each drawn element ECharts already holds, in memory.
+    for (let k = 0; k < data.count(); k += 1) {
+      const el = data.getItemGraphicEl?.(k);
+      const shape = el?.shape;
+      if (!el?.setShape || !shape || !Number.isFinite(shape.height) || shape.height === 0) continue;
+      const lineWidth = el.style?.stroke && el.style.stroke !== 'none' ? (el.style.lineWidth ?? 0) : 0;
+      let next = snappedBar(shape, lineWidth);
+      if (gapped && lineWidth > 0 && el.setStyle && (next.height - lineWidth) * dpr < STACK_GAP_MIN_FILL_DEVICE_PX) {
+        // Too short for its gap: the whole rectangle in its fill, no border.
+        next = { x: next.x - lineWidth / 2, y: next.y - lineWidth / 2, width: next.width + lineWidth, height: next.height + lineWidth };
+        el.setStyle({ lineWidth: 0 });
       }
+      if (next.x === shape.x && next.y === shape.y && next.width === shape.width && next.height === shape.height) continue;
+      el.setShape(next);
+      moved += 1;
     }
-    if (rows.length === 0) continue;
-    const numeric = xs.filter((x): x is number => typeof x === 'number');
-    let slot = 1;
-    for (let i = 1; i < numeric.length; i += 1) {
-      const step = numeric[i]! - numeric[i - 1]!;
-      if (step > 0 && (slot === 1 || step < slot)) slot = step;
+  });
+  return moved;
+}
+
+/**
+ * The option patch that sets each gap-marked series' border to what its drawn bars fit (1 px, or 0 where the narrowest bar would keep
+ * less than {@link STACK_GAP_MIN_FILL_DEVICE_PX} of fill), or null when every series already has it. Merged by series index; applying
+ * it draws again and the next call returns null.
+ */
+export function stackGapPatch(chart: StackGapChart, dpr: number): { series: object[] } | null {
+  const patch: object[] = [];
+  let changed = false;
+  chart.getModel().eachSeries((s, i) => {
+    patch[i] = {};
+    if (s.subType !== 'bar' || !s.get('pdStackGap')) return;
+    const data = s.getData();
+    let narrowest = Number.POSITIVE_INFINITY;
+    // per-item: reads ECharts' own layout of each bar, in memory.
+    for (let k = 0; k < data.count(); k += 1) {
+      const w = Math.abs(data.getItemLayout(k)?.width ?? Number.NaN);
+      if (w > 0) narrowest = Math.min(narrowest, w);
     }
-    out.push({
-      type: 'custom',
-      silent: true,
-      animation: false,
-      legendHoverLink: false,
-      tooltip: { show: false },
-      z,
-      xAxisIndex: axes.xAxisIndex ?? 0,
-      yAxisIndex: axes.yAxisIndex ?? 0,
-      encode: { x: 0, y: 1 },
-      data: rows,
-      renderItem: (_params: unknown, api: SeparatorApi) => separatorShape(api, slot, colour),
-    });
-  }
-  return out;
+    if (!Number.isFinite(narrowest)) return;
+    const want = stackGapFits(narrowest, dpr) ? STACK_GAP_PX : 0;
+    if (s.get(['itemStyle', 'borderWidth']) !== want) {
+      patch[i] = { itemStyle: { borderWidth: want } };
+      changed = true;
+    }
+  });
+  return changed ? { series: patch.map((p) => p ?? {}) } : null;
 }

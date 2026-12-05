@@ -1,77 +1,273 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { contrast, deltaE2000, simulate } from '../../paddock-ui/shell/src/theme/color.ts';
-import { drawnContrast, drawnDeltaE, drawnMarkProblems, seenBy, type Pixels } from './drawn-marks.ts';
+import { stackGapFits } from '../../paddock-ui/chart/src/stack.ts';
+import { drawnContrast, drawnDeltaE, gapFits, gapFitsTall, greyAt, layoutProblems, parseColour, seenBy, type ChartLayout, type LaidBar, type Pixels } from './drawn-marks.ts';
 
 type Rgb = [number, number, number];
 const WHITE: Rgb = [255, 255, 255];
+const DARK_SURFACE: Rgb = [30, 30, 34];
+const GOOD: Rgb = [80, 90, 110]; // 5.5:1 on white
+const RED: Rgb = [200, 60, 60];
+const PALE: Rgb = [228, 228, 228]; // 1.25:1 on white
+const MID: Rgb = [170, 170, 170]; // 2.3:1 on white
+const GREY2: Rgb = [175, 175, 175]; // 2.1:1 on white
+const A: Rgb = [90, 100, 120];
+const B: Rgb = [110, 116, 134]; // merges with A in every vision
 
-/** A white image of `w` x `h` with an axis line on the last row and the given rectangles painted on it. */
-function image(w: number, h: number, rects: { x: number; y: number; w: number; h: number; c: Rgb }[]): Pixels {
-  const data = new Array<number>(w * h * 4).fill(255);
-  const paint = (x: number, y: number, c: Rgb) => {
-    const i = (y * w + x) * 4;
-    [data[i], data[i + 1], data[i + 2]] = c;
-  };
-  for (let x = 0; x < w; x += 1) paint(x, h - 1, [200, 200, 200]);
-  for (const r of rects) for (let y = r.y; y < r.y + r.h; y += 1) for (let x = r.x; x < r.x + r.w; x += 1) paint(x, y, r.c);
-  return { width: w, height: h, data };
+interface Seg {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  c: Rgb;
+  /** A 1 CSS px border in the surface colour (the stack gap), inside the rectangle, as ECharts draws a bar's border. */
+  gap?: boolean;
+  stack?: string;
+  index?: number;
+  series?: number;
 }
 
-test('solid bars of a 3:1 colour on a stated baseline pass, and are counted', () => {
-  const px = image(60, 40, [
-    { x: 5, y: 10, w: 8, h: 29, c: [80, 90, 110] },
-    { x: 25, y: 20, w: 8, h: 19, c: [80, 90, 110] },
+/**
+ * A chart's pixels and its layout from the same rectangles (CSS px, whole pixels times `dpr`): the drawn check's fixtures. The layout
+ * says where each bar is; the pixels are what the chart drew there, which a fixture can contradict to model a wrong drawing.
+ */
+function chart(segs: Seg[], o: { dpr?: number; ground?: Rgb; expected?: number } = {}): { layout: ChartLayout; px: Pixels } {
+  const dpr = o.dpr ?? 1;
+  const [W, H] = [80 * dpr, 60 * dpr];
+  const ground = o.ground ?? WHITE;
+  const data = new Array<number>(W * H * 4).fill(255);
+  const paint = (x: number, y: number, c: Rgb) => {
+    const i = (y * W + x) * 4;
+    [data[i], data[i + 1], data[i + 2]] = c;
+  };
+  for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) paint(x, y, ground);
+  for (const s of segs) {
+    const [x0, x1, y0, y1] = [s.x * dpr, (s.x + s.w) * dpr, s.y * dpr, (s.y + s.h) * dpr];
+    const b = s.gap ? dpr : 0;
+    for (let y = y0; y < y1; y += 1)
+      for (let x = x0; x < x1; x += 1) paint(x, y, y < y0 + b || y >= y1 - b || x < x0 + b || x >= x1 - b ? ground : s.c);
+  }
+  const bars: LaidBar[] = segs.map((s, i) => ({
+    series: s.series ?? i,
+    seriesName: `s${s.series ?? i}`,
+    grid: 0,
+    stack: s.stack ?? null,
+    index: s.index ?? 0,
+    x: s.x,
+    y: s.y,
+    width: s.w,
+    height: s.h,
+    border: s.gap ? 1 : 0,
+  }));
+  return { layout: { name: 'fixture', dpr, bars, expected: o.expected ?? segs.length, barSeries: 1, horizontal: 0 }, px: { width: W, height: H, data } };
+}
+
+const check = (c: { layout: ChartLayout; px: Pixels }) => layoutProblems(c.layout, c.px);
+const stack = (gap: boolean, dpr = 1) =>
+  chart([{ x: 30, y: 30, w: 10, h: 20, c: GOOD, gap, stack: 's', series: 1 }, { x: 30, y: 15, w: 10, h: 15, c: RED, gap, stack: 's', series: 2 }], { dpr });
+
+for (const dpr of [1, 2]) {
+  test(`good bars and a gapped stack pass, every bar measured (ratio ${dpr})`, () => {
+    const r = check(chart([{ x: 5, y: 10, w: 10, h: 40, c: GOOD }, { x: 30, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 30, y: 15, w: 10, h: 15, c: RED, gap: true, stack: 's', series: 2 }], { dpr }));
+    assert.deepEqual(r, { measured: 3, expected: 3, problems: [], slivers: [] });
+  });
+
+  test(`control: a stack wide enough for the gap that draws none fails at its join, whatever border it claims (ratio ${dpr})`, () => {
+    assert.match(check(stack(false, dpr)).problems.join('\n'), /s1 #0 \(grid 0\) and s2 #0 \(grid 0\) touch with no gap drawn/);
+    const claimed = stack(false, dpr);
+    for (const b of claimed.layout.bars) b.border = 1;
+    assert.match(check(claimed).problems.join('\n'), /touch with no gap drawn/);
+    assert.deepEqual(check(stack(true, dpr)).problems, []);
+  });
+
+  test(`a stack too dense for the gap is judged by its colours: apart passes, merging fails (ratio ${dpr})`, () => {
+    const thin = (c: Rgb) => chart([{ x: 30, y: 30, w: 2, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 30, y: 15, w: 2, h: 15, c, stack: 's', series: 2 }], { dpr });
+    assert.deepEqual(check(thin(RED)).problems, []);
+    assert.match(check(thin([95, 104, 124])).problems.join('\n'), /touch without a gap and merge for normal/);
+  });
+
+  test(`control: a 1.25:1 bar and a 2:1 bar fail their top edge, a good bar passes (ratio ${dpr})`, () => {
+    const r = check(chart([{ x: 5, y: 10, w: 10, h: 40, c: PALE }, { x: 30, y: 10, w: 10, h: 40, c: GREY2 }, { x: 55, y: 10, w: 10, h: 40, c: GOOD }], { dpr }));
+    assert.equal(r.problems.length, 2, r.problems.join('\n'));
+    assert.match(r.problems[0]!, /s0 #0.*top edge is 1\.2\d:1/);
+    assert.match(r.problems[1]!, /s1 #0.*top edge is 2\.\d\d:1/);
+  });
+}
+
+// The review's attack cases (2026-12-05, rev-chart/probe/attack.ts and contig.ts) as fixtures that must stay red: each beat the
+// pixel-guessing check this replaces.
+test('attack A: one 1.25:1 bar beside a good one is reported (the median across bars hid it)', () => {
+  assert.equal(check(chart([{ x: 5, y: 10, w: 8, h: 29, c: GOOD }, { x: 30, y: 10, w: 8, h: 29, c: PALE }])).problems.length, 1);
+});
+test('attack A2: a chart of only pale bars is measured and reported, not passed as "no bars"', () => {
+  const r = check(chart([{ x: 5, y: 10, w: 8, h: 29, c: PALE }, { x: 30, y: 10, w: 8, h: 29, c: PALE }]));
+  assert.equal(r.measured, 2);
+  assert.equal(r.problems.length, 2);
+});
+test("attack B: a 1.35:1 top segment over a dark one is its stack's top edge, not a band", () => {
+  const r = check(chart([{ x: 5, y: 20, w: 8, h: 19, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 5, w: 8, h: 15, c: [220, 220, 220], gap: true, stack: 's', series: 2 }]));
+  assert.match(r.problems.join('\n'), /s2 #0 \(grid 0\): its top edge is 1\.\d\d:1/);
+});
+test('attack C and C2: a 2.3:1 top segment fails at 3 px and at 10 px', () => {
+  for (const h of [3, 10]) {
+    const r = check(chart([{ x: 5, y: 20, w: 8, h: 19, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 20 - h, w: 8, h, c: MID, stack: 's', series: 2 }]));
+    assert.match(r.problems.join('\n'), /s2 #0.*top edge is 2\.\d\d:1/, `height ${h}`);
+  }
+});
+test('attack D: a gap at one join does not excuse a missing gap at the next', () => {
+  const fx = chart([
+    { x: 5, y: 26, w: 8, h: 23, c: B, gap: true, stack: 's', series: 1 },
+    { x: 5, y: 16, w: 8, h: 10, c: A, gap: true, stack: 's', series: 2 },
+    { x: 5, y: 5, w: 8, h: 11, c: [40, 45, 55], gap: true, stack: 's', series: 3 },
   ]);
-  assert.deepEqual(drawnMarkProblems(px), { bars: 2, problems: [] });
+  const d = fx.px.data as number[];
+  for (let x = 6; x < 12; x += 1)
+    for (const [y, c] of [[25, A], [26, B]] as const) {
+      const i = (y * fx.px.width + x) * 4;
+      [d[i], d[i + 1], d[i + 2]] = c;
+    }
+  const r = check(fx);
+  assert.equal(r.problems.length, 1, r.problems.join('\n'));
+  assert.match(r.problems[0]!, /s1 #0 \(grid 0\) and s2 #0 \(grid 0\) touch with no gap/);
+});
+test('attack E: A, B, A in one gap-less stack is two merging joins, not a pattern', () => {
+  const r = check(chart([{ x: 5, y: 25, w: 8, h: 24, c: A, stack: 's', series: 1 }, { x: 5, y: 15, w: 8, h: 10, c: B, stack: 's', series: 2 }, { x: 5, y: 5, w: 8, h: 10, c: A, stack: 's', series: 3 }]));
+  assert.equal(r.problems.filter((p) => /touch with no gap drawn/.test(p)).length, 2);
+});
+test('attack F: a 2 px segment merging on top is measured, not skipped for its height', () => {
+  const r = check(chart([{ x: 5, y: 25, w: 8, h: 24, c: B, stack: 's', series: 1 }, { x: 5, y: 23, w: 8, h: 2, c: A, stack: 's', series: 2 }]));
+  // Too short for a gap, it is judged by colour, and these two merge in every vision.
+  assert.ok(r.problems.some((p) => /merge for normal/.test(p)), r.problems.join('\n'));
+});
+test('attack G: a 2 px wide 2.3:1 bar fails', () => {
+  assert.match(check(chart([{ x: 5, y: 10, w: 2, h: 29, c: MID }])).problems.join('\n'), /top edge is 2\.\d\d:1/);
+});
+test('attack H: bars with no axis line are measured', () => {
+  assert.deepEqual(check(chart([{ x: 5, y: 10, w: 8, h: 50, c: GOOD }, { x: 30, y: 20, w: 8, h: 40, c: GOOD }])), { measured: 2, expected: 2, problems: [], slivers: [] });
+});
+test('attack K: a 1.25:1 bar on a dark surface fails', () => {
+  const r = check(chart([{ x: 5, y: 10, w: 8, h: 29, c: [200, 200, 210] }, { x: 30, y: 10, w: 8, h: 29, c: [48, 48, 54] }], { ground: DARK_SURFACE }));
+  assert.equal(r.problems.length, 1, r.problems.join('\n'));
+  assert.match(r.problems[0]!, /s1 #0/);
+});
+test('attack contig: ten touching 3 px bars, four of them 2.1:1, fail four times (each bar judged alone)', () => {
+  const segs = Array.from({ length: 10 }, (_, i) => ({ x: 5 + i * 3, y: 10 + (i % 3), w: 3, h: 39 - (i % 3), c: i % 5 < 2 ? GREY2 : GOOD, index: i, series: 0 }));
+  assert.equal(check(chart(segs)).problems.filter((p) => /top edge is 2\./.test(p)).length, 4);
+});
+test('attack dl: an upper grid counts (each grid measured, bars counted against the data)', () => {
+  const fx = chart([{ x: 5, y: 5, w: 8, h: 15, c: PALE }, { x: 5, y: 35, w: 8, h: 20, c: GOOD }]);
+  fx.layout.bars[0]!.grid = 0;
+  fx.layout.bars[1]!.grid = 1;
+  assert.match(check(fx).problems.join('\n'), /s0 #0 \(grid 0\): its top edge is 1\.2/);
 });
 
-test('a pale bar whose top edge is under 3:1 is a problem (positive control: the check sees it)', () => {
-  const px = image(40, 40, [{ x: 5, y: 10, w: 6, h: 29, c: [200, 204, 210] }]);
-  const r = drawnMarkProblems(px);
-  assert.equal(r.bars, 1);
-  assert.match(r.problems[0] ?? '', /^bar at x 5-10: its top edge is 1\.\d\d:1/);
+test('a chart that names its surface (a flame graph: frames on frames, 1 px apart) is judged against it, not against the frame above', () => {
+  // Two rows of frames: a dark parent under a pale child 1 px above it. Sampled above, the parent would be judged on the child.
+  const fx = chart([{ x: 5, y: 30, w: 30, h: 15, c: GOOD }, { x: 5, y: 14, w: 30, h: 15, c: [215, 215, 215] }]);
+  fx.layout.ground = 'rgb(255, 255, 255)';
+  const r = check(fx);
+  assert.equal(r.problems.length, 1, r.problems.join('\n'));
+  assert.match(r.problems[0]!, /s1 #0.*top edge is 1\.\d\d:1 against #ffffff/);
+  assert.deepEqual([parseColour('#fff'), parseColour('#0a0b0c'), parseColour('rgba(1, 2, 3, 0.5)'), parseColour('red')], [[255, 255, 255], [10, 11, 12], [1, 2, 3], null]);
+  fx.layout.ground = 'red';
+  assert.match(check(fx).problems.join('\n'), /cannot be read \(not measured\)/);
 });
 
-test('a dark cap on a pale bar carries its top edge (a quiet level drawn with its outline)', () => {
-  const px = image(40, 40, [
-    { x: 5, y: 10, w: 6, h: 29, c: [220, 224, 230] },
-    { x: 5, y: 10, w: 6, h: 1, c: [90, 95, 105] },
-  ]);
-  assert.deepEqual(drawnMarkProblems(px).problems, []);
+test('greyAt: the control colours sit at the ratio asked, on light and dark grounds', () => {
+  for (const ground of [WHITE, DARK_SURFACE, [245, 246, 248] as Rgb])
+    for (const ratio of [1.25, 2]) assert.ok(Math.abs(drawnContrast(greyAt(ratio, ground), ground) - ratio) < 0.05, `${ground} ${ratio}`);
 });
 
-test('two stacked segments that every vision sees alike are a problem; a luminance step or a separator line keeps them apart', () => {
-  const [a, b]: Rgb[] = [[90, 100, 120], [110, 116, 134]];
-  const stacked = image(40, 40, [
-    { x: 5, y: 5, w: 8, h: 15, c: a },
-    { x: 5, y: 20, w: 8, h: 19, c: b },
-  ]);
-  assert.match(drawnMarkProblems(stacked).problems.join('\n'), /segments #5a6478 on #6e7486 touch at x \d+ and merge for normal, protanopia, deuteranopia, tritanopia/);
-  const stepped = image(40, 40, [
-    { x: 5, y: 5, w: 8, h: 15, c: [40, 45, 55] },
-    { x: 5, y: 20, w: 8, h: 19, c: b },
-  ]);
-  assert.deepEqual(drawnMarkProblems(stepped).problems, []);
-  const separated = image(40, 40, [
-    { x: 5, y: 5, w: 8, h: 15, c: a },
-    { x: 5, y: 20, w: 8, h: 1, c: WHITE.map((v) => v - 1) as Rgb },
-    { x: 5, y: 21, w: 8, h: 18, c: b },
-  ]);
-  assert.deepEqual(drawnMarkProblems({ ...separated }).problems.filter((p) => p.startsWith('segments')), [], 'a 1 px surface-coloured separator');
+for (const dpr of [1, 2])
+  test(`a hatched bar: stripes in the surface colour break its top edge, its own edge makes it whole (ratio ${dpr})`, () => {
+    const hatched = (edge: boolean) => {
+      const fx = chart([{ x: 5, y: 10, w: 20, h: 30, c: RED }], { dpr });
+      const d = fx.px.data as number[];
+      // Diagonal stripes 2 in 5 pixels in the surface colour, all over the bar; an edge repaints its outermost row in the fill.
+      for (let y = 10 * dpr; y < 40 * dpr; y += 1)
+        for (let x = 5 * dpr; x < 25 * dpr; x += 1) {
+          const onEdge = edge && (y < 10 * dpr + dpr || x < 5 * dpr + dpr || x >= 25 * dpr - dpr);
+          if (!onEdge && (x + y) % 5 < 2) [d[(y * fx.px.width + x) * 4], d[(y * fx.px.width + x) * 4 + 1], d[(y * fx.px.width + x) * 4 + 2]] = WHITE;
+        }
+      // The layout puts a 1 px edge on the bar centred on its outline, as ECharts strokes it: the drawn edge here covers its inner half
+      // at ratio 1 too (a whole pixel), which is what pixel snapping draws.
+      if (edge) fx.layout.bars[0]!.edge = 1;
+      return check(fx);
+    };
+    assert.match(hatched(false).problems.join('\n'), /top edge is/);
+    assert.deepEqual(hatched(true).problems, []);
+  });
+
+for (const dpr of [1, 2])
+  test(`rounded top corners are left out of the top edge, never a reason to fail or to pass (ratio ${dpr})`, () => {
+    const rounded = (c: Rgb) => {
+      const fx = chart([{ x: 5, y: 10, w: 12, h: 30, c }], { dpr });
+      const d = fx.px.data as number[];
+      // Corners of radius 4 cut from the top: the surface shows through in the first rows near each side.
+      for (let y = 10 * dpr; y < 14 * dpr; y += 1)
+        for (let x = 5 * dpr; x < 17 * dpr; x += 1) {
+          const [dx, dy] = [Math.min(x - 5 * dpr, 17 * dpr - 1 - x), y - 10 * dpr];
+          if (dx < 4 * dpr && (4 * dpr - dx) ** 2 + (4 * dpr - dy) ** 2 > (4 * dpr) ** 2) [d[(y * fx.px.width + x) * 4], d[(y * fx.px.width + x) * 4 + 1], d[(y * fx.px.width + x) * 4 + 2]] = WHITE;
+        }
+      fx.layout.bars[0]!.radius = 4;
+      return check(fx);
+    };
+    assert.deepEqual(rounded(GOOD).problems, []);
+    assert.match(rounded(MID).problems.join('\n'), /top edge is 2\.\d\d:1/);
+  });
+
+for (const dpr of [1, 2]) {
+  test(`a dotted top edge: dots 1 in 6 pass, 1 in 4 fail (just inside the 20% the check allows) (ratio ${dpr})`, () => {
+    const dotted = (every: number) => {
+      const fx = chart([{ x: 5, y: 10, w: 24, h: 30, c: GOOD }], { dpr });
+      const d = fx.px.data as number[];
+      for (let y = 10 * dpr; y < 40 * dpr; y += 1)
+        for (let x = 5 * dpr; x < 29 * dpr; x += 1)
+          if ((x - 5 * dpr) % every === 0 && (y - 10 * dpr) % every === 0) [d[(y * fx.px.width + x) * 4], d[(y * fx.px.width + x) * 4 + 1], d[(y * fx.px.width + x) * 4 + 2]] = WHITE;
+      return check(fx).problems;
+    };
+    // The worst case: a row of dots is the bar's first row. 1 in 6 columns (Cancelled's pattern) is under the 20% allowed; 1 in 4 is over.
+    assert.deepEqual(dotted(6), []);
+    assert.match(dotted(4).join('\n'), /top edge is 1\.00:1/);
+  });
+
+  test(`a sliver under one device pixel is counted and listed apart, judged by nothing (ratio ${dpr})`, () => {
+    const fx = chart([{ x: 5, y: 20, w: 8, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 19, w: 8, h: 1, c: RED, stack: 's', series: 2 }], { dpr });
+    fx.layout.bars[1]!.height = 0.3 / dpr;
+    const res = check(fx);
+    assert.match(res.slivers.join('\n'), /s2 #0 \(grid 0\) \(8\.0 x 0\.\d px\)/);
+    assert.equal(res.measured, 2, 'counted as measured');
+  });
+
+  test(`a thin edged bar (3.4 px, its own 1 px edge) is judged on its edge, not as too small (ratio ${dpr})`, () => {
+    const fx = chart([{ x: 5, y: 10, w: 3, h: 30, c: RED }], { dpr });
+    fx.layout.bars[0]!.edge = 1;
+    assert.deepEqual(check(fx).problems, []);
+  });
+}
+
+for (const dpr of [1, 2])
+  test(`a narrow rounded bar: its antialiased first row is read with the next, a pale fill still fails (ratio ${dpr})`, () => {
+    const narrow = (c: Rgb) => {
+      const fx = chart([{ x: 5, y: 10, w: 4, h: 30, c }], { dpr });
+      const d = fx.px.data as number[];
+      // The first row of the arc: a 75% blend of the fill over the surface in every column.
+      const mix = c.map((v) => Math.round(v * 0.75 + 255 * 0.25)) as Rgb;
+      for (let x = 5 * dpr; x < 9 * dpr; x += 1) [d[(10 * dpr * fx.px.width + x) * 4], d[(10 * dpr * fx.px.width + x) * 4 + 1], d[(10 * dpr * fx.px.width + x) * 4 + 2]] = mix;
+      fx.layout.bars[0]!.radius = 2;
+      return check(fx).problems;
+    };
+    assert.deepEqual(narrow([122, 131, 145]), []);
+    assert.match(narrow(GREY2).join('\n'), /top edge is 2\.\d\d:1/);
+  });
+
+test('a count that differs from the data, or nothing measured, fails', () => {
+  assert.match(check(chart([{ x: 5, y: 10, w: 8, h: 29, c: GOOD }], { expected: 2 })).problems.join('\n'), /1 bars measured, the data holds 2/);
+  assert.match(check(chart([], { expected: 0 })).problems.join('\n'), /no bar was measured/);
 });
 
-test('a hatched segment rests on its pattern', () => {
-  const rects = [{ x: 5, y: 20, w: 8, h: 19, c: [96, 104, 122] as Rgb }];
-  for (let y = 5; y < 20; y += 1) rects.push({ x: 5, y, w: 8, h: 1, c: y % 5 < 2 ? WHITE : ([90, 100, 120] as Rgb) });
-  assert.deepEqual(drawnMarkProblems(image(40, 40, rects)).problems, []);
-});
-
-test('nothing drawn is nothing measured, never a pass', () => {
-  assert.equal(drawnMarkProblems(image(30, 30, [])).bars, 0);
-});
-
-test('the colour maths agree with paddock-ui\'s (the registered copy)', () => {
+test("the colour maths agree with paddock-ui's (the registered copy)", () => {
   const samples: Rgb[] = [[90, 54, 0], [200, 0, 0], [12, 109, 190], [255, 216, 74], [128, 0, 76], [255, 255, 255]];
   const rgba = ([r, g, b]: Rgb) => ({ r, g, b, a: 1 });
   for (const x of samples)
@@ -79,10 +275,30 @@ test('the colour maths agree with paddock-ui\'s (the registered copy)', () => {
       assert.ok(Math.abs(drawnContrast(x, y) - contrast(rgba(x), rgba(y))) < 1e-9);
       assert.ok(Math.abs(drawnDeltaE(x, y) - deltaE2000(rgba(x), rgba(y))) < 1e-9);
     }
-  for (const k of ['protanopia', 'deuteranopia', 'tritanopia'] as const) {
+  for (const k of ['protanopia', 'deuteranopia', 'tritanopia'] as const)
     for (const x of samples) {
       const [a, b] = [seenBy(x, k), simulate(rgba(x), k)];
       assert.ok(Math.abs(a[0] - b.r) < 1e-9 && Math.abs(a[1] - b.g) < 1e-9 && Math.abs(a[2] - b.b) < 1e-9);
     }
-  }
 });
+
+test("gapFits agrees with paddock-ui's stackGapFits (the registered copy)", () => {
+  for (const dpr of [1, 1.25, 1.5, 2, 3]) for (let w = 0; w <= 8; w += 0.125) assert.equal(gapFits(w, dpr), stackGapFits(w, dpr), `${w} at ${dpr}`);
+});
+
+test("gapFitsTall agrees with the border rule of paddock-ui's snapStackBars (the registered copy)", () => {
+  // snapStackBars drops the border when the shape inside it, (outer height - border), keeps under 3 device pixels inside the
+  // other border: (h - 1 - 1) * dpr < 3.
+  for (const dpr of [1, 1.25, 1.5, 2, 3]) for (let h = 0; h <= 8; h += 0.125) assert.equal(gapFitsTall(h, dpr), (h - 1 - 1) * dpr >= 3, `${h} at ${dpr}`);
+});
+
+for (const dpr of [1, 2])
+  test(`a segment too short for its gap is judged by colour at its joins, not by a gap (ratio ${dpr})`, () => {
+    const short = (c: Rgb) => chart([{ x: 5, y: 20, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 18, w: 10, h: 2, c, stack: 's', series: 2 }], { dpr });
+    const apart = short(RED);
+    apart.layout.bars[1]!.border = 1; // the series has the gap; the segment drew without it
+    assert.ok(!check(apart).problems.some((p) => /no gap drawn/.test(p)), check(apart).problems.join('\n'));
+    const merging = short([95, 104, 124]);
+    merging.layout.bars[1]!.border = 1;
+    assert.match(check(merging).problems.join('\n'), /merge for/);
+  });
