@@ -784,7 +784,10 @@ fn a_declared_bundles_input_is_sent_true_and_a_gates_input_only_where_declared()
     assert_eq!(dispatch_inputs(&t(false, true), true), [pair("bundles", "true")]);
     assert_eq!(dispatch_inputs(&t(false, true), false), [pair("bundles", "true")]);
     assert_eq!(dispatch_inputs(&t(true, false), false), [pair("gates", "false")]);
-    assert_eq!(dispatch_inputs(&t(true, true), true), [pair("gates", "true"), pair("bundles", "true")]);
+    assert_eq!(
+        dispatch_inputs(&t(true, true), true),
+        [pair("gates", "true"), pair("bundles", "true")]
+    );
     assert!(dispatch_inputs(&t(false, false), true).is_empty());
 }
 
