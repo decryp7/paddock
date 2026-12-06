@@ -255,9 +255,12 @@ function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; 
   const gap = b.border > 0 ? (b.drawnBorder ?? b.border) : 0;
   const edge = (b.edge ?? 0) > 0 ? (b.drawnBorder ?? b.edge ?? 0) : 0;
   const inset = Math.max(gap, edge);
+  // Columns wholly inside the bar's sides: a bar at a fractional x (ECharts centres a whole-pixel width on its slot, decision 278)
+  // antialiases its first and last column, and with few columns left beside a marker line (Debrief's bar at 10:40) that column decided.
+  const side = Math.max(gap, edge);
   return {
-    x0: Math.ceil((b.x + gap) * dpr),
-    x1: Math.floor((b.x + b.width - gap) * dpr) - 1,
+    x0: Math.ceil((b.x + side) * dpr),
+    x1: Math.floor((b.x + b.width - side) * dpr) - 1,
     top: Math.ceil((b.y + inset) * dpr),
     bottom: Math.floor((b.y + b.height - inset) * dpr) - 1,
     // The last row inside the bar's rectangle.
