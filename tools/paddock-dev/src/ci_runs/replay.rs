@@ -404,6 +404,32 @@ const SHAPES: &[Shape] = &[
         trial: None,
         why: "the daily scheduled debrief.yml while Debrief was inactive: schedule-skip ended it, only the plan job ran and Gitea showed success (the run the weekly schedule replaces); no reader counts it, as for the push run",
     },
+    Shape {
+        name: "teardown-stall",
+        workflow: "ci.yml",
+        run: 9795,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, ""),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Red(None, ""),
+        reuse: None,
+        trial: Some(T::Red("a job of the run failed")),
+        why: "a member's trial whose `paddock-dev (ubuntu-latest, 2/3)` job passed every step it ran and has a log that ends at the container clean-up, closed as failed four minutes later: d-gtr9's teardown stall (user decision 289), which rule54 and triage call infra (ci_runs::infra). Beside it `paddock-dev (windows-latest)` failed a test for real, so the trial is red and no rerun can make it green",
+    },
+    Shape {
+        name: "teardown-stall",
+        workflow: "ci.yml",
+        run: 9837,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, ""),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Red(None, ""),
+        reuse: None,
+        trial: Some(T::Green),
+        why: "the same stall in the `ui` job of fix/no-exec-via-shared-hard-link's trial (all 19 steps success, the log ends at the container clean-up, closed as failed 5.5 minutes later); its job record proves a lost report, so the trial is green",
+    },
 ];
 
 /// A recorded artifact reader shape: what the real server answered for a run's artifacts (the list, the redirect of the download, the

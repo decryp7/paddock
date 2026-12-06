@@ -10,8 +10,8 @@
 //! read through [`super::client::Client`].
 //!
 //! One run at a time, in the declared order (`last` in the register; Pitcrew), so one integration CI holds a runner class at a time
-//! (ER-24). A run that fails only in jobs whose log shows the artifact upload timing out ([`classify`]) is an infra fault: its failed
-//! jobs are rerun once (`rerun-failed-jobs` on the same run), never more. Every other red stays red. A red the register accepts
+//! (ER-24). A run that fails only in jobs [`super::infra::classify`] calls infra (the artifact upload timing out, or the runner stalling
+//! in its teardown, user decision 289) is an infra fault: its failed jobs are rerun once (`rerun-failed-jobs` on the same run), never more. Every other red stays red. A red the register accepts
 //! ([`REGISTER`], ER-46) reads `accepted:` with its user decision. One line per app: `green`, `red: <job>: <first error>`,
 //! `accepted: <reason>`, `not measured: <why>` (never a pass, ER-33). Exit 5 on a red, 6 on a not-measured, else 0. The throwaway ref
 //! is never deleted here: it is listed at the end and the user removes it.
@@ -65,10 +65,6 @@ pub fn window_refusal(hour: u32, minute: u32) -> Option<String> {
         )
     })
 }
-
-/// What the artifact upload prints when the server does not answer (`@actions/artifact` v2 through the runner): both parts must be
-/// in the log, and the failed step must be an upload step ([`classify`]).
-const UPLOAD_TIMEOUT: [&str; 2] = ["Failed to CreateArtifact", "Request timeout"];
 
 // ---- the register ----
 
@@ -310,29 +306,7 @@ pub fn select(reached: &BTreeSet<String>, release: &BTreeMap<String, Target>, re
 
 // ---- reading a run ----
 
-/// Why a failed job failed, as far as its own log says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fault {
-    /// The infrastructure, not the code: the artifact upload timed out. Holds what was seen.
-    Infra(&'static str),
-    /// Anything else, or nothing recognised: a real red.
-    Real,
-}
-
-/// An infra fault only when the log shows the upload timing out AND every failed step is an upload step; a log that shows another
-/// error, no log, or a step that is not an upload is a real red (an unrecognised red is never rerun and never green, ER-33).
-pub fn classify(failed_steps: &[String], log: Option<&str>) -> Fault {
-    let upload = |s: &String| {
-        let s = s.to_ascii_lowercase();
-        s.contains("upload") || s.contains("artifact")
-    };
-    match log {
-        Some(l) if !failed_steps.is_empty() && failed_steps.iter().all(upload) && UPLOAD_TIMEOUT.iter().all(|p| l.contains(p)) => {
-            Fault::Infra("the artifact upload timed out (CreateArtifact: Request timeout)")
-        }
-        _ => Fault::Real,
-    }
-}
+pub use super::infra::Fault;
 
 /// The first error of a failed job: the first `::error::` or `##[error]` line, else the runner's own failure line, else the failed step.
 pub fn first_error(log: Option<&str>, failed_steps: &[String]) -> String {
@@ -424,7 +398,7 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
             name: j.name.clone(),
             steps: j.failed_steps.clone(),
             tests,
-            fault: classify(&j.failed_steps, log.as_deref()),
+            fault: super::infra::classify(j, log.as_deref()),
             error: note.unwrap_or_else(|| first_error(log.as_deref(), &j.failed_steps)),
         });
     }
