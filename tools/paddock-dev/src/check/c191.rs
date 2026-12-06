@@ -14,6 +14,7 @@
 //! - inside `$(..)`, a backtick substitution or `<(..)`,
 //! - an element of a pipeline, or
 //! - followed by a statement that reads `$?`.
+//!
 //! A bare `rm -f x 2>/dev/null` decides nothing and is no finding. `command -v` is not one either: its status is the whole answer and it
 //! writes nothing to stderr. The body of a function named `probe` is the shared mechanism itself.
 //!
@@ -99,11 +100,7 @@ fn discards_stderr(redirect: Node, src: &str) -> bool {
             break;
         }
     }
-    match (descriptor, operator) {
-        (Some("2"), Some(">" | ">>")) => true,
-        (None, Some("&>" | "&>>")) => true,
-        _ => false,
-    }
+    matches!((descriptor, operator), (Some("2"), Some(">" | ">>")) | (None, Some("&>" | "&>>")))
 }
 
 /// The statement a redirect belongs to: its `command`, or the `redirected_statement` around a compound one.
