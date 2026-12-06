@@ -341,10 +341,7 @@ export class PdChart {
     instance.on('datazoom', () => this.chartZoom.emit());
     // After each draw (a legend toggle and a zoom included), every stack's horizontal edges on whole device pixels (user decision 279).
     // Shapes only, no setOption, so it runs inside the event; it settles in one pass.
-    instance.on('finished', () => {
-      const laid = instance as Partial<StackLayoutChart>;
-      if (typeof laid.getModel === 'function') crispStacks(laid as StackLayoutChart, window.devicePixelRatio || 1);
-    });
+    instance.on('finished', () => this.crisp(instance));
     this.instance = instance;
     // The instance on its drawing surface too, for tools outside Angular (a production build has no `ng` global): the drawn check reads
     // the bars' layout through it (`.pd-surface`'s `pdEcharts`).
@@ -380,6 +377,17 @@ export class PdChart {
     if (patch) instance.setOption(patch);
     const area = plotArea(laid as StackLayoutChart);
     if (area && area.width > 0 && Math.round(area.width) !== untracked(this.plot)) this.plot.set(Math.round(area.width));
+  }
+
+  /**
+   * Every stack's horizontal edges on whole device pixels (crispStacks, user decision 279). The drawing surface is its own pixel grid:
+   * the browser puts a canvas and an SVG on whole device pixels wherever they sit (measured: Pitcrew's activity card at 658.5 drew its
+   * gap as one white row). Shapes only, no setOption.
+   */
+  private crisp(instance: PdChartInstance): void {
+    const laid = instance as Partial<StackLayoutChart>;
+    if (typeof laid.getModel !== 'function' || this.instance !== instance) return;
+    crispStacks(laid as StackLayoutChart, window.devicePixelRatio || 1);
   }
 
   /** Remembers the box's width; the narrow layout starts under 400 px. */
