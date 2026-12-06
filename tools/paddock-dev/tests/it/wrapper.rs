@@ -1969,6 +1969,7 @@ fn a_cached_tool_that_a_run_holds_is_never_pruned() {
     old_entries(&home, &names, "paddock-dev-test-host");
     // A run holds the oldest (a hard link under held/, as tool_cache::hold makes): it is still running it.
     std::fs::create_dir_all(home.join("held")).unwrap();
+    // conformance: not-a-program — the flat hard-linked hold an older paddock-dev made, which the prune still reads; never started
     std::fs::hard_link(home.join("bin/old-0/paddock-dev-test-host"), home.join("held/paddock-dev-1-1")).unwrap();
     let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
     let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
@@ -1985,6 +1986,38 @@ fn a_cached_tool_that_a_run_holds_is_never_pruned() {
     );
 }
 
+/// Rule NEW-no-exec-via-shared-hard-link: on macOS a hold is a copy (a removed hard link of a program that starts gets its siblings
+/// killed there), so it adds no link to count; it sits in `held/<entry>/`, and that folder keeps the entry. When the prune removes an
+/// entry nobody holds, it removes the entry's empty folder under held/ with it.
+#[cfg(unix)]
+#[test]
+fn a_cached_tool_held_by_a_copy_in_its_entrys_folder_is_never_pruned_and_a_pruned_entry_takes_its_empty_folder() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let names: Vec<String> = (0..7).map(|i| format!("old-{i}")).collect();
+    old_entries(&home, &names, "paddock-dev-test-host");
+    std::fs::create_dir_all(home.join("held/old-0")).unwrap();
+    std::fs::copy(
+        home.join("bin/old-0/paddock-dev-test-host"),
+        home.join("held/old-0/paddock-dev-1-1"),
+    )
+    .unwrap();
+    // old-1 had a hold that ended: its folder is empty.
+    std::fs::create_dir_all(home.join("held/old-1")).unwrap();
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        home.join("bin/old-0").exists(),
+        "a tool held by a copy is kept, whatever its age: {err}"
+    );
+    assert!(err.contains("kept 1 cached tools held by live runs"), "{err}");
+    assert!(!home.join("bin/old-1").exists(), "an entry nobody holds goes: {err}");
+    assert!(!home.join("held/old-1").exists(), "with its empty folder under held/: {err}");
+    assert!(home.join("held/old-0/paddock-dev-1-1").exists());
+}
+
 /// Five held tools past the five newest make ONE summary line, not one line each, and the number the tool's `self sweep-holds` reports
 /// is the one printed (2026-11-30: 176 lines on one `./dev setup`).
 #[cfg(unix)]
@@ -1997,6 +2030,7 @@ fn many_held_tools_make_one_summary_line_with_the_sweep_counts() {
     old_entries(&home, &names, "paddock-dev-test-host");
     std::fs::create_dir_all(home.join("held")).unwrap();
     for (i, n) in names.iter().take(5).enumerate() {
+        // conformance: not-a-program — flat hard-linked holds an older paddock-dev made, which the prune still reads; never started
         std::fs::hard_link(
             home.join("bin").join(n).join("paddock-dev-test-host"),
             home.join(format!("held/paddock-dev-1-{i}")),
@@ -2109,7 +2143,18 @@ fn the_cached_tool_holds_itself_for_its_run_and_completes_when_its_cache_entry_i
         .spawn()
         .unwrap();
     // The hold is made before the command runs, and `wait` says it is waiting once it runs: one line read is the event.
-    let held = |home: &Path| std::fs::read_dir(home.join("held")).map(|d| d.count()).unwrap_or(0);
+    // The holds: files in held/ and in each entry's folder there (tool_cache::hold).
+    let held = |home: &Path| {
+        let files = |dir: &Path| {
+            std::fs::read_dir(dir)
+                .map(|d| d.flatten().filter(|e| e.path().is_file()).count())
+                .unwrap_or(0)
+        };
+        let folders: Vec<_> = std::fs::read_dir(home.join("held"))
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        files(&home.join("held")) + folders.iter().filter(|p| p.is_dir()).map(|p| files(p)).sum::<usize>()
+    };
     let mut err = std::io::BufReader::new(run.stderr.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut err, &mut first).unwrap();
@@ -2126,13 +2171,14 @@ fn the_cached_tool_holds_itself_for_its_run_and_completes_when_its_cache_entry_i
         "the waiter's lock is in the test's own repository ({}), not the checkout's",
         waits.display()
     );
-    {
-        use std::os::unix::fs::MetadataExt;
-        assert!(
-            std::fs::metadata(&cached).unwrap().nlink() > 1,
-            "so `./dev`'s prune would keep the entry"
-        );
-    }
+    // In the entry's folder under held/, so `./dev`'s prune keeps the entry (a copy on macOS adds no link to count).
+    assert_eq!(
+        std::fs::read_dir(home.join("held").join(entry.file_name().unwrap()))
+            .map(|d| d.count())
+            .unwrap_or(0),
+        1,
+        "so `./dev`'s prune would keep the entry"
+    );
     // Another run's prune (or a failed probe) removes the cache entry in the middle of the run; the run still completes.
     std::fs::remove_dir_all(&entry).unwrap();
     std::fs::write(&signal, "go\n").unwrap();
