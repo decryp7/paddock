@@ -5205,3 +5205,14 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   with a `// skip-ok: <why>` comment. Each fixed reader has a test that feeds it an unreadable line and fails when the skip is put back.
 - **Class (ER-21, ER-33).** A reader answers from the lines it could read. Instances: `ci triage` (2026-11-25), `wait_status`, and the seven
   above; this is the third time the class is written down, so it is now a rule and not another fix.
+
+## A probe's failure never reached the log: `df`, `id -u`, the nextest probe and the boot-volume probes (2026-12-06, feat/hidden-probe-failure-check, ER-21, ER-27, ER-33, decision 291)
+- **What happened.** `fix/probe-exit-status-logged` found four probes whose failure left nothing in the log: a `df` that could not run read as "disk full",
+  an `id -u` that could not run read as "not root", the `cargo-nextest --version` probe and the boot-volume probes. Each threw stderr away
+  (`2>/dev/null`) or read a `Command`'s output without its exit status, so the log showed the wrong answer and no cause.
+- **Cause.** A probe is written as a question with a yes/no answer; the failure of the question itself is a third answer that no line of code names.
+- **Fix.** The shared wording `ci_tool::probe_failure` and the shell function `probe` log how the command ended and its last stderr lines. Report-only
+  C191 (rule NEW-probe-failure-reaches-log) finds the next one in shell (tree-sitter-bash) and Rust (syn); a quiet probe says why in `probe-quiet`.
+- **Rule of thumb.** A command that decides something is run through the shared probe, or says in a comment why its failure may stay unlogged.
+- **Class (ER-21).** A failed question read as an answer: four instances in one branch (above); earlier cousins are the skipped unreadable lines of
+  rule 111 and the `not measured` of ER-33.

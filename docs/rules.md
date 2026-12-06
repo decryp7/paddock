@@ -698,3 +698,13 @@ feeds it one unreadable line beside a readable one and expects `not measured`, w
 looks like a pass. `ci triage` read a skipped job as a pass (docs/lessons.md, 2026-11-25), and `wait_status` skipped a line with a second
 ` waiting ` and showed an old load-gate line (fix/gate-shows-live-queue-reason); the sweep that followed found the same shape in eight readers
 (docs/lessons.md, "A reader skipped the line it could not read"). Status: in force.
+
+## A probe's failure reaches the log (user decision 291, 2026-12-06)
+NEW-probe-failure-reaches-log. **A command whose status or output decides something never has its stderr thrown away, and a `Command`'s exit status
+is never dropped; the failure is logged with how it ended and its last stderr lines** (user decision 291, 2026-12-06, in chat; ER-27, ER-33, ER-41,
+ER-42, ER-21). In shell a probe runs through `probe <what> <command>` (conformance/ci/boot-volume.sh), in Rust the result goes through
+`ci_tool::probe_failure(what, &ran)`; a probe that may stay quiet says why in a `# probe-quiet: <reason>` or `// probe-quiet: <reason>` comment on or
+directly above the site, and a waiver with no reason is a finding. C191 (report-only, review 2026-12-20; `./dev conformance --only C191`) reads shell with
+tree-sitter-bash and Rust with syn; a status read in another function and a `set -e` script are its documented blind spots. *Why:* a failed `df` read
+as "disk full", an `id -u` that could not run as "not root", the nextest version probe and the boot-volume probes (fix/probe-exit-status-logged) each
+answered a question wrongly and left no line in the log to show it. Status: in force.
