@@ -280,9 +280,9 @@ const median = (xs: number[]): number => percentile(xs, 0.5);
 export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptions = {}): DrawnMarkReport {
   const [minMark, minPair, minDeltaE] = [o.minMark ?? 3, o.minPair ?? 1.3, o.minDeltaE ?? 20];
   const { dpr } = given;
-  // A screenshot's origin (an SVG chart at a fractional page offset, Pitcrew's activity card at 658.5) is folded into the geometry
-  // exactly, so every row is computed where the pixels are; rounding it moved the rows read by a whole device pixel.
-  const [fx, fy] = [(px.originX ?? 0) / dpr, (px.originY ?? 0) / dpr];
+  // A screenshot's origin (an SVG chart at a fractional page offset, Pitcrew's activity card at 658.5): the browser puts the SVG on
+  // whole device pixels (rounded; measured, its 1 px gap is one white row), so the origin is rounded too and folded into the geometry.
+  const [fx, fy] = [Math.round(px.originX ?? 0) / dpr, Math.round(px.originY ?? 0) / dpr];
   const layout: ChartLayout = fx || fy
     ? {
         ...given,

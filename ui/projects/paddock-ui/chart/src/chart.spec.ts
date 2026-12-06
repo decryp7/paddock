@@ -225,35 +225,6 @@ describe('pd-chart', () => {
     expect(options().at(-1)).toEqual({ series: [{ barWidth: 3, itemStyle: { borderWidth: 0 } }] });
   });
 
-  it('crisps an SVG chart again when a page above it moves it: every ancestor is watched (user decision 279)', async () => {
-    const observed: Element[] = [];
-    const callbacks: ((e: unknown[]) => void)[] = [];
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        constructor(cb: (e: unknown[]) => void) {
-          callbacks.push(cb);
-        }
-        observe(el: Element): void {
-          observed.push(el);
-        }
-        unobserve(): void {}
-        disconnect(): void {}
-      },
-    );
-    const { f, fake } = await setup();
-    const host = f.nativeElement.querySelector('pd-chart') as HTMLElement;
-    expect(observed).toContain(host.parentElement);
-    expect(observed).toContain(document.body);
-    // An SVG surface whose stacks the move must crisp again: the model is read on every ancestor resize.
-    const surface = host.querySelector('.pd-surface')!;
-    surface.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg'));
-    let reads = 0;
-    Object.assign(fake.instances[0]!, { getModel: () => ((reads += 1), { eachSeries: () => undefined }) });
-    callbacks.forEach((cb) => cb([]));
-    expect(reads).toBeGreaterThan(0);
-  });
-
   it('knows reduced motion from the app attribute, else from the system', () => {
     document.documentElement.setAttribute('data-motion', 'reduce');
     expect(reducedMotion()).toBe(true);

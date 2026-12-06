@@ -110,14 +110,11 @@ export interface CrispElement {
  * ECharts options ({@link stackLayoutPatch}).
  * It relies on two facts of ECharts' BarView, pinned by a spec against the real library: the drawn rectangle is the layout less
  * `min(borderWidth, |width|, |height|) / 2` on each side, and `setShape` on it draws until the next render. pd-chart calls it after each
- * `finished` (no setOption, so no timer); it returns how many segments it moved, 0 once all are in place. `pageY` is the drawing
- * surface's top on the page in CSS pixels, for a chart the browser draws where it sits (SVG); a canvas is its own pixel grid (0).
+ * `finished` (no setOption, so no timer); it returns how many segments it moved, 0 once all are in place.
  */
-export function crispStacks(chart: StackLayoutChart, dpr: number, pageY = 0): number {
+export function crispStacks(chart: StackLayoutChart, dpr: number): number {
   let moved = 0;
-  // The grid is the page's device pixels: an SVG chart drawn at a fractional page offset (`pageY`, Pitcrew's activity card at 658.5)
-  // has its own whole pixels half a device pixel off them.
-  const snap = (v: number) => Math.round((v + pageY) * dpr) / dpr - pageY;
+  const snap = (v: number) => Math.round(v * dpr) / dpr;
   type Seg = { el: CrispElement; top: number; bottom: number; inset: number; edged: boolean };
   const stacks = new Map<string, Seg[]>();
   chart.getModel()?.eachSeries((s) => {
