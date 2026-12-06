@@ -69,7 +69,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
               subType: 'bar',
               coordinateSystem: { getArea: () => area },
               get: (path) =>
-                path === 'stack' ? (s.stack ?? 's') : path === 'pdStackGap' ? (s.gap ?? true) : path === 'barWidth' ? s.barWidth : path === 'barMaxWidth' ? s.maxWidth : path === 'data' ? (s.data ?? s.hs) : Array.isArray(path) ? (s.border ?? 1) : undefined,
+                path === 'stack' ? (s.stack ?? 's') : path === 'pdStackGap' ? (s.gap ?? true) : path === 'barWidth' ? s.barWidth : path === 'barMaxWidth' ? s.maxWidth : path === 'data' ? (s.data ?? s.hs) : Array.isArray(path) ? (path[1] === 'borderColor' ? '#c00' : (s.border ?? 1)) : undefined,
               getData: () => ({ count: () => s.xs.length, getItemLayout: (k) => ({ x: s.xs[k], y: 200, width: s.w, height: -(s.hs[k] ?? 0) }) }),
             },
             i,
@@ -112,9 +112,11 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect(stackLayoutPatch(laid([{ xs, w: 8, hs: [40, 2.4, 0, Number.NaN], barWidth: 8, data: patched }]), 1)).toBeNull();
     const grown = stackLayoutPatch(laid([{ xs, w: 8, hs: [40, 20, 0, Number.NaN], barWidth: 8, data: patched }]), 1)!;
     expect((grown.series[0] as { data: unknown[] }).data[1]).toEqual({ value: 2, itemStyle: { borderRadius: [4, 4, 0, 0] } });
-    // A series with its own 2 px edge (Unknown's hollow outline): a 3 px segment keeps a 1 px edge, a zero none.
+    // A series with its own 2 px edge (Unknown's hollow outline): a 3 px segment keeps a 1 px edge and is drawn solid in the edge's
+    // colour, its pattern off; a zero has no edge.
     const edged = stackLayoutPatch(laid([{ gap: false, border: 2, xs: [100, 110], w: 8, hs: [3, 0], barWidth: 8, data: [3, 0] }]), 1)!;
-    expect((edged.series[0] as { data: unknown[] }).data).toEqual([{ value: 3, pdItemStyle: {}, itemStyle: { borderWidth: 1 } }, { value: 0, pdItemStyle: {}, itemStyle: { borderWidth: 0 } }]);
+    const solid = { color: '#c00', decal: 'none' };
+    expect((edged.series[0] as { data: unknown[] }).data).toEqual([{ value: 3, pdItemStyle: {}, itemStyle: { borderWidth: 1, ...solid } }, { value: 0, pdItemStyle: {}, itemStyle: { borderWidth: 0, ...solid } }]);
   });
 
   it('stackLayoutPatch keeps an all-small stack at its true height: the patch never moves a bar, it only changes styles', () => {
