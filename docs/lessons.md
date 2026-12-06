@@ -5227,7 +5227,10 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   hard link. `stand_in::on_macos_each_installed_stand_in_is_a_file_of_its_own_not_a_hard_link_of_the_shared_stub` was red before (one inode,
   three links) and is green after. No test limit or retry changed.
 - **Why the logs did not show it.** The shell's probe hides `df`'s status (`2>/dev/null`) and the Rust probe's `ToolCall` log goes to a sink;
-  only the kept-clone failure printed the 137.
+  only the kept-clone failure printed the 137. A third test failed the same day in train bb's sync of fix/broken-check-not-green,
+  `ci_host::host_tools::tests::a_kept_pinned_program_is_used_without_a_download_and_put_on_the_path` (exit 1, "cargo-nextest is missing on this
+  runner" right after "kept in": the kept stand-in's `--version` gave nothing, 0.96 s against 0.02 s on the retry). `nextest_version` drops the
+  probe's exit status, so the log cannot say it was signal 9; it is the same shape (a stand-in that gave no answer) and the same fix covers it.
 - **Class (ER-21).** A program started through a fresh hard link of a binary that other processes run at once (macOS). Second instance, not yet
   fixed: `tools/paddock-dev/src/tool_cache.rs` `link` holds every `./dev` and throttle run as a new hard link under `~/.paddock-dev/held` and runs
   it from there; the same rate would kill about one start in a thousand. Proposed to the user, not changed on this branch.
