@@ -341,14 +341,7 @@ export class PdChart {
     instance.on('datazoom', () => this.chartZoom.emit());
     // After each draw (a legend toggle and a zoom included), every stack's horizontal edges on whole device pixels (user decision 279).
     // Shapes only, no setOption, so it runs inside the event; it settles in one pass.
-    instance.on('finished', () => {
-      const laid = instance as Partial<StackLayoutChart>;
-      if (typeof laid.getModel !== 'function') return;
-      // An SVG chart is drawn where it sits on the page, so its edges go on the page's pixels; a canvas is its own grid.
-      const surface = this.surface().nativeElement;
-      const pageY = surface.querySelector('svg') ? surface.getBoundingClientRect().top : 0;
-      crispStacks(laid as StackLayoutChart, window.devicePixelRatio || 1, pageY);
-    });
+    instance.on('finished', () => this.crisp(instance));
     this.instance = instance;
     // The instance on its drawing surface too, for tools outside Angular (a production build has no `ng` global): the drawn check reads
     // the bars' layout through it (`.pd-surface`'s `pdEcharts`).
@@ -386,6 +379,18 @@ export class PdChart {
     if (area && area.width > 0 && Math.round(area.width) !== untracked(this.plot)) this.plot.set(Math.round(area.width));
   }
 
+  /**
+   * Every stack's horizontal edges on whole device pixels (crispStacks, user decision 279). An SVG chart is drawn where it sits on the
+   * page, so its edges go on the page's pixels (its surface's page offset); a canvas is its own grid. Shapes only, no setOption.
+   */
+  private crisp(instance: PdChartInstance): void {
+    const laid = instance as Partial<StackLayoutChart>;
+    if (typeof laid.getModel !== 'function' || this.instance !== instance) return;
+    const surface = this.surface().nativeElement;
+    const pageY = surface.querySelector('svg') ? surface.getBoundingClientRect().top : 0;
+    crispStacks(laid as StackLayoutChart, window.devicePixelRatio || 1, pageY);
+  }
+
   /** Remembers the box's width; the narrow layout starts under 400 px. */
   private measured(width: number): void {
     this.boxWidth.set(width);
@@ -407,6 +412,14 @@ export class PdChart {
       });
       resize.observe(this.host);
       this.destroyRef.onDestroy(() => resize.disconnect());
+      // Content loading above an SVG chart moves it on the page without a redraw (Pitcrew's activity card moved to 658.5): an
+      // ancestor's size changes with it (the one holding both), so its edges go on the page's pixels again.
+      const moved = new ResizeObserver(() => {
+        if (this.instance && this.surface().nativeElement.querySelector('svg')) this.crisp(this.instance);
+      });
+      // Bounded by the depth of the page (one observation per ancestor, no request per item).
+      for (let a = this.host.parentElement; a; a = a.parentElement) moved.observe(a);
+      this.destroyRef.onDestroy(() => moved.disconnect());
     }
     if (typeof MutationObserver !== 'undefined') {
       const mutation = new MutationObserver(() => this.retheme());
