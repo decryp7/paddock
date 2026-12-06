@@ -189,6 +189,20 @@ fn main_run(id: u64, workflow: &str, sha: &str, failed: &[&str]) -> MainRun {
 /// 2026-11-24T08:00:00Z.
 const NOW: f64 = 1_795_507_200_000.0;
 
+/// The refusal names only the red runs as red: at train ba's landing it read "main is red ... (nightly run 9772 ... and push run 9791
+/// ...)" and the green push run 9791 was taken for a red one. A green run it read is named as green, apart from the red ones.
+#[test]
+fn a_green_main_refusal_names_a_green_run_it_read_as_green_not_among_the_red() {
+    let nightly = main_run(8890, "nightly.yml", HEAD, &["everything / crate (windows-latest)"]);
+    let push = main_run(8891, "ci.yml", OLD, &[]);
+    let mut none_active = |_: &str| Ok(BTreeSet::new());
+    let g = green_main(Some(&nightly), Some(&push), &apps(), NOW, &mut none_active);
+    let Finding::Refuse { why, .. } = &g.finding else { panic!("{g:?}") };
+    let (red, rest) = why.split_once("; ").unwrap_or((why.as_str(), ""));
+    assert!(red.contains("run 8890") && !red.contains("8891"), "{why}");
+    assert!(rest.contains("push run 8891") && rest.contains("green"), "{why}");
+}
+
 #[test]
 fn a_red_foundation_or_active_app_on_main_stops_a_train_and_an_inactive_apps_failure_is_its_fix_item() {
     let nightly = main_run(
