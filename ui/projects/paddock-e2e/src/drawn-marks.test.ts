@@ -70,7 +70,7 @@ const stack = (gap: boolean, dpr = 1) =>
 for (const dpr of [1, 2]) {
   test(`good bars and a gapped stack pass, every bar measured (ratio ${dpr})`, () => {
     const r = check(chart([{ x: 5, y: 10, w: 10, h: 40, c: GOOD }, { x: 30, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 30, y: 15, w: 10, h: 15, c: RED, gap: true, stack: 's', series: 2 }], { dpr }));
-    assert.deepEqual(r, { measured: 3, expected: 3, problems: [], slivers: [] });
+    assert.deepEqual(r, { measured: 3, expected: 3, problems: [], slivers: [], gapJoins: 1 });
   });
 
   test(`control: a stack wide enough for the gap that draws none fails at its join, whatever border it claims (ratio ${dpr})`, () => {
@@ -153,7 +153,7 @@ test('attack G: a 2 px wide 2.3:1 bar fails', () => {
   assert.match(check(chart([{ x: 5, y: 10, w: 2, h: 29, c: MID }])).problems.join('\n'), /top edge is 2\.\d\d:1/);
 });
 test('attack H: bars with no axis line are measured', () => {
-  assert.deepEqual(check(chart([{ x: 5, y: 10, w: 8, h: 50, c: GOOD }, { x: 30, y: 20, w: 8, h: 40, c: GOOD }])), { measured: 2, expected: 2, problems: [], slivers: [] });
+  assert.deepEqual(check(chart([{ x: 5, y: 10, w: 8, h: 50, c: GOOD }, { x: 30, y: 20, w: 8, h: 40, c: GOOD }])), { measured: 2, expected: 2, problems: [], slivers: [], gapJoins: 0 });
 });
 test('attack K: a 1.25:1 bar on a dark surface fails', () => {
   const r = check(chart([{ x: 5, y: 10, w: 8, h: 29, c: [200, 200, 210] }, { x: 30, y: 10, w: 8, h: 29, c: [48, 48, 54] }], { ground: DARK_SURFACE }));
@@ -396,6 +396,15 @@ for (const dpr of [1, 2]) {
     for (let y = 30 * dpr; y < 31 * dpr; y += 1) for (let x = 5 * dpr; x < 15 * dpr; x += 1) (edged.px.data as number[]).splice((y * 80 * dpr + x) * 4, 3, ...GOOD);
     edged.layout.bars[0]!.edge = 1;
     assert.ok(!check(edged).problems.some((p) => /its fill is/.test(p)), check(edged).problems.join('\n')); // message-filter: this rule's own fixture
+  });
+
+  test(`a segment laid out under the minimum but crisped to it is still short, as pd-chart judged it (ratio ${dpr})`, () => {
+    // Laid out 3.4 px (pd-chart drew it without its gap, decision 276), crisped to 4 px: its join is not judged (decision 276).
+    const fx = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 26, w: 10, h: 4, c: RED, stack: 's', series: 2 }], { dpr });
+    fx.layout.bars[1]!.border = 1;
+    fx.layout.bars[1]!.drawnBorder = 0;
+    fx.layout.bars[1]!.valueHeight = dpr === 1 ? 4.6 : 3.4;
+    assert.ok(!check(fx).problems.some((p) => /touch with no gap/.test(p)), check(fx).problems.join('\n')); // message-filter: this rule's own fixture
   });
 
   test(`two stacks that touch fail; 1 px apart they pass (ratio ${dpr})`, () => {
