@@ -5,7 +5,7 @@ Conventional Commits; one semver tag for the whole repo.
 ## Unreleased
 
 ### CI: Dyno's `linux-units` job skips itself without a systemd manager (user decisions 293 and 288, 2026-12-07)
-- New `./dev ci dyno-linux-units --probe` (`manager=true|false` to `$GITHUB_OUTPUT`); the `units-probe` job of dyno-release.yml runs it and `linux-units` runs only when it says `true`, so with none the job is skipped (it was a notice with exit 0). With a manager the tool ends 0 for failing tests (a `::warning::`) and 7 when cargo cannot run; a run by hand with no manager is exit 6. The job drops `continue-on-error`.
+- New `./dev ci dyno-linux-units --probe` (`manager=true|false` to `$GITHUB_OUTPUT`); the plan job of dyno-release.yml runs it and `linux-units` runs only when it says `true`, so with none the job is skipped (it was a notice with exit 0). With a manager the tool ends 0 for failing tests (a `::warning::`) and 7 when cargo cannot run; a run by hand with no manager is exit 6. The job drops `continue-on-error`.
 
 ### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
 - `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side
