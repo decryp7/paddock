@@ -576,6 +576,7 @@ mod tests {
         let file = dir.path().join("out.txt");
         let report = dir.path().join("grandchild.identity");
         let env = parent(&[("PATH", "/usr/bin:/bin")]);
+        let reported_in_time = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         // The grandchild reports its own identity (pid and start time) when it runs: after the run it is gone, and a bare pid of
         // an ended process reads the same as a failed look (rule 53).
         let call = ToolCall::new("sh")
@@ -585,8 +586,26 @@ mod tests {
             ])
             .env(crate::test_sleeper::FILE_VAR, report.display().to_string())
             .timeout(Duration::from_millis(500))
+            // The limit's clock starts after this hook returns (`run_waited_noting`): the run waits here for the grandchild (this
+            // test binary, run again) to report, so the 500 ms is never spent on how fast the binary loads (the same race as
+            // input_hash's test, run 9767). The wait is on the report, with a hang guard.
+            .on_start({
+                let (report, seen) = (report.clone(), std::sync::Arc::clone(&reported_in_time));
+                std::sync::Arc::new(move |_| {
+                    seen.store(
+                        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+                            crate::test_sleeper::reported(&report).is_some()
+                        }),
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
+                })
+            })
             .output(Output::File(file));
         let ran = call.run(&env, &mut Vec::new()).unwrap();
+        assert!(
+            reported_in_time.load(std::sync::atomic::Ordering::SeqCst),
+            "the grandchild never reported its identity, so the limit was not tested"
+        );
         assert!(!ran.success);
         assert!(ran.how.starts_with("timed out"), "{}", ran.how);
         assert_eq!(ran.stderr, "started\n");

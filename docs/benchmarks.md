@@ -4172,6 +4172,18 @@ claim, ER-28). Results:
 - Added to a push: one more check in the conformance row, which already reads every `.rs` file for C174 to C181; the text prefilter keeps the parse to 10.5% of the files.
 No other check is removed. It is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 of ADR NEW-owned-records, which no other check sees (PRINCIPLES, one in, one out).
 
+## text-audits row and C189 per run (2026-12-05, feat/plan-text-audit-inputs, decision 270)
+What the new push and member-gate row costs, and what the completeness check costs. Method: `./dev check --pre-push --member-gate --files
+crates/paddock-proc/src/identity.rs --only text-audits` on the Mac mini, a loaded shared machine (load 8 to 13 five-minute, `uptime` before each run),
+one run each, wall time, not interleaved, so a guide and not a claim (ER-28). The row is `./dev ci test-cache run --workspace apps/pitwall --filter
+'(package(=pitwall-server) & test(=service::tests::the_elevated_registration_touches_no_folder_the_user_controls))'`. Results:
+- text-audits apps/pitwall, first run (the test binary of pitwall-server built from cold in a kept build folder, sccache warm for the shared crates): 153.6 s run, 0 s queued. The compile is the cost, not the test.
+- The same row again with the build kept: 4.1 s run. One test, text only.
+- Positive control, a banned `std::fs::metadata` added to the non-test part of `identity.rs`: the row goes red in 11.4 s (the rebuild of paddock-proc and pitwall-server plus the test) with `paddock-proc identity.rs uses fs::`.
+- C189 over the live tree (`./dev check run --only C189`: 1590 files read, parsed with `syn` only where a file holds `include_str`, `include_bytes`, `..` or a declared test name): 2.3 s wall, 1.6 s user including the start of `./dev`.
+- A change that touches no declared read file skips the row (no process, no build). Pitwall's shell tests (`pitwall-app`) are in the same row when their file changes; they build the Tauri shell and are the dear case (not measured here: no change to `.gitea/workflows/pitwall-release.yml` or `crates/paddock-shell/permissions/window-classes.toml` was made in the run).
+Added to the gates: one row, planned only for an inactive app's declared audit, and one report-only check (ER-41). No gate is removed; the row replaces the rule-54 run as the first place the change is seen (decision 270).
+
 ## Kept-clone history fetch for origin/main (2026-12-02, ci/kept-clone-has-main)
 
 - **Why measured:** the macOS and Windows kept clone is fetched at depth 1 for speed (ADR 0025); the fix adds a second fetch of commits only

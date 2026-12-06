@@ -55,12 +55,28 @@ pub fn load(root: &Path) -> Result<Registry, CliError> {
             path.display()
         ))
     })?;
-    Registry::parse(&text).map_err(|errs| {
+    let reg = Registry::parse(&text).map_err(|errs| {
         CliError::failure(format!(
             "::error::{PATH} is invalid:\n  {}\nNext step: fix the entries named above; the schema is documented at the top of the file.",
             errs.join("\n  ")
         ))
-    })
+    })?;
+    // `needs` names prerequisites of docs/prerequisites.toml: an id it does not declare would print a next step that does nothing.
+    let known = match crate::prerequisites::registry::load(root) {
+        Ok(Some(r)) => r.ids(),
+        Ok(None) => std::collections::BTreeSet::new(),
+        Err(e) => return Err(CliError::failure(format!("::error::{e}\nNext step: fix the register."))),
+    };
+    let unknown = reg.unknown_needs(&known);
+    if unknown.is_empty() {
+        Ok(reg)
+    } else {
+        Err(CliError::failure(format!(
+            "::error::{PATH}: `needs` names a prerequisite that {} does not declare:\n  {}\nNext step: fix the id, or add the entry.",
+            crate::prerequisites::registry::PATH,
+            unknown.join("\n  ")
+        )))
+    }
 }
 
 /// The ids of the generators `changed` makes due, as the pre-push `goldens` row asks (ER-21, decision 228: goldens, lockfiles, notices
@@ -133,14 +149,15 @@ pub fn lines_of(results: &[Checked]) -> Vec<String> {
                 r.regenerate,
                 r.id
             )),
-            other => out.push(match &r.setup {
-                Some(setup) => format!(
-                    "::error::gen {}: NOT MEASURED: {}. Next step: run `{setup}` (from the repository root), then `./dev gen check --only {}`; an unmeasured generator is not a current one.",
+            other => out.push(match r.needs.is_empty() {
+                false => format!(
+                    "::error::gen {}: NOT MEASURED: {}. Next step: run `./dev worktree ready --needs {}`, then `./dev gen check --only {}`; an unmeasured generator is not a current one.",
                     r.id,
                     tail_of(other),
+                    r.needs.join(","),
                     r.id
                 ),
-                None => format!(
+                true => format!(
                     "::error::gen {}: NOT MEASURED: {}. Next step: make the check runnable ([{}]); an unmeasured generator is not a current one.",
                     r.id,
                     tail_of(other),
@@ -169,7 +186,7 @@ pub fn json_of(results: &[Checked]) -> serde_json::Value {
             };
             json!({"id": r.id, "verdict": verdict, "detail": detail, "check": r.line, "regenerate": r.regenerate,
                    "cost": r.cost.name(), "seconds": r.took.as_secs_f64(), "outcome": r.outcome.json(),
-                   "build_seconds": r.built.map(|b| b.as_secs_f64()), "setup": r.setup})
+                   "build_seconds": r.built.map(|b| b.as_secs_f64()), "needs": r.needs})
         })
         .collect()
 }

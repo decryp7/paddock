@@ -81,11 +81,19 @@ impl Shape {
 /// run, no stdin) is a `Branch`: the full gate.
 pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
     let mut lines = Vec::new();
+    let mut unreadable = false;
     for l in input.lines().filter(|l| !l.trim().is_empty()) {
         let f: Vec<&str> = l.split_whitespace().collect();
-        // A line this cannot read is checked by the full gate (fail closed, ER-33).
-        let [_, sha, remote_ref, _] = f[..] else { return Shape::Branch };
+        // A line this cannot read is checked by the full gate (fail closed, ER-33), unless a line it can read is a push to main:
+        // that goes to the main guard, which refuses the unreadable line (decision 268).
+        let [_, sha, remote_ref, _] = f[..] else {
+            unreadable = true;
+            continue;
+        };
         lines.push((sha, remote_ref, sha.chars().all(|c| c == '0')));
+    }
+    if unreadable && !lines.iter().any(|(_, r, _)| *r == MAIN_REF) {
+        return Shape::Branch;
     }
     if lines.is_empty() {
         return Shape::Branch;
@@ -257,6 +265,11 @@ mod tests {
         assert_eq!(classify(&(scratch + &line(MAIN_REF, &sha())), &blob), Shape::Main);
         assert_eq!(classify(&line("refs/paddock/check-ids/C9", &sha()), &blob), Shape::Branch);
         assert_eq!(classify("refs/heads/x only three\n", &blob), Shape::Branch);
+        // Decision 268: an unreadable line beside a main line still sends the push through the main guard, which refuses it.
+        assert_eq!(
+            classify(&(line(MAIN_REF, &sha()) + "refs/heads/x only three\n"), &blob),
+            Shape::Main
+        );
         // A ref that merely contains the scratch name is not one.
         assert_eq!(classify(&line("refs/heads/feat/sync/x", &sha()), &blob), Shape::Branch);
     }

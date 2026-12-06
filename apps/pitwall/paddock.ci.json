@@ -76,5 +76,27 @@
       "nextest": "package(=pitwall-core)"
     }
   },
-  "hostTests": {}
+  "hostTests": {},
+  "textAudits": [
+    {
+      "package": "pitwall-server",
+      "test": "service::tests::the_system_service_writes_no_file_in_a_folder_users_can_make",
+      "reads": ["crates/paddock-service/src/native.rs", "crates/paddock-service/src/service_main.rs", "crates/paddock-service/src/scm_host.rs"]
+    },
+    {
+      "package": "pitwall-server",
+      "test": "service::tests::the_elevated_registration_touches_no_folder_the_user_controls",
+      "reads": ["crates/paddock-service/src/backend/windows.rs", "crates/paddock-service/src/system.rs", "crates/paddock-service/src/elevated.rs", "crates/paddock-service/src/repair.rs", "crates/paddock-service/src/os_log.rs", "crates/paddock-service/src/privileged/known_folders.rs", "crates/paddock-env/src/command.rs", "crates/paddock-proc/src/run.rs", "crates/paddock-proc/src/identity.rs"]
+    },
+    {
+      "package": "pitwall-app",
+      "test": "legal_tests::the_update_feed_is_the_moving_release_the_workflow_publishes",
+      "reads": [".gitea/workflows/pitwall-release.yml"]
+    },
+    {
+      "package": "pitwall-app",
+      "test": "shell::the_tray_popover_opens_the_main_window_when_none_is_open",
+      "reads": ["crates/paddock-shell/permissions/window-classes.toml"]
+    }
+  ]
 }
