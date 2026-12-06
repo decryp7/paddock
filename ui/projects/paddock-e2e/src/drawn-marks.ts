@@ -255,9 +255,12 @@ function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; 
   const gap = b.border > 0 ? (b.drawnBorder ?? b.border) : 0;
   const edge = (b.edge ?? 0) > 0 ? (b.drawnBorder ?? b.edge ?? 0) : 0;
   const inset = Math.max(gap, edge);
+  // Columns wholly inside the bar's sides: a bar at a fractional x (ECharts centres a whole-pixel width on its slot, decision 278)
+  // antialiases its first and last column, and with few columns left beside a marker line (Debrief's bar at 10:40) that column decided.
+  const side = Math.max(gap, edge);
   return {
-    x0: Math.ceil((b.x + gap) * dpr),
-    x1: Math.floor((b.x + b.width - gap) * dpr) - 1,
+    x0: Math.ceil((b.x + side) * dpr),
+    x1: Math.floor((b.x + b.width - side) * dpr) - 1,
     top: Math.ceil((b.y + inset) * dpr),
     bottom: Math.floor((b.y + b.height - inset) * dpr) - 1,
     // The last row inside the bar's rectangle.
@@ -765,10 +768,8 @@ export interface BarRepaint {
 export async function repaintBars(page: Page, selector: string, o: BarRepaint): Promise<number> {
   return page.locator(`${selector} .pd-surface`).evaluateAll((surfaces, r: BarRepaint) => {
     let n = 0;
-    for (const surface of surfaces) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const inst = (surface as any).pdEcharts;
-      if (!inst) continue;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const apply = (inst: any): void => {
       const model = inst.getModel();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const series = (inst.getOption().series as any[]).map((s, i) => {
@@ -782,7 +783,35 @@ export async function repaintBars(page: Page, selector: string, o: BarRepaint): 
         const data = (s.data as any[]).map((d) => (d !== null && typeof d === 'object' && !Array.isArray(d) ? { ...d, itemStyle: { ...d.itemStyle, ...style, ...(r.gapInFill && d.itemStyle?.color ? { borderColor: d.itemStyle.color } : {}) } } : d));
         return { ...(r.gap === false ? { pdStackGap: false } : {}), ...(r.width ? { barWidth: r.width } : {}), ...(r.minHeight ? { barMinHeight: r.minHeight } : {}), itemStyle: style, data };
       });
-      inst.setOption({ series });
+      inst.__pdControlSet.call(inst, { series });
+    };
+    for (const surface of surfaces) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const inst = (surface as any).pdEcharts;
+      if (!inst) continue;
+      // The control stays on: an app that sets its option again (Pitcrew's activity, as each runner's reply arrives) gets it re-applied
+      // after its own draw, so a late refresh cannot turn a control green.
+      if (!inst.__pdControlSet) {
+        inst.__pdControlSet = inst.setOption;
+        inst.setOption = function (option: unknown, opts?: unknown): void {
+          inst.__pdControlSet.call(inst, option, opts);
+          if (inst.__pdControl && !inst.__pdControlApplying) {
+            inst.__pdControlApplying = true;
+            try {
+              inst.__pdControl(inst);
+            } finally {
+              inst.__pdControlApplying = false;
+            }
+          }
+        };
+      }
+      inst.__pdControl = apply;
+      inst.__pdControlApplying = true;
+      try {
+        apply(inst);
+      } finally {
+        inst.__pdControlApplying = false;
+      }
     }
     return n;
   }, o);
