@@ -60,7 +60,15 @@ pub const NEXTEST_EXTRA: &[&str] = &["--max-fail=1:immediate", "--retries=0"];
 /// incremental build and runs all the tests" (<https://mutants.rs/shards.html>; `--in-place` keeps the build products,
 /// <https://mutants.rs/in-place.html>). Incremental compiles are only the workspace's own crates; the dependencies stay sccache's.
 /// Measured on the Mac, docs/benchmarks.md "Mutation testing: the per-mutant cost".
-pub const MUTANTS_ENV: &[(&str, &str)] = &[("CARGO_INCREMENTAL", "1"), ("RUSTUP_AUTO_INSTALL", "0")];
+/// `SCCACHE_ALLOW_INCREMENTAL=1` is what keeps the dependencies sccache's: sccache 0.20 (CI's `setup-rust` pin) refuses an incremental
+/// compile outright unless it is set, and with it caches the non-incremental parts and passes the incremental crates to rustc (sccache's
+/// own message in trial run 9830: "incremental compilation is prohibited: Unset CARGO_INCREMENTAL to continue, or set
+/// SCCACHE_ALLOW_INCREMENTAL=1 to keep caching the non-incremental parts of the build"). Without it every baseline failed in CI.
+pub const MUTANTS_ENV: &[(&str, &str)] = &[
+    ("CARGO_INCREMENTAL", "1"),
+    ("SCCACHE_ALLOW_INCREMENTAL", "1"),
+    ("RUSTUP_AUTO_INSTALL", "0"),
+];
 
 /// The hang detector of one mutant's build or test run, in seconds (cargo-mutants `--timeout`, `--build-timeout`): never a speed limit
 /// (ER-12). It is the bound of a mutant no test catches, which runs the whole suite: 227 s on the Mac at a 1-minute load of 13 to 46
@@ -511,15 +519,30 @@ fn control(tool: &dyn Tool, scratch: &Path) -> Result<(), String> {
         )
     })?;
     let o = parse_outcomes(&text)?;
+    // The run's own words go into every refusal (ER-27): CI showed only "0 missed and 0 caught" for weeks, with no cause to act on.
+    let said = format!(
+        "cargo-mutants exit {:?}; its output ends: {}; its errors end: {}",
+        ran.code,
+        tail(&ran.stdout),
+        ran.stderr
+    );
+    if o.baseline == Baseline::Failed {
+        return Err(format!(
+            "the control crate's unmutated tests did not pass (baseline {:?}; {said}). First failures: {}",
+            o.baseline,
+            baseline_failures(&std::fs::read_to_string(out.join("mutants.out/log/baseline.log")).unwrap_or_default())
+        ));
+    }
     let missed = o
         .mutants
         .iter()
         .any(|m| m.verdict == Verdict::Missed && m.function == CONTROL_MISSED);
     if !missed || o.count(Verdict::Caught) == 0 {
         return Err(format!(
-            "the control crate (`{CONTROL_MISSED}` has no test) showed {} missed and {} caught mutants: the probe cannot tell a tested function from an untested one",
+            "the control crate (`{CONTROL_MISSED}` has no test) showed {} missed and {} caught mutants: the probe cannot tell a tested function from an untested one (baseline {:?}; {said})",
             o.count(Verdict::Missed),
-            o.count(Verdict::Caught)
+            o.count(Verdict::Caught),
+            o.baseline
         ));
     }
     Ok(())
@@ -1106,6 +1129,11 @@ mod tests {
     struct Fake {
         version: String,
         control: String,
+        /// The control run's exit code and standard error tail.
+        control_code: Option<i32>,
+        control_stderr: String,
+        /// The control's `mutants.out/log/baseline.log`, when it writes one.
+        control_baseline_log: Option<String>,
         listed: usize,
         /// How many functions the listed mutants are spread over (mutant `i` is in function `f{i % groups}`).
         groups: usize,
@@ -1126,6 +1154,9 @@ mod tests {
                         ("MissedMutant", CONTROL_MISSED, 6, "replace unreached -> u32 with 0"),
                     ],
                 ),
+                control_code: Some(2),
+                control_stderr: String::new(),
+                control_baseline_log: None,
                 listed: 3,
                 groups: 1,
                 run: outcomes("Success", &[("CaughtMutant", "f", 10, "replace f -> u32 with 0")]),
@@ -1186,11 +1217,22 @@ mod tests {
             if a.iter().any(|x| x == "--list") {
                 return ok(self.listing(a), Some(0));
             }
-            let text = if cwd.ends_with("control") { &self.control } else { &self.run };
+            let control = cwd.ends_with("control");
+            let text = if control { &self.control } else { &self.run };
             let out = a.iter().position(|x| x == "--output").map(|i| PathBuf::from(&a[i + 1])).unwrap();
-            std::fs::create_dir_all(out.join("mutants.out")).unwrap();
+            std::fs::create_dir_all(out.join("mutants.out/log")).unwrap();
             std::fs::write(out.join("mutants.out/outcomes.json"), text).unwrap();
-            ok(String::new(), if cwd.ends_with("control") { Some(2) } else { self.run_code })
+            if !control {
+                return ok(String::new(), self.run_code);
+            }
+            if let Some(log) = &self.control_baseline_log {
+                std::fs::write(out.join("mutants.out/log/baseline.log"), log).unwrap();
+            }
+            Ok(Ran {
+                code: self.control_code,
+                stdout: String::new(),
+                stderr: self.control_stderr.clone(),
+            })
         }
         fn diff(&self, _root: &Path, ws: &str, _base: &str) -> Result<String, String> {
             Ok(if ws == "crates" { self.diff.clone() } else { String::new() })
@@ -1304,6 +1346,51 @@ mod tests {
         assert_eq!(r.exit, Exit::CheckBroken);
         assert!(r.text.contains("CHECK BROKEN"), "{}", r.text);
         assert_eq!(report(&s, Mode::ReportOnly, std::time::Instant::now()).exit, Exit::Ok);
+    }
+
+    /// A control whose run stopped before any mutant (CI's runs 9521 to 9826: 0 missed, 0 caught, no cause in the log) names why: the
+    /// baseline, cargo-mutants' exit code and its standard error (ER-27), never only "cannot tell".
+    #[test]
+    fn a_control_that_stopped_before_its_mutants_names_the_exit_code_and_the_error() {
+        let mut f = Fake::new();
+        f.control = json!({"outcomes": []}).to_string();
+        f.control_code = Some(1);
+        f.control_stderr = "Error: invented cause of the control's stop".into();
+        let s = measure_with(&f);
+        let b = s.broken.expect("a control with no mutant is check broken");
+        assert!(b.contains("exit Some(1);"), "{b}");
+        assert!(b.contains("invented cause of the control's stop"), "{b}");
+        assert!(b.contains("Absent"), "{b}");
+    }
+
+    /// A control whose unmutated crate did not pass is check broken with the baseline's first failures, as a workspace's run says.
+    #[test]
+    fn a_control_whose_baseline_failed_is_check_broken_with_the_baseline_failures() {
+        let mut f = Fake::new();
+        f.control = outcomes("Failure", &[]);
+        f.control_code = Some(4);
+        f.control_baseline_log = Some("error: invented linker failure\n".into());
+        let s = measure_with(&f);
+        let b = s.broken.expect("a control whose baseline failed is check broken");
+        assert!(b.contains("baseline Failed"), "{b}");
+        assert!(b.contains("invented linker failure"), "{b}");
+        assert!(b.contains("exit Some(4);"), "{b}");
+    }
+
+    /// CI's sccache 0.20 refuses an incremental compile unless `SCCACHE_ALLOW_INCREMENTAL` lets it through ("sccache: incremental
+    /// compilation is prohibited: Unset CARGO_INCREMENTAL to continue, or set SCCACHE_ALLOW_INCREMENTAL=1"; trial run 9830), so with
+    /// `RUSTC_WRAPPER=sccache` every cargo-mutants baseline, the control's included, failed in 0.2 s (mutants runs 9521 to 9826).
+    #[test]
+    fn an_incremental_mutants_build_lets_sccache_pass_the_incremental_crates_through() {
+        let cmd = mutants_command(Path::new("."), &[], Path::new("."));
+        let env = |k: &str| {
+            cmd.get_envs()
+                .find(|(n, _)| *n == std::ffi::OsStr::new(k))
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(env("CARGO_INCREMENTAL").as_deref(), Some("1"));
+        assert_eq!(env("SCCACHE_ALLOW_INCREMENTAL").as_deref(), Some("1"));
     }
 
     #[test]
