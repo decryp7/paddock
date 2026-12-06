@@ -38,8 +38,9 @@
 //! binary's one source file with `rustc` (std only, about a second) into the build folder the test program is in, under a name
 //! that holds a hash of the source, so an edited stand-in is rebuilt and an unchanged one is found by every later test process.
 //! The stand-in finds its script beside itself, so install it where the code under test will look for the program; copying or moving
-//! the installed program alone leaves the script behind. It is installed as a hard link (a copy when the folders are on different volumes), never a symlink: the stand-in finds its
-//! script from its own path. The copy is the fallback only: a process that forks while another thread of the same process has the
+//! the installed program alone leaves the script behind. It is installed as a hard link (a copy when the folders are on different volumes;
+//! always a copy, an APFS clone, on macOS, which kills some execs of a fresh hard link of a program others run at once), never a symlink:
+//! the stand-in finds its script from its own path. Elsewhere the copy is the fallback only: a process that forks while another thread of the same process has the
 //! copy open for writing can make that thread's first run of it fail with "Text file busy" (ETXTBSY) on Linux, so tests in one process
 //! that install across volumes take turns (nextest runs each test in its own process, where this cannot happen).
 
@@ -926,7 +927,11 @@ impl StandIn {
         let record = self.dir.join(format!("{stem}.stand-in.calls"));
         let _ = std::fs::remove_file(&program);
         let _ = std::fs::remove_file(&record);
-        if std::fs::hard_link(&stub, &program).is_err() {
+        // macOS: never a hard link. It kills (signal 9) about one exec in a thousand of a fresh hard link of a program that other
+        // processes run at the same time, and every stand-in of the build folder is one file: the copy is a file of its own, made by
+        // std's `copy` as an APFS clone (`fclonefileat`), so it costs no space (docs/lessons.md, "Stand-ins installed as hard links
+        // were killed by signal 9").
+        if cfg!(target_os = "macos") || std::fs::hard_link(&stub, &program).is_err() {
             std::fs::copy(&stub, &program).map_err(|e| {
                 io::Error::new(
                     e.kind(),

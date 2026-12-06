@@ -5205,3 +5205,29 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   with a `// skip-ok: <why>` comment. Each fixed reader has a test that feeds it an unreadable line and fails when the skip is put back.
 - **Class (ER-21, ER-33).** A reader answers from the lines it could read. Instances: `ci triage` (2026-11-25), `wait_status`, and the seven
   above; this is the third time the class is written down, so it is now a rule and not another fix.
+
+## Stand-ins installed as hard links were killed by signal 9 (2026-12-06, fix/host-steps-load-flakes, ER-12, ER-21, ER-28)
+- **What happened.** Two parity tests of `tools/paddock-dev/tests/it/host_steps.rs` failed only on a loaded Mac and passed on retry:
+  `boot_volume_says_which_volume_...` (member gate of fix/crates-nextest-tiers: the Rust side's `df` "names no mount") and
+  `kept_clone_a_phase_that_hangs_...` (push hook of feat/member-rule54: the shell's first `git rev-parse` "failed (exit 137)" before any phase).
+- **Hypotheses and what ruled each out.** (1) A phase or hang limit read from wall time: refuted, the `df` limit is 20 s and the test took 1 s, and
+  the shell's `rev-parse` runs outside every phase. (2) The other side's kill (`Held::end_all`, the reaper) hit a process of this side: refuted,
+  the reaper prints every kill (none in either log), `kill_tree` follows parents and identities, and the boot-volume step kills nothing.
+  (3) Jetsam or a kernel code-signing kill: the kernel log of the failure windows had rolled over (not measured there). (4) The stand-in
+  itself failing: confirmed. A diagnostic print of the probes' exit (not committed) showed `df` and `getconf` stand-ins ending by **signal 9** on
+  both sides (`df exit 137`, `df signal 9`, `getconf signal 9`), about 6 in 480 runs of the boot-volume test.
+- **Cause.** `StandIn::install` made every stand-in a hard link of the build folder's one stub binary, and macOS kills (signal 9) some
+  execs of a program started through a fresh hard link of a file other processes run at the same time. Measured with the stub binary alone (no
+  test harness; 16 lanes x 300 execs each, interleaved A/B, 2026-12-06): a new hard link per exec, 31 of 28 800 killed (7, 4, 8, 8, 2, 2 per
+  4 800); one link per lane, 0 of 9 600; a fresh copy per exec (`cp`), 0 of 9 600; an APFS clone per exec (`cp -c`), 0 of 9 600. Apple documents that the
+  kernel keeps code-signing data per vnode and that a signed file should get a new inode rather than be changed in place
+  (https://developer.apple.com/documentation/security/updating-mac-software, https://developer.apple.com/forums/thread/669145); it says nothing
+  about hard links run at once, so the reproduction above is the evidence and the documentation only the closest vendor guidance.
+- **Fix.** On macOS `StandIn::install` copies the stub (std's `copy`, an APFS clone: a file of its own that costs no space); other systems keep the
+  hard link. `stand_in::on_macos_each_installed_stand_in_is_a_file_of_its_own_not_a_hard_link_of_the_shared_stub` was red before (one inode,
+  three links) and is green after. No test limit or retry changed.
+- **Why the logs did not show it.** The shell's probe hides `df`'s status (`2>/dev/null`) and the Rust probe's `ToolCall` log goes to a sink;
+  only the kept-clone failure printed the 137.
+- **Class (ER-21).** A program started through a fresh hard link of a binary that other processes run at once (macOS). Second instance, not yet
+  fixed: `tools/paddock-dev/src/tool_cache.rs` `link` holds every `./dev` and throttle run as a new hard link under `~/.paddock-dev/held` and runs
+  it from there; the same rate would kill about one start in a thousand. Proposed to the user, not changed on this branch.

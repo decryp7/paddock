@@ -48,6 +48,37 @@ fn installs_under_the_program_name_with_the_platform_suffix() {
     assert!(run(p.program(), &[]).status.success());
 }
 
+/// macOS SIGKILLs about one exec in a thousand of a program started through a fresh hard link of a file that other processes run
+/// at the same time (measured 2026-12-06: docs/lessons.md, "Stand-ins installed as hard links were killed by signal 9"). Every
+/// stand-in was a hard link of the one stub binary of the build folder, so the host-step parity tests, which start dozens, failed
+/// now and then on a loaded machine with a stand-in killed by signal 9 (a `df` that "names no mount", a `git rev-parse` that
+/// "failed (exit 137)"). On macOS each install is a file of its own (an APFS clone of the stub where it can be, which costs no
+/// space).
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_each_installed_stand_in_is_a_file_of_its_own_not_a_hard_link_of_the_shared_stub() {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (Scratch::new(), Scratch::new());
+    let first = StandIn::new(&a.work(), "df").install().unwrap();
+    let second = StandIn::new(&b.work(), "df").install().unwrap();
+    let (m1, m2) = (
+        std::fs::metadata(first.program()).unwrap(),
+        std::fs::metadata(second.program()).unwrap(),
+    );
+    assert!(
+        m1.ino() != m2.ino() && m1.nlink() == 1 && m2.nlink() == 1,
+        "the two installs share the stub's file (inodes {} and {}, links {} and {}): macOS kills some execs of a fresh hard link \
+         of a program others run at once (signal 9)",
+        m1.ino(),
+        m2.ino(),
+        m1.nlink(),
+        m2.nlink()
+    );
+    for p in [&first, &second] {
+        assert!(run(p.program(), &["-P", "/"]).status.success());
+    }
+}
+
 #[test]
 fn a_program_name_with_a_dot_finds_its_script() {
     // `python3.12`: the script is `python3.12.stand-in.json`, never `python3.stand-in.json` (a file stem would cut at the dot).
