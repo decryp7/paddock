@@ -299,7 +299,9 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
   };
   // A column under a line drawn over the bars belongs to that line (and its halo), not to the bar.
   // Exemption approved by the user (user decision 280, 2026-12-06; rule NEW-check-tests-promises): columns under a vertical markLine (Debrief's lifecycle markers) are left out.
-  const overlaid = (x: number) => (layout.overlays ?? []).some((o) => Math.abs((x + 0.5) / dpr - o.x) <= o.half + 0.5 / dpr);
+  // A column any part of which the line (or its antialiased edge, a device pixel more) covers: Debrief's two dashed markers at 10:40
+  // tinted the column between them, and the level chart's Information edge read 2.65:1 there.
+  const overlaid = (x: number) => (layout.overlays ?? []).some((o) => Math.abs((x + 0.5) / dpr - o.x) <= o.half + 1 / dpr);
   const row = (y: number, x0: number, x1: number, all = false): Rgb[] => {
     const out: Rgb[] = [];
     for (let x = x0; x <= x1; x += 1) {
