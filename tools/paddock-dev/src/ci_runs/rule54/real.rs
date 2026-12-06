@@ -203,11 +203,7 @@ impl Ports for HttpPorts<'_> {
             find_max: dispatch::FIND_MAX,
             find_interval: dispatch::FIND_INTERVAL,
         };
-        let inputs: Vec<(String, String)> = if t.takes_gates {
-            vec![("gates".into(), gates.to_string())]
-        } else {
-            Vec::new()
-        };
+        let inputs = crate::ci_runs::rule54::dispatch_inputs(t, gates);
         let mut clock = dispatch::system_clock();
         let mut reach = crate::health::CurlReach;
         let mut health = crate::health::Health::new(crate::health::real_services(self.server, "rule54", false), &mut reach);
