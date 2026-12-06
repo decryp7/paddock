@@ -5206,6 +5206,18 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21, ER-33).** A reader answers from the lines it could read. Instances: `ci triage` (2026-11-25), `wait_status`, and the seven
   above; this is the third time the class is written down, so it is now a rule and not another fix.
 
+## Mutants measured nothing for a week behind green runs (2026-12-06, fix/mutants-control-shows-cause, fix/broken-check-not-green, decision 285)
+- **What happened.** Every mutants.yml run on main from at least 9521 (2026-11-30) to 9826 ended each shard in 0.2 s with
+  `CHECK BROKEN: the control crate ... showed 0 missed and 0 caught mutants`, and every run was green: the workflow is report-only and
+  `mutants_gate::report` and `mutants record` exited 0 whatever they saw. The cause (fix/mutants-control-shows-cause, trial 9830): `MUTANTS_ENV`
+  sets `CARGO_INCREMENTAL=1`, CI builds through `RUSTC_WRAPPER=sccache`, and sccache 0.20 refuses incremental compiles unless
+  `SCCACHE_ALLOW_INCREMENTAL` is set; the control also dropped cargo-mutants' exit code and output, so the log never named it.
+- **Fix.** Rule NEW-broken-check-not-green: one exit policy for report-only checks (`locks_guard::Mode::exit`): broken is 7 and nothing
+  measured is 6 in either mode, findings stay warnings. The mutants shard, the mutants record and the locks guard use it; ci.yml's job-model
+  step drops `continue-on-error`, since its tool already exits 0 on findings and 6 when it cannot look.
+- **Class (ER-21, ER-33).** A report-only check whose broken state reads as green. Instances: this one, and C186 on nightlies 9578 and 9661,
+  where the conformance host's own exit 7 is what made it visible. Seen twice, so a rule.
+
 ## A removed hard link of a program gets its siblings killed on macOS (2026-12-06, fix/stand-in-sigkill, ER-28, ER-21, decision 282)
 - **What happened.** Twice on 2026-12-05 a stand-in died with signal 9 at its start and passed on the retry:
   `host_tools::a_failed_download_is_one_error_line_with_its_next_step` (curl) and

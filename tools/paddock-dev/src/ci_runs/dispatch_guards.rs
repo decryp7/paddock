@@ -713,7 +713,9 @@ pub fn green_main(
         };
     }
     let mut blocking = Vec::new();
-    for run in [nightly, push] {
+    // The runs read with no blocking job, named apart in a refusal so a green run is never read as a red one (train ba's landing).
+    let mut green = Vec::new();
+    for (kind, run) in [("nightly", nightly), ("push", push)] {
         let active = match active_at(&run.sha) {
             Ok(a) => a,
             Err(e) => {
@@ -729,6 +731,9 @@ pub fn green_main(
         };
         let pairs: Vec<(String, String)> = run.failed.iter().map(|j| (run.workflow.clone(), j.clone())).collect();
         let red = active_apps::classify_nightly(&pairs, &active, apps, &run.expected);
+        if red.blocking.is_empty() {
+            green.push(format!("{kind} run {} ({})", run.id, short(&run.sha)));
+        }
         blocking.extend(
             red.blocking
                 .into_iter()
@@ -750,8 +755,13 @@ pub fn green_main(
     } else {
         Finding::Refuse {
             why: format!(
-                "main is red in the foundation or an active app ({seen}): {}",
-                blocking.join("; ")
+                "main is red in the foundation or an active app: {}{}",
+                blocking.join("; "),
+                if green.is_empty() {
+                    String::new()
+                } else {
+                    format!("; also read, green there: {}", green.join(", "))
+                }
             ),
             next: "fix those jobs on main first (a fix branch, its train landed); a train that carries the fix dispatches with --red-main-anyway \"<the fix it carries>\"".into(),
         }

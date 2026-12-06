@@ -699,6 +699,20 @@ looks like a pass. `ci triage` read a skipped job as a pass (docs/lessons.md, 20
 ` waiting ` and showed an old load-gate line (fix/gate-shows-live-queue-reason); the sweep that followed found the same shape in eight readers
 (docs/lessons.md, "A reader skipped the line it could not read"). Status: in force.
 
+## A broken check is never green (user decision 285, 2026-12-06)
+NEW-broken-check-not-green. **A report-only check (a workflow, a job or a gate row) whose positive control fails, or which measures nothing,
+ends red or not measured, never green; its findings still do not block** (user decision 285, 2026-12-06, in chat; ER-33, ER-41, ER-21).
+(1) Report-only is decided inside the tool, in one place: `locks_guard::Mode::exit` in tools/paddock-dev turns what a run saw into its exit
+code. A broken control or a crash is `Exit::CheckBroken` (7) and a run that measured nothing is `Exit::NotMeasured` (6) in either mode; only a
+gate fails on findings (5) or on a part it could not read. A report-only check's own exit 0 is therefore "looked, maybe found something".
+(2) A step or job is not made report-only with `continue-on-error`: that turns a broken control green as well as a finding. A step whose tool
+already follows (1) drops it; one whose tool cannot yet tell a finding from a broken run keeps it only with a register entry naming the
+change that removes it. (3) A conformance check already follows (1) on both hosts (`conformance/src/outcome.mjs`, `check::run_checks_at`).
+(4) Each report-only workflow has a test that feeds it a broken positive control and expects a red exit. *Why:* mutants.yml ran green on
+every landing from at least run 9521 (2026-11-30) to 9826 while every shard printed `CHECK BROKEN` (sccache refused its incremental
+baseline), and nobody read the warning for a week; C186 went red on nightlies 9578 and 9661 only because the conformance host already
+did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-green-runs-2026-12-06-decision-285)). Status: in force.
+
 ## Programs and hard links (user decision 283, 2026-12-06)
 NEW-no-exec-via-shared-hard-link. **On macOS, never run a program through a hard link whose other links can be removed; a second
 name for a program is made by `paddock_env::program_file::place`** (user decision 283, 2026-12-06, in chat; ER-21, ER-22, ER-28).
