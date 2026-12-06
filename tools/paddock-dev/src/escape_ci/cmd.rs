@@ -302,7 +302,21 @@ pub fn command(
     }
     let data = serde_json::json!({"commits": commits, "escapes": judged.escapes().len(), "notMeasured": judged.not_measured(),
         "unreadable": judged.unreadable.len(), "clean": judged.clean(), "runsUsed": judged.runs_used});
-    Ok((data, lines.join("\n"), judged.seen(commits.len())))
+    Ok((data, lines.join("\n"), seen_of(&judged, commits.len())))
+}
+
+/// What a nightly's judgement saw, for the exit code ([`MODE`]`.exit`, rule NEW-broken-check-not-green): `commits` is how many records it
+/// had to read. It measured nothing when no record could be read or every failure is unmeasured; an escape is a finding. (Here, not in
+/// `escape`: that module is the repo layer and the exit rule lives in the host layer, `locks_guard`.)
+pub fn seen_of(judged: &crate::escape::Judged, commits: usize) -> crate::locks_guard::Seen {
+    let nothing_read = commits > 0 && judged.unreadable.len() >= commits;
+    let nothing_judged = !judged.outcomes.is_empty() && judged.not_measured() == judged.outcomes.len();
+    crate::locks_guard::Seen {
+        broken: false,
+        nothing_measured: nothing_read || nothing_judged,
+        part_not_measured: !judged.unreadable.is_empty() || judged.not_measured() > 0,
+        findings: !judged.escapes().is_empty(),
+    }
 }
 
 /// The mode of the escape monitor: report-only until its first green run on the real tree is recorded here by run id (ER-41), in the same
