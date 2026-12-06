@@ -1,4 +1,3 @@
-// ci-runs-reader: the one infra-fault classifier of a failed job (rule54's rerun, triage)
 //! Whether a failed CI job failed because of the infrastructure, not the code: the one classifier (ER-22) that `ci rule54` reruns
 //! on (once, never more) and `ci triage` names. Anything it does not recognise is [`Fault::Real`]: an unrecognised red is never rerun
 //! and never green (ER-33). Two shapes, each read from the job's own step records and its own log:
