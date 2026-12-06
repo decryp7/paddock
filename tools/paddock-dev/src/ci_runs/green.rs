@@ -185,6 +185,23 @@ thread_local! {
     static NOTICES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The name of the workflow step that marks a job whose test cache was not held (user decision 287, 2026-12-06): it runs only when a
+/// test-cache step wrote `held=false` ([`crate::test_cache::held`]), so a job that has it ran and passed it is one whose cache did not hold.
+pub const CACHE_NOT_HELD_STEP: &str = "Test cache not held";
+
+/// The jobs of a run whose test cache was not held: those that ran a step named [`CACHE_NOT_HELD_STEP`] (or starting with it) to the end.
+/// It says nothing about the run's grade: the tests ran (user decision 287), so it is shown and never counted as a failure.
+pub fn cache_not_held(jobs: &[TimedJob]) -> Vec<String> {
+    jobs.iter()
+        .filter(|j| {
+            j.steps
+                .iter()
+                .any(|(n, _)| n.starts_with(CACHE_NOT_HELD_STEP) && !j.unpassed_steps.iter().any(|u| u == n))
+        })
+        .map(|j| j.name.clone())
+        .collect()
+}
+
 /// Prints one grade as a `::notice::` line and keeps it for the job summary ([`take_notices`]).
 pub fn notice(line: &str) {
     eprintln!("::notice::{line}");
@@ -650,6 +667,12 @@ fn grade_run_inner(
             }
             Earlier::Unknown(w) => return Outcome::of(scope, GradedResult::NotMeasured(w)).noted(why),
         }
+    }
+    for job in cache_not_held(&read.jobs) {
+        notice(&format!(
+            "test cache not held on job {job:?} of run {}: its tests ran, so the grade is unchanged (user decision 287)",
+            run.id
+        ));
     }
     if state == "success" {
         // A job the server marks success is complete only when its log, or its own result record, shows the finished run (the one
