@@ -215,13 +215,14 @@ jobs:
   # NOT MEASURED BY DESIGN (user decision 159, 2026-11-29, in chat): `./dev ci dyno-linux-units` prints `not measured: no systemd user
   # manager in CI containers (by design, decision 159)` as a notice and ends exit 0, so the job does not go red. It is not part of the
   # installers verdict (rule 54; nothing `needs` it, tests/it/dyno_release_units.rs) and the release does not count it. The check is run by
-  # hand on a Linux machine with a user session before a Dyno tag (releasing.md, step 2c).
+  # hand on a Linux machine with a user session before a Dyno tag (releasing.md, step 2c). The job has no `continue-on-error` (rule
+  # NEW-broken-check-not-green, user decision 288): the tool ends 0 for failing tests (a `::warning::`) and for the by-design not
+  # measured, and 7 when cargo could not run, so a broken check is red and nothing else needs the job.
   linux-units:
     name: benchmark units (Linux, systemd user manager)
     needs: [plan]
     if: ${{ needs.plan.outputs.run == 'true' }}
     runs-on: ubuntu-latest
-    continue-on-error: true
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:

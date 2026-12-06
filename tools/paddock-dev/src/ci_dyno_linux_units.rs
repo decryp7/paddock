@@ -9,13 +9,17 @@
 //!    error here: the state is then empty and said as `none`). The line `linux-units: user manager: <state>` is printed first.
 //! 3. `running` and `degraded` are a manager. Any other state ends with the `::notice::` line [`NOT_MEASURED_LINE`] and exit 0 (the
 //!    state is in the first line and the report's JSON; the tests do not run).
-//! 4. In `apps/dyno`, `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1`, its output streamed. It failing
-//!    ends with one `::error::` line and exit 1 (as the script did, not 5); passing prints `linux-units: passed` and exits 0.
+//! 4. In `apps/dyno`, `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1`, its output streamed. Passing prints
+//!    `linux-units: passed` and exits 0. Failing tests are a finding and cargo that cannot start is a broken check; [`MODE`]`.exit` (rule
+//!    NEW-broken-check-not-green, user decision 288) turns them into an exit code: report-only, a finding is one `::warning::` line and exit
+//!    0, a check that could not run is `::error::` and exit 7. The job has no `continue-on-error` (it hid the broken case as well).
+//!    The one exception to "measured nothing is exit 6" is step 3: decision 159 makes "no manager in CI" a by-design notice with exit 0.
 //!
 //! New against the script: the cargo run has a time limit (ER-32), a hang detector with a wide margin and no measurement yet:
 //! the job has never run on the runner (UNVERIFIED), so its first run is the measurement.
 
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall};
+use crate::locks_guard::{Mode, Seen};
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
 use serde_json::json;
@@ -35,6 +39,10 @@ pub struct DynoLinuxUnitsArgs {
     #[arg(long)]
     pub root: Option<PathBuf>,
 }
+
+/// The mode of the check: report-only (its job is optional and the release does not count it, rule 54) until the by-hand Linux check of
+/// `apps/dyno/docs/releasing.md` step 2c is replaced by a measured CI run (ER-41). Report-only never means green when it could not run.
+pub const MODE: Mode = Mode::ReportOnly;
 
 /// What the step needs from the machine.
 pub trait Machine {
@@ -64,7 +72,7 @@ pub fn has_manager(state: &str) -> bool {
 pub const NOT_MEASURED_LINE: &str = "::notice::not measured: no systemd user manager in CI containers (by design, decision 159)";
 
 /// The line that ends a run whose tests failed.
-pub const FAILED_LINE: &str = "::error::linux-units: the benchmark unit tests failed: read the output above; the Linux runner must not ship units until they pass (docs/linux.md)";
+pub const FAILED_LINE: &str = "::warning::linux-units: the benchmark unit tests failed: read the output above; the Linux runner must not ship units until they pass (docs/linux.md)";
 
 /// The step against `machine`: progress lines to `out` as they happen; the exit code and the last line in the report.
 pub fn run(machine: &dyn Machine, env: &HashMap<String, String>, root: &Path, out: &mut dyn Write) -> Report {
@@ -77,11 +85,23 @@ pub fn run(machine: &dyn Machine, env: &HashMap<String, String>, root: &Path, ou
     }
     match machine.bench_tests(&root.join("apps/dyno"), &dir) {
         Ok(true) => report(Exit::Ok, "passed", "linux-units: passed".to_string()),
-        Ok(false) => report(Exit::Failure, "failed", FAILED_LINE.to_string()),
-        Err(why) => report(
-            Exit::Failure,
+        Ok(false) => report(
+            MODE.exit(Seen {
+                findings: true,
+                ..Seen::default()
+            }),
             "failed",
-            format!("{FAILED_LINE}\n::error::linux-units: cargo could not run: {why}"),
+            FAILED_LINE.to_string(),
+        ),
+        Err(why) => report(
+            MODE.exit(Seen {
+                broken: true,
+                ..Seen::default()
+            }),
+            "broken",
+            format!(
+                "::error::linux-units: cargo could not run: {why} Next step: install cargo on this runner; the check is red, never green, when it cannot run (rule NEW-broken-check-not-green)."
+            ),
         ),
     }
 }
@@ -240,16 +260,24 @@ mod tests {
         }
     }
 
+    /// Rule NEW-broken-check-not-green: failing tests are a finding (a warning, exit 0 while report-only); cargo that cannot start is a
+    /// broken check, exit 7, never the finding's green.
     #[test]
-    fn failing_tests_exit_1_with_one_error_line_and_a_cargo_that_cannot_start_is_a_failure_too() {
+    fn failing_tests_are_a_warning_and_a_cargo_that_cannot_start_is_check_broken() {
         let f = Fake::new("running", Ok(false));
         let (r, _) = go(&f, &[]);
-        assert_eq!(r.exit, Exit::Failure);
+        assert_eq!(r.exit, Exit::Ok);
         assert_eq!(r.text, FAILED_LINE);
+        assert!(r.text.starts_with("::warning::"), "{}", r.text);
         let f = Fake::new("running", Err("cargo is not installed on this runner (or not on PATH)."));
         let (r, _) = go(&f, &[]);
-        assert_eq!(r.exit, Exit::Failure);
-        assert!(r.text.contains("cargo could not run"), "{}", r.text);
+        assert_eq!(r.exit, Exit::CheckBroken);
+        assert!(
+            r.text.contains("cargo could not run") && r.text.contains("Next step:"),
+            "{}",
+            r.text
+        );
+        assert_eq!(MODE, Mode::ReportOnly);
     }
 
     #[test]

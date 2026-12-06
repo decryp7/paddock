@@ -52,10 +52,10 @@ fn nothing_needs_the_units_job_so_it_cannot_fail_the_verdict_or_the_release() {
     );
     assert!(!wf.contains(&format!("needs.{JOB}.")), "no job reads the result of {JOB}");
     let doc = &YamlLoader::load_from_str(&wf).unwrap()[0];
-    assert_eq!(
-        doc["jobs"][JOB]["continue-on-error"].as_bool(),
-        Some(true),
-        "its own failure does not fail the run"
+    assert!(
+        doc["jobs"][JOB]["continue-on-error"].is_badvalue(),
+        "no `continue-on-error` (rule NEW-broken-check-not-green, user decision 288): the tool ends 0 for a finding and for the by-design \
+         not measured (decision 159), and red (7) when it could not run, so a broken check is not hidden"
     );
 }
 
