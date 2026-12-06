@@ -44,3 +44,21 @@ fn a_missing_library_stages_nothing() {
     );
     assert!(!tmp.path().join("out").exists());
 }
+
+/// Rule NEW-no-exec-via-shared-hard-link: on macOS the staged library is a file of its own (a copy), since a removed hard link of a
+/// library a process loads gets that process killed there; elsewhere it is a hard link of the cached library.
+#[cfg(unix)]
+#[test]
+fn on_macos_the_staged_library_shares_its_file_with_no_other() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = scratch("own-file");
+    let lib = tmp.path().join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("libduckdb.dylib"), b"v1").unwrap();
+    let dir = build_runtime_lib::stage(&lib, "libduckdb.dylib", &tmp.path().join("out"))
+        .unwrap()
+        .unwrap();
+    let staged = std::fs::metadata(dir.join("libduckdb.dylib")).unwrap();
+    let cached = std::fs::metadata(lib.join("libduckdb.dylib")).unwrap();
+    assert_eq!(staged.ino() != cached.ino(), cfg!(target_os = "macos"));
+}

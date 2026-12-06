@@ -5217,3 +5217,30 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   step drops `continue-on-error`, since its tool already exits 0 on findings and 6 when it cannot look.
 - **Class (ER-21, ER-33).** A report-only check whose broken state reads as green. Instances: this one, and C186 on nightlies 9578 and 9661,
   where the conformance host's own exit 7 is what made it visible. Seen twice, so a rule.
+
+## A removed hard link of a program gets its siblings killed on macOS (2026-12-06, fix/stand-in-sigkill, ER-28, ER-21, decision 282)
+- **What happened.** Twice on 2026-12-05 a stand-in died with signal 9 at its start and passed on the retry:
+  `host_tools::a_failed_download_is_one_error_line_with_its_next_step` (curl) and
+  `setup_rust::a_host_slot_gets_its_own_folder_port_and_share_of_the_budget` (sccache; the same program had answered `--version` a moment before).
+- **Cause.** `StandIn::install` hard-linked the kit's one compiled binary, so every stand-in of every test process was one inode, and each test
+  removed its own link with its scratch. Files written under `./dev` carry `com.apple.provenance`, and syspolicyd scans such an ad-hoc signed
+  program when it starts (the kernel's AppleSystemPolicy holds the exec meanwhile). When the path it scans is gone it does not fail the scan: it
+  ends a process that shares the inode. The log of a reproduction: `syspolicyd: Unable (errno: 2) to read file at <private> for pid: N`,
+  `Error performing Yara scan ... Code=3`, `Terminating process due to Malware rejection: N` (or `Gatekeeper rejection`), then
+  `kernel: ASP: Security policy would not allow process: N, <the stand-in>`. The same report, with hard links from a build cache, is
+  <https://developer.apple.com/forums/thread/663456> (the author's fix: `clonefile(2)` instead of hard links). Ruled out: a changed or half-written
+  file (the binary is published once by a hard link after rustc ends and never written again; the kills came with no write), an invalid ad-hoc
+  signature (`codesign -dv`: adhoc, linker-signed; copies of it run), and quarantine (no `com.apple.quarantine`). The unified log of 2026-12-05
+  no longer held those minutes, so the two CI-side kills are matched by shape, not by their own log lines.
+- **Measured (script, 16 to 24 workers, interleaved).** Install by hard link and remove the folder: 14 kills in 26,000 starts. Hard link, folders
+  kept: 0 in 26,000. Copy (an APFS clone) and remove: 0 in 26,000. The binary itself, no install: 0 in 26,000. With the kit itself, nextest
+  `--stress-count 150` of the 59 `stand_in::` tests: hard links, 5 tests killed; copies, 0 (and 0 in a second 150).
+- **Fix.** On macOS `StandIn::install` copies (`std::fs::copy` clones on APFS, so it writes no bytes); elsewhere it still hard-links.
+  `on_macos_an_installed_stand_in_shares_its_file_with_no_other` fails on a hard-linked install.
+- **Rule of thumb.** On macOS never run a program through a hard link whose other links can be removed while it starts: copy (clone) it.
+- **Class (ER-21), closed by decision 283.** Hard links of a program that other runs remove: the same shape was in `./dev`'s holds
+  (`tools/paddock-dev/src/tool_cache.rs`), `crates/paddock-shim/src/install.rs` (Windows only) and the Debrief plug-in host's fake
+  (`apps/debrief/crates/debrief-plugin-host/tests/it/manifests.rs`). All four now go through one function,
+  `paddock_env::program_file::place` (a copy on macOS, a hard link elsewhere); rule NEW-no-exec-via-shared-hard-link says so and C190
+  (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
+  prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).
