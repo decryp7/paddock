@@ -415,7 +415,7 @@ const SHAPES: &[Shape] = &[
         on_landing: V::Red(None, ""),
         reuse: None,
         trial: Some(T::Red("a job of the run failed")),
-        why: "a member's trial whose `paddock-dev (ubuntu-latest, 2/3)` job passed every step it ran and has a log that ends at the container clean-up, closed as failed four minutes later: d-gtr9's teardown stall (user decision 289), which rule54 and triage call infra (ci_runs::infra). Beside it `paddock-dev (windows-latest)` failed a test for real, so the trial is red and no rerun can make it green",
+        why: "a member's trial whose `paddock-dev (ubuntu-latest, 2/3)` job passed every step it ran and has a log that ends at the container clean-up, closed as failed four minutes later: the Linux runner's teardown stall (user decision 289), which rule54 and triage call infra (ci_runs::infra). Beside it `paddock-dev (windows-latest)` failed a test for real, so the trial is red and no rerun can make it green",
     },
     Shape {
         name: "teardown-stall",
