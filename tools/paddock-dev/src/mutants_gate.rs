@@ -9,7 +9,7 @@
 //! It starts report-only (ER-41): [`MODE`] makes every finding a `::warning::` and the exit 0; the review date of that phase is 2026-12-11 (ER-41: flip
 //! [`MODE`] to Gate or delete the job). Whatever the mode, a thing that could not be measured (the pinned tool is
 //! not installed, the unmutated tree fails its tests, the run was cut short) is printed as `not measured` and counted, never as a
-//! clean run. The exit is [`crate::locks_guard::Mode::exit`]'s (rule NEW-broken-check-not-green): a failed positive control exits
+//! clean run. The exit is [`crate::locks_guard::Mode::exit`]'s (rule 113): a failed positive control exits
 //! `CheckBroken` and a run that measured nothing `NotMeasured` in either mode; as a gate a part not measured is `NotMeasured` too.
 //!
 //! The positive control runs first, on every run ([`CONTROL_LIB`]): a one-function crate whose test does not reach the second
@@ -1347,11 +1347,11 @@ mod tests {
         let r = report(&s, Mode::Gate, std::time::Instant::now());
         assert_eq!(r.exit, Exit::CheckBroken);
         assert!(r.text.contains("CHECK BROKEN"), "{}", r.text);
-        // Rule NEW-broken-check-not-green: report-only too, a broken control ends the shard red (runs 9521 to 9826 were green).
+        // Rule 113: report-only too, a broken control ends the shard red (runs 9521 to 9826 were green).
         assert_eq!(report(&s, Mode::ReportOnly, std::time::Instant::now()).exit, Exit::CheckBroken);
     }
 
-    /// Rule NEW-broken-check-not-green: a report-only shard that measured nothing is not measured (exit 6), never green; one that measured
+    /// Rule 113: a report-only shard that measured nothing is not measured (exit 6), never green; one that measured
     /// some of its mutants, or found MISSED ones, stays a pass with warnings until the gate is flipped (ER-41).
     #[test]
     fn a_report_only_shard_that_measured_nothing_is_not_measured_and_findings_stay_warnings() {

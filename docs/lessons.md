@@ -5212,7 +5212,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   `mutants_gate::report` and `mutants record` exited 0 whatever they saw. The cause (fix/mutants-control-shows-cause, trial 9830): `MUTANTS_ENV`
   sets `CARGO_INCREMENTAL=1`, CI builds through `RUSTC_WRAPPER=sccache`, and sccache 0.20 refuses incremental compiles unless
   `SCCACHE_ALLOW_INCREMENTAL` is set; the control also dropped cargo-mutants' exit code and output, so the log never named it.
-- **Fix.** Rule NEW-broken-check-not-green: one exit policy for report-only checks (`locks_guard::Mode::exit`): broken is 7 and nothing
+- **Fix.** Rule 113: one exit policy for report-only checks (`locks_guard::Mode::exit`): broken is 7 and nothing
   measured is 6 in either mode, findings stay warnings. The mutants shard, the mutants record and the locks guard use it; ci.yml's job-model
   step drops `continue-on-error`, since its tool already exits 0 on findings and 6 when it cannot look.
 - **Class (ER-21, ER-33).** A report-only check whose broken state reads as green. Instances: this one, and C186 on nightlies 9578 and 9661,
@@ -5241,6 +5241,6 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21), closed by decision 283.** Hard links of a program that other runs remove: the same shape was in `./dev`'s holds
   (`tools/paddock-dev/src/tool_cache.rs`), `crates/paddock-shim/src/install.rs` (Windows only) and the Debrief plug-in host's fake
   (`apps/debrief/crates/debrief-plugin-host/tests/it/manifests.rs`). All four now go through one function,
-  `paddock_env::program_file::place` (a copy on macOS, a hard link elsewhere); rule NEW-no-exec-via-shared-hard-link says so and C190
+  `paddock_env::program_file::place` (a copy on macOS, a hard link elsewhere); rule 112 says so and C190
   (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
   prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).

@@ -3,7 +3,7 @@
 //! One mechanism for every cached tool, so a long run never loses the binary it resolved (ER-21; CI run 7773's job-isolation, and
 //! on 2026-11-14 six generators of one train-10 `gen check` found heavy gone):
 //!  - [`hold`]: a run that starts a cached tool more than once holds its own name for it under `<home>/held/<entry>/` (a copy on
-//!    macOS, a hard link elsewhere: `paddock_env::program_file::place`, rule NEW-no-exec-via-shared-hard-link), and starts that. No
+//!    macOS, a hard link elsewhere: `paddock_env::program_file::place`, rule 112), and starts that. No
 //!    prune, failed probe or publish by another run can take it away. `./dev`'s prune never removes an entry whose folder under
 //!    `held/` holds a file (nor one with a file of more than one link, a flat hold an older paddock-dev made), so the entry stays as well.
 //!  - [`touch`]: a cache hit marks its entry as used; the prune keeps an entry used within the last day.
@@ -81,7 +81,7 @@ fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, S
     let dir = held.join(entry_of(&home, bin).unwrap_or_default());
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let path = dir.join(exe(&format!("{tool}-{}-{nanos:x}.{}", std::process::id(), own_namespace())));
-    // A file of its own on macOS, a hard link elsewhere (rule NEW-no-exec-via-shared-hard-link): either keeps the binary whatever
+    // A file of its own on macOS, a hard link elsewhere (rule 112): either keeps the binary whatever
     // happens to the cache's name. The entry's folder is made again once if the prune removed it in between (it removes only an
     // empty one).
     let place = || std::fs::create_dir_all(&dir).and_then(|()| paddock_env::program_file::place(bin, &path));
@@ -453,7 +453,7 @@ mod tests {
         drop(first);
     }
 
-    /// Rule NEW-no-exec-via-shared-hard-link: on macOS a hold is a file of its own, since a removed hard link of a program that starts
+    /// Rule 112: on macOS a hold is a file of its own, since a removed hard link of a program that starts
     /// gets the processes sharing its file killed there (lessons.md, "A removed hard link of a program gets its siblings killed on
     /// macOS"). It sits in `held/<entry>/`, which `./dev`'s prune reads to keep the entry (a copy adds no link to count); the folder
     /// stays when the hold ends.

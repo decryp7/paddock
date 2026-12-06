@@ -1,5 +1,5 @@
 //! Putting a program file in place to run it: [`place`], the one way Paddock makes a second name for a program it will start
-//! (rule NEW-no-exec-via-shared-hard-link).
+//! (rule 112).
 //!
 //! On macOS it copies. syspolicyd scans a provenance-tagged program when it starts (the kernel's AppleSystemPolicy holds the exec
 //! meanwhile), and when the path it scans is gone it ends a process that shares the inode with SIGKILL: `Unable (errno: 2) to read

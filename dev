@@ -770,7 +770,7 @@ restart_or_fail() {
 #    and every hit touches its entry;
 #  - an entry a run holds is never removed: a hold is a file under `$home/held/<entry>/` (tool_cache::hold), so a folder there that
 #    is not empty means in use (2026-11-14: the throttle vanished in the middle of a train-10 `gen check`). On macOS a hold is a copy,
-#    never a hard link (rule NEW-no-exec-via-shared-hard-link: a removed link of a starting program gets its siblings killed); a file
+#    never a hard link (rule 112: a removed link of a starting program gets its siblings killed); a file
 #    of the entry with more than one link still counts, for a flat hard-linked hold an older paddock-dev made. A hold of a run that is gone
 #    (killed, or its pid handed on) is removed first by `self sweep-holds` (pid plus start time, never by name, and only for holds of this pid namespace: others go by age, a week; 2026-11-30: 588 holds
 #    since 11-25 kept 1.7 GB of tools), and ONE summary line says what was kept and removed (prune_cache prints `kept` once per kept entry

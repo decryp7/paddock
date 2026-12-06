@@ -34,7 +34,7 @@ rayon.workspace = true
 tantivy = { workspace = true, features = ["mmap", "lz4-compression"] }
 
 [build-dependencies]
-# The build script stages the libduckdb runtime library with `program_file::place` (a copy on macOS: rule NEW-no-exec-via-shared-hard-link).
+# The build script stages the libduckdb runtime library with `program_file::place` (a copy on macOS: rule 112).
 paddock-env = { path = "../../../../crates/paddock-env" }
 
 [features]

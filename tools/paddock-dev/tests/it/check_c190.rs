@@ -30,7 +30,7 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
     d
 }
 
-/// A bare link of a program, as `StandIn::install` made one before rule NEW-no-exec-via-shared-hard-link.
+/// A bare link of a program, as `StandIn::install` made one before rule 112.
 const BARE: &str = "pub fn install(stub: &Path, program: &Path) {\n    if std::fs::hard_link(stub, program).is_err() {\n        std::fs::copy(stub, program).unwrap();\n    }\n}\n";
 
 /// A bare link is a warning at the call, never an error (report-only, ER-41), and names the shared function.

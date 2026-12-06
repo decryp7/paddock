@@ -1986,7 +1986,7 @@ fn a_cached_tool_that_a_run_holds_is_never_pruned() {
     );
 }
 
-/// Rule NEW-no-exec-via-shared-hard-link: on macOS a hold is a copy (a removed hard link of a program that starts gets its siblings
+/// Rule 112: on macOS a hold is a copy (a removed hard link of a program that starts gets its siblings
 /// killed there), so it adds no link to count; it sits in `held/<entry>/`, and that folder keeps the entry. When the prune removes an
 /// entry nobody holds, it removes the entry's empty folder under held/ with it.
 #[cfg(unix)]

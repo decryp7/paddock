@@ -11,7 +11,7 @@ const FAKE: &str = env!("CARGO_BIN_EXE_debrief-plugin-host-fake");
 /// The fake under a name that selects `mode`, in a folder of its own under cargo's target scratch, put there by
 /// `paddock_env::program_file::place`: a hard link to the binary already built and run (a fresh copy is a new program to Windows
 /// Defender's first-run scan), a copy on macOS (a removed hard link of a starting program gets its siblings killed there: rule
-/// NEW-no-exec-via-shared-hard-link) and where links are not possible.
+/// 112) and where links are not possible.
 fn fake_as(mode: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let exe = dir

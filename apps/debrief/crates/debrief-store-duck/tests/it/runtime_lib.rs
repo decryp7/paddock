@@ -45,7 +45,7 @@ fn a_missing_library_stages_nothing() {
     assert!(!tmp.path().join("out").exists());
 }
 
-/// Rule NEW-no-exec-via-shared-hard-link: on macOS the staged library is a file of its own (a copy), since a removed hard link of a
+/// Rule 112: on macOS the staged library is a file of its own (a copy), since a removed hard link of a
 /// library a process loads gets that process killed there; elsewhere it is a hard link of the cached library.
 #[cfg(unix)]
 #[test]

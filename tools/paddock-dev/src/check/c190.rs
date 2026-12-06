@@ -1,5 +1,5 @@
 //! C190: a second name for a program is made by `paddock_env::program_file::place`, never by a bare `hard_link` (rule
-//! NEW-no-exec-via-shared-hard-link, user decision 283, 2026-12-06; ER-21, ER-22). On macOS syspolicyd scans a provenance-tagged
+//! 112, user decision 283, 2026-12-06; ER-21, ER-22). On macOS syspolicyd scans a provenance-tagged
 //! program when it starts, and when the path it scans is gone it ends a process that shares the inode with SIGKILL: a hard link of a
 //! program whose other links can be removed is that inode. Seen as two stand-ins killed at their start on 2026-12-05 (curl and
 //! sccache) and reproduced at 14 kills in 26,000 starts (docs/lessons.md, "A removed hard link of a program gets its siblings killed
@@ -22,7 +22,7 @@ use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use syn::visit::Visit;
 
 /// The rule field: rule 42, share first (one implementation of a mechanism). The rule this check holds is
-/// NEW-no-exec-via-shared-hard-link, which takes its number when it lands; its text is in docs/rules.md.
+/// rule 112 (docs/rules.md); this field still names rule 42.
 const RULE: u32 = 42;
 
 /// The one file that may hard-link a program.
@@ -31,7 +31,7 @@ const SHARED: &str = "crates/paddock-env/src/program_file.rs";
 /// The waiver tag for a link of a file that is never run.
 const TAG: &str = "not-a-program";
 
-const FIX: &str = "Put a program in place with `paddock_env::program_file::place(src, dst)` (a copy on macOS, a hard link elsewhere): on macOS a removed hard link of a starting program gets the processes sharing its file killed (rule NEW-no-exec-via-shared-hard-link). A link of a file that is never run takes `// conformance: not-a-program — <why>` on its line or the line above.";
+const FIX: &str = "Put a program in place with `paddock_env::program_file::place(src, dst)` (a copy on macOS, a hard link elsewhere): on macOS a removed hard link of a starting program gets the processes sharing its file killed (rule 112). A link of a file that is never run takes `// conformance: not-a-program — <why>` on its line or the line above.";
 
 /// The 1-based lines of the `hard_link` calls in one file's text. A file that does not parse has none.
 pub fn scan(text: &str) -> Vec<usize> {
