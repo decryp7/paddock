@@ -70,7 +70,7 @@ const stack = (gap: boolean, dpr = 1) =>
 for (const dpr of [1, 2]) {
   test(`good bars and a gapped stack pass, every bar measured (ratio ${dpr})`, () => {
     const r = check(chart([{ x: 5, y: 10, w: 10, h: 40, c: GOOD }, { x: 30, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 30, y: 15, w: 10, h: 15, c: RED, gap: true, stack: 's', series: 2 }], { dpr }));
-    assert.deepEqual(r, { measured: 3, expected: 3, problems: [], slivers: [] });
+    assert.deepEqual(r, { measured: 3, expected: 3, problems: [], slivers: [], gapJoins: 1 });
   });
 
   test(`control: a stack wide enough for the gap that draws none fails at its join, whatever border it claims (ratio ${dpr})`, () => {
@@ -153,7 +153,7 @@ test('attack G: a 2 px wide 2.3:1 bar fails', () => {
   assert.match(check(chart([{ x: 5, y: 10, w: 2, h: 29, c: MID }])).problems.join('\n'), /top edge is 2\.\d\d:1/);
 });
 test('attack H: bars with no axis line are measured', () => {
-  assert.deepEqual(check(chart([{ x: 5, y: 10, w: 8, h: 50, c: GOOD }, { x: 30, y: 20, w: 8, h: 40, c: GOOD }])), { measured: 2, expected: 2, problems: [], slivers: [] });
+  assert.deepEqual(check(chart([{ x: 5, y: 10, w: 8, h: 50, c: GOOD }, { x: 30, y: 20, w: 8, h: 40, c: GOOD }])), { measured: 2, expected: 2, problems: [], slivers: [], gapJoins: 0 });
 });
 test('attack K: a 1.25:1 bar on a dark surface fails', () => {
   const r = check(chart([{ x: 5, y: 10, w: 8, h: 29, c: [200, 200, 210] }, { x: 30, y: 10, w: 8, h: 29, c: [48, 48, 54] }], { ground: DARK_SURFACE }));
