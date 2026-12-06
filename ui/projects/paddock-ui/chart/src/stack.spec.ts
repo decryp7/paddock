@@ -162,6 +162,13 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       [80.5, 100],
       [70, 79.5],
     ]);
+    // An SVG chart at a page offset of 0.5 px (Pitcrew's activity card at 658.5): its edges land on the page's whole pixels.
+    crispStacks(...chart(1), 0.5);
+    // Outer edges (the shape plus its 0.5 px inset) plus the page offset: whole pixels.
+    expect(els.map((e) => [e.shape.y - 0.5 + 0.5, e.shape.y + e.shape.height + 0.5 + 0.5].map((v) => v % 1))).toEqual([
+      [0, 0],
+      [0, 0],
+    ]);
     // Two segments that each draw their own edge (no surface gap between them): the upper one ends 1 px above the boundary.
     gapped = false;
     crispStacks(...chart(1));

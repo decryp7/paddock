@@ -277,10 +277,20 @@ const median = (xs: number[]): number => percentile(xs, 0.5);
  * The problems of one chart: its laid-out bars sampled at the positions their layout gives (see the module comment). Pure: specs pass
  * a layout and pixels.
  */
-export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOptions = {}): DrawnMarkReport {
+export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptions = {}): DrawnMarkReport {
   const [minMark, minPair, minDeltaE] = [o.minMark ?? 3, o.minPair ?? 1.3, o.minDeltaE ?? 20];
-  const { dpr } = layout;
-  const [ox, oy] = [Math.round(px.originX ?? 0), Math.round(px.originY ?? 0)];
+  const { dpr } = given;
+  // A screenshot's origin (an SVG chart at a fractional page offset, Pitcrew's activity card at 658.5) is folded into the geometry
+  // exactly, so every row is computed where the pixels are; rounding it moved the rows read by a whole device pixel.
+  const [fx, fy] = [(px.originX ?? 0) / dpr, (px.originY ?? 0) / dpr];
+  const layout: ChartLayout = fx || fy
+    ? {
+        ...given,
+        bars: given.bars.map((b) => ({ ...b, x: b.x + fx, y: b.y + fy, ...(b.valueY !== undefined ? { valueY: b.valueY + fy } : {}) })),
+        overlays: given.overlays?.map((v) => ({ ...v, x: v.x + fx })),
+      }
+    : given;
+  const [ox, oy] = [0, 0];
   const at = (cx: number, cy: number): Rgb | null => {
     const [x, y] = [cx + ox, cy + oy];
     if (x < 0 || y < 0 || x >= px.width || y >= px.height) return null;
@@ -361,7 +371,8 @@ export function layoutProblems(layout: ChartLayout, px: Pixels, o: DrawnMarkOpti
     // A segment below the stack minimum (3 device pixels of fill inside a gap at its top and bottom) is drawn at its true height without
     // its gap and is read from the tooltip (rule NEW-stack-top-true, as Grafana and Kibana draw small values): listed, counted, not judged.
     // Exemption approved by the user (decision 276, 2026-12-05): a short segment is read from the tooltip, its joins not judged.
-    const short = (b: LaidBar) => b.stack !== null && !gapFitsTall(b.height, dpr, Math.max(b.border, b.edge ?? 0));
+    // By the laid-out height, as pd-chart decides it (stackLayoutPatch): the drawn one is crisped by up to a device pixel either way.
+    const short = (b: LaidBar) => b.stack !== null && !gapFitsTall(b.valueHeight ?? b.height, dpr, Math.max(b.border, b.edge ?? 0));
     for (const b of segs) {
       const value = b.valueHeight ?? b.height;
       // Exemption approved by the user (decision 276, 2026-12-05): a value under a device pixel is listed, read from the tooltip.
