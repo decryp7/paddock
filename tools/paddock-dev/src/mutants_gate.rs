@@ -24,7 +24,7 @@
 pub mod record;
 
 use crate::locks_guard::Mode;
-use paddock_cli::{CliError, Exit, Report};
+use paddock_cli::{CliError, Report};
 use paddock_proc::{Limits, command, run_bounded};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -1081,6 +1081,7 @@ fn started_stamp() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_cli::Exit;
     use std::sync::Mutex;
 
     /// An `outcomes.json` in the shape cargo-mutants 27 writes (checked against a real run of the control crate), with invented names.
