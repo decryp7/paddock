@@ -187,6 +187,7 @@ pub fn node_hashes(
         a.extend(all.iter().map(String::as_str));
         exec.run("git", &a, root, None)?
     };
+    // skip-ok: `git status --porcelain` v1 lines are always `XY <path>` (4 bytes or more); there is no shorter line to lose.
     let dirty_paths: Vec<String> = status.lines().filter_map(|l| l.get(3..)).map(str::to_string).collect();
     let (compiler, flags) = toolchain(exec, env, vars, root, root)?;
     let toolchain_text = format!("{compiler}{}", flags.trim_end_matches('\n'));

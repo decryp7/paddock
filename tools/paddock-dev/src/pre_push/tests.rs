@@ -391,6 +391,64 @@ fn a_change_to_a_file_a_golden_reads_plans_the_golden_row_and_any_other_change_s
     );
 }
 
+/// A plan that names the audit Pitwall's elevated-registration test is reached by (what `planned_on_graph` writes for a change to
+/// `crates/paddock-proc/src/identity.rs`).
+fn plan_with_text_audit() -> serde_json::Value {
+    let mut p = plan();
+    p["textAudits"] = serde_json::json!([{
+        "app": "pitwall", "workspace": "apps/pitwall", "package": "pitwall-server",
+        "test": "service::tests::the_elevated_registration_touches_no_folder_the_user_controls",
+        "files": ["crates/paddock-proc/src/identity.rs"]
+    }]);
+    p
+}
+
+/// Decision 270 (2026-12-05, option B; ER-33, ER-52): an inactive app's test that reads a changed file as text runs in the push and member
+/// gate (CI plans nothing of the app), narrowed to exactly that test; an active app's audit is CI's, a change that reaches none skips the
+/// row with the reason, and a missing nextest is not measured. Positive control: the same plan with the app active runs no such row, and
+/// the same facts with no `textAudits` in the plan skip it, so the row is the audit's and not a default.
+#[test]
+fn a_text_audit_of_an_inactive_app_runs_just_its_test_and_an_active_one_does_not() {
+    let mut f = facts();
+    f.inactive = Ok(BTreeSet::from(["pitwall".to_string()]));
+    let planned = plan_gates(&plan_with_text_audit(), &change(&["crates/paddock-proc/src/identity.rs"]), &f);
+    let row = run_gates(&planned)
+        .into_iter()
+        .find(|g| g.id == "text-audits apps/pitwall")
+        .unwrap_or_else(|| panic!("no text-audits row: {:?}", ids(&planned)));
+    let filter = row
+        .args
+        .windows(2)
+        .find(|w| w[0] == "--filter")
+        .map(|w| w[1].clone())
+        .unwrap_or_default();
+    assert_eq!(
+        filter,
+        "(package(=pitwall-server) & test(=service::tests::the_elevated_registration_touches_no_folder_the_user_controls))"
+    );
+    assert!(
+        matches!(row.need, Need::Tool(ref t) if t == "cargo-nextest"),
+        "a missing nextest is not measured, never a pass"
+    );
+    assert!(crate::gate_rows::kind_of(&row.id).is_some(), "the row table names it");
+    // Positive controls.
+    f.inactive = Ok(BTreeSet::new());
+    let planned = plan_gates(&plan_with_text_audit(), &change(&["crates/paddock-proc/src/identity.rs"]), &f);
+    assert!(
+        !ids(&planned).iter().any(|i| i.starts_with("text-audits")),
+        "an active app's tests are CI's"
+    );
+    f.inactive = Ok(BTreeSet::from(["pitwall".to_string()]));
+    let planned = plan_gates(&plan(), &change(&["docs/x.md"]), &f);
+    assert!(
+        planned
+            .iter()
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "text-audits" && reason.text().contains("text audit"))),
+        "{:?}",
+        ids(&planned)
+    );
+}
+
 /// Decision 228 (the yank train regenerated 20 Cargo.lock files and THIRD_PARTY_NOTICES went stale; neither the push nor the member gate
 /// ran `gen check`): the row that runs `./dev gen check --only <ids>` covers every generator the change touches, not only the goldens.
 /// A Cargo.lock selects its lockfile entry and the notices entry that names it, a docs-only push selects none and the skip says why.
@@ -2822,11 +2880,14 @@ fn a_push_of_only_reservation_refs_has_nothing_to_check() {
 #[test]
 fn git_pre_push_lines_become_pushed_refs_and_the_not_measured_ids_end_the_output() {
     let zero = "0".repeat(40);
-    let input = format!("refs/heads/a aaa refs/heads/a {zero}\nrefs/heads/gone {zero} refs/heads/gone bbb\nbad line\n");
-    let got = super::parse_push(&input);
+    let input = format!("refs/heads/a aaa refs/heads/a {zero}\nrefs/heads/gone {zero} refs/heads/gone bbb\n");
+    let got = super::parse_push(&input).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!((got[0].sha.as_str(), got[0].remote_ref.as_str()), ("aaa", "refs/heads/a"));
     let nm = |id: &str| (id.to_string(), Row::not_measured("r", "n"));
+    // Decision 268 (ER-33): a line git's pre-push input should not have is not measured and named, never dropped.
+    let why = super::parse_push(&format!("refs/heads/a aaa refs/heads/a {zero}\nbad line\n")).unwrap_err();
+    assert!(why.contains("bad line"), "{why}");
     let report = render(
         "h",
         &[
@@ -4611,7 +4672,12 @@ mod member_tests {
             overlap: overlap_of("apps/dyno", &["dyno-app"]),
             ..member()
         };
-        let planned = plan_gates(&plan2(), &change(&["apps/dyno/crates/dyno-core/src/a.rs"]), &off);
+        // The `text-audits` row is planned only for an audit the plan names (decision 270): name one of dyno's.
+        let mut with_audit = plan2();
+        with_audit["textAudits"] = json!([{
+            "app": "dyno", "workspace": "apps/dyno", "package": "dyno-core", "test": "units::tests::x", "files": ["ui/a.json"]
+        }]);
+        let planned = plan_gates(&with_audit, &change(&["apps/dyno/crates/dyno-core/src/a.rs"]), &off);
         let mut checked = 0;
         for k in ROWS.iter().filter(|k| k.per_workspace) {
             let id = format!("{} apps/dyno", k.name);

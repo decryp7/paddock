@@ -30,9 +30,11 @@ pub struct Report {
     pub key: String,
 }
 
-/// Reads the `cache-report:` lines of one job log (timestamps and colours around the line are ignored).
-pub fn parse(log: &str) -> Vec<Report> {
+/// Reads the `cache-report:` lines of one job log (timestamps and colours around the line are ignored): the reports, and the lines
+/// that name a report but cannot be read (decision 268: never dropped as if the job had not reported).
+pub fn parse(log: &str) -> (Vec<Report>, Vec<String>) {
     let mut out = Vec::new();
+    let mut unread = Vec::new();
     for line in log.lines() {
         let line = plain(line);
         let Some(at) = line.find("cache-report: ") else { continue };
@@ -45,6 +47,7 @@ pub fn parse(log: &str) -> Vec<Report> {
         }
         let (Some(name), Some(outcome), Some(saved), Some(key)) = (get.get("name"), get.get("outcome"), get.get("saved"), get.get("key"))
         else {
+            unread.push(line[at..].trim().to_string());
             continue;
         };
         out.push(Report {
@@ -54,7 +57,7 @@ pub fn parse(log: &str) -> Vec<Report> {
             key: (*key).into(),
         });
     }
-    out
+    (out, unread)
 }
 
 /// What the window showed for one key.
@@ -125,6 +128,8 @@ pub struct Window {
     pub logs_read: usize,
     /// Jobs whose log could not be read, with the reason.
     pub unreadable: Vec<String>,
+    /// `cache-report:` lines that could not be read, each with its run and job.
+    pub unparsed: Vec<String>,
 }
 
 /// Reads the last `runs` finished runs of `workflow` (newest first, the first page of the run list) and the report lines of each job's log.
@@ -146,7 +151,13 @@ pub fn read(client: &mut Client, workflow: &str, runs: usize) -> Result<Window, 
             match client.log(job.id) {
                 Ok(Some(text)) => {
                     w.logs_read += 1;
-                    w.seen.extend(parse(&text).into_iter().map(|r| (run.id, job.id, r)));
+                    let (reports, unread) = parse(&text);
+                    w.seen.extend(reports.into_iter().map(|r| (run.id, job.id, r)));
+                    w.unparsed.extend(
+                        unread
+                            .into_iter()
+                            .map(|l| format!("run {} job {} ({}): {l}", run.id, job.id, job.name)),
+                    );
                 }
                 Ok(None) => w.unreadable.push(format!("run {} job {} ({}): no log", run.id, job.id, job.name)),
                 Err(e) => w.unreadable.push(format!("run {} job {} ({}): {e}", run.id, job.id, job.name)),
@@ -184,7 +195,16 @@ pub fn judge(w: &Window, min_misses: usize) -> Verdict {
         .into_iter()
         .map(|(k, s)| format!("{} cache `{k}`: {} miss(es), no exact hit, no confirmed save", s.name, s.misses))
         .collect();
-    if bad.is_empty() { Verdict::Clean } else { Verdict::NeverSaved(bad) }
+    if !bad.is_empty() {
+        return Verdict::NeverSaved(bad);
+    }
+    if let Some(first) = w.unparsed.first() {
+        return Verdict::Broken(format!(
+            "{} cache-report line(s) could not be read, first: {first}",
+            w.unparsed.len()
+        ));
+    }
+    Verdict::Clean
 }
 
 #[cfg(test)]
@@ -203,12 +223,33 @@ mod tests {
     #[test]
     fn parses_the_line_the_script_prints_through_a_timestamp() {
         let log = "2026-11-22T10:00:00.1Z cache-report: name=dev-tool outcome=miss saved=no key=dev-tool-v1-Linux-X64-abc\nother line\n";
-        assert_eq!(parse(log), vec![rep("dev-tool", "miss", "no", "dev-tool-v1-Linux-X64-abc")]);
+        assert_eq!(
+            parse(log),
+            (vec![rep("dev-tool", "miss", "no", "dev-tool-v1-Linux-X64-abc")], vec![])
+        );
+    }
+
+    /// Decision 268 (ER-33): a report line that cannot be read is named, never dropped as if the job had not reported.
+    #[test]
+    fn a_half_line_is_not_a_report_and_is_named_as_unread() {
+        let (reports, unread) = parse("cache-report: name=x outcome=miss\n");
+        assert!(reports.is_empty());
+        assert_eq!(unread, vec!["cache-report: name=x outcome=miss".to_string()]);
     }
 
     #[test]
-    fn a_half_line_is_not_a_report() {
-        assert!(parse("cache-report: name=x outcome=miss\n").is_empty());
+    fn a_window_with_an_unread_report_line_is_never_clean() {
+        let w = Window {
+            seen: many(1, "exact", "n/a"),
+            runs: vec![1],
+            logs_read: 1,
+            unreadable: vec![],
+            unparsed: vec!["run 1 job 2 (x): cache-report: name=x".into()],
+        };
+        let Verdict::Broken(why) = judge(&w, 3) else {
+            panic!("clean with an unread line")
+        };
+        assert!(why.contains("cache-report: name=x"), "{why}");
     }
 
     fn many(n: usize, outcome: &str, saved: &str) -> Seen {

@@ -118,10 +118,13 @@ pub fn stall_line_holder(log: &str) -> Option<String> {
 /// What heavy last said about the wait, from its own `<agent> waiting 126s: <status>` lines in the step's log: `queued, position 7 of 8,
 /// behind <agent>` while in the ticket queue, `the lock is held by <agent> (pid N) for 3 min` at the head. `None` before the first line.
 pub fn wait_status(log: &str) -> Option<String> {
+    // The cause may say " waiting " itself ("waiting behind train work"), so the line's own `<digits>s: ` marker is the first
+    // " waiting " that is followed by one, and the cause is everything after it. A line without one is not a wait line.
     log.lines().rev().find_map(|l| {
-        let rest = l.split(" waiting ").nth(1)?;
-        let (secs, status) = rest.split_once("s: ")?;
-        secs.chars().all(|c| c.is_ascii_digit()).then(|| status.trim().to_string())
+        l.match_indices(" waiting ").find_map(|(at, m)| {
+            let (secs, status) = l[at + m.len()..].split_once("s: ")?;
+            (!secs.is_empty() && secs.chars().all(|c| c.is_ascii_digit())).then(|| status.trim().to_string())
+        })
     })
 }
 
@@ -151,6 +154,20 @@ mod tests {
         assert_eq!(throttle_prefix(&env, &|p| p == "throttle"), ["throttle", "run", "pre-push", "--"]);
         let set = HashMap::from([("PADDOCK_THROTTLE".to_string(), "my-heavy --x".to_string())]);
         assert_eq!(throttle_prefix(&set, &|_| true), ["my-heavy", "--x"]);
+    }
+
+    /// The newest wait line decides, whatever its cause says: "waiting behind train work" holds a second " waiting ", and a line the
+    /// reader could not parse used to be skipped, so an older "load gate" line stayed on show for as long as the step queued.
+    #[test]
+    fn the_last_wait_line_wins_even_when_its_cause_says_waiting() {
+        let log = "throttle: pre-push-1-2 waiting 948s: load gate, 1-minute load 33.87 >= 30\n\
+                   throttle: pre-push-1-2 waiting 969s: waiting behind train work: pre-push-9-2 (pid 28978)\n";
+        assert_eq!(
+            wait_status(log).as_deref(),
+            Some("waiting behind train work: pre-push-9-2 (pid 28978)")
+        );
+        let gate_last = format!("{log}throttle: pre-push-1-2 waiting 1033s: load gate, 1-minute load 31.00 >= 30\n");
+        assert_eq!(wait_status(&gate_last).as_deref(), Some("load gate, 1-minute load 31.00 >= 30"));
     }
 
     #[test]

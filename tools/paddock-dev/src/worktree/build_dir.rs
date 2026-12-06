@@ -12,7 +12,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 /// The worktree that holds `cwd`: git's top level, never the primary checkout (nobody builds there).
-fn worktree_of(repo: &Repo, cwd: &Path) -> Result<PathBuf, CliError> {
+pub fn worktree_of(repo: &Repo, cwd: &Path) -> Result<PathBuf, CliError> {
     let top = git_at(cwd)
         .text(&["rev-parse", "--show-toplevel"])
         .map_err(git_failure)

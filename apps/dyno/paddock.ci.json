@@ -112,5 +112,27 @@
       ]
     }
   },
-  "hostTests": {}
+  "hostTests": {},
+  "textAudits": [
+    {
+      "package": "dyno-app",
+      "test": "the_update_feed_is_the_release_the_workflow_publishes_latest_json_on",
+      "reads": [".gitea/workflows/dyno-release.yml"]
+    },
+    {
+      "package": "dyno-core",
+      "test": "units::tests::storage_writes_what_the_ui_writes",
+      "reads": ["ui/projects/paddock-ui/format/src/storage-cases.json"]
+    },
+    {
+      "package": "dyno-platform",
+      "test": "only_tables_for_other_systems_turn_the_keychain_adapter_on",
+      "reads": ["crates/**/Cargo.toml"]
+    },
+    {
+      "package": "dyno-platform",
+      "test": "cargo_tree_finds_no_keychain_adapter_for_macos",
+      "reads": ["crates/**/Cargo.toml"]
+    }
+  ]
 }

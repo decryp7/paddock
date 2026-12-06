@@ -490,8 +490,9 @@ pub fn untrusted_summary(decisions: &[Decision]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-/// The shadow lines of job logs, summed: how many lines were read, and the totals. `None` when no log has a line (nothing measured).
-pub fn read_shadow(logs: &[String]) -> Option<(usize, Shadow)> {
+/// The shadow lines of job logs, summed: how many lines were read, and the totals. `Ok(None)` when no log has a line (nothing measured);
+/// `Err` naming the line when one cannot be read (not measured, decision 268).
+pub fn read_shadow(logs: &[String]) -> Result<Option<(usize, Shadow)>, String> {
     let mut lines = 0;
     let mut sum = Shadow::default();
     for log in logs {
@@ -507,7 +508,10 @@ pub fn read_shadow(logs: &[String]) -> Option<(usize, Shadow)> {
                     .and_then(|v| v.parse::<usize>().ok())
             };
             let (Some(m), Some(p), Some(f)) = (n("matched"), n("passed"), n("findings")) else {
-                continue;
+                return Err(format!(
+                    "a `test-cache shadow:` line has counts that cannot be read: {:?}",
+                    l.trim()
+                ));
             };
             lines += 1;
             sum.matched += m;
@@ -516,7 +520,7 @@ pub fn read_shadow(logs: &[String]) -> Option<(usize, Shadow)> {
             sum.findings.extend((0..f).map(|i| format!("finding {}", i + 1)));
         }
     }
-    (lines > 0).then_some((lines, sum))
+    Ok((lines > 0).then_some((lines, sum)))
 }
 
 /// The text of `docs/test-cache.toml` with `run` added to `[switch] green_runs`, once (a second call with the same id changes nothing).
