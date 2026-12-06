@@ -85,9 +85,11 @@ for (const dpr of [1, 2]) {
             const r = await controlProblems(page, 'pd-chart', control);
             expect(r.charts.length, `${route}: measured ${r.charts.join(' | ')}`).toBe(charts.length);
             expect(r.measured).toBeGreaterThan(0);
-            // A sparkline with no failure is one segment a bar: no join for the gap controls to take out.
+            // A gap control turns red every chart with a join wide and tall enough for the gap; a sparkline whose failures are all
+            // below the stack minimum (decision 276) or that has none has no gap to take out. At least one chart must have one.
             const gapControl = control === 'no gap' || control === 'gap in fill colour';
-            for (const name of r.charts.filter((n) => !gapControl || !/ and 0 failed jobs /.test(n)))
+            if (gapControl) expect(Object.values(r.gapJoinsByChart).some((n) => n > 0), `${route}: no chart has a gap to take out`).toBe(true);
+            for (const name of r.charts.filter((n) => !gapControl || (r.gapJoinsByChart[n] ?? 0) > 0))
               expect(r.problems.some((p) => p.startsWith(name) && controlCue(control).test(p)), `${route} ${name}: ${r.problems.join('\n')}`).toBe(true);
           }
         });
