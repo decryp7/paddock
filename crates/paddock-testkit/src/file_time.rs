@@ -5,11 +5,26 @@ use std::time::SystemTime;
 
 /// Sets the modification time of `path`, a folder or a file; panics with the path and the OS error when it cannot.
 ///
-/// The one implementation is `paddock_env::file_time::set_modified` (why a plain `File::open` fails on Windows is documented there:
-/// CI runs 7904 and 8976 and nightly 9727 failed on three hand-made copies). The member audit `folder_time_lint` of paddock-dev flags
-/// code that does it by hand.
+/// A plain `File::open` cannot do it on Windows: `CreateFileW` opens a folder only with `FILE_FLAG_BACKUP_SEMANTICS` ("You must set
+/// this flag to obtain a handle to a directory", the CreateFileW documentation, learn.microsoft.com), and setting a time
+/// (`SetFileInformationByHandle`, `FileBasicInfo`) needs `FILE_WRITE_ATTRIBUTES`, which a read-only open does not ask for: the
+/// result is `ERROR_ACCESS_DENIED` (os error 5). So on Windows the path is opened for attribute writes only, with that flag (a file
+/// opens with it too); elsewhere a plain open is enough. Before this one setter, three copies of the plain open failed on the Windows
+/// runner: CI runs 7904 and 8976 and nightly 9727. The member audit `folder_time_lint` of paddock-dev flags a test that does it by hand.
 pub fn set_folder_time(path: &Path, time: SystemTime) {
-    paddock_env::file_time::set_modified(path, time)
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+    };
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(path);
+    file.and_then(|f| f.set_modified(time))
         .unwrap_or_else(|e| panic!("cannot set the time of {}: {e}", path.display()));
 }
 
