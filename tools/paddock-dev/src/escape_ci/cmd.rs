@@ -188,8 +188,12 @@ pub fn pick_green(body: &Value, current: u64) -> Option<String> {
 }
 
 /// `dev plan --escapes --head <sha> --since <sha> (--results <file> | --run <id>) [--bisect-cmd <script>] [--register <run> <date>]`.
-/// Exit 5 (findings) when an escape, an unmeasured failure or an unreadable record is found.
-pub fn command(root: &Path, args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<(Value, String, bool), String> {
+/// Returns what the run saw; [`report_of`] turns it into the exit code.
+pub fn command(
+    root: &Path,
+    args: &[String],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(Value, String, crate::locks_guard::Seen), String> {
     let mut a = args.iter();
     let (mut head, mut since, mut results, mut run, mut bisect) = (None, None, None, None, None);
     let mut register_at: Option<(u64, String)> = None;
@@ -298,5 +302,32 @@ pub fn command(root: &Path, args: &[String], env: &dyn Fn(&str) -> Option<String
     }
     let data = serde_json::json!({"commits": commits, "escapes": judged.escapes().len(), "notMeasured": judged.not_measured(),
         "unreadable": judged.unreadable.len(), "clean": judged.clean(), "runsUsed": judged.runs_used});
-    Ok((data, lines.join("\n"), judged.clean()))
+    Ok((data, lines.join("\n"), judged.seen(commits.len())))
+}
+
+/// The mode of the escape monitor: report-only until its first green run on the real tree is recorded here by run id (ER-41), in the same
+/// change that sets it to [`Mode::Gate`]. Report-only means an escape is a `::warning::` and the exit stays 0; it never means green when the
+/// monitor is broken or measured nothing ([`Mode::exit`], rule NEW-broken-check-not-green, user decision 288).
+pub const MODE: crate::locks_guard::Mode = crate::locks_guard::Mode::ReportOnly;
+
+/// The report of a run of [`command`]: its exit comes from [`MODE`]`.exit`. An error of the command (the nightly's run or a record store could
+/// not be read, a bad argument) is a crash of the check: [`paddock_cli::Exit::CheckBroken`], never a pass.
+pub fn report_of(done: Result<(Value, String, crate::locks_guard::Seen), String>) -> Result<paddock_cli::Report, paddock_cli::CliError> {
+    match done {
+        Ok((data, text, seen)) => {
+            let text = if MODE == crate::locks_guard::Mode::ReportOnly {
+                text.replace("::error::escape:", "::warning::escape:")
+            } else {
+                text
+            };
+            Ok(paddock_cli::Report::new(data, text).with_exit(MODE.exit(seen)))
+        }
+        Err(e) => Err(paddock_cli::CliError::new(
+            MODE.exit(crate::locks_guard::Seen {
+                broken: true,
+                ..Default::default()
+            }),
+            e,
+        )),
+    }
 }

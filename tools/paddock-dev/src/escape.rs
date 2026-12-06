@@ -264,6 +264,19 @@ impl Judged {
         self.unreadable.is_empty() && self.escapes().is_empty() && self.not_measured() == 0
     }
 
+    /// What this nightly saw, for the exit code ([`crate::locks_guard::Mode::exit`], rule NEW-broken-check-not-green): `commits` is how many
+    /// records it had to read. It measured nothing when no record could be read or every failure is unmeasured; an escape is a finding.
+    pub fn seen(&self, commits: usize) -> crate::locks_guard::Seen {
+        let nothing_read = commits > 0 && self.unreadable.len() >= commits;
+        let nothing_judged = !self.outcomes.is_empty() && self.not_measured() == self.outcomes.len();
+        crate::locks_guard::Seen {
+            broken: false,
+            nothing_measured: nothing_read || nothing_judged,
+            part_not_measured: !self.unreadable.is_empty() || self.not_measured() > 0,
+            findings: !self.escapes().is_empty(),
+        }
+    }
+
     /// The `::error::` lines: one per escape, one per not-measured failure or record (ER-27: the cause and the next step).
     pub fn lines(&self) -> Vec<String> {
         let mut out = Vec::new();
