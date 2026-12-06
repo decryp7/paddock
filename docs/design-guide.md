@@ -275,7 +275,9 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   each draw their own edge (Failed on Cancelled, Debrief's Debug on Information) touched, since ECharts gives a segment one border,
   and a 1 px gap or edge laid out between two rows blended into both at half its colour (Debrief's quiet edges read 2.6 to 2.8:1).
   Widths stay ECharts options; a spec against the real library pins the two facts the pass relies on (the drawn rectangle is the
-  layout less `min(border, |width|, |height|) / 2`, and `setShape` draws it), so an ECharts upgrade that changes them goes red. **True heights** (rule
+  layout less `min(border, |width|, |height|) / 2`, and `setShape` draws it), so an ECharts upgrade that changes them goes red.
+  An SVG chart is drawn where it sits on the page, so its edges go on the page's pixels (its surface's page offset; Pitcrew's activity
+  card sits at 658.5 px); a canvas is its own pixel grid. Of two edged segments the upper one ends 1 px above their boundary. **True heights** (rule
   NEW-stack-top-true, user decision 276): ECharts draws every segment at its true height, so a stack's top is never more than 1 device
   pixel from its value; a segment below the minimum (3 device pixels of fill inside its border at its top and bottom) is drawn without
   that gap border (a series' own edge kept, no wider than half the segment), and read from the tooltip, as Grafana and Kibana draw small values. A series that draws its own edge
