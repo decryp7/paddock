@@ -110,14 +110,11 @@ export interface CrispElement {
  * ECharts options ({@link stackLayoutPatch}).
  * It relies on two facts of ECharts' BarView, pinned by a spec against the real library: the drawn rectangle is the layout less
  * `min(borderWidth, |width|, |height|) / 2` on each side, and `setShape` on it draws until the next render. pd-chart calls it after each
- * `finished` (no setOption, so no timer); it returns how many segments it moved, 0 once all are in place. `pageY` is the drawing
- * surface's top on the page in CSS pixels, for a chart the browser draws where it sits (SVG); a canvas is its own pixel grid (0).
+ * `finished` (no setOption, so no timer); it returns how many segments it moved, 0 once all are in place.
  */
-export function crispStacks(chart: StackLayoutChart, dpr: number, pageY = 0): number {
+export function crispStacks(chart: StackLayoutChart, dpr: number): number {
   let moved = 0;
-  // The grid is the page's device pixels: an SVG chart drawn at a fractional page offset (`pageY`, Pitcrew's activity card at 658.5)
-  // has its own whole pixels half a device pixel off them.
-  const snap = (v: number) => Math.round((v + pageY) * dpr) / dpr - pageY;
+  const snap = (v: number) => Math.round(v * dpr) / dpr;
   type Seg = { el: CrispElement; top: number; bottom: number; inset: number; edged: boolean };
   const stacks = new Map<string, Seg[]>();
   chart.getModel()?.eachSeries((s) => {
@@ -143,7 +140,8 @@ export function crispStacks(chart: StackLayoutChart, dpr: number, pageY = 0): nu
       // edge meet, the upper one starts 1 px higher, so its edge and the lower one's never touch (the gap a surface border gives).
       const below = segs[i - 1];
       const [t, b0] = [snap(g.top), snap(g.bottom)];
-      const b = below && below.edged && g.edged ? Math.max(t, b0 - STACK_GAP_PX) : b0;
+      // Not from a segment of 1 px: it would vanish (it touches, and is read from the tooltip as a short segment, decision 276).
+      const b = below && below.edged && g.edged && b0 - t >= 2 * STACK_GAP_PX ? b0 - STACK_GAP_PX : b0;
       const inset = Math.min(g.inset, (b - t) / 2);
       const next = { y: t + inset, height: Math.max(0, b - t - 2 * inset) };
       const sh = g.el.shape!;
@@ -235,10 +233,13 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
         const { pdItemStyle, ...rest } = obj;
         return { ...rest, itemStyle: pdItemStyle };
       }
-      // The gap is dropped; a series' own edge (Failed's, Unknown's outline: its only mark when hollow) stays, no wider than half the
-      // segment. Corners stay: ECharts fits a radius into a short bar itself.
+      // The gap is dropped. A segment with its own edge (Failed, Cancelled, Unknown) is drawn solid in that edge's colour, its pattern
+      // off: too short for the pattern inside its edge, the stripes broke its top (Pitcrew's sparklines, 1.1 to 2.0:1) and a hollow
+      // Unknown showed nothing. Corners stay: ECharts fits a radius into a short bar itself.
+      const edgeColour = gapped ? undefined : s.get(['itemStyle', 'borderColor']);
       const edge = gapped ? 0 : Math.min(border, Math.floor(heights[k]! / 2));
-      const want = { ...own, borderWidth: edge };
+      // ECharts has no "no decal" for an item (a null inherits the series' one): a decal in the fill's own colour draws nothing.
+      const want = { ...own, borderWidth: edge, ...(typeof edgeColour === 'string' ? { color: edgeColour, decal: { symbol: 'rect', color: edgeColour } } : {}) };
       if (obj?.pdItemStyle && obj.itemStyle?.['borderWidth'] === edge) return item;
       itemsChanged = true;
       return obj ? { ...obj, pdItemStyle: own ?? {}, itemStyle: want } : { value: item, pdItemStyle: {}, itemStyle: want };

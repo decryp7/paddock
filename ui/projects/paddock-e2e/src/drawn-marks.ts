@@ -111,6 +111,8 @@ export interface DrawnMarkReport {
    * mark), and named here so a spec shows how many values a chart cannot draw; the tooltip and the table carry them.
    */
   slivers: string[];
+  /** Joins wide and tall enough for the gap, so judged by it. */
+  gapJoins?: number;
 }
 
 type Rgb = [number, number, number];
@@ -280,8 +282,7 @@ const median = (xs: number[]): number => percentile(xs, 0.5);
 export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptions = {}): DrawnMarkReport {
   const [minMark, minPair, minDeltaE] = [o.minMark ?? 3, o.minPair ?? 1.3, o.minDeltaE ?? 20];
   const { dpr } = given;
-  // A screenshot's origin (an SVG chart at a fractional page offset, Pitcrew's activity card at 658.5) is folded into the geometry
-  // exactly, so every row is computed where the pixels are; rounding it moved the rows read by a whole device pixel.
+  // A screenshot's origin (where the chart's own (0, 0) is in the pixels) is folded into the geometry.
   const [fx, fy] = [(px.originX ?? 0) / dpr, (px.originY ?? 0) / dpr];
   const layout: ChartLayout = fx || fy
     ? {
@@ -299,7 +300,9 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
   };
   // A column under a line drawn over the bars belongs to that line (and its halo), not to the bar.
   // Exemption approved by the user (user decision 280, 2026-12-06; rule NEW-check-tests-promises): columns under a vertical markLine (Debrief's lifecycle markers) are left out.
-  const overlaid = (x: number) => (layout.overlays ?? []).some((o) => Math.abs((x + 0.5) / dpr - o.x) <= o.half + 0.5 / dpr);
+  // A column any part of which the line (or its antialiased edge, a device pixel more) covers: Debrief's two dashed markers at 10:40
+  // tinted the column between them, and the level chart's Information edge read 2.65:1 there.
+  const overlaid = (x: number) => (layout.overlays ?? []).some((o) => Math.abs((x + 0.5) / dpr - o.x) <= o.half + 1 / dpr);
   const row = (y: number, x0: number, x1: number, all = false): Rgb[] => {
     const out: Rgb[] = [];
     for (let x = x0; x <= x1; x += 1) {
@@ -361,6 +364,7 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
     }
   }
   let measured = 0;
+  let gapJoins = 0;
   for (const segs of groups.values()) {
     segs.sort((a, b) => b.y + b.height - (a.y + a.height)); // bottom first (larger y is lower)
     const top = segs[segs.length - 1]!;
@@ -458,6 +462,7 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       // The design rule decides, not the border the chart claims: a stack wide enough for the gap must draw it (a chart that set no
       // border fails here), and only a stack too dense for it is judged by its colours.
       if (gapFits(columnWidth, dpr) && gapFitsTall(lo.height, dpr) && gapFitsTall(up.height, dpr)) {
+        gapJoins += 1;
         // The gap: some row of the join is closer to the ground than half the way from either fill.
         const d = (c: Rgb) => Math.abs(luminance(c) - luminance(ground));
         const need = 0.5 * Math.min(d(fillLo), d(fillUp));
@@ -488,7 +493,7 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       measured += 1;
     }
   if (measured !== layout.expected) problems.push(`${layout.name}: ${measured} bars measured, the data holds ${layout.expected}`);
-  return { measured, expected: layout.expected, problems, slivers };
+  return { measured, expected: layout.expected, problems, slivers, gapJoins };
 }
 
 /**
@@ -625,7 +630,9 @@ export async function chartPixels(page: Page, target: Locator): Promise<Pixels> 
       const img = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
       return { width: img.width, height: img.height, data: Array.from(img.data) };
     }, b64);
-    return { ...decoded, originX: (box.x - clip.x) * dpr, originY: (box.y - clip.y) * dpr };
+    // The browser puts an SVG on whole CSS pixels (rounded): measured on Pitcrew's activity card at 658.5, drawn from 659 at device
+    // pixel ratios 1 and 2 (its 1 px gap one white row, two at 2).
+    return { ...decoded, originX: (Math.round(box.x) - clip.x) * dpr, originY: (Math.round(box.y) - clip.y) * dpr };
   } finally {
     await probe.close();
   }
@@ -678,6 +685,8 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeo
 export interface DrawnChartsReport extends DrawnMarkReport {
   /** The names of the charts measured, in page order. */
   charts: string[];
+  /** Per chart, the joins wide and tall enough for the gap: where a gap control must turn it red (a chart with none has no gap). */
+  gapJoinsByChart: Record<string, number>;
   /** The charts with no vertical bar series, with why. */
   skipped: string[];
 }
@@ -696,7 +705,7 @@ export interface ChartFilter {
  */
 export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: DrawnMarkOptions & ChartFilter = {}): Promise<DrawnChartsReport> {
   const hosts = page.locator(selector);
-  const out: DrawnChartsReport = { measured: 0, expected: 0, problems: [], slivers: [], charts: [], skipped: [] };
+  const out: DrawnChartsReport = { measured: 0, expected: 0, problems: [], slivers: [], charts: [], skipped: [], gapJoinsByChart: {}, gapJoins: 0 };
   for (let i = 0; i < (await hosts.count()); i += 1) {
     const host = hosts.nth(i);
     if (!(await host.isVisible())) continue;
@@ -721,6 +730,8 @@ export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: D
     out.expected += r.expected;
     out.problems.push(...r.problems);
     out.slivers.push(...r.slivers);
+    out.gapJoins = (out.gapJoins ?? 0) + (r.gapJoins ?? 0);
+    out.gapJoinsByChart[name] = r.gapJoins ?? 0;
   }
   return out;
 }
