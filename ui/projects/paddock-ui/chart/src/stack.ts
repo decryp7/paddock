@@ -238,7 +238,8 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
       // Unknown showed nothing. Corners stay: ECharts fits a radius into a short bar itself.
       const edgeColour = gapped ? undefined : s.get(['itemStyle', 'borderColor']);
       const edge = gapped ? 0 : Math.min(border, Math.floor(heights[k]! / 2));
-      const want = { ...own, borderWidth: edge, ...(typeof edgeColour === 'string' ? { color: edgeColour, decal: 'none' } : {}) };
+      // ECharts has no "no decal" for an item (a null inherits the series' one): a decal in the fill's own colour draws nothing.
+      const want = { ...own, borderWidth: edge, ...(typeof edgeColour === 'string' ? { color: edgeColour, decal: { symbol: 'rect', color: edgeColour } } : {}) };
       if (obj?.pdItemStyle && obj.itemStyle?.['borderWidth'] === edge) return item;
       itemsChanged = true;
       return obj ? { ...obj, pdItemStyle: own ?? {}, itemStyle: want } : { value: item, pdItemStyle: {}, itemStyle: want };
