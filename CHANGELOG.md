@@ -4,6 +4,9 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### CI: Debrief's Memory budget step is red when nextest broke (user decision 288, 2026-12-06; rule NEW-broken-check-not-green)
+- New `./dev ci nextest-exit --code <n> --name <step>`: nextest exit 100 (a test failed) is a warning and exit 0, 4 (no test ran) is exit 6, any other code (build or set-up broke) is exit 7. debrief.yml's "Memory budget" drops `continue-on-error` and hands nextest's exit code to it.
+
 ### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
 - `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side
   is empty (both sides only added lines, kept ours then theirs, with a blank line before an entry heading). The same entry edited, a changed
