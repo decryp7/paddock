@@ -33,6 +33,10 @@ rayon.workspace = true
 # Full-text index (MIT).
 tantivy = { workspace = true, features = ["mmap", "lz4-compression"] }
 
+[build-dependencies]
+# The build script stages the libduckdb runtime library with `program_file::place` (a copy on macOS: rule NEW-no-exec-via-shared-hard-link).
+paddock-env = { path = "../../../../crates/paddock-env" }
+
 [features]
 # Test-only helpers (`test_scratch`) for this crate's integration tests; enabled by its own dev-dependency below.
 test-support = []
