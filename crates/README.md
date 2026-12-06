@@ -1959,7 +1959,7 @@ scratch.finish()?;                                  // or just drop it: anything
   runner trait for it in its test module (Dyno's `Runner`).
 - `StandIn`: one stand-in program for any program a test plants (`cargo`, `git`, `npm`, `smartctl`, `df`), the same on every OS, instead of a
   `#!/bin/sh` fixture. `StandIn::new(dir, "cargo").stdout("added 3 packages").exit(0).records_args().install()?`
-  hard-links the kit's std-only `paddock-stand-in` binary (compiled once per build folder with `rustc`, the one beside `$CARGO`; `PADDOCK_STAND_IN_BIN` names a
+  hard-links (on macOS copies, as a removed link gets its siblings killed there) the kit's std-only `paddock-stand-in` binary (compiled once per build folder with `rustc`, the one beside `$CARGO`; `PADDOCK_STAND_IN_BIN` names a
   prebuilt one built from the same sources, which the kit checks: a machine with no compiler) under the program's name, writes `<name>.stand-in.json` beside it and returns an `Installed`:
   `program()`, `dir()`, `calls()` / `invocations()` (arguments with spaces and non-ASCII as given, chosen env vars, stdin). Actions:
   `stdout`, `stderr`, `writes`, `appends`, `sleeps` (at most two minutes), `spawns(&Spawn::new("child").pid_file(..))`, `echoes_stdin`,
