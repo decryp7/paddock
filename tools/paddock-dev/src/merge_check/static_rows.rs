@@ -151,6 +151,15 @@ pub fn interpret(answer: Result<GateRun, String>, base: &str) -> Step {
         }
     };
     let mut text: Vec<String> = rows.iter().map(|(id, v)| format!("static row  {v:<13} {id}")).collect();
+    // A host-test row that passed although a FLAKY test outside the member's reach failed once (user decision 292, ER-12): one loud line each.
+    text.extend(
+        gates
+            .iter()
+            .filter_map(|g| g.get("flaky_outside")?.as_array())
+            .flatten()
+            .filter_map(|o| o.get("test")?.as_str())
+            .map(crate::pre_push::flaky::line_of),
+    );
     let named = |bad: &dyn Fn(&str) -> bool| rows.iter().filter(|(_, v)| bad(v)).map(|(id, _)| id.as_str()).collect::<Vec<_>>();
     let broken = named(&|v| v == "broken");
     let failed = named(&|v| v == "failed");
@@ -303,6 +312,36 @@ mod tests {
                 .any(|r| r["verdict"] == "missing" && r["row"] == "goldens"),
             "{p}"
         );
+    }
+
+    /// User decision 292 (ER-12): a FLAKY test outside the member's reach that an `overlap-tests` row passed with is printed by sync-member too,
+    /// one line each, and the step still passes; a row that did not carry one prints none (the positive control).
+    #[test]
+    fn a_flaky_test_outside_the_reach_is_printed_and_the_step_still_passes() {
+        let mut rows: Vec<serde_json::Value> = GREEN.iter().map(|(id, v)| json!({"id": id, "verdict": v})).collect();
+        rows.push(json!({
+            "id": "overlap-tests crates",
+            "verdict": "passed",
+            "flaky_outside": [{"test": "paddock-ipc::it peer::tests::a", "why": "package paddock-ipc of crates neither changed nor depends on a changed crate"}]
+        }));
+        let answer = Ok(GateRun {
+            code: Some(0),
+            text: String::new(),
+            wire: Some(json!({"gates": rows})),
+        });
+        let s = interpret(answer, "b");
+        assert_eq!(s.exit, Exit::Ok);
+        assert_eq!(
+            s.text
+                .iter()
+                .filter(|l| l.as_str() == "FLAKY (outside this change): paddock-ipc::it peer::tests::a")
+                .count(),
+            1,
+            "{:?}",
+            s.text
+        );
+        let plain = interpret(run(Some(0), GREEN), "b");
+        assert!(!plain.text.iter().any(|l| l.contains("FLAKY")), "{:?}", plain.text);
     }
 
     /// Without the member's fork point there is no overlap to measure: not measured, never a pass (ER-33).

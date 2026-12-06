@@ -47,22 +47,79 @@ fn recorded(text: &str, workflow: &str, run: u64, items: &[FixItem]) -> bool {
         && items.iter().all(|i| text.contains(&format!("`{}` (job {},", i.test, i.job_id)))
 }
 
+/// `text` with `entry` added at the end: after a paragraph the bullet gets its blank line, after another bullet it continues the list.
+fn append_entry(text: &str, entry: &str) -> String {
+    let mut out = text.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    let last = text.trim_end().lines().last().unwrap_or("");
+    if !(last.starts_with("- ") || last.starts_with("  ")) {
+        out.push('\n');
+    }
+    out.push_str(entry);
+    out
+}
+
 /// The lessons text with the entry added at the end, `None` when the run's items are already in it.
 pub fn add_to_lessons(text: &str, workflow: &str, run: u64, sha: &str, items: &[FixItem]) -> Option<String> {
     if items.is_empty() || recorded(text, workflow, run, items) {
         return None;
     }
-    let mut out = text.to_string();
-    if !out.ends_with('\n') {
-        out.push('\n');
+    Some(append_entry(text, &lessons_entry(workflow, run, sha, items)))
+}
+
+/// A FLAKY test of a push or member gate's host-test row that sits outside the change's reach (user decision 292, ER-12): the one fix
+/// item of the local gates, beside the CI run's [`FixItem`] and filed the same way, as a bullet of the lessons file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalItem {
+    /// The row that saw it (`tests crates`, `overlap-tests apps/dyno/app/src-tauri`).
+    pub row: String,
+    /// The test as nextest names it: binary and test.
+    pub test: String,
+    /// The file that holds the row's whole output, when there is one.
+    pub log: Option<String>,
+}
+
+fn local_key(i: &LocalItem, sha: &str) -> String {
+    format!("`{}` (gate row {}, commit {})", i.test, i.row, short(sha))
+}
+
+/// The lessons bullet for the FLAKY tests outside the reach that gate rows saw on `sha`.
+pub fn local_entry(sha: &str, items: &[LocalItem]) -> String {
+    let mut out = format!(
+        "- **From the local gates on {}, in packages the change did not reach (each FLAKY: failed once, passed its retry):**\n",
+        short(sha)
+    );
+    for i in items {
+        out.push_str(&format!("  {}", local_key(i, sha)));
+        if let Some(l) = &i.log {
+            out.push_str(&format!("; log {l}"));
+        }
+        out.push_str(".\n");
     }
-    // After a paragraph the bullet needs a blank line; after another bullet it continues the list.
-    let last = text.trim_end().lines().last().unwrap_or("");
-    if !(last.starts_with("- ") || last.starts_with("  ")) {
-        out.push('\n');
+    out.push_str("  Next: a failing reproduction for each first.\n");
+    out
+}
+
+/// The lessons text with the local entry added, `None` when every item is already in it for this commit.
+pub fn add_local_to_lessons(text: &str, sha: &str, items: &[LocalItem]) -> Option<String> {
+    let fresh: Vec<LocalItem> = items.iter().filter(|i| !text.contains(&local_key(i, sha))).cloned().collect();
+    (!fresh.is_empty()).then(|| append_entry(text, &local_entry(sha, &fresh)))
+}
+
+/// Records the local items in the lessons file of the checkout at `root`, once per test and commit.
+pub fn record_local(root: &Path, sha: &str, items: &[LocalItem]) -> Result<Recorded, String> {
+    let file = root.join(LESSONS);
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("{} cannot be read ({e}): run it in a checkout of the repository", file.display()))?;
+    match add_local_to_lessons(&text, sha, items) {
+        None => Ok(Recorded::Already),
+        Some(next) => {
+            std::fs::write(&file, next).map_err(|e| format!("{} cannot be written ({e})", file.display()))?;
+            Ok(Recorded::Added)
+        }
     }
-    out.push_str(&lessons_entry(workflow, run, sha, items));
-    Some(out)
 }
 
 /// What [`record`] did.
@@ -149,5 +206,63 @@ mod tests {
         let text = format!("queue: x\n{}", lines("ci.yml", 8610, &[item(44761, "t::a")]).join("\n"));
         assert!(already_commented(&["other".into(), format!("{text}\n")], &text));
         assert!(!already_commented(&["other".into()], &text));
+    }
+
+    #[test]
+    fn a_local_item_is_filed_once_per_test_and_commit_in_the_shape_of_the_earlier_blocks() {
+        let items = [
+            LocalItem {
+                row: "tests crates".into(),
+                test: "paddock-ipc::it peer::tests::a".into(),
+                log: Some("/runs/x.log".into()),
+            },
+            LocalItem {
+                row: "tests crates".into(),
+                test: "paddock-chromium launch::tests::b".into(),
+                log: None,
+            },
+        ];
+        let lessons = "# Lessons\n\n## A section\n- **From train 18:** `x` (job 1).\n  Next: a failing reproduction for each first.\n";
+        let once = add_local_to_lessons(lessons, SHA, &items).expect("added");
+        assert!(
+            once.starts_with(lessons) && once.contains("- **From the local gates on b3c254a2d"),
+            "{once}"
+        );
+        assert!(
+            once.contains("`paddock-ipc::it peer::tests::a` (gate row tests crates, commit b3c254a2d); log /runs/x.log.\n"),
+            "{once}"
+        );
+        assert!(!once.contains("\n\n- **From the local"), "it continues the list: {once}");
+        assert!(crate::check::c145::lessons_sites(&once).iter().all(|s| s.kind != "glued"));
+        // Idempotent for the same commit; another commit files again; a partly filed run adds only the new test.
+        assert_eq!(add_local_to_lessons(&once, SHA, &items), None);
+        assert!(add_local_to_lessons(&once, "0123456789abcdef", &items).is_some());
+        let more = [
+            items[0].clone(),
+            LocalItem {
+                row: "tests crates".into(),
+                test: "c d".into(),
+                log: None,
+            },
+        ];
+        let part = add_local_to_lessons(&once, SHA, &more).expect("the new test");
+        assert_eq!(part.matches("`paddock-ipc::it peer::tests::a` (gate row").count(), 1, "{part}");
+        assert!(part.contains("`c d` (gate row"));
+        assert_eq!(add_local_to_lessons(lessons, SHA, &[]), None);
+    }
+
+    #[test]
+    fn record_local_writes_the_file_once_and_names_a_missing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let items = [LocalItem {
+            row: "tests crates".into(),
+            test: "t a".into(),
+            log: None,
+        }];
+        assert!(record_local(dir.path(), SHA, &items).unwrap_err().contains("cannot be read"));
+        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+        std::fs::write(dir.path().join(LESSONS), "# Lessons\n").unwrap();
+        assert_eq!(record_local(dir.path(), SHA, &items), Ok(Recorded::Added));
+        assert_eq!(record_local(dir.path(), SHA, &items), Ok(Recorded::Already));
     }
 }
