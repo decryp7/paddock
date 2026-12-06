@@ -9,7 +9,8 @@
 //! It starts report-only (ER-41): [`MODE`] makes every finding a `::warning::` and the exit 0; the review date of that phase is 2026-12-11 (ER-41: flip
 //! [`MODE`] to Gate or delete the job). Whatever the mode, a thing that could not be measured (the pinned tool is
 //! not installed, the unmutated tree fails its tests, the run was cut short) is printed as `not measured` and counted, never as a
-//! clean run; as a gate it exits `NotMeasured`, and a failed positive control exits `CheckBroken`.
+//! clean run. The exit is [`crate::locks_guard::Mode::exit`]'s (rule NEW-broken-check-not-green): a failed positive control exits
+//! `CheckBroken` and a run that measured nothing `NotMeasured` in either mode; as a gate a part not measured is `NotMeasured` too.
 //!
 //! The positive control runs first, on every run ([`CONTROL_LIB`]): a one-function crate whose test does not reach the second
 //! function must show that function as MISSED and the first as caught, else the row says `check broken` and looks at nothing.
@@ -851,17 +852,17 @@ pub fn report(s: &Summary, mode: Mode, started: std::time::Instant) -> Report {
         "overCap": s.over_cap, "notMeasured": s.not_measured, "broken": s.broken, "findings": s.findings,
     });
     let report = Report::new(data, text);
-    if mode == Mode::ReportOnly {
-        return report;
-    }
-    if s.broken.is_some() {
-        report.with_exit(Exit::CheckBroken)
-    } else if !s.not_measured.is_empty() {
-        report.with_exit(Exit::NotMeasured)
-    } else if s.missed > 0 {
-        report.with_exit(Exit::Findings)
-    } else {
-        report
+    report.with_exit(mode.exit(seen(s)))
+}
+
+/// What a run saw, for [`Mode::exit`]: a shard that tested nothing while it had something it could not measure (a failed baseline, a slice
+/// the cap refused) measured nothing.
+fn seen(s: &Summary) -> crate::locks_guard::Seen {
+    crate::locks_guard::Seen {
+        broken: s.broken.is_some(),
+        nothing_measured: s.tested == 0 && (!s.not_measured.is_empty() || s.over_cap > 0),
+        part_not_measured: !s.not_measured.is_empty(),
+        findings: s.missed > 0,
     }
 }
 
@@ -1303,7 +1304,39 @@ mod tests {
         let r = report(&s, Mode::Gate, std::time::Instant::now());
         assert_eq!(r.exit, Exit::CheckBroken);
         assert!(r.text.contains("CHECK BROKEN"), "{}", r.text);
-        assert_eq!(report(&s, Mode::ReportOnly, std::time::Instant::now()).exit, Exit::Ok);
+        // Rule NEW-broken-check-not-green: report-only too, a broken control ends the shard red (runs 9521 to 9826 were green).
+        assert_eq!(report(&s, Mode::ReportOnly, std::time::Instant::now()).exit, Exit::CheckBroken);
+    }
+
+    /// Rule NEW-broken-check-not-green: a report-only shard that measured nothing is not measured (exit 6), never green; one that measured
+    /// some of its mutants, or found MISSED ones, stays a pass with warnings until the gate is flipped (ER-41).
+    #[test]
+    fn a_report_only_shard_that_measured_nothing_is_not_measured_and_findings_stay_warnings() {
+        let now = std::time::Instant::now;
+        let nothing = Summary {
+            not_measured: vec!["crates: the tests of the unmutated tree did not pass".into()],
+            ..Summary::default()
+        };
+        assert_eq!(report(&nothing, Mode::ReportOnly, now()).exit, Exit::NotMeasured);
+        let capped = Summary {
+            over_cap: 12,
+            ..Summary::default()
+        };
+        assert_eq!(report(&capped, Mode::ReportOnly, now()).exit, Exit::NotMeasured);
+        let part = Summary {
+            tested: 3,
+            caught: 2,
+            missed: 1,
+            not_measured: vec!["crates: cut short".into()],
+            ..Summary::default()
+        };
+        assert_eq!(report(&part, Mode::ReportOnly, now()).exit, Exit::Ok);
+        assert_eq!(report(&part, Mode::Gate, now()).exit, Exit::NotMeasured);
+        assert_eq!(
+            report(&Summary::default(), Mode::ReportOnly, now()).exit,
+            Exit::Ok,
+            "no Rust change: nothing to measure"
+        );
     }
 
     #[test]
