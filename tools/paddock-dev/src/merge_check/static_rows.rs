@@ -158,7 +158,7 @@ pub fn interpret(answer: Result<GateRun, String>, base: &str) -> Step {
             .filter_map(|g| g.get("flaky_outside")?.as_array())
             .flatten()
             .filter_map(|o| o.get("test")?.as_str())
-            .map(crate::pre_push::flaky::line_of),
+            .map(crate::ci_runs::fix_items::flaky_outside_line),
     );
     let named = |bad: &dyn Fn(&str) -> bool| rows.iter().filter(|(_, v)| bad(v)).map(|(id, _)| id.as_str()).collect::<Vec<_>>();
     let broken = named(&|v| v == "broken");

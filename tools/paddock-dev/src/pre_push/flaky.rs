@@ -91,7 +91,7 @@ pub fn line(o: &Outside) -> String {
 
 /// [`line`] for a test named by a row's JSON (`flaky_outside[].test`): the one wording, for the readers of a row's answer.
 pub fn line_of(test: &str) -> String {
-    format!("FLAKY (outside this change): {test}")
+    crate::ci_runs::fix_items::flaky_outside_line(test)
 }
 
 #[cfg(test)]

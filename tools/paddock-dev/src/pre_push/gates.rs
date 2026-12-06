@@ -63,7 +63,7 @@ pub struct Gate {
     pub reads_not_measured: bool,
     /// The row runs the host tests and grades a FLAKY test against the change's reach ([`super::flaky`], user decision 292): the
     /// workspace and the reach. `None` for every other row.
-    pub flaky: Option<super::flaky::Grading>,
+    pub flaky: Option<Box<super::flaky::Grading>>,
 }
 
 impl Gate {
@@ -881,10 +881,10 @@ fn tests_gate(id: String, ws: &str, facts: &Facts, filter: &str, next: String) -
     g.build_dir = Some(build_dir(facts, ws, None));
     // The row's tests may record that they could not look (`paddock_testkit::not_measured`); the executor reads the file after the run.
     g.reads_not_measured = true;
-    g.flaky = Some(super::flaky::Grading {
+    g.flaky = Some(Box::new(super::flaky::Grading {
         workspace: ws.to_string(),
         reach: facts.flaky_reach.clone(),
-    });
+    }));
     g
 }
 

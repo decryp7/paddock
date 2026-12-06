@@ -81,6 +81,11 @@ pub struct LocalItem {
     pub log: Option<String>,
 }
 
+/// The one line a FLAKY test outside the change's reach is reported with, by the local gates and by the readers of their answer.
+pub fn flaky_outside_line(test: &str) -> String {
+    format!("FLAKY (outside this change): {test}")
+}
+
 fn local_key(i: &LocalItem, sha: &str) -> String {
     format!("`{}` (gate row {}, commit {})", i.test, i.row, short(sha))
 }

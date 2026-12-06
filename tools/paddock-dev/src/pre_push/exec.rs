@@ -2356,10 +2356,10 @@ exit $rc
             std::fs::write(&file, log).unwrap();
             let ex = real(dir, &dir.join("lock"));
             let g = Gate {
-                flaky: Some(crate::pre_push::flaky::Grading {
+                flaky: Some(Box::new(crate::pre_push::flaky::Grading {
                     workspace: "crates".into(),
                     reach,
-                }),
+                })),
                 ..tests_row("tests crates", &format!("cat '{}' >&2; exit 100", file.display()))
             };
             decide(&g, &ex, &test_subject())
