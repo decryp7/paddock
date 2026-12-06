@@ -1,0 +1,30 @@
+{
+ "total_count": 1,
+ "jobs": [
+  {
+   "id": 8,
+   "name": "installers / bundle (macos-latest)",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "cancelled",
+   "runner_id": 1,
+   "runner_name": "runner-1",
+   "steps": [
+    {
+     "name": "Build the bundle",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "cancelled",
+     "started_at": "2026-12-01T10:00:00Z",
+     "completed_at": "2026-12-01T10:00:30Z"
+    }
+   ],
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/0/jobs/8",
+   "started_at": "2026-12-01T10:00:00Z",
+   "completed_at": "2026-12-01T10:01:00Z"
+  }
+ ]
+}
