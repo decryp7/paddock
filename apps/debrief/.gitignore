@@ -162,11 +162,9 @@ app/src-tauri/binaries/
 mutants.out/
 mutants.out.old/
 
-# Machine-local Cargo settings written by `cargo xtask libduckdb`
-.cargo/libduckdb.toml
 # The CI job's build folder (the shared build-folder action)
 .cargo/ci.toml
-# The worktree's test setup written by `./dev debrief test-setup` (build folder, libduckdb, DEBRIEF_PLUGINS)
+# The worktree's machine-local Cargo settings, the one writer `./dev debrief test-setup` (build folder, libduckdb, DEBRIEF_PLUGINS)
 .cargo/dev-test.toml
 
 # macOS Finder metadata

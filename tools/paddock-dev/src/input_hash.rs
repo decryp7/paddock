@@ -225,8 +225,25 @@ const MAX_REPLY: usize = 64 << 20;
 /// its tree ended by identity at the limit, output read while it runs). A child still running at `limit`, or one that writes more
 /// than [`MAX_REPLY`], is an error; a timeout names the last of its error output.
 fn run_input(cmd: std::process::Command, bytes: &[u8], limit: Duration) -> std::io::Result<paddock_proc::Output> {
-    let out = paddock_proc::run_bounded_with_input(cmd, bytes.to_vec(), Limits::new(limit).max_output(MAX_REPLY).stop_on_cap())
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    run_input_noting(cmd, bytes, limit, &|_| {})
+}
+
+/// [`run_input`] that tells `on_start` the program's identity once it has started. The limit's clock starts after `on_start` returns,
+/// so a test waits in it for the event its limit must come after (a helper process having reported) and never races the limit
+/// against how fast the helper starts.
+fn run_input_noting(
+    cmd: std::process::Command,
+    bytes: &[u8],
+    limit: Duration,
+    on_start: &dyn Fn(Option<paddock_proc::ProcessId>),
+) -> std::io::Result<paddock_proc::Output> {
+    let out = paddock_proc::run_bounded_with_input_noting(
+        cmd,
+        bytes.to_vec(),
+        Limits::new(limit).max_output(MAX_REPLY).stop_on_cap(),
+        on_start,
+    )
+    .map_err(|e| std::io::Error::other(e.to_string()))?;
     match out.outcome {
         paddock_proc::Outcome::Exited(_) => Ok(out),
         paddock_proc::Outcome::OutputCap => Err(std::io::Error::other(format!("it wrote more than {} MiB", MAX_REPLY >> 20))),
@@ -639,12 +656,25 @@ mod tests {
         );
         let mut cmd = proc_command("sh");
         cmd.args(["-c", &script]).env(crate::test_sleeper::FILE_VAR, &report);
-        let started = std::time::Instant::now();
-        let err = run_input(cmd, b"x", Duration::from_millis(500)).unwrap_err();
+        // The limit's clock starts after this hook returns: the run waits here for the grandchild (this test binary, run again)
+        // to report, so the 500 ms limit is never spent on how fast the binary loads, which is what failed on a loaded runner
+        // (run 9767). The wait is on the report, with a hang guard; it ends the test with its own message when none comes.
+        let reported_in_time = std::cell::Cell::new(false);
+        let wait_for_grandchild = |_: Option<paddock_proc::ProcessId>| {
+            reported_in_time.set(paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+                crate::test_sleeper::reported(&report).is_some()
+            }));
+        };
+        let err = run_input_noting(cmd, b"x", Duration::from_millis(500), &wait_for_grandchild).unwrap_err();
+        assert!(
+            reported_in_time.get(),
+            "the grandchild never reported its identity, so the limit was not tested"
+        );
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(err.to_string().contains("stuck-here"), "the stderr tail is in the error: {err}");
-        // The grandchild holds the pipes open for its whole life: the limit must still end the call, and end the grandchild too.
-        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+        // The grandchild holds the pipes open for its whole life: the call returning at all is the proof that the limit ended it (a
+        // call that waited for the pipes would hang; the runner's hang detector ends that), and the grandchild is checked below.
+        // No wall-time assertion: a busy machine never fails a test (ER-12).
         // It reported its own identity (pid and start time) when it ran: once it is gone a bare pid reads the same as a failed
         // look, and the wait below would pass on nothing (rule 53).
         let grandchild = crate::test_sleeper::reported(&report).expect("the grandchild reported its identity before the limit");

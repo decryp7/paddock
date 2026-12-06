@@ -385,7 +385,7 @@ fn the_record_step_never_replaces_a_trusted_or_undecided_record_and_names_the_un
          success), undecided 1 (1: run 8635 could not be read: 502)"
     );
     // The reader of the shadow lines reads the counts of the longer line.
-    let (k, sum) = read_shadow(std::slice::from_ref(shadow)).unwrap();
+    let (k, sum) = read_shadow(std::slice::from_ref(shadow)).unwrap().unwrap();
     assert_eq!((k, sum.matched, sum.passed, sum.findings.len()), (1, 1, 1, 0));
     // ER-27: the record line says why each pass was held back and what the lookup found, never a bare count.
     assert!(
@@ -1428,9 +1428,21 @@ fn the_shadow_lines_of_several_jobs_sum_and_no_line_is_not_measured() {
         "noise\n2026-11-26T00:00:01Z test-cache shadow: matched 2, passed 1, findings 1\n".to_string(),
         "no such line here".to_string(),
     ];
-    let (n, sum) = read_shadow(&logs).unwrap();
+    let (n, sum) = read_shadow(&logs).unwrap().unwrap();
     assert_eq!((n, sum.matched, sum.passed, sum.findings.len()), (2, 5, 4, 1));
-    assert!(read_shadow(&["nothing".to_string()]).is_none());
+    assert!(read_shadow(&["nothing".to_string()]).unwrap().is_none());
+}
+
+/// Decision 268 (ER-33): a shadow line whose counts cannot be read is not measured and names the line; it is never left out of the sums
+/// (a left-out line hides its findings, and the switch reads the sums).
+#[test]
+fn a_shadow_line_with_counts_that_cannot_be_read_is_not_measured_and_named() {
+    let logs = vec![
+        "test-cache shadow: matched 3, passed 3, findings 0".to_string(),
+        "test-cache shadow: matched 2, passed x, findings 1".to_string(),
+    ];
+    let why = read_shadow(&logs).unwrap_err();
+    assert!(why.contains("matched 2, passed x, findings 1"), "{why}");
 }
 
 #[test]

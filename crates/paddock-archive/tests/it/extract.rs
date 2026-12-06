@@ -995,7 +995,7 @@ fn sweep_removes_only_old_leftovers_of_that_destination() {
     let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
     for n in old.iter().chain(&["rt.paddock-expand-1-3"]) {
         let p = d.path().join(format!(".{n}"));
-        set_modified(&p, ago);
+        paddock_testkit::file_time::set_folder_time(&p, ago);
     }
     assert_eq!(
         paddock_archive::sweep_stale(&dest, std::time::Duration::from_secs(3600)),
@@ -1013,23 +1013,4 @@ fn sweep_removes_only_old_leftovers_of_that_destination() {
         paddock_archive::sweep_stale(&d.path().join("missing/dir"), std::time::Duration::ZERO),
         0
     );
-}
-
-/// Sets the modification time of a file or folder. A folder is opened for writing attributes with backup semantics on
-/// Windows, where a plain `File::open` of a folder is refused.
-fn set_modified(path: &std::path::Path, time: std::time::SystemTime) {
-    #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        std::fs::OpenOptions::new()
-            .access_mode(FILE_WRITE_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path)
-            .unwrap()
-    };
-    #[cfg(not(windows))]
-    let file = std::fs::File::open(path).unwrap();
-    file.set_modified(time).unwrap();
 }

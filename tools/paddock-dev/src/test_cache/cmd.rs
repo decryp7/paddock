@@ -1063,7 +1063,11 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
             Err(e) => return not_measured(format!("the log of job {} could not be read: {e}", j.id)),
         }
     }
-    let Some((lines, sum)) = super::read_shadow(&logs) else {
+    let shadow = match super::read_shadow(&logs) {
+        Ok(s) => s,
+        Err(why) => return not_measured(format!("run {id}: {why}")),
+    };
+    let Some((lines, sum)) = shadow else {
         return not_measured(format!(
             "none of the {} record job log(s) of run {id} has a `test-cache shadow:` line",
             logs.len()
