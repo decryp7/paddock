@@ -115,7 +115,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     // A series with its own 2 px edge (Unknown's hollow outline): a 3 px segment keeps a 1 px edge and is drawn solid in the edge's
     // colour, its pattern off; a zero has no edge.
     const edged = stackLayoutPatch(laid([{ gap: false, border: 2, xs: [100, 110], w: 8, hs: [3, 0], barWidth: 8, data: [3, 0] }]), 1)!;
-    const solid = { color: '#c00', decal: 'none' };
+    const solid = { color: '#c00', decal: { symbol: 'rect', color: '#c00' } };
     expect((edged.series[0] as { data: unknown[] }).data).toEqual([{ value: 3, pdItemStyle: {}, itemStyle: { borderWidth: 1, ...solid } }, { value: 0, pdItemStyle: {}, itemStyle: { borderWidth: 0, ...solid } }]);
   });
 
@@ -204,6 +204,19 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     chart.dispose();
     expect(ys.length).toBe(4);
     for (const t of tops) expect(ys.some((y) => Math.abs(y - t) <= 0.06), `${t} in ${ys.join(' ')}`).toBe(true);
+  });
+
+  it('a short edged segment\'s style draws in real ECharts: a decal in the fill\'s own colour, no "none" (which threw)', async () => {
+    const [core, charts, components, renderers] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
+    core.use([charts.BarChart, components.GridComponent, components.AriaComponent, renderers.SVGRenderer]);
+    const chart = core.init(null, undefined, { renderer: 'svg', ssr: true, width: 200, height: 120 });
+    const decal = { symbol: 'rect', symbolSize: 1, dashArrayX: [1, 3], dashArrayY: [1, 3], color: '#fff' };
+    chart.setOption({ animation: false, aria: { enabled: true, decal: { show: true } }, xAxis: { type: 'category', data: ['a', 'b'] }, yAxis: { type: 'value' }, series: [
+      { type: 'bar', stack: 's', data: [10, 20] },
+      { type: 'bar', stack: 's', itemStyle: { color: '#c00', borderColor: '#c00', borderWidth: 2, decal }, data: [{ value: 1, itemStyle: { borderWidth: 0, color: '#c00', decal: { symbol: 'rect', color: '#c00' } } }, 5] },
+    ] });
+    expect(() => chart.renderToSVGString()).not.toThrow();
+    chart.dispose();
   });
 
   it('plotArea is the grid ECharts laid out, or null before', () => {
