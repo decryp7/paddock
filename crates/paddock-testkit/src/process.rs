@@ -981,6 +981,7 @@ fn link_folder(toolchain: &Toolchain, root: &Path) -> std::io::Result<Option<Pat
             #[cfg(unix)]
             std::os::unix::fs::symlink(src, &link)?;
             #[cfg(windows)]
+            // conformance: not-a-program — Windows only; macOS never takes this path (it makes a symlink)
             if let Err(e) = std::fs::hard_link(src, &link) {
                 // Another volume, or a file at NTFS's limit of 1024 links: a copy, made once per toolchain and target folder.
                 eprintln!(

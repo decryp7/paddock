@@ -5226,6 +5226,9 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Fix.** On macOS `StandIn::install` copies (`std::fs::copy` clones on APFS, so it writes no bytes); elsewhere it still hard-links.
   `on_macos_an_installed_stand_in_shares_its_file_with_no_other` fails on a hard-linked install.
 - **Rule of thumb.** On macOS never run a program through a hard link whose other links can be removed while it starts: copy (clone) it.
-- **Class (ER-21).** Hard links of a program that other runs remove. Other sites with the same shape are not fixed here and are listed in the
-  hand-off: `tools/paddock-dev/src/tool_cache.rs` (the `held` links of `./dev`'s own binaries), `crates/paddock-shim/src/install.rs` and
-  `apps/debrief/crates/debrief-plugin-host/tests/it/manifests.rs`.
+- **Class (ER-21), closed by decision 283.** Hard links of a program that other runs remove: the same shape was in `./dev`'s holds
+  (`tools/paddock-dev/src/tool_cache.rs`), `crates/paddock-shim/src/install.rs` (Windows only) and the Debrief plug-in host's fake
+  (`apps/debrief/crates/debrief-plugin-host/tests/it/manifests.rs`). All four now go through one function,
+  `paddock_env::program_file::place` (a copy on macOS, a hard link elsewhere); rule NEW-no-exec-via-shared-hard-link says so and C190
+  (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
+  prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).
