@@ -4,6 +4,9 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### CI: the escape monitor's exit comes from `Mode::exit` (user decision 288, 2026-12-06; rule NEW-broken-check-not-green)
+- `./dev plan --escapes` ends 0 for an escape (a `::warning::`, report-only), 6 when it read no record and 7 when the command broke (was exit 5 for every finding and exit 1 for a crash); nightly.yml's "Escape monitor" drops `continue-on-error`.
+
 ### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
 - `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side
   is empty (both sides only added lines, kept ours then theirs, with a blank line before an entry heading). The same entry edited, a changed
