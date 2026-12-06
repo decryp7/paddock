@@ -4,6 +4,24 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `./dev ci rule54`: rule 54 in one command (user decision 271, 2026-12-05)
+- `./dev ci rule54 --train <ref> [--apps a,b | --all] [--no-gates] [--max <dur>] [--dry-run] [--json]` replaces the hand steps of rule 54
+  (a throwaway branch of the train tip with every app active, `<app>-release.yml` dispatched with gates on and the bundle built, Pitcrew
+  last, the runs waited on and read). The apps come from the planner (`./dev plan origin/main <train tip>`) unless `--apps` names them;
+  the throwaway `throwaway/rule54-<train>-<short sha>` is made and pushed in the tool's own clone (hooks off, as a trial ref is) with the
+  reached apps active and `by = "user"` untouched; each release workflow is dispatched through the shared held dispatch (runner-busy
+  guard, dispatch token, run id held), one at a time, in the order of `docs/ci-rule54.toml` (`last`); a run whose failed jobs all show the
+  artifact upload timing out (CreateArtifact, an upload step) is rerun once with `rerun-failed-jobs`, never more.
+- One line per app: `green`, `red: <job>: <first error>`, `accepted: <reason>` (a red listed in `docs/ci-rule54.toml` with its user decision
+  and review date; starts with decision 226, Pitcrew's Windows act-gate), `not measured: <why>` or `skipped:` (no `<app>-release.yml`).
+  A green run with no passed bundle job is not green. Exit 5 on a red, 6 on a not-measured. The throwaway ref is listed, never deleted.
+- The release workflow of an app is read from its contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief: `debrief.yml`, dispatched with
+  `bundles=true`) else `<app>-release.yml`; the inputs it takes (`gates`, `bundles`) come from the job model. A red is accepted only by test: the
+  register entry (decision 226) names the binary (`endings`) and test prefix (`the_act_gate_sees_`), and the job must have exactly that one failing test.
+- No dispatch starts from 04:30 to 06:30 local (`QUIET_WINDOW`). The result is recorded per train tip in the state folder; `./dev ci landing-held`
+  refuses while rule 54 is red and holds (exit 6) while it is missing, unfinished or not covering a reached app, for a train that reaches an app with a release workflow.
+- A tool, not a check: no report-only phase. The register's growth is read by hand in review until a check reads it (ER-46).
+
 ### `paddock-env`: `file_time::set_modified`, a folder's or file's modification time on every OS (ER-21, ER-22)
 - New `paddock_env::file_time::set_modified(path, time) -> io::Result<()>`. On Windows a plain `File::open` cannot open a folder
   (`CreateFileW` needs `FILE_FLAG_BACKUP_SEMANTICS`) nor set a time (`FILE_WRITE_ATTRIBUTES`), so it opens for attribute writes with that

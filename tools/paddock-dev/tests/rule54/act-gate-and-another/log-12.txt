@@ -1,0 +1,29 @@
+Starting 2 tests across 1 binary
+        FAIL [   0.050s] (1/2) pitcrew-service::endings the_act_gate_sees_a_wedged_child
+  stdout ───
+
+    running 1 test
+    test the_act_gate_sees_a_wedged_child ... FAILED
+
+  stderr ───
+
+    thread 'the_act_gate_sees_a_wedged_child' panicked at tests/endings.rs:9:5:
+    the guardian did not act
+
+        FAIL [   0.050s] (2/2) pitcrew-service::endings supervision_restarts
+  stdout ───
+
+    running 1 test
+    test supervision_restarts ... FAILED
+
+  stderr ───
+
+    thread 'supervision_restarts' panicked at tests/endings.rs:9:5:
+    the guardian did not act
+
+────────────
+     Summary [   0.100s] 2 tests run: 0 passed, 2 failed, 0 skipped
+        FAIL [   0.050s] (1/2) pitcrew-service::endings the_act_gate_sees_a_wedged_child
+        FAIL [   0.050s] (2/2) pitcrew-service::endings supervision_restarts
+error: test run failed
+Job failed
