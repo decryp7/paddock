@@ -398,6 +398,15 @@ for (const dpr of [1, 2]) {
     assert.ok(!check(edged).problems.some((p) => /its fill is/.test(p)), check(edged).problems.join('\n')); // message-filter: this rule's own fixture
   });
 
+  test(`a segment laid out under the minimum but crisped to it is still short, as pd-chart judged it (ratio ${dpr})`, () => {
+    // Laid out 3.4 px (pd-chart drew it without its gap, decision 276), crisped to 4 px: its join is not judged (decision 276).
+    const fx = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 26, w: 10, h: 4, c: RED, stack: 's', series: 2 }], { dpr });
+    fx.layout.bars[1]!.border = 1;
+    fx.layout.bars[1]!.drawnBorder = 0;
+    fx.layout.bars[1]!.valueHeight = dpr === 1 ? 4.6 : 3.4;
+    assert.ok(!check(fx).problems.some((p) => /touch with no gap/.test(p)), check(fx).problems.join('\n')); // message-filter: this rule's own fixture
+  });
+
   test(`two stacks that touch fail; 1 px apart they pass (ratio ${dpr})`, () => {
     const pair = (gap: number) => chart([0, 1].map((i) => ({ x: 5 + i * (10 + gap), y: 20, w: 10, h: 30, c: GOOD, stack: 's', series: 0, index: i })), { dpr, expected: 2 });
     assert.match(check(pair(0)).problems.join('\n'), /s0 #1 \(grid 0\): 0\.0 px from the category before it/);

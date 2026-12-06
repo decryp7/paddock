@@ -343,7 +343,11 @@ export class PdChart {
     // Shapes only, no setOption, so it runs inside the event; it settles in one pass.
     instance.on('finished', () => {
       const laid = instance as Partial<StackLayoutChart>;
-      if (typeof laid.getModel === 'function') crispStacks(laid as StackLayoutChart, window.devicePixelRatio || 1);
+      if (typeof laid.getModel !== 'function') return;
+      // An SVG chart is drawn where it sits on the page, so its edges go on the page's pixels; a canvas is its own grid.
+      const surface = this.surface().nativeElement;
+      const pageY = surface.querySelector('svg') ? surface.getBoundingClientRect().top : 0;
+      crispStacks(laid as StackLayoutChart, window.devicePixelRatio || 1, pageY);
     });
     this.instance = instance;
     // The instance on its drawing surface too, for tools outside Angular (a production build has no `ng` global): the drawn check reads
