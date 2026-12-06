@@ -188,7 +188,7 @@ jobs:
       # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
       # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
       - name: Test cache not held (plan)
-        if: ${{ !cancelled() && (steps.cache_plan.outputs.held == 'false') }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (steps.cache_plan.outputs.held == 'false') }}
         run: echo "::notice::test cache not held on this job (plan); its tests ran, so the run is not blocked (user decision 287)"
 
       - name: Affected projects
@@ -437,7 +437,7 @@ jobs:
       # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
       # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
       - name: Test cache not held (record)
-        if: ${{ !cancelled() && (steps.cache_record.outputs.held == 'false') }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (steps.cache_record.outputs.held == 'false') }}
         run: echo "::notice::test cache not held on this job (record); its tests ran, so the run is not blocked (user decision 287)"
 
       # ADR 0121, report-only (ER-41): the cost-class charges the tests recorded; a ::warning:: and a job-summary row per test outside its class.
@@ -512,7 +512,7 @@ jobs:
       # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
       # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
       - name: Test cache not held (lookup)
-        if: ${{ !cancelled() && (steps.cache_lookup.outputs.held == 'false') }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (steps.cache_lookup.outputs.held == 'false') }}
         run: echo "::notice::test cache not held on this job (lookup); its tests ran, so the run is not blocked (user decision 287)"
       # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
       - uses: ./.gitea/actions/job-record
@@ -1274,7 +1274,7 @@ jobs:
       # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
       # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
       - name: Test cache not held (store check or record)
-        if: ${{ !cancelled() && (steps.cache_check.outputs.held == 'false' || steps.cache_record.outputs.held == 'false') }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (steps.cache_check.outputs.held == 'false' || steps.cache_record.outputs.held == 'false') }}
         run: echo "::notice::test cache not held on this job (store check or record); its tests ran, so the run is not blocked (user decision 287)"
 
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4

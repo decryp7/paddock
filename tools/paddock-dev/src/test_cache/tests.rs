@@ -2271,14 +2271,22 @@ fn the_test_cache_steps_have_no_continue_on_error_and_each_has_its_not_held_step
         ("crate", "Record test results (test cache)", "cache_record"),
     ];
     let lookup_job = docs[0]["jobs"].as_hash().unwrap().iter().find(|(_, j)| {
-        j["steps"].as_vec().is_some_and(|s| s.iter().any(|st| st["name"].as_str() == Some("Test cache lookup (the plan job's own)")))
+        j["steps"].as_vec().is_some_and(|s| {
+            s.iter()
+                .any(|st| st["name"].as_str() == Some("Test cache lookup (the plan job's own)"))
+        })
     });
     let lookup_job = lookup_job.expect("the lookup step").0.as_str().unwrap().to_string();
     let mut all: Vec<(String, &str, &str)> = sites.iter().map(|(j, s, i)| (j.to_string(), *s, *i)).collect();
     all.push((lookup_job, "Test cache lookup (the plan job's own)", "cache_lookup"));
     for (job, name, id) in all {
-        let steps = docs[0]["jobs"][job.as_str()]["steps"].as_vec().unwrap_or_else(|| panic!("job {job}"));
-        let step = steps.iter().find(|s| s["name"].as_str() == Some(name)).unwrap_or_else(|| panic!("{job}: no step {name}"));
+        let steps = docs[0]["jobs"][job.as_str()]["steps"]
+            .as_vec()
+            .unwrap_or_else(|| panic!("job {job}"));
+        let step = steps
+            .iter()
+            .find(|s| s["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("{job}: no step {name}"));
         assert!(step["continue-on-error"].is_badvalue(), "{job}/{name}: no continue-on-error");
         assert_eq!(step["id"].as_str(), Some(id), "{job}/{name}: its id");
         let held = format!("steps.{id}.outputs.held == 'false'");
