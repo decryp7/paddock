@@ -123,7 +123,7 @@ pub fn remove(path: &Path, roots: &[PathBuf], now: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disk::test_support::set_folder_time;
+    use paddock_testkit::file_time::set_folder_time;
     use std::time::Duration;
 
     const NOW: u64 = 2_000_000_000;

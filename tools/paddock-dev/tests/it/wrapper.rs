@@ -2116,7 +2116,10 @@ fn the_cached_tool_holds_itself_for_its_run_and_completes_when_its_cache_entry_i
     assert!(first.contains("waiting for a line"), "{first}");
     assert_eq!(held(&home), 1, "the run holds its own binary");
     let waits = repo.join(".git/paddock/waits");
-    let locks = std::fs::read_dir(&waits).map(|d| d.count()).unwrap_or(0);
+    // The per-target lock is a file here; the worktree's lock is in the `worktrees` folder beside it.
+    let locks = std::fs::read_dir(&waits)
+        .map(|d| d.filter(|e| e.as_ref().is_ok_and(|e| e.path().is_file())).count())
+        .unwrap_or(0);
     assert_eq!(
         locks,
         1,
