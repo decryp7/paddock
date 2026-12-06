@@ -175,8 +175,8 @@ jobs:
       # ADR 0116: the packages each runner class can skip, from the test-result store (the one step of the plan job that holds the
       # test cache's key, C141). Empty while docs/test-cache.toml has no two clean shadow runs recorded. Fails open: no file, no reuse.
       - name: Test cache plan
+        id: cache_plan
         if: ${{ steps.reuse.outputs.reuse != 'true' }}
-        continue-on-error: true
         env:
           PLAN_TOKEN: ${{ github.token }}
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -184,6 +184,12 @@ jobs:
           PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}
           PADDOCK_SCCACHE_S3_ENDPOINT: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
         run: ./dev ci test-cache plan --shared --out "$RUNNER_TEMP/test-cache-plan.json"
+
+      # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
+      # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
+      - name: Test cache not held (plan)
+        if: ${{ !cancelled() && (steps.cache_plan.outputs.held == 'false') }}
+        run: echo "::notice::test cache not held on this job (plan); its tests ran, so the run is not blocked (user decision 287)"
 
       - name: Affected projects
         id: plan
@@ -412,8 +418,8 @@ jobs:
       # key holds the filter, so that pass counts only for a later leg with the same filter (user decision 97). `record` stores only
       # packages whose tests all passed on the first try in a whole log (test_cache::records_from_log).
       - name: Record test results (test cache)
+        id: cache_record
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_label == '' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/train/')) }}
-        continue-on-error: true
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         env:
           PLAN_TOKEN: ${{ github.token }}
@@ -427,6 +433,12 @@ jobs:
         run: |
           [ -s "$RUNNER_TEMP/nextest-paddock-dev.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
           "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache record --workspace tools/paddock-dev --shared --filter "$LEG_FILTER" --log "$RUNNER_TEMP/nextest-paddock-dev.log"
+
+      # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
+      # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
+      - name: Test cache not held (record)
+        if: ${{ !cancelled() && (steps.cache_record.outputs.held == 'false') }}
+        run: echo "::notice::test cache not held on this job (record); its tests ran, so the run is not blocked (user decision 287)"
 
       # ADR 0121, report-only (ER-41): the cost-class charges the tests recorded; a ::warning:: and a job-summary row per test outside its class.
       - name: Test cost report
@@ -485,7 +497,7 @@ jobs:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         uses: ./.gitea/actions/dev-tool-cache
       - name: Test cache lookup (the plan job's own)
-        continue-on-error: true
+        id: cache_lookup
         env:
           PLAN_TOKEN: ${{ github.token }}
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -497,6 +509,11 @@ jobs:
         # `lookup` asked only the whole-package filter and showed 0 for the host legs of macOS and Windows).
         run: ./dev ci test-cache plan --shared
 
+      # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
+      # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
+      - name: Test cache not held (lookup)
+        if: ${{ !cancelled() && (steps.cache_lookup.outputs.held == 'false') }}
+        run: echo "::notice::test cache not held on this job (lookup); its tests ran, so the run is not blocked (user decision 287)"
       # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
       - uses: ./.gitea/actions/job-record
         if: always()
@@ -1222,11 +1239,11 @@ jobs:
 
       # ADR 0116 amendment (ER-33): the positive control of the record step below. One put, get, list and delete of a scratch object in the
       # shared store, from this runner, on every OS and every ref (it writes only its own scratch key and removes it). A store that cannot
-      # answer here prints its cause and ends this step red (never the job: continue-on-error); the record step then holds every record
+      # answer here prints its cause and ends this step with the typed `held=false` outcome (exit 0, user decision 287); the record step then holds every record
       # back, and this line says why: the leg's test cache is "not measured". Run 9265's Windows leg recorded nothing and printed no cause.
       - name: Test cache store check
+        id: cache_check
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (runner.os != 'Linux' || !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/'))) && !matrix.filter }}
-        continue-on-error: true
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
         env:
           PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}
@@ -1238,8 +1255,8 @@ jobs:
       # ADR 0116, report-only (ER-41): stores the pass of every package this run proved (whole, first try, no flake) in the shared test-result
       # store, keyed by the leg's `test_filter` (a host leg's pass counts only for a later leg with the same filter; user decision 97). Only a main or train run writes (`./dev ci test-cache record` refuses any other ref and any rerun itself). Never fails the job.
       - name: Record test results (test cache)
+        id: cache_record
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (runner.os != 'Linux' || !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/'))) && !matrix.filter && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/train/')) }}
-        continue-on-error: true
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
         env:
           PLAN_TOKEN: ${{ github.token }}
@@ -1253,6 +1270,12 @@ jobs:
         run: |
           [ -s "$RUNNER_TEMP/nextest-crates.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
           "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache record --workspace crates --shared --filter "$LEG_FILTER" --log "$RUNNER_TEMP/nextest-crates.log"
+
+      # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
+      # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
+      - name: Test cache not held (store check or record)
+        if: ${{ !cancelled() && (steps.cache_check.outputs.held == 'false' || steps.cache_record.outputs.held == 'false') }}
+        run: echo "::notice::test cache not held on this job (store check or record); its tests ran, so the run is not blocked (user decision 287)"
 
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         if: failure() && runner.os == 'Windows'

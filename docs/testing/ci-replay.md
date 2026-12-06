@@ -57,6 +57,7 @@ expected map lists the e2e legs a train skips), so the reader refuses it as "dec
 | `nightly` | 9103 | a scheduled nightly, red, v2; it declares ci.yml's scope | not measured (D2) |
 | `member-trial` | 9163 | a member's trial, v2 | not measured (D2) |
 | `green-full-v3` | 9180 | a full green train run, v3, clean shadow | green |
+| `green-test-cache-not-held` | 9180 + a step | SYNTHETIC (user decision 287): run 9180 with a `Test cache not held (record)` step added to `crate (macos-latest)`, the step the workflow runs when a test-cache step wrote `held=false`; no recorded run has one yet | landing and scope green: the tests ran, so the grade is unchanged; one `::notice::` names the job (`a_green_run_whose_test_cache_was_not_held_...`) |
 | `push-reused-v3` | 9180, 9181 | the push over it | skip, reusing 9180 |
 | `member-trial-v3` | 9179 | a member's trial, v3, narrowed | green: its own scope line ran |
 | `member-trial-prebuild` | 9484 | a member's trial whose run has the optional `dev-tool-prebuild` job, v3 | trial green: the job is no part of the scope line |
