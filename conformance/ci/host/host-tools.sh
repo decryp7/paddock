@@ -4,6 +4,8 @@
 # tools/paddock-dev/src/ci_host/host_tools.rs (the pin); deleted with the release-path lane (WP-11).
 here=$(cd "$(dirname "$0")" && pwd)
 set -euo pipefail
+# shellcheck source=../probe.sh
+. "$here/../probe.sh"
 # The pin: the version the paddock-ci image has (ci-image/Dockerfile via the garage image); bump both together, with
 # the two SHA-256 values of the release archives.
 VERSION=0.9.149
@@ -36,6 +38,8 @@ if [ "$RUNNER_OS" != Linux ]; then
   PATH="$DEST:$PATH"
   if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$DEST" >> "$GITHUB_PATH"; else echo "$DEST" >> "$GITHUB_PATH"; fi
 fi
-GOT=$(cargo-nextest nextest --version 2>/dev/null | head -1 | awk '{print $2}' || true)
+# A version probe that fails says how (exit or signal, its last words), as the Rust command does (ER-27).
+OUT=$(probe "cargo-nextest nextest --version" cargo-nextest nextest --version) || OUT=''
+GOT=$(printf '%s\n' "$OUT" | head -1 | awk '{print $2}')
 [ "$GOT" = "$VERSION" ] || { echo "::error::cargo-nextest is ${GOT:-missing} on this runner, the pin is $VERSION (.gitea/actions/host-tools)"; exit 1; }
 echo "cargo-nextest $GOT"

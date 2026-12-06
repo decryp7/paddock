@@ -1875,12 +1875,16 @@ struct Mac {
     no_plist: bool,
     /// What `getconf DARWIN_USER_TEMP_DIR` prints (`<ROOT>` filled in); empty: it fails.
     getconf: &'static str,
+    /// The program (`df`, `diskutil` or `getconf`) whose every call says `<name>: about to go` on stderr and is then killed by signal 9,
+    /// as macOS killed stand-ins run through a fresh hard link (docs/lessons.md, 2026-12-06); empty: none.
+    dies: &'static str,
 }
 
 const MAC: Mac = Mac {
     no_mount: false,
     no_plist: false,
     getconf: "<ROOT>/home/internal-temp/",
+    dies: "",
 };
 
 fn boot_machine(fx: &Fx, mac: &Mac) {
@@ -1923,6 +1927,12 @@ fn boot_machine(fx: &Fx, mac: &Mac) {
         Actions::new().stdout(&fill(mac.getconf, fx))
     };
     fx.stand_in("bin/getconf").answers(getconf).install().unwrap();
+    if !mac.dies.is_empty() {
+        fx.stand_in(&format!("bin/{}", mac.dies))
+            .answers(Actions::new().stderr(&format!("{}: about to go", mac.dies)).kills_itself())
+            .install()
+            .unwrap();
+    }
 }
 
 fn boot(args: &[&'static str], extra: Vec<(&'static str, String)>) -> Step {
@@ -1977,12 +1987,38 @@ fn boot_volume_says_which_volume_a_folder_is_on_and_where_the_boot_volumes_temp_
             "{getconf}: {seen:?}"
         );
     }
-    // What cannot be judged is internal, with the reason on standard error; a failing diskutil is internal without one.
+    // What cannot be judged is internal, with the reason on standard error; a failing diskutil is internal, and says how it ended.
     let nomount = same(&mac(Mac { no_mount: true, ..MAC }), &boot(&["external", "<ROOT>/ext/tmp"], vec![]));
     assert_eq!(nomount.code, 1);
     assert!(nomount.stdout.contains("df names no mount; treated as internal"), "{nomount:?}");
     let noplist = same(&mac(Mac { no_plist: true, ..MAC }), &boot(&["external", "<ROOT>/ext/tmp"], vec![]));
-    assert_eq!((noplist.code, noplist.stdout.as_str()), (1, ""));
+    assert_eq!(
+        (noplist.code, noplist.stdout.as_str()),
+        (1, "boot-volume: diskutil info -plist /Volumes/Ext Disk failed (exit 1)")
+    );
+}
+
+#[test]
+fn boot_volume_names_a_probe_that_dies_with_its_signal_and_its_last_words() {
+    // ER-27: `df`, `diskutil` or `getconf` killed by signal 9 is named, the same way by the shell and the Rust command, before the
+    // judgement that follows from it. The shell hid the status (`2>/dev/null`) and the Rust probe sent it to a sink, so a stand-in
+    // killed under load read as "df names no mount" with no cause (2026-12-06).
+    let mac = |m: Mac| move |fx: &Fx| boot_machine(fx, &m);
+    for (dies, said) in [
+        ("df", "boot-volume: df -P <ROOT>/ext/tmp failed (signal 9): df: about to go"),
+        (
+            "diskutil",
+            "boot-volume: diskutil info -plist /Volumes/Ext Disk failed (signal 9): diskutil: about to go",
+        ),
+        (
+            "getconf",
+            "boot-volume: getconf DARWIN_USER_TEMP_DIR failed (signal 9): getconf: about to go",
+        ),
+    ] {
+        let seen = same(&mac(Mac { dies, ..MAC }), &boot(&["temp", "<ROOT>/ext/tmp"], vec![]));
+        assert!(seen.stdout.lines().any(|l| l == said), "{dies}: {seen:?}");
+        assert!(seen.stdout.ends_with("\n<ROOT>/ext/tmp"), "{dies}: the folder stays: {seen:?}");
+    }
 }
 
 // ---- guardian-as-user ----

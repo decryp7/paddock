@@ -16,7 +16,7 @@
 //!
 //! What a stand-in can do: the steps of an [`Actions`] run top to bottom in the order they were added, then it exits with the code
 //! (default 0). The steps: print stdout and stderr lines, write or append files, sleep (at most two minutes: a longer sleep is refused
-//! at install), start a named grandchild (for tree-kill tests, optionally writing its pid to a file), echo what it read on stdin.
+//! at install), start a named grandchild (for tree-kill tests, optionally writing its pid to a file), end itself by SIGKILL (Unix), echo what it read on stdin.
 //! A path or text that has to reach the stand-in untouched goes through [`template_literal`] (or a non-template method such as
 //! [`Actions::writes`]), since the `_with` methods read `{` and `}` as template syntax. [`StandIn::when_args`] answers a call whose first arguments match differently (the first match wins), so one
 //! program answers `--version` and `build` its own way. Calls are recorded when [`StandIn::records_args`] is set: arguments
@@ -316,6 +316,13 @@ impl Actions {
     pub fn repeats(mut self, each: &Actions) -> Actions {
         self.refused = self.refused.or_else(|| each.refused.clone());
         self.step("repeat", each.to_value())
+    }
+
+    /// Ends itself by SIGKILL (Unix only), as a program the OS killed does: the caller sees `signal 9`, never an exit code (a test
+    /// of what a caller logs for a probe that died, ER-27).
+    #[must_use]
+    pub fn kills_itself(self) -> Actions {
+        self.step("kill_self", Value::Null)
     }
 
     /// Ignores SIGTERM from here on (Unix only), as `trap '' TERM` does.

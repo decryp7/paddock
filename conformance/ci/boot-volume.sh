@@ -13,6 +13,10 @@
 #
 # Sourced (`. boot-volume.sh`) it only defines the functions: job-tmpdir.sh uses volume_is_external. Rust tests reach the same
 # rule through paddock_testkit::boot_volume, which runs this script. Runs under macOS' bash 3.2.
+# A `df`, `diskutil` or `getconf` that fails says how on stderr (probe.sh, ER-27): its status hid a stand-in killed by signal 9.
+
+# shellcheck source-path=SCRIPTDIR source=probe.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/probe.sh"
 
 # nearest_existing <path>: the path itself when it is a folder, else its nearest existing parent folder ("." for a bare
 # relative name, "/" at the top). A folder that is about to be made sits on the volume of that parent.
@@ -36,9 +40,9 @@ volume_is_external() {
     echo "boot-volume: cannot judge $1: its folder $base cannot be entered; treated as internal" >&2
     return 1
   }
-  mount="$(df -P "$dir" 2>/dev/null | awk 'NR==2 { $1=$2=$3=$4=$5=""; sub(/^ +/, ""); print }')"
+  mount="$(probe "boot-volume: df -P $dir" df -P "$dir" | awk 'NR==2 { $1=$2=$3=$4=$5=""; sub(/^ +/, ""); print }')" || mount=""
   [ -n "$mount" ] || { echo "boot-volume: cannot judge $dir: df names no mount; treated as internal" >&2; return 1; }
-  plist="$(diskutil info -plist "$mount" 2>/dev/null)" || return 1
+  plist="$(probe "boot-volume: diskutil info -plist $mount" diskutil info -plist "$mount")" || return 1
   printf '%s\n' "$plist" | awk '/<key>Internal<\/key>/ { getline; if ($0 ~ /<false\/>/) found = 1 } END { exit found ? 0 : 1 }'
 }
 
@@ -51,7 +55,7 @@ boot_volume_temp() {
     printf '%s\n' "$dir"
     return 0
   fi
-  user="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" || user=""
+  user="$(probe "boot-volume: getconf DARWIN_USER_TEMP_DIR" getconf DARWIN_USER_TEMP_DIR)" || user=""
   user="${user%/}"
   case "$user" in
     /*)
