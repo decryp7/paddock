@@ -22,6 +22,7 @@
 //!
 //! This is a tool, not a check: it has no report-only phase (ER-41).
 
+pub mod member;
 mod real;
 pub mod record;
 #[cfg(test)]
@@ -767,8 +768,9 @@ pub fn landing_state(root: &std::path::Path, tip: &str) -> record::Rule54State {
 /// Arguments of `ci rule54`.
 #[derive(Args)]
 pub struct Rule54Args {
-    /// The train: a branch or ref whose tip is what lands (it must be on origin; the throwaway is made on top of it).
-    #[arg(long, value_name = "REF")]
+    /// The train, or a member branch (`--member`, user decision 281): a branch or ref whose tip is what is built (it must be on origin; the
+    /// throwaway is made on top of it, and the record is keyed by that tip).
+    #[arg(long, visible_alias = "member", value_name = "REF")]
     train: String,
     /// Only these apps (comma separated), instead of the apps the planner says the train reaches.
     #[arg(long, value_name = "APPS", value_delimiter = ',', conflicts_with = "all")]
@@ -806,12 +808,16 @@ pub struct Rule54Args {
 pub fn throwaway_ref(train: &str, tip: &str) -> String {
     let name = train.strip_prefix("origin/").unwrap_or(train);
     let name = name.strip_prefix("refs/heads/").unwrap_or(name);
-    let name = name.strip_prefix("train/").unwrap_or(name);
+    // A train's name is its own; a member branch (or a sync ref) is marked, so the two never share a throwaway.
+    let (kind, name) = match name.strip_prefix("train/") {
+        Some(rest) => ("", rest),
+        None => ("member-", name),
+    };
     let slug: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || "_-".contains(c) { c } else { '-' })
         .collect();
-    format!("throwaway/rule54-{}-{}", slug.trim_matches('-'), tip.get(..9).unwrap_or(tip))
+    format!("throwaway/rule54-{kind}{}-{}", slug.trim_matches('-'), tip.get(..9).unwrap_or(tip))
 }
 
 fn usage(msg: impl Into<String>) -> CliError {

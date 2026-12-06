@@ -2,6 +2,7 @@
 use super::real::{active_text, make_throwaway};
 use super::*;
 use crate::ci_runs::testutil::Fake;
+use crate::git::Git;
 use crate::queue::real::GitTrain;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -898,4 +899,231 @@ fn a_landing_asks_rule_54_only_when_the_train_reaches_an_app_with_a_release_work
         landing_state_with(dir.path(), TIP, &release, plan(&["dyno"])),
         S::Failed(_)
     ));
+}
+
+// ---- rule 54 for a member (decision 281) ----
+
+use super::member::{MemberState, chain, required_apps, state_with};
+
+fn release_of(apps: &[&str]) -> BTreeMap<String, Target> {
+    apps.iter().map(|a| target(a, true)).collect()
+}
+
+#[test]
+fn the_planners_reach_names_the_required_apps_through_shared_crates_or_inactive_apps() {
+    let release = release_of(&["debrief", "dyno", "pitcrew"]);
+    let active = required(&["dyno"]);
+    let plan = |crates: bool, apps: &[&str]| json!({"all": false, "crates": crates, "apps": apps});
+    // Only an app's own files: the active one is covered by its own CI, the inactive ones are not.
+    assert_eq!(
+        required_apps(&plan(false, &["dyno", "pitcrew"]), &release, &active),
+        required(&["pitcrew"])
+    );
+    // A shared crate reaches every app the plan names, active or not.
+    assert_eq!(
+        required_apps(&plan(true, &["dyno", "pitcrew"]), &release, &active),
+        required(&["dyno", "pitcrew"])
+    );
+    // An app without a release workflow is never required; nothing reached asks nothing.
+    assert!(required_apps(&plan(true, &["pacenotes"]), &release, &active).is_empty());
+    assert!(required_apps(&plan(false, &[]), &release, &active).is_empty());
+    // A plan that runs everything reaches every release app.
+    assert_eq!(
+        required_apps(&json!({"all": true, "crates": true, "apps": []}), &release, &active),
+        required(&["debrief", "dyno", "pitcrew"])
+    );
+}
+
+#[test]
+fn a_member_with_no_record_is_missing_and_one_with_a_green_record_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let need = required(&["pitwall"]);
+    let head = TIP.to_string();
+    assert_eq!(
+        state_with(dir.path(), std::slice::from_ref(&head), &required(&[])),
+        MemberState::NotApplicable
+    );
+    assert_eq!(
+        state_with(dir.path(), std::slice::from_ref(&head), &need),
+        MemberState::Missing(need.clone()),
+        "refused without a record"
+    );
+    record::start(dir.path(), &head).unwrap();
+    assert!(
+        matches!(state_with(dir.path(), std::slice::from_ref(&head), &need), MemberState::NotHeld(_)),
+        "an unfinished run holds nothing"
+    );
+    record::finish(dir.path(), &head, &[row("pitwall", Verdict::Green)]).unwrap();
+    assert!(
+        matches!(state_with(dir.path(), std::slice::from_ref(&head), &need), MemberState::Held { .. }),
+        "a green record holds"
+    );
+    record::finish(dir.path(), &head, &[row("pitwall", Verdict::Accepted("226".into()))]).unwrap();
+    assert!(
+        matches!(state_with(dir.path(), std::slice::from_ref(&head), &need), MemberState::Held { .. }),
+        "an accepted record holds"
+    );
+    record::finish(
+        dir.path(),
+        &head,
+        &[row(
+            "pitwall",
+            Verdict::Red {
+                job: "j".into(),
+                error: "e".into(),
+            },
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        state_with(dir.path(), std::slice::from_ref(&head), &need),
+        MemberState::Red(vec!["pitwall".into()])
+    );
+    // A record that does not cover an app the plan now reaches is not held.
+    record::finish(dir.path(), &head, &[row("dyno", Verdict::Green)]).unwrap();
+    assert!(matches!(state_with(dir.path(), &[head], &need), MemberState::NotHeld(w) if w.contains("pitwall")));
+}
+
+/// A repository with `main`, a member branch with one commit, and a record for that commit; returns (repo, state folder, member tip).
+fn member_repo() -> (tempfile::TempDir, tempfile::TempDir, String) {
+    let repo = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let p = repo.path();
+    git_in(p, &["init", "-q", "-b", "main"]);
+    std::fs::write(p.join("a.txt"), "a\n").unwrap();
+    git_in(p, &["add", "-A"]);
+    git_in(p, &["commit", "-q", "-m", "base"]);
+    git_in(p, &["checkout", "-q", "-b", "member"]);
+    std::fs::write(p.join("m.txt"), "m\n").unwrap();
+    git_in(p, &["add", "-A"]);
+    git_in(p, &["commit", "-q", "-m", "member work"]);
+    let tip = git_in(p, &["rev-parse", "HEAD"]);
+    record::finish(state.path(), &tip, &[row("pitwall", Verdict::Green)]).unwrap();
+    (repo, state, tip)
+}
+
+#[test]
+fn a_head_that_only_merged_main_since_its_record_is_held_and_one_with_a_new_commit_is_not() {
+    let (repo, state, tip) = member_repo();
+    let p = repo.path();
+    let need = required(&["pitwall"]);
+    let bases = ["main".to_string()];
+    // Main moves on; the member merges it.
+    git_in(p, &["checkout", "-q", "main"]);
+    std::fs::write(p.join("main.txt"), "main\n").unwrap();
+    git_in(p, &["add", "-A"]);
+    git_in(p, &["commit", "-q", "-m", "main moves"]);
+    git_in(p, &["checkout", "-q", "member"]);
+    git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into member", "main"]);
+    let merged = git_in(p, &["rev-parse", "HEAD"]);
+    let git = Git::new(p);
+    let c = chain(&git, &merged, &bases).unwrap();
+    assert_eq!(
+        c,
+        [merged.clone(), tip.clone()],
+        "the walk passes the merge of main and ends at the member's own tip"
+    );
+    assert!(
+        matches!(state_with(state.path(), &c, &need), MemberState::Held { record, .. } if record == tip),
+        "the record of the tip holds"
+    );
+    // A new commit of the member's own is another head: no record.
+    std::fs::write(p.join("m2.txt"), "m2\n").unwrap();
+    git_in(p, &["add", "-A"]);
+    git_in(p, &["commit", "-q", "-m", "more member work"]);
+    let newer = git_in(p, &["rev-parse", "HEAD"]);
+    let c = chain(&git, &newer, &bases).unwrap();
+    assert_eq!(c, std::slice::from_ref(&newer));
+    assert_eq!(state_with(state.path(), &c, &need), MemberState::Missing(need.clone()));
+    // A merge of another branch (not main, not the train) is not a merge of main either.
+    git_in(p, &["checkout", "-q", "-b", "side", &tip]);
+    std::fs::write(p.join("side.txt"), "s\n").unwrap();
+    git_in(p, &["add", "-A"]);
+    git_in(p, &["commit", "-q", "-m", "side work"]);
+    git_in(p, &["checkout", "-q", "member"]);
+    git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+    let with_side = git_in(p, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        chain(&git, &with_side, &bases).unwrap(),
+        std::slice::from_ref(&with_side),
+        "only merges of the named bases count"
+    );
+    // The train counts when it is named as a base (a sync tip merges the train).
+    assert_eq!(chain(&git, &with_side, &["side".to_string()]).unwrap().len(), 2);
+}
+
+// ---- the merge check step ----
+
+mod step_tests {
+    use super::*;
+    use crate::merge_check::member_rule54::{Look, step};
+
+    struct Says(MemberState, std::cell::Cell<usize>);
+    impl Look for Says {
+        fn state(&self, _: &Path, _: &str, _: &[String]) -> MemberState {
+            self.1.set(self.1.get() + 1);
+            self.0.clone()
+        }
+    }
+    fn run(state: MemberState, no_rule54: Option<&str>) -> (crate::merge_check::generator_step::Step, usize) {
+        let look = Says(state, std::cell::Cell::new(0));
+        let s = step(Path::new("."), "feat/x", TIP, &["origin/main".into()], no_rule54, &look);
+        (s, look.1.get())
+    }
+
+    #[test]
+    fn a_member_with_no_record_is_refused_with_the_exact_command() {
+        let (s, _) = run(MemberState::Missing(required(&["pitcrew", "pitwall"])), None);
+        assert_eq!(s.exit, Exit::Findings);
+        let text = s.text.join("\n");
+        assert!(text.contains("./dev ci rule54 --member feat/x --max 3h"), "{text}");
+        assert!(text.contains("pitcrew, pitwall") && text.contains("--no-rule54"), "{text}");
+    }
+
+    #[test]
+    fn a_held_member_and_one_that_reaches_nothing_pass_and_a_red_or_unread_one_does_not() {
+        assert_eq!(run(MemberState::NotApplicable, None).0.exit, Exit::Ok);
+        let held = MemberState::Held {
+            record: TIP.into(),
+            required: required(&["pitcrew"]),
+        };
+        let (s, _) = run(held, None);
+        assert_eq!(s.exit, Exit::Ok);
+        assert!(s.text.join("\n").contains("is held by the record of"), "{:?}", s.text);
+        assert_eq!(run(MemberState::Red(vec!["pitcrew".into()]), None).0.exit, Exit::Findings);
+        assert_eq!(
+            run(MemberState::NotHeld("planner down".into()), None).0.exit,
+            Exit::NotMeasured,
+            "never a pass (ER-33)"
+        );
+    }
+
+    #[test]
+    fn the_override_is_logged_and_the_record_is_not_read() {
+        let (s, reads) = run(
+            MemberState::Missing(required(&["pitcrew"])),
+            Some("docs-only, reaches no release app"),
+        );
+        assert_eq!(s.exit, Exit::Ok);
+        let text = s.text.join("\n");
+        assert!(
+            text.contains("--no-rule54") && text.contains("docs-only, reaches no release app"),
+            "{text}"
+        );
+        assert_eq!(reads, 0, "the override reads nothing");
+    }
+
+    #[test]
+    fn a_member_throwaway_is_named_apart_from_a_trains() {
+        let tip = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            throwaway_ref("feat/proc-start", tip),
+            "throwaway/rule54-member-feat-proc-start-012345678"
+        );
+        assert_eq!(
+            throwaway_ref("origin/sync/x/abcdef123", tip),
+            "throwaway/rule54-member-sync-x-abcdef123-012345678"
+        );
+        assert_ne!(throwaway_ref("feat/a", tip), throwaway_ref("train/a", tip));
+    }
 }
