@@ -29,15 +29,31 @@ fn spec() -> ServiceSpec {
         .unwrap()
 }
 
-/// One machine: a fake systemd user manager, a unit folder, the in-memory record and the program.
+/// One machine: a fake systemd user manager, a unit folder, the in-memory record and the program. Nothing of it is on the
+/// real disk and no manager reads the system's clock: the explorer makes thousands of rigs, and a temporary folder plus five to
+/// seven clock reads per manager call are what made it cost 8.5 s (median) on the Windows runner against 0.26 s on Linux, up to
+/// the 60 s stop while three jobs shared that runner (CI trial 9796; docs/benchmarks.md, "the Linux service model on Windows").
 struct Rig {
     sys: FakeSystem,
     ctl: FakeSystemd,
     unit_path: PathBuf,
     exe: PathBuf,
-    dir: tempfile::TempDir,
     record: RecordFile,
 }
+
+/// The clock every manager of the rig reads: fixed, never moving, as the crash model's (`model.rs`, `model_clock`). A real one
+/// is a system call per reading, and its time would also let the host's speed decide when a start wait runs out (`await_start`
+/// counts real time), so a loaded runner could walk another path than a quiet one.
+fn rig_clock() -> std::sync::Arc<dyn paddock_health::Clock> {
+    static CLOCK: std::sync::OnceLock<std::sync::Arc<dyn paddock_health::Clock>> =
+        std::sync::OnceLock::new();
+    CLOCK
+        .get_or_init(|| std::sync::Arc::new(paddock_health::FakeClock::at_wall_ms(RIG_WALL_MS)))
+        .clone()
+}
+
+/// The fixed time of [`rig_clock`] (milliseconds since the Unix epoch).
+const RIG_WALL_MS: i64 = 1_700_000_000_000;
 
 impl Rig {
     fn new() -> Rig {
@@ -51,7 +67,6 @@ impl Rig {
             ctl,
             unit_path,
             exe,
-            dir: tempfile::tempdir().unwrap(),
             record: RecordFile::memory(),
         }
     }
@@ -68,12 +83,14 @@ impl Rig {
         Manager::new(
             "Model",
             Box::new(backend),
-            self.dir.path(),
+            // Never written: the record is the in-memory one below.
+            &paddock_testkit::path::abs(["nonexistent", "model"]),
             LABEL,
             version,
             move || ctl.active() == Active::Active,
         )
         .with_record(self.record.reopen())
+        .with_clock(rig_clock())
     }
 
     fn registered(&self) -> bool {
@@ -106,6 +123,15 @@ impl Rig {
 
 fn never() -> AtomicBool {
     AtomicBool::new(false)
+}
+
+/// The rig's managers read [`rig_clock`], never the system's clock: the explorer's cost on Windows and its independence from the
+/// host's speed rest on it (see [`Rig`]).
+#[test]
+fn every_manager_of_the_rig_reads_the_fixed_clock_not_the_systems() {
+    let at = Rig::new().manager(V1).clock().wall();
+    let fixed = std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(RIG_WALL_MS).unwrap());
+    assert_eq!(at, fixed, "a manager of the rig read another clock");
 }
 
 // ------------------------------------------------------------------------------------------------ named scenarios
