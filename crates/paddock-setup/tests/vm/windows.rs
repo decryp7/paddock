@@ -355,6 +355,31 @@ fn check_dir_refuses_the_temp_folder_and_writes_nothing() {
 #[test]
 #[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the HKLM seam S1)"]
 fn check_dir_refuses_a_nested_folder_and_a_junction_in_program_files() {
+    // Positive control of the seam (ER-33): a direct child of the seeded root passes the "inside Program Files" rule and is stopped only by the owner rule
+    // (the user owns it, not SYSTEM or Administrators: G1 of the plan is not claimed); without the seam the same folder is "not directly inside Program Files".
+    let control = Hive::new("control");
+    let child = control
+        .root
+        .join(format!("PaddockSetupTest-{}-child", std::process::id()));
+    std::fs::create_dir_all(&child).unwrap();
+    let (code, out) = control.run(
+        &exe("PADDOCK_SETUP_EXE"),
+        &["check-dir", "--dir", &child.to_string_lossy()],
+    );
+    assert_eq!(code, 3, "{out}");
+    assert!(
+        out.contains("owned by an account"),
+        "the seeded root was read, so only the owner rule stops it: {out}"
+    );
+    let (code, out) = run(
+        &exe("PADDOCK_SETUP_EXE"),
+        &["check-dir", "--dir", &child.to_string_lossy()],
+    );
+    assert_eq!(code, 3, "{out}");
+    assert!(
+        out.contains("not directly inside Program Files"),
+        "without the seam the real Program Files is used: {out}"
+    );
     let hive = Hive::new("nested");
     let program = exe("PADDOCK_SETUP_EXE");
     let nested = hive

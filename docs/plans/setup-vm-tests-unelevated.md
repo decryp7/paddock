@@ -142,3 +142,9 @@ change whose cost buys 21 tests that still leave G1 to G7 open.
   tests pass (`5 tests run: 5 passed, 21 skipped`), `clean` ends with nothing left. Not proved: anything in G1 to G7, and the 21 tests (they have not run since 2026-11-24). Earlier runs 9881 to 9885
   fixed: the sparse checkout lacked `docs/`, Git's `whoami` shadowed the Windows one, and the nextest filter must use the module path (`windows::`), run 9885 selected nothing.
   One open point: the register entry's `review_by` is 2026-12-13; moving it needs a `Gates-date:` trailer (a commit by the integrator or coordinator).
+- **Stage 2 (S1), branch `feat/setup-tests-seam-registry` (based on stage 1).** Cargo feature `test-seams` of paddock-setup (off in shipped builds); `PADDOCK_SETUP_TEST_HKLM` maps the program's HKLM to a key
+  below `HKCU\Software\PaddockSetupTest\` (`RegOverridePredefKey`); `self-test` prints `seams=present|absent`; the release gate requires `seams=absent` and refuses a program that does not say (positive control:
+  `conformance/test/per-machine-installer-gate.test.mjs`); `prepare` builds the three programs with the feature. Run 9892 (head a82f649dd): 6 tests passed, the 6th being test 6 through the seam. That test passed
+  with or without the seam (both refuse), so the next head adds the positive control: a direct child of the seeded root is stopped only by the owner rule, the same folder without the seam is "not directly
+  inside Program Files". Found while building S1: tests 8 and 24 go through `checked(dir)` and need S2 (class C), so class B is test 6 alone. Not proved: G1 to G7 (the owner stop shows only that the user is not a trusted owner,
+  not that a real wrong owner is refused).
