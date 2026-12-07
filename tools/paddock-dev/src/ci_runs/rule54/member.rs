@@ -157,3 +157,19 @@ pub fn required_for(
     let plan = plan(&base, own_tip).map_err(|e| format!("the planner could not say what the member reaches ({e})"))?;
     Ok(required_apps(&plan, release, active))
 }
+
+/// The apps of `required` a `ci.yml` trial can show a leg of: the ones whose contract declares no CI workflow of its own. Debrief runs in
+/// `debrief.yml`, so no `app debrief (...)` job exists in `ci.yml` and requiring one would make the trial never measurable (run 9891).
+pub fn ci_leg_apps(root: &Path, head: &str, required: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+    let git = Git::new(root);
+    let full = git
+        .text(&["rev-parse", "--verify", &format!("{head}^{{commit}}")])
+        .map(|t| t.trim().to_string())
+        .map_err(|e| format!("the member's head could not be read ({e})"))?;
+    let release = release_workflows(&AtRev { git: &git, rev: full })?;
+    Ok(required
+        .iter()
+        .filter(|a| !release.get(*a).is_some_and(|t| t.own_workflow))
+        .cloned()
+        .collect())
+}

@@ -729,3 +729,9 @@ stand-in** (user decision 309, 2026-12-07). The test builds the output with the 
 check, the planner, the conformance check), and a positive control shows the judge still refuses the near misses. It extends
 NEW-pixel-promise-from-pixels from charts to the tools. *Why:* the activated trial of decision 306 passed its unit test against an `ok`
 closure and was refused by the real merge check on first use ([lessons.md](lessons.md)). Status: in force.
+
+NEW-tests-read-own-fixtures. **A unit test reads only its own fixture, never a live config or register file of the repository** (user decision
+316, 2026-12-07): not `docs/*.toml`, `conformance/*.json`, `apps/*/paddock.ci.json` or the like. The fixture is a const or a file under the
+test's own folder, so the test passes or fails with the code it tests. A test whose purpose is to check the live tree says `live` in its name.
+C192 (report-only) flags a test opening such a file by its real path. *Why:* the activated trial of run 9891 switched apps on in
+`docs/ci-active-apps.toml` and four tests that read it failed ([lessons.md](lessons.md)). Status: in force.

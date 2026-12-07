@@ -231,6 +231,9 @@ pub struct Target {
     pub takes_bundles: bool,
     /// What a pass of it must show (the app's `releaseProof`).
     pub proof: Proof,
+    /// Whether the app's contract declares its own CI `workflow` (Debrief's `debrief.yml`): it has no app legs in `ci.yml`, so a
+    /// `ci.yml` trial with it switched on can never show a leg of it.
+    pub own_workflow: bool,
 }
 
 impl Target {
@@ -297,6 +300,7 @@ pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, S
             .as_str()
             .filter(|w| !w.is_empty() && w.ends_with(".yml") && !w.contains('/'))
             .map(str::to_string);
+        let declared_own = declared.is_some();
         let own = format!("{app}-release.yml");
         let workflow = match declared {
             Some(w) => w,
@@ -313,6 +317,7 @@ pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, S
                 takes_gates: t.takes_input("gates"),
                 takes_bundles: t.takes_input("bundles"),
                 proof: Proof::parse(&contract, &app)?,
+                own_workflow: declared_own,
                 app,
                 workflow,
             },
