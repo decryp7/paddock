@@ -1158,13 +1158,13 @@ mod tests {
         let reg = format!(
             "{REG_HEAD}\n[[not_gated]]\nid = \"C06\"\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = 2026-12-08\napproved = \"coordinator\"\n"
         );
-        let near = |o: &Outcome| o.warnings.iter().filter(|w| w.message.contains("[[not_gated]] C06")).count();
+        let near = |o: &Outcome| o.warnings.iter().filter(|w| w.sunset).count();
         let o = run_sunset(&reg, Some(&reg), "2026-11-30", None);
         assert_eq!(near(&o), 0, "eight days ahead: {:?}", o.warnings);
         for day in ["2026-12-01", "2026-12-07", "2026-12-08"] {
             let o = run_sunset(&reg, Some(&reg), day, None);
             assert_eq!(near(&o), 1, "{day}: {:?}", o.warnings);
-            let w = o.warnings.iter().find(|w| w.message.contains("[[not_gated]] C06")).unwrap();
+            let w = o.warnings.iter().find(|w| w.sunset).unwrap();
             assert!(w.message.contains("2026-12-08") && w.fix.contains("Gates-date:"), "{w:?}");
             assert!(w.warning().starts_with("::warning file=docs/gates.toml::C100 register "), "{w:?}");
             assert!(!messages(&o).iter().any(|m| m.contains("has passed")), "{day}: {:?}", messages(&o));
