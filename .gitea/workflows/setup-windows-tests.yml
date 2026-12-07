@@ -79,6 +79,8 @@ jobs:
 
       # What account and integrity level the runner gives this job (the tests need an administrator): printed first, so a refusal has its evidence.
       - name: Who runs this job
+        env:
+          MSYS_NO_PATHCONV: "1"
         run: |
           whoami
           "${SYSTEMROOT}/System32/whoami.exe" /groups | grep -i -E 'mandatory label|S-1-5-32-544' || echo "no Administrators or integrity-level line in the token"

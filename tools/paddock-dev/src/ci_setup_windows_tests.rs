@@ -448,11 +448,33 @@ impl Real {
 impl Machine for Real {
     fn elevated(&self) -> bool {
         // The Windows program by its full path: Git for Windows puts its own GNU `whoami` first on the job's PATH, which rejects `/groups`.
-        self.tool(&system32_program(&self.env, "whoami.exe"))
+        let ran = self
+            .tool(&system32_program(&self.env, "whoami.exe"))
             .args(["/groups"])
             .timeout(Duration::from_secs(60))
-            .run(&self.env, &mut std::io::sink())
-            .is_ok_and(|r| r.success && elevated_from_whoami(&r.stdout))
+            .run(&self.env, &mut std::io::sink());
+        match ran {
+            Ok(r) if r.success && elevated_from_whoami(&r.stdout) => true,
+            Ok(r) => {
+                // The evidence of a refusal (ER-27): how it ended and the lines that decide it.
+                let lines: Vec<&str> = r
+                    .stdout
+                    .lines()
+                    .filter(|l| l.contains("Mandatory") || l.contains("S-1-5-32-544"))
+                    .collect();
+                eprintln!(
+                    "setup-windows-tests: whoami /groups {}: {} | stderr: {}",
+                    r.how,
+                    lines.join(" | "),
+                    r.stderr.trim()
+                );
+                false
+            }
+            Err(e) => {
+                eprintln!("setup-windows-tests: whoami /groups could not run: {e}");
+                false
+            }
+        }
     }
 
     fn program_files(&self) -> PathBuf {
