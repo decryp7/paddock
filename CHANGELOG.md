@@ -27,8 +27,8 @@ Conventional Commits; one semver tag for the whole repo.
   `stackMinSegmentPx` drawn without its gap border, an own edge kept (rule NEW-stack-top-true, true heights, as ECharts draws them). No setTimeout
   after `finished`, no zrender internals; edges stay soft at a device pixel ratio of 2. `crispStacks` (user decision 279, partly
   reversing 278): after each draw every horizontal edge of a stack lands on a whole device pixel, so a 1 px gap is one row and two
-  edged segments keep 1 px apart; a gapped top's fill starts at its value and an edged segment in a mixed stack is drawn 1 px in on each
-  side. `layOutAndCrisp`: the one lay-out pass for the screen and an export. `snapStackBars`, `stackSegmentRects`,
+  edged segments keep 1 px apart; a gapped top's fill starts at its value, and in a gapped stack a segment without the surface border
+  (edged, or short) is drawn 1 px in on each side. `layOutAndCrisp`: the one lay-out pass for the screen and an export. `snapStackBars`, `stackSegmentRects`,
   `stackGapPatch` and `settleStackDrawing` are removed (no shims before v1).
 - `stackGapFits` counts the gap on both sides of the fill (`(w − 2 · STACK_GAP_PX) · dpr ≥ 3`); it was off by one.
 - The family ECharts theme no longer hides the dataZoom slider (`dataZoom: { show: false }` hid Pitwall's and Pitcrew's zoom sliders).

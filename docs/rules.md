@@ -748,8 +748,9 @@ Status: in force.
 
 NEW-pixel-promise-from-pixels. **Each drawn-chart promise is checked from the drawn pixels, and the check names which pixels it reads;
 any "A matches B" test builds both sides through the real component** (user decision 294, 2026-12-07, in chat; extends rule
-NEW-check-tests-promises). A stack's top is the first row that is not the ground in its top segment's inner columns, within a device
-pixel of the value (not the layout or the element's shape); a stack's sides are the drawn columns of each segment at its middle row;
+NEW-check-tests-promises). A stack's top is read in its top segment's inner columns, upward from inside its fill to the last drawn row,
+and is within a device pixel of the value (not the layout or the element's shape); a stack's sides are each segment's side positions at
+its middle row, to a fraction of a pixel from the outer column's coverage;
 an export is compared with a chart drawn through the real `PdChart`. The 20% column allowance of decision 280 applies to top edges
 only; fills are judged on every column but the approved rounded-corner and marker-line columns (user decision 295). *Why:* a top read
 from the shape passed while the fill started 2 device pixels below the value (gallery Tue at ratio 2), and an export test compared two

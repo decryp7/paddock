@@ -136,9 +136,10 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
   });
   for (const segs of stacks.values()) {
     segs.sort((a, b) => b.bottom - a.bottom); // bottom first
-    // A stack of both kinds: a gapped segment shows its fill 1 px in from its sides (its border is the surface colour), an edged one
-    // its edge at its sides; the edged one is drawn 1 px in on each side, so the stack's sides are straight (no cap wider than the bar).
-    const mixed = segs.some((g) => g.edged) && segs.some((g) => g.gapped);
+    // A segment with the surface border shows its fill 1 px in from its sides; one without it (edged, or short with its border
+    // dropped) shows its colour at its sides. In a stack of both, the ones without are drawn 1 px in on each side, so the stack's sides
+    // are straight (no cap wider than the bar: Pitcrew's Failed, Pitwall's short Prompt).
+    const mixed = segs.some((g) => g.gapped) && segs.some((g) => !g.gapped);
     segs.forEach((g, i) => {
       // A boundary shared by two segments rounds the same for both, so they stay flush; where two segments that each draw their own
       // edge meet, the upper one starts 1 px higher, so its edge and the lower one's never touch (the gap a surface border gives).
@@ -150,7 +151,7 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
       // The top of a gapped stack: its surface-coloured border goes above the value, so the fill starts at the value (it started a
       // border's width below it: 2 device pixels at a ratio of 2, the drawn check's gallery Tue).
       const lift = g.gapped && i === segs.length - 1 ? 2 * inset : 0;
-      const side = mixed && g.edged ? STACK_GAP_PX : 0;
+      const side = mixed && !g.gapped ? STACK_GAP_PX : 0;
       const next = { y: t - lift + inset, height: Math.max(0, b - t + lift - 2 * inset), x: g.left + inset + side, width: Math.max(0, g.width - 2 * inset - 2 * side) };
       const sh = g.el.shape!;
       const [nowTop, nowH] = sh.height < 0 ? [sh.y + sh.height, -sh.height] : [sh.y, sh.height];
