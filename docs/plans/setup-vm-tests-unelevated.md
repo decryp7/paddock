@@ -160,3 +160,7 @@ change whose cost buys 21 tests that still leave G1 to G7 open.
   ACL names compared in the wrong case order (test), the 8.3 test assumed `C:\PROGRA~1` (test), the guard's log says `role=installer+desktop` when one account is both (test; G8), `hold-installing` was spawned without the seam
   variables (test), `clean-run` listed the value in both registry views of the mapped HKLM and failed deleting it twice (the 32-bit view of a mapped HKLM is now empty: G6), and `stop-all` needs SeDebugPrivilege which an
   unelevated token lacks (G5: that test records not measured and returns).
+  **Stage 3 result: head 845a7158c, run 9899 (green): 26 tests run, 26 passed, on the unelevated Windows runner.** Run 9898 (head 5e87d580c) had 25 passed and one ACL-name case order left. What the 26 mean:
+  23 prove their property through the seams (each process proves the seam first, by the ambient control); `stop_all_ends_a_listed_program...` returns at its G5 check (no SeDebugPrivilege) and proves nothing: it is
+  counted as run, never as covered; `apply_update_refuses_a_hard_link_a_symlink...` proves the hard-link, junction, mid-path and size refusals but not the file symlink (G4, recorded); `guard_blocks_on_the_installer...` proves the
+  block but not the other-account claim (G8, recorded). G1, G2, G3, G6 (the real two-view split) and G7 are not proved by any test. Next: the independent security review of S1 and S2 (two rounds, ER-8); nothing from stage 2 on lands before it.
