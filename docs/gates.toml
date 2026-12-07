@@ -1099,14 +1099,6 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[report_only]]
-id = "C169"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in C169-write-atomic.mjs, then flip the mode to gate. It flags a rename whose source is a temporary file (tmp, temp) in Rust production code outside paddock-env: write the bytes with paddock_env::write_atomic (user decision 2026-11-25). First count 2026-11-25 on fix/write-atomic-everywhere: about 60 sites before the change, 0 after (the sites left carry a waiver: the tools/throttle lock protocol, which claims a name by rename; Dyno's privileged helper, whose startup checks the fixed pending config.json.new name (ER-38); and two streaming writers)."
-owner = "ER-21 class: writers that share one temporary name lose data (Spotter avatar write_atomic, the pre-push reuse store; fix/write-atomic-everywhere)"
-since = 2026-11-24
-review_by = 2026-12-08
-approved = "user"
-
-[[report_only]]
 id = "C172"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in C172-no-local-vm.mjs, then flip the mode to gate. It flags a docker, podman, nerdctl, orb, orbctl, vmrun or linux-container.sh call in local gate code (tools/paddock-dev/src/pre_push, tools/githooks, lefthook.yml); CI-only scripts are out of scope. Positive control: the detector must flag its own sample, else check broken"
 owner = "rule 101: local gates never start a VM or a container on the Mac (user 2026-11-26; feat/no-local-linux-container)"
@@ -1205,14 +1197,6 @@ review_by = 2026-12-10
 approved = "user"
 
 [[report_only]]
-id = "C176"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c176.rs, then flip the mode to Gate. In test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item), a path joined onto the shared temp folder (temp_dir().join, a name bound to temp_dir() and joined, .path().join(\"..\").join, .path().parent().unwrap().join) instead of a folder the test owns (tempfile::tempdir, paddock_testkit::private_tempdir, Repo::owned_file) is a name every test and run shares (rule 97, ER-51). First count 2026-11-27 on fix/member-trial-temp-origin: 34 sites in 30 files, plus one more train v added (merge_check.rs, found by the check); all converted to test-owned folders the same day. Real tree after conversion: 0 warnings, 2 waived with a reason (apps/dyno/crates/dyno-agent/tests/issues.rs: a traversal path built to be refused; crates/paddock-plugin-api/src/tools.rs: an absolute path only validated, never created). No baseline file (ER-46): the report is the starting list, a baseline needs the user's approval. Lexical by design: a path that reaches the temp folder through a helper is not seen. Positive control in the check and tests/it/check_c176.rs: a fixture's shared join goes red, the owned form stays green"
-owner = "ER-21 class: member_trial::pushed put its bare origin at <temp parent>/origin-<pid>.git (fetch first under overlapping runs), msg-final.txt and chain-final.txt were fixed names in the same parent"
-since = 2026-11-27
-review_by = 2026-12-11
-approved = "user"
-
-[[report_only]]
 id = "C177"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c177.rs, then flip the mode to Gate. A test that include_str!s or reads, under the repository root, a register or record a tool writes (c177::TOOL_WRITTEN, declared once from the writers' own constants: test-cache.toml, ci-dispatch-guards.toml, ci-scope-first-runs.toml, escape-register.toml, lessons.md, conformance/reserved, conformance/baselines) asserts what the tool last wrote and breaks when it appends; a fixture copy or a shape test through the accessor is the fix. First count 2026-11-27 on origin/main 8599b8638: 1 site (test_cache/tests.rs include_str! of docs/test-cache.toml); 0 after this branch's fix. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c177.rs: an include_str! and a live read go red, a read of a copy under a temporary folder and the accessor stay green"
 owner = "ER-21 class: tests assert the live content of a tool-written register (a_run_is_added_to_the_green_runs_once_and_the_file_still_parses broke when shadow-run --write added run 9180; commit 0e33f28f0 worked around it)"
@@ -1224,14 +1208,6 @@ approved = "user"
 id = "C179"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c179.rs, then flip the mode to Gate. A member crate of a Cargo workspace whose Rust sources hold a read the reads extractor cannot resolve (a manifest folder in a variable, .ancestors(), current_dir, git ls-files, a join with a non-literal: repo_model::code::blind_of, the model's own definition) and that has no [package.metadata.paddock] test-reads makes the test cache refuse it and every crate that depends on it (ADR 0116 section 2, user decision 122); a declared glob that matches no tracked file is a finding too. First count 2026-11-27 on feat/test-cache-declared-reads: 49 crates with 221 blind sites and no declaration; 47 declared the same day, left: tools/paddock-dev (143 sites: it reads the whole tree) and tools/throttle (2: the cargo config folders above a working folder). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c179.rs: a blind crate and a stale glob go red, a declared crate, an empty declaration, a crate with no blind site and a non-member stay green"
 owner = "ER-21 class: one blind crate (paddock-testkit, a dev-dependency of nearly every crate) kept 121 of 137 test crates Never; ADR 0116 amendment 2026-11-27"
-since = 2026-11-27
-review_by = 2026-12-11
-approved = "user"
-
-[[report_only]]
-id = "C180"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c180.rs, then flip the mode to Gate. A pipeline stage after the first that is grep -q, --quiet, --silent, grep -m N or head, in a bash `run:` step (shell absent or bash; read through paddock-ci-config's YAML reader) or in a .sh file after its `set -o pipefail`, exits early and gives the writer SIGPIPE, so pipefail fails the pipeline although the text matched (user decision 130a: the shell demo's macOS verify, run 9247's throttle graph probe, 3+ times). The shell is parsed with tree-sitter-bash, never matched as text. The fix is a here-string or a captured output. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c180.rs: a bash step, a composite step and a pipefail script go red; a here-string, a first-stage grep, a non-bash shell, a script without pipefail and a comment or here-document stay green"
-owner = "ER-21 class: producer | grep -q under pipefail (run 9247 check broken in ci.yml's heavy tool GTK probe; the shell demo's macOS verify; Debrief's and Pitwall's verify scripts)"
 since = 2026-11-27
 review_by = 2026-12-11
 approved = "user"
@@ -1259,14 +1235,6 @@ owner = "ER-21 class: path-keyed registers kept old paths after files moved (pad
 since = 2026-11-28
 review_by = 2026-12-12
 approved = "coordinator"
-
-[[report_only]]
-id = "C184"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c184.rs, then flip the mode to Gate. A composite action (.gitea/actions/**/action.yml) that names an expression context the runner does not give an action (vars, secrets, needs; or any expression in a field that allows none, such as a description) is refused when gitea runner 6.1 or later loads it (actionslib 1.7 validates every action.yml against GitHub's action schema). Positive control in the check: the incident's text, `default: ${{ vars.X }}` in an input, must be flagged, else check broken"
-owner = "ER-21 class: a composite action reads a workflow-only context (setup-rust's vars defaults, dev-tool.yml run 9416 on main, 2026-11-28; build-folder's description held ${{ env.* }}, found by this check before a runner refused it)"
-since = 2026-11-28
-review_by = 2026-12-12
-approved = "user"
 
 [[report_only]]
 id = "C186"

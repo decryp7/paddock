@@ -19,8 +19,9 @@
 //! The reading is lexical by design (a path that reaches the temp folder through a helper or a field is not seen, and a
 //! `.path().parent()` of a file path is a false positive): a report-only check whose count is the starting list.
 //!
-//! **Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree**, recorded here and in docs/gates.toml
-//! (`[[report_only]]` C176, review by 2026-12-11). Lists only shrink (ER-46): no baseline file. Rust host only: born in Rust.
+//! **Errors, blocking (mode gate; ER-41) since 2026-12-07 (user decision 299). First green run on the real tree: `./dev check run --only C176` on
+//! feat/gates-review-gate-four, 2026-12-07, 0 findings, 3 sites waived with a reason (before: 1 warning at crates/paddock-throttle/tests/it/slots.rs:565, now waived: an in-memory root, never created on disk); the CI run id of its first conformance job is recorded here after the landing.**
+//! Lists only shrink (ER-46): no baseline file. Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::inline_waiver::{CommentView, Kind};
@@ -152,7 +153,7 @@ impl Check for C176 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -214,7 +215,7 @@ impl Check for C176 {
             let sites = scan(&text, test_file(f));
             let view = (!sites.is_empty()).then(|| CommentView::of(&text, Kind::Rust));
             for s in sites {
-                let site = Finding::warn(
+                let site = Finding::error(
                     "C176",
                     RULE,
                     f,
@@ -227,7 +228,7 @@ impl Check for C176 {
                 );
                 let Some(view) = &view else { continue };
                 findings.push(view.waiver(s.line, "shared-temp-parent").apply(site, || {
-                    Finding::warn(
+                    Finding::error(
                         "C176",
                         RULE,
                         f,

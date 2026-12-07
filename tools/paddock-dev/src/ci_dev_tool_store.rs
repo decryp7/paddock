@@ -227,6 +227,7 @@ pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Lim
         // A reader that opened a file of the old entry keeps reading it: the folder is renamed away, deleted after the new one is in.
         fs::rename(&entry, &gone).map_err(|e| format!("cannot move the old entry {} away: {e}", entry.display()))?;
     }
+    // conformance: write-atomic — a copied tool folder, not bytes: `write_atomic` writes one file, and this rename publishes a whole entry under the store's writer lock with a name of its own (hash and pid)
     fs::rename(&tmp, &entry).map_err(|e| {
         rm(store, &tmp);
         format!("cannot put the entry {} in place: {e}", entry.display())

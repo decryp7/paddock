@@ -562,6 +562,7 @@ impl Sim {
                 m.clone(),
                 Some(m),
                 None,
+                // conformance: shared-temp-parent — an in-memory root for the simulated store: the folder is never created on disk
                 std::env::temp_dir().join("model-lock-folder"),
             )
         };

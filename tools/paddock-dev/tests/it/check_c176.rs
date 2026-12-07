@@ -32,9 +32,9 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 const SHARED: &str = "fn f() {\n    let bare = std::env::temp_dir().join(format!(\"origin-{}.git\", std::process::id()));\n}\n";
 const OWNED: &str = "fn f() {\n    let d = tempfile::tempdir().unwrap();\n    let bare = d.path().join(\"origin.git\");\n}\n";
 
-/// Positive control for the fixture: the old origin fixture is a warning at its line, never an error (report-only, ER-41).
+/// Positive control for the fixture: the old origin fixture is an error at its line (blocking since 2026-12-07, ER-41).
 #[test]
-fn c176_reports_a_join_onto_the_shared_temp_folder_as_a_warning() {
+fn c176_reports_a_join_onto_the_shared_temp_folder_as_an_error() {
     let tree = tree_of(&[
         ("tools/paddock-dev/tests/it/origin.rs", SHARED),
         (
@@ -51,7 +51,7 @@ fn c176_reports_a_join_onto_the_shared_temp_folder_as_a_warning() {
         r.findings
     );
     assert!(r.findings[0].message.contains("shared temp folder"), "{:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 2));
+    assert_eq!((r.errors(), r.warnings()), (2, 0));
 }
 
 /// The same path under a folder the test owns stays green, and so does production code that joins onto the temp folder.
@@ -68,14 +68,14 @@ fn c176_passes_an_owned_folder_and_production_code() {
     assert!(r.findings.is_empty(), "{:?}", r.findings);
 }
 
-/// A site waived in place with its reason is listed as waived and is no warning; a waiver without a reason stays a warning.
+/// A site waived in place with its reason is listed as waived and is no finding; a waiver without a reason is an error.
 #[test]
 fn c176_a_waiver_with_a_reason_lists_the_site_and_one_without_does_not() {
     let waived = "fn f(r: &Repo) {\n    // conformance: shared-temp-parent — a traversal path built to be refused, never written\n    let m = r.path().join(\"..\").join(\"x\");\n}\n";
     let bare = "fn f(r: &Repo) {\n    // conformance: shared-temp-parent\n    let m = r.path().join(\"..\").join(\"x\");\n}\n";
     let tree = tree_of(&[("crates/a/tests/it/waived.rs", waived), ("crates/b/tests/it/bare.rs", bare)]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
-    assert_eq!((r.errors(), r.warnings()), (0, 1), "{:?}", r.findings);
+    assert_eq!((r.errors(), r.warnings()), (1, 0), "{:?}", r.findings);
     assert_eq!(r.waived.len(), 1, "{:?}", r.waived);
     assert!(r.findings.iter().any(|f| f.message.contains("gives no reason")), "{:?}", r.findings);
 }

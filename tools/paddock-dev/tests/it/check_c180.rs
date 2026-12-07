@@ -33,9 +33,9 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 const WORKFLOW: &str = "jobs:\n  quick:\n    runs-on: x\n    steps:\n      - name: probe\n        run: |\n          tree=$(cargo tree)\n          echo \"$tree\" | grep -q '^paddock-proc ' || exit 1\n";
 const SCRIPT: &str = "#!/usr/bin/env bash\nset -euo pipefail\nfoo | grep -q a\nfirst=$(foo | head -n1)\n";
 
-/// A workflow step and a script with the bad shape are warnings at their line, never errors (report-only, ER-41), and name the safe form.
+/// A workflow step and a script with the bad shape are errors at their line (blocking since 2026-12-07, ER-41), and name the safe form.
 #[test]
-fn c180_reports_a_workflow_step_and_a_script_as_warnings() {
+fn c180_reports_a_workflow_step_and_a_script_as_errors() {
     let tree = tree_of(&[(".gitea/workflows/w.yml", WORKFLOW), ("scripts/x.sh", SCRIPT)]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
@@ -46,7 +46,7 @@ fn c180_reports_a_workflow_step_and_a_script_as_warnings() {
         r.findings
     );
     assert!(r.findings[0].fix.contains("<<<"), "the safe form is named: {:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 3));
+    assert_eq!((r.errors(), r.warnings()), (3, 0));
 }
 
 /// The safe forms, a shell without pipefail and a Windows shell stay green.

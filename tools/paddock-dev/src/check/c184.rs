@@ -21,8 +21,9 @@
 //! `${{ }}` parts (and a step's `if:` written without one) are tokenised here: string literals are dropped, a name followed by `(` is a
 //! function, a name after `.` is a property, `true`, `false` and `null` are literals. Only named values are judged, not functions.
 //!
-//! Report-only (warnings; ER-41) until its first green run on the real tree, recorded here and in docs/gates.toml (`[[report_only]]`
-//! C184). No baseline file (ER-46): the report is the list. Rust host only: born in Rust (C173).
+//! Errors, blocking (mode gate; ER-41) since 2026-12-07 (user decision 299). First green run on the real tree: `./dev check run --only C184` on
+//! feat/gates-review-gate-four, 2026-12-07, 0 findings (before: 0); the CI run id of its first conformance job is recorded here after the landing.
+//! No baseline file (ER-46): the report is the list. Rust host only: born in Rust (C173).
 
 use super::finding::Finding;
 use super::record::Precondition;
@@ -236,7 +237,7 @@ impl Check for C184 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -294,7 +295,7 @@ impl Check for C184 {
             files += 1;
             probes += src.matches("${{").count();
             for p in problems(&doc) {
-                findings.push(Finding::warn("C184", RULE, f, p.line, message(&p), FIX));
+                findings.push(Finding::error("C184", RULE, f, p.line, message(&p), FIX));
             }
         }
         CheckOutput {

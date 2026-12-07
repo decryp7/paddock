@@ -167,13 +167,12 @@ impl FsLocks {
         let Some(path) = self.last_file(key) else {
             return Ok(());
         };
-        let dir = self.dir.join("last");
-        std::fs::create_dir_all(&dir).map_err(io(&dir))?;
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-        std::fs::write(&tmp, format!("{id}\n")).map_err(io(&tmp))?;
-        std::fs::rename(&tmp, &path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            io(&path)(e)
+        // `write_atomic` creates the `last` folder and names its temporary file per write, so two recorders never share one.
+        paddock_env::write_atomic(&path, format!("{id}\n").as_bytes(), false).map_err(|e| {
+            SlotError::Io {
+                path: path.clone(),
+                source: std::io::Error::other(e.to_string()),
+            }
         })
     }
 

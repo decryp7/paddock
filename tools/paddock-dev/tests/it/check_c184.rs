@@ -33,9 +33,9 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 const INCIDENTS: &str = "name: x\ninputs:\n  endpoint:\n    description: \"the folder ${{ env.PADDOCK_WORKSPACE || github.workspace }}\"\n    default: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo\n";
 const GOOD: &str = "name: ok\ninputs:\n  b:\n    default: ${{ github.event.inputs.x || 's3' }}\nruns:\n  using: composite\n  steps:\n    - if: runner.os == 'Windows'\n      shell: bash\n      working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}\n      run: echo ${{ inputs.b }}\n";
 
-/// Both incidents are warnings at their lines, never errors (report-only, ER-41), and the fix says how to pass the value in.
+/// Both incidents are errors at their lines (blocking since 2026-12-07, ER-41), and the fix says how to pass the value in.
 #[test]
-fn c184_reports_both_incidents_as_warnings() {
+fn c184_reports_both_incidents_as_errors() {
     let tree = tree_of(&[(".gitea/actions/a/action.yml", INCIDENTS)]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
@@ -47,7 +47,7 @@ fn c184_reports_both_incidents_as_warnings() {
     );
     assert!(r.findings[1].message.contains("`vars`"), "{:?}", r.findings);
     assert!(r.findings[0].fix.contains("with:"), "{:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 2));
+    assert_eq!((r.errors(), r.warnings()), (2, 0));
 }
 
 /// The contexts an action gets stay green, `env` in a step field included; a workflow may read `vars`.

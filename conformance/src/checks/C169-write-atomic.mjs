@@ -10,8 +10,10 @@
 // segment written in pieces), directory moves and rotations name their source `part`, `staging`, `aside` and so on and are not
 // flagged; a site that is fine anyway (a rename used as a lock claim) carries `// conformance: write-atomic — <why>` on its line or
 // the line above.
-// ER-41: report-only (warnings) until its first green run on the real tree, recorded in docs/gates.toml.
-import { warn } from '../finding.mjs';
+// ER-41: blocking since 2026-12-07 (user decision 299). First green run on the real tree: `paddock-conformance --only C169` on
+// feat/gates-review-gate-four, 2026-12-07, 0 findings after the four hand-written sites went through paddock_env::write_atomic or a waiver
+// (before: 4 warnings); the CI run id of its first conformance job is recorded here after the landing.
+import { error } from '../finding.mjs';
 import { withoutTestItems } from '../util/rust-test-items.mjs';
 import { maskRust } from '../util/mask-rust.mjs';
 
@@ -40,7 +42,7 @@ export function writeAtomicSites(text, file) {
 export default {
   id: 'C169',
   scope: 'root',
-  mode: 'report-only',
+  mode: 'gate',
   title: 'A file is written whole through paddock_env::write_atomic, never a hand-written temporary file and rename',
   rule: 55,
   run(ctx) {
@@ -50,7 +52,7 @@ export default {
       const text = ctx.read(f);
       if (!text || !text.includes('rename')) continue;
       for (const s of writeAtomicSites(text, f)) {
-        out.push(warn('C169', 55, f, s.line, 'renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)', FIX));
+        out.push(error('C169', 55, f, s.line, 'renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)', FIX));
       }
     }
     return out;
