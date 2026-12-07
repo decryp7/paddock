@@ -180,6 +180,15 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       [10.5, 7],
       [11.5, 5],
     ]);
+    // A short segment of a gapped series has its border dropped (no stroke): drawn 1 px in on each side too, never a full-width cap.
+    gapped = [true, true];
+    els[1]!.style.lineWidth = 0;
+    els[1]!.shape = { x: 10, y: 79.9, width: 8, height: -10.2 };
+    crispStacks(...chart(1));
+    expect(els.map((e) => [e.shape.x, e.shape.width])).toEqual([
+      [10.5, 7],
+      [11, 6],
+    ]);
   });
 
   it('crispStacks relies on ECharts\' BarView: shape = layout less min(border, width, height) / 2, moved by setShape (fails on an upgrade that changes it)', async () => {
