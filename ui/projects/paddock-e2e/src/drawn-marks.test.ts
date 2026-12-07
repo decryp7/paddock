@@ -400,6 +400,10 @@ for (const dpr of [1, 2]) {
     for (let y = 19 * dpr; y < 20 * dpr; y += 1)
       for (let x = 0; x < dash.px.width; x += 1) if (Math.floor(x / (2 * dpr)) % 3 !== 2) for (const k of [0, 1, 2]) dash.px.data[(y * dash.px.width + x) * 4 + k] = 140;
     assert.ok(!check(dash).problems.some((p) => /drawn top/.test(p)), check(dash).problems.join('\n')); // message-filter: this rule's own fixture
+    // A bar at the very top of a dark image (a sparkline at full height): no row above it, so its ground is read beside it, not white.
+    const full = chart([{ x: 5, y: 1, w: 10, h: 49, c: [107, 116, 130], stack: 's', series: 1 }], { dpr, ground: [27, 28, 33] });
+    Object.assign(full.layout.bars[0]!, { valueY: 1, valueHeight: 49 });
+    assert.ok(!check(full).problems.some((p) => /drawn top/.test(p)), check(full).problems.join('\n')); // message-filter: this rule's own fixture
     // A faint split line across the plot that the bar is drawn over (Debrief's console theme: eef1f6 on white, under a quiet fill)
     // is not a line row: the bar's own colour shows in its columns there.
     const split = chart([{ x: 5, y: 20, w: 10, h: 30, c: [224, 229, 242], stack: 's', series: 1 }], { dpr });
