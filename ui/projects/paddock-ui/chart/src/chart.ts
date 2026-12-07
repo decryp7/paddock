@@ -17,7 +17,7 @@ import {
 import { createEchartsTheme, readPaddockTokens, registerPaddockTheme, type PaddockChartTokens } from '@decryp7/paddock-ui';
 import { PdStatusGlyph } from '@decryp7/paddock-ui/icons';
 import { chartOption, chartSummary, donutNarrowHeight, optionHasData, type PdChartSpec } from './options';
-import { crispStacks, plotArea, stackLayoutPatch, type StackLayoutChart } from './stack';
+import { crispStacks, layOutAndCrisp, plotArea, type StackLayoutChart } from './stack';
 
 /** Whether an option has a stacked bar series (pd-chart lays those out with options after the draw, stackLayoutPatch). */
 function hasStackedBars(option: Record<string, unknown>): boolean {
@@ -373,8 +373,8 @@ export class PdChart {
   private layOut(instance: PdChartInstance): void {
     const laid = instance as Partial<StackLayoutChart> & PdChartInstance;
     if (typeof laid.getModel !== 'function') return;
-    const patch = stackLayoutPatch(laid as StackLayoutChart, window.devicePixelRatio || 1);
-    if (patch) instance.setOption(patch);
+    // The one lay-out pass the export shares (layOutAndCrisp: the option patch, then the vertical crisping).
+    layOutAndCrisp(laid as StackLayoutChart & PdChartInstance, window.devicePixelRatio || 1);
     const area = plotArea(laid as StackLayoutChart);
     if (area && area.width > 0 && Math.round(area.width) !== untracked(this.plot)) this.plot.set(Math.round(area.width));
   }

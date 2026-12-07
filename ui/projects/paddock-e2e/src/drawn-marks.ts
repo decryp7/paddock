@@ -271,6 +271,9 @@ function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; 
   };
 }
 
+/** The contrast from the ground at which a pixel is drawn (not the ground): a mark's first row, a stack's side column. */
+const NOT_GROUND = 1.15;
+
 /** The share of a top edge's columns allowed under the mark contrast: a marker or label crossing a few columns, never a pattern. */
 // Exemption approved by the user (user decision 280, 2026-12-06; rule NEW-check-tests-promises): a top edge passes with up to 20% of its columns under 3:1 (a marker or label crossing it).
 export const EDGE_PERCENTILE = 0.2;
@@ -386,9 +389,28 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       if (b.width * dpr < 1 || value * dpr < 1) slivers.push(`${layout.name}: ${label(b)} (${b.width.toFixed(1)} x ${value.toFixed(1)} px)`);
       else if (short(b)) slivers.push(`${layout.name}: ${label(b)} (${value.toFixed(1)} px, below the stack minimum: read from the tooltip)`);
     }
-    // The stack's drawn top is within a device pixel of its value (rule NEW-stack-top-true): no small value inflates the bar.
-    if (top.valueY !== undefined && Math.abs(top.y - top.valueY) * dpr > 1 + 1e-6)
-      problems.push(`${layout.name}: ${label(top)}: its drawn top is ${Math.abs(top.y - top.valueY).toFixed(1)} px from its value (at most 1 device pixel)`);
+    // The stack's drawn top is within a device pixel of its value (rule NEW-stack-top-true), read from the pixels (rule
+    // NEW-pixel-promise-from-pixels, decision 294): in each of the top segment's inner columns (less its rounded corners, decision 280,
+    // and marker-line columns, decision 280), the first row from 3 px above the value that is not the ground; their median is the top.
+    // A fill that starts a border below its value (gallery Tue, ratio 2) or a bar raised above it fails.
+    if (top.valueY !== undefined && top.width * dpr >= 1) {
+      const vy = top.valueY * dpr;
+      const corner = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
+      const rows: number[] = [];
+      for (let x = Math.ceil(g.x0 + corner); x <= Math.floor(g.x1 - corner); x += 1) {
+        if (overlaid(x)) continue;
+        for (let y = Math.floor(vy - 3 * dpr); y <= Math.ceil(vy + 3 * dpr); y += 1) {
+          const c = at(x, y);
+          if (c && drawnContrast(c, ground) >= NOT_GROUND) {
+            rows.push(y);
+            break;
+          }
+        }
+      }
+      const r = rows.length ? median(rows) : Number.NaN;
+      if (!Number.isFinite(r) || Math.abs(r - vy) > 1 + 1e-6)
+        problems.push(`${layout.name}: ${label(top)}: its drawn top is ${(Number.isFinite(r) ? Math.abs(r - vy) / dpr : 3).toFixed(1)} px from its value (at most 1 device pixel; first drawn row ${Number.isFinite(r) ? r : 'none'}, value at ${vy.toFixed(1)})`);
+    }
     // The top edge: per column the best of the rows from the outline band at the laid-out top down to the first whole row inside the
     // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
     // contrast: the check takes the column at the 20th percentile, so a hatch whose stripes reach the top (40% of the columns) fails,
@@ -419,6 +441,29 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       else if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
     }
     measured += segs.length;
+    // The stack's sides are straight: the drawn columns of every segment (at its middle row, inside its laid-out width) start and end
+    // on the same columns (decision 294 review: an edged cap 1 px wider than the gapped bar under it, 1 device pixel at a ratio of 1).
+    const spans = segs
+      .filter((b) => !short(b) && b.height * dpr >= 4)
+      .map((b) => {
+        const y = Math.floor((b.y + b.height / 2) * dpr);
+        let [l, r] = [Number.NaN, Number.NaN];
+        for (let x = Math.floor(b.x * dpr); x <= Math.ceil((b.x + b.width) * dpr) - 1; x += 1) {
+          if (overlaid(x)) continue;
+          const c = at(x, y);
+          if (c && drawnContrast(c, ground) >= NOT_GROUND) {
+            if (Number.isNaN(l)) l = x;
+            r = x;
+          }
+        }
+        return { b, l, r };
+      })
+      .filter((v) => Number.isFinite(v.l));
+    if (spans.length > 1) {
+      const [ls, rs] = [spans.map((v) => v.l), spans.map((v) => v.r)];
+      if (Math.max(...ls) !== Math.min(...ls) || Math.max(...rs) !== Math.min(...rs))
+        problems.push(`${layout.name}: ${label(top)}: its segments' sides differ (${spans.map((v) => `${v.b.seriesName || v.b.series} ${v.l}-${v.r}`).join(', ')}; the same columns)`);
+    }
     // Every bar at least MIN_BAR_PX wide as laid out (user decision 272): the time buckets are chosen so.
     const laidWidth = Math.max(...segs.map((s) => s.layoutWidth ?? s.width));
     if (laidWidth < MIN_BAR_PX - 1e-6) problems.push(`${layout.name}: ${label(top)}: it is ${laidWidth.toFixed(1)} px wide (at least ${MIN_BAR_PX})`);
@@ -441,7 +486,8 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
         }
         marks.push(best);
       }
-      const m = percentile(marks, EDGE_PERCENTILE);
+      // Every column (decision 295: the 20% allowance is for top edges only).
+      const m = Math.min(...marks);
       if (marks.length && m < minMark) problems.push(`${layout.name}: ${label(b)}: its fill is ${m.toFixed(2)}:1 against the gap ${hex(ground)} (needs ${minMark})`);
     }
     // The stack's width, as pd-chart's gap rule takes it.
@@ -660,6 +706,8 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeo
       const sig = hosts
         .map((h) => {
           const cv = h.querySelector('canvas');
+          // A chart not shown (a closed tab, the gallery's) has a canvas of no size: drawing it throws, and it has nothing to settle.
+          if (cv && (cv.width === 0 || cv.height === 0)) return 'hidden';
           if (cv && sctx) {
             sctx.clearRect(0, 0, 96, 48);
             sctx.drawImage(cv, 0, 0, 96, 48);
@@ -717,6 +765,12 @@ export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: D
     if ((await surface.count()) === 0) continue;
     const name = (await surface.getAttribute('aria-label')) ?? (await surface.getAttribute('data-drawn-layout')) ?? `chart ${i}`;
     if ((o.include && !o.include.test(name)) || o.exclude?.test(name)) continue;
+    // A surface with no size (a chart in a closed panel) draws nothing and never scrolls into view: named as left out, never waited on.
+    const box = await surface.boundingBox();
+    if (!box || box.width < 1 || box.height < 1) {
+      out.skipped.push(`${name} (not shown: no size)`);
+      continue;
+    }
     await surface.scrollIntoViewIfNeeded();
     const layout = await chartLayout(host);
     if (layout.barSeries === 0) {
