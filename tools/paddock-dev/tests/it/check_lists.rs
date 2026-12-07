@@ -159,10 +159,10 @@ fn check_flags_a_stale_list_and_regenerating_fixes_it() {
     );
     let readme = d.path().join(README);
     let text = std::fs::read_to_string(&readme).unwrap();
-    std::fs::write(&readme, text.replace("| C183 |", "| C18X |")).unwrap();
+    std::fs::write(&readme, text.replace("| C184 |", "| C18Y |")).unwrap();
     let contract = d.path().join(CONTRACT);
     let text = std::fs::read_to_string(&contract).unwrap();
-    std::fs::write(&contract, text.replace("\"C183\"", "\"C18X\"")).unwrap();
+    std::fs::write(&contract, text.replace("\"C184\"", "\"C18Y\"")).unwrap();
     let err = lists::command(root.clone(), true).expect_err("a stale list must fail --check");
     let said = err.text();
     assert!(
@@ -170,11 +170,11 @@ fn check_flags_a_stale_list_and_regenerating_fixes_it() {
         "{said}"
     );
     assert!(
-        std::fs::read_to_string(&readme).unwrap().contains("| C18X |"),
+        std::fs::read_to_string(&readme).unwrap().contains("| C18Y |"),
         "--check changes nothing"
     );
     lists::command_with(root.clone(), false, false).unwrap();
-    assert!(std::fs::read_to_string(&readme).unwrap().contains("| C183 |"));
+    assert!(std::fs::read_to_string(&readme).unwrap().contains("| C184 |"));
     assert!(lists::command(root, true).is_ok(), "after writing, the lists are current");
 }
 
@@ -184,7 +184,7 @@ fn check_flags_a_stale_list_and_regenerating_fixes_it() {
 fn writing_is_refused_in_ci_and_changes_nothing() {
     let d = copy_of_the_lists();
     let readme = d.path().join(README);
-    let text = std::fs::read_to_string(&readme).unwrap().replace("| C183 |", "| C18X |");
+    let text = std::fs::read_to_string(&readme).unwrap().replace("| C184 |", "| C18Y |");
     std::fs::write(&readme, &text).unwrap();
     let err = lists::command_with(Some(d.path().to_path_buf()), false, true).expect_err("CI must refuse a rewrite");
     assert!(err.text().contains("CI=true") && err.text().contains("--check"), "{}", err.text());

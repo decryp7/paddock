@@ -1,7 +1,7 @@
 // C06: every workflow step that hands TAURI_SIGNING_PRIVATE_KEY or TAURI_UPDATER_PUBKEY to a build strips whitespace first
 // (or calls a script / shared helper that does). Catches B09 (Pitwall's base64 "Invalid symbol 10").
 import { error } from '../finding.mjs';
-import { referencedScripts } from '../util/referenced-scripts.mjs';
+import { referencedScripts } from '../util/fs.mjs';
 
 export const KEYS = ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_UPDATER_PUBKEY'];
 
