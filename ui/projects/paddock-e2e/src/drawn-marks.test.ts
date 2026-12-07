@@ -364,6 +364,11 @@ for (const dpr of [1, 2]) {
     lined.layout.bars[0]!.valueHeight = 29;
     for (let x = 0; x < lined.px.width; x += 1) for (const c of [0, 1, 2]) lined.px.data[((18 * dpr) * lined.px.width + x) * 4 + c] = 90;
     assert.ok(!check(lined).problems.some((p) => /drawn top/.test(p)), check(lined).problems.join('\n')); // message-filter: this rule's own fixture
+    // A quiet fill close to the ground (Debrief's calm Information) has its top read from its own pixels: at its value, no finding.
+    const quiet = chart([{ x: 5, y: 20, w: 10, h: 30, c: [238, 241, 247], gap: true, stack: 's', series: 1 }], { dpr });
+    quiet.layout.bars[0]!.valueY = 21;
+    quiet.layout.bars[0]!.valueHeight = 29;
+    assert.ok(!check(quiet).problems.some((p) => /drawn top/.test(p)), check(quiet).problems.join('\n')); // message-filter: this rule's own fixture
     // A fill that starts 2 device pixels below its value (its surface border inside it, decision 294 review): red.
     const low = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 20 + 2 / dpr, w: 10, h: 10 - 2 / dpr, c: RED, stack: 's', series: 2 }], { dpr });
     low.layout.bars[1]!.valueY = 20;
