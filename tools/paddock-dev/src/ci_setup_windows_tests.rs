@@ -38,6 +38,8 @@ const INSTALLED_VERSION: &str = "0.1.0";
 const NEWER_VERSION: &str = "9.9.9";
 /// HKLM Run, where `clean-run` tests put values; HKCU Uninstall, where the `guard` test puts its key.
 const RUN_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run";
+/// The private keys the Windows tests make for the registry seam S1 (`HKCU\Software\PaddockSetupTest\...`).
+const HIVE_KEY: &str = r"HKCU\Software\PaddockSetupTest";
 const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PaddockSetupTest";
 /// The hang detector of one cargo build: one hour, not a speed limit and not measured (the job has no green run yet, ER-12).
 const BUILD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -194,6 +196,8 @@ pub trait Machine {
     fn delete_run_value(&self, name: &str) -> bool;
     /// Deletes the HKCU Uninstall key of the guard test when it exists; whether it is gone.
     fn delete_uninstall_key(&self) -> bool;
+    /// Deletes the HKCU keys of the registry seam (`HKCU\Software\PaddockSetupTest`, a killed test's hive) when they exist; whether they are gone.
+    fn delete_hive_key(&self) -> bool;
     /// `cargo <args>` in `crates` with extra environment; the output (stdout and stderr) of the build, or the cause.
     fn cargo(&self, args: &[&str], env: &BTreeMap<String, String>) -> Result<String, String>;
     /// Runs a built program with arguments.
@@ -256,7 +260,7 @@ pub fn sweep(machine: &dyn Machine) -> Swept {
             out.values_left.push(name);
         }
     }
-    out.key_gone = machine.delete_uninstall_key();
+    out.key_gone = machine.delete_uninstall_key() & machine.delete_hive_key();
     out
 }
 
@@ -449,6 +453,16 @@ impl Real {
     }
 }
 
+impl Real {
+    /// Deletes a registry key; `reg query` fails when it is absent, which is nothing to delete.
+    fn delete_key(&self, key: &str) -> bool {
+        match self.reg(&["query", key]) {
+            Some((false, _)) => true,
+            _ => self.reg(&["delete", key, "/f"]).is_some_and(|(ok, _)| ok),
+        }
+    }
+}
+
 impl Machine for Real {
     fn program_files(&self) -> PathBuf {
         PathBuf::from(self.env.get("ProgramFiles").cloned().unwrap_or_else(|| r"C:\Program Files".into()))
@@ -513,11 +527,11 @@ impl Machine for Real {
     }
 
     fn delete_uninstall_key(&self) -> bool {
-        // `reg query` fails when the key is absent: nothing to delete.
-        match self.reg(&["query", UNINSTALL_KEY]) {
-            Some((false, _)) => true,
-            _ => self.reg(&["delete", UNINSTALL_KEY, "/f"]).is_some_and(|(ok, _)| ok),
-        }
+        self.delete_key(UNINSTALL_KEY)
+    }
+
+    fn delete_hive_key(&self) -> bool {
+        self.delete_key(HIVE_KEY)
     }
 
     fn cargo(&self, args: &[&str], env: &BTreeMap<String, String>) -> Result<String, String> {
@@ -702,6 +716,10 @@ mod tests {
             *self.key.borrow_mut() = false;
             true
         }
+        fn delete_hive_key(&self) -> bool {
+            self.log("delete hive key");
+            true
+        }
         fn cargo(&self, args: &[&str], env: &BTreeMap<String, String>) -> Result<String, String> {
             self.log(format!(
                 "cargo {} [{}]",
@@ -796,6 +814,10 @@ mod tests {
         assert_eq!(m.folders.borrow().as_slice(), [PathBuf::from("PF/Other app")]);
         assert_eq!(m.values.borrow().as_slice(), ["SecurityHealth".to_string()]);
         assert!(!*m.key.borrow());
+        assert!(
+            m.calls.borrow().iter().any(|c| c == "delete hive key"),
+            "a killed test's seam hive is swept too"
+        );
         let calls = m.calls.borrow().clone();
         let stop = calls
             .iter()
@@ -925,6 +947,9 @@ mod tests {
             }
             fn delete_uninstall_key(&self) -> bool {
                 self.0.delete_uninstall_key()
+            }
+            fn delete_hive_key(&self) -> bool {
+                self.0.delete_hive_key()
             }
             fn cargo(&self, _: &[&str], _: &BTreeMap<String, String>) -> Result<String, String> {
                 Err("cargo build ended with exit 101: error[E0432]".into())

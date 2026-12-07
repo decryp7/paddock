@@ -32,6 +32,8 @@ pub mod principals;
 pub mod runvalues;
 pub mod samefolder;
 #[cfg(any(test, feature = "test-seams"))]
+pub mod seam_trust;
+#[cfg(any(test, feature = "test-seams"))]
 pub mod seams;
 pub mod selftest;
 pub mod staging;

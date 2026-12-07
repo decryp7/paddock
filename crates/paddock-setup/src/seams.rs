@@ -8,6 +8,9 @@
 
 /// The variable that names the key standing in for HKLM.
 pub const ENV: &str = "PADDOCK_SETUP_TEST_HKLM";
+/// Set to `1`, it makes the invoking user play Administrators (S2, `principals::Mapping::Account`): objects are made for that user, and what is read back shows it as
+/// Administrators.
+pub const ENV_ACCOUNT: &str = "PADDOCK_SETUP_TEST_ACCOUNT";
 /// Every key the seam accepts is below this one (a value outside it is refused, never mapped).
 pub const ROOT: &str = r"Software\PaddockSetupTest\";
 const MAX_LEN: usize = 200;

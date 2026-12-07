@@ -11,6 +11,27 @@ use windows_sys::Win32::System::Registry::{
 
 /// Maps HKLM to the key the variable names (made when it is absent), for this process only. Without the variable nothing changes.
 pub fn apply() -> Result<(), String> {
+    hklm()?;
+    account()
+}
+
+/// S2: with `PADDOCK_SETUP_TEST_ACCOUNT=1` the invoking user plays Administrators for this process (`crate::principals`).
+fn account() -> Result<(), String> {
+    if std::env::var(seams::ENV_ACCOUNT).as_deref() != Ok("1") {
+        return Ok(());
+    }
+    let sid =
+        super::handle::current_account().ok_or("the account of this process could not be read")?;
+    let mapping = crate::principals::Mapping::account(&sid)?;
+    if crate::principals::activate(mapping) {
+        Ok(())
+    } else {
+        Err("an account mapping was already active".into())
+    }
+}
+
+/// S1: the machine registry root.
+fn hklm() -> Result<(), String> {
     let value = std::env::var(seams::ENV).ok();
     let Some(path) = seams::machine_hive(value.as_deref())? else {
         return Ok(());
