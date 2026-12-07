@@ -99,7 +99,7 @@ export interface StackLayoutChart {
 export interface CrispElement {
   shape?: { x: number; y: number; width: number; height: number };
   style?: { lineWidth?: number; stroke?: unknown };
-  setShape?(shape: { y: number; height: number }): void;
+  setShape?(shape: { y: number; height: number; x?: number; width?: number }): void;
 }
 
 /**
@@ -115,7 +115,7 @@ export interface CrispElement {
 export function crispStacks(chart: StackLayoutChart, dpr: number): number {
   let moved = 0;
   const snap = (v: number) => Math.round(v * dpr) / dpr;
-  type Seg = { el: CrispElement; top: number; bottom: number; inset: number; edged: boolean };
+  type Seg = { el: CrispElement; top: number; bottom: number; left: number; width: number; inset: number; edged: boolean; gapped: boolean };
   const stacks = new Map<string, Seg[]>();
   chart.getModel()?.eachSeries((s) => {
     if (s.subType !== 'bar' || !s.get('stack')) return;
@@ -130,11 +130,15 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
       const stroke = el.style?.stroke && el.style.stroke !== 'none' ? (el.style.lineWidth ?? 0) : 0;
       const inset = Math.min(stroke, Math.abs(l.width ?? 0), Math.abs(l.height)) / 2;
       const key = `${String(s.get('stack'))}|${Math.round((l.x ?? 0) * 2)}`;
-      stacks.set(key, [...(stacks.get(key) ?? []), { el, top, bottom, inset, edged: !gapped && stroke > 0 }]);
+      const [left, width] = (l.width ?? 0) < 0 ? [(l.x ?? 0) + (l.width ?? 0), -(l.width ?? 0)] : [l.x ?? 0, l.width ?? 0];
+      stacks.set(key, [...(stacks.get(key) ?? []), { el, top, bottom, left, width, inset, edged: !gapped && stroke > 0, gapped: gapped && stroke > 0 }]);
     }
   });
   for (const segs of stacks.values()) {
     segs.sort((a, b) => b.bottom - a.bottom); // bottom first
+    // A stack of both kinds: a gapped segment shows its fill 1 px in from its sides (its border is the surface colour), an edged one
+    // its edge at its sides; the edged one is drawn 1 px in on each side, so the stack's sides are straight (no cap wider than the bar).
+    const mixed = segs.some((g) => g.edged) && segs.some((g) => g.gapped);
     segs.forEach((g, i) => {
       // A boundary shared by two segments rounds the same for both, so they stay flush; where two segments that each draw their own
       // edge meet, the upper one starts 1 px higher, so its edge and the lower one's never touch (the gap a surface border gives).
@@ -143,15 +147,32 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
       // Not from a segment of 1 px: it would vanish (it touches, and is read from the tooltip as a short segment, decision 276).
       const b = below && below.edged && g.edged && b0 - t >= 2 * STACK_GAP_PX ? b0 - STACK_GAP_PX : b0;
       const inset = Math.min(g.inset, (b - t) / 2);
-      const next = { y: t + inset, height: Math.max(0, b - t - 2 * inset) };
+      // The top of a gapped stack: its surface-coloured border goes above the value, so the fill starts at the value (it started a
+      // border's width below it: 2 device pixels at a ratio of 2, the drawn check's gallery Tue).
+      const lift = g.gapped && i === segs.length - 1 ? 2 * inset : 0;
+      const side = mixed && g.edged ? STACK_GAP_PX : 0;
+      const next = { y: t - lift + inset, height: Math.max(0, b - t + lift - 2 * inset), x: g.left + inset + side, width: Math.max(0, g.width - 2 * inset - 2 * side) };
       const sh = g.el.shape!;
       const [nowTop, nowH] = sh.height < 0 ? [sh.y + sh.height, -sh.height] : [sh.y, sh.height];
-      if (Math.abs(nowTop - next.y) < 1e-6 && Math.abs(nowH - next.height) < 1e-6) return;
+      const [nowX, nowW] = sh.width < 0 ? [sh.x + sh.width, -sh.width] : [sh.x, sh.width];
+      if ([nowTop - next.y, nowH - next.height, nowX - next.x, nowW - next.width].every((d) => Math.abs(d) < 1e-6)) return;
       g.el.setShape!(next);
       moved += 1;
     });
   }
   return moved;
+}
+
+/**
+ * pd-chart's whole lay-out pass on a chart ECharts has just laid out, shared by the screen (pd-chart) and an export (Debrief's PNG and
+ * SVG) so both draw the same (ER-22): the option patch ({@link stackLayoutPatch}, applied with `setOption`), then the vertical crisping
+ * ({@link crispStacks}). A chart with no model yet is left as it is.
+ */
+export function layOutAndCrisp(chart: StackLayoutChart & { setOption(option: unknown): void }, dpr: number): void {
+  if (!chart.getModel()) return;
+  const patch = stackLayoutPatch(chart, dpr);
+  if (patch) chart.setOption(patch);
+  crispStacks(chart, dpr);
 }
 
 /**
