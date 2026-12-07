@@ -131,3 +131,14 @@ listed, not hidden, and the plan does not call the 26 tests "gated" for them.
 
 Recommendation: B now (it is safe and removes 5 of the 26 from "never run"), and A only if the runner stays unelevated; it is a security-code
 change whose cost buys 21 tests that still leave G1 to G7 open.
+
+## 8. Stage log (what each stage proved)
+
+- **Decision 313 (2026-12-07): option A, staged; decision 314: rule NEW-tests-unelevated.** Stages: 1 class A; 2 S1 then class B; 3 S2 (a pure refactor first, then the seam) then class C;
+  4 independent security review (ER-8) before anything lands past S2.
+- **Stage 1, head 64fe6ca0f, run 9890 (green).** The command no longer asks for an administrator and every step prints `elevated properties not measured: G1 to G7`; the workflow runs the five
+  class-A tests by module path (`binary(vm) and (test(=windows::<name>) ...)`); the other 21 are registered as not run in `docs/gates.toml`
+  (same entry, same dates, shorter list). Proved on the unelevated Windows runner: `prepare` builds the three test programs, the fake installer and three signatures (about 80 s), five
+  tests pass (`5 tests run: 5 passed, 21 skipped`), `clean` ends with nothing left. Not proved: anything in G1 to G7, and the 21 tests (they have not run since 2026-11-24). Earlier runs 9881 to 9885
+  fixed: the sparse checkout lacked `docs/`, Git's `whoami` shadowed the Windows one, and the nextest filter must use the module path (`windows::`), run 9885 selected nothing.
+  One open point: the register entry's `review_by` is 2026-12-13; moving it needs a `Gates-date:` trailer (a commit by the integrator or coordinator).
