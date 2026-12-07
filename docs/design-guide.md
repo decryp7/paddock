@@ -279,8 +279,8 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   The drawing surface is its own pixel grid: the browser puts a canvas or an SVG on whole CSS pixels wherever it sits (measured on
   Pitcrew's activity card at a page offset of 658.5: drawn from 659, its 1 px gap one white row at ratio 1, two at ratio 2). Of two edged segments the upper one ends 1 px above
   their boundary. The top segment of a gapped stack draws its surface border above its value, so its fill starts at the value; in a
-  stack of both kinds an edged segment is drawn 1 px in on each side, so its edge lines up with the gapped segment's fill (no cap
-  wider than the bar). Screen and export run the same pass (`layOutAndCrisp`). **True heights** (rule
+  stack where some segment has the surface border, a segment without it (edged, or short with its border dropped) is drawn 1 px in on
+  each side, so it lines up with the gapped fills (no cap wider than the bar). Screen and export run the same pass (`layOutAndCrisp`). **True heights** (rule
   NEW-stack-top-true, user decision 276): ECharts draws every segment at its true height, so a stack's top is never more than 1 device
   pixel from its value; a segment below the minimum (3 device pixels of fill inside its border at its top and bottom) is drawn without
   that gap border (a series' own edge kept, no wider than half the segment), and read from the tooltip, as Grafana and Kibana draw small values. A series that draws its own edge

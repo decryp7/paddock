@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { contrast, deltaE2000, simulate } from '../../paddock-ui/shell/src/theme/color.ts';
 import { MIN_BAR_PX as UI_MIN_BAR_PX, stackGapFits, stackMinSegmentPx } from '../../paddock-ui/chart/src/stack.ts';
-import { drawnContrast, drawnDeltaE, gapFits, gapFitsTall, MIN_BAR_PX, greyAt, layoutProblems, parseColour, seenBy, type ChartLayout, type LaidBar, type Pixels } from './drawn-marks.ts';
+import { drawnContrast, drawnDeltaE, gapFits, gapFitsTall, MIN_BAR_PX, greyAt, layoutProblems, parseColour, seenBy, type ChartLayout, type LaidBar, type Pixels, onRamp } from './drawn-marks.ts';
 
 type Rgb = [number, number, number];
 const WHITE: Rgb = [255, 255, 255];
@@ -364,6 +364,19 @@ for (const dpr of [1, 2]) {
     lined.layout.bars[0]!.valueHeight = 29;
     for (let x = 0; x < lined.px.width; x += 1) for (const c of [0, 1, 2]) lined.px.data[((18 * dpr) * lined.px.width + x) * 4 + c] = 90;
     assert.ok(!check(lined).problems.some((p) => /drawn top/.test(p)), check(lined).problems.join('\n')); // message-filter: this rule's own fixture
+    // A grey line touching a plain bar's top (Dyno's 90 line, no ground between them): the walk stops at the bar's own colour.
+    const touching = chart([{ x: 5, y: 20, w: 10, h: 30, c: GOOD, stack: 's', series: 1 }], { dpr });
+    touching.layout.bars[0]!.valueY = 20;
+    touching.layout.bars[0]!.valueHeight = 30;
+    for (let y = 19 * dpr; y < 20 * dpr; y += 1) for (let x = 0; x < touching.px.width; x += 1) for (const k of [0, 1, 2]) touching.px.data[(y * touching.px.width + x) * 4 + k] = 120;
+    assert.ok(!check(touching).problems.some((p) => /drawn top/.test(p)), check(touching).problems.join('\n')); // message-filter: this rule's own fixture
+    // A hatched top (Pitcrew's Failed: stripes of two colours to its top row) reads its top at the value.
+    const hatched = chart([{ x: 5, y: 20, w: 10, h: 30, c: RED, stack: 's', series: 1 }], { dpr });
+    hatched.layout.bars[0]!.valueY = 20;
+    hatched.layout.bars[0]!.valueHeight = 30;
+    for (let y = 20 * dpr; y < 50 * dpr; y += 1)
+      for (let x = 5 * dpr; x < 15 * dpr; x += 1) if ((x + y) % 4 < 2) for (const k of [0, 1, 2]) hatched.px.data[(y * hatched.px.width + x) * 4 + k] = [240, 170, 170][k]!;
+    assert.ok(!check(hatched).problems.some((p) => /drawn top/.test(p)), check(hatched).problems.join('\n')); // message-filter: this rule's own fixture
     // A quiet fill close to the ground (Debrief's calm Information) has its top read from its own pixels: at its value, no finding.
     const quiet = chart([{ x: 5, y: 20, w: 10, h: 30, c: [238, 241, 247], gap: true, stack: 's', series: 1 }], { dpr });
     quiet.layout.bars[0]!.valueY = 21;
@@ -441,6 +454,10 @@ for (const dpr of [1, 2]) {
       for (let y = y0 * dpr; y < y1 * dpr; y += 1)
         for (const k of [0, 1, 2]) aa.px.data[(y * aa.px.width + 6 * dpr - 1) * 4 + k] = Math.round(255 + 0.1 * (c[k]! - 255));
     assert.ok(!check(aa).problems.some((p) => /sides differ/.test(p)), check(aa).problems.join('\n')); // message-filter: this rule's own fixture
+    // A dashed line across the plot through a segment's middle row (Pitwall's average) is not its side: the median over its rows.
+    const dashed = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 20, w: 10, h: 10, c: RED, gap: true, stack: 's', series: 2 }], { dpr });
+    for (let x = 0; x < dashed.px.width; x += 1) if (x % 4 < 2) for (const k of [0, 1, 2]) dashed.px.data[((40 * dpr) * dashed.px.width + x) * 4 + k] = 150;
+    assert.ok(!check(dashed).problems.some((p) => /sides differ/.test(p)), check(dashed).problems.join('\n')); // message-filter: this rule's own fixture
     assert.ok(!cap(1).some((p) => /sides differ/.test(p)), cap(1).join('\n')); // message-filter: this rule's own fixture
   });
 
@@ -460,4 +477,10 @@ for (const dpr of [1, 2]) {
   });
 }
 
-
+test('onRamp: a blend of a bar with the ground is its colour; a darker line of the same hue is not (Dyno, measured)', () => {
+  const [white, bar, line]: Rgb[] = [[255, 255, 255], [0x7a, 0x83, 0x91], [0x68, 0x6b, 0x73]];
+  assert.equal(onRamp(bar, white, bar), true);
+  assert.equal(onRamp([0xbc, 0xc1, 0xc8], white, bar), true); // the bar's half-covered top row
+  assert.equal(onRamp(line, white, bar), false);
+  assert.equal(onRamp([0xf0, 0xf0, 0xf2], white, bar), false); // barely covered: under half
+});
