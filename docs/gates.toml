@@ -197,7 +197,7 @@ approved = "coordinator"
 [[level]]
 id = "apps/dyno/scripts/check-bundle.sh"
 level = "release"
-reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, on release and nightly"
+reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, in the release workflows, the nightly and the rule-54 dispatches (docs/ci-rule54.toml)"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
 review_by = 2026-12-13
