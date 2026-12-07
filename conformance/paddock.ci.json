@@ -4,8 +4,6 @@
     "app": "paddock",
     "root": ".",
     "skip": {
-      "C03": "see docs/gates.toml [[not_gated]] C03",
-      "C04": "see docs/gates.toml [[not_gated]] C04",
       "C07": "see docs/gates.toml [[not_gated]] C07",
       "C08": "see docs/gates.toml [[not_gated]] C08",
       "C13": "see docs/gates.toml [[not_gated]] C13",
@@ -16,7 +14,6 @@
       "C51": "see docs/gates.toml [[not_gated]] C51",
       "C61": "see docs/gates.toml [[not_gated]] C61",
       "C62": "see docs/gates.toml [[not_gated]] C62",
-      "C78": "see docs/gates.toml [[not_gated]] C78",
       "C85": "see docs/gates.toml [[not_gated]] C85",
       "C91": "see docs/gates.toml [[not_gated]] C91",
       "C99": "runs as its own job (ci.yml c99, the keychain action) and on every release path (ADR 0057)"
@@ -63,8 +60,7 @@
       "C156",
       "C167",
       "C169",
-      "C171",
-      "C172"
+      "C171"
     ],
     "strict": [
       "C36"
@@ -80,16 +76,9 @@
       "C154",
       "C155",
       "C173",
-      "C174",
-      "C175",
       "C176",
-      "C177",
       "C178",
-      "C179",
       "C180",
-      "C181",
-      "C182",
-      "C183",
       "C184",
       "C186",
       "C187",

@@ -29,24 +29,6 @@ SCCACHE_REDIS_DB = "5"
 files = ["docs/benchmarks.md", "apps/*/docs/performance.md"]
 
 [[not_gated]]
-id = "C03"
-apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2026-12-13
-approved = "coordinator"
-
-[[not_gated]]
-id = "C04"
-apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2026-12-13
-approved = "coordinator"
-
-[[not_gated]]
 id = "C07"
 apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
@@ -143,14 +125,6 @@ review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
-id = "C78"
-reason = "fails on the current tree (10 findings: dialog_measure and set_size calls outside the dialog frame, ADR 0043); fix them, then add C78 to the conformance line"
-owner = "ADR 0043 check 3"
-since = 2026-11-08
-review_by = 2026-12-13
-approved = "coordinator"
-
-[[not_gated]]
 id = "C91"
 apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
@@ -166,15 +140,6 @@ reason = "report-only first (ADR 0052 WP-A4, enforced before Pitcrew 1.1): no wo
 owner = "ADR 0052 WP-A4"
 since = 2026-11-11
 review_by = 2027-01-10
-approved = "coordinator"
-
-[[planned]]
-id = "C58"
-adr = "0034"
-reason = "the copies register check, ADR 0034 WP-1 (named in docs/rules.md rule 55 and the AGENTS.md block)"
-owner = "ADR 0034 WP-1"
-since = 2026-11-08
-review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -252,11 +217,10 @@ since = 2026-11-08
 review_by = 2026-12-13
 approved = "coordinator"
 
-[[level]]
+[[not_gated]]
 id = "conformance/ci/check-tag.mjs"
-level = "release"
-reason = "checks the tag against the app version in tauri.conf.json: only a tag run has a tag"
-owner = "ADR 0060 WP-7 (kept at its level)"
+reason = "no workflow runs it since the app-release.yml step that reran it was deleted (user decision 299, 2026-12-07); it stays as the module conformance/ci/request-tag.mjs imports for tag.yml and tag-rehearsal.yml, which the model does not follow"
+owner = "ADR 0060 WP-7"
 since = 2026-11-08
 review_by = 2026-12-13
 approved = "coordinator"
@@ -1106,14 +1070,6 @@ since = 2026-11-24
 review_by = 2026-12-08
 approved = "user"
 
-[[report_only]]
-id = "C172"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in C172-no-local-vm.mjs, then flip the mode to gate. It flags a docker, podman, nerdctl, orb, orbctl, vmrun or linux-container.sh call in local gate code (tools/paddock-dev/src/pre_push, tools/githooks, lefthook.yml); CI-only scripts are out of scope. Positive control: the detector must flag its own sample, else check broken"
-owner = "rule 101: local gates never start a VM or a container on the Mac (user 2026-11-26; feat/no-local-linux-container)"
-since = 2026-11-25
-review_by = 2026-12-09
-approved = "user"
-
 # Retired check ids (ADR 0060 section 5): an id that existed, the commit that removed it and where its job went. Docs may still name
 # them, and `./dev check new-id` never hands them out again. Dropped on 2026-11-24 (user): report-only checks whose standing warnings
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
@@ -1188,42 +1144,65 @@ id = "C144"
 commit = "036ae3a44"
 moved_to = "nothing: expectStreamDone (@decryp7/paddock-e2e) stays the way to wait for a stream; its report-only phase found two sites, neither a stream-finished wait"
 
-[[report_only]]
-id = "C174"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c174.rs, then flip the mode to Gate. A fn in test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item) with six or more git starts (Command::new(\"git\") or a git, run_git, git_ok, git_in, git_out call) that does not use paddock_testkit::git_fixture is a per-test repository builder (rule 102). No baseline file (ER-46); a baseline needs the user's approval. Positive control in the check and tests/it/check_c174.rs"
-owner = "ER-21 class: a fixture builds its git repository once per test (trial::world 17 gits, green::train_g_shape 14: 710 s of train n's Windows job; user decision 74; perf/slow-git-tests-fixture)"
-since = 2026-11-26
-review_by = 2026-12-10
-approved = "user"
+[[retired]]
+id = "C03"
+commit = "PENDING"
+moved_to = "the icons step of ci.yml's ui job (icons/tools, iso-family.test.mjs) checks that the artwork fills the canvas; the app icon hashes stay a review rule"
 
-[[report_only]]
+[[retired]]
+id = "C04"
+commit = "PENDING"
+moved_to = "the macos-verify action and conformance/release/macos-verify-bundle.sh verify the .app, the DMG and the sidecars in the release and nightly bundle jobs"
+
+[[retired]]
+id = "C78"
+commit = "PENDING"
+moved_to = "nothing: ADR 0043's dialog sizing stays a review rule (one owner, paddock-dialogs); the check failed on the tree and no CI line ever ran it"
+
+[[retired]]
+id = "C172"
+commit = "PENDING"
+moved_to = "nothing: rule 101 stays a review rule; the local gates start no VM or container since the clippy-linux and tests-linux rows are gone"
+
+[[retired]]
+id = "C174"
+commit = "PENDING"
+moved_to = "nothing: rule 102 stays a review rule; paddock_testkit::git_fixture::template is the way to build a git fixture"
+
+[[retired]]
 id = "C175"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c175.rs, then flip the mode to Gate. A complete string literal PADDOCK_* in the production code of tools/paddock-dev/src (a read or a write) is a variable named outside paddock-ci-config's settings (ADR 0123 section 5, decision 82); a name the table does not declare is said so. First count 2026-11-26 on feat/ci-config-settings: 169 sites. No baseline file (ER-46): the report is the starting list, a baseline needs the user's approval. Positive control in the check and tests/it/check_c175.rs: a fixture's direct read goes red, the same read through settings stays green"
-owner = "ER-21 class: one variable named, parsed and defaulted by hand at many sites (the S3 endpoint at three; run 9135 added http:// twice); ADR 0123 WP-4"
-since = 2026-11-26
-review_by = 2026-12-10
-approved = "user"
+commit = "PENDING"
+moved_to = "nothing: ADR 0123 section 5's settings table of paddock-ci-config stays the way to read a PADDOCK_* variable"
+
+[[retired]]
+id = "C177"
+commit = "PENDING"
+moved_to = "nothing: ER-42 stays a review rule; a test reads a tool-written register through its accessor or a fixture copy"
+
+[[retired]]
+id = "C179"
+commit = "PENDING"
+moved_to = "nothing: the test cache refuses a crate with a read it cannot resolve itself (ADR 0116 section 2); the declaration stays [package.metadata.paddock] test-reads"
+
+[[retired]]
+id = "C181"
+commit = "PENDING"
+moved_to = "nothing: paddock_testkit::lock::await_free and await_held stay the way to judge a lock's state (ER-12); the doc comments of paddock-testkit say so"
+
+[[retired]]
+id = "C182"
+commit = "PENDING"
+moved_to = "nothing: ER-26 stays a review rule and Renovate's helpers:pinGitHubActionDigests keeps the pins current"
+
+[[retired]]
+id = "C183"
+commit = "PENDING"
+moved_to = "nothing: a path register that keeps an old path is found by the full conformance run, the planner's contract tests and review; the pre-push moved-paths row went with it"
 
 [[report_only]]
 id = "C176"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c176.rs, then flip the mode to Gate. In test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item), a path joined onto the shared temp folder (temp_dir().join, a name bound to temp_dir() and joined, .path().join(\"..\").join, .path().parent().unwrap().join) instead of a folder the test owns (tempfile::tempdir, paddock_testkit::private_tempdir, Repo::owned_file) is a name every test and run shares (rule 97, ER-51). First count 2026-11-27 on fix/member-trial-temp-origin: 34 sites in 30 files, plus one more train v added (merge_check.rs, found by the check); all converted to test-owned folders the same day. Real tree after conversion: 0 warnings, 2 waived with a reason (apps/dyno/crates/dyno-agent/tests/issues.rs: a traversal path built to be refused; crates/paddock-plugin-api/src/tools.rs: an absolute path only validated, never created). No baseline file (ER-46): the report is the starting list, a baseline needs the user's approval. Lexical by design: a path that reaches the temp folder through a helper is not seen. Positive control in the check and tests/it/check_c176.rs: a fixture's shared join goes red, the owned form stays green"
 owner = "ER-21 class: member_trial::pushed put its bare origin at <temp parent>/origin-<pid>.git (fetch first under overlapping runs), msg-final.txt and chain-final.txt were fixed names in the same parent"
-since = 2026-11-27
-review_by = 2026-12-11
-approved = "user"
-
-[[report_only]]
-id = "C177"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c177.rs, then flip the mode to Gate. A test that include_str!s or reads, under the repository root, a register or record a tool writes (c177::TOOL_WRITTEN, declared once from the writers' own constants: test-cache.toml, ci-dispatch-guards.toml, ci-scope-first-runs.toml, escape-register.toml, lessons.md, conformance/reserved, conformance/baselines) asserts what the tool last wrote and breaks when it appends; a fixture copy or a shape test through the accessor is the fix. First count 2026-11-27 on origin/main 8599b8638: 1 site (test_cache/tests.rs include_str! of docs/test-cache.toml); 0 after this branch's fix. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c177.rs: an include_str! and a live read go red, a read of a copy under a temporary folder and the accessor stay green"
-owner = "ER-21 class: tests assert the live content of a tool-written register (a_run_is_added_to_the_green_runs_once_and_the_file_still_parses broke when shadow-run --write added run 9180; commit 0e33f28f0 worked around it)"
-since = 2026-11-27
-review_by = 2026-12-11
-approved = "user"
-
-[[report_only]]
-id = "C179"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c179.rs, then flip the mode to Gate. A member crate of a Cargo workspace whose Rust sources hold a read the reads extractor cannot resolve (a manifest folder in a variable, .ancestors(), current_dir, git ls-files, a join with a non-literal: repo_model::code::blind_of, the model's own definition) and that has no [package.metadata.paddock] test-reads makes the test cache refuse it and every crate that depends on it (ADR 0116 section 2, user decision 122); a declared glob that matches no tracked file is a finding too. First count 2026-11-27 on feat/test-cache-declared-reads: 49 crates with 221 blind sites and no declaration; 47 declared the same day, left: tools/paddock-dev (143 sites: it reads the whole tree) and tools/throttle (2: the cargo config folders above a working folder). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c179.rs: a blind crate and a stale glob go red, a declared crate, an empty declaration, a crate with no blind site and a non-member stay green"
-owner = "ER-21 class: one blind crate (paddock-testkit, a dev-dependency of nearly every crate) kept 121 of 137 test crates Never; ADR 0116 amendment 2026-11-27"
 since = 2026-11-27
 review_by = 2026-12-11
 approved = "user"
@@ -1235,30 +1214,6 @@ owner = "ER-21 class: producer | grep -q under pipefail (run 9247 check broken i
 since = 2026-11-27
 review_by = 2026-12-11
 approved = "user"
-
-[[report_only]]
-id = "C181"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c181.rs, then flip the mode to Gate. In test code (a tests folder, tests.rs, testutil*.rs, or a #[test] or #[cfg(test)] item) an assert, assert_eq, assert_ne or debug_assert* macro whose checked expression holds a direct lock-state read (a call named is_held, is_held_now, is_held_settled, is_locked or is_free with an argument, or is_err, is_ok, is_some, is_none, unwrap_err or expect_err on a chain that began with try_lock*) outside paddock_testkit::lock::await_free or await_held is one finding at the read: a just-released lock can read held for a moment, so one read after a release judges the wrong state (user, 2026-11-28, in chat). Read with syn (ER-42), lexical by design: a read bound to a name first, a probe under another name and a Mutex try_lock (in-process, no descriptor; written as a lock_is_held helper in Dyno) are not told apart or not seen. First count 2026-11-28 on fix/settled-lock-reads: 31 warnings (4 were Evidence::is_held, a precondition and no lock, now excluded by the argument rule) plus 17 reads behind the is_free helpers of tools/paddock-dev's slots and isolation tests, all converted to the helper the same day; real tree after conversion: 0 warnings. Widened 2026-12-03 (fix/released-lock-reads-settle): the statement right after `drop(x)` of a lock guard (x calls try_lock*/lock*, or is bound from plant_*, claim*, acquire* or try_lock*) that holds a call named poll, try_hit or evict outside await_* is one finding at the read (an acquirer poll and a cache single try_lock call judged right after the release); first count 5 on the real tree (ported.rs, priority.rs x2, deps_cache/tests.rs x2), all converted to await_free the same day, 0 after. No baseline file (ER-46). Positive control in the check and tests/it/check_c181.rs: direct reads go red, the helper form, a read bound to a name, production code and an argument-less is_held stay green"
-owner = "ER-21 class, seen twice: a just-released flock reads held while another thread spawns (Dyno InstanceLock 2026-10-31; throttle filelock test 2026-11-28); each fix repaired one test"
-since = 2026-11-28
-review_by = 2026-12-12
-approved = "coordinator"
-
-[[report_only]]
-id = "C182"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c182.rs, then flip the mode to Gate. A `uses:` of a remote action or reusable workflow (jobs.<id>.uses, jobs.<id>.steps[].uses, runs.steps[].uses of .gitea/workflows/*.yml, .gitea/actions/**.yml and .gitea/workflow-templates/*.yml, read through paddock-ci-config's YAML reader, ER-42) that is not pinned to a full 40-hex commit SHA is a warning, because a tag or branch moves under the job (ER-26). Local paths (`./...`), `docker://` images and Paddock's own immutable release tags (`decryp7/paddock/<path>@v<semver>`) are exempt. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c182.rs: a tag, a branch, an abbreviated SHA and a reusable workflow on a tag go red; a SHA with its version comment, local paths, an image, a comment and a run body stay green; a test fails when the check is deleted from the registry, the reservation or conformance.rust"
-owner = "ER-26 and ER-57: the user decided on 2026-11-28 (in chat) to pin every remote action to its commit SHA, with the version as a trailing comment; Renovate (helpers:pinGitHubActionDigests) bumps the pins"
-since = 2026-11-28
-review_by = 2026-12-12
-approved = "coordinator"
-
-[[report_only]]
-id = "C183"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c183.rs, then flip the mode to Gate. A file git's own rename detection (`git diff --name-status -M` from the merge base, through the shared git reader) sees renamed or deleted that a path register still names: the registers are declared once in the check (REGISTERS: CODEOWNERS, docs/repo-graph.toml, generators.toml, known-copies.toml, gates.toml, escape-register.toml, ipc-endpoints.toml, shared-crate-features.toml, paddock.waivers.toml, paddock.conformance.json, conformance/ci/*.txt, every paddock.ci.json, inputs.txt, conformance/shared-enums.json, disk/temp-prefixes.toml; the conformance engine's allow lists and baselines follow a rename on their own and are not read). It reports the register line with moved to <new path> or deleted. User decision 2026-11-28, in chat: during the paddock-dev split, conformance mention lines, conformance/ci/checkout-profiles.txt and paddock.ci.json hostTests kept old paths after moves, twice, and only a full conformance run caught it (one gate round each). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c183.rs: a fixture git repository with a moved file and a stale register line goes red; registers that follow the move, a re-created path and longer look-alike paths stay green; a tree with no register or no git is not measured. The pre-push row moved-paths runs it only when the push renames or deletes a file"
-owner = "ER-21 class: path-keyed registers kept old paths after files moved (paddock-dev split: conformance mention lines, checkout-profiles.txt, paddock.ci.json hostTests, twice)"
-since = 2026-11-28
-review_by = 2026-12-12
-approved = "coordinator"
 
 [[report_only]]
 id = "C184"

@@ -424,10 +424,11 @@ unique (C31).
     (d) A copy whose delete-by tag is reached is reported as a warning; it no longer blocks a tag (user, 2026-11-11: the
     register is a to-do list). A delete-by date moves to a later release line (a higher major or minor version) only
     with the user's approval, with the reason in the commit body.
-    (e) Enforced by conformance check C58 (ADR 0034 WP-1; not built, so the steward checks the register by hand). A register-only change is docs-only
-    and gets no CI run (rule 50), so the steward checks the register by hand before it lands. Once C58 exists, batches
-    run `copies --range <base>..HEAD` before pushing, and the steward runs `copies --tag <tag>` before creating a tag.
-    Until C58 exists, the reviewer and the steward check the register by hand.
+    (e) No check enforces it (the copies check of ADR 0034 WP-1 was never built and left the gate register on 2026-12-07, user
+    decision 299). What reads the register: the shape test `conformance/test/known-copies-register.test.mjs` (no repeated
+    mechanism id) and the `reland-rule` mechanism, whose two copies, `merge_check::reland` and `conformance/src/commit-lint.mjs`,
+    are tested against one case file. A register-only change is docs-only and gets no CI run (rule 50), so the reviewer and the
+    steward check the register by hand before it lands and before a tag.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser
     driver sat in the one copy no app used, and the EBADF fix had to be made in two IPC endpoints.
@@ -595,14 +596,14 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     (d) The landing needs the normal green gates and is a merge or fast-forward, never a rebase or squash, so the tag is an ancestor of main (later release notes read the history from the previous tag). Fixes for other products go on their own line, not on the release branch.
     *Why:* Dyno 1.1.0 was correctly blocked by Paddock run 7485 (mostly code Dyno ships). Run 7489 failed in the shell-demo's i18n check (outside Dyno) and in aggregate coverage; the coverage gate printed no per-crate output and a crate Dyno depends on was in it, so that blocked under (b) until the gate was fixed and a full run was green. The failures also skipped the dependency audit and several ui steps, which (a) asks to be cleared.
 
-101. **Local gates never start a VM or a container on a developer's Mac** (user, 2026-11-26). Linux checks run as CI's Linux jobs on the Linux runner, Windows checks on the Windows runner. The pre-push and member gate have no Linux row (`clippy-linux`, `tests-linux`, `--warm-linux` are removed; the register names them CI-owned), and conformance C172 (report-only, review 2026-12-09) flags a docker, podman, nerdctl, orb, orbctl, vmrun or `linux-container.sh` call in local gate code. A builder may run the affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main`, never main or `train/*`; the playbook's ER-9 amendment, fb7cbce, user 2026-11-27); locally it runs only the fast static rows. *Why:* the container rows were the Mac's largest load, and the user decided on 2026-11-26 that no VM runs on the Mac. Status: in force (train o); C172 report-only until its first green run on the real tree (ER-41), review 2026-12-09.
+101. **Local gates never start a VM or a container on a developer's Mac** (user, 2026-11-26). Linux checks run as CI's Linux jobs on the Linux runner, Windows checks on the Windows runner. The pre-push and member gate have no Linux row (`clippy-linux`, `tests-linux`, `--warm-linux` are removed; the register names them CI-owned). A docker, podman, nerdctl, orb, orbctl, vmrun or `linux-container.sh` call in local gate code is a review finding (its check, C172, was deleted on 2026-12-07, user decision 299: no call was left to find). A builder may run the affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main`, never main or `train/*`; the playbook's ER-9 amendment, fb7cbce, user 2026-11-27); locally it runs only the fast static rows. *Why:* the container rows were the Mac's largest load, and the user decided on 2026-11-26 that no VM runs on the Mac. Status: in force (train o).
 
 ## Git fixtures (user decision 74, 2026-11-26)
 102. **A test that needs a git repository builds it once per machine and recipe through `paddock_testkit::git_fixture`** (ER-20, ER-22,
     rule 85). `git_fixture::template(name, include_str!(this file), |build, ready| ..)` builds the repository in a folder under the
     kit's temp folder, with an owner, a size limit and an eviction rule (ER-51; the module doc), and each test gets its own copy with
-    `git_fixture::copy_tree`, which starts no process. A fixture builder that starts git six or more times per test is a finding of C174
-    (report-only until its first green run, ER-41; `./dev conformance --only C174`). A test about the build itself says why in its own
+    `git_fixture::copy_tree`, which starts no process. A fixture builder that starts git six or more times per test is a review finding
+    (its check, C174, was deleted on 2026-12-07, user decision 299, with no finding left). A test about the build itself says why in its own
     comment and keeps its builder. *Why:* the `ci_runs` fixtures started 14 to 17 gits in every test, 45 ms each on the Windows runner:
     710 s of train n's Windows job (docs/benchmarks.md, "Git fixture repositories of the ci_runs tests").
 

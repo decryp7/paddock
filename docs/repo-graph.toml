@@ -212,7 +212,7 @@ reaches = ["project:paddock-dev"]
 
 [[input]]
 # The test-result cache's settings and its shadow switch (tools/paddock-dev/src/test_cache/config.rs, its one accessor; `ci test-cache
-# shadow-run --write` its one writer). Declared here since its tests read it through that accessor, not by include_str! (C177).
+# shadow-run --write` its one writer). Declared here since its tests read it through that accessor, not by include_str!.
 name = "test-cache-config"
 files = ["docs/test-cache.toml"]
 reaches = ["project:paddock-dev"]
@@ -328,7 +328,7 @@ adds = true
 
 [[input]]
 # Files outside paddock-dev that its tests read from the real repository (`repo_root().join(..)` in tests/it: the parity corpus, the
-# conformance contract C182, C183 and C186 parse, the IPC endings corpus). `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev` derives the
+# conformance contract C186 parses, the IPC endings corpus). `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev` derives the
 # list from the test sources and plans each file; `adds`: the files keep their owner (conformance, crates).
 name = "paddock-dev-reads"
 files = ["conformance/test/parity-corpus/**", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**"]

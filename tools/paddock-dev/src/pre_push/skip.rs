@@ -56,8 +56,6 @@ pub enum Untouched {
     DynoCore,
     /// No manifest, lock or hakari file changed.
     Manifests,
-    /// The push renames and deletes no file.
-    Renames,
     /// No golden's declared inputs changed.
     Goldens,
     /// No commit of the branch's own since the base.
@@ -126,7 +124,6 @@ impl SkipReason {
                 Untouched::Conformance => "the change does not reach the conformance project (the member gate runs them whatever changed)".into(),
                 Untouched::DynoCore => "no file under apps/dyno/crates/dyno-core/src changed".into(),
                 Untouched::Manifests => "no Cargo.toml, Cargo.lock, hakari.toml or docs/shared-crate-features.toml changed".into(),
-                Untouched::Renames => "the push renames and deletes no file (git rename detection against the base)".into(),
                 Untouched::Goldens => "no generator's declared inputs changed (the entries of docs/generators.toml: lockfiles, notices, catalogues and goldens, and their paths)".into(),
                 Untouched::OwnCommits => "no commit of its own since the base".into(),
                 Untouched::NoMergeToRead => "no commit of its own since the base, so no merge to read".into(),

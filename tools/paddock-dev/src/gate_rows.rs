@@ -148,7 +148,6 @@ pub const ROWS: &[RowKind] = &[
         ..fixed("member-audits")
     },
     fixed("merged-revert-intake"),
-    fixed("moved-paths"),
     fixed("pitwall-deny"),
     RowKind {
         reads: Reads::Tree,

@@ -252,31 +252,31 @@ impl Walk {
 
 impl<'ast> Visit<'ast> for Walk {
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        if !super::c181::is_test_attr(&m.attrs) {
+        if !super::util::test_attr::is_test_attr(&m.attrs) {
             syn::visit::visit_item_mod(self, m);
         }
     }
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        if !super::c181::is_test_attr(&i.attrs) {
+        if !super::util::test_attr::is_test_attr(&i.attrs) {
             syn::visit::visit_item_impl(self, i);
         }
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        if !super::c181::is_test_attr(&f.attrs) {
+        if !super::util::test_attr::is_test_attr(&f.attrs) {
             self.function(&f.sig.ident, |w| syn::visit::visit_item_fn(w, f));
         }
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        if !super::c181::is_test_attr(&f.attrs) {
+        if !super::util::test_attr::is_test_attr(&f.attrs) {
             self.function(&f.sig.ident, |w| syn::visit::visit_impl_item_fn(w, f));
         }
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
-        if !super::c181::is_test_attr(&f.attrs) {
+        if !super::util::test_attr::is_test_attr(&f.attrs) {
             self.function(&f.sig.ident, |w| syn::visit::visit_trait_item_fn(w, f));
         }
     }
