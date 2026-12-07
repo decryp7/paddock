@@ -394,6 +394,13 @@ for (const dpr of [1, 2]) {
     const mr = check(marked);
     assert.ok(!mr.problems.some((p) => /drawn top/.test(p)), mr.problems.join('\n')); // message-filter: this rule's own fixture
     assert.ok(mr.slivers.some((p) => /drawn top not measured/.test(p)), mr.slivers.join('\n')); // message-filter: this rule's own fixture
+    // A faint split line across the plot that the bar is drawn over (Debrief's console theme: eef1f6 on white, under a quiet fill)
+    // is not a line row: the bar's own colour shows in its columns there.
+    const split = chart([{ x: 5, y: 20, w: 10, h: 30, c: [224, 229, 242], stack: 's', series: 1 }], { dpr });
+    Object.assign(split.layout.bars[0]!, { valueY: 20, valueHeight: 30 });
+    for (let y = 21 * dpr; y < 22 * dpr; y += 1)
+      for (let x = 0; x < split.px.width; x += 1) if (x < 5 * dpr || x >= 15 * dpr) for (const k of [0, 1, 2]) split.px.data[(y * split.px.width + x) * 4 + k] = [238, 241, 246][k]!;
+    assert.ok(!check(split).problems.some((p) => /drawn top/.test(p)), check(split).problems.join('\n')); // message-filter: this rule's own fixture
     // A quiet fill close to the ground (Debrief's calm Information) has its top read from its own pixels: at its value, no finding.
     const quiet = chart([{ x: 5, y: 20, w: 10, h: 30, c: [238, 241, 247], gap: true, stack: 's', series: 1 }], { dpr });
     quiet.layout.bars[0]!.valueY = 21;
