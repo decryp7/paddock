@@ -1,8 +1,10 @@
 # The Windows tests of paddock-setup (crates/paddock-setup/tests/vm/windows.rs, user decision 301, 2026-12-07): the only tests of the elevated
 # updater's refusals (a hard link, a symlink, a junction, a wrong key, a wrong product, a downgrade, hostile folders). They were written for a
 # Windows VM that was removed on 2026-11-24 and ran nowhere since. They make folders under %ProgramFiles% and values under HKLM, so they
-# need an administrator: the Windows runner is a service outside any login session (ER-60), and `./dev ci setup-windows-tests` (tools/paddock-dev/src/ci_setup_windows_tests.rs) says
-# `not measured` and fails the job (ER-33) when its account is not one, and never runs on anything but a Gitea Actions job (ER-14).
+# need an administrator, and the Windows runner (a service outside any login session, ER-60) is a filtered administrator at Medium integrity (run 9884).
+# User decisions 312 and 313: the tests move off Program Files and HKLM in stages (docs/plans/setup-vm-tests-unelevated.md); stage 1 runs the five that need none.
+# `./dev ci setup-windows-tests` (tools/paddock-dev/src/ci_setup_windows_tests.rs) never runs on anything but a Gitea Actions job (ER-14) and prints which elevated
+# properties are not measured (ER-33).
 #
 #   nightly.yml        every night, as a job of the nightly (it is part of the green night)
 #   dyno-release.yml,  a release tag of a per-machine app (the apps that stage paddock-setup.exe): the tag's installers wait for it
@@ -45,9 +47,9 @@ concurrency:
 
 jobs:
   setup-windows-tests:
-    name: paddock-setup Windows tests (elevated, confined)
+    name: paddock-setup Windows tests (confined)
     runs-on: windows-latest
-    # ER-12: a hang detector, not a speed limit. Three builds of paddock-setup, the fake installer and 26 tests that start programs.
+    # ER-12: a hang detector, not a speed limit. Three builds of paddock-setup, the fake installer and the tests that start programs.
     timeout-minutes: 60
     defaults:
       run:
@@ -77,14 +79,6 @@ jobs:
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
 
-      # What account and integrity level the runner gives this job (the tests need an administrator): printed first, so a refusal has its evidence.
-      - name: Who runs this job
-        env:
-          MSYS_NO_PATHCONV: "1"
-        run: |
-          whoami
-          "${SYSTEMROOT}/System32/whoami.exe" /groups | grep -i -E 'mandatory label|S-1-5-32-544' || echo "no Administrators or integrity-level line in the token"
-
       # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
@@ -103,11 +97,11 @@ jobs:
       - name: Prepare (check the machine, build and sign the inputs)
         run: ./dev ci setup-windows-tests prepare
 
-      # The 26 tests, one at a time (they start programs and share Program Files); the variables are the previous step's. Nextest's own
-      # hang detector is the job's timeout.
-      - name: Run the ignored tests of tests/vm
+      # Stage 1 of docs/plans/setup-vm-tests-unelevated.md (user decision 313): the 5 tests that need no administrator, one at a time (they start programs). The other
+      # 21 need Program Files and HKLM and wait for their stage; they are registered in docs/gates.toml as not run, never as gated. The variables are the previous step's.
+      - name: Run the ignored tests of tests/vm that need no administrator
         working-directory: crates
-        run: cargo nextest run --profile ci -p paddock-setup --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
+        run: cargo nextest run --profile ci -p paddock-setup --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail -E 'binary(vm) and (test(=self_test_names_the_baked_values) or test(=the_binary_carries_the_update_description_in_its_version_resource) or test(=same_folder_ignores_case_a_trailing_backslash_and_short_names_but_not_a_junction) or test(=check_dir_refuses_the_temp_folder_and_writes_nothing) or test(=apply_update_outside_program_files_is_refused_before_anything_is_written))'
 
       # Last, whatever happened above (a failed or cancelled step too): the folders, values and programs the tests make.
       - name: Clean up what the tests make

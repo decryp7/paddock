@@ -5,7 +5,10 @@
 //! machine may run them and what they leave behind (ER-14, ER-51).
 //!
 //! - Every step first asks [`refusal`]: only a Windows job of Gitea Actions (`GITEA_ACTIONS=true`, the runner, a service outside any
-//!   login session, ER-60), and only as an administrator. Anything else is `not measured`, exit 6, never a pass (ER-33).
+//!   login session, ER-60) may run them, never a developer's PC. Anything else is `not measured`, exit 6, never a pass (ER-33).
+//! - The runner's token is not elevated (a filtered administrator, Medium integrity: run 9884), so no step needs an administrator (user decisions
+//!   312 and 313, `docs/plans/setup-vm-tests-unelevated.md`). The tests that need none run now; each step prints [`NOT_MEASURED_ELEVATED`]: what an
+//!   elevated machine would prove (G1 to G7 of the plan) is never claimed.
 //! - `clean` ends the programs that run from our folders (`paddock_proc::installed::stop_all_here`, found by their image path under the folder), removes
 //!   the folders `%ProgramFiles%\PaddockSetupTest-*`, the HKLM Run values `PaddockSetupTest*` and the HKCU Uninstall key `PaddockSetupTest`,
 //!   and nothing else. A folder that stays is an error. It is a step with `if: always()`, so it also runs after a failed or cancelled
@@ -41,9 +44,6 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// How often a folder is removed again while a program (Defender's scan of one that just started) still holds it: bounded, not a fast poll.
 const REMOVE_TRIES: u32 = 24;
 const REMOVE_EVERY: Duration = Duration::from_millis(500);
-/// `whoami /groups` names the token's integrity level: High (an elevated administrator) or System (the service account).
-const INTEGRITY_HIGH: &str = "S-1-16-12288";
-const INTEGRITY_SYSTEM: &str = "S-1-16-16384";
 
 /// What a run does.
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,25 +65,21 @@ pub struct SetupWindowsTestsArgs {
     pub root: Option<PathBuf>,
 }
 
-/// Why this machine must not run the tests, or `None` when it may: not Windows, not a Gitea Actions job (a developer's PC), not an
-/// administrator.
-pub fn refusal(os: &str, env: &HashMap<String, String>, elevated: bool) -> Option<String> {
+/// Why this machine must not run the tests, or `None` when it may: not Windows, or not a Gitea Actions job (a developer's PC).
+pub fn refusal(os: &str, env: &HashMap<String, String>) -> Option<String> {
     if os != "windows" {
         return Some("these tests run on Windows only".into());
     }
     if env.get("GITEA_ACTIONS").map(String::as_str) != Some("true") {
-        return Some("these tests create folders under Program Files and values under HKLM: they run only in a CI job, never on a developer machine (ER-14)".into());
-    }
-    if !elevated {
-        return Some("the runner account is not an administrator, so the tests cannot make folders under Program Files".into());
+        return Some(
+            "these tests make folders and registry values: they run only in a CI job, never on a developer machine (ER-14)".into(),
+        );
     }
     None
 }
 
-/// Whether `whoami /groups` shows a token with the High or System integrity level (an elevated administrator, or the service account).
-pub fn elevated_from_whoami(groups: &str) -> bool {
-    groups.contains(INTEGRITY_HIGH) || groups.contains(INTEGRITY_SYSTEM)
-}
+/// Printed by every step (ER-33): what only an elevated machine can prove is never claimed by these tests (plan section 5).
+pub const NOT_MEASURED_ELEVATED: &str = "::notice::elevated properties not measured: G1 a real wrong owner, G2 real Program Files inheritance, G3 acceptance of the O:BA descriptors, G4 file symlinks, G5 cross-session stop, G6 the real HKLM views, G7 mutex squatting at the Administrators boundary (docs/plans/setup-vm-tests-unelevated.md)";
 
 /// One of the three test programs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,8 +180,6 @@ pub fn system32_program(env: &HashMap<String, String>, program: &str) -> String 
 
 /// What the steps need from the machine.
 pub trait Machine {
-    /// Whether the account is an administrator (see [`elevated_from_whoami`]).
-    fn elevated(&self) -> bool;
     /// `%ProgramFiles%`.
     fn program_files(&self) -> PathBuf;
     /// The folders directly in `root` (the sweep keeps only [`is_test_folder`] ones).
@@ -274,6 +268,7 @@ fn report_sweep(s: &Swept, out: &mut dyn Write) {
         s.folders.len(),
         s.values.len()
     );
+    let _ = writeln!(out, "{NOT_MEASURED_ELEVATED}");
     for n in &s.not_ended {
         let _ = writeln!(out, "::warning::a program could not be ended ({n}); the folder may stay");
     }
@@ -305,7 +300,7 @@ fn not_measured(why: &str) -> Report {
 
 /// `clean`: the sweep; a thing left is a failure.
 pub fn clean(machine: &dyn Machine, env: &HashMap<String, String>, os: &str, out: &mut dyn Write) -> Report {
-    if let Some(why) = refusal(os, env, os == "windows" && machine.elevated()) {
+    if let Some(why) = refusal(os, env) {
         return not_measured(&why);
     }
     let s = sweep(machine);
@@ -392,7 +387,7 @@ pub fn prepare(
     write_env: &mut dyn FnMut(&str) -> Result<(), String>,
     out: &mut dyn Write,
 ) -> Report {
-    if let Some(why) = refusal(os, env, os == "windows" && machine.elevated()) {
+    if let Some(why) = refusal(os, env) {
         return not_measured(&why);
     }
     let s = sweep(machine);
@@ -446,37 +441,6 @@ impl Real {
 }
 
 impl Machine for Real {
-    fn elevated(&self) -> bool {
-        // The Windows program by its full path: Git for Windows puts its own GNU `whoami` first on the job's PATH, which rejects `/groups`.
-        let ran = self
-            .tool(&system32_program(&self.env, "whoami.exe"))
-            .args(["/groups"])
-            .timeout(Duration::from_secs(60))
-            .run(&self.env, &mut std::io::sink());
-        match ran {
-            Ok(r) if r.success && elevated_from_whoami(&r.stdout) => true,
-            Ok(r) => {
-                // The evidence of a refusal (ER-27): how it ended and the lines that decide it.
-                let lines: Vec<&str> = r
-                    .stdout
-                    .lines()
-                    .filter(|l| l.contains("Mandatory") || l.contains("S-1-5-32-544"))
-                    .collect();
-                eprintln!(
-                    "setup-windows-tests: whoami /groups {}: {} | stderr: {}",
-                    r.how,
-                    lines.join(" | "),
-                    r.stderr.trim()
-                );
-                false
-            }
-            Err(e) => {
-                eprintln!("setup-windows-tests: whoami /groups could not run: {e}");
-                false
-            }
-        }
-    }
-
     fn program_files(&self) -> PathBuf {
         PathBuf::from(self.env.get("ProgramFiles").cloned().unwrap_or_else(|| r"C:\Program Files".into()))
     }
@@ -660,7 +624,6 @@ mod tests {
 
     /// A machine in memory: folders, Run values, the Uninstall key, and the calls made.
     struct Fake {
-        elevated: bool,
         folders: RefCell<Vec<PathBuf>>,
         stuck: Vec<PathBuf>,
         values: RefCell<Vec<String>>,
@@ -671,9 +634,8 @@ mod tests {
     }
 
     impl Fake {
-        fn new(elevated: bool) -> Fake {
+        fn new() -> Fake {
             Fake {
-                elevated,
                 folders: RefCell::new(vec![
                     PathBuf::from("PF/PaddockSetupTest-12-refuse"),
                     PathBuf::from("PF/PaddockSetupTest-12-hold"),
@@ -696,10 +658,6 @@ mod tests {
     }
 
     impl Machine for Fake {
-        fn elevated(&self) -> bool {
-            self.log("elevated");
-            self.elevated
-        }
         fn program_files(&self) -> PathBuf {
             PathBuf::from("PF")
         }
@@ -780,70 +738,47 @@ mod tests {
     }
 
     #[test]
-    fn only_an_elevated_windows_job_of_gitea_actions_may_run_the_tests() {
-        assert_eq!(refusal("windows", &ci_env(), true), None);
-        assert!(refusal("macos", &ci_env(), true).unwrap().contains("Windows only"));
+    fn only_a_windows_job_of_gitea_actions_may_run_the_tests_and_no_administrator_is_asked_for() {
+        assert_eq!(refusal("windows", &ci_env()), None);
+        assert!(refusal("macos", &ci_env()).unwrap().contains("Windows only"));
         assert!(
-            refusal("windows", &HashMap::new(), true)
+            refusal("windows", &HashMap::new())
                 .unwrap()
                 .contains("never on a developer machine")
         );
-        assert!(refusal("windows", &ci_env(), false).unwrap().contains("not an administrator"));
     }
 
+    /// Positive control (ER-33): a developer's machine or another OS is `not measured`, exit 6, and nothing is touched.
     #[test]
-    fn the_windows_tools_are_named_by_their_system32_path_not_found_on_the_path() {
-        let env = |k: &str, v: &str| [(k.to_string(), v.to_string())].into_iter().collect::<HashMap<_, _>>();
-        assert_eq!(
-            system32_program(&env("SystemRoot", r"D:\Win\"), "whoami.exe"),
-            r"D:\Win\System32\whoami.exe"
-        );
-        assert_eq!(
-            system32_program(&env("windir", r"C:\Windows"), "reg.exe"),
-            r"C:\Windows\System32\reg.exe"
-        );
-        assert_eq!(system32_program(&HashMap::new(), "whoami.exe"), r"C:\Windows\System32\whoami.exe");
-    }
-
-    #[test]
-    fn the_token_is_elevated_at_the_high_or_system_integrity_level_only() {
-        assert!(elevated_from_whoami(
-            "Mandatory Label\\High Mandatory Level  Label  S-1-16-12288  Mandatory group"
-        ));
-        assert!(elevated_from_whoami(
-            "Mandatory Label\\System Mandatory Level  Label  S-1-16-16384  Mandatory group"
-        ));
-        assert!(!elevated_from_whoami(
-            "Mandatory Label\\Medium Mandatory Level  Label  S-1-16-8192  Mandatory group\nBUILTIN\\Administrators  Alias  S-1-5-32-544  Group used for deny only"
-        ));
-        assert!(!elevated_from_whoami(""));
-    }
-
-    /// Positive control (ER-33): a machine that is not an administrator is `not measured`, exit 6, and nothing was touched.
-    #[test]
-    fn a_machine_that_is_not_an_administrator_is_not_measured_exit_6_and_nothing_is_touched() {
-        for (os, env, elevated) in [
-            ("windows", ci_env(), false),
-            ("windows", HashMap::new(), true),
-            ("linux", ci_env(), true),
-        ] {
-            let m = Fake::new(elevated);
+    fn a_machine_that_is_not_a_windows_ci_job_is_not_measured_exit_6_and_nothing_is_touched() {
+        for (os, env) in [("windows", HashMap::new()), ("linux", ci_env()), ("macos", HashMap::new())] {
+            let m = Fake::new();
             let (r, out) = run_clean(&m, &env, os);
-            assert_eq!(r.exit, Exit::NotMeasured, "{os} {env:?} {elevated}");
+            assert_eq!(r.exit, Exit::NotMeasured, "{os} {env:?}");
             assert!(r.text.starts_with("::error::not measured:"), "{}", r.text);
             assert!(out.is_empty());
-            assert!(
-                m.calls.borrow().iter().all(|c| c == "elevated"),
-                "no sweep step ran: {:?}",
-                m.calls.borrow()
-            );
+            assert!(m.calls.borrow().is_empty(), "no sweep step ran: {:?}", m.calls.borrow());
             assert_eq!(m.folders.borrow().len(), 2);
         }
     }
 
+    /// The elevated properties are never claimed: every step says which it did not measure.
+    #[test]
+    fn every_step_says_which_elevated_properties_it_did_not_measure() {
+        let m = Fake::new();
+        let (_, out) = run_clean(&m, &ci_env(), "windows");
+        assert!(out.contains(NOT_MEASURED_ELEVATED), "{out}");
+        for g in ["G1", "G2", "G3", "G4", "G5", "G6", "G7"] {
+            assert!(NOT_MEASURED_ELEVATED.contains(g), "{g}");
+        }
+        let mut out = Vec::new();
+        prepare(&m, &ci_env(), "windows", Path::new("R"), Path::new("O"), &mut |_| Ok(()), &mut out);
+        assert!(String::from_utf8(out).unwrap().contains(NOT_MEASURED_ELEVATED));
+    }
+
     #[test]
     fn the_sweep_ends_programs_then_removes_our_folders_values_and_key_and_nothing_else() {
-        let m = Fake::new(true);
+        let m = Fake::new();
         m.folders.borrow_mut().push(PathBuf::from("PF/Other app"));
         let (r, out) = run_clean(&m, &ci_env(), "windows");
         assert_eq!(r.exit, Exit::Ok, "{}", r.text);
@@ -866,12 +801,12 @@ mod tests {
 
     #[test]
     fn a_second_sweep_finds_nothing_and_a_folder_that_will_not_go_is_an_error_naming_it() {
-        let m = Fake::new(true);
+        let m = Fake::new();
         assert_eq!(run_clean(&m, &ci_env(), "windows").0.exit, Exit::Ok);
         let (again, out) = run_clean(&m, &ci_env(), "windows");
         assert_eq!(again.exit, Exit::Ok);
         assert!(out.contains("removed 0 folder(s), 0 run value(s)"), "{out}");
-        let mut stuck = Fake::new(true);
+        let mut stuck = Fake::new();
         stuck.stuck = vec![PathBuf::from("PF/PaddockSetupTest-12-hold")];
         stuck.stop_fails = true;
         let (r, out) = run_clean(&stuck, &ci_env(), "windows");
@@ -893,7 +828,7 @@ mod tests {
 
     #[test]
     fn the_three_programs_bake_their_key_and_version_and_the_throwaway_key_is_made_first() {
-        let m = Fake::new(true);
+        let m = Fake::new();
         let mut written = String::new();
         let mut out = Vec::new();
         let r = prepare(
@@ -939,11 +874,11 @@ mod tests {
 
     #[test]
     fn prepare_on_a_machine_that_may_not_run_them_builds_nothing() {
-        let m = Fake::new(false);
+        let m = Fake::new();
         let mut out = Vec::new();
         let r = prepare(
             &m,
-            &ci_env(),
+            &HashMap::new(),
             "windows",
             Path::new("R"),
             Path::new("O"),
@@ -951,16 +886,13 @@ mod tests {
             &mut out,
         );
         assert_eq!(r.exit, Exit::NotMeasured);
-        assert!(m.calls.borrow().iter().all(|c| c == "elevated"));
+        assert!(m.calls.borrow().is_empty());
     }
 
     #[test]
     fn a_failed_build_is_one_error_line_and_exit_1_and_no_variables_are_written() {
         struct Broken(Fake);
         impl Machine for Broken {
-            fn elevated(&self) -> bool {
-                true
-            }
             fn program_files(&self) -> PathBuf {
                 self.0.program_files()
             }
@@ -998,7 +930,7 @@ mod tests {
                 self.0.make_dir(d)
             }
         }
-        let m = Broken(Fake::new(true));
+        let m = Broken(Fake::new());
         let mut out = Vec::new();
         let r = prepare(
             &m,
