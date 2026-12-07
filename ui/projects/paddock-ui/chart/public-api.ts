@@ -32,6 +32,7 @@ export {
   PATTERN_EDGE_PX,
   maxBucketsForWidth,
   crispStacks,
+  layOutAndCrisp,
   type CrispElement,
   plotArea,
   stackMinSegmentPx,

@@ -3,7 +3,8 @@ import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { FakeECharts } from '@decryp7/paddock-ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PD_ECHARTS, PdChart, fakeEchartsLoader, reducedMotion } from './chart';
+import { PD_ECHARTS, PdChart, fakeEchartsLoader, reducedMotion, type PdChartInstance } from './chart';
+import { withStackGap } from './stack';
 import { donutNarrowHeight } from './options';
 import type { PdChartSpec } from './options';
 import { assertStatusGlyphs } from '@decryp7/paddock-ui/testing';
@@ -223,6 +224,49 @@ describe('pd-chart', () => {
     f.componentInstance.option.set({ series: [{ type: 'bar', stack: 's', data: [41, 30] }] });
     await settle(f);
     expect(options().at(-1)).toEqual({ series: [{ barWidth: 3, itemStyle: { borderWidth: 0 } }] });
+  });
+
+  it('crisps the stacks again after an ECharts redraw it did not start (real ECharts through PdChart; the finished hook)', async () => {
+    // Real ECharts (SVG, a fixed size: jsdom lays nothing out) through the real component. A resize called on the instance redraws
+    // without pd-chart's own lay-out pass; only the `finished` hook puts the edges back on whole pixels.
+    const loader = async () => {
+      const [core, charts, components, renderers] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
+      core.use([charts.BarChart, components.GridComponent, renderers.SVGRenderer]);
+      return {
+        init: (el: HTMLElement, theme?: string) => core.init(el, theme, { renderer: 'svg', width: 400, height: 200 }) as unknown as PdChartInstance,
+        registerTheme: (name: string, theme: object) => core.registerTheme(name, theme),
+      };
+    };
+    TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection(), { provide: PD_ECHARTS, useValue: loader }] });
+    const f = TestBed.createComponent(Host);
+    document.body.appendChild(f.nativeElement);
+    await settle(f);
+    await vi.waitFor(() => expect((f.nativeElement.querySelector('.pd-surface') as { pdEcharts?: unknown }).pdEcharts).toBeTruthy());
+    f.componentInstance.option.set({
+      animation: false,
+      xAxis: { type: 'category', data: ['a', 'b', 'c'] },
+      yAxis: { type: 'value', max: 113 },
+      series: withStackGap([
+        { type: 'bar', stack: 's', data: [41.7, 63.1, 27.3] },
+        { type: 'bar', stack: 's', data: [13.9, 22.2, 31.7] },
+      ], '#ffffff'),
+    });
+    await settle(f);
+    const inst = (f.nativeElement.querySelector('.pd-surface') as { pdEcharts: { resize(o: object): void; getModel(): { eachSeries(cb: (s: { getData(): { count(): number; getItemGraphicEl(k: number): { shape: { y: number; height: number } } } }) => void): void } } }).pdEcharts;
+    const edges = () => {
+      const out: number[] = [];
+      inst.getModel().eachSeries((s) => {
+        const d = s.getData();
+        for (let k = 0; k < d.count(); k += 1) {
+          const sh = d.getItemGraphicEl(k).shape;
+          out.push(Math.min(sh.y, sh.y + sh.height), Math.max(sh.y, sh.y + sh.height));
+        }
+      });
+      return out;
+    };
+    const onGrid = (v: number) => [0, 0.5].includes(Math.round((((v % 1) + 1) % 1) * 1000) / 1000);
+    inst.resize({ width: 391, height: 197 });
+    await vi.waitFor(() => expect(edges().every(onGrid), edges().join(' ')).toBe(true), { timeout: 5000 });
   });
 
   it('knows reduced motion from the app attribute, else from the system', () => {
