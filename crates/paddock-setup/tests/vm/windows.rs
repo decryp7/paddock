@@ -1035,9 +1035,10 @@ fn trusted_identities() -> Vec<String> {
         .join("System32")
         .join("whoami.exe");
     let out = paddock_proc::command(whoami).output().expect("whoami");
+    // Account names compare without case (Windows ignores it): both lists are lower-cased and sorted.
     let mut v = vec![
-        String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        "NT AUTHORITY\\SYSTEM".to_string(),
+        String::from_utf8_lossy(&out.stdout).trim().to_lowercase(),
+        "nt authority\\system".to_string(),
     ];
     v.sort();
     v
@@ -1054,11 +1055,11 @@ fn acl_identities(path: &Path) -> Vec<String> {
         .unwrap();
     let mut v: Vec<String> = String::from_utf8_lossy(&out.stdout)
         .lines()
-        .map(|l| l.trim().to_string())
+        .map(|l| l.trim().to_lowercase())
         .filter(|l| !l.is_empty())
         .collect();
-    v.sort_by_key(|n| n.to_lowercase());
-    v.dedup_by_key(|n| n.to_lowercase());
+    v.sort();
+    v.dedup();
     v
 }
 
