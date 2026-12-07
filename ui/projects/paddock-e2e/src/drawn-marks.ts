@@ -706,6 +706,8 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeo
       const sig = hosts
         .map((h) => {
           const cv = h.querySelector('canvas');
+          // A chart not shown (a closed tab, the gallery's) has a canvas of no size: drawing it throws, and it has nothing to settle.
+          if (cv && (cv.width === 0 || cv.height === 0)) return 'hidden';
           if (cv && sctx) {
             sctx.clearRect(0, 0, 96, 48);
             sctx.drawImage(cv, 0, 0, 96, 48);
@@ -763,6 +765,12 @@ export async function drawnChartProblems(page: Page, selector = 'pd-chart', o: D
     if ((await surface.count()) === 0) continue;
     const name = (await surface.getAttribute('aria-label')) ?? (await surface.getAttribute('data-drawn-layout')) ?? `chart ${i}`;
     if ((o.include && !o.include.test(name)) || o.exclude?.test(name)) continue;
+    // A surface with no size (a chart in a closed panel) draws nothing and never scrolls into view: named as left out, never waited on.
+    const box = await surface.boundingBox();
+    if (!box || box.width < 1 || box.height < 1) {
+      out.skipped.push(`${name} (not shown: no size)`);
+      continue;
+    }
     await surface.scrollIntoViewIfNeeded();
     const layout = await chartLayout(host);
     if (layout.barSeries === 0) {
