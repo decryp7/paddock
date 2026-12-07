@@ -1,0 +1,133 @@
+# Plan: paddock-setup's Windows tests on the unelevated Windows runner
+
+- Status: plan, 2026-12-07. Nothing in section 4 is built. User decision 312 (in chat, relayed by the coordinator) replaces decision 310:
+  no runner change; the 26 tests of `crates/paddock-setup/tests/vm/windows.rs` must run on the existing Windows runner. Decision 311: `ring`
+  as a dev-dependency of paddock-setup is accepted. Decision 301 is the origin (the tests ran nowhere since 6c03e7eb5, 2026-11-24).
+- Heads read (ADR 0091): `origin/main` 92545a8a2 (train 2026-12-06-bb has landed in it; the train ref is gone); this branch
+  `feat/setup-vm-tests-on-windows-ci` 0e5e47b5a, which adds the command `./dev ci setup-windows-tests`, the workflow
+  `setup-windows-tests.yml`, the gating fix and the signing example (all kept by this plan). Code read: `crates/paddock-setup/src/{checkdir,handoff,
+  guard,runvalues,args,apply}.rs`, `src/native/{facts,folders,registry,mod}.rs`, `crates/paddock-service/src/privileged/trust.rs`.
+- Rules: ER-14, ER-33, ER-37, ER-44, ER-56, ER-8 (security code gets a second review round), PRINCIPLES (pure core, ports and adapters).
+
+## 1. Why the tests need an administrator, from the evidence
+
+Run 9884 of this branch printed the runner job's token: `BUILTIN\Administrators ... Group used for deny only` and `Medium Mandatory Level`. The
+runner is a filtered administrator token, so the job can write neither under `%ProgramFiles%` nor to HKLM. Three things in the product make that
+matter (read in the code, not assumed):
+
+1. **Program Files** is read from `HKLM\...\ProgramFilesDir` (`native/facts.rs program_files_roots`), and `check-dir` accepts only a direct child of it.
+2. **Trust is a fixed set of accounts**: `is_trusted_sid` (SYSTEM, Administrators, TrustedInstaller; `paddock-service/privileged/trust.rs`) judges the
+   owner and every ACE of the install folder, and the protected folders and objects are *created* with `O:BA` descriptors: `UPDATES_SDDL`,
+   `RUN_FOLDER_SDDL`, `STAGED_FILE_SDDL` (`checkdir.rs`), `LOCK_SDDL`, `SIGNAL_SDDL`, `NAMESPACE_SDDL`, `BOUNDARY_SID` (`handoff.rs`). A token that is not
+   elevated cannot assign Administrators as the owner of a new object, so even the program's own `updates\` folder cannot be made.
+3. **HKLM** is opened as `HKEY_LOCAL_MACHINE` (`native/registry.rs Root::Machine`): the Run values of `clean-run`, the Uninstall key of `guard`.
+
+So there is no test-only way around this inside the tests: the program under test must be able to run with other roots and other trusted
+accounts, in a build that is test-only. That is a product-code change in security code, which is why this plan needs your go.
+
+## 2. The two seams (the smallest that keep behaviour)
+
+Both are compiled in only with a cargo feature `test-seams` of paddock-setup (off in every shipped build); `self-test` prints `seams=present|absent`,
+and the release gate (conformance, like the existing `stop_all=present` rule) requires `absent`. The seams change *which accounts and which roots*,
+never the decisions: the pure rules (`checkdir::check`, `plan_updates_dir`, the version rules, `bind_product`, `verify_file`) are untouched.
+
+- **S1, a machine-registry root.** At start, when the seam is on and `PADDOCK_SETUP_TEST_HKLM=<HKCU subkey>` names a key, call
+  `RegOverridePredefKey(HKEY_LOCAL_MACHINE, <that key>)`. Microsoft: it "maps a predefined registry key to the specified registry key. This affects only
+  the calling process", is "intended for software installation programs", and needs no privilege
+  ([RegOverridePredefKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regoverridepredefkey), read 2026-12-07).
+  The test seeds `...\Windows\CurrentVersion\ProgramFilesDir` with a scratch folder, so the program's own "Program Files" is a folder of the test. One
+  call covers Program Files, the HKLM Run values and the HKLM Uninstall key. Cost: about 1.5 agent-days (the call, the seed helper, a measurement of how the 32-bit
+  view of `runvalues` behaves under the override, the release guard).
+- **S2, the trusted accounts as a value.** One `Principals` (shipped: SYSTEM, Administrators, TrustedInstaller; seam: the invoking user's SID) used by
+  `is_trusted_sid`, by the protection rule in `paddock-service` (`windows_acl`) and to build the six SDDL strings and `BOUNDARY_SID`. Shipped behaviour is
+  byte-identical (the existing constant tests in `checkdir.rs` and `handoff.rs` stay and are extended with a test that the shipped `Principals`
+  renders the same strings as today). It lands as its own refactor branch first (ER-56), then the seam. Cost: about 3 agent-days plus a second independent
+  review round (ER-8: security code), about 1 more.
+
+## 3. The 26 tests: what each proves, and how it proves the same unelevated
+
+Class A needs nothing (no Program Files, no HKLM): it runs on the existing runner as soon as the elevation requirement is dropped. B needs S1. C needs
+S1 and S2. A property that C cannot prove is named in section 5 and is not claimed.
+
+| # | Test | Proves today | Unelevated | Class |
+|---|---|---|---|---|
+| 1 | self_test_names_the_baked_values | the baked identity, key fingerprint, `stop_all=present` | unchanged | A |
+| 2 | the_binary_carries_the_update_description_in_its_version_resource | the PE version resource | unchanged | A |
+| 3 | same_folder_ignores_case_a_trailing_backslash_and_short_names_but_not_a_junction | same-folder by handle, 8.3, a junction is not its target | already in a scratch folder: unchanged | A |
+| 4 | check_dir_accepts_a_program_files_child_makes_updates_and_opens_the_log | a real Program Files child passes, `updates\` is made, the log opens | the seeded root plays Program Files; the user plays the trusted owner (S2) | C |
+| 5 | check_dir_refuses_the_temp_folder_and_writes_nothing | a folder outside Program Files is refused, nothing written | unchanged | A |
+| 6 | check_dir_refuses_a_nested_folder_and_a_junction_in_program_files | nested and reparse-point folders are refused | seeded root; the refusals come before the owner rule | B |
+| 7 | a_hostile_updates_folder_is_renamed_aside | a wrong-owner, junction or file `updates` is renamed aside and replaced by a protected one | junction and file variants: seeded root and S2. The wrong-owner variant needs a second principal | C, owner variant gap G1 |
+| 8 | clean_run_removes_machine_values_that_point_into_the_folder_only | HKLM Run values naming the folder go, others stay | the override hive holds the Run values; same assertions | B |
+| 9 | clean_staging_keeps_only_the_log | staging cleaned, the log kept | seeded root, S2 | C |
+| 10 | a_validly_signed_update_of_another_family_app_is_refused_and_leaves_nothing | `bind_product`: a good signature of another product is refused | same, with the program in the seeded root; signatures made by the `sign_update` example | C |
+| 11 | apply_update_refuses_a_wrong_key_a_wrong_signed_version_and_garbage_and_leaves_nothing | `verify_file` refusals, nothing left | same | C |
+| 12 | apply_update_refuses_an_update_older_than_the_installed_version_and_leaves_nothing | the downgrade rule against the installed version resource | same | C |
+| 13 | apply_update_refuses_hostile_file_arguments_before_opening_anything | argument validation before any file open | same | C |
+| 14 | apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced | the source file must be a plain file of the announced size | hard link and junction need no privilege: kept. A file symlink needs the symlink privilege or Developer Mode | C, symlink variant gap G4 |
+| 15 | apply_update_outside_program_files_is_refused_before_anything_is_written | `apply-update` from outside Program Files is refused first | unchanged | A |
+| 16 | a_hostile_programdata_paddock_folder_is_never_touched | the program never opens `%ProgramData%\Paddock`, even a hostile one | a standard user can create it; same assertions; the ACL listing compares against the seam's principals | C |
+| 17 | apply_update_starts_the_signed_installer_with_fixed_arguments_and_a_protected_temp | the installer is started with fixed arguments and a protected `TEMP` | S2: the run folder's ACL holds only the seam principals (the SY and BA claim stays in the constant test) | C, exact-account claim gap G3 |
+| 18 | hold_installing_logs_and_releases_when_its_parent_ends | `hold-installing` logs and releases with its parent | S2 for the mutex and namespace descriptors | C |
+| 19 | clean_staging_keeps_what_is_in_use_and_removes_the_rest | an in-use staged file is kept | same | C |
+| 20 | check_dir_accepts_an_8_3_short_name_and_prints_the_long_one | the long name is printed for a short one | same | C |
+| 21 | check_dir_refuses_a_folder_that_users_can_change | an ACE for Users with write refuses the folder | the test grants Users write on its own folder; refused under the seam | C |
+| 22 | same_folder_logs_its_answer | `same-folder` logs through a checked folder | same | C |
+| 23 | stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone | stop by image path under the folder, a namesake elsewhere stays | same-session programs of the same user: kept. The cross-session part is gap G5 | C, G5 |
+| 24 | guard_blocks_on_the_installer_accounts_uninstall_key_only | the guard looks only at the installer account's key | the HKCU key is real; the HKLM key is in the override hive | B |
+| 25 | an_installer_that_ends_before_it_holds_the_lock_is_exit_31_and_what_is_left_is_protected_and_cleaned | exit 31 and a protected, cleaned leftover | S2 | C |
+| 26 | a_second_update_during_a_hand_off_is_busy_and_does_not_touch_the_first_run | the hand-off mutex makes a second update `busy` | S2 | C |
+
+Totals: A 5 (1, 2, 3, 5, 15), B 3 (6, 8, 24), C 18.
+
+## 4. Effort
+
+| Step | Agent-days |
+|---|---|
+| A: drop the elevation requirement from the command and the workflow; run the 5 class-A tests and a trial (kept: command, workflow, gating fix, signing) | 0.5 |
+| S1 and its release guard, the override-hive test helper | 1.5 |
+| S2 refactor (shipped output byte-identical, constant tests), then the seam | 3 |
+| Second review round of the security change (ER-8) | 1 |
+| Port the 18 B and C tests onto the seams, about 0.2 each, plus the Windows trial rounds (each push to a trial costs about 25 minutes of queue) | 4 |
+| Total | about 10 |
+
+This is over the 3 agent-days ER-37 allows without a yes; you have accepted that. The cheaper common-practice option is in section 6.
+
+## 5. What cannot be proven unelevated, and what covers it
+
+These are named so the nightly does not claim them (ER-33): after the change the job prints `elevated properties not measured: G1 G2 G3 G4 G5 G6 G7`.
+
+- **G1 wrong real owner**: that an `updates\` folder owned by a real untrusted account is refused. One principal cannot play both roles. Covered by the pure unit test of `check` with a fake owner (exists), not by Win32.
+- **G2 real Program Files inheritance**: that a folder made under the real Program Files is protected by its inherited ACL. Not covered.
+- **G3 `O:BA` acceptance and the exact SY/BA ACL**: that Windows accepts and renders the shipped descriptors. Covered only as strings by the constant tests (`checkdir.rs`, `handoff.rs`).
+- **G4 file symlinks**: creating one needs the symlink privilege or Developer Mode. The junction and hard-link refusals are kept; the symlink refusal is the same `FILE_ATTRIBUTE_REPARSE_POINT` check as the junction.
+- **G5 cross-session stop** (SeDebugPrivilege, Restart Manager over other users' programs). Not covered.
+- **G6 HKLM views**: real HKLM writes, and the 64/32-bit view split of `runvalues`, are measured under the override first (S1) and reported if they differ.
+- **G7 mutex namespace squatting at the Administrators boundary**: it needs two principals. Not covered.
+
+What covers G2 to G7 completely is a run on an elevated Windows machine before a per-machine tag (the command already refuses anything else): a disposable VM
+or an elevated runner. That was decision 310, which you replaced; it stays the way to close the gaps whenever you want them closed. Until then the gaps are
+listed, not hidden, and the plan does not call the 26 tests "gated" for them.
+
+## 6. Common practice (ER-37)
+
+- **Registry**: remapping a predefined key to a private key per process is the Windows API for installers
+  ([RegOverridePredefKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regoverridepredefkey)), and Chromium's test support does the same
+  in tests with a manager that overrides hives with temporary keys, "scoped to the lifetime of the override manager"
+  ([test_reg_util_win.h](https://chromium.googlesource.com/chromium/src/+/main/base/test/test_reg_util_win.h), read 2026-12-07; the header does not name the API, so I
+  do not claim Chromium uses `RegOverridePredefKey`).
+- **Elevated behaviour**: the common practice I could confirm is to keep the decisions pure and test them with fakes, which this repository already does
+  (`DirFacts`, the ports) and which keeps G1 and G3 covered. Running the real elevated paths on an elevated machine is the other half; I did not find or verify a
+  source for how particular projects do it, so I make no claim about them.
+- **Cheaper option (always offered)**: an elevated runner (decision 310) is about 1 agent-day (the nightly and release jobs already written on this branch, the
+  label, the register entry), proves all 26 tests including every gap, and needs the runner change you declined. Option B below is the next cheapest.
+
+## 7. Options
+
+- **A (this plan)**: seams S1 and S2, 18 tests ported, about 10 agent-days, gaps G1 to G7 named and uncovered.
+- **B (small)**: run only class A (5 tests) on the unelevated runner now, about 0.5 agent-day; the other 21 stay registered as not run (a `[[ignored]]` entry
+  with the reason "needs an administrator", so they are visibly not run) until A or the elevated runner exists. No product change.
+- **C**: the elevated runner (decision 310), about 1 agent-day, all 26 tests, no product change.
+
+Recommendation: B now (it is safe and removes 5 of the 26 from "never run"), and A only if the runner stays unelevated; it is a security-code
+change whose cost buys 21 tests that still leave G1 to G7 open.
