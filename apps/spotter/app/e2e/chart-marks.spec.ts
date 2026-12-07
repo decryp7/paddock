@@ -67,6 +67,8 @@ for (const dpr of [1, 2]) {
           expect(r.charts.length, `measured ${r.charts.join(' | ')}`).toBe(CHARTS.length);
           // A gap control turns red every chart with a join wide and tall enough for the gap (Releases per day is one series, no
           // stack). At least one chart must have one.
+          // Exemption approved by the user (user decisions 267 and 269: the gap is between touching stacked segments; decision 276: a
+          // segment below the stack minimum has no gap): a gap control applies to the charts with a join wide and tall enough for it.
           const gapControl = control === 'no gap' || control === 'gap in fill colour';
           if (gapControl) expect(Object.values(r.gapJoinsByChart).some((n) => n > 0), 'no chart has a gap to take out').toBe(true);
           for (const name of r.charts.filter((n) => !gapControl || (r.gapJoinsByChart[n] ?? 0) > 0))
