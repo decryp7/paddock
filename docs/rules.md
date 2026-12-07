@@ -723,3 +723,9 @@ change that removes it. (3) A conformance check already follows (1) on both host
 every landing from at least run 9521 (2026-11-30) to 9826 while every shard printed `CHECK BROKEN` (sccache refused its incremental
 baseline), and nobody read the warning for a week; C186 went red on nightlies 9578 and 9661 only because the conformance host already
 did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-green-runs-2026-12-06-decision-285)). Status: in force.
+
+NEW-tool-path-through-real-check. **A new tool path whose output another check judges is tested end to end through that real check, never a
+stand-in** (user decision 309, 2026-12-07). The test builds the output with the tool's own code and feeds it to the real judge (the merge
+check, the planner, the conformance check), and a positive control shows the judge still refuses the near misses. It extends
+NEW-pixel-promise-from-pixels from charts to the tools. *Why:* the activated trial of decision 306 passed its unit test against an `ok`
+closure and was refused by the real merge check on first use ([lessons.md](lessons.md)). Status: in force.

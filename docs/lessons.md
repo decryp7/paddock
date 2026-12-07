@@ -5259,3 +5259,11 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   `paddock_env::program_file::place` (a copy on macOS, a hard link elsewhere); rule 112 says so and C190
   (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
   prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).
+
+## The activated trial was never run through the real merge check (2026-12-07, decision 306, rule NEW-tool-path-through-real-check)
+
+`ci dispatch --trial --activate` rewrote `docs/ci-active-apps.toml` in the trial merge, and its unit test passed an `ok` closure as the merge
+check. The real merge check (`backwards`) refused the file ("the branch never touched it, but the merge changed it"), so no activated trial
+could be dispatched. **Rule:** a tool path whose output another check judges is tested through that real check, with positive controls.
+The check now accepts the change exactly when `Paddock-Trial-Activate` names the apps newly switched on and nothing else of the file
+changed (`backwards::activation_only`; test `the_real_merge_check_accepts_exactly_the_activation_the_trailer_names`).
