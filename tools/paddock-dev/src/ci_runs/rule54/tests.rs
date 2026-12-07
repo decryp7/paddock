@@ -162,7 +162,7 @@ fn a_real_red_names_the_job_and_its_first_error_and_costs_one_log() {
     let (read, urls) = read_shape("real-red", 7002);
     match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
         Verdict::Red { job, error } => {
-            assert_eq!(job, "installers / bundle (windows-latest)");
+            assert_eq!(job, "bundle (windows-latest)");
             assert_eq!(error, "cannot find module 'paddock-ui'");
         }
         other => panic!("{other:?}"),
@@ -208,7 +208,7 @@ fn a_recorded_windows_compile_error_is_the_first_error_of_the_red() {
 fn a_recorded_debrief_run_whose_bundle_jobs_skipped_is_not_measured() {
     let (read, _) = read_shape("debrief-bundles-skipped", 9840);
     match judge(&read, &real_target("debrief"), true, &register(), TODAY) {
-        Verdict::NotMeasured(why) => assert!(why.contains("no bundle job ran"), "{why}"),
+        Verdict::NotMeasured(why) => assert!(why.contains("no installer was built"), "{why}"),
         other => panic!("{other:?}"),
     }
 }
@@ -281,7 +281,7 @@ fn a_teardown_stall_of_the_runner_is_an_infra_fault_that_is_rerunnable() {
 fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
     let (read, _) = read_shape("green-without-bundle", 7005);
     match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
-        Verdict::NotMeasured(why) => assert!(why.contains("no bundle job ran"), "{why}"),
+        Verdict::NotMeasured(why) => assert!(why.contains("no installer was built"), "{why}"),
         other => panic!("{other:?}"),
     }
 }
@@ -421,7 +421,7 @@ fn the_throwaway_is_named_by_the_train_its_tip_and_its_app_set() {
     let set = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
         throwaway_ref("train/2026-12-04-az", tip, &set(&["pitcrew", "dyno"])),
-        "throwaway/rule54-2026-12-04-az-012345678-dyno+pitcrew",
+        "throwaway/rule54-2026-12-04-az-012345678-dyno_pitcrew",
         "the apps are sorted into the name"
     );
     assert_eq!(

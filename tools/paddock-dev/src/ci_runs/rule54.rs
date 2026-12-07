@@ -1008,7 +1008,7 @@ pub fn throwaway_ref(train: &str, tip: &str, apps: &[String]) -> String {
     let mut set: Vec<&str> = apps.iter().map(String::as_str).collect();
     set.sort_unstable();
     set.dedup();
-    let set = set.iter().map(|a| slug(a)).collect::<Vec<_>>().join("+");
+    let set = set.iter().map(|a| slug(a)).collect::<Vec<_>>().join("_");
     format!("throwaway/rule54-{}-{}-{set}", slug(name).trim_matches('-'), tip.get(..9).unwrap_or(tip))
 }
 

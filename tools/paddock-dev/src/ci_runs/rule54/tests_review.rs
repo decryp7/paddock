@@ -433,7 +433,7 @@ fn the_same_throwaway_pushed_twice_is_the_same_commit_and_a_ref_at_another_commi
     let again = real::make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap();
     assert_eq!(first, again, "deterministic");
     // The ref, put at another commit by someone else, is refused: it is not forced back.
-    let other = git_in(&work, &["commit-tree", &format!("{tip}^{{tree}}"), "-p", &tip, "-m", "someone else's"]);
+    let other = git_in(&origin, &["commit-tree", &format!("{tip}^{{tree}}"), "-p", &tip, "-m", "someone else's"]);
     git_in(&origin, &["update-ref", &format!("refs/heads/{git_ref}"), &other]);
     let e = real::make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap_err();
     assert!(e.contains("never moved") && e.contains(&git_ref), "{e}");
