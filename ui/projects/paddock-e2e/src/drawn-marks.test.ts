@@ -430,6 +430,12 @@ for (const dpr of [1, 2]) {
       return check(fx).problems;
     };
     assert.match(cap(0).join('\n'), /sides differ/);
+    // A fractional x: each segment's outer column is 10% covered and blends differently with each colour; the sides agree.
+    const aa = chart([{ x: 6, y: 30, w: 9, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 6, y: 19, w: 9, h: 10, c: [200, 120, 20], stack: 's', series: 2 }], { dpr });
+    for (const [y0, y1, c] of [[30, 50, GOOD], [19, 29, [200, 120, 20]]] as const)
+      for (let y = y0 * dpr; y < y1 * dpr; y += 1)
+        for (const k of [0, 1, 2]) aa.px.data[(y * aa.px.width + 6 * dpr - 1) * 4 + k] = Math.round(255 + 0.1 * (c[k]! - 255));
+    assert.ok(!check(aa).problems.some((p) => /sides differ/.test(p)), check(aa).problems.join('\n')); // message-filter: this rule's own fixture
     assert.ok(!cap(1).some((p) => /sides differ/.test(p)), cap(1).join('\n')); // message-filter: this rule's own fixture
   });
 

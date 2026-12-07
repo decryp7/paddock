@@ -271,6 +271,9 @@ function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; 
   };
 }
 
+/** How far apart, in device pixels, the sides of a stack's segments may be measured (anti-aliasing; a cap is a whole CSS pixel). */
+const SIDE_TOLERANCE = 0.6;
+
 /** The contrast from the ground at which a pixel is drawn (not the ground): a mark's first row, a stack's side column. */
 const NOT_GROUND = 1.15;
 
@@ -445,28 +448,35 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       else if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
     }
     measured += segs.length;
-    // The stack's sides are straight: the drawn columns of every segment (at its middle row, inside its laid-out width) start and end
-    // on the same columns (decision 294 review: an edged cap 1 px wider than the gapped bar under it, 1 device pixel at a ratio of 1).
+    // The stack's sides are straight (decision 294 review: an edged cap 1 px wider on each side than the gapped bar under it), read
+    // from the pixels: at each segment's middle row, each side's position to a fraction of a device pixel, from how much of the
+    // outermost drawn column is covered (its distance from the ground against the fully drawn column next to it, inward). A column
+    // partly covered by a fractional x blends differently with each colour, so counting columns over a threshold would differ by one
+    // where nothing does; the sides agree within 0.6 device pixels, and the cap, a whole CSS pixel per side, does not.
+    const away = (c: Rgb) => Math.hypot(c[0] - ground[0], c[1] - ground[1], c[2] - ground[2]);
     const spans = segs
       .filter((b) => !short(b) && b.height * dpr >= 4)
       .map((b) => {
         const y = Math.floor((b.y + b.height / 2) * dpr);
-        let [l, r] = [Number.NaN, Number.NaN];
-        for (let x = Math.floor(b.x * dpr); x <= Math.ceil((b.x + b.width) * dpr) - 1; x += 1) {
-          if (overlaid(x)) continue;
-          const c = at(x, y);
-          if (c && drawnContrast(c, ground) >= NOT_GROUND) {
-            if (Number.isNaN(l)) l = x;
-            r = x;
+        const side = (from: number, step: 1 | -1, limit: number): number => {
+          for (let x = from; step > 0 ? x <= limit : x >= limit; x += step) {
+            if (overlaid(x)) return Number.NaN;
+            const c = at(x, y);
+            if (!c || away(c) < 4) continue;
+            const inner = [at(x + step, y), at(x + 2 * step, y)].map((n) => (n ? away(n) : 0));
+            const cover = Math.min(1, away(c) / Math.max(1e-6, ...inner));
+            return step > 0 ? x + 1 - cover : x + cover;
           }
-        }
-        return { b, l, r };
+          return Number.NaN;
+        };
+        const [x0, x1] = [Math.floor(b.x * dpr) - 1, Math.ceil((b.x + b.width) * dpr)];
+        return { b, l: side(x0, 1, x1), r: side(x1, -1, x0) };
       })
-      .filter((v) => Number.isFinite(v.l));
+      .filter((v) => Number.isFinite(v.l) && Number.isFinite(v.r));
     if (spans.length > 1) {
       const [ls, rs] = [spans.map((v) => v.l), spans.map((v) => v.r)];
-      if (Math.max(...ls) !== Math.min(...ls) || Math.max(...rs) !== Math.min(...rs))
-        problems.push(`${layout.name}: ${label(top)}: its segments' sides differ (${spans.map((v) => `${v.b.seriesName || v.b.series} ${v.l}-${v.r}`).join(', ')}; the same columns)`);
+      if (Math.max(...ls) - Math.min(...ls) > SIDE_TOLERANCE || Math.max(...rs) - Math.min(...rs) > SIDE_TOLERANCE)
+        problems.push(`${layout.name}: ${label(top)}: its segments' sides differ (${spans.map((v) => `${v.b.seriesName || v.b.series} ${v.l.toFixed(1)}-${v.r.toFixed(1)}`).join(', ')}; within ${SIDE_TOLERANCE} device px)`);
     }
     // Every bar at least MIN_BAR_PX wide as laid out (user decision 272): the time buckets are chosen so.
     const laidWidth = Math.max(...segs.map((s) => s.layoutWidth ?? s.width));
