@@ -1127,3 +1127,121 @@ mod step_tests {
         assert_ne!(throwaway_ref("feat/a", tip), throwaway_ref("train/a", tip));
     }
 }
+
+// ---- a member built on a train plans only its own change (decision 296) ----
+
+mod on_a_train {
+    use super::*;
+    use crate::ci_runs::rule54::member::{plan_base, required_for};
+
+    /// A planner over the fixture repository: what `git diff base..tip` touches. A path under `crates/` is a shared crate (reaches every release
+    /// app), one under `apps/pitwall/` reaches Pitwall, anything else (tools/, docs/) reaches no app.
+    fn planner(repo: &Path) -> impl Fn(&str, &str) -> Result<serde_json::Value, String> + '_ {
+        move |base, tip| {
+            let names = git_in(repo, &["diff", "--name-only", &format!("{base}..{tip}")]);
+            let any = |p: &str| names.lines().any(|n| n.starts_with(p));
+            Ok(
+                json!({"all": false, "crates": any("crates/"), "apps": if any("crates/") || any("apps/pitwall/") { vec!["pitwall"] } else { vec![] }}),
+            )
+        }
+    }
+
+    fn commit_file(p: &Path, file: &str) -> String {
+        let path = p.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("{file}\n")).unwrap();
+        git_in(p, &["add", "-A"]);
+        git_in(p, &["commit", "-q", "-m", &format!("add {file}")]);
+        git_in(p, &["rev-parse", "HEAD"])
+    }
+
+    /// main with one commit; a train branched from it that holds a member touching a shared crate; the base of both is `origin/main` (a ref
+    /// named so in the fixture).
+    fn world() -> (tempfile::TempDir, String) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        git_in(p, &["init", "-q", "-b", "main"]);
+        commit_file(p, "README.md");
+        git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git_in(p, &["checkout", "-q", "-b", "train"]);
+        commit_file(p, "crates/paddock-proc/src/lib.rs");
+        let train = git_in(p, &["rev-parse", "HEAD"]);
+        (d, train)
+    }
+
+    fn required_of(p: &Path, member_tip: &str, train: &str) -> BTreeSet<String> {
+        let git = Git::new(p);
+        let bases = ["origin/main".to_string(), train.to_string()];
+        let chain = chain(&git, member_tip, &bases).unwrap();
+        let release = release_of(&["pitwall"]);
+        required_for(&git, &chain, &bases, &release, &BTreeSet::new(), &planner(p)).unwrap()
+    }
+
+    #[test]
+    fn a_member_built_on_the_train_that_touches_only_tools_is_not_required() {
+        let (d, train) = world();
+        let p = d.path();
+        let member = commit_file(p, "tools/paddock-dev/src/x.rs");
+        // The defect: planned from main, the train's shared crate is the member's too.
+        let from_main = planner(p)("origin/main", &member).unwrap();
+        assert_eq!(from_main["crates"], true, "planning from main inherits the train's reach");
+        assert_eq!(
+            plan_base(&Git::new(p), &member, &["origin/main".into(), train.clone()]).unwrap(),
+            train,
+            "the base is the train tip"
+        );
+        assert!(required_of(p, &member, &train).is_empty(), "only the member's own change counts");
+    }
+
+    #[test]
+    fn a_member_built_on_the_train_that_touches_a_shared_crate_is_required() {
+        let (d, train) = world();
+        let p = d.path();
+        let member = commit_file(p, "crates/paddock-shell/src/lib.rs");
+        assert_eq!(required_of(p, &member, &train), required(&["pitwall"]));
+    }
+
+    #[test]
+    fn a_member_that_merged_the_train_or_main_still_plans_its_own_change() {
+        let (d, train) = world();
+        let p = d.path();
+        // A member branched from main (tools only) that merges the train: the fork point is main, the train's crate is not its own.
+        git_in(p, &["checkout", "-q", "-b", "member", "origin/main"]);
+        commit_file(p, "tools/paddock-dev/src/y.rs");
+        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge train into member", &train]);
+        let synced = git_in(p, &["rev-parse", "HEAD"]);
+        assert!(required_of(p, &synced, &train).is_empty());
+        // The same member with a shared-crate change of its own is required.
+        commit_file(p, "crates/paddock-slots/src/lib.rs");
+        let with_crate = git_in(p, &["rev-parse", "HEAD"]);
+        assert_eq!(required_of(p, &with_crate, &train), required(&["pitwall"]));
+    }
+
+    #[test]
+    fn the_rule_for_merges_of_main_is_unchanged() {
+        let (d, train) = world();
+        let p = d.path();
+        git_in(p, &["checkout", "-q", "-b", "m2", "origin/main"]);
+        let own = commit_file(p, "crates/paddock-proc/src/other.rs");
+        // Main moves on; the member merges it.
+        git_in(p, &["checkout", "-q", "main"]);
+        commit_file(p, "docs/main-moves.md");
+        git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git_in(p, &["checkout", "-q", "m2"]);
+        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into m2", "origin/main"]);
+        let merged = git_in(p, &["rev-parse", "HEAD"]);
+        let git = Git::new(p);
+        let bases = ["origin/main".to_string(), train.clone()];
+        let c = chain(&git, &merged, &bases).unwrap();
+        assert_eq!(
+            c,
+            [merged.clone(), own.clone()],
+            "the walk passes the merge of main and ends at the member's own tip"
+        );
+        assert_eq!(
+            required_of(p, &merged, &train),
+            required(&["pitwall"]),
+            "its own shared-crate change is still required"
+        );
+    }
+}

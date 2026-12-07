@@ -109,16 +109,54 @@ pub fn state_with(state: &Path, chain: &[String], required: &BTreeSet<String>) -
     }
 }
 
-/// [`state_with`] for the checkout at `root`: the plan of `origin/main..<own tip>` through the planner and the release workflows and
-/// active apps of the checkout. `bases` are the refs whose merge into the head does not make it another head (`origin/main`, and the train
-/// being joined).
+/// The commit the member's own change is planned from: the most advanced merge base of its own tip with the `bases` (`origin/main`, and the
+/// train it joins). A member built on a train, or that merged one, shares the train's commits; planning from `origin/main` would count every
+/// train member's reach as the member's own (decision 296: a tools-only member built on train bb was refused as reaching every app). The merge
+/// base with the train is a descendant of the one with main, so the train's commits drop out and the member's own remain.
+pub fn plan_base(git: &Git, own_tip: &str, bases: &[String]) -> Result<String, String> {
+    let mut found: Vec<String> = Vec::new();
+    for b in bases {
+        // per-item: one merge-base per base ref (two at most: main and the train)
+        if let Ok(mb) = git.text(&["merge-base", own_tip, b]) {
+            let mb = mb.trim().to_string();
+            if !mb.is_empty() && !found.contains(&mb) {
+                found.push(mb);
+            }
+        }
+    }
+    for c in &found {
+        let mut leads = true;
+        for o in found.iter().filter(|o| *o != c) {
+            if !git.is_ancestor(o, c)? {
+                leads = false;
+                break;
+            }
+        }
+        if leads {
+            return Ok(c.clone());
+        }
+    }
+    found
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("{own_tip} has no merge base with {}", bases.join(" or ")))
+}
+
+/// [`state_with`] for the checkout at `root`: the plan of `<plan base>..<own tip>` ([`plan_base`]) through the planner and the release workflows
+/// and active apps of the checkout. `bases` are the refs whose merge into the head does not make it another head (`origin/main`, and the
+/// train being joined).
 pub fn member_state(root: &Path, head: &str, bases: &[String]) -> MemberState {
+    let planner = |base: &str, tip: &str| crate::queue::real::run_planner(root, base, tip);
+    member_state_with(root, head, bases, &planner)
+}
+
+/// [`member_state`] with the planner given (`plan(base, tip)`).
+pub fn member_state_with(root: &Path, head: &str, bases: &[String], plan: &dyn Fn(&str, &str) -> Result<Value, String>) -> MemberState {
     let git = Git::new(root);
     let chain = match chain(&git, head, bases) {
         Ok(c) => c,
         Err(e) => return MemberState::NotHeld(format!("rule 54: the member's history could not be read ({e})")),
     };
-    let own_tip = chain.last().cloned().unwrap_or_else(|| head.to_string());
     let release = match release_workflows(root) {
         Ok(r) => r,
         Err(e) => return MemberState::NotHeld(format!("rule 54: the release workflows could not be read ({e})")),
@@ -127,11 +165,26 @@ pub fn member_state(root: &Path, head: &str, bases: &[String]) -> MemberState {
         Ok(a) => a.active,
         Err(e) => return MemberState::NotHeld(format!("rule 54: {e}")),
     };
-    let plan = match crate::queue::real::run_planner(root, "origin/main", &own_tip) {
-        Ok(p) => p,
-        Err(e) => return MemberState::NotHeld(format!("rule 54: the planner could not say what the member reaches ({e})")),
-    };
-    state_with(&crate::git::state_dir(root), &chain, &required_apps(&plan, &release, &active))
+    match required_for(&git, &chain, bases, &release, &active, plan) {
+        Ok(required) => state_with(&crate::git::state_dir(root), &chain, &required),
+        Err(e) => MemberState::NotHeld(format!("rule 54: {e}")),
+    }
+}
+
+/// The apps rule 54 asks of the member whose first-parent `chain` ends at its own tip: the plan of `<plan base>..<own tip>`
+/// ([`plan_base`]) over `release` and `active` ([`required_apps`]).
+pub fn required_for(
+    git: &Git,
+    chain: &[String],
+    bases: &[String],
+    release: &BTreeMap<String, Target>,
+    active: &BTreeSet<String>,
+    plan: &dyn Fn(&str, &str) -> Result<Value, String>,
+) -> Result<BTreeSet<String>, String> {
+    let own_tip = chain.last().ok_or("the member's history is empty")?;
+    let base = plan_base(git, own_tip, bases).map_err(|e| format!("the member's fork point could not be found ({e})"))?;
+    let plan = plan(&base, own_tip).map_err(|e| format!("the planner could not say what the member reaches ({e})"))?;
+    Ok(required_apps(&plan, release, active))
 }
 
 /// The command to run for a member branch, the one the refusal names.
