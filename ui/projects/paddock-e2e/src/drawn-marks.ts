@@ -343,6 +343,15 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
         if (e) e.n += 1;
         else seen.set(k, { c, n: 1 });
       }
+    // A bar that reaches the top of the image (a sparkline at its full height) has no row above it: the columns beside it, at its top.
+    if (!seen.size)
+      for (let y = Math.max(0, topY); y < topY + Math.max(2, Math.round(4 * dpr)); y += 1)
+        for (const c of [...row(y, x0 - 3, x0 - 1, true), ...row(y, x1 + 1, x1 + 3, true)]) {
+          const k = c.join(',');
+          const e = seen.get(k);
+          if (e) e.n += 1;
+          else seen.set(k, { c, n: 1 });
+        }
     return [...seen.values()].sort((a, b) => b.n - a.n)[0]?.c ?? [255, 255, 255];
   };
   // Stacks: segments of one stack at one data index and grid, bottom to top.
