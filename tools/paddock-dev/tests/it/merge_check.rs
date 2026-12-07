@@ -1392,6 +1392,7 @@ mod member_gate {
                 .repo
                 .dev_cmd()
                 .env("PADDOCK_MERGE_CHECK_GATES", self.gates.path().join("gates"))
+                .env("PADDOCK_MERGE_CHECK_RULE54", "not-applicable")
                 .env("GATES_LOG", self.log())
                 .env("GATES_EXIT", gates_exit)
                 .env("PADDOCK_MERGE_CHECK_CARGO", "/nonexistent/cargo")
@@ -1984,6 +1985,7 @@ fn a_reland_that_names_a_commit_that_is_not_a_revert_ties_nothing() {
 fn sync_member(r: &Repo, train: &str, extra: &[&str]) -> (i32, String) {
     let out = r
         .cmd(crate::dev_bin::PATH)
+        .env("PADDOCK_MERGE_CHECK_RULE54", "not-applicable")
         .args(["merge", "sync-member", "--root"])
         .arg(r.path())
         .args(extra)
@@ -2790,6 +2792,7 @@ mod sync_static {
         let out = r
             .dev_cmd()
             .env("PADDOCK_MERGE_CHECK_GATES", dir.path().join("rows"))
+            .env("PADDOCK_MERGE_CHECK_RULE54", "not-applicable")
             .env("GATES_LOG", &log)
             .env("GATES_EXIT", exit)
             .args([
@@ -3008,6 +3011,7 @@ mod member_trial {
         }
         let out = cmd
             .env("PADDOCK_MERGE_CHECK_GATES", dir.path().join("rows"))
+            .env("PADDOCK_MERGE_CHECK_RULE54", "not-applicable")
             .env("PADDOCK_SYNC_TRIAL_DISPATCH", dir.path().join("dispatch"))
             .env("GATES_LOG", &log)
             .env("DISPATCH_OUT", dispatch_out)
@@ -3396,10 +3400,16 @@ mod member_trial {
     }
 
     fn check(r: &Repo, dir: &tempfile::TempDir, state: &str, exit: &str, extra: &[&str]) -> (i32, String, String) {
+        check_rule54(r, dir, state, exit, extra, "not-applicable")
+    }
+
+    /// [`check`] with the rule 54 stand-in set (`PADDOCK_MERGE_CHECK_RULE54`: not-applicable, green, missing:<apps>, red:<apps>).
+    fn check_rule54(r: &Repo, dir: &tempfile::TempDir, state: &str, exit: &str, extra: &[&str], rule54: &str) -> (i32, String, String) {
         let log = dir.path().join("log");
         let out = r
             .dev_cmd()
             .env("PADDOCK_MERGE_CHECK_GATES", dir.path().join("gates"))
+            .env("PADDOCK_MERGE_CHECK_RULE54", rule54)
             .env("PADDOCK_MERGE_CHECK_TRIAL", dir.path().join("trial"))
             .env("PADDOCK_MERGE_CHECK_CARGO", "/nonexistent/cargo")
             .env("GATES_LOG", &log)
@@ -3413,6 +3423,36 @@ mod member_trial {
             .unwrap();
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         (out.status.code().unwrap(), text, fs::read_to_string(&log).unwrap_or_default())
+    }
+
+    #[test]
+    fn a_member_that_reaches_a_release_app_without_a_rule_54_record_is_refused_with_the_command() {
+        let (r, dir) = merged_member();
+        let (code, text, _) = check_rule54(&r, &dir, "green", "0", &[], "missing:pitcrew,pitwall");
+        assert_eq!(code, 5, "{text}");
+        assert!(text.contains("./dev ci rule54 --member feat/a --max 3h"), "{text}");
+        assert!(text.contains("pitcrew, pitwall") && text.contains("decision 281"), "{text}");
+    }
+
+    #[test]
+    fn a_member_with_a_green_rule_54_record_or_none_to_run_passes() {
+        let (r, dir) = merged_member();
+        for stand_in in ["green", "not-applicable"] {
+            let (code, text, _) = check_rule54(&r, &dir, "green", "0", &[], stand_in);
+            assert_eq!(code, 0, "{stand_in}: {text}");
+        }
+        let (code, text, _) = check_rule54(&r, &dir, "green", "0", &[], "red:pitcrew");
+        assert_eq!(code, 5, "a red record refuses: {text}");
+    }
+
+    #[test]
+    fn no_rule_54_skips_the_record_and_logs_the_reason_and_needs_one() {
+        let (r, dir) = merged_member();
+        let (code, text, _) = check_rule54(&r, &dir, "green", "0", &["--no-rule54", "docs-only member"], "missing:pitcrew");
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("--no-rule54: docs-only member"), "{text}");
+        let (code, text, _) = check_rule54(&r, &dir, "green", "0", &["--no-rule54", " "], "missing:pitcrew");
+        assert_eq!(code, 2, "{text}");
     }
 
     #[test]
@@ -3765,6 +3805,7 @@ mod merge_member {
             let out = repo
                 .dev_cmd()
                 .env("PADDOCK_MERGE_CHECK_GATES", dir.path().join("gates"))
+                .env("PADDOCK_MERGE_CHECK_RULE54", "not-applicable")
                 .env("PADDOCK_MERGE_CHECK_TRIAL", dir.path().join("trial"))
                 .env("PADDOCK_MERGE_CHECK_CARGO", "/nonexistent/cargo")
                 .env("GATES_LOG", &log)
