@@ -5231,6 +5231,12 @@ reads the top and the sides from the pixels, fills on every column; the export t
 NEW-pixel-promise-from-pixels). **Class as above, a second time: a promise checked against a stand-in (the shape, a twin build) instead of
 what is drawn.**
 
+Reading the pixels honestly took more than one pass, each found on a real chart: a line across the plot touching a bar (Dyno's 90 line)
+is told from the bar because it is drawn in the gaps between bars too; a quiet fill near the ground and a hatch's light stripe count as
+drawn relative to the column's own colours; anti-aliased sides are measured by coverage, as a median over rows; a bar wholly under
+Debrief's marker lines (decision 280) is listed as not measured, where the earlier checks had passed it silently with no column read
+(ER-33). A check that reads pixels needs a fixture for each of these before it meets the apps.
+
 ## An inactive app's test that reads shared files as text ran nowhere: trial 9746 green, rule-54 run 9765 red (2026-12-05, feat/plan-text-audit-inputs, ER-21, ER-33, ER-52, decision 270)
 - **What happened.** A change to `crates/paddock-proc/src/identity.rs` passed its own CI trial (9746) and failed only on rule-54 run 9765:
   Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls` reads the non-test text of that file, and Pitwall is

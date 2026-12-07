@@ -448,7 +448,7 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       // Open columns that show no fill at the start row (only a side of a bar mostly under a marker): not measured either.
       if (open.length && !rows.length) slivers.push(`${layout.name}: ${label(top)} (no column beside the marker lines shows its fill: its drawn top not measured${looked})`);
       if (rows.length && Math.abs(r - vy) > 1 + 1e-6)
-        problems.push(`${layout.name}: ${label(top)}: its drawn top is ${(Number.isFinite(r) ? Math.abs(r - vy) / dpr : 3).toFixed(1)} px from its value (at most 1 device pixel; first drawn row ${Number.isFinite(r) ? r : 'none'}, value at ${vy.toFixed(1)}${looked})`);
+        problems.push(`${layout.name}: ${label(top)}: its drawn top is ${(Math.abs(r - vy) / dpr).toFixed(1)} px from its value (at most 1 device pixel; first drawn row ${r}, value at ${vy.toFixed(1)}, element at ${(top.y * dpr).toFixed(1)}; columns ${open[0]}-${open[open.length - 1]} on ${hex(ground)})`);
     }
     // The top edge: per column the best of the rows from the outline band at the laid-out top down to the first whole row inside the
     // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
