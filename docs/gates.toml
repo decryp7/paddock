@@ -1307,3 +1307,11 @@ owner = "ER-21 class, seen twice: a program run through a hard link whose other 
 since = 2026-12-06
 review_by = 2026-12-20
 approved = "user"
+
+[[report_only]]
+id = "C192"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c192.rs, then flip the mode to Gate. A string literal in Rust test code (a tests folder, tests.rs, tests_*.rs, *_tests.rs, testutil*.rs, or a cfg(test)/test item) that names a repository config or register file by its real path (docs/*.toml or *.json, conformance/*.json, *paddock.ci.json), also inside macro tokens such as include_str!, is a test that passes or fails with the live tree and not with its code, unless its function name says `live`. Read with syn (ER-42), lexical by design: a path built from separate join segments is not seen. No baseline file (ER-46), the live-tree findings are counted and not mass-fixed. Positive control in the check and tests/it/check_c192.rs: reads in a test file and in a cfg(test) module go red, production code and a live-named test stay green"
+owner = "ER-21 class: tests that read docs/ci-active-apps.toml failed when run 9891 switched apps on in a trial (four tests of fix/rule54-review; user decision 316)"
+since = 2026-12-07
+review_by = 2026-12-21
+approved = "user"

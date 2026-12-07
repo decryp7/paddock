@@ -32,22 +32,26 @@ const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Asks what the member's trial says.
 pub trait Reader {
-    /// `ci trial-verdict --branch <branch> --member-sha <sha>`; an error is a failure to start.
-    fn read(&self, root: &Path, branch: &str, member_sha: &str) -> Result<GateRun, String>;
+    /// `ci trial-verdict --branch <branch> --member-sha <sha> [--needs-apps <apps>]`; an error is a failure to start. `needs` are apps
+    /// the trial's declared scope must hold a leg of (a trial made with them switched on, user decision 306); empty for any trial.
+    fn read(&self, root: &Path, branch: &str, member_sha: &str, needs: &[String]) -> Result<GateRun, String>;
 }
 
 /// The real reader (this tool, or `PADDOCK_MERGE_CHECK_TRIAL`).
 pub struct Real;
 
 impl Reader for Real {
-    fn read(&self, root: &Path, branch: &str, member_sha: &str) -> Result<GateRun, String> {
+    fn read(&self, root: &Path, branch: &str, member_sha: &str, needs: &[String]) -> Result<GateRun, String> {
         let program = match std::env::var_os("PADDOCK_MERGE_CHECK_TRIAL") {
             Some(p) => p.into(),
             None => crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}"))?,
         };
         let mut cmd = command(program);
-        cmd.args(["--json", "ci", "trial-verdict", "--branch", branch, "--member-sha", member_sha])
-            .current_dir(root);
+        cmd.args(["--json", "ci", "trial-verdict", "--branch", branch, "--member-sha", member_sha]);
+        if !needs.is_empty() {
+            cmd.args(["--needs-apps", &needs.join(",")]);
+        }
+        cmd.current_dir(root);
         let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("`ci trial-verdict` could not run: {e}"))?;
         let code = match out.outcome {
             paddock_proc::Outcome::Exited(st) => st.code(),

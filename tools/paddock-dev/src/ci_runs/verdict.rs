@@ -47,9 +47,8 @@
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::green::{self, GradedResult, Touched};
-use super::job_record::{self, Lost, steps_proof};
+use super::job_record::{self, LogShows, Lost, steps_proof};
 use crate::job_outcome::JobOutcome;
-use crate::log_text::plain;
 use crate::plan_since::{COMPLETE_LINE, read_complete, workflow_file};
 use crate::run_scope::{self, SCOPE_LINE};
 use paddock_cli::outcome::{
@@ -132,24 +131,14 @@ fn earlier_failed(o: &JobOutcome) -> bool {
 /// a `Job failed` line, a log without the job's final container clean-up (it ended in the middle), or an empty log.
 fn lost_report_proof(job: &TimedJob, log: &str) -> Result<(), String> {
     steps_proof(job)?;
-    let mut cleaned_up = false;
-    let mut any = false;
-    for l in log.lines() {
-        let l = plain(l);
-        any |= !l.trim().is_empty();
-        // Not `##[error]` or `::error::`: a passing job's tests print them (run 9388's svg-drift test) and its steps all passed.
-        if l.starts_with("Failure - ") || l.starts_with("Job failed") {
-            return Err(format!("its log has a failure line ({})", l.chars().take(80).collect::<String>()));
-        }
-        cleaned_up |= l.starts_with("Cleaning up container for job");
+    // The one reading of a job's log for this (`job_record::log_shows`, ER-22): not `##[error]` or `::error::`, which a passing job's
+    // tests print (run 9388's svg-drift test).
+    match job_record::log_shows(Some(log)) {
+        LogShows::Passed => Ok(()),
+        LogShows::Failure(l) => Err(format!("its log has a failure line ({l})")),
+        LogShows::Unfinished(why) => Err(why),
+        LogShows::Missing => Err("its log is empty".into()),
     }
-    if !any {
-        return Err("its log is empty".into());
-    }
-    if !cleaned_up {
-        return Err("its log ends before the job's clean-up".into());
-    }
-    Ok(())
 }
 
 /// The failed jobs of the earlier attempts of a run (1 up to `run_attempt - 1`). A job that failed in an attempt but is a proven lost
@@ -443,6 +432,12 @@ pub enum Trial {
 /// The newest `workflow` run on `trial/<branch>` whose trial merge has `member_sha` as its second parent (the trial merge is
 /// `-p <train> -p <member>`, [`super::trial::prepare`]): a trial of an older head of the branch is not this member's.
 pub fn trial(client: &mut Client, workflow: &str, branch: &str, member_sha: &str) -> Trial {
+    trial_needing(client, workflow, branch, member_sha, &[])
+}
+
+/// [`trial`] for a member that reaches apps rule 54 builds (user decision 306): a green trial counts only when its declared scope
+/// holds a leg of each of `needs` ([`apps_in_scope`]), i.e. the trial ran with those apps switched on, never a plain trial of the same head.
+pub fn trial_needing(client: &mut Client, workflow: &str, branch: &str, member_sha: &str, needs: &[String]) -> Trial {
     let want_branch = format!("trial/{branch}");
     for page in 1..=2u32 {
         let runs = match client.runs_page_where(page, "event=workflow_dispatch") {
@@ -455,7 +450,7 @@ pub fn trial(client: &mut Client, workflow: &str, branch: &str, member_sha: &str
         for run in runs.iter().filter(|r| r.workflow() == workflow && r.head_branch == want_branch) {
             match client.commit_parents(&run.head_sha) {
                 Err(e) => return Trial::NotMeasured(format!("the trial commit {} cannot be read: {e}", short(&run.head_sha))),
-                Ok(Some(parents)) if parents.get(1).is_some_and(|p| p == member_sha) => return state_of(client, run),
+                Ok(Some(parents)) if parents.get(1).is_some_and(|p| p == member_sha) => return state_of(client, run, needs),
                 // Another head of the branch, or a commit the server no longer has: look at the older runs.
                 Ok(_) => {}
             }
@@ -468,7 +463,7 @@ pub fn trial(client: &mut Client, workflow: &str, branch: &str, member_sha: &str
 /// jobs), so every job its scope line expects must have run and passed (a skipped or missing one is red), never a full scope: that
 /// belongs to the landing verdict ([`verdict`]). A plan job with no readable scope line, or the scope of another workflow, is not
 /// measured (ER-33).
-fn declared_scope_of_trial(client: &mut Client, run: &RunInfo) -> Trial {
+fn declared_scope_of_trial(client: &mut Client, run: &RunInfo, needs: &[String]) -> Trial {
     let not_measured = |why: String| Trial::NotMeasured(format!("run {}: its declared scope cannot be read ({why})", run.id));
     let jobs = match client.timed_jobs(run.id) {
         Ok(Some(j)) => j,
@@ -494,7 +489,10 @@ fn declared_scope_of_trial(client: &mut Client, run: &RunInfo) -> Trial {
     }
     let pairs: Vec<(String, JobOutcome)> = jobs.iter().map(|j| (j.name.clone(), j.outcome.clone())).collect();
     match run_scope::check_ran(&d, &pairs) {
-        Ok(()) => Trial::Green { run: run.id },
+        Ok(()) => match apps_in_scope(&d, needs) {
+            Ok(()) => Trial::Green { run: run.id },
+            Err(why) => Trial::NotMeasured(format!("run {}: {why}", run.id)),
+        },
         Err(run_scope::RanProblem::NotRun(why)) => Trial::Red {
             run: run.id,
             reason: format!("the run is green but its declared scope was not run ({why})"),
@@ -506,10 +504,31 @@ fn declared_scope_of_trial(client: &mut Client, run: &RunInfo) -> Trial {
     }
 }
 
+/// `Err` when the trial's declared scope has no leg of one of `needs` (an `app <app> (...)` job it expected): the apps were not switched
+/// on in that trial, so it proves nothing about them (ER-33).
+pub fn apps_in_scope(d: &run_scope::Declared, needs: &[String]) -> Result<(), String> {
+    let missing: Vec<&str> = needs
+        .iter()
+        .filter(|app| {
+            let leg = format!("app {app} (");
+            !d.expected.keys().any(|name| name.starts_with(&leg))
+        })
+        .map(String::as_str)
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "its declared scope has no leg of {} (they were not switched on in this trial; run `./dev merge sync-member`, which makes the trial with them on)",
+            missing.join(", ")
+        ))
+    }
+}
+
 /// A finished trial run that counts as success: no earlier attempt failed for real, and its own declared scope ran.
-fn green_trial(client: &mut Client, run: &RunInfo) -> Trial {
+fn green_trial(client: &mut Client, run: &RunInfo, needs: &[String]) -> Trial {
     match read_earlier(client, run) {
-        Earlier::Clean => declared_scope_of_trial(client, run),
+        Earlier::Clean => declared_scope_of_trial(client, run, needs),
         Earlier::Failed(why) => Trial::Red {
             run: run.id,
             reason: format!("the run is green only after a retry ({why})"),
@@ -548,18 +567,18 @@ fn only_lost_reports(client: &mut Client, run: &RunInfo) -> Result<Vec<String>, 
     Ok(notes)
 }
 
-fn state_of(client: &mut Client, run: &RunInfo) -> Trial {
+fn state_of(client: &mut Client, run: &RunInfo, needs: &[String]) -> Trial {
     if !run.finished() {
         return Trial::Running { run: run.id };
     }
     match run.conclusion.as_str() {
-        "success" => green_trial(client, run),
+        "success" => green_trial(client, run, needs),
         // A run the server marks failed is still green when every failed job is a proven lost report by its own result record (user
         // decision 172); a failure its log shows, or a record that shows one, is red; no proof is not measured.
         "failure" => match only_lost_reports(client, run) {
             Ok(notes) => {
                 notes.iter().for_each(|n| super::green::notice(n));
-                green_trial(client, run)
+                green_trial(client, run, needs)
             }
             Err(t) => t,
         },
@@ -1057,6 +1076,36 @@ mod tests {
     use crate::ci_runs::job_record::{JobRecord, StepResult};
     use crate::ci_runs::testutil::{Fake, serve_record};
     use serde_json::json;
+
+    /// User decision 306: a green trial counts for an app only when its declared scope holds that app's leg, i.e. it ran with the app
+    /// switched on. A plain trial of the same head, whose scope has no such leg, is not measured for it (ER-33).
+    #[test]
+    fn a_trial_counts_for_an_app_only_when_its_declared_scope_holds_a_leg_of_it() {
+        let leg = |name: &str| {
+            (
+                name.to_string(),
+                crate::run_scope::Expected {
+                    job: "app".into(),
+                    ..Default::default()
+                },
+            )
+        };
+        let d = crate::run_scope::ci_scope(Default::default(), false, Default::default(), false).with_expected(
+            [leg("app dyno (ubuntu-latest)"), leg("app dyno (macos-latest)"), leg("ui (tokens)")]
+                .into_iter()
+                .collect(),
+        );
+        let need = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(apps_in_scope(&d, &need(&["dyno"])), Ok(()));
+        assert_eq!(apps_in_scope(&d, &[]), Ok(()), "a plain trial needs no app");
+        let e = apps_in_scope(&d, &need(&["dyno", "pitcrew", "pitwall"])).unwrap_err();
+        assert!(
+            e.contains("no leg of pitcrew, pitwall") && !e.contains("of dyno") && e.contains("sync-member"),
+            "{e}"
+        );
+        // `app dynox (` is not `app dyno (`.
+        assert!(apps_in_scope(&d, &need(&["dyn"])).is_err());
+    }
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     const API: &str = "https://gitea.invalid/api/v1/repos/decryp7/paddock/actions";

@@ -1,0 +1,12 @@
+2026-12-07T03:11:43.3827054Z Job: quick
+2026-12-07T03:17:11.2703376Z ::error::Failed to CreateArtifact: Failed to make request after 5 attempts: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact
+2026-12-07T03:17:19.5353177Z ##[error]The action 'Upload the result record' has timed out after 1 minutes.
+2026-12-07T03:17:19.7153331Z Success - Post ./.gitea/actions/job-record
+2026-12-07T03:17:19.7627664Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-07T03:17:19.8177996Z Success - Post ./dev tool cache
+2026-12-07T03:17:19.8606076Z Success - Post ./.gitea/actions/setup-rust
+2026-12-07T03:17:19.9095814Z Success - Post ./dev tool cache
+2026-12-07T03:17:19.9516988Z Success - Post ./.gitea/actions/build-jobs
+2026-12-07T03:17:20.2353183Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-07T03:17:20.2354043Z Cleaning up container for job quick checks (C99, audit, heavy tool)
+2026-12-07T03:17:22.3915044Z Job succeeded
