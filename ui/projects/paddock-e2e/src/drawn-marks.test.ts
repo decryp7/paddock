@@ -355,11 +355,24 @@ for (const dpr of [1, 2]) {
     // Today's inflation (decision 272): a 1 px value drawn 5 px tall pushed the top 4 px above the value.
     const inflated = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 25, w: 10, h: 5, c: RED, gap: true, stack: 's', series: 2 }], { dpr });
     inflated.layout.bars[1]!.valueY = 29;
-    // Read from the pixels: the first drawn row is 3 px (the window) above the value.
+    inflated.layout.bars[1]!.valueHeight = 1;
+    // Read from the pixels: walking up from inside the fill, its first row is 3 px above the value (the border is the ground).
     assert.match(check(inflated).problems.join('\n'), /s2 #0 \(grid 0\): its drawn top is 3\.0 px from its value/);
+    // A line drawn 3 px above a bar's value (Dyno's 90 line, under the bars) is not its top: the top is read from inside the fill.
+    const lined = chart([{ x: 5, y: 20, w: 10, h: 30, c: GOOD, gap: true, stack: 's', series: 1 }], { dpr });
+    lined.layout.bars[0]!.valueY = 20 + 1;
+    lined.layout.bars[0]!.valueHeight = 29;
+    for (let x = 0; x < lined.px.width; x += 1) for (const c of [0, 1, 2]) lined.px.data[((18 * dpr) * lined.px.width + x) * 4 + c] = 90;
+    assert.ok(!check(lined).problems.some((p) => /drawn top/.test(p)), check(lined).problems.join('\n')); // message-filter: this rule's own fixture
+    // A quiet fill close to the ground (Debrief's calm Information) has its top read from its own pixels: at its value, no finding.
+    const quiet = chart([{ x: 5, y: 20, w: 10, h: 30, c: [238, 241, 247], gap: true, stack: 's', series: 1 }], { dpr });
+    quiet.layout.bars[0]!.valueY = 21;
+    quiet.layout.bars[0]!.valueHeight = 29;
+    assert.ok(!check(quiet).problems.some((p) => /drawn top/.test(p)), check(quiet).problems.join('\n')); // message-filter: this rule's own fixture
     // A fill that starts 2 device pixels below its value (its surface border inside it, decision 294 review): red.
     const low = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 20 + 2 / dpr, w: 10, h: 10 - 2 / dpr, c: RED, stack: 's', series: 2 }], { dpr });
     low.layout.bars[1]!.valueY = 20;
+    low.layout.bars[1]!.valueHeight = 10;
     assert.match(check(low).problems.join('\n'), /s2 #0 \(grid 0\): its drawn top is 1\.0 px from its value|s2 #0 \(grid 0\): its drawn top is 2\.0 px/);
     const truth = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 29, w: 10, h: 1, c: RED, stack: 's', series: 2 }], { dpr });
     truth.layout.bars[1]!.valueY = 29.2;
@@ -422,6 +435,12 @@ for (const dpr of [1, 2]) {
       return check(fx).problems;
     };
     assert.match(cap(0).join('\n'), /sides differ/);
+    // A fractional x: each segment's outer column is 10% covered and blends differently with each colour; the sides agree.
+    const aa = chart([{ x: 6, y: 30, w: 9, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 6, y: 19, w: 9, h: 10, c: [200, 120, 20], stack: 's', series: 2 }], { dpr });
+    for (const [y0, y1, c] of [[30, 50, GOOD], [19, 29, [200, 120, 20]]] as const)
+      for (let y = y0 * dpr; y < y1 * dpr; y += 1)
+        for (const k of [0, 1, 2]) aa.px.data[(y * aa.px.width + 6 * dpr - 1) * 4 + k] = Math.round(255 + 0.1 * (c[k]! - 255));
+    assert.ok(!check(aa).problems.some((p) => /sides differ/.test(p)), check(aa).problems.join('\n')); // message-filter: this rule's own fixture
     assert.ok(!cap(1).some((p) => /sides differ/.test(p)), cap(1).join('\n')); // message-filter: this rule's own fixture
   });
 

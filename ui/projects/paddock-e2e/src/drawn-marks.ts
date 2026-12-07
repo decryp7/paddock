@@ -271,8 +271,8 @@ function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; 
   };
 }
 
-/** The contrast from the ground at which a pixel is drawn (not the ground): a mark's first row, a stack's side column. */
-const NOT_GROUND = 1.15;
+/** How far apart, in device pixels, the sides of a stack's segments may be measured (anti-aliasing; a cap is a whole CSS pixel). */
+const SIDE_TOLERANCE = 0.6;
 
 /** The share of a top edge's columns allowed under the mark contrast: a marker or label crossing a few columns, never a pattern. */
 // Exemption approved by the user (user decision 280, 2026-12-06; rule NEW-check-tests-promises): a top edge passes with up to 20% of its columns under 3:1 (a marker or label crossing it).
@@ -389,23 +389,31 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       if (b.width * dpr < 1 || value * dpr < 1) slivers.push(`${layout.name}: ${label(b)} (${b.width.toFixed(1)} x ${value.toFixed(1)} px)`);
       else if (short(b)) slivers.push(`${layout.name}: ${label(b)} (${value.toFixed(1)} px, below the stack minimum: read from the tooltip)`);
     }
+    const away = (c: Rgb) => Math.hypot(c[0] - ground[0], c[1] - ground[1], c[2] - ground[2]);
     // The stack's drawn top is within a device pixel of its value (rule NEW-stack-top-true), read from the pixels (rule
-    // NEW-pixel-promise-from-pixels, decision 294): in each of the top segment's inner columns (less its rounded corners, decision 280,
-    // and marker-line columns, decision 280), the first row from 3 px above the value that is not the ground; their median is the top.
+    // NEW-pixel-promise-from-pixels, decision 294): in each of the top segment's inner columns (less its rounded corners and the
+    // marker-line columns, decision 280), from a row inside its fill just under the value, up to the last row that is not the ground;
+    // their median is the top. Walking up from inside the fill reads the bar's own pixels, never a line drawn above it (Dyno's 90 line).
     // A fill that starts a border below its value (gallery Tue, ratio 2) or a bar raised above it fails.
     if (top.valueY !== undefined && top.width * dpr >= 1) {
       const vy = top.valueY * dpr;
+      const ownH = (top.valueHeight ?? top.height) * dpr;
+      const start = Math.floor(vy + Math.max(0.5, Math.min(1.5 * dpr + 1, ownH / 2)));
       const corner = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       const rows: number[] = [];
       for (let x = Math.ceil(g.x0 + corner); x <= Math.floor(g.x1 - corner); x += 1) {
         if (overlaid(x)) continue;
-        for (let y = Math.floor(vy - 3 * dpr); y <= Math.ceil(vy + 3 * dpr); y += 1) {
+        // Drawn: at least half as far from the ground as this column's own fill at the start row (a quiet fill near the ground
+        // counts; its darker edge above it counts too; a surface-coloured border is the ground).
+        const fill = at(x, start);
+        if (!fill || away(fill) < 4) continue;
+        const drawn = (y: number) => {
           const c = at(x, y);
-          if (c && drawnContrast(c, ground) >= NOT_GROUND) {
-            rows.push(y);
-            break;
-          }
-        }
+          return !!c && away(c) >= Math.max(4, away(fill) / 2);
+        };
+        let y = start;
+        while (y > start - 6 * dpr && drawn(y - 1)) y -= 1;
+        rows.push(y);
       }
       const r = rows.length ? median(rows) : Number.NaN;
       if (!Number.isFinite(r) || Math.abs(r - vy) > 1 + 1e-6)
@@ -441,34 +449,40 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       else if (m < minMark) problems.push(`${layout.name}: ${label(top)}: its top edge is ${m.toFixed(2)}:1 against ${hex(ground)} (needs ${minMark})`);
     }
     measured += segs.length;
-    // The stack's sides are straight: the drawn columns of every segment (at its middle row, inside its laid-out width) start and end
-    // on the same columns (decision 294 review: an edged cap 1 px wider than the gapped bar under it, 1 device pixel at a ratio of 1).
+    // The stack's sides are straight (decision 294 review: an edged cap 1 px wider on each side than the gapped bar under it), read
+    // from the pixels: at each segment's middle row, each side's position to a fraction of a device pixel, from how much of the
+    // outermost drawn column is covered (its distance from the ground against the fully drawn column next to it, inward). A column
+    // partly covered by a fractional x blends differently with each colour, so counting columns over a threshold would differ by one
+    // where nothing does; the sides agree within 0.6 device pixels, and the cap, a whole CSS pixel per side, does not.
     const spans = segs
       .filter((b) => !short(b) && b.height * dpr >= 4)
       .map((b) => {
         const y = Math.floor((b.y + b.height / 2) * dpr);
-        let [l, r] = [Number.NaN, Number.NaN];
-        for (let x = Math.floor(b.x * dpr); x <= Math.ceil((b.x + b.width) * dpr) - 1; x += 1) {
-          if (overlaid(x)) continue;
-          const c = at(x, y);
-          if (c && drawnContrast(c, ground) >= NOT_GROUND) {
-            if (Number.isNaN(l)) l = x;
-            r = x;
+        const side = (from: number, step: 1 | -1, limit: number): number => {
+          for (let x = from; step > 0 ? x <= limit : x >= limit; x += step) {
+            if (overlaid(x)) return Number.NaN;
+            const c = at(x, y);
+            if (!c || away(c) < 4) continue;
+            const inner = [at(x + step, y), at(x + 2 * step, y)].map((n) => (n ? away(n) : 0));
+            const cover = Math.min(1, away(c) / Math.max(1e-6, ...inner));
+            return step > 0 ? x + 1 - cover : x + cover;
           }
-        }
-        return { b, l, r };
+          return Number.NaN;
+        };
+        const [x0, x1] = [Math.floor(b.x * dpr) - 1, Math.ceil((b.x + b.width) * dpr)];
+        return { b, l: side(x0, 1, x1), r: side(x1, -1, x0) };
       })
-      .filter((v) => Number.isFinite(v.l));
+      .filter((v) => Number.isFinite(v.l) && Number.isFinite(v.r));
     if (spans.length > 1) {
       const [ls, rs] = [spans.map((v) => v.l), spans.map((v) => v.r)];
-      if (Math.max(...ls) !== Math.min(...ls) || Math.max(...rs) !== Math.min(...rs))
-        problems.push(`${layout.name}: ${label(top)}: its segments' sides differ (${spans.map((v) => `${v.b.seriesName || v.b.series} ${v.l}-${v.r}`).join(', ')}; the same columns)`);
+      if (Math.max(...ls) - Math.min(...ls) > SIDE_TOLERANCE || Math.max(...rs) - Math.min(...rs) > SIDE_TOLERANCE)
+        problems.push(`${layout.name}: ${label(top)}: its segments' sides differ (${spans.map((v) => `${v.b.seriesName || v.b.series} ${v.l.toFixed(1)}-${v.r.toFixed(1)}`).join(', ')}; within ${SIDE_TOLERANCE} device px)`);
     }
     // Every bar at least MIN_BAR_PX wide as laid out (user decision 272): the time buckets are chosen so.
     const laidWidth = Math.max(...segs.map((s) => s.layoutWidth ?? s.width));
     if (laidWidth < MIN_BAR_PX - 1e-6) problems.push(`${layout.name}: ${label(top)}: it is ${laidWidth.toFixed(1)} px wide (at least ${MIN_BAR_PX})`);
     // Every other segment's own mark against the gap colour, as the top one's (rule NEW-check-tests-promises, decision 277): its first
-    // row inside its border (or its own edge), at the 20th percentile of its columns. A short one is read from the tooltip (decision 276).
+    // row inside its border (or its own edge), on every column (decision 295). A short one is read from the tooltip (decision 276).
     for (const b of segs.slice(0, -1)) {
       if (short(b) || b.width * dpr < 1) continue;
       const gb = inner(b, dpr);
@@ -477,7 +491,10 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       const edge = (b.edge ?? 0) > 0 ? (b.drawnBorder ?? b.edge ?? 0) : 0;
       const [r0, r1] = edge > 0 ? [Math.floor(b.y * dpr), Math.min(gb.last, Math.ceil((b.y + edge) * dpr))] : [Math.min(gb.top, gb.last), Math.min(gb.top, gb.last)];
       const marks: number[] = [];
-      for (let x = gb.x0; x <= gb.x1; x += 1) {
+      // Its fully drawn columns, from its measured sides where it has them (an edged segment in a mixed stack is drawn 1 px in).
+      const span = spans.find((v) => v.b === b);
+      const [c0, c1] = span ? [Math.max(gb.x0, Math.ceil(span.l)), Math.min(gb.x1, Math.floor(span.r) - 1)] : [gb.x0, gb.x1];
+      for (let x = c0; x <= c1; x += 1) {
         if (overlaid(x)) continue;
         let best = 0;
         for (let y = r0; y <= r1; y += 1) {
