@@ -104,6 +104,7 @@ These are named so the nightly does not claim them (ER-33): after the change the
 - **G5 cross-session stop** (SeDebugPrivilege, Restart Manager over other users' programs). Not covered.
 - **G6 HKLM views**: real HKLM writes, and the 64/32-bit view split of `runvalues`, are measured under the override first (S1) and reported if they differ.
 - **G7 mutex namespace squatting at the Administrators boundary**: it needs two principals. Not covered.
+- **G8 the guard against a second account** (added by stage 3): with one account the installer account is also the desktop user, so that the guard ignores the *other* account's key is not shown. Not covered.
 
 What covers G2 to G7 completely is a run on an elevated Windows machine before a per-machine tag (the command already refuses anything else): a disposable VM
 or an elevated runner. That was decision 310, which you replaced; it stays the way to close the gaps whenever you want them closed. Until then the gaps are
@@ -152,3 +153,10 @@ change whose cost buys 21 tests that still leave G1 to G7 open.
   root is refused only by the owner rule ("owned by an account ..."), without it the same folder is "not directly inside Program Files", so the program really reads the seeded root. The release gate requires
   `seams=absent` (tested). Still not proved: G1 to G7; tests 8 and 24 and the 18 class-C tests (stage 3, S2).
   **For the train:** stage 2 changes the release gate (`seams=absent` is required of every shipped `paddock-setup.exe`) and the way `prepare` builds, so it needs rule 54 (the release workflows dispatched with gates on and the bundle built) before it lands.
+- **Stage 3 (S2), branch `feat/setup-tests-seam-accounts` (based on stage 2).** Step 1 (a refactor, 6d0560b88): `principals::Mapping::Shipped` serves every SDDL string, the boundary SID and every SID read unchanged; a test keeps the shipped literals.
+  Step 2 (the seam): a test user plays Administrators (`PADDOCK_SETUP_TEST_ACCOUNT=1`): objects made for that user, SIDs read back shown as Administrators, and `SeamedTrust` anchors the protection rule at the seeded
+  Program Files (the real ancestors of a scratch folder are writable by others: G2); the rule itself (`verify_container`) is unchanged. Step 3: the 20 tests ported; each test process makes the ambient hive with a positive
+  control (the seeded root accepts its child with the seams, the same folder without them is "not directly inside Program Files"). First full run 9895 (head ff66fa89a): 26 tests, 20 passed, 6 failed, for six different reasons:
+  ACL names compared in the wrong case order (test), the 8.3 test assumed `C:\PROGRA~1` (test), the guard's log says `role=installer+desktop` when one account is both (test; G8), `hold-installing` was spawned without the seam
+  variables (test), `clean-run` listed the value in both registry views of the mapped HKLM and failed deleting it twice (the 32-bit view of a mapped HKLM is now empty: G6), and `stop-all` needs SeDebugPrivilege which an
+  unelevated token lacks (G5: that test records not measured and returns).

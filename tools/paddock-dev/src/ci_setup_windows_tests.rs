@@ -81,7 +81,7 @@ pub fn refusal(os: &str, env: &HashMap<String, String>) -> Option<String> {
 }
 
 /// Printed by every step (ER-33): what only an elevated machine can prove is never claimed by these tests (plan section 5).
-pub const NOT_MEASURED_ELEVATED: &str = "::notice::elevated properties not measured: G1 a real wrong owner, G2 real Program Files inheritance, G3 acceptance of the O:BA descriptors, G4 file symlinks, G5 cross-session stop, G6 the real HKLM views, G7 mutex squatting at the Administrators boundary (docs/plans/setup-vm-tests-unelevated.md)";
+pub const NOT_MEASURED_ELEVATED: &str = "::notice::elevated properties not measured: G1 a real wrong owner, G2 real Program Files inheritance, G3 acceptance of the O:BA descriptors, G4 file symlinks, G5 cross-session stop, G6 the real HKLM views, G7 mutex squatting at the Administrators boundary, G8 the guard's installer account against a second account (docs/plans/setup-vm-tests-unelevated.md)";
 
 /// One of the three test programs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -795,7 +795,7 @@ mod tests {
         let m = Fake::new();
         let (_, out) = run_clean(&m, &ci_env(), "windows");
         assert!(out.contains(NOT_MEASURED_ELEVATED), "{out}");
-        for g in ["G1", "G2", "G3", "G4", "G5", "G6", "G7"] {
+        for g in ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"] {
             assert!(NOT_MEASURED_ELEVATED.contains(g), "{g}");
         }
         let mut out = Vec::new();

@@ -61,6 +61,9 @@ fn hklm() -> Result<(), String> {
     let rc = unsafe { RegOverridePredefKey(HKEY_LOCAL_MACHINE, key) };
     // SAFETY: closed once; the override keeps its own reference.
     unsafe { RegCloseKey(key) };
+    if rc == ERROR_SUCCESS {
+        seams::HKLM_MAPPED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     if rc != ERROR_SUCCESS {
         return Err(format!(
             "HKEY_LOCAL_MACHINE could not be mapped to HKCU\\{path} (error {rc})"

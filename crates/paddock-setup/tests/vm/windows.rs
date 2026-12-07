@@ -1057,8 +1057,8 @@ fn acl_identities(path: &Path) -> Vec<String> {
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    v.sort();
-    v.dedup();
+    v.sort_by_key(|n| n.to_lowercase());
+    v.dedup_by_key(|n| n.to_lowercase());
     v
 }
 
@@ -1146,6 +1146,7 @@ fn hold_installing_logs_and_releases_when_its_parent_ends() {
     use std::os::windows::process::CommandExt;
     let status = paddock_proc::command("cmd")
         .raw_arg(format!("/c \"{line}\""))
+        .envs(seam_env())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -1222,11 +1223,21 @@ fn clean_staging_keeps_what_is_in_use_and_removes_the_rest() {
 #[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn check_dir_accepts_an_8_3_short_name_and_prints_the_long_one() {
     let site = Site::new("short name");
-    let rel = site.0.file_name().unwrap().to_string_lossy().into_owned();
-    let short = format!(r"C:\PROGRA~1\{rel}");
+    // The 8.3 alias of the test folder itself (the test's Program Files is a scratch folder, not `C:\PROGRA~1`).
+    let ps = format!(
+        "(New-Object -ComObject Scripting.FileSystemObject).GetFolder('{}').ShortPath",
+        site.0.display()
+    );
+    let out = paddock_proc::command("powershell")
+        .args(["-NoProfile", "-Command", &ps])
+        .output()
+        .unwrap();
+    let short = String::from_utf8_lossy(&out.stdout).trim().to_string();
     assert!(
-        Path::new(&short).exists(),
-        "8.3 names must be on for the system volume: {short}"
+        !short.is_empty()
+            && !short.eq_ignore_ascii_case(&site.0.to_string_lossy())
+            && Path::new(&short).exists(),
+        "8.3 names must be on for the volume of the test folder: {short:?}"
     );
     let (code, out) = run(&exe("PADDOCK_SETUP_EXE"), &["check-dir", "--dir", &short]);
     assert_eq!(code, 0, "{out}");
@@ -1290,6 +1301,21 @@ fn same_folder_logs_its_answer() {
 #[test]
 #[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone() {
+    // `stop-all` enables SeDebugPrivilege around every program it ends (it must reach programs of other sessions) and treats a refusal as "still running". An
+    // unelevated token does not hold that privilege, so the property cannot be shown here: G5 of the plan, not measured, never a pass.
+    let whoami = PathBuf::from(std::env::var("SystemRoot").expect("SystemRoot"))
+        .join("System32")
+        .join("whoami.exe");
+    let privileges = paddock_proc::command(whoami)
+        .arg("/priv")
+        .output()
+        .expect("whoami /priv");
+    if !String::from_utf8_lossy(&privileges.stdout).contains("SeDebugPrivilege") {
+        paddock_testkit::not_measured!(
+            "G5: this token does not hold SeDebugPrivilege, which stop-all needs to end programs of any session",
+            "run it on an elevated machine (docs/plans/setup-vm-tests-unelevated.md)"
+        );
+    }
     let site = Site::with_exe("stopall", "PADDOCK_SETUP_EXE_STOP");
     let other = Site::new("stopall-other");
     let ping = PathBuf::from(std::env::var("SystemRoot").expect("SystemRoot"))
@@ -1390,11 +1416,18 @@ fn guard_blocks_on_the_installer_accounts_uninstall_key_only() {
         !out2.contains("RESTART:"),
         "the program is not there, so nothing is started"
     );
+    // On this runner the installer account is also the desktop user (`role=installer+desktop`); with two accounts the role is `installer`. That the guard ignores
+    // the *other* account's key needs two principals and is not measured here (G8: not in the plan's list, added to it).
     assert!(
-        site.log()
-            .contains("phase=guard hit role=installer key=yes file=no (blocks)"),
+        site.log().contains("phase=guard hit role=installer")
+            && site.log().contains("key=yes file=no (blocks)"),
         "{}",
         site.log()
+    );
+    paddock_testkit::not_measured::record(
+        env!("CARGO_PKG_NAME"),
+        "G8: the guard looking at the installer account's key only needs a second account; here the installer account is the desktop user",
+        "run it on an elevated machine with two accounts (docs/plans/setup-vm-tests-unelevated.md)",
     );
     assert_eq!(run(&p, &args).0, 0, "the key is gone again");
 }
