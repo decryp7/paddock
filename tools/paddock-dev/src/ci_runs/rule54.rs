@@ -335,17 +335,26 @@ pub fn classify(failed_steps: &[String], log: Option<&str>) -> Fault {
     }
 }
 
-/// The first error of a failed job: the first `::error::` or `##[error]` line, else the runner's own failure line, else the failed step.
+/// What a log line that starts with an error says: an annotation (`::error::`, `##[error]`) or a rustc error (`error[E0433]: ...`).
+/// A line that only mentions an annotation, such as a script's `echo "::error::rustup is not installed"` that the runner prints as
+/// the step's source, is not an error of the job (run 9846).
+fn error_text(line: &str) -> Option<&str> {
+    let l = line.trim_start();
+    if let Some(rest) = l.strip_prefix("::error::").or_else(|| l.strip_prefix("##[error]")) {
+        return Some(rest);
+    }
+    let code = l.strip_prefix("error[E")?;
+    let digits = code.bytes().take_while(u8::is_ascii_digit).count();
+    (digits > 0 && code[digits..].starts_with("]:")).then_some(l)
+}
+
+/// The first error of a failed job: the first line that is an error ([`error_text`]), else the runner's own failure line, else the
+/// failed step.
 pub fn first_error(log: Option<&str>, failed_steps: &[String]) -> String {
     let clip = |s: &str| -> String { s.trim().chars().take(160).collect() };
     if let Some(log) = log {
         for l in log.lines() {
-            let l = plain(l);
-            if let Some(rest) = l
-                .find("::error::")
-                .map(|i| &l[i + 9..])
-                .or_else(|| l.find("##[error]").map(|i| &l[i + 9..]))
-            {
+            if let Some(rest) = error_text(&plain(l)) {
                 return clip(rest);
             }
         }
@@ -618,6 +627,19 @@ pub enum Waited {
     Unfinished(String),
 }
 
+/// The inputs a dispatch of `t` sends: `gates` where the workflow declares it, and `bundles=true` wherever it declares that (Debrief's
+/// plan builds the installers only for a manual run with `bundles: true`; run 9840 was sent without it and every bundle job skipped).
+pub fn dispatch_inputs(t: &Target, gates: bool) -> Vec<(String, String)> {
+    let mut inputs = Vec::new();
+    if t.takes_gates {
+        inputs.push(("gates".to_string(), gates.to_string()));
+    }
+    if t.takes_bundles {
+        inputs.push(("bundles".to_string(), "true".to_string()));
+    }
+    inputs
+}
+
 /// What [`execute`] needs from the world: the real ones are in `real.rs`, a test's are a script.
 pub trait Ports {
     /// Dispatches `t` on `git_ref` (with `gates` when it takes them) and holds the run it started.
@@ -828,10 +850,11 @@ fn usage(msg: impl Into<String>) -> CliError {
 fn plan_text(train: &str, tip: &str, git_ref: &str, targets: &[Target], skipped: &[(String, String)], gates: bool) -> String {
     let mut out = format!("rule 54 for {train} ({}): throwaway ref {git_ref}\n", tip.get(..9).unwrap_or(tip));
     for (i, t) in targets.iter().enumerate() {
-        let gate = if t.takes_gates {
-            format!(" gates={gates}")
+        let inputs = dispatch_inputs(t, gates);
+        let gate = if inputs.is_empty() {
+            " (no inputs)".to_string()
         } else {
-            " (no gates input)".to_string()
+            inputs.iter().map(|(k, v)| format!(" {k}={v}")).collect::<String>()
         };
         out.push_str(&format!("  {}. {}: {}{gate}\n", i + 1, t.app, t.workflow));
     }

@@ -137,6 +137,48 @@ fn a_real_red_names_the_job_and_its_first_error_and_costs_one_log() {
     assert!(!infra_only(&read, "pitcrew", &register()), "a real red is never rerun");
 }
 
+/// Run 9846: the log's script source showed `echo "::error::rustup is not installed ..."` before the real compile error, and the first
+/// error read was that script line. Only an annotation that starts a line, or a rustc `error[E....]` line, is an error of the job.
+#[test]
+fn a_script_line_that_mentions_an_error_annotation_is_not_the_first_error() {
+    let log = "Job: app\n\
+               2026-12-06T12:00:00.0Z command -v rustup >/dev/null || { echo \"::error::rustup is not installed on this runner\"; exit 1; }\n\
+               2026-12-06T12:00:01.0Z error[E0433]: failed to resolve: use of undeclared type `CacheReason`\n\
+               2026-12-06T12:00:02.0Z ::error::failed (exit 101): cargo nextest run\n";
+    assert_eq!(
+        first_error(Some(log), &["Run app-gates".to_string()]),
+        "error[E0433]: failed to resolve: use of undeclared type `CacheReason`"
+    );
+    // An annotation that starts its line still counts, and a log with only the script line falls to the failed step.
+    assert_eq!(first_error(Some("::error::cannot find module\n"), &[]), "cannot find module");
+    let only_script = "x \"::error::rustup is not installed\"; exit 1; }\n";
+    assert!(first_error(Some(only_script), &["Install".to_string()]).contains("step \"Install\" failed"));
+}
+
+/// Run 9846 (recorded): a Windows compile error. Its first error is the compiler's, not a script line.
+#[test]
+fn a_recorded_windows_compile_error_is_the_first_error_of_the_red() {
+    let (read, _) = read_shape("compile-error-after-script-line", 9846);
+    match judge(&read, "pitcrew", &register(), TODAY) {
+        Verdict::Red { job, error } => {
+            assert_eq!(job, "app pitcrew (windows-latest)");
+            assert!(error.starts_with("error[E0433]") && !error.contains("rustup"), "{error}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Run 9840 (recorded): Debrief's tests and e2e were green and every bundle job skipped, because it was dispatched without `bundles`.
+/// That shape is not measured, never green.
+#[test]
+fn a_recorded_debrief_run_whose_bundle_jobs_skipped_is_not_measured() {
+    let (read, _) = read_shape("debrief-bundles-skipped", 9840);
+    match judge(&read, "debrief", &register(), TODAY) {
+        Verdict::NotMeasured(why) => assert!(why.contains("no bundle job ran"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn an_upload_timeout_in_an_upload_step_is_an_infra_fault_that_is_rerunnable() {
     let (read, _) = read_shape("infra-upload-timeout", 7003);
@@ -726,6 +768,35 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
     let (code, out, _) = cli(&["--train", "HEAD", "--apps", "dyno", "--no-gates", "--dry-run"]);
     assert_eq!(code, 0);
     assert!(out.contains("gates=false"), "{out}");
+}
+
+/// Run 9840: Debrief was dispatched with no inputs, its plan never set `full`, and every bundle job skipped. A declared `bundles` input
+/// is always sent as true (the installers are what rule 54 measures); `gates` only where declared.
+#[test]
+fn a_declared_bundles_input_is_sent_true_and_a_gates_input_only_where_declared() {
+    let t = |takes_gates, takes_bundles| Target {
+        app: "x".into(),
+        workflow: "x.yml".into(),
+        takes_gates,
+        takes_bundles,
+    };
+    let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+    assert_eq!(dispatch_inputs(&t(false, true), true), [pair("bundles", "true")]);
+    assert_eq!(dispatch_inputs(&t(false, true), false), [pair("bundles", "true")]);
+    assert_eq!(dispatch_inputs(&t(true, false), false), [pair("gates", "false")]);
+    assert_eq!(
+        dispatch_inputs(&t(true, true), true),
+        [pair("gates", "true"), pair("bundles", "true")]
+    );
+    assert!(dispatch_inputs(&t(false, false), true).is_empty());
+}
+
+#[test]
+fn the_dry_run_shows_debrief_with_bundles_true() {
+    let (code, out, err) = cli(&["--train", "HEAD", "--apps", "debrief", "--dry-run"]);
+    assert_eq!(code, 0, "{err}{out}");
+    assert!(out.contains("bundles=true"), "{out}");
+    assert!(!out.contains("debrief.yml (no"), "{out}");
 }
 
 #[test]
