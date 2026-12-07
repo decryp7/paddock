@@ -353,26 +353,26 @@ fn check_dir_refuses_the_temp_folder_and_writes_nothing() {
 }
 
 #[test]
-#[ignore = "needs an administrator today: waits for its stage of docs/plans/setup-vm-tests-unelevated.md (user decision 313)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the HKLM seam S1)"]
 fn check_dir_refuses_a_nested_folder_and_a_junction_in_program_files() {
-    let nested = Site::new("nested");
-    let inner = nested.0.join("inner");
+    let hive = Hive::new("nested");
+    let program = exe("PADDOCK_SETUP_EXE");
+    let nested = hive
+        .root
+        .join(format!("PaddockSetupTest-{}-nested", std::process::id()));
+    let inner = nested.join("inner");
     std::fs::create_dir_all(&inner).unwrap();
     assert_eq!(
-        run(
-            &exe("PADDOCK_SETUP_EXE"),
-            &["check-dir", "--dir", &inner.to_string_lossy()]
-        )
-        .0,
+        hive.run(&program, &["check-dir", "--dir", &inner.to_string_lossy()])
+            .0,
         3
     );
     let target = scratch("junction-target");
-    let link = program_files().join(format!("PaddockSetupTest-{}-junction", std::process::id()));
+    let link = hive
+        .root
+        .join(format!("PaddockSetupTest-{}-junction", std::process::id()));
     junction(&link, &target);
-    let (code, _) = run(
-        &exe("PADDOCK_SETUP_EXE"),
-        &["check-dir", "--dir", &link.to_string_lossy()],
-    );
+    let (code, _) = hive.run(&program, &["check-dir", "--dir", &link.to_string_lossy()]);
     let _ = paddock_proc::command("cmd")
         .args(["/c", "rmdir"])
         .arg(&link)
@@ -420,6 +420,56 @@ fn reg(args: &[&str]) -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
+}
+
+/// S1 of docs/plans/setup-vm-tests-unelevated.md (user decision 313): the program is built with the cargo feature `test-seams`, and with
+/// `PADDOCK_SETUP_TEST_HKLM` it maps its own `HKEY_LOCAL_MACHINE` to a private key below `HKCU\Software\PaddockSetupTest\`. This is that key,
+/// seeded so the program's "Program Files" is a scratch folder of the test. The machine's real registry and Program Files are never read or
+/// written, and no administrator is needed. Both are removed on drop.
+struct Hive {
+    key: String,
+    root: PathBuf,
+}
+
+impl Hive {
+    fn new(name: &str) -> Hive {
+        gate();
+        let key = format!(r"Software\PaddockSetupTest\{}-{name}", std::process::id());
+        let root = scratch(&format!("program-files-{name}"));
+        let current = format!(r"HKCU\{key}\SOFTWARE\Microsoft\Windows\CurrentVersion");
+        assert!(
+            reg(&[
+                "add",
+                &current,
+                "/v",
+                "ProgramFilesDir",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &root.to_string_lossy(),
+                "/f"
+            ]),
+            "the test key could not be seeded"
+        );
+        Hive { key, root }
+    }
+
+    /// The variable that makes the program map its HKLM to this key.
+    fn env(&self) -> [(&'static str, &str); 1] {
+        [("PADDOCK_SETUP_TEST_HKLM", self.key.as_str())]
+    }
+
+    /// Runs the program with its HKLM mapped to this key.
+    fn run(&self, program: &Path, args: &[&str]) -> (i32, String) {
+        run_env(program, args, &self.env())
+    }
+}
+
+impl Drop for Hive {
+    fn drop(&mut self) {
+        reg(&["delete", &format!(r"HKCU\{}", self.key), "/f"]);
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
 }
 
 #[test]

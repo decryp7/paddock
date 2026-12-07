@@ -94,7 +94,7 @@ pub struct Variant {
     pub version: &'static str,
 }
 
-/// The three programs: the plain one, the e2e one and the e2e one that looks newer (the downgrade refusal).
+/// The three programs (all built with the cargo feature `test-seams`, S1 of the plan, never a shipped build): the plain one, the e2e one and the e2e one that looks newer (the downgrade refusal).
 pub const VARIANTS: [Variant; 3] = [
     Variant {
         var: "PADDOCK_SETUP_EXE",
@@ -339,7 +339,16 @@ fn prepare_inputs(machine: &dyn Machine, root: &Path, out: &Path) -> Result<BTre
     for v in &VARIANTS {
         let key = if v.throwaway_key { &throwaway_key } else { &fixture_key };
         let text = machine.cargo(
-            &["build", "-p", "paddock-setup", "--bin", "paddock-setup", json],
+            &[
+                "build",
+                "-p",
+                "paddock-setup",
+                "--features",
+                "test-seams",
+                "--bin",
+                "paddock-setup",
+                json,
+            ],
             &build_env(key, v.version),
         )?;
         let dest = out.join(v.file);
@@ -850,7 +859,10 @@ mod tests {
         let sign = calls.iter().position(|c| c.starts_with("run T/sign_update.exe sign")).unwrap();
         assert!(make < first_build && first_build < sign, "{calls:?}");
         assert_eq!(
-            calls.iter().filter(|c| c.starts_with("cargo build -p paddock-setup --bin")).count(),
+            calls
+                .iter()
+                .filter(|c| c.starts_with("cargo build -p paddock-setup --features test-seams --bin paddock-setup"))
+                .count(),
             3
         );
         assert!(

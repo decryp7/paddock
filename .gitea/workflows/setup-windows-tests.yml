@@ -97,11 +97,11 @@ jobs:
       - name: Prepare (check the machine, build and sign the inputs)
         run: ./dev ci setup-windows-tests prepare
 
-      # Stage 1 of docs/plans/setup-vm-tests-unelevated.md (user decision 313): the 5 tests that need no administrator, one at a time (they start programs). The other
-      # 21 need Program Files and HKLM and wait for their stage; they are registered in docs/gates.toml as not run, never as gated. The variables are the previous step's.
+      # Stage 1 of docs/plans/setup-vm-tests-unelevated.md (user decision 313): the 6 tests that need no administrator (5 need nothing, 1 uses the HKLM seam S1), one at a time (they start programs). The other
+      # 20 need Program Files and HKLM and wait for their stage; they are registered in docs/gates.toml as not run, never as gated. The variables are the previous step's.
       - name: Run the ignored tests of tests/vm that need no administrator
         working-directory: crates
-        run: cargo nextest run --profile ci -p paddock-setup --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail -E 'binary(vm) and (test(=windows::self_test_names_the_baked_values) or test(=windows::the_binary_carries_the_update_description_in_its_version_resource) or test(=windows::same_folder_ignores_case_a_trailing_backslash_and_short_names_but_not_a_junction) or test(=windows::check_dir_refuses_the_temp_folder_and_writes_nothing) or test(=windows::apply_update_outside_program_files_is_refused_before_anything_is_written))'
+        run: cargo nextest run --profile ci -p paddock-setup --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail -E 'binary(vm) and (test(=windows::self_test_names_the_baked_values) or test(=windows::the_binary_carries_the_update_description_in_its_version_resource) or test(=windows::same_folder_ignores_case_a_trailing_backslash_and_short_names_but_not_a_junction) or test(=windows::check_dir_refuses_the_temp_folder_and_writes_nothing) or test(=windows::check_dir_refuses_a_nested_folder_and_a_junction_in_program_files) or test(=windows::apply_update_outside_program_files_is_refused_before_anything_is_written))'
 
       # Last, whatever happened above (a failed or cancelled step too): the folders, values and programs the tests make.
       - name: Clean up what the tests make

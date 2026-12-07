@@ -19,6 +19,11 @@ scaffold = true
 # a repository file outside the globs.
 test-reads = ["crates/paddock-proc/src/installed.rs"]
 
+[features]
+# Test-only seams of the Windows tests (user decision 313; docs/plans/setup-vm-tests-unelevated.md): the machine registry root (S1). OFF in every shipped build:
+# `self-test` prints `seams=present` with it, and the release gate (conformance/release/check-per-machine-installer.mjs) refuses that.
+test-seams = []
+
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
 name = "paddock_setup"

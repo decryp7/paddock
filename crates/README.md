@@ -1747,7 +1747,10 @@ version, in `FileVersion`; 1.2.0 because Dyno 1.1.0 installed a 1.1.0 copy and `
   `CheckedDir`), `stop`, `selftest`, `versionres` (a `.res` writer, no resource compiler needed).
 - **Native glue:** `src/native/` (Windows only, left out of the coverage job), tested on the Windows CI runner by
   `tests/vm/windows.rs`.
-- **No features.** `stop-all` calls `paddock_proc::installed` when that module is in the tree (build.rs sets the cfg
+- **One feature, `test-seams`, off in every shipped build** (user decision 313, `docs/plans/setup-vm-tests-unelevated.md`): S1 maps the program's own
+  `HKEY_LOCAL_MACHINE` to a key below `HKCU\Software\PaddockSetupTest\` named by `PADDOCK_SETUP_TEST_HKLM` (`RegOverridePredefKey`), so the Windows tests need no administrator.
+  `self-test` prints `seams=present` with it and `seams=absent` without; the release gate (`conformance/release/check-per-machine-installer.mjs`) requires `seams=absent`
+  on every shipped program, and refuses a program that says nothing. `stop-all` calls `paddock_proc::installed` when that module is in the tree (build.rs sets the cfg
   `has_proc_installed`), so `--workspace --all-features` builds before and after plan S1 merges.
 - **Windows tests** (`tests/vm`): every test is `#[ignore]` and refuses to run without `PADDOCK_SETUP_VM=1`; they create folders
   under Program Files and HKLM values (names `PaddockSetupTest...`), so they run only in the Windows CI job

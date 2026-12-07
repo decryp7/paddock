@@ -58,7 +58,7 @@ S1 and S2. A property that C cannot prove is named in section 5 and is not claim
 | 5 | check_dir_refuses_the_temp_folder_and_writes_nothing | a folder outside Program Files is refused, nothing written | unchanged | A |
 | 6 | check_dir_refuses_a_nested_folder_and_a_junction_in_program_files | nested and reparse-point folders are refused | seeded root; the refusals come before the owner rule | B |
 | 7 | a_hostile_updates_folder_is_renamed_aside | a wrong-owner, junction or file `updates` is renamed aside and replaced by a protected one | junction and file variants: seeded root and S2. The wrong-owner variant needs a second principal | C, owner variant gap G1 |
-| 8 | clean_run_removes_machine_values_that_point_into_the_folder_only | HKLM Run values naming the folder go, others stay | the override hive holds the Run values; same assertions | B |
+| 8 | clean_run_removes_machine_values_that_point_into_the_folder_only | HKLM Run values naming the folder go, others stay | the override hive holds the Run values; the folder must pass `check-dir`, which applies the owner rule: S1 and S2 (found while building S1: `clean-run` runs `checked(dir)`) | C |
 | 9 | clean_staging_keeps_only_the_log | staging cleaned, the log kept | seeded root, S2 | C |
 | 10 | a_validly_signed_update_of_another_family_app_is_refused_and_leaves_nothing | `bind_product`: a good signature of another product is refused | same, with the program in the seeded root; signatures made by the `sign_update` example | C |
 | 11 | apply_update_refuses_a_wrong_key_a_wrong_signed_version_and_garbage_and_leaves_nothing | `verify_file` refusals, nothing left | same | C |
@@ -74,11 +74,11 @@ S1 and S2. A property that C cannot prove is named in section 5 and is not claim
 | 21 | check_dir_refuses_a_folder_that_users_can_change | an ACE for Users with write refuses the folder | the test grants Users write on its own folder; refused under the seam | C |
 | 22 | same_folder_logs_its_answer | `same-folder` logs through a checked folder | same | C |
 | 23 | stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone | stop by image path under the folder, a namesake elsewhere stays | same-session programs of the same user: kept. The cross-session part is gap G5 | C, G5 |
-| 24 | guard_blocks_on_the_installer_accounts_uninstall_key_only | the guard looks only at the installer account's key | the HKCU key is real; the HKLM key is in the override hive | B |
+| 24 | guard_blocks_on_the_installer_accounts_uninstall_key_only | the guard looks only at the installer account's key | the HKCU key is real; the HKLM key is in the override hive; its log assertion needs a checked folder: S1 and S2 (found while building S1) | C |
 | 25 | an_installer_that_ends_before_it_holds_the_lock_is_exit_31_and_what_is_left_is_protected_and_cleaned | exit 31 and a protected, cleaned leftover | S2 | C |
 | 26 | a_second_update_during_a_hand_off_is_busy_and_does_not_touch_the_first_run | the hand-off mutex makes a second update `busy` | S2 | C |
 
-Totals: A 5 (1, 2, 3, 5, 15), B 3 (6, 8, 24), C 18.
+Totals after the S1 reading of the code: A 5 (1, 2, 3, 5, 15), B 1 (6), C 20. (The first count had B 3 and C 18; tests 8 and 24 go through `checked(dir)` and so need S2.)
 
 ## 4. Effort
 

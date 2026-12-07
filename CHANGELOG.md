@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### paddock-setup test seam S1: the machine registry root (user decision 313, 2026-12-07)
+- New cargo feature `test-seams` of paddock-setup, off in every shipped build. With it and `PADDOCK_SETUP_TEST_HKLM` (a key below `HKCU\Software\PaddockSetupTest\`),
+  the program maps its own `HKEY_LOCAL_MACHINE` to that key (`RegOverridePredefKey`, this process only, no privilege), so the Windows tests can seed "Program Files" and the
+  Run values without an administrator. `self-test` prints `seams=present|absent`; the release gate requires `seams=absent` (and refuses a program that says nothing).
+  The Windows test `check_dir_refuses_a_nested_folder_and_a_junction_in_program_files` now runs unelevated through it.
+
 ### paddock-setup's Windows tests run on the Windows runner (user decisions 301 and 308, 2026-12-07)
 - The 26 tests of `crates/paddock-setup/tests/vm/windows.rs`, the only tests of the elevated updater's refusals (hard link, junction, wrong key,
   wrong product, downgrade, hostile folders), had run nowhere since the local VM harness was removed (6c03e7eb5, 2026-11-24). `setup-windows-tests.yml`
