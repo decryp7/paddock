@@ -387,6 +387,13 @@ for (const dpr of [1, 2]) {
     const thin = chart([{ x: 5, y: 20, w: 3, h: 30, c: GOOD, stack: 's', series: 1 }], { dpr });
     Object.assign(thin.layout.bars[0]!, { valueY: 20, valueHeight: 30, edge: 1, radius: 2 });
     assert.ok(!check(thin).problems.some((p) => /drawn top/.test(p)), check(thin).problems.join('\n')); // message-filter: this rule's own fixture
+    // A bar wholly under a marker line (decision 280 leaves those columns out): listed as not measured, never a pass or a finding.
+    const marked = chart([{ x: 5, y: 20, w: 10, h: 30, c: GOOD, stack: 's', series: 1 }], { dpr });
+    Object.assign(marked.layout.bars[0]!, { valueY: 25, valueHeight: 25 });
+    marked.layout.overlays = [{ x: 10, half: 6.5 }];
+    const mr = check(marked);
+    assert.ok(!mr.problems.some((p) => /drawn top/.test(p)), mr.problems.join('\n')); // message-filter: this rule's own fixture
+    assert.ok(mr.slivers.some((p) => /drawn top not measured/.test(p)), mr.slivers.join('\n')); // message-filter: this rule's own fixture
     // A quiet fill close to the ground (Debrief's calm Information) has its top read from its own pixels: at its value, no finding.
     const quiet = chart([{ x: 5, y: 20, w: 10, h: 30, c: [238, 241, 247], gap: true, stack: 's', series: 1 }], { dpr });
     quiet.layout.bars[0]!.valueY = 21;
