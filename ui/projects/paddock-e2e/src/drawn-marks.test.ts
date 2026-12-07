@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { contrast, deltaE2000, simulate } from '../../paddock-ui/shell/src/theme/color.ts';
 import { MIN_BAR_PX as UI_MIN_BAR_PX, stackGapFits, stackMinSegmentPx } from '../../paddock-ui/chart/src/stack.ts';
-import { drawnContrast, drawnDeltaE, gapFits, gapFitsTall, MIN_BAR_PX, greyAt, layoutProblems, parseColour, seenBy, type ChartLayout, type LaidBar, type Pixels, onRamp } from './drawn-marks.ts';
+import { drawnContrast, drawnDeltaE, gapFits, gapFitsTall, MIN_BAR_PX, greyAt, layoutProblems, parseColour, seenBy, type ChartLayout, type LaidBar, type Pixels } from './drawn-marks.ts';
 
 type Rgb = [number, number, number];
 const WHITE: Rgb = [255, 255, 255];
@@ -358,6 +358,12 @@ for (const dpr of [1, 2]) {
     inflated.layout.bars[1]!.valueHeight = 1;
     // Read from the pixels: walking up from inside the fill, its first row is 3 px above the value (the border is the ground).
     assert.match(check(inflated).problems.join('\n'), /s2 #0 \(grid 0\): its drawn top is 3\.0 px from its value/);
+    // Another of the stack's series drawn over the value (barMinHeight overlapping, the inflated-tops control): still the stack's top.
+    const over = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, stack: 's', series: 1 }, { x: 5, y: 24, w: 10, h: 6, c: RED, stack: 's', series: 2 }], { dpr });
+    over.layout.bars[1]!.valueY = 29;
+    over.layout.bars[1]!.valueHeight = 1;
+    for (let y = 24 * dpr; y < 28 * dpr; y += 1) for (let x = 5 * dpr; x < 15 * dpr; x += 1) for (const k of [0, 1, 2]) over.px.data[(y * over.px.width + x) * 4 + k] = GOOD[k]!;
+    assert.match(check(over).problems.join('\n'), /s2 #0 \(grid 0\): its drawn top is/);
     // A line drawn 3 px above a bar's value (Dyno's 90 line, under the bars) is not its top: the top is read from inside the fill.
     const lined = chart([{ x: 5, y: 20, w: 10, h: 30, c: GOOD, gap: true, stack: 's', series: 1 }], { dpr });
     lined.layout.bars[0]!.valueY = 20 + 1;
@@ -476,11 +482,3 @@ for (const dpr of [1, 2]) {
     assert.deepEqual(r.problems, []);
   });
 }
-
-test('onRamp: a blend of a bar with the ground is its colour; a darker line of the same hue is not (Dyno, measured)', () => {
-  const [white, bar, line]: Rgb[] = [[255, 255, 255], [0x7a, 0x83, 0x91], [0x68, 0x6b, 0x73]];
-  assert.equal(onRamp(bar, white, bar), true);
-  assert.equal(onRamp([0xbc, 0xc1, 0xc8], white, bar), true); // the bar's half-covered top row
-  assert.equal(onRamp(line, white, bar), false);
-  assert.equal(onRamp([0xf0, 0xf0, 0xf2], white, bar), false); // barely covered: under half
-});
