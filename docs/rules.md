@@ -723,3 +723,17 @@ change that removes it. (3) A conformance check already follows (1) on both host
 every landing from at least run 9521 (2026-11-30) to 9826 while every shard printed `CHECK BROKEN` (sccache refused its incremental
 baseline), and nobody read the warning for a week; C186 went red on nightlies 9578 and 9661 only because the conformance host already
 did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-green-runs-2026-12-06-decision-285)). Status: in force.
+
+## Tests run without admin rights (user decision 314, 2026-12-07)
+NEW-tests-unelevated. **Tests run without administrator rights wherever possible** (user decisions 313 and 314, 2026-12-07, in chat; ER-14, ER-33, ER-37, ER-44).
+(1) A test never needs an elevated token when the property it proves can be shown without one. (2) Code whose decisions depend on elevation
+(Program Files, HKLM, the owner SYSTEM or Administrators) gets a test-only seam: a cargo feature, off in every shipped build, that substitutes the root
+(a private registry key through `RegOverridePredefKey`, a scratch folder) and the trusted accounts (the invoking user) without changing any decision. The
+program reports it (`self-test` prints `seams=present|absent`), a release-gate check requires `absent` on every shipped artifact, and that check has a positive
+control. (3) A property that truly needs an administrator is listed by name as "elevated, not measured" in the plan and in the job's output, is never claimed
+as covered, and is covered by a run on an elevated machine. (4) A test that cannot run is registered as not run (`[[ignored]]` in docs/gates.toml) with its stage,
+never left silently gated. *Why:* the 27 tests of `crates/paddock-setup/tests/vm/windows.rs`, the only tests of the elevated updater's refusals, ran nowhere
+from 2026-11-24, because the Windows runner's token is a filtered administrator (run 9884) and the tests wanted Program Files and HKLM
+([lessons.md](lessons.md#tests-that-need-admin-rights-ran-nowhere-2026-12-07-decisions-301-312-313-314)). First instance: [the plan](plans/setup-vm-tests-unelevated.md)
+(decision 313: seams S1 and S2, stage 1 runs the five tests that need none). Status: in force for new tests and for the paddock-setup port; older tests
+move when they are next touched.
