@@ -446,14 +446,14 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
           if (c && away(c) >= 4) weakest = Math.min(weakest, away(c));
         }
         const inked = (c: Rgb | null | undefined) => !!c && away(c) >= Math.max(4, weakest / 2);
-        // A line row: drawn in the gaps on both sides and, in this column, in the gaps' own colour (the line itself, over the bar or
-        // above it). A split line the bar is drawn over shows the bar's colour here, so it is the bar's row (Debrief's console theme).
+        // A line row: drawn in a gap beside the stack (no bar ever draws there) and, in this column, in that same colour (the line itself,
+        // over the bar or above it). One side is enough: a 2-column gap can fall wholly in a dash's off phase on the other (Debrief's
+        // Warning #5). A split line the bar is drawn over shows the bar's colour here, so it is the bar's row (Debrief's console theme).
         const same = (a: Rgb | null, b: Rgb | null) => !!a && !!b && Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 12;
         const lineRow = (y: number) => {
-          if (outL === undefined || outR === undefined) return false;
           const c = at(x, y);
-          const [ls, rs] = [outL.map((g) => at(g, y)).filter(inked), outR.map((g) => at(g, y)).filter(inked)];
-          return ls.length > 0 && rs.length > 0 && [...ls, ...rs].some((g) => same(c, g));
+          const seen = [...(outL ?? []), ...(outR ?? [])].map((g) => at(g, y)).filter(inked);
+          return seen.some((g) => same(c, g));
         };
         const drawn = (y: number) => inked(at(x, y)) && !lineRow(y);
         let y = from;
