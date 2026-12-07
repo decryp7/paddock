@@ -26,6 +26,11 @@ on:
     secrets:
       BUILD_INPUTS_TOKEN:
         required: false
+      # The compile cache's key (the nightly passes it; a release workflow holds no such secret, so a tag run compiles on the local disk).
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID:
+        required: false
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -78,6 +83,11 @@ jobs:
       - uses: ./.gitea/actions/job-isolation
 
       - uses: ./.gitea/actions/setup-rust
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - uses: ./.gitea/actions/setup-node
         with:
