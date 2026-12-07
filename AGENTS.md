@@ -220,7 +220,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `paddock_testkit::build_cost::charge` stands before the code that looks for or starts the build (a test of another name fails under
   nextest with the new name). Each workspace's `.config/nextest.toml` gives the class its budget from a measured cold build
   (docs/benchmarks.md, "test build cost class"); `tools/paddock-dev/tests/it/build_cost.rs` checks the places and the overrides.
-- **Git fixtures (rule 102).** A test that needs a git repository builds it once per machine with `paddock_testkit::git_fixture::template` and copies it per test with `copy_tree`; a fixture builder with six or more `git` starts per test is a review finding (its check, C174, was deleted on 2026-12-07, user decision 299).
+- **Git fixtures (rule 102).** A test that needs a git repository builds it once per machine with `paddock_testkit::git_fixture::template` and copies it per test with `copy_tree`; a fixture builder with six or more `git` starts per test is a review finding (its check was deleted on 2026-12-07, user decision 299).
 - **A test that cannot look calls `paddock_testkit::not_measured!` (rule 109, build decision 255, 2026-12-04; ER-33).** nextest has no "not measured" state, so a test that
   prints `NOT MEASURED` and returns passes. The macro prints the line and records the test (name, package, reason, next step) in the file named by `PADDOCK_NOT_MEASURED_FILE`
   (`paddock_env::not_measured`, the one format and reader); the push gate's and member gate's `tests <ws>` and `overlap-tests <ws>` rows set it, read it after nextest and are
