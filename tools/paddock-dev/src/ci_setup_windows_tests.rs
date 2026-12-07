@@ -39,7 +39,7 @@ const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uni
 /// The hang detector of one cargo build: one hour, not a speed limit and not measured (the job has no green run yet, ER-12).
 const BUILD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// How often a folder is removed again while a program (Defender's scan of one that just started) still holds it: bounded, not a fast poll.
-const REMOVE_TRIES: u32 = 20;
+const REMOVE_TRIES: u32 = 24;
 const REMOVE_EVERY: Duration = Duration::from_millis(500);
 /// `whoami /groups` names the token's integrity level: High (an elevated administrator) or System (the service account).
 const INTEGRITY_HIGH: &str = "S-1-16-12288";
@@ -484,7 +484,7 @@ impl Machine for Real {
             if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
                 return true;
             }
-            std::thread::sleep(REMOVE_EVERY);
+            std::thread::sleep(REMOVE_EVERY); // conformance: hang-guard — a scanner may hold a just-started program's folder; 24 tries x 0.5 s bound the wait to 12 s
         }
         !dir.exists()
     }
