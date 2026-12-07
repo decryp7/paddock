@@ -34,7 +34,7 @@ apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workb
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -43,7 +43,7 @@ apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workb
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -147,7 +147,7 @@ id = "C78"
 reason = "fails on the current tree (10 findings: dialog_measure and set_size calls outside the dialog frame, ADR 0043); fix them, then add C78 to the conformance line"
 owner = "ADR 0043 check 3"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -174,7 +174,7 @@ adr = "0034"
 reason = "the copies register check, ADR 0034 WP-1 (named in docs/rules.md rule 55 and the AGENTS.md block)"
 owner = "ADR 0034 WP-1"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -191,7 +191,7 @@ level = "main"
 reason = "macOS only (PlistBuddy) and run with the Debrief bundle on main, nightly and release; a branch run has no macOS bundle"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[level]]
@@ -200,7 +200,7 @@ level = "release"
 reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, on release and nightly"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -217,7 +217,7 @@ level = "release"
 reason = "reads the built Windows binaries of the release: only the installer jobs build them"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -258,7 +258,7 @@ level = "release"
 reason = "checks the tag against the app version in tauri.conf.json: only a tag run has a tag"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[level]]
@@ -267,7 +267,7 @@ level = "release"
 reason = "reads the built NSIS installer: only the installer jobs build one"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -292,7 +292,7 @@ level = "nightly"
 reason = "reads the seen-commands file written by the nightly dialog-commands job (nightly.yml): a branch run does not produce it"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -938,7 +938,7 @@ gate = "not-gated"
 reason = "VM-only rows (PADDOCK_VM or PADDOCK_SETUP_VM, a Windows or macOS guest); no harness line runs them yet"
 owner = "ADR 0053 per-machine install"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[ignored]]
@@ -1298,4 +1298,12 @@ reason = "ER-41: report-only until its first green run on the real tree, recorde
 owner = "ER-33 class: a test that returns early with a NOT MEASURED line passes under nextest (the store-worker test after the Debrief test setup, 0.03 s instead of 1.4 s; Debrief's real-browser tests without a pinned browser; build decision 255)"
 since = 2026-12-04
 review_by = 2026-12-18
+approved = "user"
+
+[[report_only]]
+id = "C190"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c190.rs, then flip the mode to Gate. A call whose path ends in hard_link (std::fs::hard_link, fs::hard_link, hard_link) in any Rust file outside crates/paddock-env/src/program_file.rs is one finding at the call, unless its line or the line above says `conformance: not-a-program` with a reason: on macOS a removed hard link of a starting program gets the processes sharing its inode killed by syspolicyd (rule 112). Read with syn (ER-42), lexical by design: a call inside macro tokens or through a renamed import is not seen, and whether the file is a program is the waiver's to say. No baseline file (ER-46). Positive control in the check and tests/it/check_c190.rs: bare links in three path forms go red, the shared function, a reasoned waiver, a method named is_hard_link and a string stay green"
+owner = "ER-21 class, seen twice: a program run through a hard link whose other links are removed (stand-ins killed on 2026-12-05; ./dev's holds, the paddock-shim install, the Debrief fake plug-in; decisions 282 and 283)"
+since = 2026-12-06
+review_by = 2026-12-20
 approved = "user"

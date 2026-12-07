@@ -72,6 +72,7 @@ fn older_than(path: &Path, d: Duration) -> bool {
 fn create_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     let written = std::fs::write(&tmp, content);
+    // conformance: not-a-program — a lock file, published by a link so two creators never both succeed; never run
     let linked = written.and_then(|_| std::fs::hard_link(&tmp, path));
     let _ = std::fs::remove_file(&tmp);
     linked

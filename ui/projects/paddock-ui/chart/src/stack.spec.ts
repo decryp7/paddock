@@ -180,6 +180,15 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       [10.5, 7],
       [11.5, 5],
     ]);
+    // A sliver on top (another series' tiny value, under a device pixel once snapped) does not take the lift: the segment under it
+    // is the visible top, and its border goes above its value.
+    layouts.push({ x: 10, y: 69.9, width: 8, height: -0.2 });
+    els.push(el({ x: 10.5, y: 69.4, width: 7, height: 0.8 }, 1));
+    gapped = [true, true, true];
+    crispStacks(...chart(1));
+    expect(els[1]!.shape.y).toBe(69.5);
+    layouts.pop();
+    els.pop();
     // A short segment of a gapped series has its border dropped (no stroke): drawn 1 px in on each side too, never a full-width cap.
     gapped = [true, true];
     els[1]!.style.lineWidth = 0;
