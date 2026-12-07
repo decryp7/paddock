@@ -1,0 +1,10 @@
+2026-12-07T03:11:43.1885903Z Job: ui
+2026-12-07T03:16:47.4472439Z ::error::Failed to CreateArtifact: Failed to make request after 5 attempts: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact
+2026-12-07T03:16:54.0696613Z ##[error]The action 'Upload the result record' has timed out after 1 minutes.
+2026-12-07T03:16:54.2987017Z Success - Post ./.gitea/actions/job-record
+2026-12-07T03:16:54.3605154Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-07T03:16:54.4321484Z Success - Post ./dev tool cache
+2026-12-07T03:16:54.4814871Z Success - Post ./.gitea/actions/setup-rust
+2026-12-07T03:16:54.9643821Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-07T03:16:54.9645067Z Cleaning up container for job ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+2026-12-07T03:16:55.8793574Z Job succeeded
