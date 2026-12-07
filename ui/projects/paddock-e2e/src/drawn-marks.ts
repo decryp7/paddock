@@ -271,6 +271,21 @@ function inner(b: LaidBar, dpr: number): { x0: number; x1: number; top: number; 
   };
 }
 
+/**
+ * Whether `c` is drawn in colour `own` over `ground`: a blend of the two at least half covered and never beyond `own` (8% for
+ * rounding), near the line between them (within 6% of their distance, at least 8 in RGB). A pixel of another colour, or a darker one
+ * of the same hue (Dyno's 686b73 line over its 7a8391 bars: 1.19 along, 12 off), is not.
+ */
+export function onRamp(c: Rgb, ground: Rgb, own: Rgb): boolean {
+  const d = [own[0] - ground[0], own[1] - ground[1], own[2] - ground[2]];
+  const v = [c[0] - ground[0], c[1] - ground[1], c[2] - ground[2]];
+  const len2 = d[0]! ** 2 + d[1]! ** 2 + d[2]! ** 2;
+  if (len2 < 16) return false;
+  const t = (v[0]! * d[0]! + v[1]! * d[1]! + v[2]! * d[2]!) / len2;
+  const off = Math.hypot(v[0]! - t * d[0]!, v[1]! - t * d[1]!, v[2]! - t * d[2]!);
+  return t >= 0.5 && t <= 1.08 && off <= Math.max(8, 0.06 * Math.sqrt(len2));
+}
+
 /** How far apart, in device pixels, the sides of a stack's segments may be measured (anti-aliasing; a cap is a whole CSS pixel). */
 const SIDE_TOLERANCE = 0.6;
 
@@ -392,24 +407,40 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
     const away = (c: Rgb) => Math.hypot(c[0] - ground[0], c[1] - ground[1], c[2] - ground[2]);
     // The stack's drawn top is within a device pixel of its value (rule NEW-stack-top-true), read from the pixels (rule
     // NEW-pixel-promise-from-pixels, decision 294): in each of the top segment's inner columns (less its rounded corners and the
-    // marker-line columns, decision 280), from a row inside its fill just under the value, up to the last row that is not the ground;
-    // their median is the top. Walking up from inside the fill reads the bar's own pixels, never a line drawn above it (Dyno's 90 line).
-    // A fill that starts a border below its value (gallery Tue, ratio 2) or a bar raised above it fails.
+    // marker-line columns, decision 280), from a row inside its fill just under the value, up through the rows drawn in the segment's
+    // own colours (a blend of the ground and its fill, hatch or edge, at least half covered); their median is the top. A line drawn
+    // just above the bar (Dyno's 90 line, grey over a blue bar) stops the walk; a fill that starts a border below its value (gallery
+    // Tue, ratio 2) or a bar raised above it fails.
     if (top.valueY !== undefined && top.width * dpr >= 1) {
       const vy = top.valueY * dpr;
       const ownH = (top.valueHeight ?? top.height) * dpr;
       const start = Math.floor(vy + Math.max(0.5, Math.min(1.5 * dpr + 1, ownH / 2)));
+      const bottom = Math.floor(vy + ownH) - 1;
       const corner = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
+      // The segment's edge colour, where it has one: its side column at its middle row, the first fully drawn one from the left.
+      const mid = Math.floor(vy + ownH / 2);
+      let side: Rgb | undefined;
+      for (let x = Math.floor(top.x * dpr) - 1; x <= Math.ceil((top.x + top.width) * dpr); x += 1) {
+        const c = at(x, mid);
+        if (c && away(c) >= 4) {
+          side = at(x + 1, mid);
+          break;
+        }
+      }
       const rows: number[] = [];
       for (let x = Math.ceil(g.x0 + corner); x <= Math.floor(g.x1 - corner); x += 1) {
         if (overlaid(x)) continue;
-        // Drawn: at least half as far from the ground as this column's own fill at the start row (a quiet fill near the ground
-        // counts; its darker edge above it counts too; a surface-coloured border is the ground).
         const fill = at(x, start);
         if (!fill || away(fill) < 4) continue;
+        // The segment's own colours in this column: its rows from the start down (fill and hatch), and its edge.
+        const own: Rgb[] = side ? [side] : [];
+        for (let y = start; y <= Math.min(bottom, start + 8 * dpr); y += 1) {
+          const c = at(x, y);
+          if (c && away(c) >= 4) own.push(c);
+        }
         const drawn = (y: number) => {
           const c = at(x, y);
-          return !!c && away(c) >= Math.max(4, away(fill) / 2);
+          return !!c && own.some((o) => onRamp(c, ground, o));
         };
         let y = start;
         while (y > start - 6 * dpr && drawn(y - 1)) y -= 1;
