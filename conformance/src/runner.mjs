@@ -4,7 +4,7 @@ import { measure, Unmeasured } from './outcome.mjs';
 import { checks } from './checks/index.mjs';
 import { inScope } from './util/scope.mjs';
 import { pathMatches } from './util/fs.mjs';
-import { reportOnlyGrowth } from './util/report-only.mjs';
+import { reportOnlyGrowth } from './util/baseline.mjs';
 import { applyWaivers, parseWaivers } from './util/waivers.mjs';
 
 /**

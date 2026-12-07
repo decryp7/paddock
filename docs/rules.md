@@ -728,7 +728,7 @@ did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-gre
 NEW-report-only-no-growth. **A branch may not add a warning to a report-only check** (user decision 302, 2026-12-07; ER-46, ER-41, ER-33; rule 83).
 (1) The warnings every report-only conformance check keeps after waivers (both hosts: Rust `check::run_checks_in_at`, JavaScript `runChecks`) are
 compared with `conformance/baselines/report-only-warnings.json` at the merge base, by the one shrink-only comparison (`baseline::growth`,
-`baselineGrowth`; `tools/paddock-dev/src/check/report_only.rs`, `conformance/src/util/report-only.mjs`). A warning the merge base's list lacks is an
+`baselineGrowth`; `tools/paddock-dev/src/check/report_only.rs`, `conformance/src/util/baseline.mjs (`reportOnlyGrowth`)`). A warning the merge base's list lacks is an
 error that names the check, the file and the message, and the way out: fix it, or waive it for a reason where the check allows one
 (`paddock.waivers.toml`, the check's allow list or inline waiver); a waived finding is not a warning, so it is never counted. The warnings the
 list holds keep warning. The list only shrinks: delete an entry when its warning is fixed; an added entry is growth like any other list's (ER-46).

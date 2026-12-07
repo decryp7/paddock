@@ -202,8 +202,8 @@ Notes per check (written by hand; the index above is the complete list):
 Both hosts compare the warnings of every report-only check (after waivers) with `conformance/baselines/report-only-warnings.json` at the merge base:
 a warning the list lacks is an error naming the check, file and message (fix it, or waive it for a reason where the check allows one); the listed ones
 keep warning. The list only shrinks (delete an entry when its warning is fixed). No merge base is not measured, never a pass. Rust:
-`tools/paddock-dev/src/check/report_only.rs`; JavaScript: `src/util/report-only.mjs`; tests: `tests/it/check_report_only_growth.rs` and
-`test/report-only-growth.test.mjs`.
+`tools/paddock-dev/src/check/report_only.rs`; JavaScript: `src/util/baseline.mjs` (`reportOnlyGrowth`); tests: `tests/it/check_report_only_growth.rs` and
+`test/baseline.test.mjs`.
 
 ## Sync (X27, X43)
 

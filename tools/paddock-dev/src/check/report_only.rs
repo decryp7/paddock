@@ -5,7 +5,7 @@
 //! lists use. A warning the merge base's list lacks is an error that names it and says the way out: fix it, or waive it for a reason where
 //! the check allows a waiver (the waiver removes the warning before this comparison, so a waived one is never counted). The warnings the
 //! list holds keep warning. A merge base git cannot give (a shallow checkout) is *not measured*, never a pass (ER-33): a warning here, an
-//! unwaivable error in CI ([`baseline::unmeasured_finding`]). JavaScript host: `conformance/src/util/report-only.mjs`, the same list, the
+//! unwaivable error in CI ([`baseline::unmeasured_finding`]). JavaScript host: `conformance/src/util/baseline.mjs (`reportOnlyGrowth`)`, the same list, the
 //! same keys, the same wording.
 //!
 //! One deliberate exception to "a list absent at the merge base is an empty base" ([`baseline::growth`]): the list itself has to land on
