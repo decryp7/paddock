@@ -157,6 +157,11 @@ files = ["docs/generators.toml"]
 reaches = ["project:paddock-dev"]
 
 [[input]]
+name = "prerequisites-register"
+files = ["docs/prerequisites.toml"]
+reaches = ["project:paddock-dev"]
+
+[[input]]
 name = "kept-folders-register"
 files = ["docs/kept-folders.toml"]
 reaches = ["project:paddock-dev"]
@@ -197,6 +202,12 @@ reaches = ["project:paddock-dev"]
 # one writer): which guards of `./dev ci dispatch` block and which are report-only (ER-41).
 name = "ci-dispatch-guards"
 files = ["docs/ci-dispatch-guards.toml"]
+reaches = ["project:paddock-dev"]
+
+[[input]]
+# Rule 54's accepted reds and dispatch order (tools/paddock-dev/src/ci_runs/rule54.rs, its one reader; `./dev ci rule54`): shrink-only (ER-46).
+name = "ci-rule54"
+files = ["docs/ci-rule54.toml"]
 reaches = ["project:paddock-dev"]
 
 [[input]]
@@ -316,6 +327,15 @@ reaches = ["project:conformance"]
 adds = true
 
 [[input]]
+# Files outside paddock-dev that its tests read from the real repository (`repo_root().join(..)` in tests/it: the parity corpus, the
+# conformance contract C182, C183 and C186 parse, the IPC endings corpus). `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev` derives the
+# list from the test sources and plans each file; `adds`: the files keep their owner (conformance, crates).
+name = "paddock-dev-reads"
+files = ["conformance/test/parity-corpus/**", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**"]
+reaches = ["project:paddock-dev"]
+adds = true
+
+[[input]]
 name = "conformance-parity"
 files = ["conformance/src/**/*.mjs", "conformance/src/**/*.json", "conformance/bin/**/*.mjs", "conformance/bin/**/*.json", "conformance/baselines/**/*.mjs", "conformance/baselines/**/*.json"]
 reaches = ["project:paddock-dev"]
@@ -414,7 +434,7 @@ release_gate_phases = ["checks"]
 # is declared; adding a glob needs the user (ER-46). An app's own workflows (`debrief*.yml`, `<app>-release.yml`, `dyno-screenshots.yml`)
 # are not listed: the rule tables never classified them as plumbing (the app's workflow marks the app), and listing them is a deliberate
 # later step, not part of making the graph answer what the rule tables did (decision 178 (a)).
-plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/app-release.yml", ".gitea/workflows/canary.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/service-smoke.yml", ".gitea/workflows/tag-rehearsal.yml", ".gitea/workflows/tag.yml", ".gitea/workflows/test-cache-probe.yml", ".gitea/workflows/throttle-release.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
+plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/app-release.yml", ".gitea/workflows/canary.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/tag-rehearsal.yml", ".gitea/workflows/tag.yml", ".gitea/workflows/test-cache-probe.yml", ".gitea/workflows/throttle-release.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
 
 # [ci.jobs]: the projects a ci.yml job runs for by choice, which no `if:` shows (ADR 0123 §2; read by
 # tools/paddock-dev/src/repo_inputs.rs `ci_jobs`, ER-42). The job model (crates/paddock-ci-config) derives every other project from the

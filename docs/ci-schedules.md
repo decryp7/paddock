@@ -75,7 +75,6 @@ The Linux runner runs 3 jobs at once (3 Linux slots, declared in `conformance/ci
 | debrief-bench | `3 14 * * *` | 22:03 | Linux | 5-13 min | 1 |
 | canary | `23 14 * * *` | 22:23 | Linux | 2-5 min | 1 (`max-parallel: 1`) |
 | debrief-corpus | `43 14 * * *` | 22:43 | Linux | 0-21 min | 1 |
-| service-smoke | `17 15 * * *` | 23:17 | macOS VM | about 22 min | 0 |
 | debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once; about 3 h at 2 at a time | 2 (`max-parallel: 2`), alone in its window |
 | nightly | `3 21 * * *` | 05:03 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; added to `mark` after the first green run (record run id: not yet) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
 | debrief | `3 0 * * 0` | Sunday 08:03 | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:03 + 123 min) and clear of 00:00-04:00; `tag-rehearsal` (09:03, disabled) would overlap it if enabled | uncapped (parallel jobs, 4 e2e shards) |
@@ -118,6 +117,12 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   a debrief.yml run's jobs, not its mark. debrief.yml's schedule is enabled in Gitea (run 9557 ran on it), so the new cron needs no switch. **An app's other schedules follow the set** (user, 2026-11-25): those of debrief-bench, debrief-fuzz, debrief-corpus and debrief-mutants, pass `app: debrief` to the schedule-skip
   action (`./dev ci schedule-skip --app debrief`), which ends it with a notice while Debrief is inactive. Making the app active again
   turns its schedule back on with no edit of the workflow.
+- **Text audits of an inactive app (user decision 270, 2026-12-05).** The set above stays: CI plans nothing of an inactive app. A test of an app that
+  reads the source text of files outside the app is declared in `textAudits` of its `paddock.ci.json`; when a change touches such a file,
+  `./dev plan --ci` prints `::notice::<app>: text audit <test> NOT MEASURED in CI ...`, `./dev plan <base> --explain` lists it under `textAudits`, and
+  `./dev check --pre-push` and the member gate run exactly those tests (row `text-audits <workspace>`). A run that printed the notice is not complete
+  for that test; only the nightly and the local row measure it (ER-33). Why: a change to `crates/paddock-proc/src/identity.rs` passed its trial 9746 and failed
+  only on the rule-54 run 9765, on Pitwall's `service::tests`.
 - An app's own gates (`PLAN_APP`, a release workflow's tag gates) and an app's own workflow on a tag of the app run that app whatever
   the set says.
 - **The push gate and the member gate** (`./dev check --pre-push`, and `./dev merge check --gates`, which runs it with
@@ -186,6 +191,10 @@ shared crate's manifest under `crates/`), measured from the same base as the res
 decides the arguments and the printed line). A push that skips them prints `advisories skipped` and names the nightly audit that covers
 them. A run with a file list the caller gave (`--files`) is not measured from the base, so it runs them (not measured never passes, ADR 0089). Reason: an outside advisory (lettre 0.11.23,
 2026-11-18) turned every push of every branch red, also those that touch no dependency.
+
+**A yanked crate (user decision 227, 2026-12-03).** The deny.toml files keep `yanked = "deny"`. A branch, a trial, a train and a push to main add
+cargo-deny's `--warn yanked` (`./dev ci deny-flags`, `tools/paddock-dev/src/deny_policy.rs`, the push hook's row too), so a yanked version is a warning there;
+the nightly (`schedule`, or `os_full`), a tag and a release run stay strict. `tests/it/deny_flags.rs` checks every deny step.
 
 **Fix items of a landing (ADR 0117 WP-4, ER-12).** A commit may land on a run that is green with fix items: red only through FLAKY tests of crates and
 apps its plan did not reach (`ci_runs/green.rs`, the one definition of green that `./dev ci verdict`, `./dev ci reuse`, the queue and the planner's base

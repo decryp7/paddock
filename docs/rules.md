@@ -559,7 +559,7 @@ Amendments of the same date, no new number: the member gate runs each member's a
 merge check (`./dev merge check`) refuses a member whose base is older than main: the stale-base check, being made blocking on
 `ci/old-base-block` (report-only until it lands). A refused member merges main, re-runs `./dev merge check --gates` on the result and
 is offered again. After merging main (or the train) into the member, `./dev merge sync-member <train>` runs the fast static rows
-(rustfmt, conformance, the gate register, Clippy and Windows Clippy of the touched workspaces, the goldens the change reaches, and `overlap-tests`: the host tests of the packages the member and main both changed since the member forked, in the train lane of the queue) on that sync tip and ends non-zero on a failing
+(the rows `tools/paddock-dev/src/gate_rows.rs` marks `sync`, among them `overlap-tests`: the host tests of the packages the member and main both changed since the member forked, in the train lane of the queue) on that sync tip and ends non-zero on a failing
 or unmeasured row; fix it on the member and re-sync. `--no-static "<reason>"` is the logged escape. Once the rows pass it dispatches the member's own narrowed CI run on the train
 (`ci dispatch ci.yml --trial`, the plan's affected jobs on its Linux and Windows legs; the integrator's sync-member pushes the sync tip as the new ref
 `sync/<member>/<short sha>` first) and prints the run id, **only for a member with no green trial of its own on main** (user 2026-11-27): a Linux trial with
@@ -567,7 +567,7 @@ or unmeasured row; fix it on the member and re-sync. `--no-static "<reason>"` is
 `--no-trial "trial <run id> green on main"` (logged). Members without one join on the fast static rows alone, and **one trial of the train tip covers them
 all**, dispatched after they are merged (`./dev ci dispatch ci.yml --ref <train>`). If that batched trial is red, the member it points to is pulled (ER-8) and the
 trial runs again. A later `./dev merge check --gates` reads a member's own trial through the verdict reader when there is one: a red trial blocks the
-member, a running one is not a pass. A train takes up to 8 ready members (user 2026-11-27, was 3 to 4); a red full run pulls the member its failure points to (ER-8) and the train runs again once. The final full CI run on the exact head and `landing-held` are unchanged (ER-49). *Why (trial):* members that passed
+member, a running one is not a pass. A train takes up to 12 ready members (user decision 251, 2026-12-03; was 8 from 2026-11-27, 3 to 4 before); a red full run pulls the member its failure points to (ER-8) and the train runs again once. The final full CI run on the exact head and `landing-held` are unchanged (ER-49). *Why (trial):* members that passed
 on the Mac failed only on Windows or Linux CI in three trains. *Why (batched, user 2026-11-27):* on train y per-member trials on a moving train
 went red on other members' defects and proved little, at about 30 minutes each; train z merged 8 members in about 40 minutes with one trial of the tip, against about 90 minutes for one-by-one trials. *Why (overlap-tests, user, 2026-11-28, in chat):* three times a member was green alone and merged with main without a textual conflict, but broke on the combined tree (the retry layer's removed `backoff_ms` field, the sccache warm-label test without a port, the test cache's `Candidate.blind` field), and only the train's run or a compile of the sync tip showed it; where both sides changed the same package is where that happens, so exactly those packages' tests run on the sync tip (ER-21, ER-53). *Why:* on 2026-11-25 five members were pulled from trains i, k and m because their base was older than main (see
 [lessons.md](lessons.md#members-on-an-old-base-were-pulled-from-trains-i-k-and-m-2026-11-25)).
@@ -623,3 +623,103 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     (user decision 197, 2026-12-01; ER-8, ER-33, ER-52). A skipped or not-measured row is not a pass. *Why:* a train's trial finds a platform-only failure
     too late to pull the member cheaply.
     Status: in force.
+
+## State that only its owner's clean exit removes (user decision 194, 2026-12-01)
+105. **A free lock or a dead pid proves that the holder is gone. It does not prove that the state is disposable**, and the
+question belongs to whoever knows what else wants the state (user decision 194, 2026-12-01; ADR NEW-owned-records; ER-21, ER-33, ER-51).
+So: (1) one process class sweeps, with a keep set that covers every instance; (2) mutual exclusion is a kernel lock on a file outside
+anything swept; (3) when a pid is alive, a sweep keeps, whatever the start time says; (4) a lock is taken settled (five checks, as
+`InstanceLock::claim`), a sweep takes one look or none, and a lock file is private to its account or not used; (5) an identity that crosses
+machines names the boot and the pid namespace, or it is judged by age only. C187 (report-only, review 2026-12-16) flags, in one function, a
+`remove_dir_all`, `remove_file` or `safe_remove` beside a judgement of a bare pid or a recorded start that is not `== Gone`, and
+`create_new(true)` on a name ending `.lock` or `.take`; a removal in the branch of an `if` that tests an age and no process is accepted (user, 2026-12-02, in chat, decision 217); a judgement made in another function is its documented blind spot. *Why:* eleven
+reproduced losses with one shape (docs/lessons.md, "State that only its owner's clean exit removes"): a sweep or a takeover removed what a
+live process still used, because the owner looked gone.
+
+## Tests of guards (user decision 223, 2026-12-02)
+106. **Every test of a guard names, in its doc comment, the production call site it covers, and a hand mutant of that guard goes at that
+site, not in a helper or a stand-in** (user decision 223, 2026-12-02; ER-11, ER-33). An author or reviewer proving a guard breaks the guard where
+production calls it and shows the named test going red; a test that passes with the call site broken covers only the helper. *Why:* two pipe review rounds
+on 2026-12-02 found guards proven only on helpers (`spawn_holding`, `Guarded`, `Slots` without `Served`) while the production call site was unguarded
+([lessons.md](lessons.md#a-guard-was-proven-on-its-helper-not-at-the-call-site-that-uses-it-2026-12-02-er-11-er-33)).
+Status: in force.
+
+## Guards (user decision 233, 2026-12-03)
+107. **A guard that decides one outcome from two or more rules is one pure decision over all of its inputs, and its test covers every
+combination** (user, 2026-12-03, in chat: ADR NEW-guard-order, option B; ER-11, ER-21, ER-22, ER-33, ER-44). The rules are not a chain of early returns,
+at least one of which has a side effect: a `fn decide(facts) -> Decision` takes every input the rules read (taken under the one lock that orders them;
+a time or a count enters as the answer of its own rule, from an injected clock), destructures the facts struct without `..`, and is an exhaustive
+`match` with no catch-all over every input that has a rule of its own, so a new input or rule does not compile until each combination has an answer.
+It changes nothing; the caller applies the side effects of the variant it got. The test is a table written by hand with one row per combination, so the
+pair is visible in review; above about 64 rows it uses proptest. A shared helper is built only on the third hand-written table (rules 42, ER-22), not
+before. *Why:* each rule was right alone and had its test, but their order decided the outcome for one combination nobody tested: the Dyno re-read guard
+was fixed twice, each time in one order that was wrong for one combination (run 9602), and two more guards (`Gate::wait`, `LogWatch::poll`) had an
+unwritten precedence; mutation testing does not reorder early returns. Status: in force (option B only; no check and no helper until the third table).
+
+## Visual and chart reviews (user decision 252, 2026-12-03)
+108. **A visual or chart review judges the rendered screen first, and measures every cue against what it borders as drawn**
+(user decision 252, 2026-12-03, in chat; ER-23, ER-33). (1) The review looks at screenshots or drawn pixels at each theme and pixel ratio the UI
+ships, and reads tokens or code only to explain what it sees. (2) Every cue a design relies on (outline, hatch, edge, marker) and every pair of marks
+that touch on screen (adjacent stack segments, a line over a fill) is measured against what it borders, as drawn, on every surface the chart is
+actually drawn on. (3) A check limited to the pairs or surfaces a change touched does not count. (4) The pair list is generated from the drawn
+order, never kept by hand. *Why:* on 2026-12-03 three cues passed their token checks and failed as drawn (Debrief's Other outline, the Failed hatch
+at 2.1 to 2.7:1, and a 1 px outline that Chromium blurred at a 48 px height), and contrast-light Warning and Error were never compared because the
+colour-vision pair list held only the pairs a change touched (docs/lessons.md, "Cues that passed their token checks failed as drawn").
+Status: in force.
+
+## A test that could not measure says so (build decision 255, 2026-12-04)
+109. **A test that cannot look (no browser, no service, no library folder) calls `paddock_testkit::not_measured!(reason, next_step)`; it never prints and returns**
+(user, 2026-12-04; ER-33, ER-21, ER-22). nextest has no "not measured" state, so an early return passes. The call prints the line and appends one record (test, package, reason,
+next step) to the file the gate names in `PADDOCK_NOT_MEASURED_FILE` (the one format and reader are `paddock_env::not_measured`, after the `THROTTLE_STATUS_FILE` channel); with the
+variable unset it only prints. The push gate's and member gate's host-test rows (`tests <ws>`, `overlap-tests <ws>`) set the variable, read the file when nextest ends and report
+the row `not measured: <n> tests (<names>)`, never passed, and no pass is stored for the row (the row reuse) or for the package of a recorded test (`ci test-cache run`). A file that exists and
+cannot be read is `not measured` too; a failed test stays failed. C188 (report-only, review 2026-12-18) flags a `NOT MEASURED` print in Rust test code that does not go through the kit.
+*Why:* the store-worker test fell to its early return under nextest after the Debrief test setup (feat/dev-debrief-test-setup) and nobody noticed; only its run time, 0.03 s instead of 1.4 s, gave it away.
+Status: in force for the rows named; CI's own nextest steps do not read the file yet (docs/lessons.md, "A test that could not measure").
+
+## Waiting (user decision 260, 2026-12-04)
+110. **At most one `./dev wait` runs in a worktree at a time** (user decision 260, 2026-12-04; ER-32, ER-51, rule 53). A running wait holds
+a kernel lock keyed by the worktree root, for the whole wait, freed by the kernel on any exit (`--max`, a signal, a crash); a second `./dev wait` from the same
+worktree is refused at once with one `::error::` line naming the running waiter (pid, start time, target, `--max`, time left) and the next step: let it finish,
+or stop it through the task that started it. A wait in another worktree is unaffected; a holder that is gone is taken over. An agent that needs two events waits on
+one at a time, or on one signal that covers both. *Why:* three agents ran several `./dev wait` processes at once on one worktree on 2026-12-04, which ER-32 forbids; the
+existing guard was per target, so waits on different targets stacked ([lessons.md](lessons.md#stacked-dev-wait-processes-on-one-worktree-the-guard-was-per-target-2026-12-04-er-32-decision-260)).
+Status: in force.
+
+## A reader reports a line it cannot read (user decision 268, 2026-12-04)
+111. **A reader of a log, tool output or CI text that cannot parse a line it is looking for reports `not measured`
+with that line, and never skips it, falls back to an older line or counts it as absent** (user decision 268, 2026-12-04, in chat; ER-33, ER-21, ER-42).
+(1) A line that names what the reader looks for (its prefix, its key, its `{` of a JSON line) but does not parse is a finding of the read: the
+reader returns `not measured` or its typed equivalent (`Err`, `Verdict::Broken`, `Exit::NotMeasured`), naming the line, in one place. (2) "The
+latest of something" is the last line that names it; if that line cannot be read, the answer is not measured, never the line before it. (3) A
+reader that collects only the lines that match free-form output may skip the others, and says why in a `// skip-ok: <why>` comment at the site;
+skipping is allowed only when no skipped line can change a verdict, a status, a count or "the latest". (4) A new reader lands with a test that
+feeds it one unreadable line beside a readable one and expects `not measured`, which fails when the skip is put back. *Why:* a skipped line
+looks like a pass. `ci triage` read a skipped job as a pass (docs/lessons.md, 2026-11-25), and `wait_status` skipped a line with a second
+` waiting ` and showed an old load-gate line (fix/gate-shows-live-queue-reason); the sweep that followed found the same shape in eight readers
+(docs/lessons.md, "A reader skipped the line it could not read"). Status: in force.
+
+## Programs and hard links (user decision 283, 2026-12-06)
+112. **On macOS, never run a program through a hard link whose other links can be removed; a second
+name for a program is made by `paddock_env::program_file::place`** (user decision 283, 2026-12-06, in chat; ER-21, ER-22, ER-28).
+`place` copies on macOS (a clone on APFS: no bytes written, an inode of its own) and hard-links elsewhere, copying where a link cannot
+be made. A link of a file that is never run (a lock file, a test's data file) takes `// conformance: not-a-program — <why>`; C190
+(report-only) finds a bare `hard_link` anywhere else. *Why:* syspolicyd scans a provenance-tagged program when it starts, and when the
+path it scans is gone it kills a process that shares the inode: two stand-ins died with signal 9 at their start on 2026-12-05, and a
+reproduction gave 14 kills in 26,000 starts with hard links and 0 with copies ([lessons.md](lessons.md#a-removed-hard-link-of-a-program-gets-its-siblings-killed-on-macos-2026-12-06-fixstand-in-sigkill-er-28-er-21-decision-282);
+<https://developer.apple.com/forums/thread/663456>). The same shape was in `./dev`'s holds, the paddock-shim install and a Debrief
+test's fake plug-in. Status: in force.
+
+## A broken check is never green (user decision 285, 2026-12-06)
+113. **A report-only check (a workflow, a job or a gate row) whose positive control fails, or which measures nothing,
+ends red or not measured, never green; its findings still do not block** (user decision 285, 2026-12-06, in chat; ER-33, ER-41, ER-21).
+(1) Report-only is decided inside the tool, in one place: `locks_guard::Mode::exit` in tools/paddock-dev turns what a run saw into its exit
+code. A broken control or a crash is `Exit::CheckBroken` (7) and a run that measured nothing is `Exit::NotMeasured` (6) in either mode; only a
+gate fails on findings (5) or on a part it could not read. A report-only check's own exit 0 is therefore "looked, maybe found something".
+(2) A step or job is not made report-only with `continue-on-error`: that turns a broken control green as well as a finding. A step whose tool
+already follows (1) drops it; one whose tool cannot yet tell a finding from a broken run keeps it only with a register entry naming the
+change that removes it. (3) A conformance check already follows (1) on both hosts (`conformance/src/outcome.mjs`, `check::run_checks_at`).
+(4) Each report-only workflow has a test that feeds it a broken positive control and expects a red exit. *Why:* mutants.yml ran green on
+every landing from at least run 9521 (2026-11-30) to 9826 while every shard printed `CHECK BROKEN` (sccache refused its incremental
+baseline), and nobody read the warning for a week; C186 went red on nightlies 9578 and 9661 only because the conformance host already
+did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-green-runs-2026-12-06-decision-285)). Status: in force.

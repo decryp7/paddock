@@ -39,16 +39,37 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `add` also prints a WARNING (never a refusal) naming another locked worktree, its owner and the shared files when it changes files the new base
   carries or its branch has the same topic (`tools/paddock-dev/src/worktree/overlap.rs`).
   Never work in the main checkout; never `git stash`.
+- **A worktree is made ready from one register (user decision 263, 2026-12-04; ADR NEW-worktree-ready).** [docs/prerequisites.toml](docs/prerequisites.toml)
+  declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, `ui/dist`, libduckdb, the Debrief test binaries, cargo-about): what each
+  provides, how to tell it is there, its setup command and its lock and owner. `./dev worktree add` makes the eager ones (`node-modules`, `sccache-config`),
+  `./dev merge sync-member` makes those and what the generators its change makes due `need` before its rows, and
+  `./dev worktree ready [--needs <id>,...]` makes any of them by hand, once each under one lock of the worktree. A generator's `needs` names the
+  ids; its NOT MEASURED line says `./dev worktree ready --needs <ids>`. **A check never prepares anything (ER-45):** no install, download or build runs
+  inside `gen check` or a push row. npm and `ui/dist` go through `./dev deps install` and `./dev deps ui`, never a bare `npm ci`; a machine tool
+  (cargo-about) is checked and named, never installed. A new prerequisite is one entry there, not a `setup` string in a check.
+- **A landed train drops its worktrees (user decision 235, 2026-12-03).** 267 of 280 worktrees were locked and never dropped, and
+  their build folders filled the disk (72%, about 520 GiB dropped by hand). The last step of landing a train is
+  `./dev worktree clean --landed <train> --member <branch>...` (land-train step 14), run by the integrator **from outside the train's
+  worktree** (a process inside keeps it). It drops the train's own worktree, every member's and their `sync/<member>/<sha>` ones,
+  with their recorded build folders and branches, once the train is in `--base` (`origin/main`). **This is the one exception to
+  "cleanup never removes a locked worktree" (ER-2):** only the integrator that owns the train's worktree (or the coordinator) may run
+  it, and only for the branches it names. Each is kept, listed with its reason, when it is dirty, has a commit no remote has, is named
+  by a stash, is not in the base or has a process inside; its lock is put back when git refuses. A builder does not drop its own
+  worktree after hand-back: its branch is a member, so the landing step does it (one mechanism, ER-22). `./dev worktree clean` without
+  `--landed` is unchanged: unlocked, merged, clean, unused ones only. `--dry-run` shows the plan.
 - **New rules take their number at landing (user, 2026-11-25).** A branch writes a new rule in docs/rules.md as `NEW-<slug>.` and
   cites it as `rule NEW-<slug>`; the train integrator assigns the next free number when the train lands and replaces every citation
   (a step of the land-train skill, which lives on `chore/playbook-skills` until train f lands). C31 refuses a repeated number and
   warns on a `NEW-` placeholder.
 - **Build folders.** One build folder per app per worktree, kept between tasks for the same app (reusing it is what makes
-  rebuilds fast). Pass it to cargo as `--config build.target-dir='<dir>'` (or `build.target-dir` in a `.cargo/config.toml`),
+  rebuilds fast). **Get the folder from `./dev worktree build-dir <workspace>`** (it prints `<dev-targets>/<worktree>-<hash>-<workspace>`
+  and records it with an owner record linked to your worktree, so `./dev worktree drop`, `clean` and `disk clean` remove it with the
+  worktree; a folder you name yourself has no record and nothing removes it, which is how about 520 GiB piled up, user decision 235):
+  `cargo ... --config build.target-dir="$(./dev worktree build-dir crates)"`. Pass it to cargo as `--config build.target-dir='<dir>'`,
   **never as `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR`**: sccache 0.19 puts every `CARGO_*` variable into its cache key, so
   the variable gives 0% hits across worktrees and the configuration gives about 82% (ADR 0014 §1; docs/benchmarks.md). The
   tools do this themselves (push gates, `./dev gen check`, `./dev`'s own build). Your own cargo calls need nothing in a fresh shell: `./dev sccache env`
-  (run once on a machine, and after a worktree is added) installs the pinned sccache, starts the one local server and writes
+  (made by `./dev worktree add` itself, as the `sccache-config` prerequisite of [docs/prerequisites.toml](docs/prerequisites.toml); run it by hand only on a machine without a worktree) installs the pinned sccache, starts the one local server and writes
   `<worktree root>/.cargo/config.toml` with `build.rustc-wrapper`, so every cargo below the worktree root compiles through it; the
   wrapper starts the server again if it is down and runs plain rustc when it cannot, and an explicit `RUSTC_WRAPPER` wins
   ([docs/dev-setup.md](docs/dev-setup.md#local-sccache)). `eval "$(./dev sccache env)"` still sets the variables for one shell. Worktrees and build folders go in
@@ -86,20 +107,37 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   the jobs whose text changed (everything if the file cannot be split into jobs, uses YAML anchors, its header changed or
   the `plan` job changed), a shared action or a script of `conformance/ci` or `conformance/release` only the jobs and
   workflows that use it, following scripts that import or name it (imports built at run time are not seen), reusable
-  workflows to their callers, and ignoring mentions in comments and README prose; an action nobody uses marks everything.
+  workflows to their callers, and ignoring mentions in comments and README prose; an action nobody uses marks everything. A changed script the model owns only as a script (`.sh`, `.mjs`, `.cjs`, `.js`, `.ts`) whose two revisions differ only in comments and blank lines reaches nothing, and `--explain` names it as `comment-only change: <path>` (`commentOnly`; user decision 257, 2026-12-04; `tools/paddock-dev/src/repo_model/comment_only.rs`: tree-sitter-bash for shell, oxc for JavaScript, a string, template or here-document is data, never a comment). A language without a reader (PowerShell, Python), text that does not parse, a script some other node reads as data and one an `adds` input names (a declared reader of its text, e.g. `conformance/src/util`) stay changed.
   `--files` means working tree against HEAD and takes uncommitted files only: a committed workflow, action or traced script cannot be read that way, so it is refused (`<path> is committed; plan it with a base`), never planned as everything; plan committed changes with a base (`./dev plan <base>`), as `./dev check --pre-push` does for a pushed commit or a clean tree. Users that run only
   nightly, on a tag or manually are named as such in `--explain`; the reference apps' browser jobs (`e2e`, `e2e-webkit`) and the
   apps' WebKit legs run only in the nightly, on a `v*` tag and on a manual run with `webkit` (user, 2026-11-24). `./dev plan`
   (`tools/paddock-dev`) is the one planner, the repository graph's (`plan::planned`, user decision 178, 2026-11-30): CI, the gates and the FLAKY grade read its answer, and the rule tables of `plan.rs` and their `--compare` and `--replay` are deleted. Its recorded answers are `tools/paddock-dev/tests/golden`.
+- **Text audits of an inactive app (user decision 270, 2026-12-05, option B; ER-33, ER-42, ER-52).** CI plans nothing of an inactive app, so a
+  shared file that one of its tests reads as text (Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls`
+  reads `crates/paddock-proc/src/identity.rs`; trial 9746 green, rule-54 run 9765 red) changed with no test run. The rule that inactive apps run
+  nothing in CI stays. Instead each such test is declared once, with its name, in `textAudits` of the app's `paddock.ci.json` (`package`, `test`
+  as the path nextest prints inside the package, `reads`: repository-relative paths or globs; read only through
+  `tools/paddock-dev/src/text_audits.rs`). The planner puts the audits a change reaches into the plan as `textAudits`, so `./dev plan <base> --explain`
+  shows them; `./dev plan --ci` prints `::notice::<app>: text audit <test> NOT MEASURED in CI` for each one of an inactive app; and the push
+  gate and the member gate run exactly those tests for an inactive app in the row `text-audits <workspace>` (host target, through the test
+  cache and throttle, filterset `package(=<p>) & test(=<t>)`; a missing nextest is not measured, an active app's audits are CI's). Conformance
+  C189 (report-only until its first green run, ER-41) finds a test in `apps/<app>` that reads a path outside the app (`include_str!`, a
+  `..` literal joined to `CARGO_MANIFEST_DIR`) with no declaration, and a declaration whose test does not exist. A new test that reads an
+  outside file adds its entry in the same change. Cost of the row: docs/benchmarks.md, "text-audits row".
 - **Merge queue: parked (user, 2026-11-24).** `./dev queue` and `./dev pr` (docs/plans/merge-queue.md) stay in the tool, but
   nothing runs them and CI does not test them; trains are built by hand with the member gate (`./dev merge check --gates`).
   A member merges current main and re-runs its member gate on that tip before it joins a train (rule 100). `./dev merge sync-member <train>`, run after the merge, runs the
-  fast static rows (fmt, conformance, gates-register, clippy, clippy-windows, `goldens` and `overlap-tests`, in the train lane: `--priority train`) on the sync tip first and fails on a bad row (`--no-static "<reason>"` skips them, logged). `overlap-tests` (user, 2026-11-28, in chat) runs the host tests of the packages that both the member (its pre-merge tip against the fork point) and main (fork point to the train tip) changed, by the planner's reach (`pre_push/overlap.rs`; both sides are planned from their commits, never from a file list, which has no workflow reader and plans everything; a side that reaches everything only by reasons that cannot alter a test counts by the crates whose code changed): a member green alone that breaks on the combined tree is where both sides changed one package. No shared package skips it with the reason; a fork point or plan that cannot be computed is not measured, never a pass;
+  fast static rows (the rows `tools/paddock-dev/src/gate_rows.rs` marks `sync`, in the train lane: `--priority train`) on the sync tip first and fails on a bad row (`--no-static "<reason>"` skips them, logged). `overlap-tests` (user, 2026-11-28, in chat) runs the host tests of the packages that both the member (its pre-merge tip against the fork point) and main (fork point to the train tip) changed, by the planner's reach (`pre_push/overlap.rs`; both sides are planned from their commits, never from a file list, which has no workflow reader and plans everything; a side that reaches everything only by reasons that cannot alter a test counts by the crates whose code changed): a member green alone that breaks on the combined tree is where both sides changed one package. No shared package skips it with the reason; a fork point or plan that cannot be computed is not measured, never a pass;
   the member's own CI trial (the affected jobs on the train, `ci dispatch --trial` on `sync/<member>/<short sha>`, a new ref per synced commit that sync-member pushes with a plain push: integrator role only) is dispatched
   **only for a member with no green trial of its own on main** (a Linux trial with `--onto origin/main` on its current head, or on a head whose only differences are merges of main; user 2026-11-27).
   A member that has one runs sync-member and joins with `--no-trial "trial <run id> green on main"` (logged); members without one join on the static rows, and **one trial of the
   train tip** after they are merged covers them all (red: pull the member it points to, ER-8, and run it again). Where a member has its own trial, `./dev merge check --gates` reads it
-  (red blocks, running is not a pass; `--no-trial "<reason>"` skips it, logged). A train takes up to 8 ready members (user 2026-11-27, was 3 to 4); a red full run pulls the member its failure points to (ER-8) and the train runs again once. The final full CI run and `landing-held` are unchanged (ER-49).
+  (red blocks, running is not a pass; `--no-trial "<reason>"` skips it, logged). A train takes up to 12 ready members (user decision 251, 2026-12-03; was 8 from 2026-11-27, 3 to 4 before); a red full run pulls the member its failure points to (ER-8) and the train runs again once. The final full CI run and `landing-held` are unchanged (ER-49).
+- **`./dev merge ready-check` finds queued branches gone stale (user decision 259, 2026-12-04).** `./dev merge ready-check <branch>... [--list <file>] [--base origin/main]` test-merges each
+  queued branch onto the base in a scratch worktree made and removed through the worktree tool (`merge_check/ready_check/scratch.rs`; a detached checkout, locked, owner `ready-check:<name>`, removed on success, failure and a panic of that branch), and, when
+  the merge is clean, runs the rows `merge sync-member` runs (the one table of `gate_rows.rs`, the one reader `static_rows::interpret`) on the merged tree in the normal lane of the queue. One line per branch, in the order given: `ok`,
+  `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives one object; exit 5 for a conflict or a red branch, 6 when one could not be measured (never a pass, ER-33). It pushes nothing and writes no ref, and never fetches: run `git fetch origin` first.
+  Up to four branches run at once (`MAX_LANES`; throttle admits the heavy rows); the refs and the base are read once, each branch costs a fixed number of git starts (a budget test, rule 85). The land-train skill runs it on every queued member after a landing (step 15).
 - **Train merges are made by `./dev merge member` (user decision 100, 2026-11-27).** In the train's worktree: `./dev merge member <member-branch-or-sync-ref> [--reland <revert>]...`
   does the `git merge --no-ff` itself with the fixed subject `Merge <member> into <train>` and the trailers `Paddock-Member`, `Paddock-Sync-Ref` (a
   `sync/<member>/<sha>` ref was given), `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write and `Paddock-Reland`
@@ -116,8 +154,17 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - **Dispatching workflows.** Integrators dispatch through `./dev ci dispatch <workflow>.yml --ref <ref> --max <duration>`, never by a bare API call: it waits while another run has an unfinished job on the same single runner (the Mac runner took overlapping runs 7960/7961 and 7969-7971/7967 and timed out tests) and ends at `--max` with an `::error::` naming the busy run. A `train/*` run of a workflow whose first job runs the `runner-wait` action is sent at once and waits in that Linux job instead (`./dev ci runner-wait`, only for older runs), so scheduled runs see the train queued and yield to it. A full dispatch of `ci.yml` on a `train/*` ref (no `base`, no `since_run`) is complete without WebKit, as a push to main's scope has none since 2026-11-24 (the nightly runs it), so the landed train's push to main can reuse it (ER-49, docs/ci-schedules.md). It prints `run <id>`: the run whose title carries the `dispatch_id` token it sent (never "the newest run", ER-51). On a
   `train/*` ref it first runs the failed-first and green-main guards (docs/ci-dispatch-guards.toml: report-only until
   `./dev ci guard-record` records their first green use; overrides `--full-anyway` and `--red-main-anyway` take a logged reason).
+- **Rule 54 is `./dev ci rule54` (user decision 271, 2026-12-05; for a member branch too, decision 281, 2026-12-06: `--member <branch>`, the record keyed by its head).** `./dev ci rule54 --train <train-branch> --max <duration>` (add `--dry-run` to
+  see the plan first, `--no-gates` once the counting full `ci.yml` run is green on that exact commit, rule 54 (a3)) does what the integrator did by hand: it
+  asks the planner which apps the train reaches (`--apps a,b` or `--all` instead), makes the throwaway ref `throwaway/rule54-<train>-<short sha>` (the train
+  tip plus one commit that makes those apps active, pushed from the tool's own clone, never by hand) and dispatches each app's release workflow (its `workflow` in `apps/<app>/paddock.ci.json`, else `<app>-release.yml`: Debrief's is `debrief.yml`) on it one at a
+  time through the same held dispatch as `ci dispatch` (the runner-busy guard, the run id held by its dispatch token), in the order of
+  [docs/ci-rule54.toml](docs/ci-rule54.toml) (Pitcrew last). A run whose failed jobs all show the artifact upload timing out is rerun once; any other red is
+  red. It prints one line per app: `green`, `red: <job>: <first error>`, `accepted: <reason>` (a red the register lists with its user decision; an
+  agent never adds one), `not measured: <why>` or `skipped:`; exit 5 on a red, 6 on a not-measured. It never deletes the throwaway ref: it lists it, and the
+  user removes it. It records the result for the train tip in the repository's state folder, and `./dev ci landing-held` then needs rule 54 green or accepted when the train reaches an app with a release workflow (red refuses, missing or uncovered is not held). Run it inside the train's CI sequence (which holds the train reservation, so it does not wait on it), from the integrator's worktree, with `GITEA_TOKEN` (write scope). It starts no dispatch from 04:30 to 06:30 local (`QUIET_WINDOW`).
 - **The push hook skips a push that sends no commit (user, 2026-11-29).** `git push origin --delete <branch>` prints `pre-push: deleting <ref>, nothing to check.` and runs no gate; a delete of `refs/heads/main` is refused with its reason (`pre_push/main_guard.rs`). A push that also sends a commit is gated as before.
-  **A push of commits to `sync/*` or `trial/sync/*` runs the fast rows only (user decision 171, 2026-11-29):** the slow rows (`member-audits`, the host tests) are shown as skipped, because the train's member gate runs them on the merged tree minutes later and landing still needs the full green run (ER-49); such a run leaves no pass record. The push shapes and each shape's rows are one table in `pre_push/push_shape.rs`.
+  **A push of commits to `sync/*` or `trial/sync/*` runs the fast rows only (user decision 171, 2026-11-29):** the slow rows (the ones `gate_rows.rs` marks `slow` or `scratch_skipped`: `member-audits` and the host tests) are shown as skipped, because the train's member gate runs them on the merged tree minutes later and landing still needs the full green run (ER-49); such a run leaves no pass record. The push shapes and each shape's rows are one table in `pre_push/push_shape.rs`.
 - **Ownership.** [CODEOWNERS](CODEOWNERS) (Go regular expressions, Gitea's syntax) says who owns which paths; a brief
   names the paths its task owns. Shared integration points (`crates/*/src/lib.rs`, `crates/Cargo.toml`, `public-api.ts`,
   `_tokens.scss`, the root `package.json`, `.gitea/`, `renovate.json`, `CODEOWNERS`) are changed by the integrating agent
@@ -130,6 +177,8 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   corpus, mutants). An app whose gates fit one Linux job (the demos) is a leg of ci.yml and releases through
   `<app>-release.yml`. Any of these files marks only its app in the plan.
 - **A new conformance check** gets its id from `./dev check new-id --reserve <branch>` (the next free id across all branches and `conformance/reserved/`; it takes the id on origin at once by pushing a ref `refs/paddock/check-ids/C<n>`, which a second agent cannot create, so two agents never get one id; commit the reservation file as the record), never a hand-picked number. A Rust check is one file, `tools/paddock-dev/src/check/c<n>.rs`, that declares itself once in its `impl Check`, plus its `tests/it/check_c<n>.rs`: `build.rs` writes the registry and the test `mod` lines, and `./dev check lists` writes `conformance.rust` and the README table (`./dev gen check` flags a stale list; user, 2026-11-28); nothing names the check by hand but its `docs/gates.toml` entry.
+  A live or fixture test of a check that compares a list with the merge base (a baseline, an allow list) judges `check::split_base_findings(&report).1` (`tools/paddock-dev/tests/it/check.rs`), never its own filter of the "shrink-only rule is not enforced here" note: a shallow checkout reports that note, typed as `Finding::base` (a note, or the list's growth) (C186 went red on nightlies 9578 and 9661 without it; user decision 225, 2026-12-03).
+  No test picks findings by their message text (user decision 236, 2026-12-03, ER-42): a finding carries the fact in a typed field (`Finding::base`, `outcome`, `severity`, `unwaivable`; `ci_job_model::Part`; the gates' `Finding::sunset` and `register::date_history_by_commit`), and the test selects on it. `tools/paddock-dev/tests/it/check_test_filters.rs` (a member audit) fails on a `filter`, `find`, `partition`, `position` or `retain` over a `message` in the tests of the checks, the job model and the gates; an assertion on wording is not a selection, and a selection that is about words carries `// message-filter: <why>`.
 - **A new app** gets `apps/<app>/paddock.ci.json` (`workflow` for its own workflow, or its leg: Cargo workspace,
   prepare, checks, UI commands), a CODEOWNERS line and its workflow. `tools/paddock-dev/tests/it/contracts.rs` checks all three.
 
@@ -172,6 +221,16 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   nextest with the new name). Each workspace's `.config/nextest.toml` gives the class its budget from a measured cold build
   (docs/benchmarks.md, "test build cost class"); `tools/paddock-dev/tests/it/build_cost.rs` checks the places and the overrides.
 - **Git fixtures (rule 102).** A test that needs a git repository builds it once per machine with `paddock_testkit::git_fixture::template` and copies it per test with `copy_tree`; a fixture builder with six or more `git` starts per test is a C174 finding (report-only).
+- **A test that cannot look calls `paddock_testkit::not_measured!` (rule 109, build decision 255, 2026-12-04; ER-33).** nextest has no "not measured" state, so a test that
+  prints `NOT MEASURED` and returns passes. The macro prints the line and records the test (name, package, reason, next step) in the file named by `PADDOCK_NOT_MEASURED_FILE`
+  (`paddock_env::not_measured`, the one format and reader); the push gate's and member gate's `tests <ws>` and `overlap-tests <ws>` rows set it, read it after nextest and are
+  `not measured: <n> tests (<names>)`, never passed, and `ci test-cache run` stores no pass for the package of a recorded test. Unset, the call only prints. C188 (report-only,
+  review 2026-12-18; `./dev conformance --only C188`) flags a bare `NOT MEASURED` print in test code. CI's own nextest steps do not read the file yet.
+- **C187 reads the owned-records class (rule 105, user decision 194, 2026-12-01; report-only, review 2026-12-16; approved user, 2026-12-02, in chat, decision 217).** In production Rust, one function
+  that calls `remove_dir_all`, `remove_file` or `safe_remove` and also judges a bare pid or a recorded start (`process`, `is_alive`, `start_time`, `look`, `presence`,
+  `recorded_presence`, a `process_start` field) with no `Gone` anywhere is a finding at the delete, and `create_new(true)` beside a name ending `.lock` or `.take` is a finding
+  at the create (`tools/paddock-dev/src/check/c187.rs`, `./dev conformance --only C187`). It is lexical: a judgement or a lock name made in another function is its documented
+  blind spot, so a finding is a place to read. A delete in the `then` branch of an `if` whose condition reads an age (`age_of`, `age`, `elapsed`, `mtime`, `modified`) and no process rests on age alone and is accepted. A site that is right compares with `Gone` in the same function; there are no waivers and no baseline (ER-46).
 - **A reader change adds or updates a replay shape (user decision 96, 2026-11-26).** A change to the CI verdict, reuse, green, fix-items or
   trial readers (`tools/paddock-dev/src/ci_runs/`, `run_scope`) records the real run that shows its shape with
   `./dev ci record-fixture <run>... --name <shape>` and adds or updates its row in `ci_runs/replay.rs`: [docs/testing/ci-replay.md](docs/testing/ci-replay.md).
@@ -181,7 +240,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   start no Docker, OrbStack or Fusion: there is no `clippy-linux`, `tests-linux` or `--warm-linux`. Linux Clippy (`-D warnings`),
   the Linux tests and the orphan guardian's acting tests as uid 65534 are CI's Linux jobs on the Linux runner (ci.yml: the crates job's
   "Orphan guardian as a user (Linux)" step, each app's Linux leg); the Windows Clippy runs here through xwin for `crates`, the apps that
-  opt in (`windowsClippy`) and the developer tools `tools/paddock-dev` and `tools/throttle` (user, 2026-11-26: Windows-only dead code found
+  opt in (`windowsClippy`, inactive apps too when the push reaches them: user decision 218, 2026-12-02, and the same for their host-target Clippy, decision 229, 2026-12-03; the rest of an inactive app's rows stay left out) and the developer tools `tools/paddock-dev` and `tools/throttle` (user, 2026-11-26: Windows-only dead code found
   only by CI four times in a day), as heavy rows in parallel with the others and through sccache; Windows tests stay CI's. The register (`NOT_RUN` in
   `pre_push/gates.rs`) names them CI-owned.
   A builder may run its affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main`, never main or `train/*`; playbook ER-9 amendment, user 2026-11-27); locally only the fast static rows run.
@@ -192,8 +251,8 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   reach leaves it not measured (ER-33). Reason: four times a branch passed its author's push and failed the train's member gate on a host
   test the push skipped. The member gate (`./dev merge check --gates`, `--member-gate`) builds the very same row, run on the train's
   combined tree. Inactive apps are skipped and named. Measured: docs/benchmarks.md, "Host tests in a developer's push".
-- **The train's ER-53 split (user, 2026-11-26).** `./dev check --pre-push --member-gate --set fast` runs every row but the host tests
-  (fmt, lockfiles, commit-lint, gates-register, conformance, Clippy, conformance-tests, member-audits) before CI is dispatched; then
+- **The train's ER-53 split (user, 2026-11-26).** `./dev check --pre-push --member-gate --set fast` runs every row `gate_rows.rs` does not mark `slow`
+  (the host tests) before CI is dispatched; then
   `./dev ci dispatch` prints `run <id>`; `--set slow --cancel-ci-run <id>` runs the host tests beside CI and, on a failure, cancels that
   run (`./dev ci cancel <id>`: the run's own cancel URL only, never the newest run). A slow run records its result for the commit it
   checked; landing (ER-49) is `./dev ci landing-held --sha <sha>`: the complete green CI run AND the green slow rows on the same commit
@@ -231,6 +290,12 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 - `./dev ci conformance-args` prints the conformance line of `.gitea/workflows/ci.yml`; run that line over the whole tree, not only the touched files.
 - `./dev gates check`: the gate register (an ignored test needs its gates.toml entry).
 - After a change to any `Cargo.toml`: `cargo metadata --locked --format-version 1 >/dev/null` in its workspace and in each workspace whose Cargo.lock lists the changed crate (`grep -l 'name = "<crate>"' $(git ls-files '*Cargo.lock')`, run in each lockfile's folder).
+- `./dev ci rule54 --member <your branch> --max 3h` (user decision 281), when your branch touches a shared crate or changes what an inactive
+  app builds (the planner's reach names a release app through a shared crate or an inactive app: `./dev plan origin/main <head>`), after the
+  branch is pushed and before hand-back; `--dry-run` shows the apps. The paddock-proc start-time fix was pulled from trains az and ba because it broke
+  the release gate of an inactive app (Pitwall run 9765, Pitcrew run 9811) that its own trial never ran. `./dev merge check --gates` and
+  `merge sync-member` refuse the member without a green or accepted record for its head (a head whose only differences are merges of main
+  counts); `--no-rule54 "<reason>"` is the logged escape. List the apps and the lines in the hand-off.
 - `./dev check --pre-push` before every push.
 - Last, on a branch for a train: merge `origin/main` into the branch, then run `./dev check --pre-push --member-gate --base origin/main`
   on that head (user, 2026-11-25). The train's member gate reuses its green rows for every workspace only this branch touched; a
@@ -361,5 +426,5 @@ Apply these deliberately. They are not decoration:
   for a screen to fill: requests, probes, a sampler, a page refresh) may use the first two but stays at the normal level
   on Windows; a thread holding a lock that live work waits on is live, or must not hold the lock across slow work; a
   starvable level only for work nobody waits on, with a `conformance: background-qos — <why>` comment (C54).
-- Wait with `./dev wait`; never `pgrep -f` on a string your own command contains. `./dev wait --plock <name> | --pid <pid> | --file <path> --line <regex> | --ci-run <id> --max <duration>` always ends at `--max` with an `::error::` and the next step (a `pgrep -f` loop matches its own command line and never ends).
+- Wait with `./dev wait`; never `pgrep -f` on a string your own command contains. `./dev wait --plock <name> | --pid <pid> | --file <path> --line <regex> | --ci-run <id> --max <duration>` always ends at `--max` with an `::error::` and the next step (a `pgrep -f` loop matches its own command line and never ends). One wait at a time per worktree (build decision 260, user 2026-12-04; ER-32): a running `./dev wait` holds a kernel lock keyed by the worktree root (`wait_lock::acquire_worktree`, held for the whole wait and freed by the kernel on any exit, a signal included), and a second one from the same worktree is refused at once with one `::error::` line naming the running waiter (pid, start time, target, `--max`, time left); a wait in another worktree is unaffected, and a holder that is gone is taken over.
 - Spawn subagents by role: implementer (Sonnet, mechanical), designer, reviewer, researcher (Opus).

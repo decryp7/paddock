@@ -1902,18 +1902,38 @@ fn a_lock_of_a_gone_owner_or_of_a_reused_pid_is_taken_over_whatever_its_age() {
         c.wait().unwrap();
         pid
     };
-    for (pid, stamp) in [
-        (dead, "Mon Jan 1 00:00:00 2001".to_string()),
-        (me, "Mon Jan 1 00:00:00 2001".to_string()),
-    ] {
+    // The record of an older ./dev (two lines) names a pid that is gone; a pid that runs is never taken on its local-time stamp alone
+    // (dev_toolchain_lock.rs). A pid reused by another process is told apart by the new record's lines: `flock` (the kernel lock is
+    // ours) or the UTC stamp (`mkdir`, with the /proc form pinned off so the `ps` form is the one on every OS).
+    let old_stamp = "Mon Jan 1 00:00:00 2001";
+    let cases: [(Vec<String>, &str); 3] = [
+        (vec![dead.to_string(), old_stamp.into()], "a gone owner"),
+        (
+            vec![me.to_string(), old_stamp.into(), "flock".into(), old_stamp.into()],
+            "a reused pid under a free kernel lock",
+        ),
+        (
+            vec![me.to_string(), old_stamp.into(), "mkdir".into(), old_stamp.into()],
+            "a reused pid by its UTC stamp",
+        ),
+    ];
+    for (lines, what) in cases {
         let f = Fixture::new();
         let scratch = tempfile::tempdir().unwrap();
         let (_, log) = rustup_without_toolchain(&f, Rustup::Installs);
-        install_lock(&f, pid, &stamp);
-        let (code, _, err) = run_wrapper(&f, &scratch.path().join("home"), &[("PADDOCK_DEV_DOWNLOAD", "0".to_string())]);
-        assert_eq!(code, 0, "pid {pid}: {err}");
-        assert!(err.contains("taking it over"), "{err}");
-        assert!(std::fs::read_to_string(log).unwrap().contains("toolchain install"));
+        let lock = install_lock(&f, 0, "");
+        std::fs::write(lock.join("owner"), format!("{}\n", lines.join("\n"))).unwrap();
+        let (code, _, err) = run_wrapper(
+            &f,
+            &scratch.path().join("home"),
+            &[
+                ("PADDOCK_DEV_DOWNLOAD", "0".to_string()),
+                ("PADDOCK_DEV_PROC_ROOT", scratch.path().join("no-proc").display().to_string()),
+            ],
+        );
+        assert_eq!(code, 0, "{what}: {err}");
+        assert!(err.contains("taking it over"), "{what}: {err}");
+        assert!(std::fs::read_to_string(log).unwrap().contains("toolchain install"), "{what}");
     }
 }
 
@@ -1949,6 +1969,7 @@ fn a_cached_tool_that_a_run_holds_is_never_pruned() {
     old_entries(&home, &names, "paddock-dev-test-host");
     // A run holds the oldest (a hard link under held/, as tool_cache::hold makes): it is still running it.
     std::fs::create_dir_all(home.join("held")).unwrap();
+    // conformance: not-a-program — the flat hard-linked hold an older paddock-dev made, which the prune still reads; never started
     std::fs::hard_link(home.join("bin/old-0/paddock-dev-test-host"), home.join("held/paddock-dev-1-1")).unwrap();
     let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
     let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
@@ -1965,6 +1986,38 @@ fn a_cached_tool_that_a_run_holds_is_never_pruned() {
     );
 }
 
+/// Rule 112: on macOS a hold is a copy (a removed hard link of a program that starts gets its siblings
+/// killed there), so it adds no link to count; it sits in `held/<entry>/`, and that folder keeps the entry. When the prune removes an
+/// entry nobody holds, it removes the entry's empty folder under held/ with it.
+#[cfg(unix)]
+#[test]
+fn a_cached_tool_held_by_a_copy_in_its_entrys_folder_is_never_pruned_and_a_pruned_entry_takes_its_empty_folder() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let names: Vec<String> = (0..7).map(|i| format!("old-{i}")).collect();
+    old_entries(&home, &names, "paddock-dev-test-host");
+    std::fs::create_dir_all(home.join("held/old-0")).unwrap();
+    std::fs::copy(
+        home.join("bin/old-0/paddock-dev-test-host"),
+        home.join("held/old-0/paddock-dev-1-1"),
+    )
+    .unwrap();
+    // old-1 had a hold that ended: its folder is empty.
+    std::fs::create_dir_all(home.join("held/old-1")).unwrap();
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        home.join("bin/old-0").exists(),
+        "a tool held by a copy is kept, whatever its age: {err}"
+    );
+    assert!(err.contains("kept 1 cached tools held by live runs"), "{err}");
+    assert!(!home.join("bin/old-1").exists(), "an entry nobody holds goes: {err}");
+    assert!(!home.join("held/old-1").exists(), "with its empty folder under held/: {err}");
+    assert!(home.join("held/old-0/paddock-dev-1-1").exists());
+}
+
 /// Five held tools past the five newest make ONE summary line, not one line each, and the number the tool's `self sweep-holds` reports
 /// is the one printed (2026-11-30: 176 lines on one `./dev setup`).
 #[cfg(unix)]
@@ -1977,6 +2030,7 @@ fn many_held_tools_make_one_summary_line_with_the_sweep_counts() {
     old_entries(&home, &names, "paddock-dev-test-host");
     std::fs::create_dir_all(home.join("held")).unwrap();
     for (i, n) in names.iter().take(5).enumerate() {
+        // conformance: not-a-program — flat hard-linked holds an older paddock-dev made, which the prune still reads; never started
         std::fs::hard_link(
             home.join("bin").join(n).join("paddock-dev-test-host"),
             home.join(format!("held/paddock-dev-1-{i}")),
@@ -2089,27 +2143,42 @@ fn the_cached_tool_holds_itself_for_its_run_and_completes_when_its_cache_entry_i
         .spawn()
         .unwrap();
     // The hold is made before the command runs, and `wait` says it is waiting once it runs: one line read is the event.
-    let held = |home: &Path| std::fs::read_dir(home.join("held")).map(|d| d.count()).unwrap_or(0);
+    // The holds: files in held/ and in each entry's folder there (tool_cache::hold).
+    let held = |home: &Path| {
+        let files = |dir: &Path| {
+            std::fs::read_dir(dir)
+                .map(|d| d.flatten().filter(|e| e.path().is_file()).count())
+                .unwrap_or(0)
+        };
+        let folders: Vec<_> = std::fs::read_dir(home.join("held"))
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        files(&home.join("held")) + folders.iter().filter(|p| p.is_dir()).map(|p| files(p)).sum::<usize>()
+    };
     let mut err = std::io::BufReader::new(run.stderr.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut err, &mut first).unwrap();
     assert!(first.contains("waiting for a line"), "{first}");
     assert_eq!(held(&home), 1, "the run holds its own binary");
     let waits = repo.join(".git/paddock/waits");
-    let locks = std::fs::read_dir(&waits).map(|d| d.count()).unwrap_or(0);
+    // The per-target lock is a file here; the worktree's lock is in the `worktrees` folder beside it.
+    let locks = std::fs::read_dir(&waits)
+        .map(|d| d.filter(|e| e.as_ref().is_ok_and(|e| e.path().is_file())).count())
+        .unwrap_or(0);
     assert_eq!(
         locks,
         1,
         "the waiter's lock is in the test's own repository ({}), not the checkout's",
         waits.display()
     );
-    {
-        use std::os::unix::fs::MetadataExt;
-        assert!(
-            std::fs::metadata(&cached).unwrap().nlink() > 1,
-            "so `./dev`'s prune would keep the entry"
-        );
-    }
+    // In the entry's folder under held/, so `./dev`'s prune keeps the entry (a copy on macOS adds no link to count).
+    assert_eq!(
+        std::fs::read_dir(home.join("held").join(entry.file_name().unwrap()))
+            .map(|d| d.count())
+            .unwrap_or(0),
+        1,
+        "so `./dev`'s prune would keep the entry"
+    );
     // Another run's prune (or a failed probe) removes the cache entry in the middle of the run; the run still completes.
     std::fs::remove_dir_all(&entry).unwrap();
     std::fs::write(&signal, "go\n").unwrap();

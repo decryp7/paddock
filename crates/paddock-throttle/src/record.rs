@@ -86,6 +86,37 @@ pub fn format_owner(o: &Owner, epoch: u64) -> String {
     )
 }
 
+/// The start of its writer a ticket or marker records in line 2: the OS start time of the pid in microseconds since the epoch, read from
+/// the process table when the record is written (rule 53: identity is compared OS to OS, never against the record's wall-clock epoch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordedStart {
+    /// The OS start of the writer.
+    Os(u64),
+    /// Nothing was recorded: the writer's start could not be read (an empty line, or no line). Judged by the pid alone.
+    Unknown,
+    /// Any other text: a record of the older form (a formatted start time). Judged by the pid alone.
+    Older,
+}
+
+/// Reads line 2 of a ticket or marker.
+pub fn recorded_start(line: &str) -> RecordedStart {
+    match (line.trim().is_empty(), digits(line.trim())) {
+        (true, _) => RecordedStart::Unknown,
+        (false, Some(us)) => RecordedStart::Os(us),
+        (false, None) => RecordedStart::Older,
+    }
+}
+
+/// The text written in line 2 for a writer whose OS start is `micros` (empty when it could not be read).
+pub fn start_line(micros: Option<u64>) -> String {
+    micros.map_or_else(String::new, |m| m.to_string())
+}
+
+/// The recorded start of a marker (line 2).
+pub fn parse_marker_start(bytes: &[u8]) -> RecordedStart {
+    recorded_start(&lines(bytes).get(1).cloned().unwrap_or_default())
+}
+
 /// A parsed ticket (or the first lines of any pid-first record).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticket {
@@ -93,6 +124,8 @@ pub struct Ticket {
     pub pid_text: String,
     /// The pid when the first line is a number that fits.
     pub pid: Option<u32>,
+    /// The writer's OS start (line 2).
+    pub start: RecordedStart,
     /// The agent name (line 3).
     pub name: String,
     /// The epoch (line 4), when written.
@@ -110,6 +143,7 @@ pub fn parse_ticket(bytes: &[u8]) -> Ticket {
     Ticket {
         pid: digits(&pid_text).and_then(|p| u32::try_from(p).ok()),
         pid_text,
+        start: recorded_start(&get(1)),
         name: get(2),
         epoch: digits(&get(3)),
         container: get(4) == "container",
@@ -119,14 +153,14 @@ pub fn parse_ticket(bytes: &[u8]) -> Ticket {
 /// Formats a ticket.
 pub fn format_ticket(
     pid: u32,
-    start_text: &str,
+    start_line: &str,
     name: &str,
     epoch: u64,
     container: bool,
 ) -> String {
     let extra = if container { "container\n" } else { "" };
     format!(
-        "{pid}\n{start_text}\n{}\n{epoch}\n{extra}",
+        "{pid}\n{start_line}\n{}\n{epoch}\n{extra}",
         crate::timefmt::oneline(name)
     )
 }
@@ -137,8 +171,8 @@ pub fn parse_marker_epoch(bytes: &[u8]) -> Option<u64> {
 }
 
 /// Formats a high marker.
-pub fn format_marker(pid: u32, start_text: &str, epoch: u64) -> String {
-    format!("{pid}\n{start_text}\n{epoch}\n")
+pub fn format_marker(pid: u32, start_line: &str, epoch: u64) -> String {
+    format!("{pid}\n{start_line}\n{epoch}\n")
 }
 
 /// The pid in a marker's file name `pitcrew-heavy.high.<pid>-<name>`: the digits before the first `-`, None if not a number.

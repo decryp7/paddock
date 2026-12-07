@@ -9,7 +9,7 @@
 //! | `Reservation` (only check-id blobs) | none | no | all |
 //! | `DeleteOnly` (no commit is sent) | none | no | all |
 //! | `Main` (any line names `refs/heads/main`) | full | yes | none |
-//! | `Scratch` (`sync/*`, `trial/sync/*` only) | fast rows | no | [`SCRATCH_SKIPPED`] |
+//! | `Scratch` (`sync/*`, `trial/sync/*` only) | fast rows | no | [`rows::scratch_leaves`] |
 //! | `Branch` (anything else) | full | no | none |
 //!
 //! A `Scratch` push (user decision 171, 2026-11-29) skips the slow rows (`member-audits` and the host tests) because the train's
@@ -18,13 +18,11 @@
 
 use super::gates::Planned;
 use super::main_guard::MAIN_REF;
-use super::train_split::is_slow;
+use super::skip::{NotHere, SkipReason};
+use crate::gate_rows as rows;
 
 /// The remote refs `./dev merge sync-member` creates for the integrator's trial: the sync tip and the trial of it.
 pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/"];
-
-/// Rows besides the host tests ([`is_slow`]) that a scratch push leaves to the train's member gate.
-pub const SCRATCH_SKIPPED: &[&str] = &["member-audits"];
 
 /// The prefix of the check-id reservation refs (blobs, no commit).
 const RESERVATION_PREFIX: &str = "refs/paddock/check-ids/";
@@ -83,11 +81,19 @@ impl Shape {
 /// run, no stdin) is a `Branch`: the full gate.
 pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
     let mut lines = Vec::new();
+    let mut unreadable = false;
     for l in input.lines().filter(|l| !l.trim().is_empty()) {
         let f: Vec<&str> = l.split_whitespace().collect();
-        // A line this cannot read is checked by the full gate (fail closed, ER-33).
-        let [_, sha, remote_ref, _] = f[..] else { return Shape::Branch };
+        // A line this cannot read is checked by the full gate (fail closed, ER-33), unless a line it can read is a push to main:
+        // that goes to the main guard, which refuses the unreadable line (decision 268).
+        let [_, sha, remote_ref, _] = f[..] else {
+            unreadable = true;
+            continue;
+        };
         lines.push((sha, remote_ref, sha.chars().all(|c| c == '0')));
+    }
+    if unreadable && !lines.iter().any(|(_, r, _)| *r == MAIN_REF) {
+        return Shape::Branch;
     }
     if lines.is_empty() {
         return Shape::Branch;
@@ -116,7 +122,7 @@ pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
 
 /// Whether a scratch push leaves the row `id` to the train's member gate.
 pub fn skipped_row(id: &str) -> bool {
-    is_slow(id) || SCRATCH_SKIPPED.contains(&id)
+    rows::scratch_leaves(id)
 }
 
 /// `planned` with the rows a scratch push leaves out turned into skips that say why; the other rows as they were. Returns how many
@@ -130,7 +136,7 @@ pub fn skip_for_scratch(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
                 n += 1;
                 Planned::Skip {
                     id: g.id,
-                    reason: "a push to a scratch ref (sync/*, trial/sync/*) leaves the slow rows to the train's member gate, which runs them on the merged tree, and to the full green run landing needs (user decision 171, 2026-11-29; ER-49)".into(),
+                    reason: SkipReason::NotHere(NotHere::ScratchPush),
                 }
             }
             other => other,
@@ -259,6 +265,11 @@ mod tests {
         assert_eq!(classify(&(scratch + &line(MAIN_REF, &sha())), &blob), Shape::Main);
         assert_eq!(classify(&line("refs/paddock/check-ids/C9", &sha()), &blob), Shape::Branch);
         assert_eq!(classify("refs/heads/x only three\n", &blob), Shape::Branch);
+        // Decision 268: an unreadable line beside a main line still sends the push through the main guard, which refuses it.
+        assert_eq!(
+            classify(&(line(MAIN_REF, &sha()) + "refs/heads/x only three\n"), &blob),
+            Shape::Main
+        );
         // A ref that merely contains the scratch name is not one.
         assert_eq!(classify(&line("refs/heads/feat/sync/x", &sha()), &blob), Shape::Branch);
     }

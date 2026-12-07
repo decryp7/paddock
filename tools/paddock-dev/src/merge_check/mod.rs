@@ -7,7 +7,8 @@
 //! 2. hunks a parent added since the merge base that the result lacks ([`hunks`]); answered by `Hunks-dropped: <path>: <reason>`;
 //! 3. tests a parent has that the result lacks, three-way ([`lost_tests`]); answered by `Tests-removed: <name>: <reason>`;
 //! 4. files taken whole from one parent although the other changed them too ([`whole_file`]); answered by `Hunks-dropped`;
-//!    (and, report-only, a member built on a merge the target reverted: [`reverted_base`], a `::warning::` per merge);
+//!    (and, report-only, a member built on a merge the target reverted: [`reverted_base`], a `::warning::` per merge; the push gate's
+//!    same look at each merge of the pushed range, [`merged_intake`]);
 //! 5. a stale workspace-hack, which no merge message can excuse ([`hakari`]): the fix is `cargo hakari generate` (the check compares the
 //!    generated file only; refreshing the lockfiles is the author's step and is not verified).
 //!
@@ -38,12 +39,15 @@
 mod backwards;
 mod gates;
 mod generated;
-mod generator_step;
+pub mod generator_step;
 mod hakari;
 mod hunks;
 mod lost_tests;
 pub mod member;
+pub mod member_rule54;
 mod member_trial;
+pub mod merged_intake;
+pub mod ready_check;
 mod reland;
 pub(crate) mod reverted_base;
 mod stale_base;
@@ -348,6 +352,8 @@ pub struct Request {
     pub old_base_anyway: Option<String>,
     /// `--no-trial <reason>`: with `gates`, do not read the member's own CI trial run, and print the reason ([`member_trial`]).
     pub no_trial: Option<String>,
+    /// `--no-rule54 <reason>`: with `gates`, do not require the member's rule 54 record, and print the reason ([`member_rule54`], decision 281).
+    pub no_rule54: Option<String>,
     /// `--gates-base <ref>`: the base the member gate measures from, instead of the merge's first parent. A member's gate plans only
     /// that member's delta; the final gate of a train with `--gates-base origin/main` plans the whole train's rows, so the rows the push
     /// hook and the train-audits guard will ask for already have a pass on this tree and are reused, not run again (user, 2026-11-26).
@@ -577,6 +583,10 @@ fn check(req: &Request) -> Result<Checked, CliError> {
         return Err(CliError::usage("--no-trial needs a reason.")
             .with_hint("Say why, for example --no-trial \"docs-only member, no job of its own to run\"."));
     }
+    if req.no_rule54.as_deref().is_some_and(|r| r.trim().is_empty()) {
+        return Err(CliError::usage("--no-rule54 needs a reason.")
+            .with_hint("Say why, for example --no-rule54 \"docs-only member, it reaches no release app\"."));
+    }
     let root = crate::repo_root::repo_root(req.root.as_deref())?;
     let git = Git::new(&root);
     let merge = resolve(&git, req)?;
@@ -700,20 +710,30 @@ fn check(req: &Request) -> Result<Checked, CliError> {
                         trial_step(&root, &merge, req.no_trial.as_deref(), &member_trial::Real)
                     }),
                 );
+                steps.push(
+                    "rule54",
+                    Some(match merge.parents.as_slice() {
+                        _ if req.commit.is_none() => member_rule54::not_run("a branch is checked before it is merged"),
+                        [train, member] => member_rule54::step(
+                            &root,
+                            &member_branch(&root, &merge, member),
+                            member,
+                            &["origin/main".to_string(), train.clone()],
+                            req.no_rule54.as_deref(),
+                            &member_rule54::Real,
+                        ),
+                        _ => member_rule54::not_run("the merge does not have two parents"),
+                    }),
+                );
             }
             Ok((merge.label, found, steps, result))
         }
     }
 }
 
-/// The member's own CI trial (`merge sync-member` dispatched it): what the one reader says about the member's head, the second parent.
-fn trial_step(root: &std::path::Path, merge: &Merge, no_trial: Option<&str>, reader: &dyn member_trial::Reader) -> generator_step::Step {
-    if let Some(reason) = no_trial {
-        return member_trial::skipped(reason.trim());
-    }
-    let [_, member] = merge.parents.as_slice() else {
-        return member_trial::not_run("the merge does not have two parents");
-    };
+/// The ref sync-member pushed for the member's head, `sync/<member>/<short sha of the second parent>`, found from the first source that has it
+/// (see [`trial_step`]); `None` when no source names it.
+fn synced_ref(root: &std::path::Path, merge: &Merge, member: &str) -> Option<String> {
     // The trial of this head is of the ref sync-member pushed for it, `sync/<member>/<short sha of the second parent>`. Its name comes
     // from the first source that has it: the merge's `Paddock-Sync-Ref` trailer (else, for a merge made by hand, `synced as <ref>` in
     // its subject: both are [`crate::trailers::merge_member`]'s), a sync ref of origin that points at the member's head, the second parent's
@@ -760,7 +780,27 @@ fn trial_step(root: &std::path::Path, merge: &Merge, no_trial: Option<&str>, rea
             },
         )
     };
-    let Some(synced) = named_in_message.or_else(pointing).or_else(from_parent).or_else(from_message) else {
+    named_in_message.or_else(pointing).or_else(from_parent).or_else(from_message)
+}
+
+/// The member's branch name for a message to a person: the one its sync ref names (`sync/<member>/<sha>`), else the merge's own reading, else
+/// the sha.
+fn member_branch(root: &std::path::Path, merge: &Merge, member: &str) -> String {
+    synced_ref(root, merge, member)
+        .and_then(|r| crate::trailers::split_sync_ref(&r).map(|(m, _)| m.to_string()))
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| merge.member_name.clone())
+}
+
+/// The member's own CI trial (`merge sync-member` dispatched it): what the one reader says about the member's head, the second parent.
+fn trial_step(root: &std::path::Path, merge: &Merge, no_trial: Option<&str>, reader: &dyn member_trial::Reader) -> generator_step::Step {
+    if let Some(reason) = no_trial {
+        return member_trial::skipped(reason.trim());
+    }
+    let [_, member] = merge.parents.as_slice() else {
+        return member_trial::not_run("the merge does not have two parents");
+    };
+    let Some(synced) = synced_ref(root, merge, member) else {
         return member_trial::not_run(
             "neither the merge message, a sync ref nor the member's own subject names its sync ref, so there is no trial ref to read",
         );

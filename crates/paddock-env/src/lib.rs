@@ -21,6 +21,9 @@
 //! - [`winpath`]: Windows paths without the verbatim `\\?\` prefix, in one place (`plain`, `for_tools`, `real*`, `same`).
 //! - [`home_guard`]: the one "is this folder inside the home folder" check (symlinks resolved), shared by `heavy` and `paddock-dev`.
 //! - [`lifeline`]: the variable that names the test process whose life bounds a helper a tested program leaves running (ER-51).
+//! - [`not_measured`]: the channel a test that could not look uses to tell its gate (`PADDOCK_NOT_MEASURED_FILE`), so the run never counts as
+//!   a pass (ER-33); written by `paddock_testkit::not_measured`, read by the push gate and `ci test-cache run`.
+//! - [`program_file`]: the one way to put a program file in place to run it (a copy on macOS, else a hard link).
 //! - [`text_busy`]: the bounded retry of `ETXTBSY` for a program that was written or ended a moment ago (shared by `paddock-proc`
 //!   and the test kit).
 //!
@@ -38,8 +41,10 @@ pub mod file_identity;
 mod folder;
 pub mod home_guard;
 pub mod lifeline;
+pub mod not_measured;
 pub mod private;
 mod process_vars;
+pub mod program_file;
 pub mod starts;
 pub mod text_busy;
 mod versioned;

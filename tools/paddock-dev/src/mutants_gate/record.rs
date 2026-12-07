@@ -49,20 +49,18 @@ pub struct ShardResult {
 /// The result line of `shard` in a job's log: the last one with [`RESULT_PREFIX`] (a log line may start with the runner's timestamp).
 /// `None` when the log has none for that shard; `Err` when the line is there but is not the JSON [`result_line`] writes (ER-42).
 pub fn parse_result(log: &str, shard: &str) -> Option<Result<ShardResult, String>> {
-    let text = log
+    let named = format!("\"shard\":\"{shard}\"");
+    // The last line that is this shard's: JSON with its shard, or one that names it and is not JSON (an error, not an older line).
+    let last = log
         .lines()
         .filter_map(|l| l.find(RESULT_PREFIX).map(|i| &l[i + RESULT_PREFIX.len()..]))
-        .filter_map(|rest| serde_json::from_str::<Value>(rest.trim()).ok().map(|v| (rest, v)))
-        .rfind(|(_, v)| v["shard"].as_str() == Some(shard));
-    let (_, v) = match text {
-        Some(t) => t,
-        None => {
-            // A line that names the prefix but does not parse is an error, not "no line".
-            return log
-                .lines()
-                .any(|l| l.contains(RESULT_PREFIX) && l.contains(&format!("\"shard\":\"{shard}\"")))
-                .then(|| Err(format!("the result line of shard {shard} is not JSON")));
-        }
+        .rev()
+        .find_map(|rest| match serde_json::from_str::<Value>(rest.trim()) {
+            Ok(v) => (v["shard"].as_str() == Some(shard)).then_some(Some(v)),
+            Err(_) => rest.contains(&named).then_some(None),
+        })?;
+    let Some(v) = last else {
+        return Some(Err(format!("the result line of shard {shard} is not JSON")));
     };
     let n = |k: &str| {
         v[k].as_u64()
@@ -226,8 +224,29 @@ pub fn record_text(base: &str, head: &str, count: usize, selected: usize, slices
     text
 }
 
-/// `mutants record`: reads the shard jobs of run `run` and prints [`record_text`] (and appends it to `GITHUB_STEP_SUMMARY`). Exit 0
-/// whatever it finds (report-only, ER-41); jobs it cannot read are NOT MEASURED, with the cause, never a clean record.
+/// What the run's shards saw, for the record job's exit ([`crate::locks_guard::Mode::exit`]): broken when a shard's positive control
+/// failed, nothing measured when no shard measured any mutant (every shard yielded, was cancelled or refused, or no shard ran).
+pub fn record_seen(jobs: &[ShardJob]) -> crate::locks_guard::Seen {
+    let broken = jobs.iter().any(|j| {
+        j.log
+            .as_deref()
+            .and_then(|log| parse_result(log, &j.shard))
+            .is_some_and(|r| r.is_ok_and(|r| r.broken.is_some()))
+    });
+    let measured = jobs
+        .iter()
+        .any(|j| matches!(shard_state(j), ShardState::Measured(_) | ShardState::Partial(_)));
+    crate::locks_guard::Seen {
+        broken,
+        nothing_measured: !measured,
+        part_not_measured: jobs.iter().any(|j| !matches!(shard_state(j), ShardState::Measured(_))),
+        findings: false,
+    }
+}
+
+/// `mutants record`: reads the shard jobs of run `run` and prints [`record_text`] (and appends it to `GITHUB_STEP_SUMMARY`). Its exit is
+/// [`super::MODE`]'s for [`record_seen`] (rule 113): 7 when a shard's control was broken, 6 when no shard measured
+/// anything, else 0 while report-only (ER-41); jobs it cannot read are NOT MEASURED, with the cause, never a clean record.
 pub fn command_record(
     run: Option<u64>,
     base: &str,
@@ -258,7 +277,7 @@ pub fn command_record(
             .open(&path)
             .and_then(|mut f| f.write_all(text.as_bytes()));
     }
-    Ok(paddock_cli::Report::new(json!({"run": run, "shards": planned.len()}), text))
+    Ok(paddock_cli::Report::new(json!({"run": run, "shards": planned.len()}), text).with_exit(super::MODE.exit(record_seen(&jobs))))
 }
 
 /// The planned shards' jobs of `run` with their logs; a shard whose job or log cannot be read gets the cause as its outcome.
@@ -328,6 +347,19 @@ mod tests {
         assert!(parse_result("mutants shard result: {\"shard\":\"2/5\"", "2/5").unwrap().is_err());
     }
 
+    /// Decision 268 (ER-33): a later result line of the shard that cannot be read is the shard's answer: an error, never the older line.
+    #[test]
+    fn a_later_result_line_of_the_shard_that_cannot_be_read_is_an_error_never_the_older_one() {
+        let good = result_line("2/5", &summary(4, 1, 0, &[]), 240);
+        let log = format!("{good}\nmutants shard result: {{\"shard\":\"2/5\",\"tested\":\n");
+        assert!(parse_result(&log, "2/5").unwrap().is_err(), "the older line was used");
+        let other = format!("{good}\nmutants shard result: {{\"shard\":\"3/5\",\"tested\":\n");
+        assert!(
+            parse_result(&other, "2/5").unwrap().is_ok(),
+            "another shard's broken line is not this shard's"
+        );
+    }
+
     /// The silent losses of runs 9393 and 9400: a shard that yielded, one cancelled before it started, one that refused its slice for the
     /// cap and one cut short are each NOT MEASURED (or in part) in the record, and the record is a warning, never a clean notice.
     #[test]
@@ -370,6 +402,34 @@ mod tests {
             text.contains("NOT MEASURED in part: shard 4/5") && text.contains("base set to aaa"),
             "{text}"
         );
+    }
+
+    /// Rule 113: the record job of a report-only run ends red when a shard's positive control failed (runs 9521 to
+    /// 9826: six shards CHECK BROKEN and a green record) and not measured when no shard measured a mutant; a run that measured some
+    /// shards stays green with its NOT MEASURED warnings.
+    #[test]
+    fn a_record_with_a_broken_control_is_red_and_one_that_measured_nothing_is_not_measured() {
+        use crate::locks_guard::Mode;
+        let broken = Summary {
+            broken: Some("the control crate showed 0 missed and 0 caught mutants".into()),
+            ..Summary::default()
+        };
+        let skip = format!(
+            "2026-11-28T10:00:00.1Z {}train/x in CI (runs ci.yml 1)\n",
+            crate::ci_runs::schedule_skip::SKIP_NOTICE
+        );
+        let measured = job("0/2", "success", Some(result_line("0/2", &summary(4, 1, 0, &[]), 300)));
+        let yielded = job("1/2", "success", Some(skip.clone()));
+        let red = [measured.clone(), job("1/2", "success", Some(result_line("1/2", &broken, 0)))];
+        assert_eq!(Mode::ReportOnly.exit(record_seen(&red)), paddock_cli::Exit::CheckBroken);
+        let none = [job("0/2", "success", Some(skip)), yielded.clone()];
+        assert_eq!(Mode::ReportOnly.exit(record_seen(&none)), paddock_cli::Exit::NotMeasured);
+        assert_eq!(
+            Mode::ReportOnly.exit(record_seen(&[])),
+            paddock_cli::Exit::NotMeasured,
+            "no shard ran"
+        );
+        assert_eq!(Mode::ReportOnly.exit(record_seen(&[measured, yielded])), paddock_cli::Exit::Ok);
     }
 
     #[test]

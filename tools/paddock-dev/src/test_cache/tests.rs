@@ -385,7 +385,7 @@ fn the_record_step_never_replaces_a_trusted_or_undecided_record_and_names_the_un
          success), undecided 1 (1: run 8635 could not be read: 502)"
     );
     // The reader of the shadow lines reads the counts of the longer line.
-    let (k, sum) = read_shadow(std::slice::from_ref(shadow)).unwrap();
+    let (k, sum) = read_shadow(std::slice::from_ref(shadow)).unwrap().unwrap();
     assert_eq!((k, sum.matched, sum.passed, sum.findings.len()), (1, 1, 1, 0));
     // ER-27: the record line says why each pass was held back and what the lookup found, never a bare count.
     assert!(
@@ -1428,9 +1428,21 @@ fn the_shadow_lines_of_several_jobs_sum_and_no_line_is_not_measured() {
         "noise\n2026-11-26T00:00:01Z test-cache shadow: matched 2, passed 1, findings 1\n".to_string(),
         "no such line here".to_string(),
     ];
-    let (n, sum) = read_shadow(&logs).unwrap();
+    let (n, sum) = read_shadow(&logs).unwrap().unwrap();
     assert_eq!((n, sum.matched, sum.passed, sum.findings.len()), (2, 5, 4, 1));
-    assert!(read_shadow(&["nothing".to_string()]).is_none());
+    assert!(read_shadow(&["nothing".to_string()]).unwrap().is_none());
+}
+
+/// Decision 268 (ER-33): a shadow line whose counts cannot be read is not measured and names the line; it is never left out of the sums
+/// (a left-out line hides its findings, and the switch reads the sums).
+#[test]
+fn a_shadow_line_with_counts_that_cannot_be_read_is_not_measured_and_named() {
+    let logs = vec![
+        "test-cache shadow: matched 3, passed 3, findings 0".to_string(),
+        "test-cache shadow: matched 2, passed x, findings 1".to_string(),
+    ];
+    let why = read_shadow(&logs).unwrap_err();
+    assert!(why.contains("matched 2, passed x, findings 1"), "{why}");
 }
 
 #[test]
@@ -1841,6 +1853,56 @@ mod run_wiring {
         let log = format!("    Starting 1 tests across 1 binaries\n{}\n{}", failed[0], failed[1]);
         let text = go(&[a, b], &s, &[], &log);
         assert!(text.contains("soundness finding: rust:b"), "{text}");
+    }
+
+    /// ER-33, build decision 255: a package with a test that recorded itself not measured (`paddock_testkit::not_measured`) ran, but a
+    /// pass is not what it measured: no pass is stored for it, and the run says so. Another package of the same run is stored as before.
+    /// Call site (rule 106): `cmd::run_with`, the `unmeasured.holds_back` arm before the `put.push`; a mutant that drops it goes red here.
+    #[test]
+    fn a_package_with_a_recorded_not_measured_test_gets_no_pass_record() {
+        let (_d, s) = scratch();
+        let (a, b) = (cand("nxflaky", "h"), cand("b", "h"));
+        let both = [
+            "    Starting 2 tests across 2 binaries",
+            "        PASS [   0.061s] (1/2) nxflaky t::passes",
+            "        PASS [   0.061s] (2/2) b t::ok",
+            "     Summary [   0.061s] 2 tests run: 2 passed, 0 skipped",
+        ]
+        .join("\n");
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("nm.jsonl");
+        let record = paddock_env::not_measured::Record {
+            test: "t::passes".into(),
+            package: "nxflaky".into(),
+            reason: "no browser".into(),
+            next: "install it".into(),
+        };
+        paddock_env::not_measured::append(&file, &record).unwrap();
+        let var = paddock_env::not_measured::VAR;
+        let text = go(&[a.clone(), b.clone()], &s, &[(var, file.to_str().unwrap())], &both);
+        assert!(text.contains("not measured: 1 tests (nxflaky t::passes)"), "{text}");
+        assert!(text.contains("not stored target=rust:nxflaky (not measured"), "{text}");
+        assert!(text.contains("stored 1 pass(es)"), "only b is stored: {text}");
+        // The control: the same run with no file asked for stores both.
+        let (_d2, s2) = scratch();
+        let text = go(&[a.clone(), b.clone()], &s2, &[], &both);
+        assert!(text.contains("stored 2 pass(es)"), "{text}");
+        // A record of no known package, or a file that cannot be read, holds every target back.
+        let (_d3, s3) = scratch();
+        let unknown = d.path().join("unknown.jsonl");
+        paddock_env::not_measured::append(
+            &unknown,
+            &paddock_env::not_measured::Record {
+                package: String::new(),
+                ..record
+            },
+        )
+        .unwrap();
+        let text = go(&[a.clone(), b.clone()], &s3, &[(var, unknown.to_str().unwrap())], &both);
+        assert!(text.contains("stored 0 pass(es)"), "{text}");
+        let (_d4, s4) = scratch();
+        let text = go(&[a, b], &s4, &[(var, d.path().to_str().unwrap())], &both);
+        assert!(text.contains("cannot be read") && text.contains("stored 0 pass(es)"), "{text}");
     }
 
     /// The write rule reads the lookup, not the reads-off decisions: a run that may not read still replaces a record that was too old,

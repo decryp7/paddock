@@ -121,7 +121,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-archive` | safe zip/tar/tar.gz/tar.xz unpacking: limits on entries, sizes and expansion ratio, traversal and link guards, layout and filter, all-or-nothing extract through a staging folder swapped in, progress and Cancel as a paddock-jobs job, fuzz target (plan X24) | yes (Debrief AI/video runtimes, Pitwall engines, Spotter renderer, Pitcrew runners); built |
 | `paddock-bench` | benchmark harness with stored budgets (rule 16): `Recorder` with an injected clock (startup, throughput, first event, query latency, memory), a results file per app, `budgets.toml` with tolerance and regression limit, `check`, and the `paddock-bench` command for the nightly workflow (plan X26) | yes (every app's benchmarks); built |
 | `paddock-cli` | command-line conventions: stable exit codes, errors with a next step, `--json` as one object (errors too), tables as text/CSV/JSON, throttled progress on stderr, `--help`/`--version` style, time and size arguments, the Ctrl+C flag (plan X25) | yes (Pitwall, Dyno, Debrief CLIs; agent and service programs); built |
-| `paddock-env` | per-OS data, config, cache, log and runtime folders (`<APP>_HOME` override in debug builds, portable mode), `VersionedFile` (atomic write with `.bak`, migrations, damaged or newer handled) (plan X7, D3); `command`: the canonical no-console `Command` constructor, `RESTRICTING` (variables no policy strips from a child, ER-47) and `clear_env`, the one function that clears a child's environment (ADR 0100); `vars`, the environment as text that never panics on a non-UTF-8 variable | yes (all apps); built |
+| `paddock-env` | per-OS data, config, cache, log and runtime folders (`<APP>_HOME` override in debug builds, portable mode), `VersionedFile` (atomic write with `.bak`, migrations, damaged or newer handled) (plan X7, D3); `command`: the canonical no-console `Command` constructor, `RESTRICTING` (variables no policy strips from a child, ER-47) and `clear_env`, the one function that clears a child's environment (ADR 0100); `vars`, the environment as text that never panics on a non-UTF-8 variable; `program_file::place`, the one way to put a program file in place to run it (a copy on macOS, else a hard link; rule 112) | yes (all apps); built |
 | `paddock-files` | user files: path grants (open only paths the user chose, canonicalised), validated open/save pickers behind a port, recent lists (recorded only after a granted open, re-granted on use), reveal, open with the default program (never what runs on open) and web addresses (plan X31; from Debrief `paths.rs`, `recent.rs`, `opener.rs`) | yes (all apps; Pacenotes and Sighter from their first commit); built |
 | `paddock-git` | one batched reader of a repository's objects (blobs, trees, existence): in process with gix, else through one long-lived `git cat-file --batch-command` process, with a count of the git processes it started (ADR 0108 G2) | paddock-dev (the merge check); scaffold |
 | `paddock-storage` | what an app keeps on disk and clearing it safely: declared categories (cache the app can rebuild, the user's data), a bounded size walk (entries, time on an injected clock, depth, no links, one volume), a preview that is measured first, a re-check before every delete, confirmation for data, nothing outside the app's own folders, as jobs with progress and Cancel (plan X32; from Debrief `storage/`, Dyno `cleanup/{walk,guard}.rs`, Pitwall `leftovers.rs`, Pitcrew cache clean) | yes (all apps); built |
@@ -181,6 +181,26 @@ tauri::Builder::default()
 - Generated TypeScript in `ui/projects/paddock-ui/shell/jobs/generated/` (`PADDOCK_WRITE_TS=1 cargo test -p paddock-jobs
   --features tauri --test it tauri::generated`): `jobs-commands.ts` (`JOBS_COMMANDS`, `JobsCommand`) and `jobs-fixtures.ts`
   (one snapshot of every shape, written by the real reporter, decoded by the UI's specs).
+
+## `paddock_jobs::SingleFlight` (Dyno ADR 0034, decision 3)
+
+A background loop that runs once at a time and once more for a request that came while it ran. The guard takes the start, the request and the
+decision to end under one lock, so a request between the loop's last look and its end is served, never lost.
+
+```rust
+use paddock_jobs::{Answer, SingleFlight};
+let flight = SingleFlight::<()>::new();                 // P = the request's payload (Debrief: the newest session), () when none
+if flight.ask(()) == Answer::Start {                    // Remember: a running loop serves it; Refuse only from a rule of yours
+    loop {
+        work();
+        if flight.end().is_none() { break }             // Some(p): a request came meanwhile, run once more for p
+    }
+}   // thread did not start: flight.abandon()
+```
+
+- State the rules need under the same lock (a re-read gap) is `S`, read and changed in `ask_with(request, |state, running| Answer)` and
+  `end_with(|state, kept| own_request)`; the rule is a pure function of its facts.
+- Do not keep a `running` flag and an `again` flag of your own: that is the pair this type replaces (docs/known-copies.toml has no entry for it).
 
 ## `paddock_jobs::time` (plan X20)
 
@@ -1700,8 +1720,7 @@ service.repair(&cancel)?;                       // the Repair button (never depe
 - **The shell demo's agent** (crate `apps/shell-demo/src-tauri/agent`, binary `shell-demo-agent`): a heartbeat-only
   per-user agent, bundled as Tauri's `externalBin` (`agent/sidecar.mjs` builds it per target triple in
   `beforeBuildCommand`; the bundle check starts it from the built app with `--self-test`, rule 23), with its generated
-  plist and NSIS hooks, so the page, the health entry and
-  `scripts/shell-demo/smoke-service-update.sh` (build N, then N+1; disposable Macs only, rule 7) have something real.
+  plist and NSIS hooks, so the page and the health entry have something real.
 - Not here: Task Scheduler entries (no app uses them).
 
 ## `paddock-setup` (family ADR 0053, plan S2 and S3)
@@ -1940,7 +1959,7 @@ scratch.finish()?;                                  // or just drop it: anything
   runner trait for it in its test module (Dyno's `Runner`).
 - `StandIn`: one stand-in program for any program a test plants (`cargo`, `git`, `npm`, `smartctl`, `df`), the same on every OS, instead of a
   `#!/bin/sh` fixture. `StandIn::new(dir, "cargo").stdout("added 3 packages").exit(0).records_args().install()?`
-  hard-links the kit's std-only `paddock-stand-in` binary (compiled once per build folder with `rustc`, the one beside `$CARGO`; `PADDOCK_STAND_IN_BIN` names a
+  puts (`paddock_env::program_file::place`: a hard link, a copy on macOS) the kit's std-only `paddock-stand-in` binary (compiled once per build folder with `rustc`, the one beside `$CARGO`; `PADDOCK_STAND_IN_BIN` names a
   prebuilt one built from the same sources, which the kit checks: a machine with no compiler) under the program's name, writes `<name>.stand-in.json` beside it and returns an `Installed`:
   `program()`, `dir()`, `calls()` / `invocations()` (arguments with spaces and non-ASCII as given, chosen env vars, stdin). Actions:
   `stdout`, `stderr`, `writes`, `appends`, `sleeps` (at most two minutes), `spawns(&Spawn::new("child").pid_file(..))`, `echoes_stdin`,

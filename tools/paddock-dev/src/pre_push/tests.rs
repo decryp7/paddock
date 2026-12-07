@@ -199,6 +199,30 @@ fn the_gates_check_runs_on_every_push_whatever_changed_and_names_the_fix() {
     assert!(ids(&none).contains(&"gates-register".to_string()), "also for an empty change");
 }
 
+/// A plan that reaches a project in full and names none of its workspaces (`dev` once planned `packages: {}` beside `crates: true`)
+/// is not "the change reaches no Cargo workspace": the row is not measured, never a skip (ER-33). Positive control: a plan that
+/// reaches no project is still the skip, and a narrowed project (a graph record) is not a whole reach.
+#[test]
+fn a_whole_reach_with_no_named_workspace_is_not_measured_and_never_a_skip() {
+    let row = |plan: serde_json::Value| {
+        plan_gates(&plan, &change(&["dev"]), &facts())
+            .into_iter()
+            .find(|p| matches!(p, Planned::Skip { id, .. } | Planned::NotMeasured { id, .. } if id == "fmt, clippy, lockfiles"))
+            .expect("the row")
+    };
+    let broken = row(json!({"crates": true, "paddockDev": true, "apps": ["x"], "packages": {}}));
+    assert!(
+        matches!(&broken, Planned::NotMeasured { reason, .. } if reason.contains("crates, paddock-dev, app:x")),
+        "{broken:?}"
+    );
+    assert!(matches!(
+        row(json!({"crates": false, "apps": [], "packages": {}})),
+        Planned::Skip { .. }
+    ));
+    let narrowed = row(json!({"crates": true, "apps": [], "packages": {}, "graph": {"crates": {"targets": []}}}));
+    assert!(matches!(narrowed, Planned::Skip { .. }), "{narrowed:?}");
+}
+
 /// The rows `./dev` runs itself never start a test program as paddock-dev (train 14, runs 8245 and 8248: `gates check` started the
 /// unit-test harness, which ran every test named `gates` or `check` again inside the test that started it). In a test process the
 /// program is unknown, so the rows are not measured, with the reason; never a guessed `./dev`.
@@ -259,7 +283,7 @@ fn no_doctest_row_is_planned_and_the_doctests_row_says_they_are_off() {
         let reason = planned
             .iter()
             .find_map(|p| match p {
-                Planned::Skip { id, reason } if id == "doctests" => Some(reason.clone()),
+                Planned::Skip { id, reason } if id == "doctests" => Some(reason.text()),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no doctests row: {planned:?}"));
@@ -284,7 +308,7 @@ fn no_doctest_row_is_planned_and_the_doctests_row_says_they_are_off() {
     );
 }
 
-/// ROW_SET is what a pass record is compared with: it must list every row the planner can add besides the per-workspace ones, so a
+/// The row table's fixed rows are what a pass record is compared with: it must list every row the planner can add besides the per-workspace ones, so a
 /// new row cannot leave an older pass usable.
 #[test]
 fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
@@ -304,12 +328,12 @@ fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
     let planned = plan_gates(&plan(), &c, &f);
     let mut fixed: Vec<String> = ids(&planned)
         .into_iter()
-        .filter(|id| !super::gates::PER_WORKSPACE_PREFIXES.iter().any(|p| id.starts_with(p)))
+        .filter(|id| !crate::gate_rows::kind_of(id).is_some_and(|k| k.per_workspace))
         .collect();
     fixed.sort();
-    let mut want: Vec<String> = super::gates::ROW_SET.iter().map(|s| s.to_string()).collect();
+    let mut want: Vec<String> = crate::gate_rows::row_set().iter().map(|s| s.to_string()).collect();
     want.sort();
-    assert_eq!(fixed, want, "add the new row to gates::ROW_SET");
+    assert_eq!(fixed, want, "add the new row to the table in gate_rows.rs");
 }
 
 /// The registry of the real tree (`docs/generators.toml`): the golden row's inputs are declared there once, so a test of the row reads
@@ -333,7 +357,7 @@ fn a_change_to_a_file_a_golden_reads_plans_the_golden_row_and_any_other_change_s
         ("tools/paddock-dev/src/ci_host/mod.rs", "ci-host-golden"),
     ] {
         let mut f = facts();
-        f.goldens = Ok(reg.golden_due(&[file.to_string()], &BTreeSet::new()));
+        f.goldens = Ok(reg.row_due(&[file.to_string()], &BTreeSet::new()));
         let planned = plan_gates(&plan(), &change(&[file]), &f);
         let row = run_gates(&planned)
             .into_iter()
@@ -347,12 +371,12 @@ fn a_change_to_a_file_a_golden_reads_plans_the_golden_row_and_any_other_change_s
         );
     }
     let mut f = facts();
-    f.goldens = Ok(reg.golden_due(&["docs/x.md".to_string()], &BTreeSet::new()));
+    f.goldens = Ok(reg.row_due(&["docs/x.md".to_string()], &BTreeSet::new()));
     let planned = plan_gates(&plan(), &change(&["docs/x.md"]), &f);
     assert!(
         planned
             .iter()
-            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "goldens" && reason.contains("golden"))),
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "goldens" && reason.text().contains("golden"))),
         "{:?}",
         ids(&planned)
     );
@@ -367,6 +391,107 @@ fn a_change_to_a_file_a_golden_reads_plans_the_golden_row_and_any_other_change_s
     );
 }
 
+/// A plan that names the audit Pitwall's elevated-registration test is reached by (what `planned_on_graph` writes for a change to
+/// `crates/paddock-proc/src/identity.rs`).
+fn plan_with_text_audit() -> serde_json::Value {
+    let mut p = plan();
+    p["textAudits"] = serde_json::json!([{
+        "app": "pitwall", "workspace": "apps/pitwall", "package": "pitwall-server",
+        "test": "service::tests::the_elevated_registration_touches_no_folder_the_user_controls",
+        "files": ["crates/paddock-proc/src/identity.rs"]
+    }]);
+    p
+}
+
+/// Decision 270 (2026-12-05, option B; ER-33, ER-52): an inactive app's test that reads a changed file as text runs in the push and member
+/// gate (CI plans nothing of the app), narrowed to exactly that test; an active app's audit is CI's, a change that reaches none skips the
+/// row with the reason, and a missing nextest is not measured. Positive control: the same plan with the app active runs no such row, and
+/// the same facts with no `textAudits` in the plan skip it, so the row is the audit's and not a default.
+#[test]
+fn a_text_audit_of_an_inactive_app_runs_just_its_test_and_an_active_one_does_not() {
+    let mut f = facts();
+    f.inactive = Ok(BTreeSet::from(["pitwall".to_string()]));
+    let planned = plan_gates(&plan_with_text_audit(), &change(&["crates/paddock-proc/src/identity.rs"]), &f);
+    let row = run_gates(&planned)
+        .into_iter()
+        .find(|g| g.id == "text-audits apps/pitwall")
+        .unwrap_or_else(|| panic!("no text-audits row: {:?}", ids(&planned)));
+    let filter = row
+        .args
+        .windows(2)
+        .find(|w| w[0] == "--filter")
+        .map(|w| w[1].clone())
+        .unwrap_or_default();
+    assert_eq!(
+        filter,
+        "(package(=pitwall-server) & test(=service::tests::the_elevated_registration_touches_no_folder_the_user_controls))"
+    );
+    assert!(
+        matches!(row.need, Need::Tool(ref t) if t == "cargo-nextest"),
+        "a missing nextest is not measured, never a pass"
+    );
+    assert!(crate::gate_rows::kind_of(&row.id).is_some(), "the row table names it");
+    // Positive controls.
+    f.inactive = Ok(BTreeSet::new());
+    let planned = plan_gates(&plan_with_text_audit(), &change(&["crates/paddock-proc/src/identity.rs"]), &f);
+    assert!(
+        !ids(&planned).iter().any(|i| i.starts_with("text-audits")),
+        "an active app's tests are CI's"
+    );
+    f.inactive = Ok(BTreeSet::from(["pitwall".to_string()]));
+    let planned = plan_gates(&plan(), &change(&["docs/x.md"]), &f);
+    assert!(
+        planned
+            .iter()
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "text-audits" && reason.text().contains("text audit"))),
+        "{:?}",
+        ids(&planned)
+    );
+}
+
+/// Decision 228 (the yank train regenerated 20 Cargo.lock files and THIRD_PARTY_NOTICES went stale; neither the push nor the member gate
+/// ran `gen check`): the row that runs `./dev gen check --only <ids>` covers every generator the change touches, not only the goldens.
+/// A Cargo.lock selects its lockfile entry and the notices entry that names it, a docs-only push selects none and the skip says why.
+/// The inputs are read from the registry (ER-42).
+#[test]
+fn a_change_to_a_lockfile_plans_the_generator_row_with_its_lockfile_and_notices_and_a_docs_change_skips_it() {
+    let reg = real_registry();
+    let file = "apps/debrief/Cargo.lock";
+    let mut f = facts();
+    f.goldens = Ok(reg.row_due(&[file.to_string()], &BTreeSet::new()));
+    let planned = plan_gates(&plan(), &change(&[file]), &f);
+    let row = run_gates(&planned)
+        .into_iter()
+        .find(|g| g.id == "goldens")
+        .unwrap_or_else(|| panic!("{file} plans no generator row: {:?}", ids(&planned)));
+    assert_eq!(&row.args[..2], ["gen", "check"], "{:?}", row.args);
+    for want in ["cargo-lock-debrief", "notices-debrief"] {
+        assert!(
+            row.args.iter().any(|a| a.split(',').any(|id| id == want)),
+            "{file} must run {want}: {:?}",
+            row.args
+        );
+    }
+    // Control: a generator the change does not touch is not run (nothing for an unrelated push).
+    assert!(
+        !row.args
+            .iter()
+            .any(|a| a.split(',').any(|id| id == "notices-dyno" || id == "cargo-lock-dyno")),
+        "{:?}",
+        row.args
+    );
+    let mut f = facts();
+    f.goldens = Ok(reg.row_due(&["docs/x.md".to_string()], &BTreeSet::new()));
+    let planned = plan_gates(&plan(), &change(&["docs/x.md"]), &f);
+    assert!(
+        planned.iter().any(
+            |p| matches!(p, Planned::Skip { id, reason } if id == "goldens" && reason.text().contains("generator") && reason.text().contains("docs/generators.toml"))
+        ),
+        "{:?}",
+        ids(&planned)
+    );
+}
+
 /// The goldens row starts `./dev gen check`, whose builds take a `throttle` slot of their own. A member gate for a train gave its other
 /// rows the train lane and left this child at normal priority, so every train row overtook it (the row took 424 to 589 s of which the
 /// build was 12 to 23 s): the row passes the run's priority to the child (`--priority train`), and a normal run passes nothing.
@@ -378,7 +503,7 @@ fn a_member_gate_with_train_priority_plans_the_golden_row_with_the_train_flag_an
     for (priority, want) in [(Priority::Train, true), (Priority::Normal, false)] {
         let mut f = facts();
         f.priority = priority;
-        f.goldens = Ok(reg.golden_due(&[file.to_string()], &BTreeSet::new()));
+        f.goldens = Ok(reg.row_due(&[file.to_string()], &BTreeSet::new()));
         let planned = plan_gates(&plan(), &change(&[file]), &f);
         let row = run_gates(&planned)
             .into_iter()
@@ -458,7 +583,7 @@ fn the_locks_guard_row_runs_for_a_manifest_a_lockfile_the_hack_config_or_the_pin
     assert!(
         planned
             .iter()
-            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "locks-guard" && reason.contains("Cargo.toml"))),
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "locks-guard" && reason.text().contains("Cargo.toml"))),
         "{:?}",
         ids(&planned)
     );
@@ -475,7 +600,7 @@ fn what_the_change_does_not_reach_is_skipped_with_a_reason() {
     let planned = plan_gates(&docs, &c, &facts());
     // Conformance, its tests and the gate register run on every push, whatever the plan says (ER-41); the rest of the fixed rows
     // either run too (a row that runs whatever changed, like the member audits) or are skipped with a reason. The list is read
-    // from ROW_SET and the planner's own answer, never typed here (ER-42): a new row cannot break this test.
+    // from the row table and the planner's own answer, never typed here (ER-42): a new row cannot break this test.
     let run = ids(&planned);
     for always in ["conformance", "conformance-tests", "gates-register"] {
         assert!(run.contains(&always.to_string()), "{always} runs on every push: {run:?}");
@@ -492,19 +617,25 @@ fn what_the_change_does_not_reach_is_skipped_with_a_reason() {
         .flat_map(|id| id.split(", "))
         .map(String::from)
         .collect();
-    for row in super::gates::ROW_SET {
+    for row in crate::gate_rows::row_set() {
         assert!(
             run.iter().any(|r| r == row) || skipped_ids.iter().any(|s| s == row),
             "{row} is neither run nor skipped with a reason for a docs change: run {run:?}, skipped {skipped_ids:?}"
         );
     }
     assert!(
-        run.iter().all(|r| super::gates::ROW_SET.contains(&r.as_str())),
+        run.iter().all(|r| crate::gate_rows::row_set().contains(&r.as_str())),
         "a docs change plans only fixed rows: {run:?}"
     );
-    let skipped: Vec<&String> = planned
+    let skipped: Vec<String> = planned
         .iter()
-        .filter_map(|p| if let Planned::Skip { reason, .. } = p { Some(reason) } else { None })
+        .filter_map(|p| {
+            if let Planned::Skip { reason, .. } = p {
+                Some(reason.text())
+            } else {
+                None
+            }
+        })
         .collect();
     assert!(skipped.len() >= 5 && skipped.iter().all(|r| !r.is_empty()), "{skipped:?}");
     // An app-only change: Windows only where CI lints it.
@@ -576,7 +707,7 @@ fn the_windows_lint_runs_for_paddock_dev_and_throttle_when_the_plan_reaches_them
     let app = planned
         .iter()
         .find_map(|g| match g {
-            Planned::Skip { id, reason } if id == "clippy-windows apps/debrief" => Some(reason.clone()),
+            Planned::Skip { id, reason } if id == "clippy-windows apps/debrief" => Some(reason.text()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no Windows skip for debrief: {planned:?}"));
@@ -824,7 +955,7 @@ fn a_developers_push_runs_the_member_audits_when_a_change_reaches_what_they_read
         assert!(
             planned
                 .iter()
-                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "member-audits" && reason.contains("no audit reads"))),
+                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "member-audits" && reason.text().contains("no audit reads"))),
             "skipped with its reason: {planned:?}"
         );
     }
@@ -881,7 +1012,7 @@ fn the_job_model_row_runs_in_the_member_gate_whatever_changed_and_a_developers_p
     );
     assert!(
         off.iter()
-            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "job-model" && reason.contains("--member-gate"))),
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "job-model" && reason.text().contains("--member-gate"))),
         "{off:?}"
     );
 }
@@ -1431,7 +1562,7 @@ fn only_workspaces_with_a_changed_file_of_their_own_are_linted() {
         .iter()
         .find_map(|p| {
             if let Planned::Skip { id, reason } = p {
-                (id == "clippy dependents").then_some(reason.clone())
+                (id == "clippy dependents").then_some(reason.text())
             } else {
                 None
             }
@@ -2749,11 +2880,14 @@ fn a_push_of_only_reservation_refs_has_nothing_to_check() {
 #[test]
 fn git_pre_push_lines_become_pushed_refs_and_the_not_measured_ids_end_the_output() {
     let zero = "0".repeat(40);
-    let input = format!("refs/heads/a aaa refs/heads/a {zero}\nrefs/heads/gone {zero} refs/heads/gone bbb\nbad line\n");
-    let got = super::parse_push(&input);
+    let input = format!("refs/heads/a aaa refs/heads/a {zero}\nrefs/heads/gone {zero} refs/heads/gone bbb\n");
+    let got = super::parse_push(&input).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!((got[0].sha.as_str(), got[0].remote_ref.as_str()), ("aaa", "refs/heads/a"));
     let nm = |id: &str| (id.to_string(), Row::not_measured("r", "n"));
+    // Decision 268 (ER-33): a line git's pre-push input should not have is not measured and named, never dropped.
+    let why = super::parse_push(&format!("refs/heads/a aaa refs/heads/a {zero}\nbad line\n")).unwrap_err();
+    assert!(why.contains("bad line"), "{why}");
     let report = render(
         "h",
         &[
@@ -3108,6 +3242,7 @@ fn heavy_gate(id: &str, rank: u8) -> Planned {
         build_dir: None,
         ci_env: false,
         children_queue: false,
+        reads_not_measured: false,
     })
 }
 
@@ -3639,6 +3774,7 @@ mod deny_row {
             watchdog: Arc::new(crate::pre_push::watchdog::Never),
             row_cap: crate::throttle::ROW_CAP,
             state: d.join("state"),
+            test_tmp: None,
         }
     }
 
@@ -3679,7 +3815,7 @@ mod deny_row {
         );
         let calls = std::fs::read_to_string(d.path().join("calls")).unwrap();
         assert!(
-            calls.contains("deny --workspace check licenses bans sources") && !calls.contains("advisories"),
+            calls.contains("deny --workspace check --warn yanked licenses bans sources") && !calls.contains("advisories"),
             "{calls}"
         );
         // Positive control: the same push with a licence violation is red.
@@ -3705,7 +3841,9 @@ mod deny_row {
             std::fs::write(d.path().join("adv"), "").unwrap();
             let (row, _) = push(d.path(), &[file], Some("origin/main"));
             assert_eq!(row.kind(), Kind::Failed, "{file}: {row:?}");
-            assert!(std::fs::read_to_string(d.path().join("calls")).unwrap().lines().last().unwrap() == "deny --workspace check");
+            assert!(
+                std::fs::read_to_string(d.path().join("calls")).unwrap().lines().last().unwrap() == "deny --workspace check --warn yanked"
+            );
         }
     }
 
@@ -3722,8 +3860,11 @@ mod deny_row {
     fn the_next_step_names_the_command_that_ran() {
         let d = tempfile::tempdir().unwrap();
         for (file, want) in [
-            ("apps/pitwall/src/a.rs", "cargo deny --workspace check licenses bans sources"),
-            ("apps/pitwall/Cargo.lock", "cargo deny --workspace check`"),
+            (
+                "apps/pitwall/src/a.rs",
+                "cargo deny --workspace check --warn yanked licenses bans sources",
+            ),
+            ("apps/pitwall/Cargo.lock", "cargo deny --workspace check --warn yanked`"),
         ] {
             let (_, planned) = push(d.path(), &[file], Some("origin/main"));
             let g = run_gates(&planned).into_iter().find(|g| g.id.starts_with("pitwall-deny")).unwrap();
@@ -3843,13 +3984,42 @@ fn the_moved_paths_row_runs_only_when_the_push_moves_or_deletes_a_file() {
     assert!(row.next.contains("C183"), "{}", row.next);
     let planned = plan_gates(&plan(), &change(&["docs/x.md"]), &facts());
     assert!(
-        planned
-            .iter()
-            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "moved-paths" && reason.contains("renames and deletes no file"))),
+        planned.iter().any(
+            |p| matches!(p, Planned::Skip { id, reason } if id == "moved-paths" && reason.text().contains("renames and deletes no file"))
+        ),
         "{:?}",
         ids(&planned)
     );
-    assert!(super::gates::ROW_SET.contains(&"moved-paths"));
+    assert!(crate::gate_rows::row_set().contains(&"moved-paths"));
+}
+
+/// The merged-revert-intake row (user decision 224) reads every pushed range in one process, and a push with no commit of its own skips
+/// it with the reason (never a silent pass).
+#[test]
+fn the_merged_revert_intake_row_reads_every_pushed_range_and_skips_without_one() {
+    let two = Change {
+        ranges: vec!["a..b".into(), "c..d".into()],
+        ..change(&["docs/x.md"])
+    };
+    let planned = plan_gates(&plan(), &two, &facts());
+    let row = run_gates(&planned)
+        .into_iter()
+        .find(|g| g.id == "merged-revert-intake")
+        .unwrap_or_else(|| panic!("{:?}", ids(&planned)));
+    assert_eq!(row.args, ["merge", "intake-reverts", "--range", "a..b", "--range", "c..d"]);
+    let none = Change {
+        ranges: vec![],
+        ..change(&["docs/x.md"])
+    };
+    let planned = plan_gates(&plan(), &none, &facts());
+    assert!(
+        planned.iter().any(
+            |p| matches!(p, Planned::Skip { id, reason } if id == "merged-revert-intake" && reason.text().contains("no commit of its own"))
+        ),
+        "{:?}",
+        ids(&planned)
+    );
+    assert!(crate::gate_rows::row_set().contains(&"merged-revert-intake"));
 }
 
 /// The contracts line of the conformance `tests` phase compiles paddock-dev's tests, so the row hands the executor the build folder
@@ -3903,7 +4073,7 @@ mod only_selection {
             .iter()
             .map(|id| Planned::Skip {
                 id: (*id).into(),
-                reason: "not reached".into(),
+                reason: crate::pre_push::skip::SkipReason::DocsOnly,
             })
             .collect()
     }
@@ -3942,7 +4112,7 @@ mod only_selection {
             .collect();
         assert_eq!(ids, ["fmt", "tests", "overlap-tests"]);
         let reason = match &got[1] {
-            Planned::Skip { reason, .. } => reason.clone(),
+            Planned::Skip { reason, .. } => reason.text(),
             _ => unreachable!(),
         };
         assert!(reason.contains("no `tests` row") && reason.contains("nothing"), "{reason}");
@@ -3984,9 +4154,9 @@ mod active_apps {
 
     const FILES: &[&str] = &["crates/paddock-proc/src/lib.rs", "apps/dyno/src/a.rs", "apps/pitwall/src/a.rs"];
 
-    fn skipped<'a>(planned: &'a [Planned], id: &str) -> Option<&'a str> {
+    fn skipped(planned: &[Planned], id: &str) -> Option<String> {
         planned.iter().find_map(|p| match p {
-            Planned::Skip { id: i, reason } if i == id => Some(reason.as_str()),
+            Planned::Skip { id: i, reason } if i == id => Some(reason.text()),
             _ => None,
         })
     }
@@ -3996,7 +4166,7 @@ mod active_apps {
         let planned = plan_gates(&plan(), &change(FILES), &off(&["dyno", "pitwall", "debrief"]));
         let ran = ids(&planned);
         for ws in ["apps/dyno", "apps/pitwall"] {
-            for kind in ["fmt", "clippy", "clippy-windows"] {
+            for kind in crate::gate_rows::inactive_skipped_lint_kinds() {
                 let id = format!("{kind} {ws}");
                 assert!(!ran.iter().any(|r| r == &id), "{id} ran: {ran:?}");
                 let reason = skipped(&planned, &id).unwrap_or_else(|| panic!("{id} is not named: {planned:?}"));
@@ -4006,10 +4176,7 @@ mod active_apps {
             assert!(ran.contains(&format!("lockfile {ws}")), "{ran:?}");
         }
         assert_eq!(inactive_label(), "inactive (docs/ci-active-apps.toml)");
-        assert_eq!(
-            skipped(&planned, "pitwall-scripts, pitwall-deny"),
-            Some(inactive_reason("pitwall").as_str())
-        );
+        assert_eq!(skipped(&planned, "pitwall-scripts, pitwall-deny"), Some(inactive_reason("pitwall")));
         assert!(!ran.iter().any(|r| r.starts_with("pitwall-")), "{ran:?}");
     }
 
@@ -4021,7 +4188,9 @@ mod active_apps {
         for id in ["fmt apps/dyno", "clippy apps/dyno", "clippy-windows apps/dyno"] {
             assert!(ran.contains(&id.to_string()), "{id} did not run: {ran:?}");
         }
-        assert!(skipped(&planned, "clippy apps/pitwall").is_some_and(|r| r.starts_with(&inactive_label())));
+        // The inactive Pitwall: its format is left out and named; its host Clippy runs (decision 229).
+        assert!(skipped(&planned, "fmt apps/pitwall").is_some_and(|r| r.starts_with(&inactive_label())));
+        assert!(ran.contains(&"clippy apps/pitwall".to_string()), "{ran:?}");
     }
 
     #[test]
@@ -4102,14 +4271,122 @@ mod active_apps {
         assert!(inactive_apps(tempfile::tempdir().unwrap().path(), &apps, false).is_err());
     }
 
+    /// Decision 218 (2026-12-02): an inactive app that opted in with `windowsClippy` gets its Windows Clippy (cargo xwin, `-D warnings`)
+    /// in the push and the member gate, as a heavy row beside the others, while its format and host Clippy stay left out. Fails when the
+    /// row is skipped for an inactive app.
+    #[test]
+    fn an_inactive_apps_windows_clippy_runs_when_the_push_reaches_the_app() {
+        let planned = plan_gates(&plan(), &change(FILES), &off(&["dyno", "pitwall", "debrief"]));
+        for ws in ["apps/dyno", "apps/pitwall"] {
+            let g = *run_gates(&planned)
+                .iter()
+                .find(|g| g.id == format!("clippy-windows {ws}"))
+                .unwrap_or_else(|| panic!("clippy-windows {ws} is not planned for an inactive app: {planned:?}"));
+            assert!(g.heavy, "a heavy row (through the slot and sccache): {g:?}");
+            assert_eq!(g.need, Need::Tool("cargo-xwin".into()));
+            assert_eq!(&g.args[..3], ["xwin", "clippy", "--config"], "{:?}", g.args);
+            assert!(g.args.windows(3).any(|w| w == ["--", "-D", "warnings"]), "{:?}", g.args);
+            assert!(g.args.iter().any(|a| a == "x86_64-pc-windows-msvc"), "{:?}", g.args);
+            // The format row stays left out and named (the host Clippy runs too since decision 229).
+            assert!(skipped(&planned, &format!("fmt {ws}")).is_some_and(|r| r.starts_with(&inactive_label())));
+        }
+        // A failing Windows lint of an inactive app fails the push: the row is a blocker, not an advisory.
+        let rows = run_all(
+            &planned,
+            &Fake {
+                fail: vec!["clippy-windows apps/dyno".into()],
+                ..Fake::default()
+            },
+            2,
+        );
+        assert_eq!(rows.iter().filter(|(_, r)| r.kind() == Kind::Failed).count(), 1, "{rows:?}");
+        // The row is part of the fast set the train runs first, and of the sync-member rows.
+        assert!(!crate::gate_rows::is_slow("clippy-windows apps/dyno"));
+        assert!(crate::gate_rows::sync_selectors().contains(&"clippy-windows"));
+    }
+
+    /// Decision 229 (2026-12-03), after decision 218: an inactive app the push reaches also gets the normal host-target Clippy
+    /// (`-D warnings`, as an active app's `clippy` row), a heavy row beside the others, while only its format stays left out. Fails when
+    /// the row is skipped for an inactive app, runs without `-D warnings`, or an unreached inactive app gets one.
+    #[test]
+    fn an_inactive_apps_host_clippy_runs_when_the_push_reaches_the_app() {
+        let planned = plan_gates(&plan(), &change(FILES), &off(&["dyno", "pitwall", "debrief"]));
+        for ws in ["apps/dyno", "apps/pitwall"] {
+            let g = *run_gates(&planned)
+                .iter()
+                .find(|g| g.id == format!("clippy {ws}"))
+                .unwrap_or_else(|| panic!("clippy {ws} is not planned for an inactive app: {planned:?}"));
+            assert!(g.heavy, "a heavy row (through the slot and sccache): {g:?}");
+            assert_eq!(g.program, "cargo");
+            assert_eq!(g.args[0], "clippy", "{:?}", g.args);
+            assert!(g.args.windows(3).any(|w| w == ["--", "-D", "warnings"]), "{:?}", g.args);
+            assert!(
+                !g.args.iter().any(|a| a == "x86_64-pc-windows-msvc"),
+                "the host target, not Windows: {:?}",
+                g.args
+            );
+            assert!(skipped(&planned, &format!("fmt {ws}")).is_some_and(|r| r.starts_with(&inactive_label())));
+        }
+        // A failing host Clippy of an inactive app fails the push.
+        let rows = run_all(
+            &planned,
+            &Fake {
+                fail: vec!["clippy apps/dyno".into()],
+                ..Fake::default()
+            },
+            2,
+        );
+        assert_eq!(rows.iter().filter(|(_, r)| r.kind() == Kind::Failed).count(), 1, "{rows:?}");
+        // Positive control: a push that reaches no inactive app plans no host Clippy for it.
+        let only_crates = change(&["crates/paddock-proc/src/lib.rs"]);
+        let crates_only = json!({"conformance": true, "apps": [], "packages": {"crates": ["paddock-proc"]}});
+        let planned = plan_gates(&crates_only, &only_crates, &off(&["dyno", "pitwall", "debrief"]));
+        assert!(!ids(&planned).iter().any(|i| i.starts_with("clippy apps/")), "{:?}", ids(&planned));
+    }
+
+    /// An app that opted in but is not reached by the push skips the row with its reason; a plan that lists no reach is not measured
+    /// (ER-33). An app that did not opt in keeps the contract's skip reason.
+    #[test]
+    fn an_inactive_app_the_push_does_not_reach_skips_the_windows_row_and_an_unplanned_reach_is_not_measured() {
+        let only_crates = change(&["crates/paddock-proc/src/lib.rs"]);
+        let crates_only = json!({"conformance": true, "apps": [], "packages": {"crates": ["paddock-proc"]}});
+        let planned = plan_gates(&crates_only, &only_crates, &off(&["dyno", "pitwall", "debrief"]));
+        for ws in ["apps/dyno", "apps/pitwall"] {
+            let id = format!("clippy-windows {ws}");
+            let reason = skipped(&planned, &id).unwrap_or_else(|| panic!("{id} not named: {planned:?}"));
+            assert!(reason.contains("does not reach"), "{reason}");
+            assert!(!reason.starts_with(&inactive_label()), "not the inactive label: {reason}");
+            assert!(!ids(&planned).contains(&id));
+        }
+        // No per-workspace package list: unknown reach, never a pass.
+        let unlisted = json!({"conformance": true, "apps": ["dyno"]});
+        let planned = plan_gates(&unlisted, &only_crates, &off(&["dyno", "pitwall", "debrief"]));
+        let nm = planned
+            .iter()
+            .filter(|p| matches!(p, Planned::NotMeasured { id, .. } if id.starts_with("clippy-windows apps/")))
+            .count();
+        assert_eq!(nm, 2, "{planned:?}");
+        // Positive control: an active app's unreached row is not named by this path (its own rows are planned as before).
+        let active = plan_gates(&crates_only, &only_crates, &off(&["debrief"]));
+        assert!(skipped(&active, "clippy-windows apps/dyno").is_none(), "{active:?}");
+        // An app with no windowsClippy keeps the contract's reason when it is reached.
+        let mut f = off(&["dyno", "pitwall", "debrief"]);
+        f.windows_clippy.remove("apps/dyno");
+        let planned = plan_gates(&plan(), &change(FILES), &f);
+        assert!(
+            skipped(&planned, "clippy-windows apps/dyno").is_some_and(|r| r.contains("windowsClippy")),
+            "{planned:?}"
+        );
+    }
+
     #[test]
     fn the_summary_counts_inactive_rows_apart_and_never_as_passed() {
         let planned = plan_gates(&plan(), &change(FILES), &off(&["dyno", "pitwall", "debrief"]));
         let rows = run_all(&planned, &Fake::default(), 2);
         let n = rows.iter().filter(|(_, r)| r.reason().starts_with(&inactive_label())).count();
-        // fmt, clippy and clippy-windows of apps/dyno and apps/pitwall, Pitwall's scripts and deny, and the member gate's host tests
-        // of both.
-        assert_eq!(n, 9, "{rows:?}");
+        // fmt of apps/dyno and apps/pitwall (their host and Windows Clippy run, decisions 229 and 218), Pitwall's scripts and deny, and the
+        // member gate's host tests of both.
+        assert_eq!(n, 5, "{rows:?}");
         let report = render("h", &rows);
         let last = report.text.lines().find(|l| l.starts_with("pre-push: ")).unwrap_or_default();
         assert!(last.contains(&format!(", {n} inactive (not checked")), "{last}");
@@ -4117,11 +4394,11 @@ mod active_apps {
         let passed = rows.iter().filter(|(_, r)| r.kind() == Kind::Passed).count();
         assert_eq!(report.data["passed"], json!(passed));
         for row in report.data["gates"].as_array().unwrap() {
-            if row["id"] == "clippy apps/dyno" {
+            if row["id"] == "fmt apps/dyno" {
                 assert_eq!(row["verdict"], "inactive");
             }
         }
-        assert!(report.text.contains("inactive      clippy apps/dyno"), "{}", report.text);
+        assert!(report.text.contains("inactive      fmt apps/dyno"), "{}", report.text);
         // A run of nothing but inactive rows proved nothing: its outcome is not a pass (ADR 0089).
         let only: Vec<(String, Row)> = rows
             .into_iter()
@@ -4193,6 +4470,59 @@ mod member_tests {
         f
     }
 
+    /// A workspace the plan reaches in full (an empty package list: `dev` or a register under `docs/` that its tests read, no file of its own
+    /// changed) is tested whole; one reached through Cargo alone (named packages) is not, its own changed files decide (ER-33). Positive
+    /// control: the same change with the workspace named by packages plans no tests row for it.
+    #[test]
+    fn a_workspace_reached_in_full_is_tested_whole_though_no_file_of_its_own_changed() {
+        let mut dev = Facts {
+            member_gate: false,
+            ..facts()
+        };
+        dev.test_filters.insert("tools/paddock-dev".into(), String::new());
+        let whole = json!({"conformance": true, "apps": [], "packages": {"tools/paddock-dev": [], "crates": ["paddock-proc"]}});
+        let planned = plan_gates(&whole, &change(&["dev"]), &dev);
+        assert!(
+            ids(&planned).contains(&"tests tools/paddock-dev".to_string()),
+            "{:?}",
+            ids(&planned)
+        );
+        assert!(
+            !ids(&planned).contains(&"tests crates".to_string()),
+            "named packages only: {:?}",
+            ids(&planned)
+        );
+        let named = json!({"conformance": true, "apps": [], "packages": {"tools/paddock-dev": ["paddock-dev"]}});
+        let planned = plan_gates(&named, &change(&["dev"]), &dev);
+        assert!(
+            !ids(&planned).contains(&"tests tools/paddock-dev".to_string()),
+            "{:?}",
+            ids(&planned)
+        );
+    }
+
+    /// ER-33, build decision 255: every row that runs nextest (`tests <ws>`, the developer's push and the member gate alike; `overlap-tests <ws>`
+    /// is built by the same `tests_gate`) reads the not-measured file; a row of another kind does not. Delete the flag in `tests_gate` and this goes red (call site, rule 106: `gates::tests_gate`).
+    #[test]
+    fn every_nextest_row_reads_the_not_measured_file_and_no_other_row_does() {
+        let mut facts = Facts {
+            member_gate: false,
+            ..member()
+        };
+        facts
+            .test_filters
+            .insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
+        let planned = plan_gates(&plan2(), &change(&["tools/paddock-dev/src/check/c141.rs"]), &facts);
+        let rows = run_gates(&planned);
+        let tests: Vec<_> = rows.iter().filter(|g| g.id.starts_with("tests ")).collect();
+        assert!(!tests.is_empty(), "the control: a tests row is planned: {:?}", ids(&planned));
+        assert!(tests.iter().all(|g| g.reads_not_measured), "{tests:?}");
+        assert!(
+            rows.iter().filter(|g| !g.id.starts_with("tests ")).all(|g| !g.reads_not_measured),
+            "only the nextest rows read it"
+        );
+    }
+
     /// User decision 164 (2026-11-29): a developer's push runs the host tests of the workspaces it touches, narrowed to the packages the
     /// plan reaches, through the same row builder as the member gate (`ci test-cache run`, so a trusted pass record is reused).
     /// A docs-only change skips them with the reason. The positive control: the member gate plans the same row for the same change.
@@ -4239,7 +4569,7 @@ mod member_tests {
         assert!(!ids(&docs).iter().any(|i| i.starts_with("tests")), "{:?}", ids(&docs));
         assert!(
             docs.iter()
-                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "tests" && reason.contains("documentation"))),
+                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "tests" && reason.text().contains("documentation"))),
             "{docs:?}"
         );
         let planned = plan_gates(&plan2(), &change(&["crates/paddock-proc/README.md"]), &member());
@@ -4326,10 +4656,42 @@ mod member_tests {
         assert!(
             planned
                 .iter()
-                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "tests apps/dyno" && *reason == inactive_reason("dyno"))),
+                .any(|p| matches!(p, Planned::Skip { id, reason } if id == "tests apps/dyno" && reason.text() == inactive_reason("dyno"))),
             "{planned:?}"
         );
         assert!(ids(&planned).contains(&"tests crates".to_string()));
+    }
+
+    /// The row table says how an inactive app's workspace is treated (`Inactive`): the planner must do exactly that for every
+    /// per-workspace kind, so a row that changes its policy in the planner and not in the table (or the reverse) is a red test.
+    #[test]
+    fn the_planner_treats_an_inactive_apps_rows_as_the_row_table_declares() {
+        use crate::gate_rows::{Inactive, ROWS};
+        let off = Facts {
+            inactive: Ok(BTreeSet::from(["dyno".to_string()])),
+            overlap: overlap_of("apps/dyno", &["dyno-app"]),
+            ..member()
+        };
+        // The `text-audits` row is planned only for an audit the plan names (decision 270): name one of dyno's.
+        let mut with_audit = plan2();
+        with_audit["textAudits"] = json!([{
+            "app": "dyno", "workspace": "apps/dyno", "package": "dyno-core", "test": "units::tests::x", "files": ["ui/a.json"]
+        }]);
+        let planned = plan_gates(&with_audit, &change(&["apps/dyno/crates/dyno-core/src/a.rs"]), &off);
+        let mut checked = 0;
+        for k in ROWS.iter().filter(|k| k.per_workspace) {
+            let id = format!("{} apps/dyno", k.name);
+            let ran = ids(&planned).contains(&id);
+            let skipped = planned
+                .iter()
+                .any(|p| matches!(p, Planned::Skip { id: i, reason } if *i == id && reason.text() == inactive_reason("dyno")));
+            match k.inactive {
+                Inactive::Runs => assert!(ran, "{id} runs for an inactive app: {planned:?}"),
+                Inactive::Skipped => assert!(skipped && !ran, "{id} is named inactive and never run: {planned:?}"),
+            }
+            checked += 1;
+        }
+        assert!(checked >= 6, "every per-workspace kind was checked");
     }
 
     #[test]
@@ -4534,7 +4896,7 @@ fn disjoint_packages_skip_the_overlap_tests_with_the_reason() {
         &with_overlap(super::overlap::Overlap::Packages(Default::default())),
     );
     assert!(
-        matches!(overlap_rows(&planned).as_slice(), [Planned::Skip { id, reason }] if id == "overlap-tests" && reason.contains("disjoint")),
+        matches!(overlap_rows(&planned).as_slice(), [Planned::Skip { id, reason }] if id == "overlap-tests" && reason.text().contains("disjoint")),
         "{:?}",
         ids(&planned)
     );
@@ -4559,7 +4921,7 @@ fn an_overlap_that_cannot_be_told_is_not_measured_never_a_skip() {
 #[test]
 fn a_push_skips_the_overlap_tests_and_the_row_needs_no_member_gate() {
     let planned = plan_gates(&plan(), &change(&["crates/paddock-proc/src/lib.rs"]), &facts());
-    assert!(matches!(overlap_rows(&planned).as_slice(), [Planned::Skip { reason, .. }] if reason.contains("sync-member")));
+    assert!(matches!(overlap_rows(&planned).as_slice(), [Planned::Skip { reason, .. }] if reason.text().contains("sync-member")));
     let f = Facts {
         member_gate: false,
         ..with_overlap(overlap_of("crates", &["paddock-proc"]))
@@ -4618,5 +4980,100 @@ fn a_crates_test_file_only_change_plans_the_fmt_and_clippy_rows_of_its_workspace
     let got = ids(&plan_gates(&plan, &change(&files), &facts()));
     for row in ["fmt crates", "clippy crates", "lockfile crates"] {
         assert!(got.iter().any(|i| i == row), "{row} missing: {got:?}");
+    }
+}
+
+/// Decision 221 (2026-12-02; ER-33): a plan that names no reach never ends in "Safe to push", in any shape of run.
+mod no_reach_is_never_safe {
+    use super::*;
+    use crate::pre_push::overlap::Overlap;
+
+    /// What a run would print if every planned gate ran and passed: a plan row that is a skip or not measured stays one.
+    fn table(plan: &serde_json::Value, f: &Facts) -> (String, Exit, Vec<(String, Row)>) {
+        let done = Done {
+            success: true,
+            how: "exit 0".into(),
+            tail: String::new(),
+            log: None,
+            timing: None,
+            ending: crate::pre_push::exec::Ending::Exited,
+        };
+        let rows: Vec<(String, Row)> = plan_gates(plan, &change(&["tools/paddock-dev/src/lib.rs"]), f)
+            .into_iter()
+            .map(|p| match p {
+                Planned::Run(g) => (g.id.clone(), Row::from_run(&g.id, &test_subject(), &done, "", 0.1)),
+                Planned::Skip { id, reason } => (id, Row::skipped(reason.clone())),
+                Planned::NotMeasured { id, reason, next } => (id, Row::not_measured(reason, next)),
+                Planned::Broken { id, cause, next } => (id, Row::broken(cause, next)),
+            })
+            .collect();
+        let r = render("head", &rows);
+        (r.text, r.exit, rows)
+    }
+
+    /// The shapes of run: the push, the member gate and `merge sync-member` (the overlap rows asked for).
+    fn shapes() -> Vec<(&'static str, Facts)> {
+        let base = facts();
+        let mk = |member_gate: bool, overlap: Overlap| Facts {
+            member_gate,
+            overlap,
+            ..base.clone()
+        };
+        vec![
+            ("push", mk(false, Overlap::NotAsked)),
+            ("member gate", mk(true, Overlap::NotAsked)),
+            ("sync-member", mk(false, Overlap::Packages(Default::default()))),
+            ("sync-member member gate", mk(true, Overlap::Packages(Default::default()))),
+        ]
+    }
+
+    /// Covers the call sites in `gates::plan_rows` (no Cargo workspace), `gates::member_tests` and `gates::inactive_windows_unreached`.
+    #[test]
+    fn a_plan_with_no_reach_never_prints_safe_to_push_in_any_shape_of_run() {
+        let plans = [
+            json!({"conformance": false, "apps": []}),
+            json!({"conformance": true, "apps": ["dyno"]}),
+            json!({"error": "the planner could not read the repository"}),
+            json!(null),
+        ];
+        for (shape, f) in shapes() {
+            for plan in &plans {
+                let (text, exit, rows) = table(plan, &f);
+                assert!(!text.contains("Safe to push"), "{shape}, plan {plan}: {text}");
+                assert!(
+                    rows.iter().any(|(_, r)| r.kind() == Kind::NotMeasured),
+                    "{shape}, plan {plan}: some row reads not measured: {:?}",
+                    rows.iter().map(|(i, r)| (i.clone(), r.kind())).collect::<Vec<_>>()
+                );
+                assert_eq!(exit, Exit::NotMeasured, "{shape}, plan {plan}");
+            }
+        }
+    }
+
+    /// Covers the call site `gates::plan_rows` (the "no Cargo workspace" row) and `gates::inactive_windows_unreached`: a row decided by
+    /// the plan's reach is not measured, never a skip, when the plan names none. Before decision 221 the first of them was a skip.
+    #[test]
+    fn a_reach_decided_row_is_not_measured_when_the_plan_names_no_reach() {
+        let plan = json!({"conformance": true, "apps": ["dyno"]});
+        for (shape, f) in shapes() {
+            let (_, _, rows) = table(&plan, &f);
+            let kind = rows.iter().find(|(id, _)| id == "fmt, clippy, lockfiles").map(|(_, r)| r.kind());
+            assert_eq!(kind, Some(Kind::NotMeasured), "{shape}");
+        }
+    }
+
+    /// Positive control: the same shapes with a plan that names its reach (one workspace, one package) can print "Safe to push", so
+    /// the test above sees the difference between a named reach and a missing one.
+    #[test]
+    fn a_plan_that_names_its_reach_can_be_safe_to_push() {
+        let plan = json!({"conformance": false, "apps": [], "packages": {"tools/paddock-dev": ["paddock-dev"]}});
+        let (text, exit, _) = table(
+            &plan,
+            &Facts {
+                member_gate: false,
+                ..facts()
+            },
+        );
+        assert!(text.contains("Safe to push") && exit == Exit::Ok, "{text}");
     }
 }

@@ -1,0 +1,333 @@
+//! The gate rows as ONE declared table (user decision 220, 2026-12-02; ER-22, ER-40, ER-42): which rows exist, which are slow, which
+//! a scratch push leaves out, which read the base's files, which `merge sync-member` selects, requires or expects, and how an
+//! inactive app's set treats each. Every list that used to name rows by hand (the pass record's row set, the per-workspace id prefixes,
+//! the slow-row test, the scratch push's skipped rows, the two reuse classes, the sync-member selectors) is read from [`ROWS`].
+//!
+//! A new row is one entry here (open/closed); the planner's own test (`the_row_set_of_a_pass_record_...`) fails when a row the planner
+//! can plan has no entry, so a missing entry is a red test and not a silent default. Pure data and lookups: no process, no file.
+
+/// Whether a repository-wide row's reuse key holds the base's tip ([`crate::pre_push::reuse::Class`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    /// Not a repository-wide row (its class comes from its workspace, or its result is never reused).
+    Nothing,
+    /// It reads the base's files (baselines, allow lists, the gate register's date history): a landing that moves the base runs it again.
+    Base,
+    /// It reads only the tree: the merge base is in its key, so a landing that moves only the base's tip keeps its pass.
+    Tree,
+}
+
+/// What `./dev merge sync-member` does with a row ([`crate::merge_check::static_rows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sync {
+    /// Not one of the fast static rows run on the sync tip.
+    No,
+    /// Run on the sync tip (an `--only` selector).
+    Selected,
+    /// Run on the sync tip, and a pass needs this row to say `passed` (an answer without it is not measured, ER-33).
+    Required,
+    /// Run on the sync tip, and the answer must name it, passed or skipped with a reason (an answer without it is not measured, ER-33).
+    Present,
+}
+
+/// How an inactive app's set ([`crate::pre_push::gates::Facts::inactive`]) treats the row of one of its workspaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Inactive {
+    /// The row runs for an inactive app too (a generated file stays current, ER-40).
+    Runs,
+    /// The row is left out and named with [`crate::pre_push::gates::inactive_reason`], never a pass.
+    Skipped,
+}
+
+/// One kind of gate row.
+#[derive(Debug, Clone, Copy)]
+pub struct RowKind {
+    /// A fixed row's whole id, or a per-workspace row's first word (its id is `<name> <workspace>`).
+    pub name: &'static str,
+    /// The row is planned once per Cargo workspace (`clippy crates`); the bare name may also stand for the skip of all of them.
+    pub per_workspace: bool,
+    /// A slow row (`--set slow`: the host tests): run beside CI, left out of `--set fast`, and left to the train by a scratch push.
+    pub slow: bool,
+    /// A row besides the slow ones that a push to a scratch ref (`sync/*`, `trial/sync/*`) leaves to the train's member gate.
+    pub scratch_skipped: bool,
+    /// What its reuse key reads (fixed repository-wide rows only).
+    pub reads: Reads,
+    /// What `merge sync-member` does with it.
+    pub sync: Sync,
+    /// The row is planned by the per-workspace lint loop (`fmt`, `clippy`, `clippy-windows`), where an inactive app's rows are named.
+    pub lint: bool,
+    /// How an inactive app's workspace is treated (per-workspace rows only; a fixed row has no workspace).
+    pub inactive: Inactive,
+}
+
+const fn fixed(name: &'static str) -> RowKind {
+    RowKind {
+        name,
+        per_workspace: false,
+        slow: false,
+        scratch_skipped: false,
+        reads: Reads::Nothing,
+        sync: Sync::No,
+        lint: false,
+        inactive: Inactive::Runs,
+    }
+}
+
+const fn per_workspace(name: &'static str) -> RowKind {
+    RowKind {
+        per_workspace: true,
+        inactive: Inactive::Skipped,
+        ..fixed(name)
+    }
+}
+
+/// THE table. Order is the order of the `merge sync-member` selectors; the pass record's row set is sorted by name.
+pub const ROWS: &[RowKind] = &[
+    RowKind {
+        sync: Sync::Selected,
+        lint: true,
+        ..per_workspace("fmt")
+    },
+    RowKind {
+        reads: Reads::Base,
+        sync: Sync::Required,
+        ..fixed("conformance")
+    },
+    RowKind {
+        reads: Reads::Base,
+        sync: Sync::Required,
+        ..fixed("gates-register")
+    },
+    // Decision 229 (2026-12-03): the host-target Clippy runs for an inactive app too, beside its Windows Clippy (decision 218).
+    RowKind {
+        sync: Sync::Selected,
+        lint: true,
+        inactive: Inactive::Runs,
+        ..per_workspace("clippy")
+    },
+    // Decision 218 (2026-12-02): the Windows Clippy runs for an inactive app too, as CI's rule-54 throwaway run is otherwise the only
+    // place that sees an app's Windows-only errors.
+    RowKind {
+        sync: Sync::Selected,
+        lint: true,
+        inactive: Inactive::Runs,
+        ..per_workspace("clippy-windows")
+    },
+    RowKind {
+        sync: Sync::Present,
+        ..fixed("goldens")
+    },
+    RowKind {
+        sync: Sync::Present,
+        ..per_workspace("overlap-tests")
+    },
+    RowKind {
+        inactive: Inactive::Runs,
+        ..per_workspace("lockfile")
+    },
+    RowKind {
+        slow: true,
+        ..per_workspace("tests")
+    },
+    fixed("commit-lint"),
+    // Decision 270 (2026-12-05): an inactive app's tests that read outside files as text run here (CI runs nothing of that app).
+    RowKind {
+        inactive: Inactive::Runs,
+        ..per_workspace("text-audits")
+    },
+    RowKind {
+        reads: Reads::Tree,
+        ..fixed("conformance-tests")
+    },
+    fixed("dyno-wire-fixtures"),
+    fixed("job-model"),
+    fixed("locks-guard"),
+    RowKind {
+        scratch_skipped: true,
+        reads: Reads::Base,
+        ..fixed("member-audits")
+    },
+    fixed("merged-revert-intake"),
+    fixed("moved-paths"),
+    fixed("pitwall-deny"),
+    RowKind {
+        reads: Reads::Tree,
+        ..fixed("pitwall-scripts")
+    },
+];
+
+/// The kind of the row `id`: a fixed row by its whole id, a per-workspace row by `<name>` or `<name> <workspace>`.
+pub fn kind_of(id: &str) -> Option<&'static RowKind> {
+    ROWS.iter()
+        .find(|k| id == k.name || (k.per_workspace && id.strip_prefix(k.name).is_some_and(|rest| rest.starts_with(' '))))
+}
+
+/// The kind named `name` exactly (a first word of an id, or a whole fixed id).
+pub fn kind_named(name: &str) -> Option<&'static RowKind> {
+    ROWS.iter().find(|k| k.name == name)
+}
+
+/// The fixed rows (those not planned per workspace), sorted by name: what a pass record is compared with (`known::write_record`), so
+/// a row added to the table never leaves an older pass usable.
+pub fn row_set() -> Vec<&'static str> {
+    let mut v: Vec<&str> = ROWS.iter().filter(|k| !k.per_workspace).map(|k| k.name).collect();
+    v.sort_unstable();
+    v
+}
+
+/// Every kind's name: the bare selectors `--only` accepts for a row kind (a fixed row, or the first word of a per-workspace one).
+pub fn kind_names() -> Vec<&'static str> {
+    ROWS.iter().map(|k| k.name).collect()
+}
+
+/// Whether the row `id` is a slow row: the host tests of the member gate, `tests` and `tests <workspace>`.
+pub fn is_slow(id: &str) -> bool {
+    kind_of(id).is_some_and(|k| k.slow)
+}
+
+/// Whether a push to a scratch ref leaves the row `id` to the train's member gate: the slow rows and the rows marked `scratch_skipped`.
+pub fn scratch_leaves(id: &str) -> bool {
+    kind_of(id).is_some_and(|k| k.slow || k.scratch_skipped)
+}
+
+/// What the reuse key of the repository-wide row named `first` (an id's first word) reads.
+pub fn reads_of(first: &str) -> Reads {
+    kind_named(first).filter(|k| !k.per_workspace).map_or(Reads::Nothing, |k| k.reads)
+}
+
+/// The `--only` selectors of the fast static rows `merge sync-member` runs, in table order.
+pub fn sync_selectors() -> Vec<&'static str> {
+    ROWS.iter().filter(|k| k.sync != Sync::No).map(|k| k.name).collect()
+}
+
+/// The sync rows whose `passed` a pass needs.
+pub fn sync_required() -> Vec<&'static str> {
+    ROWS.iter().filter(|k| k.sync == Sync::Required).map(|k| k.name).collect()
+}
+
+/// The sync rows the answer must name, passed or skipped.
+pub fn sync_present() -> Vec<&'static str> {
+    ROWS.iter().filter(|k| k.sync == Sync::Present).map(|k| k.name).collect()
+}
+
+/// The per-workspace lint rows (`fmt`, `clippy`, `clippy-windows`) an inactive app's workspace has left out, in table order.
+pub fn inactive_skipped_lint_kinds() -> Vec<&'static str> {
+    ROWS.iter()
+        .filter(|k| k.lint && k.inactive == Inactive::Skipped)
+        .map(|k| k.name)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_unique_and_the_table_is_not_empty() {
+        let mut names = kind_names();
+        assert!(names.len() >= 18, "the table lost rows: {names:?}");
+        names.sort_unstable();
+        let n = names.len();
+        names.dedup();
+        assert_eq!(names.len(), n, "a row kind is declared twice");
+    }
+
+    #[test]
+    fn a_kind_is_found_by_whole_id_or_by_name_and_workspace_and_never_by_a_longer_look_alike() {
+        assert_eq!(kind_of("clippy crates").map(|k| k.name), Some("clippy"));
+        assert_eq!(kind_of("clippy-windows apps/dyno").map(|k| k.name), Some("clippy-windows"));
+        assert_eq!(kind_of("tests").map(|k| k.name), Some("tests"));
+        assert_eq!(kind_of("overlap-tests crates").map(|k| k.name), Some("overlap-tests"));
+        assert_eq!(kind_of("member-audits").map(|k| k.name), Some("member-audits"));
+        for id in [
+            "member-audits x",
+            "tests-x",
+            "testsx",
+            "clippyx crates",
+            "commit-lint crates",
+            "",
+            "nothing",
+        ] {
+            assert!(kind_of(id).is_none(), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn the_slow_and_scratch_views_are_what_they_were() {
+        for id in ["tests", "tests crates", "tests apps/dyno"] {
+            assert!(is_slow(id) && scratch_leaves(id), "{id}");
+        }
+        assert!(!is_slow("overlap-tests crates") && !is_slow("member-audits"));
+        assert!(scratch_leaves("member-audits"));
+        for id in [
+            "fmt crates",
+            "clippy crates",
+            "conformance",
+            "gates-register",
+            "overlap-tests crates",
+            "lockfile crates",
+        ] {
+            assert!(!scratch_leaves(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_sync_member_rows_are_the_ones_it_always_ran() {
+        let sel = sync_selectors();
+        let mut sorted = sel.clone();
+        sorted.sort_unstable();
+        let mut want = vec![
+            "clippy",
+            "clippy-windows",
+            "conformance",
+            "fmt",
+            "gates-register",
+            "goldens",
+            "overlap-tests",
+        ];
+        want.sort_unstable();
+        assert_eq!(sorted, want);
+        assert_eq!(sync_required(), ["conformance", "gates-register"]);
+        assert_eq!(sync_present(), ["goldens", "overlap-tests"]);
+        assert!(
+            sync_required().iter().chain(&sync_present()).all(|r| sel.contains(r)),
+            "a required row is selected"
+        );
+    }
+
+    #[test]
+    fn the_reuse_classes_and_the_inactive_lint_rows_are_what_they_were() {
+        for first in ["conformance", "gates-register", "member-audits"] {
+            assert_eq!(reads_of(first), Reads::Base, "{first}");
+        }
+        for first in ["conformance-tests", "pitwall-scripts"] {
+            assert_eq!(reads_of(first), Reads::Tree, "{first}");
+        }
+        for first in ["fmt", "tests", "commit-lint", "unknown"] {
+            assert_eq!(reads_of(first), Reads::Nothing, "{first}");
+        }
+        assert_eq!(inactive_skipped_lint_kinds(), ["fmt"]);
+        assert_eq!(
+            kind_named("clippy-windows").map(|k| k.inactive),
+            Some(Inactive::Runs),
+            "decision 218"
+        );
+        assert_eq!(kind_named("clippy").map(|k| k.inactive), Some(Inactive::Runs), "decision 229");
+        assert_eq!(
+            kind_named("lockfile").map(|k| k.inactive),
+            Some(Inactive::Runs),
+            "a lockfile stays current (ER-40)"
+        );
+    }
+
+    /// The pass record's row set is the fixed names, sorted (a stable text), and holds no per-workspace kind.
+    #[test]
+    fn the_row_set_is_the_sorted_fixed_names() {
+        let set = row_set();
+        assert!(set.windows(2).all(|w| w[0] < w[1]), "{set:?}");
+        assert!(
+            set.contains(&"conformance") && !set.contains(&"clippy") && !set.contains(&"tests"),
+            "{set:?}"
+        );
+    }
+}

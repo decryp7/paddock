@@ -48,6 +48,15 @@ conformance/ci/*.txt text eol=lf
 
 # The lessons log only gains sections, so two branches that both add one at the end merge without a conflict (the `lessons` driver, `./dev merge lessons-driver`, runs the union merge and restores the blank line it drops; `./dev hooks install` sets it, and a clone without it falls back to a plain merge that conflicts, never to a silent drop. Union keeps both
 # sides' lines). Union is wrong for a file whose lines are edited in place (both versions are kept, with no conflict to warn):
-# benchmarks.md and the apps' performance.md (results blocks are corrected in place), registers and generated files are never
-# listed here. See docs/lessons.md (2026-11-15).
+# the apps' performance.md (results blocks are corrected in place), registers and generated files are never listed here. See docs/lessons.md
+# (2026-11-15). docs/benchmarks.md is listed since 2026-12-03 (user decision 232): its results are appended as new sections and conflicted on most
+# trains; a results block that is corrected in place is reviewed after a merge (union keeps both versions), as the lessons log is. It takes the
+# same `lessons` driver and not git's plain `merge=union`: the built-in union glues the second heading to the first section (tests/it/benchmarks_merge.rs).
 /docs/lessons.md merge=lessons
+/docs/benchmarks.md merge=lessons
+
+# CHANGELOG.md takes the strict append driver (`merge=append`, `./dev merge append-driver %O %A %B %P`, user decision 258, 2026-12-04): two branches that
+# each add an entry at the same place keep both, ours then theirs. Unlike the union above, any other overlap (the same entry edited, a heading changed,
+# an entry deleted beside an append) stays a conflict, because the changelog's entries are corrected in place while a release is prepared. The rules
+# per file are one table (tools/paddock-dev/src/append_driver.rs); `./dev hooks install` sets `merge.append.driver`, shared by every worktree of the clone.
+/CHANGELOG.md merge=append

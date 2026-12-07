@@ -1,8 +1,9 @@
 use crate::{
-    audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host, ci_isolation,
-    ci_job_model, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, deps_cache, disk, gates, generators, heavy_cmd, heavy_install,
-    hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd,
-    pr, pre_push, queue, release_isolation, slots, test_cache, test_features, wait, worktree,
+    append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
+    ci_isolation, ci_job_model, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, debrief_test_setup, deny_policy, deps_cache,
+    disk, gates, generators, heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks,
+    locks_guard, merge_check, mutants_gate, places, plan_cmd, pr, pre_push, queue, release_isolation, slots, test_cache, test_features,
+    wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -105,6 +106,12 @@ enum Command {
     Deps {
         #[command(subcommand)]
         command: deps_cache::DepsCommand,
+    },
+    /// Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and
+    /// the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`).
+    Debrief {
+        #[command(subcommand)]
+        command: DebriefCommand,
     },
     /// Disk watch and clean-up: free-space check, usage report, scan, owner records, clean.
     Disk {
@@ -245,17 +252,28 @@ enum MergeCommand {
     /// Before merging the train into a member branch: list the commands that re-apply the member's own work the train reverted
     /// (`git revert <sha>`, git's "revert a faulty merge"; run them after `git merge <train>`), and warn about reverts of other
     /// branches' merges the member holds. Run it before the merge of the train: it changes nothing. Run it again after the merge and it
-    /// also runs the fast static rows on the sync tip (`check --pre-push --priority train --only fmt,conformance,gates-register,clippy,clippy-windows
+    /// also runs the fast static rows on the sync tip (`check --pre-push --priority train --only <the sync rows of gate_rows.rs>
     /// --base <train>`, in the train lane of the queue); a failing row is exit 5 (6 not measured) with the rows and the next step, unless `--no-static` says why not. Once
     /// they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml
     /// --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not.
     SyncMember(SyncMemberArgs),
+    /// Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each
+    /// branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test
+    /// merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt,
+    /// conformance, gates-register, clippy, goldens, overlap-tests; in the normal lane of the queue). One line per branch: `ok`,
+    /// `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes
+    /// no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured.
+    ReadyCheck(ReadyCheckArgs),
     /// Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject
     /// `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`,
     /// the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with
     /// the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit.
     /// Take a train merge by this command, never by hand (user decision 100, 2026-11-27).
     Member(MemberArgs),
+    /// Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged
+    /// two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0;
+    /// the `merged-revert-intake` row of `check --pre-push` runs it over the pushed ranges.
+    IntakeReverts(IntakeRevertsArgs),
     /// Git's merge driver of docs/lessons.md (`merge=lessons`, set by `./dev hooks install`): `./dev merge lessons-driver %O %A %B`.
     /// Git's union merge of two appended sections, then the blank line it drops before a `## ` heading put back. The result is
     /// written to the second file (ours).
@@ -267,6 +285,45 @@ enum MergeCommand {
         /// Their version (%B).
         theirs: PathBuf,
     },
+    /// Git's strict merge driver of CHANGELOG.md (`merge=append`, set by `./dev hooks install`): `./dev merge append-driver %O %A %B %P`.
+    /// Keeps ours then theirs where both sides only added lines at one place; every other overlap stays a conflict. The result is
+    /// written to the second file (ours); exit 1 when a conflict is left. A path with no rule in `append_driver::RULES` is refused.
+    AppendDriver {
+        /// The merge base (%O).
+        base: PathBuf,
+        /// Our version (%A); receives the result.
+        ours: PathBuf,
+        /// Their version (%B).
+        theirs: PathBuf,
+        /// The repository path of the file (%P).
+        path: String,
+    },
+}
+
+#[derive(Args)]
+struct ReadyCheckArgs {
+    /// The queued branches (a local branch, else the remote's copy, as `merge member` finds it).
+    branches: Vec<String>,
+    /// A file with one branch per line (the first word of each; blank lines and `#` lines skipped): `members.txt` of an integration
+    /// folder works as it is.
+    #[arg(long, value_name = "FILE")]
+    list: Option<PathBuf>,
+    /// What the branches are merged into.
+    #[arg(long, default_value = "origin/main")]
+    base: String,
+    /// The repository (default: the folder containing .git, found from the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct IntakeRevertsArgs {
+    /// A range `<base>..<tip>` whose merges are read (repeatable).
+    #[arg(long, required = true, value_name = "BASE..TIP")]
+    range: Vec<String>,
+    /// The worktree (default: the folder containing .git, found from the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -302,6 +359,10 @@ struct SyncMemberArgs {
     /// printed. After the static rows pass the trial is dispatched from the sync tip, pushed as `sync/<member>/<short sha>` (integrator role only); `merge check --gates` reads it.
     #[arg(long, value_name = "REASON")]
     no_trial: Option<String>,
+    /// Do not require the member's rule 54 record (decision 281: a member whose plan reaches a release app through a shared crate or an
+    /// inactive app's build inputs needs a green or accepted `./dev ci rule54 --member <branch>` record for its head); the reason is printed.
+    #[arg(long, value_name = "REASON")]
+    no_rule54: Option<String>,
     /// The longest the trial's dispatch waits for a busy runner (default 30m).
     #[arg(long, value_name = "DURATION", default_value = merge_check::trial_dispatch::DEFAULT_MAX)]
     trial_max: String,
@@ -381,6 +442,10 @@ struct MergeCheckArgs {
     /// (like `--old-base-anyway`). A red trial otherwise blocks the member, a running one is not a pass.
     #[arg(long, value_name = "REASON")]
     no_trial: Option<String>,
+    /// Do not require the member's rule 54 record (decision 281: a member whose plan reaches a release app through a shared crate or an
+    /// inactive app's build inputs needs a green or accepted `./dev ci rule54 --member <branch>` record for its head); the reason is printed.
+    #[arg(long, value_name = "REASON")]
+    no_rule54: Option<String>,
     /// With `--gates`: measure the member gate from this ref (`origin/main`) instead of the merge's first parent, so it plans the whole
     /// train's rows and leaves a pass for each: the push hook and the train-audits guard then reuse them on the same tree.
     #[arg(long, value_name = "REF")]
@@ -448,6 +513,9 @@ enum CiCommand {
     /// reserved_ram_mb, rustc_mb, cores, test_threads; `-` where the class sets none). What conformance/ci/build-jobs.sh reads; one
     /// `::error::` line and exit 1 when the file cannot be read.
     Fleet(ci_fleet::FleetArgs),
+    /// The extra `cargo deny check` options of this run's kind (user decision 227, 2026-12-03): `--warn yanked` on a branch, trial, train or push
+    /// to main, nothing on the nightly, a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0.
+    DenyFlags(deny_policy::DenyFlagsArgs),
     /// PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page (the port of conformance/ci/build-env.mjs): appended to
     /// $GITHUB_ENV and printed. Never fails.
     BuildEnv(ci_build_env::BuildEnvArgs),
@@ -516,6 +584,10 @@ enum CiCommand {
     /// Whether a push to main ends early because a full green run of the workflow, with no FLAKY test, already tested this exact
     /// commit (`reuse=true|false` and `run=<id>` to GITHUB_OUTPUT; ER-49). Fails open: anything unreadable lets the run proceed.
     Reuse(ci_runs::ReuseArgs),
+    /// Rule 54 in one command (user decision 271): the apps the train reaches (the planner), a throwaway ref of the train tip with those
+    /// apps active, each `<app>-release.yml` dispatched on it one at a time (gates on, Pitcrew last), the run ids held, one rerun of an
+    /// infra fault, and one line per app: green, red, accepted (docs/ci-rule54.toml) or not measured. `--dry-run` prints the plan only.
+    Rule54(ci_runs::rule54::Rule54Args),
     /// Dispatch a workflow once no other run is on its single-machine runner (macOS, Windows): waits like `wait --ci-run`, at
     /// most --max, then ends with an `::error::` naming the busy run. Linux-only workflows dispatch at once, and so does a train
     /// (`train/*`) whose workflow waits in its own first job (the runner-wait action), so scheduled runs see it queued.
@@ -635,6 +707,12 @@ struct LocksArgs {
     /// The repository root (default: the folder containing .git, found from the current folder).
     #[arg(long)]
     root: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum DebriefCommand {
+    /// Make this worktree ready for Debrief's host tests; idempotent (see `debrief_test_setup`).
+    TestSetup(debrief_test_setup::TestSetupArgs),
 }
 
 #[derive(Subcommand)]
@@ -791,6 +869,12 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         return ci_build_jobs::run(a, out, err);
     }
     if let Command::Ci {
+        command: CiCommand::DenyFlags(_),
+    } = &cli.command
+    {
+        return deny_policy::run(out, err);
+    }
+    if let Command::Ci {
         command: CiCommand::Fleet(a),
     } = &cli.command
     {
@@ -850,6 +934,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                     write_reverted: a.write_reverted,
                     old_base_anyway: a.old_base_anyway,
                     no_trial: a.no_trial,
+                    no_rule54: a.no_rule54,
                     gates_base: a.gates_base,
                 },
                 out,
@@ -892,6 +977,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::BuildJobs(_),
         } => Err(CliError::failure("`ci build-jobs` was dispatched through the report path.")),
+        Command::Ci {
+            command: CiCommand::DenyFlags(_),
+        } => Err(CliError::failure("`ci deny-flags` was dispatched through the report path.")),
         Command::Ci {
             command: CiCommand::Fleet(_),
         } => Err(CliError::failure("`ci fleet` was dispatched through the report path.")),
@@ -990,6 +1078,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             command: CiCommand::Dispatch(a),
         } => ci_runs::dispatch(&a),
         Command::Ci {
+            command: CiCommand::Rule54(a),
+        } => ci_runs::rule54::command(&a),
+        Command::Ci {
             command: CiCommand::RunnerWait(a),
         } => ci_runs::runner_wait(&a),
         Command::Ci {
@@ -1086,6 +1177,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         } => test_features::command(root, app),
         Command::Worktree { command } => worktree::command(command),
         Command::Deps { command } => deps_cache::command(command),
+        Command::Debrief {
+            command: DebriefCommand::TestSetup(a),
+        } => debrief_test_setup::command(&a),
         Command::Sccache {
             command: SccacheCommand::Env,
         } => {
@@ -1116,6 +1210,7 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             write_reverted: a.write_reverted,
             old_base_anyway: a.old_base_anyway,
             no_trial: a.no_trial,
+            no_rule54: a.no_rule54,
             gates_base: a.gates_base,
         }),
         Command::Merge {
@@ -1127,8 +1222,19 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             &merge_check::sync_member::Options {
                 no_static: a.no_static.as_deref(),
                 no_trial: a.no_trial.as_deref(),
+                no_rule54: a.no_rule54.as_deref(),
                 trial_max: &a.trial_max,
                 relands: &a.reland,
+            },
+        ),
+        Command::Merge {
+            command: MergeCommand::ReadyCheck(a),
+        } => merge_check::ready_check::command(
+            a.root.as_deref(),
+            &merge_check::ready_check::Options {
+                branches: &a.branches,
+                list: a.list.as_deref(),
+                base: &a.base,
             },
         ),
         Command::Merge {
@@ -1142,8 +1248,14 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             },
         ),
         Command::Merge {
+            command: MergeCommand::IntakeReverts(a),
+        } => merge_check::merged_intake::command(a.root.as_deref(), &a.range),
+        Command::Merge {
             command: MergeCommand::LessonsDriver { base, ours, theirs },
         } => lessons_driver::command(&base, &ours, &theirs),
+        Command::Merge {
+            command: MergeCommand::AppendDriver { base, ours, theirs, path },
+        } => append_driver::command(&base, &ours, &theirs, &path),
         Command::Gen {
             command: GenCommand::Check(a),
         } => generators::command(&generators::CheckArgs {

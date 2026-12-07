@@ -55,30 +55,46 @@ pub fn load(root: &Path) -> Result<Registry, CliError> {
             path.display()
         ))
     })?;
-    Registry::parse(&text).map_err(|errs| {
+    let reg = Registry::parse(&text).map_err(|errs| {
         CliError::failure(format!(
             "::error::{PATH} is invalid:\n  {}\nNext step: fix the entries named above; the schema is documented at the top of the file.",
             errs.join("\n  ")
         ))
-    })
+    })?;
+    // `needs` names prerequisites of docs/prerequisites.toml: an id it does not declare would print a next step that does nothing.
+    let known = match crate::prerequisites::registry::load(root) {
+        Ok(Some(r)) => r.ids(),
+        Ok(None) => std::collections::BTreeSet::new(),
+        Err(e) => return Err(CliError::failure(format!("::error::{e}\nNext step: fix the register."))),
+    };
+    let unknown = reg.unknown_needs(&known);
+    if unknown.is_empty() {
+        Ok(reg)
+    } else {
+        Err(CliError::failure(format!(
+            "::error::{PATH}: `needs` names a prerequisite that {} does not declare:\n  {}\nNext step: fix the id, or add the entry.",
+            crate::prerequisites::registry::PATH,
+            unknown.join("\n  ")
+        )))
+    }
 }
 
-/// The ids of the golden entries `changed` makes due, as the pre-push `goldens` row asks (ER-21), over the tree at `root` with the graph
-/// the planner already built: what the hand paths mark and, for an entry that names `reads`, what the model reaches. The model is built
-/// only when a golden with `reads` is not already marked by a path; when it cannot be built every such golden is due (a check that
-/// could not look is never a pass, ER-33).
-pub fn golden_due_in(
+/// The ids of the generators `changed` makes due, as the pre-push `goldens` row asks (ER-21, decision 228: goldens, lockfiles, notices
+/// and the rest, only those the change touches), over the tree at `root` with the graph the planner already built: what the hand paths
+/// mark and, for an entry that names `reads`, what the model reaches. The model is built only when an entry with `reads` is not already
+/// marked by a path; when it cannot be built every such entry is due (a check that could not look is never a pass, ER-33).
+pub fn row_due_in(
     root: &Path,
     history: &dyn paddock_repo_graph::History,
     graph: &crate::plan::RepoGraph,
     changed: &[String],
 ) -> Result<Vec<String>, String> {
     let reg = load(root).map_err(|e| format!("{e:?}"))?;
-    let by_hand = reg.golden_due(changed, &BTreeSet::new());
+    let by_hand = reg.row_due(changed, &BTreeSet::new());
     let open: Vec<&registry::Generator> = reg
         .generators
         .iter()
-        .filter(|g| g.golden && !g.reads.is_empty() && !by_hand.contains(&g.id))
+        .filter(|g| g.manual.is_none() && !g.reads.is_empty() && !by_hand.contains(&g.id))
         .collect();
     if open.is_empty() {
         return Ok(by_hand);
@@ -90,12 +106,12 @@ pub fn golden_due_in(
         }
         Err(why) => {
             eprintln!(
-                "::warning::goldens: the repository model could not be built ({why}), so every golden with `reads` is due. Next step: fix the cause above; `./dev plan --compare` shows the model."
+                "::warning::generators: the repository model could not be built ({why}), so every generator with `reads` is due. Next step: fix the cause above; `./dev plan --compare` shows the model."
             );
             open.iter().map(|g| g.id.clone()).collect()
         }
     };
-    Ok(reg.golden_due(changed, &reached))
+    Ok(reg.row_due(changed, &reached))
 }
 
 /// The exit of a set of results, folded by the shared [`Verdict`] (broken 7, stale 5, not measured 6, current 0). No result at
@@ -133,14 +149,15 @@ pub fn lines_of(results: &[Checked]) -> Vec<String> {
                 r.regenerate,
                 r.id
             )),
-            other => out.push(match &r.setup {
-                Some(setup) => format!(
-                    "::error::gen {}: NOT MEASURED: {}. Next step: run `{setup}` (from the repository root), then `./dev gen check --only {}`; an unmeasured generator is not a current one.",
+            other => out.push(match r.needs.is_empty() {
+                false => format!(
+                    "::error::gen {}: NOT MEASURED: {}. Next step: run `./dev worktree ready --needs {}`, then `./dev gen check --only {}`; an unmeasured generator is not a current one.",
                     r.id,
                     tail_of(other),
+                    r.needs.join(","),
                     r.id
                 ),
-                None => format!(
+                true => format!(
                     "::error::gen {}: NOT MEASURED: {}. Next step: make the check runnable ([{}]); an unmeasured generator is not a current one.",
                     r.id,
                     tail_of(other),
@@ -169,7 +186,7 @@ pub fn json_of(results: &[Checked]) -> serde_json::Value {
             };
             json!({"id": r.id, "verdict": verdict, "detail": detail, "check": r.line, "regenerate": r.regenerate,
                    "cost": r.cost.name(), "seconds": r.took.as_secs_f64(), "outcome": r.outcome.json(),
-                   "build_seconds": r.built.map(|b| b.as_secs_f64()), "setup": r.setup})
+                   "build_seconds": r.built.map(|b| b.as_secs_f64()), "needs": r.needs})
         })
         .collect()
 }

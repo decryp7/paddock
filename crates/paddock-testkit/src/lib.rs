@@ -37,6 +37,8 @@
 //!
 //! - The wait for a program the test started (`wait_ready_or_exit`, ADR 0071) is in `paddock-testkit-start`: it drives
 //!   `paddock-proc`'s start judge, and `paddock-proc`'s own tests use this kit, so the kit cannot depend on it.
+//! - [`not_measured!`]: a test that could not look (no browser, no service) records it for its gate and returns; the gate reports the run
+//!   `not measured`, never passed (ER-33; nextest has no such state, a bare early return passes).
 //! - [`boot_volume`]: [`boot_volume::boot_volume_temp`], the folder for programs a test starts as their own responsible
 //!   process (disclaimed or by launchd): never on an external volume, where macOS prompts (TCC, Removable Volumes).
 //! - [`exe`]: `write_program`, `spawn`, `output` and `status`, the way a test writes a program and starts one (the Linux `ETXTBSY`
@@ -44,6 +46,8 @@
 //!   not).
 //! - [`lock`]: `await_free` and `await_held`, the one way a test reads a lock's state (a just-released lock can read held for a moment; conformance
 //!   C181 flags a direct read).
+//! - [`file_time`]: `set_folder_time`, a folder's or file's modification time set the same way on every OS (a plain `File::open` cannot
+//!   on Windows).
 //! - [`cargo_layout`]: `profile_dir()`, `sibling_bin` and `example_bin`, the programs cargo built for this test, found in both
 //!   build-folder layouts (before cargo 1.100 and after) and refusing any other shape.
 //!
@@ -59,12 +63,14 @@ pub mod cases;
 pub mod ci_server;
 pub mod env;
 pub mod exe;
+pub mod file_time;
 pub mod git_fixture;
 pub mod golden;
 pub mod hostile;
 pub mod limits;
 pub mod lock;
 pub mod net;
+pub mod not_measured;
 pub mod path;
 pub mod private_temp;
 pub mod process;

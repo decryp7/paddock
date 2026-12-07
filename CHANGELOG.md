@@ -4,6 +4,60 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Rule 54 for a member branch (user decision 281, 2026-12-06)
+- `./dev ci rule54 --member <branch>` (an alias of `--train`: any pushed branch) names its throwaway `throwaway/rule54-member-<branch>-<short sha>` and keys
+  its record by the branch's head sha. `./dev merge check --gates` and `./dev merge sync-member` refuse a member whose plan (`dev plan origin/main <own tip>`:
+  the `crates` flag and the `apps` it names, never a crate-name list) reaches an app with a release workflow through a shared crate, or an inactive app, unless
+  a green or accepted rule 54 record exists for its head; a head whose only differences are merges of main (or of the train it joins) counts, the rule the
+  trials use. The refusal prints the exact command; `--no-rule54 "<reason>"` skips it and logs the reason, like `--no-trial`. The train's own rule 54 is unchanged.
+  Cause: the paddock-proc start-time fix broke the release gate of an inactive app (Pitwall run 9765, Pitcrew run 9811) that its trial never ran, and was pulled from
+  trains az and ba.
+
+### `./dev ci rule54`: rule 54 in one command (user decision 271, 2026-12-05)
+- `./dev ci rule54 --train <ref> [--apps a,b | --all] [--no-gates] [--max <dur>] [--dry-run] [--json]` replaces the hand steps of rule 54
+  (a throwaway branch of the train tip with every app active, `<app>-release.yml` dispatched with gates on and the bundle built, Pitcrew
+  last, the runs waited on and read). The apps come from the planner (`./dev plan origin/main <train tip>`) unless `--apps` names them;
+  the throwaway `throwaway/rule54-<train>-<short sha>` is made and pushed in the tool's own clone (hooks off, as a trial ref is) with the
+  reached apps active and `by = "user"` untouched; each release workflow is dispatched through the shared held dispatch (runner-busy
+  guard, dispatch token, run id held), one at a time, in the order of `docs/ci-rule54.toml` (`last`); a run whose failed jobs all show the
+  artifact upload timing out (CreateArtifact, an upload step) is rerun once with `rerun-failed-jobs`, never more.
+- One line per app: `green`, `red: <job>: <first error>`, `accepted: <reason>` (a red listed in `docs/ci-rule54.toml` with its user decision
+  and review date; starts with decision 226, Pitcrew's Windows act-gate), `not measured: <why>` or `skipped:` (no `<app>-release.yml`).
+  A green run with no passed bundle job is not green. Exit 5 on a red, 6 on a not-measured. The throwaway ref is listed, never deleted.
+- The release workflow of an app is read from its contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief: `debrief.yml`, dispatched with
+  `bundles=true`) else `<app>-release.yml`; the inputs it takes (`gates`, `bundles`) come from the job model. A red is accepted only by test: the
+  register entry (decision 226) names the binary (`endings`) and test prefix (`the_act_gate_sees_`), and the job must have exactly that one failing test.
+- No dispatch starts from 04:30 to 06:30 local (`QUIET_WINDOW`). The result is recorded per train tip in the state folder; `./dev ci landing-held`
+  refuses while rule 54 is red and holds (exit 6) while it is missing, unfinished or not covering a reached app, for a train that reaches an app with a release workflow.
+- A tool, not a check: no report-only phase. The register's growth is read by hand in review until a check reads it (ER-46).
+
+### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
+- `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side
+  is empty (both sides only added lines, kept ours then theirs, with a blank line before an entry heading). The same entry edited, a changed
+  heading or a delete beside an append stays a conflict. The per-file rules are one table (`append_driver::RULES`); `./dev hooks install` sets
+  `merge.append.driver` next to `merge.lessons.driver` and the trial's `merge-tree` names it too. `docs/lessons.md` and `docs/benchmarks.md`
+  keep the union driver.
+
+### throttle: a ticket, marker or drain marker names its writer by OS start (rule 53, rule 105 (3); ER-21, ER-51)
+- A queue ticket, a high marker and a drain marker store the writer's OS start time (microseconds, from the process table) in line 2
+  (was a formatted UTC text); `mark` stores the start of the pid it announces. `paddock_throttle::procs::is_gone(procs, pid, recorded)`
+  replaces `pid_alive(procs, pid, record_epoch)`: a record is removed when its pid is gone or the pid now has another OS start
+  (`paddock_proc::StartTime::is_near`), never by comparing a start with the record's wall-clock epoch. A clock step used to remove a
+  live waiter's priority, queue place or drain; a pid handed on to another process still loses its record. A live pid whose start is
+  unreadable, and a record with no start or in the older text form, keep while the pid lives. `evidence` takes the recorded start;
+  `START_SLACK_SECS` is gone; `record::RecordedStart` is new.
+
+### CI: `service-smoke.yml` and the Tart VM harness deleted (user decision 207, 2026-12-02)
+- The disabled workflow and the scripts only it ran are gone: `tools/macos-vm-smoke.sh`, `scripts/demo/check-agent-version.sh`, `scripts/shell-demo/` (the service and desktop smokes and the
+  Linux arm64 build) and their tests; their entries leave `conformance/c186-allow.json`, `tooling-files.json` and `baselines/C115.json`.
+
+### `paddock-jobs`: `SingleFlight`, the single-flight guard of a background loop (user decision 240, 2026-12-03; Dyno ADR 0034, decision 3)
+- New `paddock_jobs::SingleFlight<P, S>` and `Answer`: one lock holds the start of a loop, a request that meets a running loop (kept, newest
+  payload `P` wins) and the decision to end or to run once more, so a request cannot arrive between the loop's last look and its end.
+  `ask` starts or remembers; `ask_with(request, rule)` takes a pure rule over the state `S` and `running` (a rule that refuses comes before the
+  one that remembers, in one hold: ADR NEW-guard-order); `end` / `end_with` decide the end; `abandon` frees the guard when the loop's thread did
+  not start. Tests: every order of requests and pass boundaries, with the two-step end as a positive control.
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;

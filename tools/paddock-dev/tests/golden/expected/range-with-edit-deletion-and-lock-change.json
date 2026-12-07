@@ -30,6 +30,7 @@
   "apps/x/app/src-tauri": [
    "x"
   ],
+  "apps/z/app/src-tauri": [],
   "crates": [
    "fx-a",
    "fx-b"
@@ -84,5 +85,16 @@
    "fx-a",
    "fx-b"
   ]
- }
+ },
+ "textAudits": [
+  {
+   "app": "x",
+   "workspace": "apps/x/app/src-tauri",
+   "package": "x-core",
+   "test": "tests::reads_a",
+   "files": [
+    "crates/a/src/lib.rs"
+   ]
+  }
+ ]
 }

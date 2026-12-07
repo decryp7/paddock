@@ -1,0 +1,179 @@
+//! A project the plan reaches in full names its Cargo workspaces in `packages` (ER-33, ER-21 third instance): a root file that
+//! reaches a project and no crate (`dev`, a register under `docs/`) once planned `packages: {}`, which `plan::reached_workspaces`
+//! read as "no workspace", so `./dev check --pre-push` skipped fmt, Clippy, lockfiles and tests and said "Safe to push".
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use paddock_dev::plan::{Members, Request, planned_on_graph, reached_workspaces, read_graph};
+use paddock_repo_graph::GitHistory;
+use std::time::Duration;
+
+/// The fixture with one more declared input: `/dev` reaches `reaches` (no crate of its own), and `dev` is dirty (files mode).
+fn plan_of_a_dev_change(reaches: &str) -> (serde_json::Value, Vec<String>) {
+    let (_keep, root) = crate::golden::fixture_repo();
+    let inputs = root.join("docs/repo-graph.toml");
+    let mut text = std::fs::read_to_string(&inputs).unwrap();
+    text.push_str(&format!(
+        "\n[[input]]\nname = \"root-launcher\"\nfiles = [\"/dev\"]\nreaches = [{reaches}]\n"
+    ));
+    std::fs::write(&inputs, text).unwrap();
+    std::fs::write(root.join("dev"), "#!/bin/sh\n").unwrap();
+    crate::golden::git(&root, &["add", "-A"]);
+    crate::golden::git(&root, &["commit", "-q", "-m", "declare dev"]);
+    std::fs::write(root.join("dev"), "#!/bin/sh\n# changed\n").unwrap();
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let graph = read_graph(&root, &history).unwrap();
+    let req = Request {
+        files: vec!["dev".into()],
+        all: false,
+        explain: true,
+        root: None,
+        base: None,
+        head: "HEAD".into(),
+    };
+    let plan = planned_on_graph(&root, &history, &req, &graph).unwrap();
+    let mut workspaces: Vec<String> = graph.cargo.iter().map(|(_, n)| n.workspace.clone()).collect();
+    workspaces.sort();
+    workspaces.dedup();
+    (plan, workspaces)
+}
+
+/// The failing shape: the plan reaches `crates` in full through a root file, names no package, and the reader said "nothing".
+#[test]
+fn graph_a_root_file_that_reaches_the_crates_project_reaches_its_workspace_in_full() {
+    let (plan, _) = plan_of_a_dev_change("\"project:crates\"");
+    assert_eq!(plan["crates"], true, "precondition: the plan reaches the crates project: {plan}");
+    let reach = reached_workspaces(&plan);
+    assert_eq!(reach.members("crates"), Some(Members::All), "plan: {plan}");
+}
+
+/// Every app's workspace too, when an input reaches the apps.
+#[test]
+fn graph_a_root_file_that_reaches_the_apps_reaches_each_app_workspace_in_full() {
+    let (plan, workspaces) = plan_of_a_dev_change("\"apps\"");
+    let apps = plan["apps"].as_array().unwrap();
+    assert!(!apps.is_empty(), "precondition: the plan reaches apps: {plan}");
+    let reach = reached_workspaces(&plan);
+    let app_ws: Vec<&String> = workspaces.iter().filter(|w| w.starts_with("apps/")).collect();
+    assert!(!app_ws.is_empty(), "precondition: the fixture has app workspaces");
+    for ws in app_ws {
+        assert_eq!(reach.members(ws), Some(Members::All), "{ws}: {plan}");
+    }
+}
+
+/// Positive control: a change that reaches no project reaches no workspace (the reader still answers "nothing" there).
+#[test]
+fn graph_a_root_file_that_reaches_nothing_reaches_no_workspace() {
+    let (plan, workspaces) = plan_of_a_dev_change("");
+    let reach = reached_workspaces(&plan);
+    for ws in workspaces {
+        assert_eq!(reach.members(&ws), None, "{ws}: {plan}");
+    }
+}
+
+/// The files outside `tools/paddock-dev` that a test reads from the real repository through `repo_root().join("<literal>")`, derived from
+/// the test sources (a hand list would drift, ER-42).
+fn files_the_tests_read() -> Vec<String> {
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let re = regex::Regex::new(r#"repo_root\(\)\s*\.join\("([^"]+)"\)"#).unwrap();
+    let mut out = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for c in re.captures_iter(&text) {
+            let rel = c[1].to_string();
+            if root.join(&rel).is_file() && !rel.starts_with("tools/paddock-dev/") {
+                out.insert(rel);
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// A change to `dev` (the launcher `wrapper.rs` copies) or to any other repository file a paddock-dev test reads reaches paddock-dev: the
+/// planner answers `paddockDev` for it. Positive control: the derived list is not empty and holds `dev`.
+#[test]
+fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
+    let files = files_the_tests_read();
+    assert!(
+        files.iter().any(|f| f == "dev"),
+        "positive control: the derivation sees the `dev` the wrapper tests copy: {files:?}"
+    );
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let graph = read_graph(&root, &history).unwrap();
+    let mut missed = Vec::new();
+    for f in files.iter().filter(|f| !f.starts_with(".gitea/")) {
+        let req = Request {
+            files: vec![f.clone()],
+            all: false,
+            explain: true,
+            root: None,
+            base: None,
+            head: "HEAD".into(),
+        };
+        let plan = planned_on_graph(&root, &history, &req, &graph).unwrap();
+        if plan["paddockDev"] != true || reached_workspaces(&plan).members("tools/paddock-dev").is_none() {
+            missed.push(f.clone());
+        }
+    }
+    assert!(missed.is_empty(), "a change to these files plans no paddock-dev tests: {missed:?}");
+}
+
+/// Decision 270 (2026-12-05, option B; ER-33, ER-52): every file a declared text audit reads reaches that audit in the plan (`textAudits`),
+/// so an inactive app's test that reads it is named NOT MEASURED in CI and run by the gates. The audits come from the contracts through
+/// the accessor, the files from their `reads` (a glob is planned through a file it matches). Positive control: the list is not empty and
+/// holds Pitwall's elevated-registration test, the trigger of the decision (trial 9746 green, rule-54 run 9765 red).
+#[test]
+fn graph_every_file_a_text_audit_reads_plans_that_audit() {
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let graph = read_graph(&root, &history).unwrap();
+    let audits = paddock_dev::text_audits::of_contracts(graph.configs.iter()).unwrap();
+    assert!(
+        audits
+            .iter()
+            .any(|a| a.app == "pitwall" && a.function() == "the_elevated_registration_touches_no_folder_the_user_controls"),
+        "positive control: the declarations hold the trigger of decision 270: {audits:?}"
+    );
+    let mut missed = Vec::new();
+    for a in &audits {
+        // A committed workflow cannot be planned in files mode (the model reads it from a commit range): the existing derivation of
+        // the paddock-dev reads skips `.gitea/` the same way.
+        for read in a.reads.iter().filter(|r| !r.starts_with(".gitea/")) {
+            // A glob is planned through a file of the tree it matches (none matching is a stale declaration).
+            let re = paddock_dev::gates::tree::glob_regex(read);
+            let Some(file) = (if read.contains('*') {
+                graph_files(&root).into_iter().find(|f| re.is_match(f))
+            } else {
+                Some(read.clone())
+            }) else {
+                missed.push(format!("{}: `{read}` matches no file", a.test));
+                continue;
+            };
+            let req = Request {
+                files: vec![file.clone()],
+                all: false,
+                explain: true,
+                root: None,
+                base: None,
+                head: "HEAD".into(),
+            };
+            let plan = planned_on_graph(&root, &history, &req, &graph).unwrap();
+            let named = paddock_dev::text_audits::from_plan(&plan)
+                .iter()
+                .any(|h| h.app == a.app && h.test == a.test && h.files.contains(&file));
+            if !named {
+                missed.push(format!("{}: a change to {file} does not plan it", a.test));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// Every tracked file of the repository, for the globs of a declaration.
+fn graph_files(root: &std::path::Path) -> Vec<String> {
+    let out = paddock_proc::command("git").args(["ls-files"]).current_dir(root).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().lines().map(str::to_string).collect()
+}

@@ -274,7 +274,10 @@ pub fn planned_on_graph(root: &Path, history: &dyn History, req: &Request, graph
         req.files.clone()
     };
     let (world, reached) = crate::repo_model::world_reach(root, history, req, graph, &changed).map_err(unreadable)?;
-    Ok(crate::plan_graph::plan(&reached, &world, graph, root, &planner.lint_phases))
+    let mut plan = crate::plan_graph::plan(&reached, &world, graph, root, &planner.lint_phases);
+    // The text audits (crate::text_audits): app tests that read outside files as text.
+    crate::text_audits::annotate(&mut plan, graph, &changed).map_err(unreadable)?;
+    Ok(plan)
 }
 
 /// The graph planner's plan for each file of `files` changed alone, on a graph already read: the world is built once and the reach is
@@ -357,6 +360,30 @@ impl ReachedWorkspaces {
     pub fn narrowed_names(&self, workspace: &str) -> Option<BTreeSet<String>> {
         self.members(workspace).and_then(|m| m.names().cloned())
     }
+}
+
+/// The projects `plan` reaches in full (their flag is set and no narrowed record is in `graph`) that hold a Cargo workspace while the
+/// plan names no workspace at all: a plan that says so is broken (the planner names each such project's workspaces, an empty list for
+/// "in full"), and a gate that read it as "no workspace" would skip every check (ER-33). Empty for a sound plan.
+pub fn whole_reach_without_workspace(plan: &Value) -> Vec<String> {
+    if reached_workspaces(plan).names().next().is_some() {
+        return Vec::new();
+    }
+    let whole = |id: &str| plan["graph"].get(id).is_none();
+    let mut out: Vec<String> = ["crates", "paddockDev"]
+        .iter()
+        .filter(|k| plan[**k].as_bool().unwrap_or(false))
+        .map(|k| if *k == "crates" { "crates" } else { "paddock-dev" })
+        .filter(|id| whole(id))
+        .map(str::to_string)
+        .collect();
+    out.extend(
+        string_set(&plan["apps"])
+            .into_iter()
+            .map(|a| format!("app:{a}"))
+            .filter(|id| whole(id)),
+    );
+    out
 }
 
 fn string_set(v: &Value) -> BTreeSet<String> {

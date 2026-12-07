@@ -25,23 +25,27 @@ Machine setup shared by every Paddock app (tools, build cache, worktrees, test r
 - **libduckdb 2.0.0** (the store, ADR 0014), the official prebuilt library, never compiled (the `bundled` feature
   needs several GB of RAM). The pins (version, assets, SHA-256) live in
   `crates/debrief-store-duck/scripts/fetch-libduckdb.sh`. Every cargo build of the workspace needs
-  `DUCKDB_LIB_DIR`/`DUCKDB_INCLUDE_DIR`. Once per checkout (and again after `cargo clean` or a version bump), on any
-  OS:
+  `DUCKDB_LIB_DIR`/`DUCKDB_INCLUDE_DIR`. In a Paddock worktree, once (and again after a version bump):
 
   ```sh
-  cargo xtask libduckdb
+  ./dev worktree ready --needs libduckdb
   ```
 
-  It fetches the pinned archive for the host, checks its SHA-256, unpacks it into
-  `<target>/libduckdb/<version>/<asset>/` (`<target>` is `CARGO_TARGET_DIR` or `target/`) and writes both variables
-  into `.cargo/libduckdb.toml`, which the committed `.cargo/config.toml` includes. That file is machine-local and
-  git-ignored (it names the host's asset, and an absolute path when the target folder is outside the checkout); the
-  committed config holds only the optional `include`. Plain `cargo build` / `cargo test` / `cargo run` then work
-  in any shell, and a `DUCKDB_LIB_DIR` set in the environment still wins (CI). Run time needs no `PATH` /
+  It runs `./dev debrief test-setup --lib-only` (the `libduckdb` entry of `docs/prerequisites.toml`): the pinned archive for the host
+  is fetched by that same script (its SHA-256 per platform is checked before unpacking) into the worktree's build folder
+  (`<build folder>/libduckdb/<version>/<asset>/`), and `DUCKDB_LIB_DIR` and `DUCKDB_INCLUDE_DIR` go into `.cargo/dev-test.toml`, which the
+  committed `.cargo/config.toml` includes. That file is machine-local and git-ignored (it names the host's asset and an absolute path
+  into the build folder), and `./dev debrief test-setup` is its one writer. Plain `cargo build` / `cargo test` / `cargo run` then work in
+  any shell, and a `DUCKDB_LIB_DIR` set in the environment still wins (CI). Run time needs no `PATH` /
   `LD_LIBRARY_PATH` either: debrief-store-duck's build script stages the runtime library (`duckdb.dll`,
   `libduckdb.so`, `libduckdb.dylib`) into its `OUT_DIR` and names it as a search path, which Cargo puts on the
   library path of every test and binary it runs (it does so only for folders inside `target/<profile>/`, so the cache
-  folder itself would not do). Delete `.cargo/libduckdb.toml` to stop using it.
+  folder itself would not do). Delete `.cargo/dev-test.toml` to stop using it. `cargo xtask libduckdb` is gone (user decision 263,
+  2026-12-04: one mechanism); outside a worktree run the pin script by hand, as CI does (below).
+
+  `./dev debrief test-setup` (the `debrief-test-setup` entry) does this and the rest the host tests need: the store worker and the plugins
+  built into the worktree's build folder, and `DEBRIEF_PLUGINS` in the same file (user decision 245; docs/dev-setup.md, "Tests").
+  It is the way to make `cargo nextest run --workspace` pass in a worktree.
 
   Per shell instead (CI does this):
 
@@ -80,7 +84,7 @@ cargo nextest run -p debrief-core        # engine tests, including end-to-end ru
 Regenerate the samples with `cargo xtask gen-samples` (do not edit them by hand). It runs
 `samples/generate.py` (with `python3`, `python` or `py -3`, whichever works) and then the Rust generators
 of the profiler captures and the crash dump (`DEBRIEF_REGENERATE_SAMPLES=1` tests in `debrief-plugin-profiling`
-and `debrief-plugin-windows`); `cargo xtask libduckdb` sets up the database library (above); `cargo xtask help` lists
+and `debrief-plugin-windows`); the database library is a worktree prerequisite (above); `cargo xtask help` lists
 the tasks.
 [`samples/README.md`](../samples/README.md) lists every sample, its format and the views it shows.
 

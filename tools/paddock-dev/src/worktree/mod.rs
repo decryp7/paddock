@@ -2,7 +2,9 @@
 //! worktree is always locked with an owner note and bound to its agent, and no cleanup removes a locked one.
 //!
 //! - [`ops`]: `add`, `claim`, `reassign`, `release`, `drop`, each under the owner map's lock;
-//! - [`inventory`]: `list` and `clean` (only unlocked, merged, clean, unused worktrees; `git worktree remove` without force);
+//! - [`inventory`]: `list` and `clean` (only unlocked, merged, clean, unused worktrees; `git worktree remove` without force; the one
+//!   exception is the landing step's own `clean --landed`, which also drops the locked worktrees of a landed train, user decision 235);
+//! - [`build_dir`]: `build-dir`, the recorded build folder of the worktree you are in;
 //! - [`owners`]: the owner map `<git-common-dir>/paddock/owners.json`, which the guard hook (RT-7) reuses;
 //! - [`note`], [`git`], [`procs`]: the lock note and UTC time, git and the repository, and the folders processes are in.
 //!
@@ -12,6 +14,7 @@
 /// The remote branch `main` may only trail: what "merged" means by default.
 pub const REMOTE_MAIN: &str = "origin/main";
 
+pub mod build_dir;
 pub mod git;
 pub mod inventory;
 pub mod note;
@@ -42,9 +45,17 @@ pub enum WorktreeCommand {
     Drop(PathArgs),
     /// Every worktree: branch, lock note, owner, lock age, merged, dirty and in use.
     List(ListArgs),
-    /// Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force). Does not remove build
-    /// folders yet (RT-6).
+    /// Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build
+    /// folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their
+    /// sync worktrees although they are locked, once the train is in `--base`.
     Clean(CleanArgs),
+    /// Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made
+    /// and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`.
+    BuildDir(BuildDirArgs),
+    /// Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or
+    /// the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named,
+    /// never installed.
+    Ready(ReadyCmdArgs),
 }
 
 /// Who is calling and where the repository is.
@@ -133,6 +144,32 @@ pub struct CleanArgs {
     /// Say what would be removed and remove nothing.
     #[arg(long)]
     dry_run: bool,
+    /// The landing step (integrator only): the train's branch, already in `--base`. Drops the train's own worktree, its
+    /// `--member` branches' and their `sync/<member>/<sha>` ones even when locked; keeps, with the reason, any that is dirty,
+    /// unpushed, stashed, not in the base or used by a process. Run it from outside the train's worktree.
+    #[arg(long, value_name = "TRAIN")]
+    landed: Option<String>,
+    /// A member branch of the landed train (repeatable).
+    #[arg(long = "member", requires = "landed")]
+    members: Vec<String>,
+    #[command(flatten)]
+    common: Common,
+}
+
+/// `build-dir`'s arguments.
+#[derive(Args)]
+pub struct BuildDirArgs {
+    /// The workspace the folder is for: one plain name, for example `crates` or `debrief` (one folder per workspace, ER-51).
+    workspace: String,
+    #[command(flatten)]
+    common: Common,
+}
+
+/// Arguments of `dev worktree ready`.
+#[derive(Args)]
+pub struct ReadyCmdArgs {
+    #[command(flatten)]
+    ready: crate::prerequisites::ReadyArgs,
     #[command(flatten)]
     common: Common,
 }
@@ -159,6 +196,8 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
         }
         WorktreeCommand::List(a) => (&a.common, ()),
         WorktreeCommand::Clean(a) => (&a.common, ()),
+        WorktreeCommand::BuildDir(a) => (&a.common, ()),
+        WorktreeCommand::Ready(a) => (&a.common, ()),
     };
     let repo = repo_of(common.repo.as_ref())?;
     let caller = ops::Caller::resolve(common.agent.as_deref(), common.agent_type.as_deref(), &env)?;
@@ -191,6 +230,11 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
         WorktreeCommand::Release(a) => ops::release(&repo, &caller, &a.path),
         WorktreeCommand::Drop(a) => ops::drop_own(&repo, &caller, &a.path),
         WorktreeCommand::List(a) => inventory::list(&repo, &a.base),
-        WorktreeCommand::Clean(a) => inventory::clean(&repo, &a.base, a.dry_run),
+        WorktreeCommand::Clean(a) => {
+            let landed = a.landed.map(|train| inventory::Landed { train, members: a.members });
+            inventory::clean(&repo, &a.base, a.dry_run, landed.as_ref(), &caller)
+        }
+        WorktreeCommand::BuildDir(a) => build_dir::run(&repo, &a.workspace, &env),
+        WorktreeCommand::Ready(a) => crate::prerequisites::command(&repo, &a.ready),
     }
 }

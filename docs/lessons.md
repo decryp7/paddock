@@ -38,6 +38,12 @@ Tests and measurements
 - Tests never leave processes behind (kill children on harness Drop) and never touch real user folders
   (temp dirs / env overrides; a test once created ~/Library/Application Support/playbooks).
 - Tests are timezone-independent (run the suite once with another TZ).
+- A test of a runner's time limit starts the limit's clock only after the helper it needs has reported (2026-12-05, ER-12/ER-28):
+  `input_hash::tests::a_program_that_reads_its_input_but_never_ends_...` re-executes the test binary as a grandchild and failed on
+  Linux in ci.yml run 9767 (a release gate loading the runner) because the 500 ms limit, started at spawn, fired before the binary had
+  loaded and reported. The hook `run_bounded_with_input_noting` runs before the clock starts, so the test waits there for the report.
+  The same race in `ci_tool`'s waited-run test is fixed the same way, through `ToolCall::on_start` (`run_waited_noting` already ran its hook
+  before the clock). The two are the only tests that use `test_sleeper`.
 - Memory/speed budgets are measured on release builds, in CI on the target OS, and only at low machine load
   (check `sysctl -n vm.loadavg`); report the load next to every number.
 - Give real-process tests generous deadlines (Windows `ping -n N` ≈ N s; loaded CI runners are slow).
@@ -469,6 +475,9 @@ that enforces it ([conformance-proposal.md](conformance-proposal.md)).
   `is_held`, `try_lock().is_err()` or the like. Report-only check C181 (`./dev conformance --only C181`) flags a direct read in
   an assertion; every site it found that day was converted. Lexical by design: a read bound to a name first, or a helper under
   another name, is not seen; a Mutex `try_lock` has no descriptor to copy and needs no wait (Dyno writes it as `lock_is_held`).
+  Seen again 2026-12-03 in the shape the check missed: `drop(holder)` then one `acq.poll()`, `try_hit` or `evict` (the product call reads the
+  lock once, correctly; the test judged it too early). C181 now reads the statement right after a `drop` of a lock guard for those calls; five
+  sites converted (throttle ported.rs and priority.rs, deps_cache tests).
 - A Node script's "am I the main module" check must compare real paths: Node gives `import.meta.url` the resolved path
   and leaves `process.argv[1]` as given, so through a symlink (a CI work folder linked to a stable one, `node_modules`)
   `import.meta.url === pathToFileURL(process.argv[1]).href` is false and the script exits 0 doing nothing (the Chrome for
@@ -4255,8 +4264,11 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
 - **Also found by the first real `tests-linux` run.** nextest keeps its run store in the workspace (`target/nextest`), which is
   read-only in the container (fixed: a tool configuration moves it into the build volume). `wrapper::the_cached_tool_holds_itself...`
   writes a waiter lock into the repository's own `.git/paddock/waits` (read-only there; a test that writes into the real repository,
-  ER-45), and `host_steps::guardian_as_user_matches_the_shell` compares a printed duration (`1 s` against `0 s`, ER-12). Both are open
+  ER-45; closed by ba1eb09fc: the test runs `wait` in a repository of its own and asserts the lock lands there), and `host_steps::guardian_as_user_matches_the_shell` compares a printed duration (`1 s` against `0 s`, ER-12). Both are open
   fix items; until they are fixed, the Linux row of a paddock-dev member fails on them.
+  **Closed for the second (2026-12-04, branch test/guardian-shell-linux-only, ER-12, ER-33, ER-52):** the printed durations are masked by
+  `host_steps::norm` (`norm_masks_the_run_time_in_the_guardians_failure_line`), and the test is now `#[cfg(target_os = "linux")]` with no early
+  return (it passed unmeasured on a bash older than 4.4); the `paddock-dev` job's Linux leg runs it. The first (the `.git/paddock/waits` write) is not part of that change.
 - **Class (ER-21).** First instance of a stale container view; the read-only mount finding is an instance of "a test writes outside its
   own folder" (ER-45).
 
@@ -4843,6 +4855,32 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 - **Class (ER-21).** A check that judges the repository reads the walk. The other checks that read `ctx.files()`: C39, C53 and its liveness, C120, C123, C131, C139,
   C141, C145, C154, C174, C175, C176, C177, C178, C179, C180, C181, C182, C184. None is changed here; each is exposed only where a host checkout holds an ignored file
   its patterns reach (a `.cargo/ci.toml`, a machine-written config).
+- **Closed for the class (user decision 196, 2026-12-01, fix/checks-tracked-files).** `Ctx::files` and `Ctx::tree_files` (and the JavaScript host's `tree.files()`) now
+  return the files git tracks; `Ctx::tracked_files` and the guard at C173 and C186 are deleted. A check whose input is an ignored or untracked file asks for
+  `Ctx::files_on_disk` (`tree.filesOnDisk()`) by that name; none does today (audit 2026-12-02: the walk already skipped `node_modules`, `dist`, `target`, `.angular`, `coverage` and test output; the only other ignored files it reaches in a built checkout are `ui/projects/paddock-ui/css/*.css`, `.cargo/ci.toml`, `.DS_Store` and the owner note, and no Rust or JS check names them). A `--files` run also reads the files it names, tracked or not, so a new file is judged when its
+  author names it; a git that cannot list a work tree is one `FILES` not-measured error. Test: `the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_name`.
+
+## A live check test forgot the "shrink-only rule is not enforced here" note: every test filtered it on its own (nightlies 9578 and 9661, 2026-12-03, refactor/live-check-base-notes, ER-21, ER-42, ER-44)
+
+- **What happened.** On a shallow checkout (a host runner's kept clone was depth 1 until `ci/kept-clone-has-main`) `baseline::merge_base` has no `HEAD^1` on main, so every baseline-type check reports
+  "<list>'s shrink-only rule is not enforced here". C186's live test did not filter that note and went red on nightlies 9578 and 9661; C173's live test and C186's fixture
+  tests each had their own `message.contains(...)` filter.
+- **Fix (user decision 225).** The finding carries a typed marker (`Finding::base`, `BaseFinding::Note` set by `baseline::unmeasured_finding` and `BaseFinding::Growth` by the allow list; not in the report JSON), and one test helper,
+  `check::split_base_findings` (`tests/it/check.rs`), splits a report into the findings about the base and the check's own findings; the per-test filters are gone. Test: a one-commit repository
+  with a machine in its code reports the note and the own finding apart, and a finding that only repeats the note's words stays the check's own. The host's kept clone already has the first parent: `ci/kept-clone-has-main` fetches the commit's whole history and main's (`tree:0`, `--unshallow`)
+  and fails the step with no merge base; the test `kept_clone_has_the_first_parent_of_main_tip_after_a_reused_clone_and_several_landings` (`tests/it/host_steps.rs`) shows `HEAD^1` there on main's tip, with a depth-1 clone as its control.
+- **Class (ER-21).** A message text re-matched by each reader: C173's live test, C186's fixture tests and then C186's live test (two nightlies). A new baseline-type check's live test uses the helper (AGENTS.md, "A new conformance check").
+
+## Tests filtered findings by their message text where a typed field should carry the fact (2026-12-03, refactor/check-tests-typed-filters, user decision 236, ER-21, ER-42, ER-44)
+
+- **What happened.** The class seen on 2026-12-03 in C173's live test, C186's fixture tests and live test (nightlies 9578 and 9661) and the "grew" match: a test decided which findings it counted by
+  `message.contains(..)`. The first fix (decision 225) typed the base notes only. An inventory of `tools/paddock-dev/tests` and the tests in `src` found 7 more selections of the same kind: C173's
+  "new non-Rust" and "grew" filters, the growth-approval test's marker, C183's "matches no tracked file", the CI job model's `plan_gitea::CI_JOBS` filter and its job-record and unreadable
+  filters, C100's "sunset rule" filters and the commit match of the date history test, and `recorded::normal`'s refused-finding match. C139, C53 and C155 built growth findings with no type, so a test could only read their words.
+- **Fix.** Reused the typed fields (`base`, `outcome`, `severity`); `BaseFinding::Growth` is now set at every growth finding (C53, C139, C155 as well as the allow list), `BaseFinding::Note` also on C183's
+  "moves could not be read"; `ci_job_model::Finding::part`, `gates::Finding::sunset` and `register::date_history_by_commit` are the new typed readers. One redundant filter (C178's) was deleted. Guard:
+  `tests/it/check_test_filters.rs` (a member audit, with a positive control); it was red on the 7 selections of the old tests before they were fixed.
+- **Class (ER-21).** Three instances were seen before the inventory (C173, C186 twice); the inventory found the rest. The guard keeps it checked; wording assertions are not selections and stay as they are.
 
 ## Readers took the graph plan's empty `packages` for "no Cargo workspace": the push gate's rows, then the overlap row (2026-11-30, fix/one-workspace-accessor, ER-21, ER-33, ER-44)
 
@@ -4858,6 +4896,24 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
   `plan_cmd`, the overlap (`Members::intersect`) and `green.rs` (older recordings, `recorded_packages`) use it; `with_changed_workspaces` is deleted.
   `plan::tests::no_source_file_reads_the_plans_packages_outside_the_accessor` (a member audit) fails on a `plan["packages"]` read anywhere else, with a positive control.
 - **Rule.** The reach of a plan has one reader; a new reader of the plan's package lists calls it.
+
+## `./dev`'s toolchain lock lost a live owner: an `ps` that lists nothing, a start stamp in local time, two takers of one dead record (2026-12-02, fix/toolchain-lock-owner, ER-33, ER-44, decision 194)
+
+- **What happened.** The `mkdir` lock of a toolchain install (`toolchain_lock`) judged its owner by `kill -0` and the `ps -o lstart` text. Reproduced four times (case E11 of the reviewed ADR
+  NEW-owned-records): a live owner of another account (`kill -0` fails with EPERM) was judged gone; the same live owner read under another `TZ` was judged gone; two takers of one
+  dead record both ended with the lock (the second's `rm -rf` removed the first's folder). Each of the three lets two installs of one pin run in one `RUSTUP_HOME` and corrupt it.
+- **Fix.** A kernel lock (`perl` flock on descriptor 9 of `<lock>.flock`, 0600) in front of the `mkdir` lock; "live" is `kill -0` or `ps -p`, and a `ps` that cannot list this shell is
+  unknown, never gone; new records carry a line 3 (`flock` or `mkdir`) and a line 4 (where `/proc/<pid>/stat` is readable the boot id and the start ticks, field 22 counted after the last `)`, because procps lstart adds the ticks to btime and can move by a second for one live process; elsewhere the `ps` stamp under `TZ=UTC LC_ALL=C`; a line 4 of the other form is unknown and keeps the lock); the record is read again just before the `rm`;
+  `release` removes only its own record and closes descriptor 9 (so does every failed return). Tests: `tools/paddock-dev/tests/it/dev_toolchain_lock.rs`, each guard red when only it is deleted.
+- **Cause of the review findings (the primitive used without its contract).** In POSIX sh a failed redirection on `exec` ends a non-interactive shell (dash; macOS `sh` does not), so
+  the fallback is `command exec` inside an `if`, and its test runs under dash. A `ps` that exits 0 and lists nothing is not proof that a process is gone.
+- **Costs, accepted.** An `./dev` of an older commit ignores the kernel lock and judges by its local-time stamp: against it the exclusion is narrowed (re-read before the `rm`), not closed.
+  A leftover record of an older `./dev` (no line 4) whose pid was reused blocks up to `PADDOCK_DEV_TOOLCHAIN_TIMEOUT` (900 s) and then reports; its stamp is local time of an
+  unknown zone, so it is never judged on the stamp (the reading that never takes a live owner's lock). Without `perl` the lock is the `mkdir` lock alone, as before. Whether Git for
+  Windows' perl can lock an inherited descriptor is measured only in the CI trial; if not, Windows keeps the warning and the `mkdir` lock.
+- **Trial 9591 (red on all three OS).** (1) `mod dev_toolchain_lock` stood out of order in tests/it/main.rs (cargo fmt). (2) `wrapper::a_lock_of_a_gone_owner_or_of_a_reused_pid_...` planted an old two-line record with a live pid and expected a take-over, which the design refuses by rule: the reused-pid case now uses the new record (`flock`, or `mkdir` with the UTC stamp). (3) macOS: `command exec 9>>file` corrupts the memory of bash 3.2 (`/bin/sh`), which ended `./dev` by SIGSEGV, SIGBUS or SIGABRT later in the same run (status None at wrapper.rs:518; reproduced here as 139, 138 and 134). The open is now tried in a subshell, then `exec` plain. My tests had called the functions with no `set -eu` and no work after the lock, so they could not see it; the rig now runs under `set -eu` and `a_shell_that_took_the_lock_goes_on_running_to_its_own_exit` goes on running after the lock under sh and dash.
+- **Why the push did not run these tests.** A change to `dev` alone plans `packages: {}`, and the push gate skipped fmt, Clippy and the tests as "reaches no workspace"; docs/repo-graph.toml has no `[[input]]` whose files name `/dev` and reach `project:paddock-dev`, although wrapper.rs:55 and dev_toolchain_lock.rs read it (the fix is on another branch).
+- **Rule.** A lock's judge of "gone" needs a probe that has shown it can see (ER-33), and a shell fallback is tested under the shell that exits (dash).
 
 ## `prune_instances` read a live pid with a moved start time as a reused pid (2026-12-02, fix/prune-instances-live-pid, ER-11, ER-21, ER-44)
 
@@ -4888,3 +4944,303 @@ boot-seconds id of the first two commits of this branch), or an id that cannot b
 CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runners have one pid table, so no CI lane shares a folder across
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
+
+## The tool offer's "at most once in 30 s" re-read ran twice when the first read was still running (run 9602, 2026-12-02, fix/dyno-agent-disk-reread-race, ER-11, ER-12, ER-28)
+
+- **What happened.** `dyno-agent::agent asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds` failed once and
+  passed on retry (rule-54 run 9602, job 57401, `left: 2, right: 1` at the last assert); the same race was seen earlier as the "Dyno agent SSD-wear
+  re-read race". The agent's log showed `a re-read was asked for but one ran or is running`, then `asked again while reading; reading once more`.
+- **Hypotheses and what ruled each out.** (1) The test's wait ended early or the fake counted twice: the counter is bumped once per `read`, and the log shows two
+  `slow_cycle` runs, so two real reads. (2) The scheduled slow cycle ran beside the request: its `begin_reread(ZERO)` would log "the scheduled read found one running", which is
+  absent, and it first runs 5 s after the start. (3) Two `ToolOffer` requests both started a read: the log has one "reading again on request" line. (4) The remembered request
+  (`Reread::again`, Dyno ADR 0034): the second ask came while the first read had incremented the counter but not yet ended (`end_reread` runs after `slow_cycle`), `begin` found
+  `running` and set `again` before it looked at the gap, so a second read followed. Confirmed by a clock-free unit test that is red without the change and green with it.
+- **Root cause.** `Reread::begin` tested `running` before the gap. The ADR 0034 rule "a request that arrives while a read runs is not lost" was written for requests with no gap (a tool
+  installed or removed) and applied to every caller, including the poll that is promised "at most once in 30 s". Whether the second read ran therefore depended on whether the
+  first had ended, a window of microseconds that a loaded runner widens.
+- **Fix.** `begin` judges the gap first: a request the gap refuses starts nothing and is not remembered; a request with no gap, or one older than its gap, is remembered as before.
+  The test `a_request_inside_its_gap_is_not_remembered_by_a_running_read` uses a one-hour gap, so no clock or sleep is involved.
+- **Why the logs showed it.** Both reads and the "asked again" line were logged; only the missing reason (which request set `again`) needed the code.
+- **Class: two rules on one guard (a rate limit and a never-lose-a-request rule) whose order decides the result; the order was never tested for the pair.** One earlier instance: Dyno ADR 0034 item 12.
+- **Rule.** Rule 107: a guard of several rules is one pure decision, tested over every combination (here the rate limit and the remembered request).
+
+## A guard of several rules is one pure decision, tested over every combination (ADR NEW-guard-order, user decision 233, 2026-12-03, ER-11, ER-21, ER-44)
+
+- **What happened.** Dyno's re-read guard (`Reread::begin`) was fixed twice: `9df254216` put "remember a request that meets a running read" before the
+  gap rule and made run 9602 flaky; `7500f273d` put the gap first. Each order was wrong for one combination (running and no gap, running and inside
+  the gap), and neither fix had a test over all four. Reading the repository found two more guards whose precedence nobody had written down:
+  `paddock-assistant` `Gate::wait` (a late choice beat Stop) and Debrief `LogWatch::poll` (matches in the cooldown are consumed).
+- **Root cause.** Several rules guarded one decision as a chain of early returns, one with a side effect, so the first match won and its side effect fired
+  before the later rules were seen. Each rule had its own test and the pair had none; cargo-mutants does not reorder statements or early returns.
+- **Fix.** Each guard is a pure `decide(facts) -> Decision` with an exhaustive `match` and a hand-written table of every combination: the Dyno
+  re-read guard (`fix/dyno-reread-decide`), `Gate::wait` (`fix/assistant-gate-stop-wins`, user D2: Stop wins) and `LogWatch::poll`
+  (`fix/debrief-logwatch-decide`, user D3: matches in the cooldown are dropped).
+- **Class: two or more rules on one decision whose order decides the outcome, with no test of the pair.** Instances: Dyno ADR 0034 item 12 (twice),
+  `Gate::wait`, `LogWatch::poll`. Common practice: DMN's Unique hit policy, tokio's documented `select!` order, Rust's exhaustive `match`.
+- **Rule.** Rule 107. The one-instance rule line of the 2026-12-02 lesson "The tool offer's at most once in 30 s re-read ran twice"
+  ("A guard with a rate limit judges the limit before it remembers a request") is replaced by a pointer to it when that lesson and this one are both on
+  main (that lesson is on `fix/dyno-agent-disk-reread-race`, not on this branch's base).
+
+## A guard was proven on its helper, not at the call site that uses it (2026-12-02, docs/guard-call-site-rule, ER-11, ER-33)
+
+- **What happened.** Two review rounds of the pipe work on 2026-12-02 each found guards whose tests passed on a helper or a stand-in (`spawn_holding`,
+  `Guarded`, `Slots` without `Served`) while the production call site could be broken or unguarded and every test stayed green.
+- **Cause.** A test names what it exercises only by habit; a hand mutant put in the helper goes red in the helper's test and proves nothing about the caller.
+- **Fix.** Rule 106: the test's doc comment names the production call site it covers, and the mutant goes there; the review and work-package
+  skills carry the same line.
+- **Rule.** Break a guard once at its real call site; the named test must go red (ER-33).
+
+## Three priority tests read a just-released slot lock as held (2026-12-03, fix/throttle-priority-lock-flake, ER-12, ER-28, ER-44)
+
+- **What happened.** `a_killed_train_waiter_frees_the_queue`, `a_waiting_high_priority_run_takes_the_next_free_slot_before_a_normal_waiter_and_normal_goes_after` and
+  `a_normal_step_that_arrives_while_train_work_waits_queues_behind_it` (crates/paddock-throttle/tests/it/priority.rs) drop a real slot lock and expect the next poll to
+  say `Held`. 9 of 25 runs of the suite binary failed on main; 2 of 25 on a quieter machine at the start of this fix.
+- **Causes listed, each with what would rule it out.** (1) The lock fd is inherited by children (missing CLOEXEC): ruled out by `slotfile.rs` using `std` opens
+  (close-on-exec) and by the probe below, where clearing CLOEXEC made it far worse, so it was on. (2) A product race between `drop` and the probe: ruled out, the probe
+  with no concurrent spawn gave 0 of 40000 held-after-drop. (3) Two tests sharing a lock folder: ruled out, every test has its own temp folder. (4) A fork or spawn
+  from another test thread copying the descriptor table: confirmed, below.
+- **Cause.** flock(2): the lock belongs to the open file description, which `fork` and `posix_spawn` share with the child until `exec` closes the close-on-exec copy
+  (fcntl(2) F_SETFD/FD_CLOEXEC, posix_spawn(3)); other tests of the binary start processes at the same moment, so a freed slot reads held for that window. Probe (a
+  standalone program, release build, 4 threads spawning `/usr/bin/true`, 20000 take/drop/probe cycles, two repeats): no spawns 0 held and 0 blocked takes; with spawns
+  about 4.7% held after drop and 14% of the next takes blocked (CLOEXEC on); with CLOEXEC cleared 1.8% held and about 80% of next takes blocked. A positive control
+  (a probe while the lock is held must read held) ran in every cycle. The product is correct (the lock is not inherited past exec); `paddock-proc` already judges
+  a lock only after `HELD_CHECKS` observations for this reason.
+- **Fix.** The three tests run on `Rig::mem()` (no file descriptor, so nothing to copy); the lock rules on real files stay tested in slots.rs. No sleep, no longer timeout.
+- **Rule.** A test that frees a real OS lock and asserts the freed state at once either runs on the in-memory store or waits for the event that settles it (ER-12).
+
+## 267 of 280 worktrees were never dropped; their build folders filled the disk (2026-12-03, feat/worktree-drop-after-landing, user decision 235, ER-2, ER-51, ER-21)
+Builders handed back locked worktrees and nobody dropped them after the train landed (a builder cannot: its branch lands later, by the
+integrator), and cleanup never removes a locked one. Agents also passed build folders of their own (`--config build.target-dir=
+<dev-targets>/<name>-<workspace>`), which have no owner record, so `drop` and `disk clean` never found them. vault-dev reached 72% and
+about 520 GiB was dropped by hand. Fix, one mechanism each: `./dev worktree clean --landed <train> --member <branch>...` is the last
+step of land-train (the integrator owns the exception to "cleanup never removes a locked worktree"; it keeps, with the reason, a
+worktree that is dirty, has a commit no remote has, is named by a stash, is not in the base or has a process inside), and
+`./dev worktree build-dir <workspace>` is the only documented way to get a build folder: it prints the folder and records it linked to
+the worktree (`kept_folders::record_owner`), so every drop removes it. The playbook's work-package skill is outside this repository and
+still says nothing about build folders; its hand-back needs no drop step because the landing step drops members.
+**Class: state a step creates but nobody ends (ER-51): the step that makes the state names who ends it, and a record links it.**
+
+## docs/benchmarks.md conflicted on most trains: it takes the lessons merge driver, and the trial merge reads attributes (ER-44, 2026-12-03)
+Every branch appends a results section to docs/benchmarks.md (85 `##` sections, 3,889 lines), so two members of a train conflicted at the end of the
+file most of the time. User decision 232: keep both sides. Git's built-in `merge=union` (gitattributes: "take lines from both versions") needs no
+configuration, but it is not enough: on two appended sections it drops the blank line both sides added and glues the second heading to the first
+section's last line, the drop the lessons log lost four times (2026-11-21); `tests/it/benchmarks_merge.rs` keeps that as its control. So
+`/docs/benchmarks.md merge=lessons`, the driver that exists (`./dev merge lessons-driver`: git's union, then the blank line back), and no second one.
+Where the driver runs: `./dev merge member` and `sync-member` merge in the integrator's clone, whose `merge.lessons.driver` `./dev hooks install` sets
+(checked: set here); a clone without it conflicts, loud. The trial merge (`ci dispatch --trial`) is made by `git merge-tree` in the tool's own clone, which
+has no checkout and no configuration, so git read **no** `.gitattributes` there (measured: even `merge=union` conflicted in a bare clone) and docs/lessons.md
+and every file with a driver conflicted in trials. `ci_runs::trial::merge_tree_args` now passes `--attr-source <the tree merged onto>` (the branch cannot
+pick its own drivers) and names the tool's own driver with `-c` (`exe merge lessons-driver`). Union keeps both versions of a block that was corrected in
+place without a conflict: a results block that is edited, not appended, is re-read after a merge (as the lessons log is).
+**Rule: a file whose sections are only appended takes a merge driver that keeps the separator; every merge made outside a worktree reads attributes from an explicit tree.**
+
+## One yanked crate turned `cargo deny` red on every branch: a yanked version is a warning on branches, an error on the nightly and tags (ER-33, ER-62, 2026-12-03)
+pin-project-lite 0.2.17 was yanked from crates.io, and `yanked = "deny"` in the deny.toml files made `cargo deny` fail on every branch, trial
+and train with no change in the code (the same class as the advisories of 2026-11-18, which the push hook already scopes by what a push changes).
+A yanked version is a maintainer's withdrawal, not a vulnerability: it needs a `cargo update`, not a blocked branch, and the nightly and the
+release steps still have to refuse it. Fix (user decision 227): the deny.toml files keep `yanked = "deny"` (the strict policy every run gets by default,
+so a step that never asks stays strict); a branch, trial, train or push to main appends cargo-deny's own `--warn yanked`, chosen by
+`deny_policy::run_kind` from the event and the ref (`schedule`, a `refs/tags/` ref, `PLAN_FULL_OS`, `PLAN_RELEASE` are strict), not from a machine fact.
+CI steps write `cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}` (no workspace, no flag: strict); the push hook's row calls the same function.
+The first trial (run 9678) stayed red on the yanked crate in all three deny jobs because the steps asked for `$PADDOCK_DEV`, which those jobs do not export: the flag was empty, i.e. strict. The expression now falls back to the checkout's `./dev`, and `deny_flags.rs` runs the expression itself in bash against the real binary.
+`tests/it/deny_flags.rs` fails when a branch-capable deny step lacks the expression, when a deny.toml loosens `yanked`, or when a release-only
+workflow is no longer tag-started; the nightly audit (`./dev audit nightly`) reads deny.toml unchanged and keeps yanked an error.
+**Rule: a withdrawn dependency version is judged by the kind of run, by cargo-deny's own lint level from one function, never by filtering its text.**
+
+## 2026-12-02: a recorded start that says gone is not proof on Linux (NEW-owned-records P10, E17)
+
+`ProcessId::recorded_presence` says `Gone` when the pid's holder started after the record's time. A forward clock step on Linux moves the
+start of a live process past an older record, and in a container small pids are always alive, so a caller that DELETED on that verdict could
+remove the state of a running process (`tool_cache::sweep_with`, `heavy_install::sweep`, `pre_push::exec::prune_run_logs`; the others,
+`paddock-ipc` discovery and the `crates/` tests, only judge and delete nothing). Fix at each deleting call: on Linux, while
+`paddock_proc::presence(pid)` is not `Gone`, a record younger than `tool_cache::FOREIGN_HOLD_MAX_AGE_MS` (7 days, one place) is kept; older is
+removed, so files do not pile up. Kills stay exact; off Linux the recorded start judges as before. Each caller's look and the OS are injected,
+one pure test each ("running, started later": kept under a week, removed over it, unchanged off Linux).
+**Class: a delete judged by a clock-derived identity (ER-51): require the alive check or an age before removing.**
+
+## State that only its owner's clean exit removes: a sweep or a takeover judged the owner gone and removed what a live process used (2026-12-01, feat/owned-records-check, ER-21, ER-33, ER-51, decision 194)
+Eleven rows of one shape were reproduced by a test that failed on unfixed code (ADR NEW-owned-records, "Evidence"; macOS, the pid table, the clock
+or the interleaving injected, so each shows that the code loses the state, not how often). Landed or pending is read on `origin` at `b4bb34e2a`
+(`git branch -r --contains` and `git merge-base --is-ancestor <branch> origin/main`):
+- **E1, E2, E3, E5, E6 (Debrief).** A safe-mode start after a crash, `--new-instance`, `restart_app(safe_mode = true)`, `auto_clean_stores` and the over-7-days
+  extracted bundle each swept a store or source that a recovered session or a live separate instance had open. Fix: `fix/debrief-main-only-sweep`
+  (only the main instance sweeps; its keep set is the union over every instance). **Pending** (on origin, not in main). E4 (`restart_app` with `safe_mode = false`) was **not reproducible**.
+- **E7 (Debrief browser profile over 24 h in use).** Fix: `fix/debrief-profile-owner` (the profile's name carries its owner). **Pending.**
+- **E8 (debrief-agent lock).** An empty file taken over, two takers, a one-second start difference, a drop that removes another run's file. No branch yet:
+  the fix (a kernel lock, package P3) waits for the shared private claim of `fix/socket-live-owner`. **Pending, no branch.**
+- **E9 (throttle status row).** A killed queued child hid the row from the cap and the stall watch. Fix: `fix/throttle-dead-wait`. **Landed** (in train at, on main).
+- **E10 (sccache `start.lock`).** A start over two minutes lost its lock and the launcher started twice. Fix: `fix/sccache-start-lock`. **Landed** (in train at, on main).
+- **E11 (`./dev` toolchain lock).** Two takers, an unsignallable owner, a time-zone difference. Fix: `fix/toolchain-lock-owner`. **Pending.**
+- **E18 (sockets).** paddock-ipc and Pitcrew took a live owner's socket or folder. Fix: `fix/socket-live-owner` (an owner lock). **Pending.**
+- **E19 (tool holds).** One Linux pid-namespace inode on every kernel, so a hold named no machine. Fix: `fix/tool-hold-leak` (boot id plus namespace). **Landed** (on main).
+- Not in the eleven rows but the same class and on origin: `fix/prune-instances-live-pid` (E16, not measured) and `fix/etw-session-owner` (the ETW
+  session sweep, A9), both **pending**.
+
+**Cause.** A dead pid or a free lock was read as "nobody wants this state". It proves only that one holder is gone; whether another instance,
+a recovered session or an older binary still wants the state is known to whoever made it. Each site also judged by one look at a pid, or by a start time
+that moves, or took a file by existence alone.
+**Fix.** Per row, the branch above. The rule is `NEW-owned-records` in docs/rules.md: one process class sweeps with a keep set covering every instance;
+mutual exclusion is a kernel lock; a live pid keeps, whatever the start time says; a lock is taken settled and private to its account; an identity that
+crosses machines names the boot and the namespace. The guard against a new instance is **C187** (report-only, review 2026-12-16): a delete beside a
+bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a `.lock` or `.take` name, in one function. Approved report-only (user, 2026-12-02, in chat, decision 217); a removal by age alone is accepted. On the live tree it still reports three real `paddock-throttle` sites (`live_high_markers`, `queue` on a dead pid, `live_drain_marker`: lost priority, lost queue place, a drain after a clock step over 2 s), left for a later branch.
+**Class: state removed because its owner looked gone (ER-21, ER-51): the owner's identity is judged once, as `Gone`, or the state is kept.**
+
+## The macOS kept clone had no usable `origin/main`: C186's live test was red in three nightlies (2026-12-02, ci/kept-clone-has-main)
+- **What happened.** C186's live test ran `git merge-base HEAD origin/main` on the host legs and failed in nightly 9578, job 56989 (macOS
+  paddock-dev): "a shallow, sparse checkout with no `refs/remotes/origin/main`". Linux and Windows jobs never saw it: Linux runs a
+  whole-history `actions/checkout` (`fetch-depth: 0`), and the same test had earlier failed on the host legs for two other properties of
+  the reused kept clone (an ignored file a host job had written, nightly 9555, and a machine config file).
+- **Cause.** `kept-clone` brings the slot's clone to the job's commit with `fetch --depth=1 --filter=blob:none origin <sha>` and names no
+  branch, so the clone's `origin/main` is only what `clone --depth=1` took at creation (one commit, cut from its history), and a
+  depth-1 commit has no parent for `merge-base` to walk. Depth 1 was chosen for speed (ADR 0025: a job fetches only what changed). No test
+  of the produced checkout asked what a job asks of git.
+- **Fix.** The fetch phase now also fetches the commits (`--filter=tree:0`: no trees, no blobs, `--unshallow` when the clone is shallow)
+  of the job's commit and of `+refs/heads/main:refs/remotes/origin/main`, and refuses the phase when `git merge-base <sha> origin/main`
+  fails (ER-33: a clone that cannot tell its fork point is not held; the retry and the work-folder fallback apply). Rust and the shell
+  twin (`conformance/ci/kept-clone.sh`), held equal by `host_steps.rs`. Regression test
+  `kept_clone_has_the_servers_main_and_a_merge_base_with_it_for_a_branch_commit` (the parity fixture's `facts` now include the merge base).
+  Cost, measured: [docs/benchmarks.md](benchmarks.md#kept-clone-history-fetch-for-originmain-2026-12-02-cikept-clone-has-main).
+- **Rule of thumb.** A job's checkout is tested against what the job's tools read from it, not only against its tree. A speed-motivated
+  shallow or sparse checkout names which refs a job reads and fetches those.
+- **Class (ER-21).** The macOS or Windows host checkout differing from Linux's: the third instance in one test (the three red nightlies
+  above; the first two were properties of the reused clone's state, this one of its history). Proposed: the host legs' checkout
+  contract (a clean tree, no host-written files, `origin/main` with a merge base) is one conformance test of the produced clone.
+
+## A project reached in full named no workspace in the plan's `packages`: `./dev check --pre-push` said "Safe to push" for a `dev` change (2026-12-02, fix/empty-reach-is-everything, ER-21, ER-33, ER-44)
+
+- **What happened.** On fix/toolchain-lock-owner (5f875a959) `./dev check --pre-push --only fmt --base origin/main` was `0 passed, 1 skipped` ("the change
+  reaches no Cargo workspace") while `cargo fmt --check` was red; the branch's trial 9591 was then red on three OS. The branch changes the root file `dev`, which the
+  planner reaches through the `dev-wrapper` input (`project:paddock-dev`) and the CI job text, with no crate: `plan` answered `crates`, `paddockDev` and every
+  app as reached and `packages: {}`.
+- **First hypothesis, refuted.** The accessor reads an empty map as none (instance 2's accessor). It does so on purpose for a plan that reaches nothing (its
+  positive control); the other readers (`package_filter`, `plan_cmd`) read "not named" as "no narrowing" and stay safe. The wrong side is the planner: `packages` is
+  built from the reached *crates* only, so a project reached whole by a file that is no crate names no workspace, and "absent" and "reached in full" look the same.
+- **Cause.** `plan_graph::plan` wrote `packages` from `reached.crates` alone. A project the plan runs in full (`selection full` or a narrowing that fell back to
+  whole, no `graph.<id>` record) with no reached crate had no entry, and `plan::reached_workspaces` has one meaning for an entry with no names: "in full".
+  Probing every `[[input]]` row of docs/repo-graph.toml (one tracked file each, before the fix): 21 of 51 left at least one reached project's workspace out of the
+  plan (the toolchain, the root `package.json`, `.cargo/`, `dev`, nine registers under `docs/` that reach paddock-dev, `workflow-templates`,
+  `generated-bindings`, `shared-crate-features`, `icon-tools`, `e2e-guards`, `notices`, `templates`, `conformance-parity`, `ci-files-planner`); the first four
+  left out every workspace the plan reaches (crates, paddock-dev and nine apps). `plan_graph::whole` (the unowned-file answer, `all: true`) wrote `packages: {}` too.
+- **Fix.** The planner names the Cargo workspace of every project it runs in full (`plan_graph::primary_workspaces`: `crates`, `tools/paddock-dev` and each app's
+  contract workspace; a fixture, fuzz or research workspace has a job of its own or none) with an empty list, the accessor's "in full", when the plan names none of it (a workspace
+  that names packages keeps them). `whole()` names them all. After the fix the same probe leaves only pacenotes and sighter out, which have no
+  Cargo workspace. Three more changes follow: the input `paddock-dev-reads` (docs/repo-graph.toml) names the repository files paddock-dev's tests read that no input reached
+  paddock-dev with (`conformance/paddock.ci.json`, the parity corpus, the IPC endings corpus), found by `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev`
+  which derives the list from the tests' `repo_root().join(..)` reads; the root file `dev` already had its input (`dev-wrapper`). Two readers: `gates::touched_workspaces` also tests a workspace the plan reaches in full
+  (`Members::All`), as `.cargo/` already did for `crates`, because its tests read the file that changed (a register under `docs/`, `dev`); and, guard at the call, the push gate's "reaches no Cargo workspace" row
+  is `not measured` (never a skip) when `plan::whole_reach_without_workspace` finds a project reached in full and no workspace named.
+  Tests: `plan_reach::graph_*` (the exact shape, an apps shape, a control that reaches nothing), `a_whole_reach_with_no_named_workspace_is_not_measured_and_never_a_skip`
+  and `a_workspace_reached_in_full_is_tested_whole_though_no_file_of_its_own_changed`; the recorded plans of the fixture changed because the planner's answer was wrong.
+- **CI.** Run 9575 (train at) ran every job its plan flags named (c99, conformance, crate and paddock-dev on three OS, crates, eslint, icons, tools, ui): CI reads the
+  flags and `cargoOnly`, never `packages`, so the full runs were not short of a row. Only the local push gate and the member gate's rows were.
+- **Class (ER-21, third instance of "the planner's reach read as none").** Instances: 6909d89ac and the overlap row (one accessor), this one (a reach the planner
+  never wrote). The invariant is now in the planner: every project the plan runs in full names its workspaces.
+
+## Stacked `./dev wait` processes on one worktree: the guard was per target (2026-12-04, ER-32, decision 260)
+- **What happened.** Three agents each ran several `./dev wait` processes at once on one worktree (a wait on a log line, another on a pid, another on a CI run),
+  which ER-32 forbids ("never stacked waiters"). Each wait held capacity and polled; none was wrong alone.
+- **Cause.** `wait_lock.rs` allowed one waiter per target (a hash of the pid, file and line, plock job or CI run). Two waits on different targets in one worktree
+  each held their own lock, so the guard never fired. The rule was written for one event; the failure was one agent waiting on many.
+- **Fix.** `./dev wait` also takes a kernel lock keyed by the worktree root (`wait_lock::acquire_worktree`): held for the whole wait, freed by the kernel on any exit, and
+  a second wait from the same worktree is refused at once with one `::error::` line naming the first (pid, start time, target, `--max`, time left). Another worktree
+  is unaffected; a dead holder's lock is taken over. A kernel lock rather than a pid file judged later (ER-51, rule 53). Tests: `wait_lock::tests::*worktree*`,
+  `wait::tests::a_second_wait_in_one_worktree_is_refused_*` and `tests/it/wait_worktree.rs` (real binary: refusal, another worktree, a signal frees the lock).
+  Rule 110; `docs/kept-folders.toml` entry `wait-locks`.
+- **Class (ER-21).** A guard written for one key (the target) while the failure came from the actor (one agent, many waits). Earlier instances of "stacked waiters": the
+  per-target lock (43c43031f, 5c3ee8c7a) and the `pgrep -f` loops it replaced.
+
+## A test that could not measure: nextest counted it as a pass (2026-12-04, feat/testkit-not-measured, ER-33, ER-21, ER-44, build decision 255)
+
+- **What happened.** The store-worker test (408a78528 on feat/dev-debrief-test-setup, not landed) printed `NOT MEASURED` and returned when nextest did not pass cargo's `[env]` on,
+  so the run was green; only its time, 0.03 s instead of 1.4 s, showed it. Debrief's real-browser tests do the same with no pinned browser (`browser_or_skip`), with
+  `DEBRIEF_REQUIRE_TEST_BROWSER` as a CI-only switch to a panic.
+- **Cause.** nextest knows pass, fail, skip and flaky, not "not measured"; a test that cannot look has no state to report but a pass.
+- **Fix.** `paddock_testkit::not_measured!` records the test in a per-run file (`paddock_env::not_measured`); the push gate's host-test rows read it and are `not measured: <n> tests (<names>)`;
+  `ci test-cache run` stores no pass for a recorded package; C188 flags the bare print. Debrief's real-browser tests use the call.
+- **Rebase note for feat/dev-debrief-test-setup (408a78528).** Replace the `eprintln!("NOT MEASURED ...")` plus `return` of the store-worker test in
+  `apps/debrief/app/src-tauri/src/health/commands/tests.rs` with `paddock_testkit::not_measured!(reason, next_step)`; the `paddock-testkit` dev-dependency is already in that crate's graph through the shared crates.
+- **Not done here (the next step).** CI's nextest steps (about fifteen `cargo nextest run` sites in `.gitea/workflows/` and `.gitea/actions/app-gates`) do not set the variable or read the file.
+- **Not migrated, a decision for the user.** `tools/paddock-dev/tests/it/host_steps.rs` `guardian_as_user_matches_the_shell` returns early when bash is older than 4.4
+  (every Mac here has 3.2). With the call it would make `tests tools/paddock-dev` `not measured` on every Mac push of a paddock-dev change (the push gate then needs
+  the logged `PADDOCK_ACCEPT_NOT_MEASURED` or a bash 4.4). C188 reports it until the user decides (install bash 4.4 for the tests, or accept).
+
+## Cues that passed their token checks failed as drawn (2026-12-03, docs/rule-rendered-review, rule 108, ER-23, ER-33, decision 252)
+- **What happened.** Three cues in the charts passed the token checks and failed on screen: Debrief's Other outline, the Failed hatch (measured
+  2.1 to 2.7:1 against what it borders) and a 1 px outline that Chromium blurred at a 48 px height. A fourth gap: contrast-light Warning and Error were
+  never compared, because the colour-vision pair list held only the pairs a change touched.
+- **Cause.** The reviews and checks read tokens and code, not the drawn pixels, and compared a cue with its own token pair rather than with the
+  mark it borders on the surface it is drawn on. The pair list was kept by hand and followed the change, not the drawn order.
+- **Fix.** Rule 108: the review judges the rendered screen first at each theme and pixel ratio; every cue and every touching pair is
+  measured as drawn on every surface; a check limited to what a change touched does not count; the pair list is generated from the drawn order. The
+  reviewer role carries the same line.
+- **Rule of thumb.** A cue is what the eye sees against its neighbour, so it is measured there, never from its token alone.
+- **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
+  recorded as one class.
+
+## An inactive app's test that reads shared files as text ran nowhere: trial 9746 green, rule-54 run 9765 red (2026-12-05, feat/plan-text-audit-inputs, ER-21, ER-33, ER-52, decision 270)
+- **What happened.** A change to `crates/paddock-proc/src/identity.rs` passed its own CI trial (9746) and failed only on rule-54 run 9765:
+  Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls` reads the non-test text of that file, and Pitwall is
+  inactive, so the plan removed every job of it.
+- **Cause.** The graph already sees `include_str!` as a reads edge, but `active_apps::apply` strips an inactive app from the plan after the reach is
+  computed, so the reached test was dropped with the app. The planner selects projects and packages, never one app test.
+- **Fix (option B, user decision 270).** The rule that inactive apps run nothing in CI stays. Each such test is declared once in `textAudits` of the
+  app's `paddock.ci.json`; the plan names it NOT MEASURED in CI (`::notice::`, `--explain` `textAudits`); the push and member gate run it (row
+  `text-audits`); conformance C189 (report-only) finds an undeclared outside read. 14 tests of 5 apps (Pitwall, Dyno, Pitcrew and the two demos) were found and declared.
+- **Rule of thumb.** What an inactive app's tests read from the shared tree is a declared input, never an accident of what the plan kept.
+- **Class (ER-21).** A selection removed by a policy after it was computed: this is the first instance recorded; the rule-54 throwaway run is the
+  safety net that found it.
+
+## A reader skipped the line it could not read (2026-12-04, fix/readers-report-unparsed-lines, rule 111, ER-33, decision 268)
+- **What happened.** Two readers skipped a line they could not parse and answered from what was left. `ci triage` read a skipped job as a
+  pass (2026-11-25, above), and `wait_status` in `tools/paddock-dev/src/throttle.rs` skipped a line with a second ` waiting ` and showed an
+  older load-gate line as the live queue reason (fix/gate-shows-live-queue-reason, 69398f961).
+- **Sweep.** The same shape (`filter_map`, `find_map` or `.ok()` over lines, then the answer from the rest) was in seven more readers whose
+  answer a skipped line changes: heavy's timing line (`parse_throttle_timing`, the last line was skipped for an older one), the pre-push
+  stdin readers (`main_guard::check`, `push_shape::classify`, `parse_push`: a line of a push to main that did not split into four words was
+  dropped, so the push skipped the landing check), the test-cache shadow lines (`read_shadow`, a line with an unreadable count was left out of
+  the sums the switch reads), the cache audit (`cache_audit::parse`), cargo deny's JSON lines (`parse_deny`: an unreadable advisory line was
+  left out of the findings) and the mutants result line (`parse_result`: a later unreadable line gave way to an older one).
+- **Fix.** Rule 111: a line that names what the reader looks for and does not parse is `not measured`, with the
+  line named; "the latest" is the last such line; skipping is allowed only for free-form output whose skipped lines cannot change the answer,
+  with a `// skip-ok: <why>` comment. Each fixed reader has a test that feeds it an unreadable line and fails when the skip is put back.
+- **Class (ER-21, ER-33).** A reader answers from the lines it could read. Instances: `ci triage` (2026-11-25), `wait_status`, and the seven
+  above; this is the third time the class is written down, so it is now a rule and not another fix.
+
+## Mutants measured nothing for a week behind green runs (2026-12-06, fix/mutants-control-shows-cause, fix/broken-check-not-green, decision 285)
+- **What happened.** Every mutants.yml run on main from at least 9521 (2026-11-30) to 9826 ended each shard in 0.2 s with
+  `CHECK BROKEN: the control crate ... showed 0 missed and 0 caught mutants`, and every run was green: the workflow is report-only and
+  `mutants_gate::report` and `mutants record` exited 0 whatever they saw. The cause (fix/mutants-control-shows-cause, trial 9830): `MUTANTS_ENV`
+  sets `CARGO_INCREMENTAL=1`, CI builds through `RUSTC_WRAPPER=sccache`, and sccache 0.20 refuses incremental compiles unless
+  `SCCACHE_ALLOW_INCREMENTAL` is set; the control also dropped cargo-mutants' exit code and output, so the log never named it.
+- **Fix.** Rule 113: one exit policy for report-only checks (`locks_guard::Mode::exit`): broken is 7 and nothing
+  measured is 6 in either mode, findings stay warnings. The mutants shard, the mutants record and the locks guard use it; ci.yml's job-model
+  step drops `continue-on-error`, since its tool already exits 0 on findings and 6 when it cannot look.
+- **Class (ER-21, ER-33).** A report-only check whose broken state reads as green. Instances: this one, and C186 on nightlies 9578 and 9661,
+  where the conformance host's own exit 7 is what made it visible. Seen twice, so a rule.
+
+## A removed hard link of a program gets its siblings killed on macOS (2026-12-06, fix/stand-in-sigkill, ER-28, ER-21, decision 282)
+- **What happened.** Twice on 2026-12-05 a stand-in died with signal 9 at its start and passed on the retry:
+  `host_tools::a_failed_download_is_one_error_line_with_its_next_step` (curl) and
+  `setup_rust::a_host_slot_gets_its_own_folder_port_and_share_of_the_budget` (sccache; the same program had answered `--version` a moment before).
+- **Cause.** `StandIn::install` hard-linked the kit's one compiled binary, so every stand-in of every test process was one inode, and each test
+  removed its own link with its scratch. Files written under `./dev` carry `com.apple.provenance`, and syspolicyd scans such an ad-hoc signed
+  program when it starts (the kernel's AppleSystemPolicy holds the exec meanwhile). When the path it scans is gone it does not fail the scan: it
+  ends a process that shares the inode. The log of a reproduction: `syspolicyd: Unable (errno: 2) to read file at <private> for pid: N`,
+  `Error performing Yara scan ... Code=3`, `Terminating process due to Malware rejection: N` (or `Gatekeeper rejection`), then
+  `kernel: ASP: Security policy would not allow process: N, <the stand-in>`. The same report, with hard links from a build cache, is
+  <https://developer.apple.com/forums/thread/663456> (the author's fix: `clonefile(2)` instead of hard links). Ruled out: a changed or half-written
+  file (the binary is published once by a hard link after rustc ends and never written again; the kills came with no write), an invalid ad-hoc
+  signature (`codesign -dv`: adhoc, linker-signed; copies of it run), and quarantine (no `com.apple.quarantine`). The unified log of 2026-12-05
+  no longer held those minutes, so the two CI-side kills are matched by shape, not by their own log lines.
+- **Measured (script, 16 to 24 workers, interleaved).** Install by hard link and remove the folder: 14 kills in 26,000 starts. Hard link, folders
+  kept: 0 in 26,000. Copy (an APFS clone) and remove: 0 in 26,000. The binary itself, no install: 0 in 26,000. With the kit itself, nextest
+  `--stress-count 150` of the 59 `stand_in::` tests: hard links, 5 tests killed; copies, 0 (and 0 in a second 150).
+- **Fix.** On macOS `StandIn::install` copies (`std::fs::copy` clones on APFS, so it writes no bytes); elsewhere it still hard-links.
+  `on_macos_an_installed_stand_in_shares_its_file_with_no_other` fails on a hard-linked install.
+- **Rule of thumb.** On macOS never run a program through a hard link whose other links can be removed while it starts: copy (clone) it.
+- **Class (ER-21), closed by decision 283.** Hard links of a program that other runs remove: the same shape was in `./dev`'s holds
+  (`tools/paddock-dev/src/tool_cache.rs`), `crates/paddock-shim/src/install.rs` (Windows only) and the Debrief plug-in host's fake
+  (`apps/debrief/crates/debrief-plugin-host/tests/it/manifests.rs`). All four now go through one function,
+  `paddock_env::program_file::place` (a copy on macOS, a hard link elsewhere); rule 112 says so and C190
+  (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
+  prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).

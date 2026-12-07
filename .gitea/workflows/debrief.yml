@@ -290,6 +290,9 @@ jobs:
       DEBRIEF_TEST_APP_BUDGETS: ${{ github.event_name == 'schedule' && '1' || '0' }}
       # A missing test browser fails the real-browser tests instead of skipping them.
       DEBRIEF_REQUIRE_TEST_BROWSER: "1"
+      # A missing libduckdb fails the real store worker test instead of leaving it not measured (a developer machine's `./dev debrief test-setup`
+      # makes the worker and the library; CI's libduckdb step and the test's own build make them here).
+      DEBRIEF_REQUIRE_STORE_WORKER: "1"
       # Chromium refuses to run as root, which the job's container is: the explicit root-only opt-in to start without the
       # sandbox (a user's browser keeps it). The window needs a display: the Tests step runs on a virtual one.
       DEBRIEF_BROWSER_NO_SANDBOX: "1"
@@ -398,6 +401,8 @@ jobs:
       # Read credential and tag rule for ./dev's prebuilt download (ADR 0022 R0b; a tag run builds from source).
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # As in rust-test: a missing libduckdb fails the real store worker test instead of leaving it not measured.
+      DEBRIEF_REQUIRE_STORE_WORKER: "1"
     timeout-minutes: 120
     defaults:
       run:
@@ -605,7 +610,7 @@ jobs:
       # The binary, not the Docker-based action: no image to pull on every run. Every workspace crate, not just
       # the root package.
       - name: Licences, advisories and sources
-        run: cargo deny --all-features --workspace check
+        run: cargo deny --all-features --workspace check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
       - name: Third-party notices are up to date
         run: |

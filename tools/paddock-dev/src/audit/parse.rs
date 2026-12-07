@@ -78,7 +78,10 @@ pub fn parse_deny(source: &str, text: &str) -> Measure {
     let mut summary_errors: Option<u64> = None;
     let mut last_error_log = String::new();
     for line in text.lines().filter(|l| l.trim_start().starts_with('{')) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            // A line that may be an advisory and cannot be read: the run is not measured (decision 268).
+            return Measure::NotMeasured(format!("cargo deny printed a JSON line that cannot be read: {}", line.trim()));
+        };
         let fields = v.get("fields");
         match v.get("type").and_then(Value::as_str) {
             Some("summary") => {

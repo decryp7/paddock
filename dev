@@ -42,36 +42,133 @@ run_bounded() {
   wait "$_pid"
 }
 
-# proc_stamp <pid>: the start time of a process, empty when it is not running ("-" when it runs and the platform's ps cannot say when).
+# proc_stamp <pid> [utc]: the start time of a process, empty when it is not running or may not be signalled ("-" when it runs and the
+# platform's ps cannot say when). `ps -o lstart` is local time, so the same process reads differently under another TZ (E11): with `utc`
+# the stamp is read under TZ=UTC LC_ALL=C, the one a new lock record compares.
 proc_stamp() {
   kill -0 "$1" 2>/dev/null || return 0
-  _st=$(ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//') || _st=
+  if [ "${2:-}" = utc ]; then
+    # Where /proc/<pid>/stat is readable the stamp is exact: the boot id and the start ticks (field 22, counted after the last `)`, since
+    # comm may hold spaces and parentheses). `ps -o lstart` adds the ticks to btime, which can move by a second for one live process.
+    _pr=${PADDOCK_DEV_PROC_ROOT:-/proc}
+    _tk=$(sed 's/.*) //' "$_pr/$1/stat" 2>/dev/null | cut -d' ' -f20)
+    _bt=$(cat "$_pr/sys/kernel/random/boot_id" 2>/dev/null) || _bt=
+    case $_tk in *[!0-9]*) _tk= ;; esac
+    if [ -n "$_tk" ] && [ -n "$_bt" ]; then
+      printf 'proc:%s:%s\n' "$_bt" "$_tk"
+      return 0
+    fi
+    _st=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//') || _st=
+  else
+    _st=$(ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//') || _st=
+  fi
   printf '%s\n' "${_st:--}"
 }
 
+# ps_lists <pid>: succeeds when `ps -p` lists that pid. Fails when it does not, and also when there is no ps.
+ps_lists() {
+  _pl=$(ps -p "$1" -o pid= 2>/dev/null | tr -d ' ') || _pl=
+  [ "$_pl" = "$1" ]
+}
+
+# proc_alive <pid>: 0 when the process runs (`kill -0` succeeds, or `ps -p` lists it: a process of another account may not be signalled),
+# 1 when it is gone, 2 when that is not known. Gone needs `ps` to prove it can see: it must list this shell. A missing or non-working ps
+# (a minimal image) is unknown, never gone, so a live owner's lock is kept. Call it as `proc_alive <pid> || rc=$?` under `set -e`.
+proc_alive() {
+  kill -0 "$1" 2>/dev/null && return 0
+  ps_lists "$1" && return 0
+  ps_lists "$$" && return 1
+  return 2
+}
+
 # toolchain_lock <acquire|release> <pin>: one `rustup toolchain install` of a pin at a time on a host (two installs of one pin
-# in one RUSTUP_HOME corrupt each other). A `mkdir` lock in RUSTUP_HOME with the owner's pid and start time. A lock whose owner is gone,
-# or whose pid now belongs to another process (another start time), is taken over; a lock is never judged by its age (rule 53).
-# The wait for a live owner is bounded by the install time limit.
+# in one RUSTUP_HOME corrupt each other). Two locks, in this order: a kernel lock (flock, through `perl`) on descriptor 9 of the file
+# "<lock>.flock" (made 0600, so another account can neither read nor lock it), which the kernel frees when its holder dies and which an
+# orphaned `rustup` keeps holding through the inherited descriptor; then the `mkdir` lock "<lock>" in RUSTUP_HOME, a record of
+#   line 1 pid | line 2 start stamp, local time (kept for an older ./dev) | line 3 `flock` (its owner holds the kernel lock) or `mkdir` |
+#   line 4 start stamp read by `proc_stamp utc` (boot id and start ticks from /proc, else `ps` under TZ=UTC; of another form: unknown, keep). A record of an older ./dev has lines 1 and 2 only.
+# Without perl, or when the kernel lock cannot be opened or taken: one warning, the mkdir lock alone. The record is judged gone when
+#   its pid is gone (proc_alive); or when it says `flock` and we hold the kernel lock (whatever its pid: the owner would hold it);
+#   or when it has line 4 and the live pid's UTC stamp differs (a reused pid). A `flock` record read by a run that does not hold the kernel
+#   lock is judged by pid and stamp only. An old record (no line 4) whose pid runs is never taken, since its stamp is local time of an
+#   unknown zone: a leftover of an older ./dev whose pid was reused blocks until that process ends or the bound (cost, accepted). The wait
+#   for a live owner is bounded by the install time limit; a lock is never judged by its age (rule 53).
+# An ./dev of an older commit ignores the kernel lock and judges by its stamp: against it the exclusion is narrowed (the record is read again
+# just before the removal and kept when its owner changed), not closed.
+# `release` removes the record only when line 1 is this process, then closes descriptor 9, as does every failed return, so nothing started
+# later inherits the kernel lock. `rustup` inherits it on purpose. Not measured here: whether Git for Windows' perl can lock an inherited
+# descriptor; where it cannot, the warning and the mkdir lock apply (the CI trial measures it).
 toolchain_lock() {
   _lk="${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}/.paddock-install-$2.lock"
-  if [ "$1" = release ]; then rm -rf "${_lk:?}" || true; return 0; fi
+  if [ "$1" = release ]; then
+    [ "$(sed -n 1p "$_lk/owner" 2>/dev/null || true)" != "$$" ] || rm -rf "${_lk:?}" || true
+    exec 9>&-
+    return 0
+  fi
   _w0=$(date +%s)
-  while ! mkdir "$_lk" 2>/dev/null; do
-    _op=$(sed -n 1p "$_lk/owner" 2>/dev/null || true)
-    _os=$(sed -n 2p "$_lk/owner" 2>/dev/null || true)
-    if [ -n "$_op" ] && [ "$(proc_stamp "$_op")" != "$_os" ]; then
-      echo "dev: the toolchain install lock $_lk belongs to a process ($_op) that is gone; taking it over." >&2
-      rm -rf "${_lk:?}" || true
-      continue
+  _fl=0
+  _held=0
+  _um=$(umask)
+  umask 077
+  # A failed redirection of the special builtin `exec` ends a non-interactive POSIX shell (dash), so a flock file this account cannot
+  # open would end ./dev instead of giving the mkdir lock: the open is tried in a subshell first, which absorbs that. (`command exec`
+  # is not the way: macOS's bash 3.2 corrupts its memory with it and ended ./dev by SIGSEGV or SIGABRT later in the run, trial 9591.)
+  # The second open can still fail only if the file changes in between.
+  if (exec 9>>"$_lk.flock") 2>/dev/null && exec 9>>"$_lk.flock"; then _fl=1; else echo "dev: cannot open $_lk.flock; the toolchain install lock is the mkdir lock alone, without the kernel lock." >&2; fi
+  umask "$_um"
+  while :; do
+    if [ "$_fl" = 1 ] && [ "$_held" = 0 ]; then
+      _fr=0
+      perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) and exit 0; exit(($!{EWOULDBLOCK} || $!{EAGAIN}) ? 1 : 2)' 2>/dev/null || _fr=$?
+      case $_fr in
+        0) _held=1 ;;
+        1) ;;
+        *)
+          echo "dev: perl could not take the kernel lock on $_lk.flock (exit $_fr); the toolchain install lock is the mkdir lock alone, without the kernel lock." >&2
+          exec 9>&-
+          _fl=0
+          ;;
+      esac
+    fi
+    if [ "$_fl" = 0 ] || [ "$_held" = 1 ]; then
+      mkdir "$_lk" 2>/dev/null && break
+      _op=$(sed -n 1p "$_lk/owner" 2>/dev/null || true)
+      _ok=$(sed -n 3p "$_lk/owner" 2>/dev/null || true)
+      _ou=$(sed -n 4p "$_lk/owner" 2>/dev/null || true)
+      _gone=0
+      if [ -n "$_op" ]; then
+        _al=0
+        proc_alive "$_op" || _al=$?
+        if [ "$_al" -eq 1 ]; then
+          _gone=1
+        elif [ "$_ok" = flock ] && [ "$_held" = 1 ]; then
+          _gone=1
+        elif [ "$_al" -eq 0 ] && [ -n "$_ou" ]; then
+          _cu=$(proc_stamp "$_op" utc)
+          # Another form of line 4 (written by a host without /proc, or read where /proc cannot be read) is unknown: keep.
+          case $_cu in proc:*) _cf=proc ;; *) _cf=ps ;; esac
+          case $_ou in proc:*) _of=proc ;; *) _of=ps ;; esac
+          if [ -n "$_cu" ] && [ "$_cu" != - ] && [ "$_ou" != - ] && [ "$_cf" = "$_of" ] && [ "$_cu" != "$_ou" ]; then _gone=1; fi
+        fi
+      fi
+      if [ "$_gone" = 1 ]; then
+        # An older ./dev ignores the kernel lock and may have replaced the record meanwhile: only the record we judged is removed.
+        [ "$(sed -n 1p "$_lk/owner" 2>/dev/null || true)" = "$_op" ] || continue
+        echo "dev: the toolchain install lock $_lk belongs to a process ($_op) that is gone; taking it over." >&2
+        rm -rf "${_lk:?}" || true
+        continue
+      fi
     fi
     if [ $(($(date +%s) - _w0)) -ge "${PADDOCK_DEV_TOOLCHAIN_TIMEOUT:-900}" ]; then
       echo "::error::./dev: another install of the toolchain $2 (pid ${_op:-unknown}) holds $_lk and did not finish within ${PADDOCK_DEV_TOOLCHAIN_TIMEOUT:-900} s. Wait for it, or if no install runs on this host, delete $_lk and run ./dev again." >&2
+      exec 9>&-
       return 1
     fi
     sleep 1
   done
-  printf '%s\n%s\n' "$$" "$(proc_stamp "$$")" >"$_lk/owner"
+  _kind="mkdir"
+  if [ "$_held" = 1 ]; then _kind=flock; fi
+  printf '%s\n%s\n%s\n%s\n' "$$" "$(proc_stamp "$$")" "$_kind" "$(proc_stamp "$$" utc)" >"$_lk/owner"
   return 0
 }
 
@@ -671,8 +768,10 @@ restart_or_fail() {
 #  - an entry used within the last day is never removed: a job on the same mount (several runners share a host's tools folder)
 #    runs it again at its end, when its temp folder is already gone and a rebuild cannot work (run 7773, job-isolation release),
 #    and every hit touches its entry;
-#  - an entry a run holds is never removed: a hold is a hard link under `$home/held/` (tool_cache::hold), so a file with more
-#    than one link is in use (2026-11-14: the throttle vanished in the middle of a train-10 `gen check`). A hold of a run that is gone
+#  - an entry a run holds is never removed: a hold is a file under `$home/held/<entry>/` (tool_cache::hold), so a folder there that
+#    is not empty means in use (2026-11-14: the throttle vanished in the middle of a train-10 `gen check`). On macOS a hold is a copy,
+#    never a hard link (rule 112: a removed link of a starting program gets its siblings killed); a file
+#    of the entry with more than one link still counts, for a flat hard-linked hold an older paddock-dev made. A hold of a run that is gone
 #    (killed, or its pid handed on) is removed first by `self sweep-holds` (pid plus start time, never by name, and only for holds of this pid namespace: others go by age, a week; 2026-11-30: 588 holds
 #    since 11-25 kept 1.7 GB of tools), and ONE summary line says what was kept and removed (prune_cache prints `kept` once per kept entry
 #    on stdout, for the caller to count).
@@ -691,11 +790,12 @@ prune_cache() {
     [ -n "$_old" ] || continue
     _d=$_root/$_old
     [ -n "$(find "$_d" -maxdepth 0 -mmin +1440 2>/dev/null)" ] || continue
-    if [ -n "$(find "$_d" -type f -links +1 2>/dev/null | head -n 1)" ]; then
+    if [ -n "$(find "$home/held/$_old" -type f 2>/dev/null | head -n 1)" ] || [ -n "$(find "$_d" -type f -links +1 2>/dev/null | head -n 1)" ]; then
       echo kept
       continue
     fi
     rm -rf "${_d:?}" || true
+    rmdir "$home/held/$_old" 2>/dev/null || true
     case $_tool in
       "$name"*) [ -d "$home/bin/$_old" ] || [ -d "$home/bin-source/$_old" ] || rm -rf "${home:?}/target-$_old" "${home:?}/target-$_old".* || true ;;
     esac
