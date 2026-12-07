@@ -629,8 +629,8 @@ mod tests {
             Fake {
                 elevated,
                 folders: RefCell::new(vec![
-                    PathBuf::from(r"C:\Program Files\PaddockSetupTest-12-refuse"),
-                    PathBuf::from(r"C:\Program Files\PaddockSetupTest-12-hold"),
+                    PathBuf::from("PF/PaddockSetupTest-12-refuse"),
+                    PathBuf::from("PF/PaddockSetupTest-12-hold"),
                 ]),
                 stuck: Vec::new(),
                 values: RefCell::new(vec![
@@ -655,7 +655,7 @@ mod tests {
             self.elevated
         }
         fn program_files(&self) -> PathBuf {
-            PathBuf::from(r"C:\Program Files")
+            PathBuf::from("PF")
         }
         fn test_folders(&self, _root: &Path) -> Vec<PathBuf> {
             self.folders.borrow().clone()
@@ -784,22 +784,22 @@ mod tests {
     #[test]
     fn the_sweep_ends_programs_then_removes_our_folders_values_and_key_and_nothing_else() {
         let m = Fake::new(true);
-        m.folders.borrow_mut().push(PathBuf::from(r"C:\Program Files\Other app"));
+        m.folders.borrow_mut().push(PathBuf::from("PF/Other app"));
         let (r, out) = run_clean(&m, &ci_env(), "windows");
         assert_eq!(r.exit, Exit::Ok, "{}", r.text);
         assert!(out.contains("removed 2 folder(s), 2 run value(s)"), "{out}");
         // The folders named by the test's prefix are ours; another program's folder and another Run value stay.
-        assert_eq!(m.folders.borrow().as_slice(), [PathBuf::from(r"C:\Program Files\Other app")]);
+        assert_eq!(m.folders.borrow().as_slice(), [PathBuf::from("PF/Other app")]);
         assert_eq!(m.values.borrow().as_slice(), ["SecurityHealth".to_string()]);
         assert!(!*m.key.borrow());
         let calls = m.calls.borrow().clone();
         let stop = calls
             .iter()
-            .position(|c| c.starts_with("stop C:\\Program Files\\PaddockSetupTest-12-refuse"))
+            .position(|c| c.starts_with("stop PF/PaddockSetupTest-12-refuse"))
             .unwrap();
         let remove = calls
             .iter()
-            .position(|c| c.starts_with("remove C:\\Program Files\\PaddockSetupTest-12-refuse"))
+            .position(|c| c.starts_with("remove PF/PaddockSetupTest-12-refuse"))
             .unwrap();
         assert!(stop < remove, "the programs inside end before the folder goes: {calls:?}");
     }
@@ -812,7 +812,7 @@ mod tests {
         assert_eq!(again.exit, Exit::Ok);
         assert!(out.contains("removed 0 folder(s), 0 run value(s)"), "{out}");
         let mut stuck = Fake::new(true);
-        stuck.stuck = vec![PathBuf::from(r"C:\Program Files\PaddockSetupTest-12-hold")];
+        stuck.stuck = vec![PathBuf::from("PF/PaddockSetupTest-12-hold")];
         stuck.stop_fails = true;
         let (r, out) = run_clean(&stuck, &ci_env(), "windows");
         assert_eq!(r.exit, Exit::Failure);
