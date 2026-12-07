@@ -408,8 +408,10 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       // A thin bar has no inner column left beside its edges and corners: its centre column (the top of a rounded end is there).
       let [c0, c1] = [Math.ceil(g.x0 + corner), Math.floor(g.x1 - corner)];
       if (c0 > c1) c0 = c1 = Math.floor((top.x + top.width / 2) * dpr);
-      for (let x = c0; x <= c1; x += 1) {
-        if (overlaid(x)) continue;
+      // Every column under a marker line (decision 280 leaves them out): its top cannot be read. Listed as not measured, never passed.
+      const open = Array.from({ length: c1 - c0 + 1 }, (_, k) => c0 + k).filter((x) => !overlaid(x));
+      if (!open.length) slivers.push(`${layout.name}: ${label(top)} (under a marker line, decision 280: its drawn top not measured)`);
+      for (const x of open) {
         const fill = at(x, start);
         if (!fill || away(fill) < 4) continue;
         // Half the distance of the weakest colour this column draws below the start (a hatch's light stripe counts as drawn).
@@ -425,8 +427,10 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
         rows.push(y);
       }
       const r = rows.length ? median(rows) : Number.NaN;
-      if (!Number.isFinite(r) || Math.abs(r - vy) > 1 + 1e-6)
-        problems.push(`${layout.name}: ${label(top)}: its drawn top is ${(Number.isFinite(r) ? Math.abs(r - vy) / dpr : 3).toFixed(1)} px from its value (at most 1 device pixel; first drawn row ${Number.isFinite(r) ? r : 'none'}, value at ${vy.toFixed(1)})`);
+      // With no column read, say what was looked at (its columns, the start row and the colours there), so the cause shows.
+      const looked = Number.isFinite(r) ? '' : `; columns ${c0}-${c1}, start row ${start}: ${[c0, Math.floor((c0 + c1) / 2), c1].map((x) => hex(at(x, start) ?? ground)).join(' ')} on ${hex(ground)}`;
+      if (open.length && (!Number.isFinite(r) || Math.abs(r - vy) > 1 + 1e-6))
+        problems.push(`${layout.name}: ${label(top)}: its drawn top is ${(Number.isFinite(r) ? Math.abs(r - vy) / dpr : 3).toFixed(1)} px from its value (at most 1 device pixel; first drawn row ${Number.isFinite(r) ? r : 'none'}, value at ${vy.toFixed(1)}${looked})`);
     }
     // The top edge: per column the best of the rows from the outline band at the laid-out top down to the first whole row inside the
     // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark
@@ -517,6 +521,7 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
         }
         marks.push(best);
       }
+      if (!marks.length) slivers.push(`${layout.name}: ${label(b)} (under a marker line, decision 280: its fill not measured)`);
       // Every column (decision 295: the 20% allowance is for top edges only).
       const m = Math.min(...marks);
       if (marks.length && m < minMark) problems.push(`${layout.name}: ${label(b)}: its fill is ${m.toFixed(2)}:1 against the gap ${hex(ground)} (needs ${minMark})`);
