@@ -157,6 +157,8 @@ pub fn blame_of(status: &Status) -> Blame {
         Status::Failed { .. } => Blame::New,
         Status::Flaky { .. } | Status::FlakyThisRun { .. } => Blame::Flaky,
         Status::Unknown(_) => Blame::Unknown,
+        // The infrastructure, not a member (user decision 289): nobody is blamed until the rerun decides.
+        Status::Infra(_) => Blame::Unknown,
     }
 }
 

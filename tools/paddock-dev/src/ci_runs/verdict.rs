@@ -47,9 +47,8 @@
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::green::{self, GradedResult, Touched};
-use super::job_record::{self, Lost, steps_proof};
+use super::job_record::{self, LogShows, Lost, steps_proof};
 use crate::job_outcome::JobOutcome;
-use crate::log_text::plain;
 use crate::plan_since::{COMPLETE_LINE, read_complete, workflow_file};
 use crate::run_scope::{self, SCOPE_LINE};
 use paddock_cli::outcome::{
@@ -132,24 +131,14 @@ fn earlier_failed(o: &JobOutcome) -> bool {
 /// a `Job failed` line, a log without the job's final container clean-up (it ended in the middle), or an empty log.
 fn lost_report_proof(job: &TimedJob, log: &str) -> Result<(), String> {
     steps_proof(job)?;
-    let mut cleaned_up = false;
-    let mut any = false;
-    for l in log.lines() {
-        let l = plain(l);
-        any |= !l.trim().is_empty();
-        // Not `##[error]` or `::error::`: a passing job's tests print them (run 9388's svg-drift test) and its steps all passed.
-        if l.starts_with("Failure - ") || l.starts_with("Job failed") {
-            return Err(format!("its log has a failure line ({})", l.chars().take(80).collect::<String>()));
-        }
-        cleaned_up |= l.starts_with("Cleaning up container for job");
+    // The one reading of a job's log for this (`job_record::log_shows`, ER-22): not `##[error]` or `::error::`, which a passing job's
+    // tests print (run 9388's svg-drift test).
+    match job_record::log_shows(Some(log)) {
+        LogShows::Passed => Ok(()),
+        LogShows::Failure(l) => Err(format!("its log has a failure line ({l})")),
+        LogShows::Unfinished(why) => Err(why),
+        LogShows::Missing => Err("its log is empty".into()),
     }
-    if !any {
-        return Err("its log is empty".into());
-    }
-    if !cleaned_up {
-        return Err("its log ends before the job's clean-up".into());
-    }
-    Ok(())
 }
 
 /// The failed jobs of the earlier attempts of a run (1 up to `run_attempt - 1`). A job that failed in an attempt but is a proven lost

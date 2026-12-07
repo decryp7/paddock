@@ -204,9 +204,42 @@ fn an_unclassified_red_is_never_infra_never_rerun_and_never_green() {
     // The signature in the log without an upload step failing is a real red too.
     let steps = vec!["Build the bundle".to_string()];
     let log = "Failed to CreateArtifact\nRequest timeout\n";
-    assert_eq!(classify(&steps, Some(log)), Fault::Real);
-    assert_eq!(classify(&[], Some(log)), Fault::Real);
-    assert_eq!(classify(&["Upload".to_string()], None), Fault::Real, "no log, no classification");
+    assert!(!crate::ci_runs::infra::upload_timeout(&steps, Some(log)));
+    assert!(!crate::ci_runs::infra::upload_timeout(&[], Some(log)));
+    assert!(
+        !crate::ci_runs::infra::upload_timeout(&["Upload".to_string()], None),
+        "no log, no classification"
+    );
+}
+
+/// Reads a recorded run of the replay suite (`tests/fixtures/runs/<shape>`) as the command reads its own runs.
+fn read_recorded(shape: &str, run: u64) -> RunRead {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(shape);
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), run).expect("a readable recording")
+}
+
+/// User decision 289: d-gtr9's act_runner stalls in a job's teardown (every step passed, the log ends at the container clean-up, the
+/// server closes the job as failed minutes later). Run 9837, as the server answered: its one failed job is an infra fault, so the red
+/// is worth its one rerun, as an upload timeout is. Run 9795 had the same stall beside a real failure (a Windows test): the stall is
+/// infra, the other job is not, so that red is never rerun.
+#[test]
+fn a_teardown_stall_of_the_runner_is_an_infra_fault_that_is_rerunnable() {
+    let stall = Fault::Infra(crate::ci_runs::infra::TEARDOWN_STALL_WHAT);
+    let read = read_recorded("teardown-stall", 9837);
+    assert_eq!(read.failed.len(), 1, "{:?}", read.failed);
+    assert!(read.failed[0].name.starts_with("ui ("), "{:?}", read.failed);
+    assert_eq!(read.failed[0].fault, stall);
+    assert!(infra_only(&read, "pitcrew", &register()));
+
+    let read = read_recorded("teardown-stall", 9795);
+    let fault = |name: &str| read.failed.iter().find(|j| j.name == name).map(|j| j.fault.clone());
+    assert_eq!(fault("paddock-dev (ubuntu-latest, 2/3)"), Some(stall), "{:?}", read.failed);
+    assert_eq!(fault("paddock-dev (windows-latest)"), Some(Fault::Real), "{:?}", read.failed);
+    assert!(
+        !infra_only(&read, "pitcrew", &register()),
+        "a real failure beside the stall is never rerun"
+    );
 }
 
 /// Positive control: a green run in which no bundle job passed built nothing (an inactive app's plan job ends green); it is not green.
