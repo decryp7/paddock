@@ -840,7 +840,7 @@ mod tests {
     #[test]
     fn a_trial_with_apps_activated_changes_only_the_active_file_and_keeps_its_two_parents() {
         let w = world();
-        let active = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/ci-active-apps.toml")).unwrap();
+        let active = crate::active_apps::TEST_FIXTURE.to_string();
         std::fs::create_dir_all(w.work.join("docs")).unwrap();
         commit(&w, "main", "docs/ci-active-apps.toml", &active, "main");
         commit(&w, "feat/a", "a.txt", "a", "main");
@@ -916,7 +916,7 @@ mod tests {
     #[test]
     fn the_real_merge_check_accepts_exactly_the_activation_the_trailer_names() {
         let w = world();
-        let active = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/ci-active-apps.toml")).unwrap();
+        let active = crate::active_apps::TEST_FIXTURE.to_string();
         std::fs::create_dir_all(w.work.join("docs")).unwrap();
         commit(&w, "main", "docs/ci-active-apps.toml", &active, "main");
         commit(&w, "feat/a", "a.txt", "a", "main");

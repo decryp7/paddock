@@ -347,6 +347,7 @@ fn target(app: &str, takes_gates: bool) -> (String, Target) {
             takes_gates,
             takes_bundles: false,
             proof: bundle_only(),
+            own_workflow: false,
         },
     )
 }
@@ -454,7 +455,7 @@ fn the_throwaway_is_named_by_the_train_its_tip_and_its_app_set() {
 
 #[test]
 fn the_throwaway_file_makes_exactly_the_asked_apps_active_and_keeps_the_user_decision() {
-    let original = std::fs::read_to_string(repo_root().join(ACTIVE)).unwrap();
+    let original = crate::active_apps::TEST_FIXTURE.to_string();
     let apps: Vec<String> = ["dyno", "pitcrew"].iter().map(|s| s.to_string()).collect();
     let text = active_text(&original, &apps).unwrap();
     let set = crate::active_apps::ActiveApps::parse(&text).unwrap();
@@ -508,11 +509,7 @@ pub(super) fn template() -> PathBuf {
         paddock_testkit::git_fixture::lf_only(&origin);
         paddock_testkit::git_fixture::lf_only(&work);
         git_in(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
-        std::fs::write(
-            work.join("docs/ci-active-apps.toml"),
-            include_str!("../../../../../docs/ci-active-apps.toml"),
-        )
-        .unwrap();
+        std::fs::write(work.join("docs/ci-active-apps.toml"), crate::active_apps::TEST_FIXTURE).unwrap();
         std::fs::write(work.join("docs/other.md"), "other\n").unwrap();
         std::fs::write(work.join("root.txt"), "root\n").unwrap();
         git_in(&work, &["add", "-A"]);
@@ -674,6 +671,7 @@ fn an_app_without_a_gates_input_is_dispatched_without_gates() {
         takes_gates: false,
         takes_bundles: false,
         proof: bundle_only(),
+        own_workflow: false,
     }];
     execute(&t, "throwaway/x", true, &mut s, &register(), TODAY, &mut Vec::new());
     assert_eq!(s.dispatched, [("shell-demo".to_string(), false)]);
@@ -878,6 +876,7 @@ fn a_declared_bundles_input_is_sent_true_and_a_gates_input_only_where_declared()
         takes_gates,
         takes_bundles,
         proof: Proof::default(),
+        own_workflow: false,
     };
     let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
     assert_eq!(dispatch_inputs(&t(false, true), true), [pair("bundles", "true")]);

@@ -400,3 +400,8 @@ mod tests {
         assert!(all.fix_items.is_empty() && all.blocking.len() == failed.len());
     }
 }
+
+/// A registry for tests that need one: no app active, the usual `next` list. Tests read this, never the repository's live
+/// `docs/ci-active-apps.toml`, which a trial or the user changes (the activated trial of run 9891 failed four tests that read it).
+#[cfg(test)]
+pub const TEST_FIXTURE: &str = "decided = \"2026-11-24\"\nby = \"user\"\nreason = \"a fixture registry\"\nactive = []\nnext = [\"dyno\", \"pitwall\", \"debrief\", \"pitcrew\"]\n";

@@ -97,14 +97,63 @@ fn no_gates_is_refused_for_every_app_the_tips_active_set_does_not_name() {
     );
 }
 
-#[test]
-fn the_command_refuses_no_gates_for_an_inactive_app_and_a_member_flag_no_longer_exists() {
-    let (code, _, err) = super::tests::cli(&["--train", "HEAD", "--apps", "dyno", "--no-gates", "--dry-run"]);
-    assert_eq!(code, Exit::Usage.code(), "{err}");
-    assert!(
-        err.contains("--no-gates is refused for dyno") && err.contains("not active"),
-        "{err}"
+/// A repository of its own with one release app (`dyno`) and `active` as its registry, committed; the command reads it at its tip.
+fn registry_repo(active: &[&str]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    git_in(p, &["init", "-q", "-b", "main"]);
+    let put = |path: &str, text: &str| {
+        std::fs::create_dir_all(p.join(path).parent().unwrap()).unwrap();
+        std::fs::write(p.join(path), text).unwrap();
+    };
+    for f in [
+        "apps/dyno/paddock.ci.json",
+        ".gitea/workflows/dyno-release.yml",
+        "docs/ci-rule54.toml",
+    ] {
+        put(f, &std::fs::read_to_string(repo_root().join(f)).unwrap());
+    }
+    let names: Vec<String> = active.iter().map(|a| a.to_string()).collect();
+    put(
+        "docs/ci-active-apps.toml",
+        &real::active_text(crate::active_apps::TEST_FIXTURE, &names).unwrap(),
     );
+    git_in(p, &["add", "-A"]);
+    git_in(p, &["commit", "-q", "-m", "registry"]);
+    d
+}
+
+fn cli_in(root: &Path, args: &[&str]) -> (i32, String, String) {
+    let mut full: Vec<String> = ["ci", "rule54", "--root"].iter().map(|s| s.to_string()).collect();
+    full.push(root.to_str().unwrap().to_string());
+    full.extend(args.iter().map(|s| s.to_string()));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = crate::run(&full, &mut out, &mut err);
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+/// The answer depends on the registry of the tip and on nothing else: with any active set (the live one is never read) an inactive app is
+/// refused `--no-gates` and an active one is not, and a member flag no longer exists.
+#[test]
+fn the_command_refuses_no_gates_for_an_inactive_app_whatever_the_live_registry_says() {
+    for (active, refused) in [
+        (vec![], true),
+        (vec!["pitwall"], true),
+        (vec!["dyno"], false),
+        (vec!["dyno", "pitwall", "debrief"], false),
+    ] {
+        let repo = registry_repo(&active);
+        let (code, _, err) = cli_in(repo.path(), &["--train", "HEAD", "--apps", "dyno", "--no-gates", "--dry-run"]);
+        if refused {
+            assert_eq!(code, Exit::Usage.code(), "{active:?}: {err}");
+            assert!(
+                err.contains("--no-gates is refused for dyno") && err.contains("not active"),
+                "{err}"
+            );
+        } else {
+            assert_eq!(code, 0, "{active:?}: {err}");
+        }
+    }
     // A member runs the trial with its apps on (decision 306), never this command: `--member` is gone.
     let (code, _, err) = super::tests::cli(&["--member", "HEAD", "--dry-run"]);
     assert_ne!(code, 0, "{err}");
@@ -145,6 +194,7 @@ fn a_row_knows_whether_its_gates_were_on_and_a_workflow_without_a_gates_input_al
             gates_legs: vec![],
             expected_minutes: None,
         },
+        own_workflow: false,
     };
     let rows = execute(
         &[t(true), t(false)],
@@ -422,8 +472,7 @@ fn the_workflows_the_register_and_the_active_set_are_read_at_the_tip_not_from_th
     put("docs/ci-rule54.toml", "policy = \"p\"\nlast = [\"zed\"]\n");
     put(
         "docs/ci-active-apps.toml",
-        &std::fs::read_to_string(repo_root().join("docs/ci-active-apps.toml"))
-            .unwrap()
+        &crate::active_apps::TEST_FIXTURE
             .replace("active = []", "active = [\"zed\"]")
             .replace("next = [\"dyno\", \"pitwall\", \"debrief\", \"pitcrew\"]", "next = []"),
     );

@@ -124,7 +124,11 @@ impl Look for Real {
         let Some(synced) = synced else {
             return MemberState::NotHeld("no sync ref names the member's trial, so it cannot be read".into());
         };
-        let needs: Vec<String> = required.iter().cloned().collect();
+        // Only apps with legs in ci.yml can be asked of the trial (Debrief's CI is debrief.yml).
+        let needs: Vec<String> = match crate::ci_runs::rule54::member::ci_leg_apps(root, head, &required) {
+            Ok(n) => n.into_iter().collect(),
+            Err(e) => return MemberState::NotHeld(format!("rule 54: {e}")),
+        };
         state_from_trial(member_trial::Real.read(root, synced, head, &needs), &required)
     }
 }
