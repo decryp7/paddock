@@ -47,6 +47,11 @@ pub fn machine_hive(value: Option<&str>) -> Result<Option<String>, String> {
     Ok(Some(v.to_string()))
 }
 
+/// Whether this process's HKLM is mapped to a private key (S1). The private key has one view: the 32-bit (WOW6432Node) view of a mapped HKLM is shown as empty,
+/// so a value is not listed twice, once per view (G6 of the plan: the real two-view split is not measured).
+#[cfg(feature = "test-seams")]
+pub static HKLM_MAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,8 +90,3 @@ mod tests {
         );
     }
 }
-
-/// Whether this process's HKLM is mapped to a private key (S1). The private key has one view: the 32-bit (WOW6432Node) view of a mapped HKLM is shown as empty,
-/// so a value is not listed twice, once per view (G6 of the plan: the real two-view split is not measured).
-#[cfg(feature = "test-seams")]
-pub static HKLM_MAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
