@@ -175,6 +175,12 @@ fn self_test_names_the_baked_values() {
         out.contains("product=PaddockSetupTest") && out.contains("main=paddock-setup.exe"),
         "{out}"
     );
+    // The test programs are the seam build: `self-test` says so, and the release gate refuses exactly that output (the workflow step after the tests feeds it to
+    // `checkSelfTest`; a shipped program says `seams=absent`).
+    assert!(
+        out.contains("seams=present"),
+        "the program under test is built with the test seams: {out}"
+    );
     assert!(
         out.contains("key_fingerprint=") && !out.contains("key_fingerprint=none"),
         "{out}"
@@ -491,7 +497,8 @@ impl Hive {
         let key = format!(r"Software\PaddockSetupTest\{}-{name}", std::process::id());
         let root = scratch(&format!("program-files-{name}"));
         if account {
-            // Only this user and SYSTEM may change the root and what it holds, as on a real Program Files; what is made below inherits it.
+            // Like the real Program Files: this user (playing Administrators) and SYSTEM change it, Users read and execute (what is made below inherits that; the program's
+            // own protected objects do not, and the test checks it).
             let sid = format!("*{}:(OI)(CI)F", user_sid());
             let ok = paddock_proc::command("icacls")
                 .arg(&root)
@@ -501,6 +508,8 @@ impl Hive {
                     &sid,
                     "/grant:r",
                     "*S-1-5-18:(OI)(CI)F",
+                    "/grant:r",
+                    "*S-1-5-32-545:(OI)(CI)RX",
                 ])
                 .output()
                 .map(|o| o.status.success())
@@ -1044,6 +1053,29 @@ fn trusted_identities() -> Vec<String> {
     v
 }
 
+/// The owner and the DACL of `path` as `Get-Acl` writes them in SDDL (the primary group and a SACL are left out): `(owner, dacl)`, for an exact comparison with the
+/// descriptor the program was told to make.
+fn owner_and_dacl(path: &Path) -> (String, String) {
+    let ps = format!("(Get-Acl -LiteralPath '{}').Sddl", path.display());
+    let out = paddock_proc::command("powershell")
+        .args(["-NoProfile", "-Command", &ps])
+        .output()
+        .unwrap();
+    split_sddl(String::from_utf8_lossy(&out.stdout).trim())
+}
+
+fn split_sddl(sddl: &str) -> (String, String) {
+    let owner = sddl
+        .strip_prefix("O:")
+        .map(|r| r.split(['G', 'D']).next().unwrap_or(""))
+        .unwrap_or("");
+    let dacl = sddl
+        .find("D:")
+        .map(|i| sddl[i..].split("S:").next().unwrap_or(""))
+        .unwrap_or("");
+    (owner.to_string(), dacl.to_string())
+}
+
 fn acl_identities(path: &Path) -> Vec<String> {
     let ps = format!(
         "(Get-Acl -LiteralPath '{}').Access | ForEach-Object {{ $_.IdentityReference.Value }}",
@@ -1121,6 +1153,30 @@ fn apply_update_starts_the_signed_installer_with_fixed_arguments_and_a_protected
         let who = acl_identities(path);
         assert_eq!(who, trusted_identities(), "{} {who:?}", path.display());
     }
+    // The exact descriptors (not only the account names): what the program made is the shipped descriptor with the playing account in place of Administrators, and
+    // nothing of the seeded root's own ACL (Users read and execute, inherited by what is made below it) got in. Control (ER-33): a folder made without the descriptor
+    // inherits the root's ACL and must differ, so this comparison can go red. The account mapping is the program's own (`principals`); that an ACE naming the
+    // elevated administrator's own SID would read as Administrators is G9 of the plan.
+    let account = paddock_setup::principals::Mapping::account(&user_sid()).unwrap();
+    for (path, shipped) in [
+        (run_dir.as_path(), paddock_setup::checkdir::RUN_FOLDER_SDDL),
+        (staged.as_path(), paddock_setup::checkdir::STAGED_FILE_SDDL),
+    ] {
+        let expected = split_sddl(&account.creation_sddl(shipped));
+        assert_eq!(owner_and_dacl(path), expected, "{}", path.display());
+    }
+    let plain = site.0.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let inherited = owner_and_dacl(&plain);
+    assert_ne!(
+        inherited,
+        split_sddl(&account.creation_sddl(paddock_setup::checkdir::RUN_FOLDER_SDDL)),
+        "a folder made without the descriptor inherits the root's ACL"
+    );
+    assert!(
+        inherited.1.contains(";;;BU)"),
+        "the seeded root grants Users read and execute, as the real Program Files does: {inherited:?}"
+    );
 }
 
 /// The installer's own `hold-installing` takes the lock from `apply-update`: no gap, no clock.

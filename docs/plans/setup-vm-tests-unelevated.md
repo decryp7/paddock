@@ -104,6 +104,7 @@ These are named so the nightly does not claim them (ER-33): after the change the
 - **G5 cross-session stop** (SeDebugPrivilege, Restart Manager over other users' programs). Not covered.
 - **G6 HKLM views**: real HKLM writes, and the 64/32-bit view split of `runvalues`, are measured under the override first (S1) and reported if they differ.
 - **G7 mutex namespace squatting at the Administrators boundary**: it needs two principals. Not covered.
+- **G9 an ACE for the elevated administrator's own SID** (found by the round 1 security review of stage 3): under the account seam an ACE that names the invoking user reads as an Administrators ACE, so a regression that grants that user's own SID where only SYSTEM and Administrators belong cannot be seen by these tests. Covered only by the pure rule tests (a fake descriptor with that SID) and by the exact-SDDL comparison of test 17 for the objects it checks; not covered elsewhere.
 - **G8 the guard against a second account** (added by stage 3): with one account the installer account is also the desktop user, so that the guard ignores the *other* account's key is not shown. Not covered.
 
 What covers G2 to G7 completely is a run on an elevated Windows machine before a per-machine tag (the command already refuses anything else): a disposable VM
@@ -164,3 +165,8 @@ change whose cost buys 21 tests that still leave G1 to G7 open.
   23 prove their property through the seams (each process proves the seam first, by the ambient control); `stop_all_ends_a_listed_program...` returns at its G5 check (no SeDebugPrivilege) and proves nothing: it is
   counted as run, never as covered; `apply_update_refuses_a_hard_link_a_symlink...` proves the hard-link, junction, mid-path and size refusals but not the file symlink (G4, recorded); `guard_blocks_on_the_installer...` proves the
   block but not the other-account claim (G8, recorded). G1, G2, G3, G6 (the real two-view split) and G7 are not proved by any test. Next: the independent security review of S1 and S2 (two rounds, ER-8); nothing from stage 2 on lands before it.
+- **Round 1 of the security review of stage 3 (APPROVE for the shipped program and the release gate, no P1).** Five P2s fixed: (1) the test step sets `PADDOCK_NOT_MEASURED_FILE` and `./dev ci setup-windows-tests report` prints
+  `::warning::not measured: <n> tests (<names>)` (the three by design: G4, G5, G8); any other record or unreadable line is not measured (exit 6); (2) the seeded root now carries Users read and execute like the real Program Files, and test 17
+  compares the run folder's and the staged copy's owner and DACL exactly against `Mapping::account(user).creation_sddl(...)`, with a control that a folder made without the descriptor differs; (3) `self_test_names_the_baked_values` asserts `seams=present`, and a
+  workflow step feeds the seam build's `self-test` to `checkSelfTest` and requires a refusal; (4) docs: the release and nightly workflows and the CHANGELOG say "unelevated, with seams S1 and S2; G1 to G9 not measured"; (5) the sweep names each registry
+  key that stays (the Uninstall key and the seam hive, tracked apart). New gap G9 (above).

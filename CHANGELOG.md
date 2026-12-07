@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### paddock-setup test seam S2: a test user plays Administrators; the 26 Windows tests run unelevated (user decision 313, 2026-12-07)
+- With the `test-seams` feature (off in every shipped build) and `PADDOCK_SETUP_TEST_ACCOUNT=1`, the invoking user plays Administrators: protected objects are made for that user, the owner and ACE
+  SIDs read back show it as Administrators, and the protection rule reads through `SeamedTrust`, which anchors trust at the seeded Program Files. The rule itself is unchanged; shipped output is
+  byte-identical (`principals::Mapping::Shipped`, tested against the literal strings). The 32-bit registry view of a mapped HKLM is empty under S1. All 26 tests of `tests/vm/windows.rs` now run on the
+  unelevated Windows runner (run 9899), each proving the seam on first use. G1 to G9 are not proved (docs/plans/setup-vm-tests-unelevated.md): the job prints which are not measured and a step
+  after the tests reports the tests that recorded `not measured` (G4, G5, G8) as a warning; any other not-measured record fails the job.
+
 ### paddock-setup test seam S1: the machine registry root (user decision 313, 2026-12-07)
 - New cargo feature `test-seams` of paddock-setup, off in every shipped build. With it and `PADDOCK_SETUP_TEST_HKLM` (a key below `HKCU\Software\PaddockSetupTest\`),
   the program maps its own `HKEY_LOCAL_MACHINE` to that key (`RegOverridePredefKey`, this process only, no privilege), so the Windows tests can seed "Program Files" and the
