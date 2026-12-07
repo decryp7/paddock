@@ -437,7 +437,15 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
           if (c && away(c) >= 4) weakest = Math.min(weakest, away(c));
         }
         const inked = (c: Rgb | null | undefined) => !!c && away(c) >= Math.max(4, weakest / 2);
-        const drawn = (y: number) => inked(at(x, y)) && !(outL !== undefined && outR !== undefined && inked(at(outL, y)) && inked(at(outR, y)));
+        // A line row: drawn in the gaps on both sides and, in this column, in the gaps' own colour (the line itself, over the bar or
+        // above it). A split line the bar is drawn over shows the bar's colour here, so it is the bar's row (Debrief's console theme).
+        const same = (a: Rgb | null, b: Rgb | null) => !!a && !!b && Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 12;
+        const lineRow = (y: number) => {
+          if (outL === undefined || outR === undefined) return false;
+          const [l, r, c] = [at(outL, y), at(outR, y), at(x, y)];
+          return inked(l) && inked(r) && (same(c, l) || same(c, r));
+        };
+        const drawn = (y: number) => inked(at(x, y)) && !lineRow(y);
         let y = from;
         while (y > from - 6 * dpr && drawn(y - 1)) y -= 1;
         rows.push(y);
