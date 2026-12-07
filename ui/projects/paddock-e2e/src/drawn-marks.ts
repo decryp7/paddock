@@ -390,22 +390,26 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       else if (short(b)) slivers.push(`${layout.name}: ${label(b)} (${value.toFixed(1)} px, below the stack minimum: read from the tooltip)`);
     }
     // The stack's drawn top is within a device pixel of its value (rule NEW-stack-top-true), read from the pixels (rule
-    // NEW-pixel-promise-from-pixels, decision 294): in each of the top segment's inner columns (less its rounded corners, decision 280,
-    // and marker-line columns, decision 280), the first row from 3 px above the value that is not the ground; their median is the top.
+    // NEW-pixel-promise-from-pixels, decision 294): in each of the top segment's inner columns (less its rounded corners and the
+    // marker-line columns, decision 280), from a row inside its fill just under the value, up to the last row that is not the ground;
+    // their median is the top. Walking up from inside the fill reads the bar's own pixels, never a line drawn above it (Dyno's 90 line).
     // A fill that starts a border below its value (gallery Tue, ratio 2) or a bar raised above it fails.
     if (top.valueY !== undefined && top.width * dpr >= 1) {
       const vy = top.valueY * dpr;
+      const ownH = (top.valueHeight ?? top.height) * dpr;
+      const start = Math.floor(vy + Math.max(0.5, Math.min(1.5 * dpr + 1, ownH / 2)));
       const corner = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       const rows: number[] = [];
       for (let x = Math.ceil(g.x0 + corner); x <= Math.floor(g.x1 - corner); x += 1) {
         if (overlaid(x)) continue;
-        for (let y = Math.floor(vy - 3 * dpr); y <= Math.ceil(vy + 3 * dpr); y += 1) {
+        const drawn = (y: number) => {
           const c = at(x, y);
-          if (c && drawnContrast(c, ground) >= NOT_GROUND) {
-            rows.push(y);
-            break;
-          }
-        }
+          return !!c && drawnContrast(c, ground) >= NOT_GROUND;
+        };
+        if (!drawn(start)) continue;
+        let y = start;
+        while (y > start - 6 * dpr && drawn(y - 1)) y -= 1;
+        rows.push(y);
       }
       const r = rows.length ? median(rows) : Number.NaN;
       if (!Number.isFinite(r) || Math.abs(r - vy) > 1 + 1e-6)
