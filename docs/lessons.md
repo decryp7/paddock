@@ -5177,6 +5177,21 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
   recorded as one class.
 
+## d-gtr9's runner stalls in a job's teardown and the job is closed as failed (2026-12-06, fix/ci-teardown-stall-infra, ER-21, ER-22, decision 289)
+- **What happened.** Trial 9837's `ui` job concluded `failure` with all 19 steps `success`. Its log ends at `Cleaning up container for
+  job ...`; a job that ends well goes on to `Cleaning up network for job ...` and `Job succeeded`. The server closed it 5.5 minutes after
+  that last line. Run 9795's `paddock-dev (ubuntu-latest, 2/3)` (4 minutes) and run 9501's `ui` (recorded as `lost-report-ui-failed`) have
+  the same ending. In 40 failed runs read on 2026-12-06 these were the only jobs failed with green steps, all on d-gtr9.
+- **Cause.** Infrastructure (user decision 289): the act_runner on d-gtr9 stops in the container teardown and the server times the task
+  out. Agents do not touch the runner; the user reads its logs.
+- **Fix.** One infra-fault classifier, `tools/paddock-dev/src/ci_runs/infra.rs` (it was rule54's upload-timeout check alone): an upload
+  timeout, or a teardown stall (every step `success` or `skipped`, at least one `success`, no failure line, and the clean-up line is the
+  log's last). `ci rule54` reruns a red whose failed jobs are all infra once, as before; `ci triage` shows such a job as INFRA with the next
+  step. The verdict's own copy of the lost-report log reading now calls `job_record::log_shows`. A green-steps job whose log ends otherwise
+  (`Job succeeded`, the network clean-up, a step) is not infra; tests and the replay shape `teardown-stall` hold both.
+- **Class (ER-21).** A job's result lost by the runner after its work finished: decisions 137 (run 9388) and 172 (runs 9501, 9502) read
+  it as a lost report for a landing; this is its third and fourth instance.
+
 ## An inactive app's test that reads shared files as text ran nowhere: trial 9746 green, rule-54 run 9765 red (2026-12-05, feat/plan-text-audit-inputs, ER-21, ER-33, ER-52, decision 270)
 - **What happened.** A change to `crates/paddock-proc/src/identity.rs` passed its own CI trial (9746) and failed only on rule-54 run 9765:
   Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls` reads the non-test text of that file, and Pitwall is
@@ -5244,3 +5259,19 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   `paddock_env::program_file::place` (a copy on macOS, a hard link elsewhere); rule 112 says so and C190
   (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
   prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).
+
+## The activated trial was never run through the real merge check (2026-12-07, decision 306, rule NEW-tool-path-through-real-check)
+
+`ci dispatch --trial --activate` rewrote `docs/ci-active-apps.toml` in the trial merge, and its unit test passed an `ok` closure as the merge
+check. The real merge check (`backwards`) refused the file ("the branch never touched it, but the merge changed it"), so no activated trial
+could be dispatched. **Rule:** a tool path whose output another check judges is tested through that real check, with positive controls.
+The check now accepts the change exactly when `Paddock-Trial-Activate` names the apps newly switched on and nothing else of the file
+changed (`backwards::activation_only`; test `the_real_merge_check_accepts_exactly_the_activation_the_trailer_names`).
+
+## Four tests read the live active-apps registry (2026-12-07, decision 316, rule NEW-tests-read-own-fixtures)
+
+Run 9891, the activated trial of a serde_json bump, switched apps on in `docs/ci-active-apps.toml`; four tests of `fix/rule54-review` read that
+live file and failed on two Ubuntu shards. **Rule:** a unit test reads its own fixture (`active_apps::TEST_FIXTURE`), and a test of the live
+tree says `live` in its name. C192 (report-only) finds the pattern; its live-tree findings are counted in docs/gates.toml's review, not fixed
+in one sweep. The same run showed that Debrief has no `app debrief (...)` legs in `ci.yml` (its CI is `debrief.yml`) and that the demos have
+only Ubuntu legs by their contract: the activation was right, and `ci trial-verdict --needs-apps` now asks only apps with `ci.yml` legs.
