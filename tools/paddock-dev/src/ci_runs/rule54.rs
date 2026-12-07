@@ -289,7 +289,9 @@ impl Source for AtRev<'_> {
 pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, String> {
     let mut out = BTreeMap::new();
     for app in src.apps()? {
-        let Some(text) = src.read(&format!("apps/{app}/paddock.ci.json"))? else { continue };
+        let Some(text) = src.read(&format!("apps/{app}/paddock.ci.json"))? else {
+            continue;
+        };
         let contract = serde_json::from_str::<Value>(&text).map_err(|e| format!("apps/{app}/paddock.ci.json is not JSON: {e}"))?;
         let declared = contract["workflow"]
             .as_str()
@@ -859,7 +861,11 @@ pub struct History<'a> {
 /// that could not run, that runs everything (`all`), that says shared crates changed (`crates`) or that names the app is a no.
 pub fn untouched_since(plan: &Result<Value, String>, app: &str) -> bool {
     match plan {
-        Ok(p) => p["all"] != Value::Bool(true) && p["crates"] != Value::Bool(true) && !p["apps"].as_array().into_iter().flatten().any(|a| a.as_str() == Some(app)),
+        Ok(p) => {
+            p["all"] != Value::Bool(true)
+                && p["crates"] != Value::Bool(true)
+                && !p["apps"].as_array().into_iter().flatten().any(|a| a.as_str() == Some(app))
+        }
         Err(_) => false,
     }
 }
@@ -899,10 +905,10 @@ pub fn landing_state_with(
         }
         for earlier in &history.earlier {
             let Ok(Some(old)) = record::entries(state, earlier) else { continue };
-            let Some(entry) = old.get(app).filter(|e| e.holds()) else { continue };
-            let plan = between
-                .entry(earlier.as_str())
-                .or_insert_with(|| (history.between)(earlier, tip));
+            let Some(entry) = old.get(app).filter(|e| e.holds()) else {
+                continue;
+            };
+            let plan = between.entry(earlier.as_str()).or_insert_with(|| (history.between)(earlier, tip));
             if untouched_since(plan, app) {
                 all.insert(app.clone(), entry.clone());
             }
@@ -937,7 +943,10 @@ pub const MAX_HISTORY: usize = 200;
 /// the record read from the state folder.
 pub fn landing_state(root: &std::path::Path, tip: &str) -> record::Rule54State {
     let git = crate::git::Git::new(root);
-    let release = match release_workflows(&AtRev { git: &git, rev: tip.to_string() }) {
+    let release = match release_workflows(&AtRev {
+        git: &git,
+        rev: tip.to_string(),
+    }) {
         Ok(r) => r,
         Err(e) => return record::Rule54State::NotHeld(format!("rule 54: the release workflows could not be read ({e})")),
     };
@@ -1009,7 +1018,11 @@ pub fn throwaway_ref(train: &str, tip: &str, apps: &[String]) -> String {
     set.sort_unstable();
     set.dedup();
     let set = set.iter().map(|a| slug(a)).collect::<Vec<_>>().join("_");
-    format!("throwaway/rule54-{}-{}-{set}", slug(name).trim_matches('-'), tip.get(..9).unwrap_or(tip))
+    format!(
+        "throwaway/rule54-{}-{}-{set}",
+        slug(name).trim_matches('-'),
+        tip.get(..9).unwrap_or(tip)
+    )
 }
 
 fn usage(msg: impl Into<String>) -> CliError {
@@ -1042,7 +1055,16 @@ pub fn no_gates_refused(targets: &[Target], active: &BTreeSet<String>) -> Vec<St
 
 /// The JSON of an answer (`--json`, dry run or real): the one shape both build, so a real run says each app's `verdict` as a dry run does.
 #[allow(clippy::too_many_arguments)]
-pub fn result_data(train: &str, tip: &str, git_ref: &str, pushed: Option<&str>, gates: bool, dry_run: bool, rows: &[Row], policy: &str) -> Value {
+pub fn result_data(
+    train: &str,
+    tip: &str,
+    git_ref: &str,
+    pushed: Option<&str>,
+    gates: bool,
+    dry_run: bool,
+    rows: &[Row],
+    policy: &str,
+) -> Value {
     json!({
         "train": train, "tip": tip, "throwaway": {"ref": git_ref, "sha": pushed},
         "gates": gates, "dryRun": dry_run,
@@ -1073,7 +1095,10 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
                 .with_hint("Run `git fetch origin` in the integrator's worktree, then give the train branch or origin/<train>.")
         })?;
     // Everything the judgement rests on is read at the tip, never from the working checkout.
-    let src = AtRev { git: &git, rev: tip.clone() };
+    let src = AtRev {
+        git: &git,
+        rev: tip.clone(),
+    };
     let register = Register::read(&src).map_err(|e| CliError::failure(e).with_hint("Restore docs/ci-rule54.toml."))?;
     let release = release_workflows(&src).map_err(CliError::failure)?;
     let active = active_apps(&src).map_err(CliError::failure)?;
@@ -1119,7 +1144,13 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     if a.dry_run {
         let planned: Vec<Row> = targets
             .iter()
-            .map(|t| Row::new(&t.app, Some(&t.workflow), Verdict::NotMeasured("dry run: nothing was dispatched".into())))
+            .map(|t| {
+                Row::new(
+                    &t.app,
+                    Some(&t.workflow),
+                    Verdict::NotMeasured("dry run: nothing was dispatched".into()),
+                )
+            })
             .chain(skipped_rows)
             .collect();
         let mut d = data(&planned, None);

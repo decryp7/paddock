@@ -44,7 +44,8 @@ pub const VERDICT_FAILED_LINE: &str = "installers: build FAILED (";
 pub const VERDICT_STEP: &str = "release-verdict";
 
 /// What a follow-on of an infra fault is called in a report.
-pub const FOLLOW_ON_WHAT: &str = "it only reports the failure of another job of the run, which was an infra fault (the release verdict after a failed bundle job)";
+pub const FOLLOW_ON_WHAT: &str =
+    "it only reports the failure of another job of the run, which was an infra fault (the release verdict after a failed bundle job)";
 
 /// What a teardown stall is called in a report.
 pub const TEARDOWN_STALL_WHAT: &str =
@@ -87,7 +88,10 @@ pub fn follows(job: &TimedJob, log: Option<&str>) -> bool {
                 .map(str::to_string)
         })
         .collect();
-    errors.iter().any(|e| e.starts_with(VERDICT_FAILED_LINE)) && errors.iter().all(|e| e.starts_with(VERDICT_FAILED_LINE) || e.starts_with("Process completed with exit code"))
+    errors.iter().any(|e| e.starts_with(VERDICT_FAILED_LINE))
+        && errors
+            .iter()
+            .all(|e| e.starts_with(VERDICT_FAILED_LINE) || e.starts_with("Process completed with exit code"))
 }
 
 /// An upload timeout: the log shows both parts of it AND every failed step is an upload step (there is at least one). A log that shows

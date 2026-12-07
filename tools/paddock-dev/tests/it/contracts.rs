@@ -147,7 +147,10 @@ fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_othe
         names.extend(jobs(".gitea/workflows/ci.yml"));
         names.extend(jobs(".gitea/workflows/app-release.yml"));
         for job in &proof.gates_jobs {
-            assert!(names.contains(job), "{name}: releaseProof names the job {job:?}, which none of its workflows has");
+            assert!(
+                names.contains(job),
+                "{name}: releaseProof names the job {job:?}, which none of its workflows has"
+            );
         }
         for leg in proof.gates_legs.iter().chain(&proof.bundle_legs) {
             assert!(

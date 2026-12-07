@@ -289,7 +289,10 @@ fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
 #[test]
 fn a_cancelled_run_is_not_measured() {
     let (read, _) = read_shape("cancelled", 7006);
-    assert!(matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::NotMeasured(_)));
+    assert!(matches!(
+        judge(&read, &real_target("pitcrew"), true, &register(), TODAY),
+        Verdict::NotMeasured(_)
+    ));
 }
 
 #[test]
@@ -301,7 +304,10 @@ fn a_red_on_the_one_act_gate_test_reads_accepted_with_its_decision_and_when_it_e
         other => panic!("{other:?}"),
     }
     let empty = Register::parse("policy = \"p\"\nlast = [\"pitcrew\"]\n").unwrap();
-    assert!(matches!(judge(&read, &real_target("pitcrew"), true, &empty, TODAY), Verdict::Red { .. }));
+    assert!(matches!(
+        judge(&read, &real_target("pitcrew"), true, &empty, TODAY),
+        Verdict::Red { .. }
+    ));
     assert!(
         matches!(judge(&read, &real_target("dyno"), true, &register(), TODAY), Verdict::Red { .. }),
         "another app"
@@ -437,7 +443,11 @@ fn the_throwaway_is_named_by_the_train_its_tip_and_its_app_set() {
         throwaway_ref("train/a", tip, &set(&["dyno"])),
         throwaway_ref("train/a", tip, &set(&["dyno", "pitcrew"]))
     );
-    assert!(crate::ci_runs::trial::valid_branch(&throwaway_ref("train/we!rd..name", tip, &set(&["dyno", "shell-demo"]))));
+    assert!(crate::ci_runs::trial::valid_branch(&throwaway_ref(
+        "train/we!rd..name",
+        tip,
+        &set(&["dyno", "shell-demo"])
+    )));
 }
 
 // ---- the active-apps file of the throwaway ----
@@ -599,7 +609,11 @@ fn read_of(run: u64, attempt: u64, conclusion: &str, failed: Vec<FailedJob>, bun
         failed,
         unread: 0,
         unsettled: Vec::new(),
-        passed: if bundle { vec!["bundle (macos-latest)".to_string()] } else { Vec::new() },
+        passed: if bundle {
+            vec!["bundle (macos-latest)".to_string()]
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -1013,14 +1027,20 @@ fn a_landing_asks_rule_54_only_when_the_train_reaches_an_app_with_a_release_work
         "an app with no release workflow"
     );
     assert!(
-        matches!(landing_state_with(dir.path(), TIP, &release, plan(&["dyno"]), &no_history()), S::NotHeld(_)),
+        matches!(
+            landing_state_with(dir.path(), TIP, &release, plan(&["dyno"]), &no_history()),
+            S::NotHeld(_)
+        ),
         "applies, nothing recorded"
     );
     assert!(
         matches!(landing_state_with(dir.path(), TIP, &release, Err("planner down".into()), &no_history()), S::NotHeld(w) if w.contains("planner down"))
     );
     record::finish(dir.path(), TIP, &[row("dyno", Verdict::Green)]).unwrap();
-    assert_eq!(landing_state_with(dir.path(), TIP, &release, plan(&["dyno"]), &no_history()), S::Green);
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &release, plan(&["dyno"]), &no_history()),
+        S::Green
+    );
     record::finish(
         dir.path(),
         TIP,
@@ -1150,7 +1170,15 @@ mod step_tests {
     }
     fn run(state: MemberState, no_rule54: Option<&str>) -> (crate::merge_check::generator_step::Step, usize) {
         let look = Says(state, std::cell::Cell::new(0));
-        let s = step(Path::new("."), "feat/x", TIP, Some("sync/x/abc"), &["origin/main".into()], no_rule54, &look);
+        let s = step(
+            Path::new("."),
+            "feat/x",
+            TIP,
+            Some("sync/x/abc"),
+            &["origin/main".into()],
+            no_rule54,
+            &look,
+        );
         (s, look.1.get())
     }
 
@@ -1160,8 +1188,14 @@ mod step_tests {
         assert_eq!(s.exit, Exit::Findings);
         let text = s.text.join("\n");
         assert!(text.contains("./dev merge sync-member <train>"), "{text}");
-        assert!(text.contains("pitcrew, pitwall") && text.contains("--no-rule54") && text.contains("decision 306"), "{text}");
-        assert!(!text.contains("ci rule54"), "a member no longer runs the train's installer run: {text}");
+        assert!(
+            text.contains("pitcrew, pitwall") && text.contains("--no-rule54") && text.contains("decision 306"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("ci rule54"),
+            "a member no longer runs the train's installer run: {text}"
+        );
     }
 
     #[test]
@@ -1173,7 +1207,11 @@ mod step_tests {
         };
         let (s, _) = run(held, None);
         assert_eq!(s.exit, Exit::Ok);
-        assert!(s.text.join("\n").contains("green trial (run 9901) with pitcrew switched on"), "{:?}", s.text);
+        assert!(
+            s.text.join("\n").contains("green trial (run 9901) with pitcrew switched on"),
+            "{:?}",
+            s.text
+        );
         assert_eq!(run(MemberState::Red(vec!["pitcrew".into()]), None).0.exit, Exit::Findings);
         assert_eq!(
             run(MemberState::NotHeld("planner down".into()), None).0.exit,

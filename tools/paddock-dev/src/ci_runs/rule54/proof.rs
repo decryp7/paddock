@@ -62,9 +62,9 @@ impl Proof {
     /// workflow with no declared proof is never judged (ER-33).
     pub fn parse(contract: &Value, app: &str) -> Result<Proof, String> {
         let what = format!("apps/{app}/paddock.ci.json: releaseProof");
-        let decl = contract
-            .get("releaseProof")
-            .ok_or_else(|| format!("apps/{app}/paddock.ci.json declares a release workflow but no `releaseProof` (what a pass must show)"))?;
+        let decl = contract.get("releaseProof").ok_or_else(|| {
+            format!("apps/{app}/paddock.ci.json declares a release workflow but no `releaseProof` (what a pass must show)")
+        })?;
         only_keys(decl, &["gates", "bundles", "expectedMinutes"], &what)?;
         let gates = decl.get("gates").ok_or_else(|| format!("{what} has no `gates`"))?;
         let bundles = decl.get("bundles").ok_or_else(|| format!("{what} has no `bundles`"))?;

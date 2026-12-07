@@ -173,7 +173,15 @@ pub fn dispatched_with(apps: &BTreeSet<String>) -> Step {
 
 /// The step for `branch` at `head` (`bases`: `origin/main`, and the train when one is joined), whose trial is the ref `synced`.
 /// `no_rule54` is the logged override.
-pub fn step(root: &Path, branch: &str, head: &str, synced: Option<&str>, bases: &[String], no_rule54: Option<&str>, look: &dyn Look) -> Step {
+pub fn step(
+    root: &Path,
+    branch: &str,
+    head: &str,
+    synced: Option<&str>,
+    bases: &[String],
+    no_rule54: Option<&str>,
+    look: &dyn Look,
+) -> Step {
     if let Some(reason) = no_rule54 {
         return skipped(reason.trim());
     }
@@ -244,11 +252,17 @@ mod tests {
         let mut warned = Vec::new();
         let got = stand_in_answer(Some("green".into()), true, &mut |w| warned.push(w));
         assert!(matches!(got, Some(MemberState::Held { .. })), "{got:?}");
-        assert!(warned.len() == 1 && warned[0].starts_with("::warning::") && warned[0].contains("test stand-in"), "{warned:?}");
+        assert!(
+            warned.len() == 1 && warned[0].starts_with("::warning::") && warned[0].contains("test stand-in"),
+            "{warned:?}"
+        );
         // Positive control: the same variable in a person's shell (no test-run marker) is ignored, never a pass, and says so.
         let mut warned = Vec::new();
         assert_eq!(stand_in_answer(Some("green".into()), false, &mut |w| warned.push(w)), None);
-        assert!(warned.len() == 1 && warned[0].contains("not a test run") && warned[0].contains("ignored"), "{warned:?}");
+        assert!(
+            warned.len() == 1 && warned[0].contains("not a test run") && warned[0].contains("ignored"),
+            "{warned:?}"
+        );
         // Not set: nothing to say.
         let mut warned = Vec::new();
         assert_eq!(stand_in_answer(None, true, &mut |w| warned.push(w)), None);
@@ -266,10 +280,16 @@ mod tests {
                 required: req.clone()
             }
         );
-        assert_eq!(state_from_trial(answer("red", 5, 77), &req), MemberState::Red(vec!["pitwall".into()]));
+        assert_eq!(
+            state_from_trial(answer("red", 5, 77), &req),
+            MemberState::Red(vec!["pitwall".into()])
+        );
         assert_eq!(state_from_trial(answer("no-run", 6, 0), &req), MemberState::Missing(req.clone()));
         for (state, code) in [("running", 6), ("not-measured", 6)] {
-            assert!(matches!(state_from_trial(answer(state, code, 5), &req), MemberState::NotHeld(_)), "{state}");
+            assert!(
+                matches!(state_from_trial(answer(state, code, 5), &req), MemberState::NotHeld(_)),
+                "{state}"
+            );
         }
         // Never a pass (ER-33): a state that disagrees with its exit code, no state at all, a reader that did not run.
         for bad in [

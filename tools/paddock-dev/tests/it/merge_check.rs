@@ -3054,8 +3054,16 @@ mod member_trial {
         ];
         let (code, text, log) = sync_in(&r, &dir, &envs, GREEN, "run 4242", "0", &[]);
         assert_eq!(code, 0, "{text}");
-        assert!(log.lines().any(|l| l.contains("ci dispatch ci.yml --trial") && l.contains("--activate pitcrew,pitwall")), "{log}");
-        assert_eq!(log.matches("ci dispatch ci.yml --trial").count(), 1, "one trial, not one per app: {log}");
+        assert!(
+            log.lines()
+                .any(|l| l.contains("ci dispatch ci.yml --trial") && l.contains("--activate pitcrew,pitwall")),
+            "{log}"
+        );
+        assert_eq!(
+            log.matches("ci dispatch ci.yml --trial").count(),
+            1,
+            "one trial, not one per app: {log}"
+        );
         assert!(text.contains("the trial runs with pitcrew, pitwall switched on"), "{text}");
         // Positive control: a member that reaches none is dispatched without `--activate`.
         let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
@@ -3454,7 +3462,10 @@ mod member_trial {
         assert_eq!(code, 5, "{text}");
         assert!(text.contains("./dev merge sync-member <train>"), "{text}");
         assert!(text.contains("pitcrew, pitwall") && text.contains("decision 306"), "{text}");
-        assert!(!text.contains("ci rule54 --member"), "a member no longer runs the train's installer run: {text}");
+        assert!(
+            !text.contains("ci rule54 --member"),
+            "a member no longer runs the train's installer run: {text}"
+        );
         // The stand-in is a test's: the run says so (decision 305).
         assert!(text.contains("::warning::") && text.contains("test stand-in"), "{text}");
     }

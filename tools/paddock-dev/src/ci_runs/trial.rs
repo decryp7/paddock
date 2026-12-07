@@ -866,17 +866,27 @@ mod tests {
             apps.iter().cloned().collect(),
             "the asked apps are active in the trial's tree"
         );
-        assert_eq!(git_in(&w.origin, &["diff", "--name-only", &plain, &head]), "docs/ci-active-apps.toml", "nothing else differs");
+        assert_eq!(
+            git_in(&w.origin, &["diff", "--name-only", &plain, &head]),
+            "docs/ci-active-apps.toml",
+            "nothing else differs"
+        );
         let parents = git_in(&w.origin, &["rev-list", "--parents", "-n", "1", &head]);
         let parents: Vec<&str> = parents.split_whitespace().collect();
         assert_eq!(parents.len(), 3, "a merge: {parents:?}");
         assert_eq!(parents[1], target_sha, "the target is its first parent");
-        assert_eq!(parents[2], git_in(&w.origin, &["rev-parse", "refs/heads/feat/a"]), "the member is its second");
+        assert_eq!(
+            parents[2],
+            git_in(&w.origin, &["rev-parse", "refs/heads/feat/a"]),
+            "the member is its second"
+        );
         let message = git_in(&w.origin, &["show", "-s", "--format=%B", &head]);
         assert!(message.contains("Paddock-Trial-Activate: dyno,pitcrew"), "{message}");
         // A tree with no such file cannot be activated, and nothing is pushed for it (the error names the file).
         commit(&w, "feat/b", "b.txt", "b", "train/open");
-        let e = prepare_with(&g, "feat/b", Some("origin/train/open"), &[], &apps, &ok).err().unwrap_or_default();
+        let e = prepare_with(&g, "feat/b", Some("origin/train/open"), &[], &apps, &ok)
+            .err()
+            .unwrap_or_default();
         assert!(e.contains("ci-active-apps") || e.contains("git cat-file"), "{e}");
     }
 

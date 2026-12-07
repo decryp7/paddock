@@ -1090,13 +1090,19 @@ mod tests {
                 },
             )
         };
-        let d = crate::run_scope::ci_scope(Default::default(), false, Default::default(), false)
-            .with_expected([leg("app dyno (ubuntu-latest)"), leg("app dyno (macos-latest)"), leg("ui (tokens)")].into_iter().collect());
+        let d = crate::run_scope::ci_scope(Default::default(), false, Default::default(), false).with_expected(
+            [leg("app dyno (ubuntu-latest)"), leg("app dyno (macos-latest)"), leg("ui (tokens)")]
+                .into_iter()
+                .collect(),
+        );
         let need = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(apps_in_scope(&d, &need(&["dyno"])), Ok(()));
         assert_eq!(apps_in_scope(&d, &[]), Ok(()), "a plain trial needs no app");
         let e = apps_in_scope(&d, &need(&["dyno", "pitcrew", "pitwall"])).unwrap_err();
-        assert!(e.contains("no leg of pitcrew, pitwall") && !e.contains("of dyno") && e.contains("sync-member"), "{e}");
+        assert!(
+            e.contains("no leg of pitcrew, pitwall") && !e.contains("of dyno") && e.contains("sync-member"),
+            "{e}"
+        );
         // `app dynox (` is not `app dyno (`.
         assert!(apps_in_scope(&d, &need(&["dyn"])).is_err());
     }
