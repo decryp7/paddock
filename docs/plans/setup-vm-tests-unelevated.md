@@ -148,3 +148,6 @@ change whose cost buys 21 tests that still leave G1 to G7 open.
   with or without the seam (both refuse), so the next head adds the positive control: a direct child of the seeded root is stopped only by the owner rule, the same folder without the seam is "not directly
   inside Program Files". Found while building S1: tests 8 and 24 go through `checked(dir)` and need S2 (class C), so class B is test 6 alone. Not proved: G1 to G7 (the owner stop shows only that the user is not a trusted owner,
   not that a real wrong owner is refused).
+  **Stage 2 result: head 18058078a, run 9894 (green): 6 tests run, 6 passed** (the five of stage 1 and test 6). The positive control passes on the Windows runner: with the seam a direct child of the seeded
+  root is refused only by the owner rule ("owned by an account ..."), without it the same folder is "not directly inside Program Files", so the program really reads the seeded root. The release gate requires
+  `seams=absent` (tested). Still not proved: G1 to G7; tests 8 and 24 and the 18 class-C tests (stage 3, S2).
