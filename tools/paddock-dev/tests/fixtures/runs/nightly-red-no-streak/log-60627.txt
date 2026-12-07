@@ -1,0 +1,8 @@
+2026-12-04T21:30:33.3880532Z Job: installers-verdict
+2026-12-04T21:30:42.9628025Z ::error::installers: build FAILED (dyno); see the bundle jobs
+2026-12-04T21:30:42.9808733Z ##[error]Process completed with exit code 1.
+2026-12-04T21:30:42.9994729Z ##[error]Process completed with exit code 1.
+2026-12-04T21:30:43.0222202Z Success - Post ./.gitea/actions/release-verdict
+2026-12-04T21:30:43.1972221Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-04T21:30:43.2204417Z Cleaning up container for job installers verdict (the nightly built them, or it fails)
+2026-12-04T21:30:43.9187858Z Job failed

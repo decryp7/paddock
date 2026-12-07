@@ -24,6 +24,11 @@ test feeds them invented runs. A replay feeds them what the server really answer
 - The recorder also keeps a run's artifacts when it has any (2026-11-27, the escape monitor's `plan-record`): `artifacts-<run>.json` (the
   list as the API answers it), `artifact-<id>.redirect.txt` (where the download redirects, signature dropped) and `artifact-<id>.zip.hex`
   (the zip, as hex so a recording stays text). `ARTIFACT_SHAPES` in `replay.rs` replays them through `escape_ci::artifact::ArtifactStore`.
+- A series of finished nightlies is replayed through the red-streak reader (`dispatch_guards::read_nightlies`, `fix_items::red_streaks`; user
+  decision 302): `NIGHTLY_SHAPES` in `replay.rs`, recorded with `./dev ci record-fixture 9523 9555 9578 9661 9727 --name nightly-red-streak` (five
+  consecutive nightlies with the WebKit job red in all) and `... 9727 9772 9828 9851 --name nightly-red-no-streak` (red every night, no job for
+  more than 2 days). The recorder skips an artifact above 4 MiB (a nightly's installers are 40 MB
+  each) and names it in the list only.
 - What a replay cannot hold is git. A shape declares what the change touched (`Touch`) and the first-parent line the reuse reader walks;
   the table says which.
 
@@ -72,5 +77,7 @@ expected map lists the e2e legs a train skips), so the reader refuses it as "dec
 | `lost-log-record-step-failed` | 9502 + a record | the same run with a record whose status and step `audit` are failure | red: the record shows a failing step |
 | `cut-log-success` | 9510 | train am: `crate (ubuntu-latest, 2/3)` marked success with a log cut at test 659 of 2691 (no nextest summary); recorded before any record existed | not measured, on the scope and for a landing (`landing-held` says not held): a cut log is complete only when the job's own record shows it finished (decision 172, ER-49) |
 | `job-record-artifacts` | 9516 | the trial of this change (`ARTIFACT_SHAPES`): 18 `job-record-<job>-a1` artifacts next to `plan-record`, uploaded by the v4 fork; the steps context lists every step by number | read back by job name and attempt, every record green (`the_job_records_a_real_run_uploaded_are_read_back...`) |
+| `nightly-red-streak` | 9523 9555 9578 9661 9727 | five consecutive red nightlies of main (2026-11-30 to 12-04): `reference apps in WebKit (Linux)` fails in all five | one streak (that job, first run 9523, latest 9727), filed once (`NIGHTLY_SHAPES`) |
+| `nightly-red-no-streak` | 9727 9772 9828 9851 | four consecutive red nightlies (2026-12-04 to 12-07), a different job red from night to night | no streak, nothing filed (`NIGHTLY_SHAPES`) |
 | `inactive-app-push-plan-only` | 9548 | debrief.yml on a push to main while Debrief was inactive (decision 193): Gitea says success, only the `plan` job ran, the scope line declares `ran` as nothing | verdict, old line and landing: red "only partial", never green; a positive control asserts the recording is a green-marked plan-only run; the flake history (`flakes::collect`) leaves it out of its run count with one job list (decision 198) |
 | `inactive-app-schedule-plan-only` | 9525 | the daily scheduled debrief.yml of the same kind (the run the weekly schedule replaces) | the same answers, and the flake history's |

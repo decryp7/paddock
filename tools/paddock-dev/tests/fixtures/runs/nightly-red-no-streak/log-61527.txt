@@ -1,0 +1,12 @@
+2026-12-05T21:31:09.6552917Z Job: crates
+2026-12-05T21:33:00.7670730Z [32;1m    Starting[0m [1m5660[0m tests across [1m125[0m binaries ([1m2[0m tests [33;1mskipped[0m)
+2026-12-05T21:34:40.6019812Z [32;1m     Summary[0m [  99.834s] [1m5660[0m tests run: [1m5660[0m [32;1mpassed[0m, [1m2[0m [33;1mskipped[0m
+2026-12-05T21:35:10.1653100Z [32;1m    Starting[0m [1m46[0m tests across [1m4[0m binaries ([1m442[0m tests [33;1mskipped[0m)
+2026-12-05T21:35:10.2989356Z [32;1m     Summary[0m [   0.134s] [1m46[0m tests run: [1m46[0m [32;1mpassed[0m, [1m442[0m [33;1mskipped[0m
+2026-12-05T21:35:13.1103260Z Success - Post ./.gitea/actions/job-record
+2026-12-05T21:35:13.1437538Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-05T21:35:13.1733131Z Success - Post ./dev tool cache
+2026-12-05T21:35:13.2001812Z Success - Post ./.gitea/actions/setup-rust
+2026-12-05T21:35:13.4291445Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-05T21:35:13.4383261Z Cleaning up container for job crates (fmt, workspace hack, unused deps, coverage, deny)
+2026-12-05T21:35:16.0115683Z Job succeeded

@@ -1,0 +1,14 @@
+2026-12-02T21:29:02.3299210Z Job: crates
+2026-12-02T21:31:37.1554027Z [32;1m    Starting[0m [1m5624[0m tests across [1m125[0m binaries ([1m2[0m tests [33;1mskipped[0m)
+2026-12-02T21:33:07.8521877Z [32;1m     Summary[0m [  90.697s] [1m5624[0m tests run: [1m5624[0m [32;1mpassed[0m, [1m2[0m [33;1mskipped[0m
+2026-12-02T21:33:41.1219342Z [32;1m    Starting[0m [1m46[0m tests across [1m4[0m binaries ([1m441[0m tests [33;1mskipped[0m)
+2026-12-02T21:33:41.3852197Z [32;1m     Summary[0m [   0.263s] [1m46[0m tests run: [1m46[0m [32;1mpassed[0m, [1m441[0m [33;1mskipped[0m
+2026-12-02T21:33:43.7727250Z ::error::command failed (exit 1): cargo deny check (in crates) Next step: run `cargo deny check` in crates to reproduce, or `./dev ci run crates deny`
+2026-12-02T21:33:43.8106807Z ##[error]Process completed with exit code 1.
+2026-12-02T21:33:45.6994856Z Success - Post ./.gitea/actions/job-record
+2026-12-02T21:33:45.7378749Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-02T21:33:45.7793098Z Success - Post ./dev tool cache
+2026-12-02T21:33:45.8178558Z Success - Post ./.gitea/actions/setup-rust
+2026-12-02T21:33:46.0658310Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-02T21:33:46.0659179Z Cleaning up container for job crates (fmt, workspace hack, unused deps, coverage, deny)
+2026-12-02T21:33:49.7193113Z Job failed

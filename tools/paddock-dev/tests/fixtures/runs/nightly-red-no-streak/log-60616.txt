@@ -1,0 +1,6 @@
+2026-12-04T21:04:49.2342498Z Job: ipc-endpoints
+2026-12-04T21:05:19.6547770Z Success - Post ./dev tool cache
+2026-12-04T21:05:19.6707747Z Success - Post ./.gitea/actions/setup-rust
+2026-12-04T21:05:19.8364798Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-04T21:05:19.8683099Z Cleaning up container for job endpoint register (C102)
+2026-12-04T21:05:21.8403616Z Job succeeded

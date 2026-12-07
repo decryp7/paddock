@@ -1,0 +1,18 @@
+2026-12-03T21:08:37.0862770Z Job: paddock-dev
+2026-12-03T21:09:39.2322100Z [32;1m    Starting[0m [1m3367[0m tests across [1m3[0m binaries ([1m114[0m tests [33;1mskipped[0m via [1mprofile.ci.default-filter[0m)
+2026-12-03T21:24:03.0152280Z [32;1m     Summary[0m [ 863.783s] [1m3367[0m tests run: [1m3367[0m [32;1mpassed[0m, [1m114[0m [33;1mskipped[0m
+2026-12-03T21:24:08.2013300Z Success - Post ./.gitea/actions/job-record
+2026-12-03T21:24:08.2017690Z Success - Post ./.gitea/actions/job-isolation
+2026-12-03T21:24:08.2020750Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-03T21:24:08.2023930Z Success - Post ./.gitea/actions/prune-build-folder
+2026-12-03T21:24:08.2027700Z Success - Post ./.gitea/actions/host-tools
+2026-12-03T21:24:08.2033910Z Success - Post ./dev tool cache
+2026-12-03T21:24:08.2036410Z Success - Post ./.gitea/actions/setup-rust
+2026-12-03T21:24:08.2040530Z Success - Post ./.gitea/actions/build-folder
+2026-12-03T21:24:08.2044590Z Success - Post ./.gitea/actions/kept-clone
+2026-12-03T21:24:08.2047580Z Success - Post ./.gitea/actions/job-isolation
+2026-12-03T21:24:08.2052110Z Success - Post ./dev tool cache
+2026-12-03T21:24:08.2054480Z Success - Post ./.gitea/actions/build-jobs
+2026-12-03T21:24:08.5406200Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-03T21:24:08.6000230Z Cleaning up container for job paddock-dev (macos-latest)
+2026-12-03T21:24:08.6150490Z Job succeeded

@@ -14,7 +14,7 @@
 use super::client::Client;
 use super::green::Touched;
 use super::testutil::Fake;
-use super::{fix_items, reuse, verdict};
+use super::{dispatch_guards, fix_items, reuse, verdict};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -435,6 +435,35 @@ const ARTIFACT_SHAPES: &[ArtifactShape] = &[
     },
 ];
 
+/// A recorded series of nightlies, replayed through the red-streak reader (`dispatch_guards::read_nightlies`, `fix_items::red_streaks`,
+/// user decision 302).
+struct NightlyShape {
+    /// The folder below `tests/fixtures/runs`.
+    name: &'static str,
+    /// The recorded nightlies, oldest first.
+    runs: &'static [u64],
+    /// The streaks the reader finds, read a day after the newest night: `(job, first run, latest run, bounded)`; no other job is one.
+    streaks: &'static [(&'static str, u64, u64, bool)],
+    /// Why: one line.
+    why: &'static str,
+}
+
+/// The nightly shapes. Add one when the nightly reader (`read_nightlies`, `red_streaks`) changes.
+const NIGHTLY_SHAPES: &[NightlyShape] = &[
+    NightlyShape {
+        name: "nightly-red-streak",
+        runs: &[9523, 9555, 9578, 9661, 9727],
+        streaks: &[("reference apps in WebKit (Linux)", 9523, 9727, false)],
+        why: "five consecutive scheduled nightlies of main, 2026-11-30 to 2026-12-04, every one red: the WebKit job fails in all five (the red streak, begun before the window, so not bounded); `paddock-dev (macos-latest)` failed on three of them but not the newest, and `everything`, a caller, is never in the failed list: neither is a streak",
+    },
+    NightlyShape {
+        name: "nightly-red-no-streak",
+        runs: &[9727, 9772, 9828, 9851],
+        streaks: &[],
+        why: "four consecutive nightlies, 2026-12-04 to 2026-12-07, every one red but never by the same job in a row up to the newest: the newest night's `plan` and `bundle` failures began one night earlier, so the nightly is red and no job has been red for more than 2 days",
+    },
+];
+
 fn dir_of(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(name)
 }
@@ -574,6 +603,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .iter()
         .map(|s| s.name.to_string())
         .chain(ARTIFACT_SHAPES.iter().map(|s| s.name.to_string()))
+        .chain(NIGHTLY_SHAPES.iter().map(|s| s.name.to_string()))
         .collect();
     named.sort();
     named.dedup();
@@ -581,6 +611,40 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         folders, named,
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
+}
+
+#[test]
+fn a_recorded_nightly_series_gives_one_red_streak_and_no_other() {
+    for n in NIGHTLY_SHAPES {
+        // The list the reader asks for is main's (`?branch=main`); the recording is the same page.
+        let mut f = Fake::from_dir(&dir_of(n.name), "example/paddock");
+        let page = f.take_runs();
+        f.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs?branch=main&limit=50&page=1",
+            json!({"total_count": page.len(), "workflow_runs": page}),
+        );
+        let nights = dispatch_guards::read_nightlies(&mut client(&mut f)).unwrap();
+        let ids: Vec<u64> = nights.iter().map(|r| r.id).collect();
+        let mut want = n.runs.to_vec();
+        want.reverse();
+        assert_eq!(ids, want, "{}: the nightlies, newest first ({})", n.name, n.why);
+        // Read a day after the newest night: the job has been red for more than 2 days.
+        let now = nights[0].created_ms.unwrap() + 24.0 * 3600.0 * 1000.0;
+        let streaks = fix_items::red_streaks(&nights, now);
+        let got: Vec<(&str, u64, u64, bool)> = streaks
+            .iter()
+            .map(|s| (s.job.as_str(), s.first_run, s.latest_run, s.bounded))
+            .collect();
+        assert_eq!(got, n.streaks, "{}: {}", n.name, n.why);
+        // Control: read on the first night's own day, nothing has been red for more than 2 days.
+        let early = nights.last().unwrap().created_ms.unwrap() + 3600.0 * 1000.0;
+        assert!(fix_items::red_streaks(&nights[nights.len() - 1..], early).is_empty(), "{}", n.name);
+        // A streak is filed once; a series with none files nothing.
+        match fix_items::add_streaks_to_lessons("# L\n", &streaks) {
+            Some(once) => assert_eq!(fix_items::add_streaks_to_lessons(&once, &streaks), None, "{}", n.name),
+            None => assert!(n.streaks.is_empty(), "{}", n.name),
+        }
+    }
 }
 
 #[test]

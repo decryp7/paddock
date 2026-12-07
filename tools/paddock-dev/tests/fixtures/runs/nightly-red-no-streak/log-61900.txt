@@ -1,0 +1,5 @@
+2026-12-06T21:05:15.7390010Z Job: installers-gate
+2026-12-06T21:06:21.2799707Z Success - Post ./.gitea/actions/cache-report
+2026-12-06T21:06:21.4333201Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T21:06:21.4334701Z Cleaning up container for job installers gate (main or the toolchain image changed since the last nightly build?)
+2026-12-06T21:06:22.6144542Z Job succeeded

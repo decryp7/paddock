@@ -1,0 +1,8 @@
+2026-12-03T21:03:10.0744134Z Job: gate
+2026-12-03T21:03:30.4148419Z plan verdict: complete=false
+2026-12-03T21:03:30.4720598Z Success - Post ./.gitea/actions/cache-report
+2026-12-03T21:03:30.4889045Z Success - Post ./dev tool cache
+2026-12-03T21:03:30.5043625Z Success - Post ./.gitea/actions/plan
+2026-12-03T21:03:30.6703345Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-03T21:03:30.6704840Z Cleaning up container for job gate (main changed since the last green nightly?)
+2026-12-03T21:03:31.5454450Z Job succeeded

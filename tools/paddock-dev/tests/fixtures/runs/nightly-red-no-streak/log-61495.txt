@@ -1,0 +1,6 @@
+2026-12-05T21:06:16.7369918Z Job: c100
+2026-12-05T21:12:04.9848697Z Success - Post ./dev tool cache
+2026-12-05T21:12:05.0074667Z Success - Post ./.gitea/actions/setup-rust
+2026-12-05T21:12:05.1845899Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-05T21:12:07.0197491Z Cleaning up container for job C100 (every check runs somewhere)
+2026-12-05T21:12:08.7711525Z Job succeeded

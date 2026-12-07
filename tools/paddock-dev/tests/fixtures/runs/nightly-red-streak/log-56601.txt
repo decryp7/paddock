@@ -1,0 +1,22 @@
+2026-11-30T21:08:19.6126320Z Job: paddock-dev
+2026-11-30T21:09:23.5419490Z [32;1m    Starting[0m [1m3234[0m tests across [1m3[0m binaries ([1m114[0m tests [33;1mskipped[0m via [1mprofile.ci.default-filter[0m)
+2026-11-30T21:12:30.1717750Z [35;1m  TRY 1 FAIL[0m [   7.062s] (─────────) [35;1mpaddock-dev::it[0m [36mcheck_c186[0m[36m::[0m[34;1mlive_c186_no_code_names_a_development_machine[0m
+2026-11-30T21:12:38.0717780Z [31;1m  TRY 2 FAIL[0m [   7.899s] (2478/3234) [35;1mpaddock-dev::it[0m [36mcheck_c186[0m[36m::[0m[34;1mlive_c186_no_code_names_a_development_machine[0m
+2026-11-30T21:22:53.8098150Z [31;1m     Summary[0m [ 810.267s] [1m3234[0m tests run: [1m3233[0m [32;1mpassed[0m, [1m1[0m [31;1mfailed[0m, [1m114[0m [33;1mskipped[0m
+2026-11-30T21:22:53.8098180Z [31;1m  TRY 2 FAIL[0m [   7.899s] (2478/3234) [35;1mpaddock-dev::it[0m [36mcheck_c186[0m[36m::[0m[34;1mlive_c186_no_code_names_a_development_machine[0m
+2026-11-30T21:22:53.8357640Z ##[error]Process completed with exit code 100.
+2026-11-30T21:22:59.9212060Z Success - Post ./.gitea/actions/job-record
+2026-11-30T21:22:59.9217940Z Success - Post ./.gitea/actions/job-isolation
+2026-11-30T21:22:59.9222660Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-30T21:22:59.9229400Z Success - Post ./.gitea/actions/prune-build-folder
+2026-11-30T21:22:59.9236240Z Success - Post ./.gitea/actions/host-tools
+2026-11-30T21:22:59.9245060Z Success - Post ./dev tool cache
+2026-11-30T21:22:59.9247270Z Success - Post ./.gitea/actions/setup-rust
+2026-11-30T21:22:59.9251160Z Success - Post ./.gitea/actions/build-folder
+2026-11-30T21:22:59.9256990Z Success - Post ./.gitea/actions/kept-clone
+2026-11-30T21:22:59.9262230Z Success - Post ./.gitea/actions/job-isolation
+2026-11-30T21:22:59.9269350Z Success - Post ./dev tool cache
+2026-11-30T21:22:59.9276360Z Success - Post ./.gitea/actions/build-jobs
+2026-11-30T21:23:00.2598810Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-30T21:23:00.4870830Z Cleaning up container for job paddock-dev (macos-latest)
+2026-11-30T21:23:00.5327680Z Job failed

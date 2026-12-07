@@ -17,6 +17,9 @@ use crate::wait::CurlHttp;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// The largest artifact a recording downloads: a bigger one is named in the list and skipped.
+const ARTIFACT_MAX: u64 = 4 << 20;
+
 /// The server name every recording carries instead of the real one.
 pub const PLACEHOLDER_HOST: &str = "gitea.invalid";
 /// The account and owner name a recording carries.
@@ -214,11 +217,17 @@ pub fn record(
         // as hex. A run with none, or a server that cannot say, records none: this is no failure of the recording.
         match http.get_json(&format!("{api}/runs/{id}/artifacts"), token) {
             Ok(mut list) => {
-                let ids: Vec<(u64, bool)> = list["artifacts"]
+                let ids: Vec<(u64, bool, u64)> = list["artifacts"]
                     .as_array()
                     .map(|a| {
                         a.iter()
-                            .filter_map(|x| Some((x["id"].as_u64()?, x["expired"].as_bool().unwrap_or(false))))
+                            .filter_map(|x| {
+                                Some((
+                                    x["id"].as_u64()?,
+                                    x["expired"].as_bool().unwrap_or(false),
+                                    x["size_in_bytes"].as_u64().unwrap_or(0),
+                                ))
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
@@ -227,7 +236,13 @@ pub fn record(
                     files.push((format!("artifacts-{id}.json"), format!("{list:#}\n")));
                 }
                 // per-item: the server has no bulk artifact call; a run has a few artifacts, and a recording is made once per shape.
-                for (aid, _) in ids.into_iter().filter(|(_, expired)| !expired) {
+                for (aid, _, size) in ids.into_iter().filter(|(_, expired, _)| !expired) {
+                    if size > ARTIFACT_MAX {
+                        log(&format!(
+                            "::warning::artifact {aid}: too large to record ({size} bytes, the cap is {ARTIFACT_MAX}); it stays in the list only"
+                        ));
+                        continue;
+                    }
                     let zip_url = format!("{api}/artifacts/{aid}/zip");
                     match http.get_redirect(&zip_url, token) {
                         Ok(Some(l)) => files.push((
@@ -237,7 +252,7 @@ pub fn record(
                         Ok(None) => files.push((format!("artifact-{aid}.redirect.txt"), "none\n".to_string())),
                         Err(e) => log(&format!("::warning::artifact {aid}: its redirect was not recorded ({e})")),
                     }
-                    match http.get_bytes(&zip_url, token, 4 << 20) {
+                    match http.get_bytes(&zip_url, token, ARTIFACT_MAX) {
                         Ok(b) => files.push((format!("artifact-{aid}.zip.hex"), format!("{}\n", hex(&b)))),
                         Err(e) => log(&format!("::warning::artifact {aid}: its zip was not recorded ({e})")),
                     }
@@ -574,9 +589,10 @@ mod tests {
             } else if url == format!("{api}/runs/5/jobs?limit=50&page=1") {
                 Ok(json!({"total_count": 0, "jobs": []}))
             } else if url == format!("{api}/runs/5/artifacts") {
-                Ok(json!({"total_count": 2, "artifacts": [
+                Ok(json!({"total_count": 3, "artifacts": [
                     {"id": 41, "name": "plan-record", "expired": false, "archive_download_url": format!("{api}/artifacts/41/zip")},
-                    {"id": 42, "name": "gone", "expired": true}]}))
+                    {"id": 42, "name": "gone", "expired": true},
+                    {"id": 43, "name": "installer", "expired": false, "size_in_bytes": 600_000_000}]}))
             } else {
                 Err("curl exited with 22: error: 404".into())
             }
@@ -593,15 +609,17 @@ mod tests {
 
     #[test]
     fn a_runs_artifacts_are_recorded_as_list_redirect_and_hex_without_secrets() {
-        let files = record(
-            &mut WithArtifact,
-            "https://real.example.net",
-            "jdoe/paddock",
-            "t",
-            &[5],
-            &mut |_| {},
-        )
+        let mut said = Vec::new();
+        let files = record(&mut WithArtifact, "https://real.example.net", "jdoe/paddock", "t", &[5], &mut |l| {
+            said.push(l.to_string())
+        })
         .unwrap();
+        // An artifact over the size a fixture holds (a nightly's installers, 40 MB each) is named in the list and never downloaded: the
+        // download would be refused at the cap and retried for minutes as if the server were overloaded.
+        assert!(
+            said.iter().any(|l| l.contains("artifact 43") && l.contains("too large")),
+            "{said:?}"
+        );
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(
             names,

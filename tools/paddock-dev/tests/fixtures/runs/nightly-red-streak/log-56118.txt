@@ -1,0 +1,11 @@
+2026-11-29T21:20:09.7466999Z Job: e2e-webkit
+2026-11-29T21:56:06.2116042Z ##[error]Process completed with exit code 1.
+2026-11-29T21:56:08.6667656Z Success - Post ./.gitea/actions/job-record
+2026-11-29T21:56:08.7202981Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T21:56:08.7909903Z Success - Post ./dev tool cache
+2026-11-29T21:56:08.8662080Z Success - Post ./.gitea/actions/node-caches
+2026-11-29T21:56:08.9334839Z Success - Post ./dev tool cache
+2026-11-29T21:56:08.9960960Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T21:56:09.4490935Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T21:56:09.4492135Z Cleaning up container for job reference apps in WebKit (Linux)
+2026-11-29T21:56:11.6441910Z Job failed

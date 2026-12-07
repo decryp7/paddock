@@ -1,0 +1,6 @@
+2026-12-01T21:04:01.9064686Z Job: audit
+2026-12-01T21:05:01.6300117Z Success - Post ./dev tool cache
+2026-12-01T21:05:01.6670051Z Success - Post ./.gitea/actions/setup-rust
+2026-12-01T21:05:01.9405944Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-01T21:05:01.9406730Z Cleaning up container for job audit (advisories on main)
+2026-12-01T21:05:03.6128895Z Job succeeded

@@ -1,0 +1,19 @@
+2026-12-04T21:06:07.9493512Z Job: bundle
+2026-12-04T21:17:25.0922641Z Success - Post ./.gitea/actions/job-isolation
+2026-12-04T21:17:25.0968490Z Success - Post ./.gitea/actions/prune-build-folder
+2026-12-04T21:17:25.1010662Z Success - Post ./.gitea/actions/host-cleanup
+2026-12-04T21:17:25.1050794Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-04T21:17:25.1093955Z Success - Post ./.gitea/actions/tauri-bundle
+2026-12-04T21:17:25.1177515Z Success - Post ./.gitea/actions/build-env
+2026-12-04T21:17:25.1251746Z Success - Post ./dev tool cache
+2026-12-04T21:17:25.1251746Z Success - Post ./.gitea/actions/node-caches
+2026-12-04T21:17:25.1312075Z Success - Post ./dev tool cache
+2026-12-04T21:17:25.1329458Z Success - Post ./.gitea/actions/setup-rust
+2026-12-04T21:17:25.1357912Z Success - Post ./.gitea/actions/build-folder
+2026-12-04T21:17:25.1401026Z Success - Post ./.gitea/actions/kept-clone
+2026-12-04T21:17:25.1433273Z Success - Post ./.gitea/actions/job-isolation
+2026-12-04T21:17:25.1493844Z Success - Post ./dev tool cache
+2026-12-04T21:17:25.1506470Z Success - Post ./.gitea/actions/build-jobs
+2026-12-04T21:17:29.6583871Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-04T21:17:29.6591680Z Cleaning up container for job bundle (windows-latest)
+2026-12-04T21:17:32.1675320Z Job succeeded

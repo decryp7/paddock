@@ -1,0 +1,6 @@
+2026-11-29T21:14:45.3522024Z Job: test-cache-shadow
+2026-11-29T21:15:17.6967273Z Success - Post ./.gitea/actions/job-record
+2026-11-29T21:15:17.7423183Z Success - Post ./.gitea/actions/dev-tool-cache
+2026-11-29T21:15:18.0236192Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T21:15:18.0237182Z Cleaning up container for job test cache (shadow report)
+2026-11-29T21:15:19.2564771Z Job succeeded

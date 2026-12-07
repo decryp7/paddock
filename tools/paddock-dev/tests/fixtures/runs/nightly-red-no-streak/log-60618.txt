@@ -1,0 +1,8 @@
+2026-12-04T21:21:35.5948359Z Job: escapes
+2026-12-04T21:22:00.7170092Z ::error::dev plan: the nightly runs could not be read (curl exited with exit status: 22: curl: (22) The requested URL returned error: 403 {"message":"token does not have at least one of required scope(s), required=[read:repository], token scope=read:package","url":"https://gitea.invalid/api/swagger"}); pass --since <the previous green nightly's commit>. Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below.
+2026-12-04T21:22:00.7425723Z ##[error]Process completed with exit code 1.
+2026-12-04T21:22:00.7687516Z Success - Post ./dev tool cache
+2026-12-04T21:22:00.7951629Z Success - Post ./.gitea/actions/setup-rust
+2026-12-04T21:22:00.9724973Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-04T21:22:00.9725553Z Cleaning up container for job escapes (did a plan drop a target that fails tonight?)
+2026-12-04T21:22:02.4798576Z Job succeeded

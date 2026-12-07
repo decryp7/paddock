@@ -1,0 +1,10 @@
+2026-11-29T21:23:17.5177834Z Job: conformance
+2026-11-29T21:26:05.5083389Z [32;1m    Starting[0m [1m20[0m tests across [1m3[0m binaries ([1m3339[0m tests [33;1mskipped[0m)
+2026-11-29T21:26:06.0358198Z [32;1m     Summary[0m [   0.435s] [1m20[0m tests run: [1m20[0m [32;1mpassed[0m, [1m3339[0m [33;1mskipped[0m
+2026-11-29T21:27:20.3420732Z Success - Post ./.gitea/actions/job-record
+2026-11-29T21:27:20.3826529Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T21:27:20.4217514Z Success - Post ./dev tool cache
+2026-11-29T21:27:20.4537500Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T21:27:20.6779054Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T21:27:20.6779902Z Cleaning up container for job conformance (checks, release scripts)
+2026-11-29T21:27:22.4668536Z Job succeeded

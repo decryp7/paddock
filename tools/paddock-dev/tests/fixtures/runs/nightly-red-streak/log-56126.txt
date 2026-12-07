@@ -1,0 +1,13 @@
+2026-11-29T21:30:31.6782849Z Job: quick
+2026-11-29T21:32:34.0242960Z [32;1m    Starting[0m [1m58[0m tests across [1m2[0m binaries
+2026-11-29T21:32:44.4713784Z [32;1m     Summary[0m [  10.440s] [1m58[0m tests run: [1m58[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T21:32:48.7554689Z Success - Post ./.gitea/actions/job-record
+2026-11-29T21:32:48.8194077Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T21:32:48.8782200Z Success - Post ./.gitea/actions/keychain
+2026-11-29T21:32:48.9312513Z Success - Post ./dev tool cache
+2026-11-29T21:32:48.9853386Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T21:32:49.0463814Z Success - Post ./dev tool cache
+2026-11-29T21:32:49.0961169Z Success - Post ./.gitea/actions/build-jobs
+2026-11-29T21:32:49.7095657Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T21:32:49.8151709Z Cleaning up container for job quick checks (C99, audit, heavy tool)
+2026-11-29T21:32:54.9610057Z Job succeeded

@@ -1,0 +1,8 @@
+2026-12-05T22:03:46.1806129Z Job: installers-verdict
+2026-12-05T22:04:00.6564879Z Success - Post ./.gitea/actions/release-verdict
+2026-12-05T22:04:00.7221679Z Success - Post ./.gitea/actions/release-verdict
+2026-12-05T22:04:00.7777699Z Success - Post ./.gitea/actions/release-verdict
+2026-12-05T22:04:00.8307499Z Success - Post ./.gitea/actions/release-verdict
+2026-12-05T22:04:01.1221302Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-05T22:04:01.2773225Z Cleaning up container for job installers verdict (the nightly built them, or it fails)
+2026-12-05T22:04:02.9709828Z Job succeeded

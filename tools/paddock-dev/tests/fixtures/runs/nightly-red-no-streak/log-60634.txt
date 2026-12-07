@@ -1,0 +1,8 @@
+2026-12-04T21:04:49.8156570Z Job: generators
+2026-12-04T21:23:32.7234193Z Success - Post ./dev tool cache
+2026-12-04T21:23:32.7564576Z Success - Post ./.gitea/actions/node-caches
+2026-12-04T21:23:32.7894777Z Success - Post ./dev tool cache
+2026-12-04T21:23:32.8169157Z Success - Post ./.gitea/actions/setup-rust
+2026-12-04T21:23:33.0370524Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-04T21:23:33.0371472Z Cleaning up container for job generators (every registry check)
+2026-12-04T21:23:38.8442191Z Job succeeded

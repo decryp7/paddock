@@ -1,0 +1,5 @@
+2026-12-01T22:05:52.8532193Z Job: installers-mark
+2026-12-01T22:06:10.3053685Z Success - Post ./.gitea/actions/cache-report
+2026-12-01T22:06:10.5372139Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-01T22:06:10.9101406Z Cleaning up container for job mark the nightly that built every installer
+2026-12-01T22:06:14.4085362Z Job succeeded

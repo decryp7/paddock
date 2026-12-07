@@ -1,0 +1,12 @@
+2026-12-01T21:25:23.7339501Z Job: e2e
+2026-12-01T21:40:23.0054267Z Success - Post ./.gitea/actions/job-record
+2026-12-01T21:40:23.0449825Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-01T21:40:24.0882514Z Success - Post Angular build cache
+2026-12-01T21:40:24.3960608Z Success - Post npm download cache
+2026-12-01T21:40:24.4389848Z Success - Post ./dev tool cache
+2026-12-01T21:40:24.4772949Z Success - Post ./.gitea/actions/node-caches
+2026-12-01T21:40:24.5269852Z Success - Post ./dev tool cache
+2026-12-01T21:40:24.5707644Z Success - Post ./.gitea/actions/setup-rust
+2026-12-01T21:40:24.8414025Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-01T21:40:24.8415059Z Cleaning up container for job reference apps (shard 1/2)
+2026-12-01T21:40:26.2733081Z Job succeeded

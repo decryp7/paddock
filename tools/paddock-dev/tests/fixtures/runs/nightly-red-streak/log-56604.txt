@@ -1,0 +1,12 @@
+2026-11-30T21:17:21.4161985Z Job: e2e
+2026-11-30T21:31:56.8681330Z ::error::command failed (exit 1): npx playwright test --shard=$E2E_SHARD (in ui) Next step: run `npx playwright test --shard=$E2E_SHARD` in ui to reproduce, or `./dev ci run ui e2e`
+2026-11-30T21:31:56.9119751Z ##[error]Process completed with exit code 1.
+2026-11-30T21:31:58.5366246Z Success - Post ./.gitea/actions/job-record
+2026-11-30T21:31:58.5713147Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-30T21:31:58.6112127Z Success - Post ./dev tool cache
+2026-11-30T21:31:58.6426069Z Success - Post ./.gitea/actions/node-caches
+2026-11-30T21:31:58.6743434Z Success - Post ./dev tool cache
+2026-11-30T21:31:58.7675684Z Success - Post ./.gitea/actions/setup-rust
+2026-11-30T21:31:58.9942549Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-30T21:31:58.9943712Z Cleaning up container for job reference apps (shard 1/2)
+2026-11-30T21:32:00.2008413Z Job failed
