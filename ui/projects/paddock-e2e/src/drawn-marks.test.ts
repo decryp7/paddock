@@ -394,6 +394,12 @@ for (const dpr of [1, 2]) {
     const mr = check(marked);
     assert.ok(!mr.problems.some((p) => /drawn top/.test(p)), mr.problems.join('\n')); // message-filter: this rule's own fixture
     assert.ok(mr.slivers.some((p) => /drawn top not measured/.test(p)), mr.slivers.join('\n')); // message-filter: this rule's own fixture
+    // A dashed line just above a bar, its dash off in the gap column next to the bar (Debrief's Warning #4): still a line, not the top.
+    const dash = chart([{ x: 5, y: 20, w: 10, h: 30, c: GOOD, stack: 's', series: 1 }], { dpr });
+    Object.assign(dash.layout.bars[0]!, { valueY: 20, valueHeight: 30 });
+    for (let y = 19 * dpr; y < 20 * dpr; y += 1)
+      for (let x = 0; x < dash.px.width; x += 1) if (Math.floor(x / (2 * dpr)) % 3 !== 2) for (const k of [0, 1, 2]) dash.px.data[(y * dash.px.width + x) * 4 + k] = 140;
+    assert.ok(!check(dash).problems.some((p) => /drawn top/.test(p)), check(dash).problems.join('\n')); // message-filter: this rule's own fixture
     // A faint split line across the plot that the bar is drawn over (Debrief's console theme: eef1f6 on white, under a quiet fill)
     // is not a line row: the bar's own colour shows in its columns there.
     const split = chart([{ x: 5, y: 20, w: 10, h: 30, c: [224, 229, 242], stack: 's', series: 1 }], { dpr });
