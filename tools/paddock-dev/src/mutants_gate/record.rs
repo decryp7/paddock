@@ -224,8 +224,29 @@ pub fn record_text(base: &str, head: &str, count: usize, selected: usize, slices
     text
 }
 
-/// `mutants record`: reads the shard jobs of run `run` and prints [`record_text`] (and appends it to `GITHUB_STEP_SUMMARY`). Exit 0
-/// whatever it finds (report-only, ER-41); jobs it cannot read are NOT MEASURED, with the cause, never a clean record.
+/// What the run's shards saw, for the record job's exit ([`crate::locks_guard::Mode::exit`]): broken when a shard's positive control
+/// failed, nothing measured when no shard measured any mutant (every shard yielded, was cancelled or refused, or no shard ran).
+pub fn record_seen(jobs: &[ShardJob]) -> crate::locks_guard::Seen {
+    let broken = jobs.iter().any(|j| {
+        j.log
+            .as_deref()
+            .and_then(|log| parse_result(log, &j.shard))
+            .is_some_and(|r| r.is_ok_and(|r| r.broken.is_some()))
+    });
+    let measured = jobs
+        .iter()
+        .any(|j| matches!(shard_state(j), ShardState::Measured(_) | ShardState::Partial(_)));
+    crate::locks_guard::Seen {
+        broken,
+        nothing_measured: !measured,
+        part_not_measured: jobs.iter().any(|j| !matches!(shard_state(j), ShardState::Measured(_))),
+        findings: false,
+    }
+}
+
+/// `mutants record`: reads the shard jobs of run `run` and prints [`record_text`] (and appends it to `GITHUB_STEP_SUMMARY`). Its exit is
+/// [`super::MODE`]'s for [`record_seen`] (rule 113): 7 when a shard's control was broken, 6 when no shard measured
+/// anything, else 0 while report-only (ER-41); jobs it cannot read are NOT MEASURED, with the cause, never a clean record.
 pub fn command_record(
     run: Option<u64>,
     base: &str,
@@ -256,7 +277,7 @@ pub fn command_record(
             .open(&path)
             .and_then(|mut f| f.write_all(text.as_bytes()));
     }
-    Ok(paddock_cli::Report::new(json!({"run": run, "shards": planned.len()}), text))
+    Ok(paddock_cli::Report::new(json!({"run": run, "shards": planned.len()}), text).with_exit(super::MODE.exit(record_seen(&jobs))))
 }
 
 /// The planned shards' jobs of `run` with their logs; a shard whose job or log cannot be read gets the cause as its outcome.
@@ -381,6 +402,34 @@ mod tests {
             text.contains("NOT MEASURED in part: shard 4/5") && text.contains("base set to aaa"),
             "{text}"
         );
+    }
+
+    /// Rule 113: the record job of a report-only run ends red when a shard's positive control failed (runs 9521 to
+    /// 9826: six shards CHECK BROKEN and a green record) and not measured when no shard measured a mutant; a run that measured some
+    /// shards stays green with its NOT MEASURED warnings.
+    #[test]
+    fn a_record_with_a_broken_control_is_red_and_one_that_measured_nothing_is_not_measured() {
+        use crate::locks_guard::Mode;
+        let broken = Summary {
+            broken: Some("the control crate showed 0 missed and 0 caught mutants".into()),
+            ..Summary::default()
+        };
+        let skip = format!(
+            "2026-11-28T10:00:00.1Z {}train/x in CI (runs ci.yml 1)\n",
+            crate::ci_runs::schedule_skip::SKIP_NOTICE
+        );
+        let measured = job("0/2", "success", Some(result_line("0/2", &summary(4, 1, 0, &[]), 300)));
+        let yielded = job("1/2", "success", Some(skip.clone()));
+        let red = [measured.clone(), job("1/2", "success", Some(result_line("1/2", &broken, 0)))];
+        assert_eq!(Mode::ReportOnly.exit(record_seen(&red)), paddock_cli::Exit::CheckBroken);
+        let none = [job("0/2", "success", Some(skip)), yielded.clone()];
+        assert_eq!(Mode::ReportOnly.exit(record_seen(&none)), paddock_cli::Exit::NotMeasured);
+        assert_eq!(
+            Mode::ReportOnly.exit(record_seen(&[])),
+            paddock_cli::Exit::NotMeasured,
+            "no shard ran"
+        );
+        assert_eq!(Mode::ReportOnly.exit(record_seen(&[measured, yielded])), paddock_cli::Exit::Ok);
     }
 
     #[test]
