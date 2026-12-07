@@ -28,6 +28,7 @@ pub mod mask;
 pub mod outcome;
 pub mod record;
 pub mod report;
+pub mod report_only;
 pub mod scan;
 pub mod tree;
 pub mod util;
@@ -775,7 +776,7 @@ pub fn run_checks_in_at(
                 .iter()
                 .any(|f| waivers::path_matches(w.path.as_deref().unwrap_or_default(), f))
     };
-    let (kept, mut waived) = waivers::apply(waivers::Applying {
+    let (mut kept, mut waived) = waivers::apply(waivers::Applying {
         findings,
         waivers: &parsed,
         problems: &problems,
@@ -784,6 +785,10 @@ pub fn run_checks_in_at(
         skip_unused: &skip_unused,
     });
     waived.extend(inline_waived);
+    // A report-only check's warnings may not grow against the merge base (user decision 302): what is new is an error, after waivers.
+    let ran: Vec<&dyn Check> = selected.iter().map(|c| c.as_ref()).collect();
+    let grown = report_only::judge(&ctx, &ran, &kept);
+    kept.extend(grown);
     for e in &mut runs {
         e.kept = kept.iter().filter(|f| f.check == e.record.check).count();
     }

@@ -585,11 +585,15 @@ pub fn trial_report(t: &verdict::Trial, branch: &str) -> Report {
 #[derive(Args)]
 pub struct FixItemsArgs {
     /// The workflow file whose runs are read (`ci.yml`).
-    #[arg(long)]
-    workflow: String,
+    #[arg(long, required_unless_present = "nightly")]
+    workflow: Option<String>,
     /// The full 40-hex commit id that landed.
-    #[arg(long)]
-    sha: String,
+    #[arg(long, required_unless_present = "nightly")]
+    sha: Option<String>,
+    /// Instead of a landing: file one fix item for each nightly job that has been red for more than 2 days, once per job and streak
+    /// (user decision 302).
+    #[arg(long, conflicts_with_all = ["workflow", "sha"])]
+    nightly: bool,
     /// The checkout whose docs/lessons.md is written (default: the current folder).
     #[arg(long)]
     root: Option<std::path::PathBuf>,
@@ -1085,8 +1089,14 @@ pub fn verdict(a: &VerdictArgs) -> Result<Report, CliError> {
 /// queue use: a landed commit is decided by a landing run, never a complete one) on `--sha` in `docs/lessons.md` ([`fix_items::record`]). A plain green has none; a
 /// red or partial verdict or one that is not measured is reported with its exit code and writes nothing.
 pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
-    if a.sha.len() != 40 || !a.sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-        return Err(CliError::usage(format!("--sha {:?} is not a full 40-hex commit id.", a.sha))
+    if a.nightly {
+        return nightly_streaks_cmd(a);
+    }
+    let (Some(workflow), Some(sha)) = (a.workflow.as_deref(), a.sha.as_deref()) else {
+        return Err(CliError::usage("`ci fix-items` needs --workflow and --sha, or --nightly.".to_string()));
+    };
+    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(CliError::usage(format!("--sha {sha:?} is not a full 40-hex commit id."))
             .with_hint("Pass the whole sha (`git rev-parse HEAD`)."));
     }
     let root = a
@@ -1098,12 +1108,12 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
-            verdict::verdict_landing_at(&mut client, &a.workflow, &a.sha, &root)
+            verdict::verdict_landing_at(&mut client, workflow, sha, &root)
         }
     };
     match v {
         verdict::Verdict::GreenWithFixItems { run, items } => {
-            let done = fix_items::record(&root, &a.workflow, run, &a.sha, &items).map_err(|e| {
+            let done = fix_items::record(&root, workflow, run, sha, &items).map_err(|e| {
                 CliError::failure(format!("the fix items of run {run} could not be recorded: {e}"))
                     .with_hint("Run it in a checkout of the repository (--root).")
             })?;
@@ -1133,6 +1143,42 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
             Ok(Report::new(serde_json::json!({"verdict": "not_measured"}), format!("not recorded: {why}")).with_exit(Exit::NotMeasured))
         }
     }
+}
+
+/// `ci fix-items --nightly`: files one fix item in `docs/lessons.md` for each nightly job that has been red for more than 2 days
+/// ([`fix_items::red_streaks`]), once per job and streak ([`fix_items::record_streaks`]). The nightlies are read through
+/// [`dispatch_guards::read_nightlies`]; no nightly to read, or one that cannot be read, is not measured (exit 6), never "no streaks".
+fn nightly_streaks_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
+    let root = a
+        .root
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+    let not_measured =
+        |why: String| Ok(Report::new(serde_json::json!({"verdict": "not_measured"}), format!("not recorded: {why}")).with_exit(Exit::NotMeasured));
+    let Ok(token) = token() else {
+        return not_measured("GITEA_TOKEN is not set, so the nightly runs cannot be read".into());
+    };
+    let mut http = CurlHttp;
+    let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
+    let nights = match dispatch_guards::read_nightlies(&mut client) {
+        Ok(n) if n.is_empty() => return not_measured("no finished nightly on main that measured something was found".into()),
+        Ok(n) => n,
+        Err(e) => return not_measured(format!("the nightly runs cannot be read: {e}")),
+    };
+    let now_ms = time::now_secs() as f64 * 1000.0;
+    let streaks = fix_items::red_streaks(&nights, now_ms);
+    let done = fix_items::record_streaks(&root, &streaks).map_err(|e| {
+        CliError::failure(format!("the nightly fix items could not be recorded: {e}")).with_hint("Run it in a checkout of the repository (--root).")
+    })?;
+    let text = match (streaks.len(), &done) {
+        (0, _) => format!("{} nightly run(s) read: no job has been red for more than 2 days", nights.len()),
+        (n, fix_items::Recorded::Added) => format!("{n} red nightly job(s); the new ones are added to {}", crate::registers::LESSONS),
+        (n, fix_items::Recorded::Already) => format!("{n} red nightly job(s); all are in {} already", crate::registers::LESSONS),
+    };
+    Ok(Report::new(
+        serde_json::json!({"streaks": streaks.len(), "recorded": done == fix_items::Recorded::Added}),
+        text,
+    ))
 }
 
 /// `ci cache-audit`: the cache keys of the last runs that were never saved (ADR 0115). Report-only unless `--fail-on-never-saved`.

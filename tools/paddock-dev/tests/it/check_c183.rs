@@ -106,7 +106,7 @@ fn findings(root: &Path) -> Vec<(String, usize, String)> {
     assert!(r.findings.iter().all(|f| f.severity == Severity::Warn), "{:?}", r.findings);
     r.findings
         .iter()
-        .filter(|f| f.file != SELF_FILE)
+        .filter(|f| f.check == "C183" && f.file != SELF_FILE)
         .map(|f| (f.file.clone(), f.line, f.message.clone()))
         .collect()
 }

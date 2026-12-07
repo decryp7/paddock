@@ -723,3 +723,18 @@ change that removes it. (3) A conformance check already follows (1) on both host
 every landing from at least run 9521 (2026-11-30) to 9826 while every shard printed `CHECK BROKEN` (sccache refused its incremental
 baseline), and nobody read the warning for a week; C186 went red on nightlies 9578 and 9661 only because the conformance host already
 did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-green-runs-2026-12-06-decision-285)). Status: in force.
+
+## A report-only check's warnings only shrink (user decision 302, 2026-12-07)
+NEW-report-only-no-growth. **A branch may not add a warning to a report-only check** (user decision 302, 2026-12-07; ER-46, ER-41, ER-33; rule 83).
+(1) The warnings every report-only conformance check keeps after waivers (both hosts: Rust `check::run_checks_in_at`, JavaScript `runChecks`) are
+compared with `conformance/baselines/report-only-warnings.json` at the merge base, by the one shrink-only comparison (`baseline::growth`,
+`baselineGrowth`; `tools/paddock-dev/src/check/report_only.rs`, `conformance/src/util/report-only.mjs`). A warning the merge base's list lacks is an
+error that names the check, the file and the message, and the way out: fix it, or waive it for a reason where the check allows one
+(`paddock.waivers.toml`, the check's allow list or inline waiver); a waived finding is not a warning, so it is never counted. The warnings the
+list holds keep warning. The list only shrinks: delete an entry when its warning is fixed; an added entry is growth like any other list's (ER-46).
+(2) No merge base (a shallow checkout) is *not measured*, never a pass (ER-33): a warning locally, an unwaivable error in CI. Until the list is
+on the target branch the run says so in a note and compares nothing (a new gate starts report-only, ER-41); a run rooted below the repository
+root compares nothing, the list holds repository-root paths. (3) A nightly job that stays red for more than 2 days files one fix item in
+`docs/lessons.md`, once per job and red streak (`./dev ci fix-items --nightly`, `ci_runs/fix_items.rs`: `red_streaks`, `record_streaks`).
+*Why:* 316 warnings sat in 22 report-only checks on 2026-12-07 and every branch could add more without anyone being asked. Status: in force from the landing that
+carries the list (it must reach the target branch first).

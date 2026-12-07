@@ -861,6 +861,47 @@ pub fn read_main(client: &mut Client) -> Result<(Option<MainRun>, Option<MainRun
     Ok((nightly, push))
 }
 
+/// How many finished nightlies [`read_nightlies`] collects at most: enough to see a streak's start two weeks back.
+pub const NIGHTLIES: usize = 14;
+/// How many pages of 50 runs [`read_nightlies`] looks through at most (main's push runs outnumber its nightlies).
+const NIGHTLY_PAGES: u32 = 12;
+
+/// The newest finished nightlies on main that measured something, newest first, up to [`NIGHTLIES`], with their failed jobs: what
+/// [`super::fix_items::red_streaks`] reads. A cancelled run, and a night that measured nothing, are passed over (they say nothing about a
+/// job's colour).
+pub fn read_nightlies(client: &mut Client) -> Result<Vec<MainRun>, String> {
+    let mut out = Vec::new();
+    for page in 1..=NIGHTLY_PAGES {
+        let p = client.runs_page_where(page, "branch=main")?;
+        let n = p.runs.len();
+        for r in p.runs {
+            if out.len() == NIGHTLIES {
+                return Ok(out);
+            }
+            if !on_branch(&r, "main") || !r.finished() || r.workflow() != "nightly.yml" || matches!(r.conclusion.as_str(), "cancelled" | "skipped") {
+                continue;
+            }
+            // per-item: one job list per finished nightly, at most NIGHTLIES of them (the API has no bulk read of jobs)
+            let jobs = client.timed_jobs(r.id)?.ok_or_else(|| format!("run {} has no job list", r.id))?;
+            if !measured(&jobs) {
+                continue;
+            }
+            out.push(MainRun {
+                id: r.id,
+                workflow: r.workflow().to_string(),
+                sha: r.head_sha.clone(),
+                failed: failed_jobs(&jobs),
+                expected: crate::run_scope::ExpectedMap::new(),
+                created_ms: super::time::ts(&r.created_at),
+            });
+        }
+        if n < 50 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// The active apps at `sha`, read from the server (`raw/docs/ci-active-apps.toml?ref=<sha>`, a 404 is "no file": every app).
 pub fn active_at_remote(
     http: &mut dyn Http,

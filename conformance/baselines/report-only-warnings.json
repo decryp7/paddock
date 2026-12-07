@@ -1,0 +1,1585 @@
+{
+ "_comment": "The warnings the report-only checks of both hosts report today, by check, file and message (a line number moves, so it is not kept). A report-only check's warnings may not grow (user decision 302, ER-46, rule 83): a warning a branch adds that is not here fails its run, and this list is compared with the one at the merge base (tools/paddock-dev/src/check/report_only.rs, conformance/src/util/report-only.mjs). It only shrinks: delete an entry when its warning is fixed; never add one. First written 2026-12-07 from the --json reports of the Rust and JavaScript hosts over their report-only checks (./dev conformance list --json and paddock-conformance list --json: mode report-only).",
+ "warnings": [
+  {
+   "check": "C169",
+   "file": "crates/paddock-slots/src/fs.rs",
+   "message": "renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)"
+  },
+  {
+   "check": "C169",
+   "file": "tools/paddock-dev/src/ci_dev_tool_store.rs",
+   "message": "renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)"
+  },
+  {
+   "check": "C169",
+   "file": "tools/paddock-dev/src/test_cache/store.rs",
+   "message": "renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)"
+  },
+  {
+   "check": "C169",
+   "file": "tools/paddock-dev/src/wait_lock.rs",
+   "message": "renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)"
+  },
+  {
+   "check": "C172",
+   "file": "crates/paddock-throttle/src/gate.rs",
+   "message": "starts a container or a VM in local gate code: no VM or container runs on this Mac (user, 2026-11-26)"
+  },
+  {
+   "check": "C172",
+   "file": "crates/paddock-throttle/src/mask.rs",
+   "message": "starts a container or a VM in local gate code: no VM or container runs on this Mac (user, 2026-11-26)"
+  },
+  {
+   "check": "C172",
+   "file": "crates/paddock-throttle/src/mask.rs",
+   "message": "starts a container or a VM in local gate code: no VM or container runs on this Mac (user, 2026-11-26)"
+  },
+  {
+   "check": "C172",
+   "file": "tools/paddock-dev/src/disk/orphan.rs",
+   "message": "starts a container or a VM in local gate code: no VM or container runs on this Mac (user, 2026-11-26)"
+  },
+  {
+   "check": "C172",
+   "file": "tools/paddock-dev/src/pre_push/warm.rs",
+   "message": "starts a container or a VM in local gate code: no VM or container runs on this Mac (user, 2026-11-26)"
+  },
+  {
+   "check": "C172",
+   "file": "tools/paddock-dev/src/pre_push/warm.rs",
+   "message": "starts a container or a VM in local gate code: no VM or container runs on this Mac (user, 2026-11-26)"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/check/baseline.rs",
+   "message": "`a_list_absent_at_the_merge_base_is_an_empty_base_and_every_entry_is_growth` starts git 8 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/ci_runs/dispatch_guards/tests.rs",
+   "message": "`a_clean_revert_of_a_member_merge_is_told_from_a_revert_with_more_in_it` starts git 19 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/ci_runs/green/tests.rs",
+   "message": "`train_ij_line_with` starts git 17 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/ci_runs/members.rs",
+   "message": "`train` starts git 10 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/ci_runs/rule54/tests.rs",
+   "message": "`a_head_that_only_merged_main_since_its_record_is_held_and_one_with_a_new_commit_is_not` starts git 15 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/ci_runs/rule54/tests.rs",
+   "message": "`member_repo` starts git 7 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/ci_runs/trial.rs",
+   "message": "`a_clean_branch_is_merged_onto_the_open_train_and_pushed_to_its_trial_ref` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/ci_runs/trial.rs",
+   "message": "`a_trial_of_a_relanding_member_carries_reverted_lines_for_the_revert_it_names` starts git 7 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/ci_runs/trial.rs",
+   "message": "`prune_deletes_the_sync_refs_and_their_trial_refs_of_landed_and_gone_members_and_keeps_live_ones` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/ci_runs/trial.rs",
+   "message": "`prune_deletes_the_trial_refs_of_gone_and_landed_branches_and_keeps_live_ones` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/gates/edge.rs",
+   "message": "`a_branch_is_compared_with_its_merge_base_not_with_the_moved_target` starts git 12 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/merge_check/ready_check/tests.rs",
+   "message": "`repo` starts git 8 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/merge_check/trial_dispatch.rs",
+   "message": "`the_old_flat_refs_of_a_member_are_found_on_origin_and_only_those` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/merge_check/trial_dispatch.rs",
+   "message": "`the_push_child_keeps_the_callers_credentials_and_a_new_ref_needs_no_force` starts git 11 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/pre_push/main_guard.rs",
+   "message": "`repo` starts git 7 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/pre_push/tests.rs",
+   "message": "`a_leftover_locked_worktree_of_an_ended_run_is_swept_and_a_live_ones_is_kept` starts git 8 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/pre_push/tests.rs",
+   "message": "`a_pushed_commit_is_checked_out_in_a_throw_away_worktree_that_is_removed` starts git 7 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/pre_push/tests.rs",
+   "message": "`repo` starts git 10 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/pre_push/tests.rs",
+   "message": "`the_sweep_never_drops_a_foreign_worktree_whose_folder_is_missing` starts git 8 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/queue/tests.rs",
+   "message": "`a_hand_pushed_train_is_rebuilt_a_commit_on_top_of_the_real_train` starts git 7 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/queue/tests.rs",
+   "message": "`a_hand_pushed_train_is_rebuilt_a_merge_message_with_skip_ci` starts git 7 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/queue/tests.rs",
+   "message": "`a_hand_pushed_train_is_rebuilt_an_empty_commit_on_top_of_the_real_train` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/queue/tests.rs",
+   "message": "`a_moved_main_rebuilds_the_train_and_a_moved_head_sends_the_pull_request_back` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/queue/tests.rs",
+   "message": "`forge` starts git 11 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/queue/tests.rs",
+   "message": "`new` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/queue/tests.rs",
+   "message": "`the_reached_workflows_come_from_the_apps_paddock_ci_json_on_main_and_the_plan` starts git 8 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/src/repo_model/tests.rs",
+   "message": "`two_commits` starts git 8 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/check.rs",
+   "message": "`baseline_repo` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/check_c139.rs",
+   "message": "`new_list_tree` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/check_c173.rs",
+   "message": "`c173_a_shrunk_baseline_is_clean` starts git 7 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/check_c173.rs",
+   "message": "`grown_repo` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/check_growth_approval.rs",
+   "message": "`repo` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/check_ids.rs",
+   "message": "`repo` starts git 16 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/check_ids.rs",
+   "message": "`two_branches_reserving_the_same_id_are_detected` starts git 6 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/golden.rs",
+   "message": "`copy_checked_out_files` starts git 10 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/golden.rs",
+   "message": "`fixture_repo` starts git 12 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/host_steps.rs",
+   "message": "`kept_fixture` starts git 9 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/os_scoped.rs",
+   "message": "`tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add_is_free` starts git 10 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/os_scoped.rs",
+   "message": "`tree_a_register_growth_is_cleared_only_by_the_users_gates_line_that_names_exactly_those_approvals` starts git 10 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/os_scoped.rs",
+   "message": "`tree_an_approval_the_merge_base_already_covers_is_stale_after_landing` starts git 8 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/os_scoped.rs",
+   "message": "`tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails` starts git 9 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/pr.rs",
+   "message": "`repo` starts git 9 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C174",
+   "file": "tools/paddock-dev/tests/it/pre_push.rs",
+   "message": "`a_push_of_a_commit_that_is_not_head_plans_that_commit_even_with_git_dir_set_as_the_hook_sets_it` starts git 12 times to build a repository for a test (from 6): every test that calls it pays the starts"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/check/baseline.rs",
+   "message": "`PADDOCK_BASE_REF` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/check/c141.rs",
+   "message": "`PADDOCK_SCCACHE_S3_ACCESS_KEY_ID` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/check/c141.rs",
+   "message": "`PADDOCK_SCCACHE_S3_BUCKET` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/check/c141.rs",
+   "message": "`PADDOCK_SCCACHE_S3_ENDPOINT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/check/c141.rs",
+   "message": "`PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/check/c141.rs",
+   "message": "`PADDOCK_TEST_CACHE_KEY_ID` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/check/c141.rs",
+   "message": "`PADDOCK_TEST_CACHE_SECRET` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/check/growth_approval.rs",
+   "message": "`PADDOCK_APPROVAL_STAGE_FROM_REF` is read or written here and is not declared"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/check/growth_approval.rs",
+   "message": "`PADDOCK_APPROVAL_STAGE` is read or written here and is not declared"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/check/util/full_checkout.rs",
+   "message": "`PADDOCK_ALLOW_SPARSE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_env.rs",
+   "message": "`PADDOCK_BUILD_COMMIT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_env.rs",
+   "message": "`PADDOCK_BUILD_DATE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_ASSUME_WINDOWS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_BUILD_JOBS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_CORES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_JOBS_PER_HOST` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_JOBS_PER_HOST` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_JOBS_PER_HOST` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_RAM_MB` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_RESERVED_CORES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_RESERVED_RAM_MB` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_RUSTC_MB` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_TEST_THREADS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_TEST_THREADS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_TEST_WORKERS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_CI_TEST_WORKERS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_build_jobs.rs",
+   "message": "`PADDOCK_E2E_WORKERS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_dev_tool_store.rs",
+   "message": "`PADDOCK_DEV_TOOL_STORE` is read or written here and is not declared"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/cleanup.rs",
+   "message": "`PADDOCK_JOB_TEMP` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/cleanup.rs",
+   "message": "`PADDOCK_PS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/guardian_as_user.rs",
+   "message": "`PADDOCK_BROWSER_NO_SANDBOX` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/guardian_as_user.rs",
+   "message": "`PADDOCK_GUARDIAN_BUILD_TIMEOUT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/guardian_as_user.rs",
+   "message": "`PADDOCK_GUARDIAN_BUILD_TIMEOUT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/guardian_as_user.rs",
+   "message": "`PADDOCK_GUARDIAN_TEST_TIMEOUT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/guardian_as_user.rs",
+   "message": "`PADDOCK_STAND_IN_BIN` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/guardian_as_user.rs",
+   "message": "`PADDOCK_STAND_IN_BIN` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/guardian_as_user.rs",
+   "message": "`PADDOCK_TEST_UID` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/guardian_as_user.rs",
+   "message": "`PADDOCK_TEST_UID` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/guardian_as_user.rs",
+   "message": "`PADDOCK_TEST_UID` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/host_tools.rs",
+   "message": "`PADDOCK_OUT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/host_tools.rs",
+   "message": "`PADDOCK_ZIP` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/kept_clone.rs",
+   "message": "`PADDOCK_KEPT_CLONE_CLOCK_MARK` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/kept_clone.rs",
+   "message": "`PADDOCK_KEPT_CLONE_MAX_MIB` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/kept_clone.rs",
+   "message": "`PADDOCK_KEPT_CLONE_TIMEOUT_CHECKOUT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/kept_clone.rs",
+   "message": "`PADDOCK_KEPT_CLONE_TIMEOUT_CLEAN` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/kept_clone.rs",
+   "message": "`PADDOCK_KEPT_CLONE_TIMEOUT_CREATE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/kept_clone.rs",
+   "message": "`PADDOCK_KEPT_CLONE_TIMEOUT_FETCH` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/kept_clone.rs",
+   "message": "`PADDOCK_KEPT_CLONE_TIMEOUT_LINK` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/kept_clone.rs",
+   "message": "`PADDOCK_KEPT_CLONE_TIMEOUT_RESOLVE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/kept_clone.rs",
+   "message": "`PADDOCK_KEPT_CLONE_TIMEOUT_VERIFY` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/kept_clone.rs",
+   "message": "`PADDOCK_KEPT_CLONE_TIMEOUT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/mod.rs",
+   "message": "`PADDOCK_CI_ASSUME_WINDOWS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/node_caches.rs",
+   "message": "`PADDOCK_WORKSPACE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/prune.rs",
+   "message": "`PADDOCK_BUILD_FOLDER` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/prune.rs",
+   "message": "`PADDOCK_CI_SLOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/prune.rs",
+   "message": "`PADDOCK_PRUNE_UNIT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/sccache_stats.rs",
+   "message": "`PADDOCK_CI_SLOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/sccache_stats.rs",
+   "message": "`PADDOCK_S3_GUARD_LOG` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_host/stable_workspace.rs",
+   "message": "`PADDOCK_STABLE_WORKSPACE_TIMEOUT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/folders.rs",
+   "message": "`PADDOCK_CI_KEEP_SLOTS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/folders.rs",
+   "message": "`PADDOCK_CI_ORPHAN_DAYS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/folders.rs",
+   "message": "`PADDOCK_CI_SLOTS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/home.rs",
+   "message": "`PADDOCK_CI_HOME` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/home.rs",
+   "message": "`PADDOCK_CI_SLOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/mod.rs",
+   "message": "`PADDOCK_CI_ASSUME_WINDOWS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/mod.rs",
+   "message": "`PADDOCK_CI_TABLES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/pattern.rs",
+   "message": "`PADDOCK_BUILD_FOLDER` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/pattern.rs",
+   "message": "`PADDOCK_JOB_TEMP` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/pattern.rs",
+   "message": "`PADDOCK_JOB_TEMP` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_CI_IDLE_SLOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_CI_MIN_FREE_GB` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_CI_SLOT_TOKEN` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_CI_SLOT_TOKEN` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_CI_SLOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_CI_SLOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_CI_SLOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_CI_TABLES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_DEV` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_DEV` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_DF` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_DF` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_HEAVY_BIN` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_SLOT_WAIT_SECONDS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_SLOT_WAIT_TRIES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/slotflow.rs",
+   "message": "`PADDOCK_THROTTLE_BIN` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
+   "message": "`PADDOCK_INTERNAL_TMP_ROOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
+   "message": "`PADDOCK_JOB_TEMP` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
+   "message": "`PADDOCK_SOCKET_BASE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
+   "message": "`PADDOCK_SOCKET_BASE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
+   "message": "`PADDOCK_SOCKET_ROOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_run/mod.rs",
+   "message": "`PADDOCK_CONFORMANCE_ARGS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_run/mod.rs",
+   "message": "`PADDOCK_CONFORMANCE_RUST_ARGS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_run/mod.rs",
+   "message": "`PADDOCK_DEV_TOKEN` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_run/mod.rs",
+   "message": "`PADDOCK_GATE_TARGET_DIR` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_run/select.rs",
+   "message": "`PADDOCK_PLAN_SELECTION` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_runs/dispatch_guards.rs",
+   "message": "`PADDOCK_DISPATCH_AUDITS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_runs/reservation.rs",
+   "message": "`PADDOCK_TRAIN_CI_LOCK_ROOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_s3_guard.rs",
+   "message": "`PADDOCK_S3_GUARD_PORT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_server.rs",
+   "message": "`PADDOCK_TEST_RUN` is read or written here and is not declared"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_ARCHIVE_TO` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_ARCHIVE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_BUILD_FOLDER` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_CI_ASSUME_WINDOWS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_CI_JOBS_PER_HOST` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_CI_SCCACHE_GB` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_CI_SCCACHE_GB` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_CI_SLOTS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_CI_SLOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_S3_GUARD_LOG` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_S3_GUARD_PORT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_SCCACHE_MOUNT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_SCCACHE_REDIS_ENDPOINT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_SCCACHE_RELEASES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_SCCACHE_STATE` is read or written here and is not declared"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/ci_setup_rust.rs",
+   "message": "`PADDOCK_WORKSPACE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/deps_cache.rs",
+   "message": "`PADDOCK_DEPS_CACHE_MAX_GIB` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/disk/check.rs",
+   "message": "`PADDOCK_DF` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/disk/clean.rs",
+   "message": "`PADDOCK_DF` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/disk/mod.rs",
+   "message": "`PADDOCK_AGENT_ID` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/disk/report.rs",
+   "message": "`PADDOCK_DF` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/disk/self_clean.rs",
+   "message": "`PADDOCK_DF` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/gates/ci.rs",
+   "message": "`PADDOCK_CONFORMANCE_ARGS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/gates/ci.rs",
+   "message": "`PADDOCK_CONFORMANCE_RUST_ARGS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/generators/run.rs",
+   "message": "`PADDOCK_DEV_TARGET_DIR` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/generators/run.rs",
+   "message": "`PADDOCK_DEV_TARGET_DIR` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/git.rs",
+   "message": "`PADDOCK_PREPUSH_STATE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/health.rs",
+   "message": "`PADDOCK_SCCACHE_BACKEND` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/heavy_install.rs",
+   "message": "`PADDOCK_DEV_TOKEN` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/heavy_install.rs",
+   "message": "`PADDOCK_TEST_RUN` is read or written here and is not declared"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/heavy_install.rs",
+   "message": "`PADDOCK_THROTTLE_RELEASES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/heavy_tool.rs",
+   "message": "`PADDOCK_DEV_TARGET_DIR` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/input_hash.rs",
+   "message": "`PADDOCK_DEV_EMBEDDED_HASH` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/input_hash.rs",
+   "message": "`PADDOCK_DEV_WRAPPER_HASH` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/kept_folders.rs",
+   "message": "`PADDOCK_JOB_TEMP` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/local_sccache.rs",
+   "message": "`PADDOCK_SCCACHE_BACKEND` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/local_sccache.rs",
+   "message": "`PADDOCK_SCCACHE_BACKEND` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/local_sccache.rs",
+   "message": "`PADDOCK_SCCACHE_ENV_FILE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/local_sccache.rs",
+   "message": "`PADDOCK_SCCACHE_RELEASES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/local_sccache.rs",
+   "message": "`PADDOCK_SCCACHE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/merge_check/gates.rs",
+   "message": "`PADDOCK_MERGE_CHECK_GATES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/merge_check/member_rule54.rs",
+   "message": "`PADDOCK_MERGE_CHECK_RULE54` is read or written here and is not declared"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/merge_check/member_trial.rs",
+   "message": "`PADDOCK_MERGE_CHECK_TRIAL` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/merge_check/mod.rs",
+   "message": "`PADDOCK_MERGE_CHECK_CARGO` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/merge_check/static_rows.rs",
+   "message": "`PADDOCK_MERGE_CHECK_GATES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/merge_check/trial_dispatch.rs",
+   "message": "`PADDOCK_SYNC_TRIAL_DISPATCH` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/merge_check/trial_dispatch.rs",
+   "message": "`PADDOCK_TRIAL_DIR` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/places.rs",
+   "message": "`PADDOCK_DEV_TARGETS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/places.rs",
+   "message": "`PADDOCK_TRIAL_DIR` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/places.rs",
+   "message": "`PADDOCK_VM_DATA` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/places.rs",
+   "message": "`PADDOCK_VM_LOCK_ROOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/places.rs",
+   "message": "`PADDOCK_WORKTREE_ROOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/pre_push/exec.rs",
+   "message": "`PADDOCK_HEAVY_AT_ONCE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/pre_push/gates.rs",
+   "message": "`PADDOCK_TEST_CONCURRENCY` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/pre_push/mod.rs",
+   "message": "`PADDOCK_ACCEPT_NOT_MEASURED` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/pre_push/mod.rs",
+   "message": "`PADDOCK_GATE_WATCHDOG` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/pre_push/mod.rs",
+   "message": "`PADDOCK_PREPUSH_WORKTREES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/pre_push/mod.rs",
+   "message": "`PADDOCK_QUEUE_STALL` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/pre_push/mod.rs",
+   "message": "`PADDOCK_WORKTREE_ROOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/pre_push/reuse.rs",
+   "message": "`PADDOCK_BASE_REF` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/pre_push/reuse.rs",
+   "message": "`PADDOCK_BASE_REF` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/pre_push/reuse.rs",
+   "message": "`PADDOCK_NO_REUSE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/queue/real.rs",
+   "message": "`PADDOCK_QUEUE_PUSH_TOKEN` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/release_isolation/crates.rs",
+   "message": "`PADDOCK_RELEASE_MODE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/release_isolation/fixture.rs",
+   "message": "`PADDOCK_RELEASE_MODE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/release_isolation/mod.rs",
+   "message": "`PADDOCK_RELEASE_LEDGER` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/release_isolation/setup.rs",
+   "message": "`PADDOCK_RELEASE_CLONE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/release_isolation/setup.rs",
+   "message": "`PADDOCK_RELEASE_LEDGER` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/release_isolation/setup.rs",
+   "message": "`PADDOCK_RELEASE_MODE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/release_isolation/setup.rs",
+   "message": "`PADDOCK_RELEASE_NODE_MODULES` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/release_isolation/setup.rs",
+   "message": "`PADDOCK_RELEASE_TARGET` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/release_isolation/setup.rs",
+   "message": "`PADDOCK_RELEASE_TAURI_TOOLS` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/setup.rs",
+   "message": "`PADDOCK_SCCACHE_ENV_FILE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/slots.rs",
+   "message": "`PADDOCK_CI_IDLE_SLOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/test_cache/cmd.rs",
+   "message": "`PADDOCK_JOB_NAME` is read or written here and is not declared"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/test_cache/cmd.rs",
+   "message": "`PADDOCK_RUN_ATTEMPT` is read or written here and is not declared"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/test_cost.rs",
+   "message": "`PADDOCK_TEST_COST_REPORT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/test_sleeper.rs",
+   "message": "`PADDOCK_TEST_SLEEPER_FILE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/throttle.rs",
+   "message": "`PADDOCK_HEAVY` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/throttle.rs",
+   "message": "`PADDOCK_TEST_THROTTLE_OFF` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/throttle.rs",
+   "message": "`PADDOCK_THROTTLE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/tool_cache.rs",
+   "message": "`PADDOCK_DEV_HOME` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/wait_lock.rs",
+   "message": "`PADDOCK_WAIT_STATE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/worktree/build_dir.rs",
+   "message": "`PADDOCK_AGENT_ID` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/worktree/ops.rs",
+   "message": "`PADDOCK_AGENT_ID` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/worktree/ops.rs",
+   "message": "`PADDOCK_AGENT_TYPE` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C175",
+   "file": "tools/paddock-dev/src/worktree/ops.rs",
+   "message": "`PADDOCK_WORKTREE_ROOT` is named by a string literal: read it through the settings"
+  },
+  {
+   "check": "C176",
+   "file": "crates/paddock-throttle/tests/it/slots.rs",
+   "message": "a path is joined onto the shared temp folder (temp_dir().join(..)): every test and every run shares that parent"
+  },
+  {
+   "check": "C177",
+   "file": "tools/paddock-dev/tests/it/check_c182.rs",
+   "message": "a test reads `conformance/reserved`, a file `./dev check new-id --reserve` (one file per reserved id) writes: it breaks when the tool appends to it"
+  },
+  {
+   "check": "C177",
+   "file": "tools/paddock-dev/tests/it/check_c184.rs",
+   "message": "a test reads `conformance/reserved`, a file `./dev check new-id --reserve` (one file per reserved id) writes: it breaks when the tool appends to it"
+  },
+  {
+   "check": "C177",
+   "file": "tools/paddock-dev/tests/it/check_c186.rs",
+   "message": "a test reads `conformance/reserved`, a file `./dev check new-id --reserve` (one file per reserved id) writes: it breaks when the tool appends to it"
+  },
+  {
+   "check": "C177",
+   "file": "tools/paddock-dev/tests/it/check_c187.rs",
+   "message": "a test reads `conformance/reserved`, a file `./dev check new-id --reserve` (one file per reserved id) writes: it breaks when the tool appends to it"
+  },
+  {
+   "check": "C177",
+   "file": "tools/paddock-dev/tests/it/check_c189.rs",
+   "message": "a test reads `conformance/reserved`, a file `./dev check new-id --reserve` (one file per reserved id) writes: it breaks when the tool appends to it"
+  },
+  {
+   "check": "C179",
+   "file": "apps/debrief/docs/research/2026-10-28-duckdb-server-mode/harness/Cargo.toml",
+   "message": "apps/debrief/docs/research/2026-10-28-duckdb-server-mode/harness has 1 blind read(s) its tests may depend on (apps/debrief/docs/research/2026-10-28-duckdb-server-mode/harness/src/main.rs: a path built from an environment variable) and no `[package.metadata.paddock] test-reads`: the test cache never reuses it, nor any crate that depends on it"
+  },
+  {
+   "check": "C179",
+   "file": "tools/paddock-dev/Cargo.toml",
+   "message": "tools/paddock-dev has 198 blind read(s) its tests may depend on (tools/paddock-dev/build.rs: CARGO_MANIFEST_DIR outside a fully resolved literal join chain; tools/paddock-dev/build.rs: a path built from an environment variable; ...) and no `[package.metadata.paddock] test-reads`: the test cache never reuses it, nor any crate that depends on it"
+  },
+  {
+   "check": "C179",
+   "file": "tools/throttle/Cargo.toml",
+   "message": "tools/throttle has 2 blind read(s) its tests may depend on (tools/throttle/src/main.rs: `current_dir` depends on where the test is started; tools/throttle/src/main.rs: `current_exe` is the test program's own location) and no `[package.metadata.paddock] test-reads`: the test cache never reuses it, nor any crate that depends on it"
+  },
+  {
+   "check": "C187",
+   "file": "apps/debrief/app/src-tauri/src/engine/mod.rs",
+   "message": "`sweep_scratch` calls `remove_dir_all` and judges a process by `process` with no `Gone` comparison: a dead pid or a moved start proves the holder gone, not that the state is disposable (rule 105)"
+  },
+  {
+   "check": "C187",
+   "file": "apps/debrief/crates/chromium-driver/src/launch.rs",
+   "message": "`launch_with` calls `remove_file` and judges a process by `process` with no `Gone` comparison: a dead pid or a moved start proves the holder gone, not that the state is disposable (rule 105)"
+  },
+  {
+   "check": "C187",
+   "file": "apps/debrief/crates/debrief-agent/src/lock.rs",
+   "message": "`acquire` calls `remove_file` and judges a process by `start_time` with no `Gone` comparison: a dead pid or a moved start proves the holder gone, not that the state is disposable (rule 105)"
+  },
+  {
+   "check": "C187",
+   "file": "apps/debrief/crates/debrief-agent/src/lock.rs",
+   "message": "`acquire` makes a lock file (`{}.lock`) with `create_new(true)`: the file's existence is the only guard, so a takeover races (rule 105)"
+  },
+  {
+   "check": "C188",
+   "file": "apps/debrief/app/src-tauri/src/health/commands/tests.rs",
+   "message": "a test prints NOT MEASURED but does not go through `paddock_testkit::not_measured`: nextest counts it as a pass"
+  },
+  {
+   "check": "C190",
+   "file": "apps/dyno/crates/dyno-agent/src/disk/engine.rs",
+   "message": "a bare `hard_link`: if this names a program that starts, a removed link gets the processes sharing it killed on macOS"
+  },
+  {
+   "check": "C190",
+   "file": "apps/dyno/crates/dyno-agent/src/disk/fs.rs",
+   "message": "a bare `hard_link`: if this names a program that starts, a removed link gets the processes sharing it killed on macOS"
+  },
+  {
+   "check": "C190",
+   "file": "apps/dyno/crates/dyno-helper/src/lifecycle.rs",
+   "message": "a bare `hard_link`: if this names a program that starts, a removed link gets the processes sharing it killed on macOS"
+  },
+  {
+   "check": "C190",
+   "file": "apps/dyno/crates/dyno-platform/src/fileid.rs",
+   "message": "a bare `hard_link`: if this names a program that starts, a removed link gets the processes sharing it killed on macOS"
+  },
+  {
+   "check": "C190",
+   "file": "apps/dyno/crates/dyno-platform/src/macos/libproc.rs",
+   "message": "a bare `hard_link`: if this names a program that starts, a removed link gets the processes sharing it killed on macOS"
+  },
+  {
+   "check": "C190",
+   "file": "apps/dyno/crates/dyno-platform/src/macos/locks.rs",
+   "message": "a bare `hard_link`: if this names a program that starts, a removed link gets the processes sharing it killed on macOS"
+  },
+  {
+   "check": "C190",
+   "file": "crates/paddock-secrets/src/file.rs",
+   "message": "a bare `hard_link`: if this names a program that starts, a removed link gets the processes sharing it killed on macOS"
+  },
+  {
+   "check": "C190",
+   "file": "crates/paddock-service/src/privileged/trust_real/windows.rs",
+   "message": "a bare `hard_link`: if this names a program that starts, a removed link gets the processes sharing it killed on macOS"
+  },
+  {
+   "check": "C190",
+   "file": "crates/paddock-service/src/privileged/trust_real/windows.rs",
+   "message": "a bare `hard_link`: if this names a program that starts, a removed link gets the processes sharing it killed on macOS"
+  },
+  {
+   "check": "C51",
+   "file": "apps/debrief/app/src-tauri/src/ai/folder_setup.rs",
+   "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/debrief/app/src-tauri/src/opener.rs",
+   "message": "a fixed wait inside `spawn_detached`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/debrief/app/src-tauri/src/query_cancel.rs",
+   "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/debrief/app/src-tauri/src/startup_watchdog.rs",
+   "message": "`READY_TIMEOUT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/debrief/crates/chromium-driver/src/launch.rs",
+   "message": "`START_PAGE_WAIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/debrief/crates/chromium-driver/src/launch.rs",
+   "message": "`START_PAGE_WAIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/debrief/crates/chromium-driver/src/launch.rs",
+   "message": "a fixed wait inside `start_page`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/debrief/crates/debrief-core/src/workspace/tail/watch.rs",
+   "message": "a fixed wait inside `start_with`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/debrief/crates/debrief-core/src/workspace/tail/watch.rs",
+   "message": "a fixed wait inside `start_with`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/debrief/crates/debrief-store-duck/src/console/mod.rs",
+   "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/dyno/app/src-tauri/src/link/launchd.rs",
+   "message": "a fixed wait inside `boot_out`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/dyno/app/src-tauri/src/tray_host.rs",
+   "message": "`START_GRACE` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/dyno/app/src-tauri/src/tray_host.rs",
+   "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/pitcrew/app/src-tauri/src/service_repair.rs",
+   "message": "`START_WAIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/pitwall/app/src-tauri/src/jobs.rs",
+   "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/pitwall/crates/pitwall-server/src/engines.rs",
+   "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/spotter/crates/spotter-render/src/adapter.rs",
+   "message": "`start_limit` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/spotter/crates/spotter-render/src/launch.rs",
+   "message": "`START_LIMIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/spotter/crates/spotter-render/src/launch.rs",
+   "message": "`start_limit` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "apps/spotter/crates/spotter-render/src/launch.rs",
+   "message": "`start_limit` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-chromium/src/launch.rs",
+   "message": "`START_PAGE_WAIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-chromium/src/launch.rs",
+   "message": "a fixed wait inside `start_page`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-chromium/src/launch/tests.rs",
+   "message": "a fixed wait inside `start_page_answered_late`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-files/src/open.rs",
+   "message": "a fixed wait inside `spawn_detached`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-ipc/src/launch.rs",
+   "message": "`start_timeout` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-ipc/src/launch.rs",
+   "message": "`start_timeout` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-ipc/src/link/client.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-ipc/src/link/client.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-plugin-host/src/config.rs",
+   "message": "`DEFAULT_START_TIMEOUT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-plugin-host/src/config.rs",
+   "message": "`start_timeout` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-service/src/repair.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-service/src/repair.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-service/src/repair.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-service/src/resume_tests.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-service/src/resume_tests.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-service/src/resume_tests.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-service/src/resume_tests.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-service/src/resume_tests.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-service/src/resume_tests.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-service/src/resume_tests.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-service/src/resume_tests.rs",
+   "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-shell/src/testing.rs",
+   "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-startup/src/config.rs",
+   "message": "`ready_timeout` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C51",
+   "file": "crates/paddock-startup/src/config.rs",
+   "message": "`ready_timeout` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)"
+  },
+  {
+   "check": "C62",
+   "file": "crates/paddock-diag/src/perf/ring.rs",
+   "message": "crates/paddock-diag has 12 limit-shaped constant(s) no registry file mentions (first: MAX_STARTUP_PHASES, MAX_NAME, MAX_RING_FILE, MAX_DURATION_MS, MAX_PATTERN_LEN)"
+  },
+  {
+   "check": "C62",
+   "file": "crates/paddock-download/src/config.rs",
+   "message": "crates/paddock-download has 9 limit-shaped constant(s) no registry file mentions (first: MAX_CONNECTIONS, DEFAULT_HOST_CAP, MAX_HOST_CAP, MAX_PROXY_TEXT, MAX_NO_PROXY_ENTRIES)"
+  },
+  {
+   "check": "C62",
+   "file": "crates/paddock-guard/src/quarantine.rs",
+   "message": "crates/paddock-guard has 1 limit-shaped constant(s) no registry file mentions (first: MAX_ERROR_CHARS)"
+  },
+  {
+   "check": "C62",
+   "file": "crates/paddock-ipc/src/child.rs",
+   "message": "crates/paddock-ipc has 8 limit-shaped constant(s) no registry file mentions (first: STOP_BUDGET, MAX_BOOTSTRAP, MAX_SOCKET_PATH, HANDSHAKE_TIMEOUT, MAX_DISCOVERY)"
+  },
+  {
+   "check": "C62",
+   "file": "crates/paddock-net/src/policy.rs",
+   "message": "crates/paddock-net has 4 limit-shaped constant(s) no registry file mentions (first: MAX_PATTERNS, MAX_HEADERS, MAX_HEADER_VALUE, MAX_CONNECTIONS)"
+  },
+  {
+   "check": "C62",
+   "file": "crates/paddock-plugin-host/src/services.rs",
+   "message": "crates/paddock-plugin-host has 2 limit-shaped constant(s) no registry file mentions (first: MAX_ELEVATED, NO_BUDGET)"
+  },
+  {
+   "check": "C62",
+   "file": "crates/paddock-storage/src/category.rs",
+   "message": "crates/paddock-storage has 5 limit-shaped constant(s) no registry file mentions (first: MAX_ITEMS, MAX_ID_LEN, MAX_PREVIEW_ITEMS, MAX_CATEGORIES, MAX_SKIPPED_LISTED)"
+  },
+  {
+   "check": "C62",
+   "file": "crates/paddock-updater/src/about.rs",
+   "message": "crates/paddock-updater has 13 limit-shaped constant(s) no registry file mentions (first: MAX_ID, MAX_MANIFEST_BYTES, MAX_NOTES_CHARS, MAX_PLATFORMS, MAX_URL_LEN)"
+  },
+  {
+   "check": "C62",
+   "file": "crates/paddock-view/src/grant.rs",
+   "message": "crates/paddock-view has 8 limit-shaped constant(s) no registry file mentions (first: MAX_NAME, MAX_ID, MAX_URL, MAX_ARGS, MAX_GRAPH_NODES)"
+  },
+  {
+   "check": "C85",
+   "file": "features.toml",
+   "message": "paddock has no features.toml: none of its features says which real-engine test covers it (ADR 0052 §1.4)"
+  }
+ ]
+}

@@ -202,3 +202,6 @@ read). The queue writes each fix item (run, job, test, job page) to the pull req
 refuses to land when it cannot. The project's home for them is `docs/lessons.md`: after a landing, the queue's or an integrator's by hand, run
 `./dev ci fix-items --workflow ci.yml --sha <the landed commit>` in the checkout; it adds one bullet, once, in the shape of the earlier ones. A tag
 needs plain green, so a commit with fix items takes the one allowed retry, a manual `workflow_dispatch` of ci.yml on that commit (ER-49).
+A nightly job that stays red for more than 2 days is a fix item too (user decision 302, rule NEW-report-only-no-growth): `./dev ci fix-items --nightly`
+reads the last finished nightlies of main that measured something and adds one bullet to `docs/lessons.md` for each such job, once per job and red
+streak (`ci_runs/fix_items.rs`: `red_streaks`, `record_streaks`); no nightly it can read is not measured (exit 6), never "no streaks".

@@ -4,6 +4,7 @@ import { measure, Unmeasured } from './outcome.mjs';
 import { checks } from './checks/index.mjs';
 import { inScope } from './util/scope.mjs';
 import { pathMatches } from './util/fs.mjs';
+import { reportOnlyGrowth } from './util/report-only.mjs';
 import { applyWaivers, parseWaivers } from './util/waivers.mjs';
 
 /**
@@ -59,6 +60,8 @@ export async function runChecks({ root, app, only = null, options = {}, registry
   const parsed = waiverText ? parseWaivers(waiverText) : { waivers: [], problems: [] };
   const applied = applyWaivers({ findings, ...parsed, now: ctx.now, pathMatches, checksRun: selected.map((c) => c.id).filter((id) => looked.has(id)), skipUnused: (w) => w.check === 'C99' && !inScope(options.scope, w.path) });
   findings = applied.findings;
+  // A report-only check's warnings may not grow against the merge base (user decision 302): what is new is an error, after waivers.
+  findings = [...findings, ...reportOnlyGrowth({ ctx, checks: selected, findings })];
   return {
     app: config.app,
     checks: selected.map((c) => c.id),

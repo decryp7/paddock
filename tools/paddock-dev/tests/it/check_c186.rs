@@ -225,6 +225,8 @@ fn c186_with_no_merge_base_the_note_is_split_off_and_the_own_finding_stays() {
     };
     let r = run_checks(&o, &registry()).unwrap();
     let (notes, own) = split_base_findings(&r);
+    // The host's own note about the report-only warnings list (`check::report_only`) is another row's; this one is C186's.
+    let notes: Vec<_> = notes.into_iter().filter(|f| f.check == "C186").collect();
     assert_eq!(notes.len(), 1, "{:?}", r.findings);
     assert!(
         notes[0].message.contains("shrink-only rule is not enforced here"),

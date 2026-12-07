@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { error, unwaivable, warn } from '../finding.mjs';
+import { asBase, error, unwaivable, warn } from '../finding.mjs';
 
 /**
  * Matches `current` against `base` entries in two passes: first by `exact` (the full key, for example file + hash), then the leftovers
@@ -70,9 +70,9 @@ const PARSE_FIX = 'The list at the base is in an older format (an entry without 
  */
 export function unmeasuredFinding(ctx, { id, rule, file, line = 1, what = 'the baseline', g }) {
   if (g.kind === 'no-base' && (ctx.options?.ci ?? isCi())) {
-    return unwaivable(error(id, rule, file, line, `not measured: ${what}'s shrink-only rule cannot be checked, the target ref is not usable: ${g.reason}`, `${FETCH_FIX} A gate that cannot see its target does not pass (ADR 0089).`), 'not-measured');
+    return asBase(unwaivable(error(id, rule, file, line, `not measured: ${what}'s shrink-only rule cannot be checked, the target ref is not usable: ${g.reason}`, `${FETCH_FIX} A gate that cannot see its target does not pass (ADR 0089).`), 'not-measured'), 'note');
   }
-  return warn(id, rule, file, line, `${what}'s shrink-only rule is not enforced here: ${g.reason}`, g.kind === 'unparsed' ? PARSE_FIX : FETCH_FIX);
+  return asBase(warn(id, rule, file, line, `${what}'s shrink-only rule is not enforced here: ${g.reason}`, g.kind === 'unparsed' ? PARSE_FIX : FETCH_FIX), 'note');
 }
 
 const defaultGit = (cwd) => (args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
