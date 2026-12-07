@@ -355,7 +355,12 @@ for (const dpr of [1, 2]) {
     // Today's inflation (decision 272): a 1 px value drawn 5 px tall pushed the top 4 px above the value.
     const inflated = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 25, w: 10, h: 5, c: RED, gap: true, stack: 's', series: 2 }], { dpr });
     inflated.layout.bars[1]!.valueY = 29;
-    assert.match(check(inflated).problems.join('\n'), /s2 #0 \(grid 0\): its drawn top is 4\.0 px from its value/);
+    // Read from the pixels: the first drawn row is 3 px (the window) above the value.
+    assert.match(check(inflated).problems.join('\n'), /s2 #0 \(grid 0\): its drawn top is 3\.0 px from its value/);
+    // A fill that starts 2 device pixels below its value (its surface border inside it, decision 294 review): red.
+    const low = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 20 + 2 / dpr, w: 10, h: 10 - 2 / dpr, c: RED, stack: 's', series: 2 }], { dpr });
+    low.layout.bars[1]!.valueY = 20;
+    assert.match(check(low).problems.join('\n'), /s2 #0 \(grid 0\): its drawn top is 1\.0 px from its value|s2 #0 \(grid 0\): its drawn top is 2\.0 px/);
     const truth = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 29, w: 10, h: 1, c: RED, stack: 's', series: 2 }], { dpr });
     truth.layout.bars[1]!.valueY = 29.2;
     assert.ok(!check(truth).problems.some((p) => /drawn top/.test(p)), check(truth).problems.join('\n'));
@@ -405,6 +410,19 @@ for (const dpr of [1, 2]) {
     fx.layout.bars[1]!.drawnBorder = 0;
     fx.layout.bars[1]!.valueHeight = dpr === 1 ? 4.6 : 3.4;
     assert.ok(!check(fx).problems.some((p) => /touch with no gap/.test(p)), check(fx).problems.join('\n')); // message-filter: this rule's own fixture
+  });
+
+  test(`a stack's sides are straight: an edged cap wider than the gapped bar under it fails (ratio ${dpr})`, () => {
+    // The gapped segment shows its fill 1 px in (its border is the ground); an edged one drawn full width is 1 px wider on each side.
+    const cap = (inset: number) => {
+      const fx = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5 + inset, y: 20, w: 10 - 2 * inset, h: 10, c: RED, stack: 's', series: 2 }], { dpr });
+      fx.layout.bars[1]!.x = 5;
+      fx.layout.bars[1]!.width = 10;
+      fx.layout.bars[1]!.edge = 1;
+      return check(fx).problems;
+    };
+    assert.match(cap(0).join('\n'), /sides differ/);
+    assert.ok(!cap(1).some((p) => /sides differ/.test(p)), cap(1).join('\n')); // message-filter: this rule's own fixture
   });
 
   test(`two stacks that touch fail; 1 px apart they pass (ratio ${dpr})`, () => {
