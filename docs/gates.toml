@@ -324,6 +324,7 @@ approved = "coordinator"
 id = "action:upload-artifact"
 reason = "most of its callers upload a failure report under `if: failure()`, a condition the model cannot decide (C100 takes the worst caller); its plan-record and bundle callers run on every run, and a conformance test (tools/paddock-dev tests/it/artifact_uploads.rs) checks every caller and the action's own shape"
 owner = "user decision 242 (ci/artifact-upload-resilience)"
+approved = "user"
 since = 2026-12-03
 review_by = 2027-01-03
 
