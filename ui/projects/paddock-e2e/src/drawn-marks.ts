@@ -403,7 +403,16 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       const ownH = (top.valueHeight ?? top.height) * dpr;
       const start = Math.floor(vy + Math.max(0.5, Math.min(1.5 * dpr + 1, ownH / 2)));
       const corner = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
-      const [outL, outR] = [Math.floor(top.x * dpr) - 1, Math.ceil((top.x + top.width) * dpr)];
+      // The gap between this stack and its neighbours: the nearest column on each side that is the ground at the start row (bars of
+      // other heights never draw there; a line across the plot does). Not found (no gap): no row is taken for a line.
+      const gapAt = (from: number, step: 1 | -1): number | undefined => {
+        for (let k = 0, x = from; k < 4 * dpr; k += 1, x += step) {
+          const c = at(x, start);
+          if (c && away(c) < 4) return x;
+        }
+        return undefined;
+      };
+      const [outL, outR] = [gapAt(Math.floor(top.x * dpr) - 1, -1), gapAt(Math.ceil((top.x + top.width) * dpr), 1)];
       const rows: number[] = [];
       // A thin bar has no inner column left beside its edges and corners: its centre column (the top of a rounded end is there).
       let [c0, c1] = [Math.ceil(g.x0 + corner), Math.floor(g.x1 - corner)];
@@ -412,25 +421,34 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       const open = Array.from({ length: c1 - c0 + 1 }, (_, k) => c0 + k).filter((x) => !overlaid(x));
       if (!open.length) slivers.push(`${layout.name}: ${label(top)} (under a marker line, decision 280: its drawn top not measured)`);
       for (const x of open) {
-        const fill = at(x, start);
-        if (!fill || away(fill) < 4) continue;
+        // The nearest drawn row to the start, within 3 px (an inflated bar's own border can sit on the value's row).
+        let from = Number.NaN;
+        for (let k = 0; k <= 6 * dpr && Number.isNaN(from); k += 1) {
+          const y = start + (k % 2 ? -(k + 1) / 2 : k / 2);
+          const c = at(x, y);
+          if (c && away(c) >= 4) from = y;
+        }
+        if (Number.isNaN(from)) continue;
+        const fill = at(x, from)!;
         // Half the distance of the weakest colour this column draws below the start (a hatch's light stripe counts as drawn).
         let weakest = away(fill);
-        for (let y = start + 1; y <= Math.min(Math.floor(vy + ownH) - 1, start + 8 * dpr); y += 1) {
+        for (let y = from + 1; y <= Math.min(Math.floor(vy + ownH) - 1, from + 8 * dpr); y += 1) {
           const c = at(x, y);
           if (c && away(c) >= 4) weakest = Math.min(weakest, away(c));
         }
         const inked = (c: Rgb | null | undefined) => !!c && away(c) >= Math.max(4, weakest / 2);
-        const drawn = (y: number) => inked(at(x, y)) && !(inked(at(outL, y)) && inked(at(outR, y)));
-        let y = start;
-        while (y > start - 6 * dpr && drawn(y - 1)) y -= 1;
+        const drawn = (y: number) => inked(at(x, y)) && !(outL !== undefined && outR !== undefined && inked(at(outL, y)) && inked(at(outR, y)));
+        let y = from;
+        while (y > from - 6 * dpr && drawn(y - 1)) y -= 1;
         rows.push(y);
       }
       const r = rows.length ? median(rows) : Number.NaN;
-      // With no column read, say what was looked at (its columns, the start row and the colours there), so the cause shows.
+      // With no column read, what was looked at (its columns, the start row and the colours there).
       const looked = Number.isFinite(r) ? '' : `; columns ${c0}-${c1}, start row ${start}: ${[c0, Math.floor((c0 + c1) / 2), c1].map((x) => hex(at(x, start) ?? ground)).join(' ')} on ${hex(ground)}`;
-      if (open.length && (!Number.isFinite(r) || Math.abs(r - vy) > 1 + 1e-6))
-        problems.push(`${layout.name}: ${label(top)}: its drawn top is ${(Number.isFinite(r) ? Math.abs(r - vy) / dpr : 3).toFixed(1)} px from its value (at most 1 device pixel; first drawn row ${Number.isFinite(r) ? r : 'none'}, value at ${vy.toFixed(1)}${looked})`);
+      // Open columns that show no fill at the start row (only a side of a bar mostly under a marker): not measured either.
+      if (open.length && !rows.length) slivers.push(`${layout.name}: ${label(top)} (no column beside the marker lines shows its fill: its drawn top not measured${looked})`);
+      if (rows.length && Math.abs(r - vy) > 1 + 1e-6)
+        problems.push(`${layout.name}: ${label(top)}: its drawn top is ${(Math.abs(r - vy) / dpr).toFixed(1)} px from its value (at most 1 device pixel; first drawn row ${r}, value at ${vy.toFixed(1)}, element at ${(top.y * dpr).toFixed(1)}; columns ${open[0]}-${open[open.length - 1]} on ${hex(ground)})`);
     }
     // The top edge: per column the best of the rows from the outline band at the laid-out top down to the first whole row inside the
     // bar, so an edge or an outline drawn there counts, and a gap or antialiased row costs nothing. Each column must reach the mark

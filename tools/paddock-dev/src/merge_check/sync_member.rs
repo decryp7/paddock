@@ -181,6 +181,8 @@ pub struct Options<'a> {
     pub no_static: Option<&'a str>,
     /// `--no-trial <reason>`: do not dispatch the member's CI trial.
     pub no_trial: Option<&'a str>,
+    /// `--no-rule54 <reason>`: do not require the member's rule 54 record (decision 281).
+    pub no_rule54: Option<&'a str>,
     /// `--trial-max <duration>`: the longest the dispatch waits for a busy runner.
     pub trial_max: &'a str,
     /// `--reland <revert>` (repeatable): reverts of the member's own earlier merge that the sync tip re-applies, besides the ones
@@ -225,6 +227,10 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
     if no_trial.is_some_and(|r| r.trim().is_empty()) {
         return Err(CliError::usage("--no-trial needs a reason.")
             .with_hint("Say why, for example --no-trial \"docs-only member, no job of its own to run\"."));
+    }
+    if opts.no_rule54.is_some_and(|r| r.trim().is_empty()) {
+        return Err(CliError::usage("--no-rule54 needs a reason.")
+            .with_hint("Say why, for example --no-rule54 \"docs-only member, it reaches no release app\"."));
     }
     if no_static.is_some_and(|r| r.trim().is_empty()) {
         return Err(CliError::usage("--no-static needs a reason.")
@@ -396,14 +402,25 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         }
     };
     text.extend(trial.text.iter().cloned());
-    let exit = if step.exit != paddock_cli::Exit::Ok {
-        step.exit
-    } else {
-        trial.exit
-    };
+    // Rule 54 (decision 281): a member that reaches a release app through a shared crate or an inactive app's build inputs joins a train only
+    // with a green or accepted `./dev ci rule54` record for its head. The head is HEAD (the sync tip, or the member itself before the merge);
+    // merges of main and of the train do not make it another head.
+    let rule54 = super::member_rule54::step(
+        &root,
+        &name,
+        &head,
+        &["origin/main".to_string(), train_tip.clone()],
+        opts.no_rule54,
+        &super::member_rule54::Real,
+    );
+    text.extend(rule54.text.iter().cloned());
+    let exit = [step.exit, trial.exit, rule54.exit]
+        .into_iter()
+        .find(|e| *e != paddock_cli::Exit::Ok)
+        .unwrap_or(paddock_cli::Exit::Ok);
     let item = |(m, r, s, b): &(String, String, String, String)| json!({"merge": m, "revert": r, "subject": s, "branch": b});
     Ok(Report::new(
-        json!({"member": name, "train": train_tip, "own": own.iter().map(item).collect::<Vec<_>>(), "other": other.iter().map(item).collect::<Vec<_>>(), "ready": ready_data, "static": step.data, "trial": trial.data}),
+        json!({"member": name, "train": train_tip, "own": own.iter().map(item).collect::<Vec<_>>(), "other": other.iter().map(item).collect::<Vec<_>>(), "ready": ready_data, "static": step.data, "trial": trial.data, "rule54": rule54.data}),
         text.join("\n"),
     )
     .with_exit(exit))

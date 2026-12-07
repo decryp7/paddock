@@ -137,6 +137,7 @@ pub fn command(root: Option<&Path>, member: &str, opts: &Options) -> Result<Repo
         write_reverted: None,
         old_base_anyway: None,
         no_trial: None,
+        no_rule54: None,
         gates_base: None,
     };
     if let Ok(merge) = super::resolve(&git, &preview) {
@@ -205,6 +206,7 @@ then run `./dev merge check HEAD`; or `git merge --abort`.\n{}",
         write_reverted: None,
         old_base_anyway: opts.old_base_anyway.map(str::to_string),
         no_trial: None,
+        no_rule54: None,
         gates_base: None,
     });
     let data =
