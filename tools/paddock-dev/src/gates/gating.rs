@@ -668,10 +668,13 @@ fn selects(text: &str, file: &str, name: &str) -> bool {
     } else {
         stem
     };
+    // A module of a test folder (`tests/vm/windows.rs`) is part of the target Cargo makes of that folder (`tests/vm/main.rs`: `vm`).
+    let folder_target = file.split_once("/tests/").and_then(|(_, below)| below.split_once('/')).map(|(dir, _)| dir);
     let toks: Vec<&str> = text.split_whitespace().collect();
-    let by_target = toks
-        .windows(2)
-        .any(|w| w[0] == "--test" && w[1].trim_matches(|c| c == '"' || c == '\'') == target);
+    let by_target = toks.windows(2).any(|w| {
+        let name = w[1].trim_matches(|c| c == '"' || c == '\'');
+        w[0] == "--test" && (name == target || Some(name) == folder_target)
+    });
     by_target || Regex::new(&format!(r"\b{}\b", regex::escape(name))).is_ok_and(|r| r.is_match(text))
 }
 
@@ -1088,6 +1091,20 @@ mod tests {
         let other = good.replace("cd apps/dyno", "cd apps/spotter");
         let w = world(&[(".gitea/workflows/ci.yml", &other)], &[], &files);
         assert!(ask(&w, &check(Kind::IgnoredTest, test)).gated.is_empty());
+    }
+
+    /// A test file that is a module of a test binary folder (`tests/vm/windows.rs` of the target `vm`, as Cargo discovers
+    /// `tests/<dir>/main.rs`) is selected by `--test <dir>`: there is no target named after the module file.
+    #[test]
+    fn a_module_of_a_test_folder_is_selected_by_the_target_of_its_folder() {
+        let files = [("crates/Cargo.toml", "[workspace]\n"), ("crates/paddock-setup/tests/vm/main.rs", ""), ("crates/paddock-setup/tests/vm/windows.rs", "")];
+        let test = "crates/paddock-setup/tests/vm/windows.rs::a_refusal";
+        let wf = |target: &str| {
+            format!("on:\n  pull_request:\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo nextest run -p paddock-setup --test {target} --run-ignored only\n        working-directory: crates\n")
+        };
+        let gated = |target: &str| ask(&world(&[(".gitea/workflows/ci.yml", &wf(target))], &[], &files), &check(Kind::IgnoredTest, test)).gated;
+        assert_eq!(gated("vm"), BTreeSet::from([Level::Branch]));
+        assert!(gated("other").is_empty(), "another target does not run it");
     }
 
     #[test]
