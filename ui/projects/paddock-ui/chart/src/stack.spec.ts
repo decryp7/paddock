@@ -130,7 +130,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
   it('crispStacks puts every horizontal edge on a whole device pixel, flush between segments, once (user decision 279)', () => {
     type Shape = { x: number; y: number; width: number; height: number };
     const el = (sh: Shape, lineWidth: number) => {
-      const e = { shape: sh, style: { lineWidth, stroke: '#fff' }, setShape: (n: { y: number; height: number }) => void (e.shape = { ...e.shape, ...n }) };
+      const e = { shape: sh, style: { lineWidth, stroke: '#fff' }, setShape: (n: { y: number; height: number; x?: number; width?: number }) => void (e.shape = { ...e.shape, ...n }) };
       return e;
     };
     // Two segments of one stack laid out upward (negative heights) on fractional rows; ECharts insets each by half its border.
@@ -139,37 +139,46 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       { x: 10, y: 79.9, width: 8, height: -10.2 },
     ];
     const els = layouts.map((l) => el({ x: l.x + 0.5, y: l.y - 0.5, width: l.width - 1, height: l.height + 1 }, 1));
-    let gapped = true;
+    let gapped = [true, true];
     const chart = (dpr: number): [StackLayoutChart, number] => [
       {
         getModel: () => ({
           eachSeries: (cb) =>
             layouts.forEach((l, i) =>
-              cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : p === 'pdStackGap' ? gapped : undefined), getData: () => ({ count: () => 1, getItemLayout: () => l, getItemGraphicEl: () => els[i] }) }, i),
+              cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : p === 'pdStackGap' ? gapped[i] : undefined), getData: () => ({ count: () => 1, getItemLayout: () => l, getItemGraphicEl: () => els[i] }) }, i),
             ),
         }),
       },
       dpr,
     ];
     expect(crispStacks(...chart(1))).toBe(2);
-    // Bottom 100, shared boundary 80, top 70: shapes 0.5 px inside them; x and width untouched.
+    // Bottom 100, shared boundary 80, top 70: shapes 0.5 px inside them; the top's surface border goes above its value (outer top 69),
+    // so its fill starts at the value, 70 (it started 1 px below, 2 device pixels at a ratio of 2).
     expect(els.map((e) => e.shape)).toEqual([
       { x: 10.5, y: 80.5, width: 7, height: 19 },
-      { x: 10.5, y: 70.5, width: 7, height: 9 },
+      { x: 10.5, y: 69.5, width: 7, height: 10 },
     ]);
     expect(crispStacks(...chart(1)), 'settled').toBe(0);
     // At a device pixel ratio of 2 the edges land on half CSS pixels: 100.5, 80, 69.5.
     crispStacks(...chart(2));
     expect(els.map((e) => [e.shape.y, e.shape.y + e.shape.height])).toEqual([
       [80.5, 100],
-      [70, 79.5],
+      [69, 79.5],
     ]);
     // Two segments that each draw their own edge (no surface gap between them): the upper one ends 1 px above the boundary.
-    gapped = false;
+    gapped = [false, false];
     crispStacks(...chart(1));
     expect(els.map((e) => [e.shape.y, e.shape.y + e.shape.height])).toEqual([
       [80.5, 99.5],
       [70.5, 78.5],
+    ]);
+    // A gapped segment under an edged one (Succeeded under Failed): the edged one is drawn 1 px in on each side, as wide as the
+    // gapped one's fill, so the stack has no cap wider than the bar.
+    gapped = [true, false];
+    crispStacks(...chart(1));
+    expect(els.map((e) => [e.shape.x, e.shape.width])).toEqual([
+      [10.5, 7],
+      [11.5, 5],
     ]);
   });
 
