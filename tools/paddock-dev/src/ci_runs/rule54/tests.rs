@@ -467,8 +467,6 @@ fn the_throwaway_file_makes_exactly_the_asked_apps_active_and_keeps_the_user_dec
     );
 }
 
-const ACTIVE: &str = crate::active_apps::FILE;
-
 // ---- the throwaway commit, in a real repository ----
 
 #[allow(clippy::disallowed_methods, reason = "a test starts git in its own scratch repositories")]
