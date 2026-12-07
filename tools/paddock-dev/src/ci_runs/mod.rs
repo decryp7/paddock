@@ -1103,6 +1103,18 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
         .root
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+    // User decision 298: the same landing step files the gates-register review dates a week or less away (once per entry and
+    // date); push gates and the nightly only warn.
+    match fix_items::record_review_ahead(&root, crate::gates::register::Date::today()) {
+        Ok(0) => {}
+        Ok(n) => eprintln!(
+            "{n} gates-register review date(s) near their end added to {}",
+            crate::registers::LESSONS
+        ),
+        Err(e) => {
+            eprintln!("::warning::gates-register review dates not filed: {e}. Next step: run it in a checkout of the repository (--root).")
+        }
+    }
     let v = match token() {
         Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
         Ok(token) => {
