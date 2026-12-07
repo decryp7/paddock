@@ -454,6 +454,10 @@ for (const dpr of [1, 2]) {
       for (let y = y0 * dpr; y < y1 * dpr; y += 1)
         for (const k of [0, 1, 2]) aa.px.data[(y * aa.px.width + 6 * dpr - 1) * 4 + k] = Math.round(255 + 0.1 * (c[k]! - 255));
     assert.ok(!check(aa).problems.some((p) => /sides differ/.test(p)), check(aa).problems.join('\n')); // message-filter: this rule's own fixture
+    // A dashed line across the plot through a segment's middle row (Pitwall's average) is not its side: the median over its rows.
+    const dashed = chart([{ x: 5, y: 30, w: 10, h: 20, c: GOOD, gap: true, stack: 's', series: 1 }, { x: 5, y: 20, w: 10, h: 10, c: RED, gap: true, stack: 's', series: 2 }], { dpr });
+    for (let x = 0; x < dashed.px.width; x += 1) if (x % 4 < 2) for (const k of [0, 1, 2]) dashed.px.data[((40 * dpr) * dashed.px.width + x) * 4 + k] = 150;
+    assert.ok(!check(dashed).problems.some((p) => /sides differ/.test(p)), check(dashed).problems.join('\n')); // message-filter: this rule's own fixture
     assert.ok(!cap(1).some((p) => /sides differ/.test(p)), cap(1).join('\n')); // message-filter: this rule's own fixture
   });
 

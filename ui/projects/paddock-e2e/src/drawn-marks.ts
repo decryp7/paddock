@@ -481,15 +481,14 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
     }
     measured += segs.length;
     // The stack's sides are straight (decision 294 review: an edged cap 1 px wider on each side than the gapped bar under it), read
-    // from the pixels: at each segment's middle row, each side's position to a fraction of a device pixel, from how much of the
+    // from the pixels: over each segment's inner rows (the median), each side's position to a fraction of a device pixel, from how much of the
     // outermost drawn column is covered (its distance from the ground against the fully drawn column next to it, inward). A column
     // partly covered by a fractional x blends differently with each colour, so counting columns over a threshold would differ by one
     // where nothing does; the sides agree within 0.6 device pixels, and the cap, a whole CSS pixel per side, does not.
     const spans = segs
       .filter((b) => !short(b) && b.height * dpr >= 4)
       .map((b) => {
-        const y = Math.floor((b.y + b.height / 2) * dpr);
-        const side = (from: number, step: 1 | -1, limit: number): number => {
+        const side = (y: number, from: number, step: 1 | -1, limit: number): number => {
           for (let x = from; step > 0 ? x <= limit : x >= limit; x += step) {
             if (overlaid(x)) return Number.NaN;
             const c = at(x, y);
@@ -501,7 +500,13 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
           return Number.NaN;
         };
         const [x0, x1] = [Math.floor(b.x * dpr) - 1, Math.ceil((b.x + b.width) * dpr)];
-        return { b, l: side(x0, 1, x1), r: side(x1, -1, x0) };
+        // The median over its inner rows (up to 9, evenly spread): a line crossing one row (Pitwall's dashed average) moves one.
+        const [ya, yb] = [Math.ceil(b.y * dpr) + 1, Math.floor((b.y + b.height) * dpr) - 2];
+        const count = Math.max(0, Math.min(9, yb - ya + 1));
+        const ys = Array.from({ length: count }, (_, n) => Math.floor(ya + ((yb - ya + 1) * (n + 0.5)) / count));
+        const fin = (v: number[]) => v.filter(Number.isFinite);
+        const [ls, rs] = [fin(ys.map((y) => side(y, x0, 1, x1))), fin(ys.map((y) => side(y, x1, -1, x0)))];
+        return { b, l: ls.length ? median(ls) : Number.NaN, r: rs.length ? median(rs) : Number.NaN };
       })
       .filter((v) => Number.isFinite(v.l) && Number.isFinite(v.r));
     if (spans.length > 1) {
