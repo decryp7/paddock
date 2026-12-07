@@ -87,6 +87,8 @@ for (const dpr of [1, 2]) {
             expect(r.measured).toBeGreaterThan(0);
             // A gap control turns red every chart with a join wide and tall enough for the gap; a sparkline whose failures are all
             // below the stack minimum (decision 276) or that has none has no gap to take out. At least one chart must have one.
+            // Exemption approved by the user (user decisions 267 and 269: the gap is between touching stacked segments; decision 276: a
+            // segment below the stack minimum has no gap): a gap control applies to the charts with a join wide and tall enough for it.
             const gapControl = control === 'no gap' || control === 'gap in fill colour';
             if (gapControl) expect(Object.values(r.gapJoinsByChart).some((n) => n > 0), `${route}: no chart has a gap to take out`).toBe(true);
             for (const name of r.charts.filter((n) => !gapControl || (r.gapJoinsByChart[n] ?? 0) > 0))

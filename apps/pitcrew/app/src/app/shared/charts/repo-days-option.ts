@@ -21,6 +21,25 @@ export function daysPerBar(days: number, plotPx = SPARK_MIN_PX): number {
 /** The share of its slot a sparkline bar takes (its `barCategoryGap` of 25%). */
 const SPARK_BAR_SHARE = 0.75;
 
+/** What a sparkline bar needs beyond `PATTERN_BAR_PX` to show Failed's hatch whole: below it the hatch showed as a fragment. */
+export const SPARK_PATTERN_MARGIN_PX = 2;
+
+/** Whether Failed is drawn solid in its colour: its bars, `count` of them across `plotPx`, are too narrow for its hatch to show whole. */
+export function sparkFailedSolid(count: number, plotPx = SPARK_MIN_PX): boolean {
+  const bar = Math.floor((plotPx / Math.max(1, count)) * SPARK_BAR_SHARE);
+  return bar < PATTERN_BAR_PX + SPARK_PATTERN_MARGIN_PX;
+}
+
+/**
+ * The sparkline's accessible name: the range's totals and the bucket one bar sums (review of decision 294: the totals read as a rate
+ * per bucket). "acme/api: 412 succeeded and 17 failed jobs in 30 days, one bar per 3 days".
+ */
+export function sparkLabel(repo: string, success: number, failure: number, days: number, plotPx = SPARK_MIN_PX): string {
+  const per = daysPerBar(days, plotPx);
+  const range = `${days} ${days === 1 ? 'day' : 'days'}`;
+  return `${repo}: ${success} succeeded and ${failure} failed ${failure === 1 ? 'job' : 'jobs'} in ${range}, one bar per ${per === 1 ? 'day' : `${per} days`}`;
+}
+
 /**
  * The days grouped so every bar keeps room for its gap and pattern at `plotPx` (user decision 272, `maxBucketsForWidth`): consecutive days are summed,
  * newest group last, each group starting on its first day ({@link daysPerBar}). Pure.
@@ -61,6 +80,7 @@ export function repoDaysOption(all: readonly RepoDay[], t: ChartTokens, plotPx =
     tooltip: { show: false },
     // A failure is drawn at its true height (rule NEW-stack-top-true): a small one keeps an edge no wider than itself; the
     // row's success rate and the chart's label name it (a sparkline has no tooltip).
-    series: withStackGap([bars('success', 0, outcomeItemStyle('succeeded', outcomeColors(t))), bars('failure', 1, outcomeItemStyle('failed', outcomeColors(t)))], t.surface),
+    // Bars too narrow for the hatch draw Failed solid in its colour (a fragment of hatch read as noise); the label names the counts.
+    series: withStackGap([bars('success', 0, outcomeItemStyle('succeeded', outcomeColors(t))), bars('failure', 1, sparkFailedSolid(days.length, plotPx) ? { color: outcomeItemStyle('failed', outcomeColors(t)).color } : outcomeItemStyle('failed', outcomeColors(t)))], t.surface),
   };
 }

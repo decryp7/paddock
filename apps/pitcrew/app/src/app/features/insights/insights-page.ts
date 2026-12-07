@@ -4,7 +4,7 @@ import { RouterLink } from '@angular/router';
 import type { RepoInsight } from '../../core/api.types';
 import { ThemeService } from '../../core/theme.service';
 import { PdChart } from '@decryp7/paddock-ui/chart';
-import { daysPerBar, repoDaysOption } from '../../shared/charts/repo-days-option';
+import { repoDaysOption, sparkLabel } from '../../shared/charts/repo-days-option';
 import { formatCount, formatDuration, formatPermille, plural } from '../../shared/format';
 import { EmptyState } from '../../shared/ui/empty-state';
 import { LoadState } from '../../shared/ui/load-state';
@@ -111,8 +111,7 @@ export class InsightsPage implements OnInit {
   }
 
   private chartLabel(r: RepoInsight): string {
-    // The bucket drawn, named (decision 277 review): a bar sums one day or several ("per 3 days").
-    const per = daysPerBar(r.days.length);
-    return `${r.repo}: ${plural(r.success, 'succeeded job')} and ${plural(r.failure, 'failed job')} per ${per === 1 ? 'day' : `${per} days`}`;
+    // The range's totals and the bucket one bar sums (review of decision 294).
+    return sparkLabel(r.repo, r.success, r.failure, r.days.length);
   }
 }
