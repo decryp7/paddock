@@ -1,6 +1,6 @@
 import { inject, Injectable, InjectionToken } from '@angular/core';
 import type { ECharts, EChartsCoreOption } from 'echarts/core';
-import { stackLayoutPatch, type StackLayoutChart } from '@decryp7/paddock-ui/chart';
+import { layOutAndCrisp } from '@decryp7/paddock-ui/chart';
 import { WorkspaceStore } from '../../core/workspace.store';
 import { ThemeService } from '../../core/workspace/theme.service';
 import { Platform } from '../../core/platform';
@@ -106,16 +106,16 @@ export class VisualExportService {
   }
 
   /**
-   * The stacks' layout options pd-chart sets on screen (`stackLayoutPatch`, user decision 278: whole-pixel bar widths, the gap where it
-   * fits, short segments without their border), set the same way here: ECharts options after its own layout, no post-draw pass. With
-   * the card's size and pixel ratio the export draws what the card draws. A stand-in chart without a model is left as it is.
+   * pd-chart's own lay-out pass (`layOutAndCrisp`, shared with the screen, ER-22): the stacks' layout options (decision 278) and the
+   * vertical crisping (decision 279; without it the export's quiet levels touched). With the card's size and pixel ratio the export
+   * draws what the card draws. A stand-in chart without a model is left as it is.
    */
   private static layOut(chart: ECharts, dpr: number): void {
-    const laid = chart as unknown as StackLayoutChart;
+    const laid = chart as unknown as Parameters<typeof layOutAndCrisp>[0];
     if (typeof laid.getModel !== 'function') return;
-    const patch = stackLayoutPatch(laid, dpr);
-    if (patch) chart.setOption(patch);
+    layOutAndCrisp(laid, dpr);
   }
+
 
   /** The chart as SVG markup (server-side rendering, nothing attached to the page). */
   async chartSvg(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE, dpr = 1): Promise<string> {
