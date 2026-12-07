@@ -181,7 +181,7 @@ pub struct Options<'a> {
     pub no_static: Option<&'a str>,
     /// `--no-trial <reason>`: do not dispatch the member's CI trial.
     pub no_trial: Option<&'a str>,
-    /// `--no-rule54 <reason>`: do not require the member's rule 54 record (decision 281).
+    /// `--no-rule54 <reason>`: do not switch the apps the member reaches on in its trial, and do not require it (decisions 281 and 306).
     pub no_rule54: Option<&'a str>,
     /// `--trial-max <duration>`: the longest the dispatch waits for a busy runner.
     pub trial_max: &'a str,

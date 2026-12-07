@@ -352,7 +352,7 @@ pub struct Request {
     pub old_base_anyway: Option<String>,
     /// `--no-trial <reason>`: with `gates`, do not read the member's own CI trial run, and print the reason ([`member_trial`]).
     pub no_trial: Option<String>,
-    /// `--no-rule54 <reason>`: with `gates`, do not require the member's rule 54 record, and print the reason ([`member_rule54`], decision 281).
+    /// `--no-rule54 <reason>`: with `gates`, do not require the member's rule 54 trial (the apps it reaches switched on), and print the reason ([`member_rule54`], decisions 281 and 306).
     pub no_rule54: Option<String>,
     /// `--gates-base <ref>`: the base the member gate measures from, instead of the merge's first parent. A member's gate plans only
     /// that member's delta; the final gate of a train with `--gates-base origin/main` plans the whole train's rows, so the rows the push

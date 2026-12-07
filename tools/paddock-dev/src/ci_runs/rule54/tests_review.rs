@@ -36,6 +36,10 @@ fn the_act_gate_test_beside_a_c13_failure_is_red_never_accepted() {
         "the nextest log alone names one test: {:?}",
         read.failed
     );
+    assert!(
+        register().accepts("pitcrew", read.failed[0].tests.as_deref()).is_some(),
+        "the register entry alone (all the old reader asked) accepted this job"
+    );
     assert!(!read.failed[0].sole_nextest, "{:?}", read.failed);
     assert!(
         matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Red { .. }),
@@ -50,6 +54,10 @@ fn the_act_gate_test_beside_a_flaky_test_is_red_never_accepted() {
     let (read, _) = read_shape("accepted-red-and-flaky", 7013);
     assert_eq!(read.failed[0].tests.as_ref().map(Vec::len), Some(1), "{:?}", read.failed);
     assert!(read.failed[0].sole_nextest, "its steps and annotations are the nextest step alone");
+    assert!(
+        register().accepts("pitcrew", read.failed[0].tests.as_deref()).is_some(),
+        "the register entry alone (all the old reader asked) accepted this job"
+    );
     assert!(read.failed[0].flaky, "{:?}", read.failed);
     assert!(matches!(
         judge(&read, &real_target("pitcrew"), true, &register(), TODAY),
@@ -661,7 +669,7 @@ fn an_earlier_tips_pass_is_kept_for_an_app_the_change_since_does_not_reach_and_f
         earlier: vec![early.clone()],
         between,
     };
-    let none_reached: &'static (dyn Fn(&str, &str) -> Result<serde_json::Value, String>) =
+    let none_reached: &'static dyn Fn(&str, &str) -> Result<serde_json::Value, String> =
         &|_, _| Ok(json!({"all": false, "crates": false, "apps": ["pitcrew"]}));
     assert_eq!(
         landing_state_with(dir.path(), &tip, &release, plan.clone(), &hist(none_reached)),
