@@ -5239,6 +5239,18 @@ approval (rule NEW-check-tests-promises); the reference line is drawn under the 
 (`stackLayoutPatch`: whole-pixel `barWidth`, the gap, short segments without a border), so an export at the card's size draws the same.
 **Class: a check or a mechanism that works around what it measures (a skip, a private pass) instead of the rule's own terms.**
 
+### 2026-12-07: a promise read from the shape, and a match test built twice the same way (user decisions 294 and 295)
+
+The drawn check took a stack's top from the element's shape: it passed while a gapped top's fill started a border below its value (2
+device pixels at a ratio of 2, the gallery's Tue), because the surface-coloured border sat inside the segment. Edged segments drew 1 px
+wider on each side than the gapped bar under them, and no check compared a stack's sides. Debrief's export never ran the crisping, and its
+test compared two off-screen charts laid out by the same code, so both sides agreed and the touching quiet levels went unseen. Fills were
+judged at the 80th percentile of their columns, an allowance meant for top edges. Fix: crispStacks lifts a gapped top's border above the
+value and draws an edged segment 1 px in on each side in a mixed stack; `layOutAndCrisp` is the one pass for screen and export; the check
+reads the top and the sides from the pixels, fills on every column; the export test draws its screen through the real `PdChart` (rule
+NEW-pixel-promise-from-pixels). **Class as above, a second time: a promise checked against a stand-in (the shape, a twin build) instead of
+what is drawn.**
+
 ## An inactive app's test that reads shared files as text ran nowhere: trial 9746 green, rule-54 run 9765 red (2026-12-05, feat/plan-text-audit-inputs, ER-21, ER-33, ER-52, decision 270)
 - **What happened.** A change to `crates/paddock-proc/src/identity.rs` passed its own CI trial (9746) and failed only on rule-54 run 9765:
   Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls` reads the non-test text of that file, and Pitwall is
