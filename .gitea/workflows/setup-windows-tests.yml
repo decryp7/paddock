@@ -68,6 +68,7 @@ jobs:
             scripts
             tools
             crates
+            docs
           filter: blob:none
 
       - name: Git bash on PATH (Windows)
@@ -75,6 +76,12 @@ jobs:
         run: |
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      # What account and integrity level the runner gives this job (the tests need an administrator): printed first, so a refusal has its evidence.
+      - name: Who runs this job
+        run: |
+          whoami
+          whoami /groups | grep -i -E 'mandatory label|S-1-5-32-544' || echo "no Administrators or integrity-level line in the token"
 
       # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
