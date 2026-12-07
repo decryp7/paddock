@@ -172,6 +172,16 @@ pub fn is_test_folder(dir: &Path) -> bool {
     })
 }
 
+/// `%SystemRoot%\System32\<program>` (the Windows tool, never a namesake of Git's `usr\bin` earlier on the PATH).
+pub fn system32_program(env: &HashMap<String, String>, program: &str) -> String {
+    let root = env
+        .get("SystemRoot")
+        .or_else(|| env.get("windir"))
+        .map(String::as_str)
+        .unwrap_or(r"C:\Windows");
+    format!(r"{}\System32\{program}", root.trim_end_matches(['\\', '/']))
+}
+
 /// What the steps need from the machine.
 pub trait Machine {
     /// Whether the account is an administrator (see [`elevated_from_whoami`]).
@@ -426,7 +436,7 @@ impl Real {
     }
 
     fn reg(&self, args: &[&str]) -> Option<(bool, String)> {
-        self.tool("reg")
+        self.tool(&system32_program(&self.env, "reg.exe"))
             .args(args.iter().copied())
             .timeout(Duration::from_secs(60))
             .run(&self.env, &mut std::io::sink())
@@ -437,7 +447,8 @@ impl Real {
 
 impl Machine for Real {
     fn elevated(&self) -> bool {
-        self.tool("whoami")
+        // The Windows program by its full path: Git for Windows puts its own GNU `whoami` first on the job's PATH, which rejects `/groups`.
+        self.tool(&system32_program(&self.env, "whoami.exe"))
             .args(["/groups"])
             .timeout(Duration::from_secs(60))
             .run(&self.env, &mut std::io::sink())
@@ -483,7 +494,7 @@ impl Machine for Real {
         // `rmdir /s /q`, as the tests' own clean-up does: it removes a junction or a link inside without following it.
         for _ in 0..REMOVE_TRIES {
             let _ = self
-                .tool("cmd")
+                .tool(&system32_program(&self.env, "cmd.exe"))
                 .args(["/c", "rmdir", "/s", "/q"])
                 .args([dir.display().to_string()])
                 .timeout(Duration::from_secs(60))
@@ -756,6 +767,20 @@ mod tests {
                 .contains("never on a developer machine")
         );
         assert!(refusal("windows", &ci_env(), false).unwrap().contains("not an administrator"));
+    }
+
+    #[test]
+    fn the_windows_tools_are_named_by_their_system32_path_not_found_on_the_path() {
+        let env = |k: &str, v: &str| [(k.to_string(), v.to_string())].into_iter().collect::<HashMap<_, _>>();
+        assert_eq!(
+            system32_program(&env("SystemRoot", r"D:\Win\"), "whoami.exe"),
+            r"D:\Win\System32\whoami.exe"
+        );
+        assert_eq!(
+            system32_program(&env("windir", r"C:\Windows"), "reg.exe"),
+            r"C:\Windows\System32\reg.exe"
+        );
+        assert_eq!(system32_program(&HashMap::new(), "whoami.exe"), r"C:\Windows\System32\whoami.exe");
     }
 
     #[test]

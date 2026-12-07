@@ -81,7 +81,7 @@ jobs:
       - name: Who runs this job
         run: |
           whoami
-          whoami /groups | grep -i -E 'mandatory label|S-1-5-32-544' || echo "no Administrators or integrity-level line in the token"
+          "${SYSTEMROOT}/System32/whoami.exe" /groups | grep -i -E 'mandatory label|S-1-5-32-544' || echo "no Administrators or integrity-level line in the token"
 
       # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
