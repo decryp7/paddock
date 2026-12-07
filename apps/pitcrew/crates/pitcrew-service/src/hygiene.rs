@@ -517,8 +517,6 @@ mod tests {
         assert!(res.failures[0].1.contains("boom"));
     }
 
-    // A folder's own time cannot be set through a file handle on Windows; the logic is the same everywhere.
-    #[cfg(unix)]
     #[test]
     fn the_cache_folder_is_reported_planned_and_trimmed_safely() {
         let home = temp();
@@ -540,13 +538,8 @@ mod tests {
         // Size limit: 0 MB means none, so use an age limit through the plan; set the mtime of "old" far back.
         // An entry is as old as the newest thing inside it.
         let back = SystemTime::now() - Duration::from_secs(40 * 86_400);
-        std::fs::File::options()
-            .write(true)
-            .open(dir.join("old/blob"))
-            .unwrap()
-            .set_modified(back)
-            .unwrap();
-        std::fs::File::open(dir.join("old")).unwrap().set_modified(back).unwrap();
+        paddock_testkit::file_time::set_folder_time(&dir.join("old/blob"), back);
+        paddock_testkit::file_time::set_folder_time(&dir.join("old"), back);
         let limits = CacheLimits {
             max_mb: 0,
             max_age_days: 30,
