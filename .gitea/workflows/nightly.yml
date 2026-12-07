@@ -260,9 +260,9 @@ jobs:
         with:
           mode: release
 
-  # User decision 301: the Windows tests of the elevated updater's refusals (paddock-setup tests/vm), run on the Windows runner as an administrator
-  # in their own confined folders and values (setup-windows-tests.yml, scripts/setup-windows-tests.mjs). A job of the night: its failure, or a
-  # runner that is not an administrator (`not measured`), fails the night. They also run on a Dyno or Pitwall release tag.
+  # User decisions 301, 312 and 313: the Windows tests of the elevated updater's refusals (paddock-setup tests/vm), run on the Windows runner unelevated, with the test seams S1 and S2
+  # (docs/plans/setup-vm-tests-unelevated.md; G1 to G9 are not measured and the job says so), in their own confined folders and values (setup-windows-tests.yml, `./dev ci
+  # setup-windows-tests`). A job of the night: its failure, or a run that cannot look (`not measured`), fails the night. They also run on a Dyno or Pitwall release tag.
   setup-windows-tests:
     name: paddock-setup Windows tests
     needs: [gate]
