@@ -140,6 +140,10 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
     // dropped) shows its colour at its sides. In a stack of both, the ones without are drawn 1 px in on each side, so the stack's sides
     // are straight (no cap wider than the bar: Pitcrew's Failed, Pitwall's short Prompt).
     const mixed = segs.some((g) => g.gapped) && segs.some((g) => !g.gapped);
+    // The stack's visible top: the highest segment still at least a device pixel tall once snapped (a sliver above it, a tiny value of
+    // another series, draws nothing and must not take the lift: Debrief's Error under such a sliver kept its border inside its top).
+    let topIndex = segs.length - 1;
+    while (topIndex > 0 && snap(segs[topIndex]!.bottom) - snap(segs[topIndex]!.top) < 1 / dpr - 1e-9) topIndex -= 1;
     segs.forEach((g, i) => {
       // A boundary shared by two segments rounds the same for both, so they stay flush; where two segments that each draw their own
       // edge meet, the upper one starts 1 px higher, so its edge and the lower one's never touch (the gap a surface border gives).
@@ -150,7 +154,7 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
       const inset = Math.min(g.inset, (b - t) / 2);
       // The top of a gapped stack: its surface-coloured border goes above the value, so the fill starts at the value (it started a
       // border's width below it: 2 device pixels at a ratio of 2, the drawn check's gallery Tue).
-      const lift = g.gapped && i === segs.length - 1 ? 2 * inset : 0;
+      const lift = g.gapped && i === topIndex ? 2 * inset : 0;
       const side = mixed && !g.gapped ? STACK_GAP_PX : 0;
       const next = { y: t - lift + inset, height: Math.max(0, b - t + lift - 2 * inset), x: g.left + inset + side, width: Math.max(0, g.width - 2 * inset - 2 * side) };
       const sh = g.el.shape!;
