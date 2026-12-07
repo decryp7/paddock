@@ -937,9 +937,9 @@ tests = ["check_dir_accepts_a_program_files_child_makes_updates_and_opens_the_lo
 gate = "not-gated"
 reason = "needs an administrator today (Program Files, HKLM, protected owners): the runner's token is not elevated (run 9884), so these 21 do not run; each waits for its stage of docs/plans/setup-vm-tests-unelevated.md (S1, S2; user decision 313). The 5 that need none run in setup-windows-tests.yml"
 owner = "ADR 0053 per-machine install"
-since = 2026-12-07
-review_by = 2027-01-05
-approved = "user"
+since = 2026-11-08
+review_by = 2026-12-13
+approved = "coordinator"
 
 [[ignored]]
 path = "crates/paddock-slots/tests/it/holder.rs"
