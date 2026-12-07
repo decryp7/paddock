@@ -405,10 +405,19 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       const corner = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       // The gap between this stack and its neighbours: the nearest column on each side that is the ground at the start row (bars of
       // other heights never draw there; a line across the plot does). Not found (no gap): no row is taken for a line.
-      const gapAt = (from: number, step: 1 | -1): number | undefined => {
+      // Up to 3 columns of it, so a dashed line shows in one of them where its dash is off in another (Debrief's dashed lines).
+      const gapAt = (from: number, step: 1 | -1): number[] | undefined => {
         for (let k = 0, x = from; k < 4 * dpr; k += 1, x += step) {
           const c = at(x, start);
-          if (c && away(c) < 4) return x;
+          if (c && away(c) < 4) {
+            const cols = [x];
+            for (let n = 1; n < 3; n += 1) {
+              const d = at(x + n * step, start);
+              if (d && away(d) < 4) cols.push(x + n * step);
+              else break;
+            }
+            return cols;
+          }
         }
         return undefined;
       };
@@ -442,8 +451,9 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
         const same = (a: Rgb | null, b: Rgb | null) => !!a && !!b && Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 12;
         const lineRow = (y: number) => {
           if (outL === undefined || outR === undefined) return false;
-          const [l, r, c] = [at(outL, y), at(outR, y), at(x, y)];
-          return inked(l) && inked(r) && (same(c, l) || same(c, r));
+          const c = at(x, y);
+          const [ls, rs] = [outL.map((g) => at(g, y)).filter(inked), outR.map((g) => at(g, y)).filter(inked)];
+          return ls.length > 0 && rs.length > 0 && [...ls, ...rs].some((g) => same(c, g));
         };
         const drawn = (y: number) => inked(at(x, y)) && !lineRow(y);
         let y = from;
