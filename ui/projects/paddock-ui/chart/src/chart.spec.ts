@@ -266,7 +266,7 @@ describe('pd-chart', () => {
     };
     const onGrid = (v: number) => [0, 0.5].includes(Math.round((((v % 1) + 1) % 1) * 1000) / 1000);
     inst.resize({ width: 391, height: 197 });
-    await vi.waitFor(() => expect(edges().every(onGrid), edges().join(' ')).toBe(true), { timeout: 5000 });
+    await vi.waitFor(() => expect(edges().every(onGrid), edges().join(' ')).toBe(true));
   });
 
   it('knows reduced motion from the app attribute, else from the system', () => {
