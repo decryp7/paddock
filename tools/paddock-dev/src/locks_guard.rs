@@ -28,13 +28,50 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// Whether a finding fails the run.
+/// Whether a finding fails the run. The shared mode of the report-only checks of paddock-dev (this guard, `mutants gate` and
+/// `mutants record`): [`Mode::exit`] is the one place that turns what a run saw into its exit code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Findings are `::warning::` lines and the exit is 0 (ER-41: until the first green run on the real tree).
+    /// Findings are `::warning::` lines and the exit is 0 (ER-41: until the first green run on the real tree); a broken control or a run
+    /// that measured nothing still ends red ([`Mode::exit`]).
     ReportOnly,
     /// Findings are `::error::` lines and the exit is 5.
     Gate,
+}
+
+/// What one run of a check saw, for its exit code ([`Mode::exit`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// Its positive control failed, or it crashed: it cannot see what it is for.
+    pub broken: bool,
+    /// It measured nothing: every part it had to look at could not be read, or it did not run.
+    pub nothing_measured: bool,
+    /// It measured some parts and could not read others.
+    pub part_not_measured: bool,
+    /// It found something.
+    pub findings: bool,
+}
+
+impl Mode {
+    /// The exit code of a run that saw `seen` (rule 113, user decision 285; ER-33): a broken check is
+    /// [`Exit::CheckBroken`] and a run that measured nothing [`Exit::NotMeasured`] in either mode, so a report-only check never ends green
+    /// without having looked. Only a gate turns findings ([`Exit::Findings`]) or a part it could not read ([`Exit::NotMeasured`]) into a
+    /// failure; report-only, those stay warnings.
+    pub fn exit(self, seen: Seen) -> Exit {
+        if seen.broken {
+            Exit::CheckBroken
+        } else if seen.nothing_measured {
+            Exit::NotMeasured
+        } else if self == Mode::ReportOnly {
+            Exit::Ok
+        } else if seen.part_not_measured {
+            Exit::NotMeasured
+        } else if seen.findings {
+            Exit::Findings
+        } else {
+            Exit::Ok
+        }
+    }
 }
 
 /// The mode of the guard, report-only (ER-41) until its first green CI run on the real tree is recorded here, by run id, in the same
@@ -466,11 +503,15 @@ pub fn run(runner: &dyn Runner, meta: &dyn Metadata, root: &Path, write: bool, m
         "workspaces": out.workspaces,
         "findings": out.findings.iter().map(|f| json!({"part": format!("{:?}", f.part), "file": f.file, "message": f.message})).collect::<Vec<Value>>(),
     });
-    let report = Report::new(data, text);
-    Ok(if out.findings.is_empty() || mode == Mode::ReportOnly {
-        report
-    } else {
-        report.with_exit(Exit::Findings)
+    Ok(Report::new(data, text).with_exit(exit_of(&out, mode)))
+}
+
+/// The guard's exit for what it measured in `mode`.
+fn exit_of(out: &Outcome, mode: Mode) -> Exit {
+    mode.exit(Seen {
+        nothing_measured: out.workspaces == 0 || out.findings.iter().any(|f| f.part == Part::Pins),
+        findings: !out.findings.is_empty(),
+        ..Seen::default()
     })
 }
 
@@ -508,8 +549,61 @@ fn write_pins(meta: &dyn Metadata, root: &Path, files: &[String]) -> Result<Repo
 mod tests {
     use super::*;
 
+    /// Rule 113: whatever the mode, a broken check is red (7) and one that measured nothing is not measured (6);
+    /// report-only findings and a part not measured stay a pass with warnings, and a gate fails on them.
+    #[test]
+    fn a_report_only_check_that_is_broken_or_measured_nothing_never_exits_green() {
+        let broken = Seen {
+            broken: true,
+            findings: true,
+            ..Seen::default()
+        };
+        let nothing = Seen {
+            nothing_measured: true,
+            ..Seen::default()
+        };
+        let part = Seen {
+            part_not_measured: true,
+            ..Seen::default()
+        };
+        let found = Seen {
+            findings: true,
+            ..Seen::default()
+        };
+        for mode in [Mode::ReportOnly, Mode::Gate] {
+            assert_eq!(mode.exit(broken), Exit::CheckBroken, "{mode:?}");
+            assert_eq!(mode.exit(nothing), Exit::NotMeasured, "{mode:?}");
+            assert_eq!(mode.exit(Seen::default()), Exit::Ok, "{mode:?}");
+        }
+        assert_eq!(Mode::ReportOnly.exit(part), Exit::Ok);
+        assert_eq!(Mode::ReportOnly.exit(found), Exit::Ok);
+        assert_eq!(Mode::Gate.exit(part), Exit::NotMeasured);
+        assert_eq!(Mode::Gate.exit(found), Exit::Findings);
+    }
+
     fn set(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Rule 113: the guard is report-only, but a pins file it cannot read, or no workspace resolved, means it
+    /// compared nothing: not measured (exit 6), never green. A finding stays a warning.
+    #[test]
+    fn a_report_only_guard_that_could_not_read_its_pins_or_any_workspace_is_not_measured() {
+        let finding = |part| Finding {
+            part,
+            file: "x".into(),
+            message: "m".into(),
+        };
+        let out = |findings: Vec<Finding>, workspaces| Outcome {
+            findings,
+            actual: Actual::default(),
+            workspaces,
+        };
+        assert_eq!(exit_of(&out(vec![finding(Part::Pins)], 3), Mode::ReportOnly), Exit::NotMeasured);
+        assert_eq!(exit_of(&out(Vec::new(), 0), Mode::ReportOnly), Exit::NotMeasured);
+        assert_eq!(exit_of(&out(vec![finding(Part::Features)], 3), Mode::ReportOnly), Exit::Ok);
+        assert_eq!(exit_of(&out(vec![finding(Part::Features)], 3), Mode::Gate), Exit::Findings);
+        assert_eq!(exit_of(&out(Vec::new(), 3), Mode::ReportOnly), Exit::Ok);
     }
 
     #[test]

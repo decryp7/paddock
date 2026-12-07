@@ -79,8 +79,8 @@ fn one(dir: &Path, exe: &Path, name: &str) -> Installed {
             ))
         };
     }
-    match std::fs::hard_link(exe, &link).or_else(|_| std::fs::copy(exe, &link).map(|_| ())) {
-        Ok(()) => Installed::Made(link),
+    match paddock_env::program_file::place(exe, &link) {
+        Ok(_) => Installed::Made(link),
         Err(e) => Installed::Refused(format!("cannot write {}: {e}", link.display())),
     }
 }
