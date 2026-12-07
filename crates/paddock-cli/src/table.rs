@@ -262,7 +262,13 @@ mod tests {
         use crate::testutil::FailAfter;
         for format in [TableFormat::Csv, TableFormat::Json, TableFormat::Table] {
             // Fail at every write in turn: each `?` is an error, never a panic. The note goes to a failing writer too.
-            for ok in 0..4 {
+            // The number of writes is measured, not assumed: serde_json's `Display` chunks its output differently per release
+            // (1.0.157 writes fewer chunks than 1.0.154), so a fixed bound made the test depend on the dependency's version.
+            let mut counter = FailAfter(usize::MAX);
+            write_table(&table(2, 5), format, "", &mut counter, &mut Vec::new()).unwrap();
+            let writes = usize::MAX - counter.0;
+            assert!(writes > 0, "{format:?} wrote nothing");
+            for ok in 0..writes {
                 assert!(
                     write_table(
                         &table(2, 5),
