@@ -1093,7 +1093,9 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
         return nightly_streaks_cmd(a);
     }
     let (Some(workflow), Some(sha)) = (a.workflow.as_deref(), a.sha.as_deref()) else {
-        return Err(CliError::usage("`ci fix-items` needs --workflow and --sha, or --nightly.".to_string()));
+        return Err(CliError::usage(
+            "`ci fix-items` needs --workflow and --sha, or --nightly.".to_string(),
+        ));
     };
     if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err(CliError::usage(format!("--sha {sha:?} is not a full 40-hex commit id."))
@@ -1153,8 +1155,9 @@ fn nightly_streaks_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
         .root
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
-    let not_measured =
-        |why: String| Ok(Report::new(serde_json::json!({"verdict": "not_measured"}), format!("not recorded: {why}")).with_exit(Exit::NotMeasured));
+    let not_measured = |why: String| {
+        Ok(Report::new(serde_json::json!({"verdict": "not_measured"}), format!("not recorded: {why}")).with_exit(Exit::NotMeasured))
+    };
     let Ok(token) = token() else {
         return not_measured("GITEA_TOKEN is not set, so the nightly runs cannot be read".into());
     };
@@ -1168,7 +1171,8 @@ fn nightly_streaks_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
     let now_ms = time::now_secs() as f64 * 1000.0;
     let streaks = fix_items::red_streaks(&nights, now_ms);
     let done = fix_items::record_streaks(&root, &streaks).map_err(|e| {
-        CliError::failure(format!("the nightly fix items could not be recorded: {e}")).with_hint("Run it in a checkout of the repository (--root).")
+        CliError::failure(format!("the nightly fix items could not be recorded: {e}"))
+            .with_hint("Run it in a checkout of the repository (--root).")
     })?;
     let text = match (streaks.len(), &done) {
         (0, _) => format!("{} nightly run(s) read: no job has been red for more than 2 days", nights.len()),

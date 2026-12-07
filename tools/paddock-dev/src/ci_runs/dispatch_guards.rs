@@ -878,7 +878,11 @@ pub fn read_nightlies(client: &mut Client) -> Result<Vec<MainRun>, String> {
             if out.len() == NIGHTLIES {
                 return Ok(out);
             }
-            if !on_branch(&r, "main") || !r.finished() || r.workflow() != "nightly.yml" || matches!(r.conclusion.as_str(), "cancelled" | "skipped") {
+            if !on_branch(&r, "main")
+                || !r.finished()
+                || r.workflow() != "nightly.yml"
+                || matches!(r.conclusion.as_str(), "cancelled" | "skipped")
+            {
                 continue;
             }
             // per-item: one job list per finished nightly, at most NIGHTLIES of them (the API has no bulk read of jobs)
