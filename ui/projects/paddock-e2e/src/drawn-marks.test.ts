@@ -383,6 +383,10 @@ for (const dpr of [1, 2]) {
     for (let y = 20 * dpr; y < 50 * dpr; y += 1)
       for (let x = 5 * dpr; x < 15 * dpr; x += 1) if ((x + y) % 4 < 2) for (const k of [0, 1, 2]) hatched.px.data[(y * hatched.px.width + x) * 4 + k] = [240, 170, 170][k]!;
     assert.ok(!check(hatched).problems.some((p) => /drawn top/.test(p)), check(hatched).problems.join('\n')); // message-filter: this rule's own fixture
+    // A thin edged top (Debrief's "ThreadId thin": 3 px, its edges and corners leave no inner column): read at its centre column.
+    const thin = chart([{ x: 5, y: 20, w: 3, h: 30, c: GOOD, stack: 's', series: 1 }], { dpr });
+    Object.assign(thin.layout.bars[0]!, { valueY: 20, valueHeight: 30, edge: 1, radius: 2 });
+    assert.ok(!check(thin).problems.some((p) => /drawn top/.test(p)), check(thin).problems.join('\n')); // message-filter: this rule's own fixture
     // A quiet fill close to the ground (Debrief's calm Information) has its top read from its own pixels: at its value, no finding.
     const quiet = chart([{ x: 5, y: 20, w: 10, h: 30, c: [238, 241, 247], gap: true, stack: 's', series: 1 }], { dpr });
     quiet.layout.bars[0]!.valueY = 21;

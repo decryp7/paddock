@@ -405,7 +405,10 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
       const corner = Math.max(0, Math.min((top.radius ?? 0) * dpr, (g.x1 - g.x0) / 2) - (g.x0 - Math.ceil(top.x * dpr)));
       const [outL, outR] = [Math.floor(top.x * dpr) - 1, Math.ceil((top.x + top.width) * dpr)];
       const rows: number[] = [];
-      for (let x = Math.ceil(g.x0 + corner); x <= Math.floor(g.x1 - corner); x += 1) {
+      // A thin bar has no inner column left beside its edges and corners: its centre column (the top of a rounded end is there).
+      let [c0, c1] = [Math.ceil(g.x0 + corner), Math.floor(g.x1 - corner)];
+      if (c0 > c1) c0 = c1 = Math.floor((top.x + top.width / 2) * dpr);
+      for (let x = c0; x <= c1; x += 1) {
         if (overlaid(x)) continue;
         const fill = at(x, start);
         if (!fill || away(fill) < 4) continue;
