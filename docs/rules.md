@@ -745,3 +745,13 @@ beside it; one without it is a finding. *Why:* the check skipped the rows under 
 bars, so the skip hid a real fault), took a value's top from the same layout a `barMinHeight` would move, and judged only the top
 segment of each stack (review of c43c6a90b, 2026-12-05).
 Status: in force.
+
+NEW-pixel-promise-from-pixels. **Each drawn-chart promise is checked from the drawn pixels, and the check names which pixels it reads;
+any "A matches B" test builds both sides through the real component** (user decision 294, 2026-12-07, in chat; extends rule
+NEW-check-tests-promises). A stack's top is the first row that is not the ground in its top segment's inner columns, within a device
+pixel of the value (not the layout or the element's shape); a stack's sides are the drawn columns of each segment at its middle row;
+an export is compared with a chart drawn through the real `PdChart`. The 20% column allowance of decision 280 applies to top edges
+only; fills are judged on every column but the approved rounded-corner and marker-line columns (user decision 295). *Why:* a top read
+from the shape passed while the fill started 2 device pixels below the value (gallery Tue at ratio 2), and an export test compared two
+off-screen charts built the same way, so it could not see that the export skipped the crisping.
+Status: in force.
