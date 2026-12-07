@@ -14,3 +14,6 @@ pub const TEST_CACHE: &str = "docs/test-cache.toml";
 
 /// The register of kept build, cache and scratch folders ([`crate::kept_folders`]), repository-relative.
 pub const KEPT_FOLDERS: &str = "docs/kept-folders.toml";
+
+/// The register of rule 54's accepted reds and dispatch order ([`crate::ci_runs::rule54`]), repository-relative.
+pub const RULE54: &str = "docs/ci-rule54.toml";
