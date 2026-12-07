@@ -28,6 +28,7 @@ pub mod guard;
 pub mod handoff;
 pub mod localpath;
 pub mod log;
+pub mod principals;
 pub mod runvalues;
 pub mod samefolder;
 #[cfg(any(test, feature = "test-seams"))]
