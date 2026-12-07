@@ -414,7 +414,6 @@ pub fn now_ts() -> Timestamp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use pitcrew_core::hygiene::CacheReason;
 
     fn temp() -> paddock_testkit::CanonicalTempDir {
