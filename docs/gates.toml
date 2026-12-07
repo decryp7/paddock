@@ -1146,57 +1146,57 @@ moved_to = "nothing: expectStreamDone (@decryp7/paddock-e2e) stays the way to wa
 
 [[retired]]
 id = "C03"
-commit = "PENDING"
+commit = "8f044def2"
 moved_to = "the icons step of ci.yml's ui job (icons/tools, iso-family.test.mjs) checks that the artwork fills the canvas; the app icon hashes stay a review rule"
 
 [[retired]]
 id = "C04"
-commit = "PENDING"
+commit = "8f044def2"
 moved_to = "the macos-verify action and conformance/release/macos-verify-bundle.sh verify the .app, the DMG and the sidecars in the release and nightly bundle jobs"
 
 [[retired]]
 id = "C78"
-commit = "PENDING"
+commit = "8f044def2"
 moved_to = "nothing: ADR 0043's dialog sizing stays a review rule (one owner, paddock-dialogs); the check failed on the tree and no CI line ever ran it"
 
 [[retired]]
 id = "C172"
-commit = "PENDING"
+commit = "8f044def2"
 moved_to = "nothing: rule 101 stays a review rule; the local gates start no VM or container since the clippy-linux and tests-linux rows are gone"
 
 [[retired]]
 id = "C174"
-commit = "PENDING"
+commit = "8f044def2"
 moved_to = "nothing: rule 102 stays a review rule; paddock_testkit::git_fixture::template is the way to build a git fixture"
 
 [[retired]]
 id = "C175"
-commit = "PENDING"
+commit = "8f044def2"
 moved_to = "nothing: ADR 0123 section 5's settings table of paddock-ci-config stays the way to read a PADDOCK_* variable"
 
 [[retired]]
 id = "C177"
-commit = "PENDING"
+commit = "8f044def2"
 moved_to = "nothing: ER-42 stays a review rule; a test reads a tool-written register through its accessor or a fixture copy"
 
 [[retired]]
 id = "C179"
-commit = "PENDING"
+commit = "8f044def2"
 moved_to = "nothing: the test cache refuses a crate with a read it cannot resolve itself (ADR 0116 section 2); the declaration stays [package.metadata.paddock] test-reads"
 
 [[retired]]
 id = "C181"
-commit = "PENDING"
+commit = "8f044def2"
 moved_to = "nothing: paddock_testkit::lock::await_free and await_held stay the way to judge a lock's state (ER-12); the doc comments of paddock-testkit say so"
 
 [[retired]]
 id = "C182"
-commit = "PENDING"
+commit = "8f044def2"
 moved_to = "nothing: ER-26 stays a review rule and Renovate's helpers:pinGitHubActionDigests keeps the pins current"
 
 [[retired]]
 id = "C183"
-commit = "PENDING"
+commit = "8f044def2"
 moved_to = "nothing: a path register that keeps an old path is found by the full conformance run, the planner's contract tests and review; the pre-push moved-paths row went with it"
 
 [[report_only]]
