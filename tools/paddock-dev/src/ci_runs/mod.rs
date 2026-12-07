@@ -311,6 +311,11 @@ pub struct DispatchArgs {
     /// merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add.
     #[arg(long, value_name = "REVERT", requires = "trial")]
     reland: Vec<String>,
+    /// With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, so their app legs run in this
+    /// one `ci.yml` trial on every OS (user decision 306: a member that reaches an inactive app through a shared crate or its inputs).
+    /// The trial merge keeps its two parents; its tree differs from the merge only in that file. Nothing of the branch is changed.
+    #[arg(long, value_name = "APPS", value_delimiter = ',', requires = "trial")]
+    activate: Vec<String>,
     /// A workflow input, `key=value` (repeat for more).
     #[arg(long = "input", value_name = "KEY=VALUE")]
     inputs: Vec<String>,
@@ -520,6 +525,10 @@ pub struct TrialVerdictArgs {
     /// The member's head, the full 40-hex commit id: only a trial merge of exactly this head counts.
     #[arg(long)]
     member_sha: String,
+    /// Apps (comma separated) whose legs the trial's declared scope must hold: a trial made with `--activate` for them (user decision 306).
+    /// A green trial that has no leg of one of them is not measured.
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    needs_apps: Vec<String>,
     /// The repository.
     #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
@@ -543,7 +552,7 @@ pub fn trial_verdict(a: &TrialVerdictArgs) -> Result<Report, CliError> {
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
-            verdict::trial(&mut client, &a.workflow, &a.branch, &a.member_sha)
+            verdict::trial_needing(&mut client, &a.workflow, &a.branch, &a.member_sha, &a.needs_apps)
         }
     };
     Ok(trial_report(&t, &a.branch))
@@ -1525,7 +1534,7 @@ fn trial_merge(
         .map(|_| ())
         .map_err(|e| e.message)
     };
-    let prepared = trial::prepare_with(&g, branch, a.onto.as_deref(), &a.reland, &check);
+    let prepared = trial::prepare_with(&g, branch, a.onto.as_deref(), &a.reland, &a.activate, &check);
     // The merge, the check and the push are done with the clone: the dispatch that follows waits for a runner, and another agent's trial
     // must not wait behind that (ER-43: a waiter never holds what the work it waits for needs).
     g.release_clone();

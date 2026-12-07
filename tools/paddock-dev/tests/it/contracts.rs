@@ -114,6 +114,55 @@ fn a_legs_nextest_config_names_only_packages_of_its_cargo_workspace_and_its_rele
     }
 }
 
+/// User decision 307 (2026-12-07): the workflow of an app that has a release workflow declares what a pass of it must show
+/// (`releaseProof`: the gates' jobs and legs, the bundle jobs, optionally the minutes a run takes), and `./dev ci rule54` and
+/// `landing-held` judge a run by it (ER-22: the one declaration). An app with no release workflow declares none; a declaration the reader
+/// refuses (an unknown key, an empty stage) fails here, and so does a declared job that no workflow of the run has.
+#[test]
+fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_others_declare_none() {
+    use paddock_dev::ci_runs::rule54::Proof;
+    let tracked = tracked();
+    let mut with = BTreeSet::new();
+    for (name, app) in configs() {
+        let declared = app["workflow"].as_str().filter(|w| !w.is_empty());
+        let own = format!(".gitea/workflows/{name}-release.yml");
+        let has_release = declared.is_some() || tracked.contains(&own);
+        if !has_release {
+            assert!(
+                app.get("releaseProof").is_none(),
+                "{name} has no release workflow, so its releaseProof describes nothing"
+            );
+            continue;
+        }
+        let proof = Proof::parse(&app, &name).unwrap_or_else(|e| panic!("{e}"));
+        let workflow = declared.map_or(own, |w| format!(".gitea/workflows/{w}"));
+        let jobs = |wf: &str| -> Vec<String> {
+            paddock_ci_config::jobs::runner_jobs(&read(wf))
+                .unwrap_or_else(|p| panic!("{wf}: {p:?}"))
+                .into_iter()
+                .map(|j| j.name.replace("${{ matrix.app }}", &name))
+                .collect()
+        };
+        let mut names = jobs(&workflow);
+        names.extend(jobs(".gitea/workflows/ci.yml"));
+        names.extend(jobs(".gitea/workflows/app-release.yml"));
+        for job in &proof.gates_jobs {
+            assert!(names.contains(job), "{name}: releaseProof names the job {job:?}, which none of its workflows has");
+        }
+        for leg in proof.gates_legs.iter().chain(&proof.bundle_legs) {
+            assert!(
+                names.iter().any(|n| n.starts_with(leg.as_str())),
+                "{name}: releaseProof names a leg {leg:?} that no job of its workflows starts with"
+            );
+        }
+        with.insert(name);
+    }
+    assert_eq!(
+        with.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
+    );
+}
+
 /// `job-isolation.sh pattern <pattern>` the way the host-cleanup action runs it: bash to bash, the pattern in an environment variable
 /// (the action's `PATTERNS`), never as an argument of a native process, which Windows' command line parsing rewrites (`\\` became `\`
 /// in run 7724's log, so a `[^/\\]` class reached the script as `[^/\]`).

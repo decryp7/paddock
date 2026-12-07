@@ -1,17 +1,18 @@
-//! Rule 54 for a member branch (user decision 281, 2026-12-06). The paddock-proc start-time fix was pulled from trains az and ba: both times
-//! it broke the release gate of an inactive app (Pitwall run 9765, Pitcrew run 9811) that its own trial never ran. A branch whose plan
-//! reaches an app with a release workflow through a shared crate, or that changes what an inactive app builds, now runs
-//! `./dev ci rule54` for the apps it reaches BEFORE it can join a train; `./dev merge check --gates` and `merge sync-member` refuse it
-//! until a green or accepted record exists for its head.
+//! Rule 54 for a member branch (user decision 281, 2026-12-06, revised by decision 306, 2026-12-07). The paddock-proc start-time fix was
+//! pulled from trains az and ba: both times it broke the release gate of an inactive app (Pitwall run 9765, Pitcrew run 9811) that its own
+//! trial never ran. A branch whose plan reaches an app with a release workflow through a shared crate, or that changes what an inactive
+//! app builds, now runs ONE `ci.yml` trial with the reached apps switched on (`ci dispatch ci.yml --trial ... --activate <apps>`, made by
+//! `./dev merge sync-member`), so their app legs run on every OS, BEFORE it can join a train; `./dev merge check --gates` refuses it
+//! until that trial is green for its head. The full installer run of rule 54 (`./dev ci rule54`) stays once per train.
 //!
-//! The reach is the planner's (`dev plan origin/main <head>`: the `crates` flag and the `apps` it names), never a list of crate names;
-//! an app is required when the plan says shared crates changed, or when it is inactive (`docs/ci-active-apps.toml`: no job of its
-//! own runs it, so only its release gate sees it). The record is the one `ci rule54` writes ([`super::record`]), keyed by the head sha. A
-//! head whose only differences from a recorded commit are merges of main (or of the train it joins) counts, the rule the trials use:
-//! the walk follows the first-parent line and stops at the first commit that is not such a merge.
+//! The reach is the planner's (`dev plan <plan base> <own tip>`: the `crates` flag and the `apps` it names), never a list of crate names;
+//! an app is required when the plan says shared crates changed, or when it is inactive (`docs/ci-active-apps.toml` at the member's head:
+//! no job of its own runs it, so only a trial with it on sees it). The trial is read through the one trial reader
+//! ([`crate::ci_runs::verdict::trial_needing`]), with the apps it must hold. The member's own tip is found by walking the first-parent
+//! line past merges of main (or of the train it joins), the rule the trials use ([`chain`]), and the plan is read from the plan base
+//! ([`plan_base`]).
 
-use super::record::{self, Rule54State};
-use super::{Target, reached_apps, release_workflows};
+use super::{AtRev, Target, active_apps, reached_apps, release_workflows};
 use crate::git::Git;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,18 +27,18 @@ const MAX_WALK: usize = 400;
 pub enum MemberState {
     /// The plan reaches no app that needs it: nothing is asked.
     NotApplicable,
-    /// A green or accepted record exists for the head or for a commit it differs from only by merges of main (its sha).
+    /// The trial of the head, made with the required apps on, is green (its run, when the reader named one).
     Held {
-        /// The commit the record is keyed by.
-        record: String,
+        /// The trial run.
+        run: Option<u64>,
         /// The apps the plan required.
         required: BTreeSet<String>,
     },
-    /// The plan requires these apps and no record exists for the head.
+    /// The plan requires these apps and no trial of this head is listed.
     Missing(BTreeSet<String>),
-    /// A record has a red app (names).
+    /// The trial is red (the required apps).
     Red(Vec<String>),
-    /// Nothing is held: an unfinished or partial record, or the plan or the walk could not be read (why).
+    /// Nothing is held: the trial is still running or was not measured, or the plan or the walk could not be read (why).
     NotHeld(String),
 }
 
@@ -81,34 +82,6 @@ pub fn chain(git: &Git, head: &str, bases: &[String]) -> Result<Vec<String>, Str
     Ok(out)
 }
 
-/// The state from the records of the repository's state folder, over a `chain` and the apps `required`.
-pub fn state_with(state: &Path, chain: &[String], required: &BTreeSet<String>) -> MemberState {
-    if required.is_empty() {
-        return MemberState::NotApplicable;
-    }
-    let mut held_back: Option<String> = None;
-    for sha in chain {
-        if !record::path(state, sha).is_file() {
-            continue;
-        }
-        match record::read(state, sha, required) {
-            Rule54State::Green => {
-                return MemberState::Held {
-                    record: sha.clone(),
-                    required: required.clone(),
-                };
-            }
-            Rule54State::Failed(apps) => return MemberState::Red(apps),
-            Rule54State::NotHeld(why) => held_back = held_back.or(Some(why)),
-            Rule54State::NotApplicable => {}
-        }
-    }
-    match held_back {
-        Some(why) => MemberState::NotHeld(why),
-        None => MemberState::Missing(required.clone()),
-    }
-}
-
 /// The commit the member's own change is planned from: the most advanced merge base of its own tip with the `bases` (`origin/main`, and the
 /// train it joins). A member built on a train, or that merged one, shares the train's commits; planning from `origin/main` would count every
 /// train member's reach as the member's own (decision 296: a tools-only member built on train bb was refused as reaching every app). The merge
@@ -142,33 +115,31 @@ pub fn plan_base(git: &Git, own_tip: &str, bases: &[String]) -> Result<String, S
         .ok_or_else(|| format!("{own_tip} has no merge base with {}", bases.join(" or ")))
 }
 
-/// [`state_with`] for the checkout at `root`: the plan of `<plan base>..<own tip>` ([`plan_base`]) through the planner and the release workflows
-/// and active apps of the checkout. `bases` are the refs whose merge into the head does not make it another head (`origin/main`, and the
-/// train being joined).
-pub fn member_state(root: &Path, head: &str, bases: &[String]) -> MemberState {
+/// The apps rule 54 asks of the member at `head`, read at its own tree: the plan of `<plan base>..<own tip>` through the planner and the
+/// release workflows and active apps of `head` ([`required_for`]). `bases` are the refs whose merge into the head does not make it another
+/// head (`origin/main`, and the train being joined).
+pub fn required_at(root: &Path, head: &str, bases: &[String]) -> Result<BTreeSet<String>, String> {
     let planner = |base: &str, tip: &str| crate::queue::real::run_planner(root, base, tip);
-    member_state_with(root, head, bases, &planner)
+    required_at_with(root, head, bases, &planner)
 }
 
-/// [`member_state`] with the planner given (`plan(base, tip)`).
-pub fn member_state_with(root: &Path, head: &str, bases: &[String], plan: &dyn Fn(&str, &str) -> Result<Value, String>) -> MemberState {
+/// [`required_at`] with the planner given (`plan(base, tip)`).
+pub fn required_at_with(
+    root: &Path,
+    head: &str,
+    bases: &[String],
+    plan: &dyn Fn(&str, &str) -> Result<Value, String>,
+) -> Result<BTreeSet<String>, String> {
     let git = Git::new(root);
-    let chain = match chain(&git, head, bases) {
-        Ok(c) => c,
-        Err(e) => return MemberState::NotHeld(format!("rule 54: the member's history could not be read ({e})")),
-    };
-    let release = match release_workflows(root) {
-        Ok(r) => r,
-        Err(e) => return MemberState::NotHeld(format!("rule 54: the release workflows could not be read ({e})")),
-    };
-    let active = match crate::active_apps::ActiveApps::load(root) {
-        Ok(a) => a.active,
-        Err(e) => return MemberState::NotHeld(format!("rule 54: {e}")),
-    };
-    match required_for(&git, &chain, bases, &release, &active, plan) {
-        Ok(required) => state_with(&crate::git::state_dir(root), &chain, &required),
-        Err(e) => MemberState::NotHeld(format!("rule 54: {e}")),
-    }
+    let full = git
+        .text(&["rev-parse", "--verify", &format!("{head}^{{commit}}")])
+        .map(|t| t.trim().to_string())
+        .map_err(|e| format!("the member's head could not be read ({e})"))?;
+    let chain = chain(&git, &full, bases).map_err(|e| format!("the member's history could not be read ({e})"))?;
+    let src = AtRev { git: &git, rev: full };
+    let release = release_workflows(&src).map_err(|e| format!("the release workflows could not be read ({e})"))?;
+    let active = active_apps(&src)?;
+    required_for(&git, &chain, bases, &release, &active, plan)
 }
 
 /// The apps rule 54 asks of the member whose first-parent `chain` ends at its own tip: the plan of `<plan base>..<own tip>`
@@ -185,10 +156,4 @@ pub fn required_for(
     let base = plan_base(git, own_tip, bases).map_err(|e| format!("the member's fork point could not be found ({e})"))?;
     let plan = plan(&base, own_tip).map_err(|e| format!("the planner could not say what the member reaches ({e})"))?;
     Ok(required_apps(&plan, release, active))
-}
-
-/// The command to run for a member branch, the one the refusal names.
-pub fn command_for(branch: &str, apps: &BTreeSet<String>) -> String {
-    let _ = apps;
-    format!("./dev ci rule54 --member {branch} --max 3h")
 }

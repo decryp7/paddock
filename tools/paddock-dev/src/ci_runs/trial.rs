@@ -116,18 +116,22 @@ pub fn prepare(
     onto: Option<&str>,
     check: &dyn Fn(&Path, &str) -> Result<(), String>,
 ) -> Result<Outcome, String> {
-    prepare_with(g, branch, onto, &[], check)
+    prepare_with(g, branch, onto, &[], &[], check)
 }
 
 /// [`prepare`] for a member that re-lands work the target reverted: `relands` are the target's revert commits (any name git resolves
 /// in the clone; each must be an ancestor of the target) whose work the member re-applies. The trial's merge message then carries a
 /// `Reverted: <path>: ...` line for every file such a revert changed, which is how the merge check accepts the re-add (the
-/// integrator's real merge carries the same lines, `merge check --write-reverted`).
+/// integrator's real merge carries the same lines, `merge check --write-reverted`). `activate` are apps the trial's tree has switched
+/// on in `docs/ci-active-apps.toml` ([`crate::ci_runs::rule54::active_tree`]; user decision 306): the member reaches them through a shared
+/// crate or their own build inputs, and one `ci.yml` trial with their legs on is what lets it join a train. The merge keeps its two
+/// parents (so the trial reader finds it as any trial) and names the apps in a `Paddock-Trial-Activate` trailer.
 pub fn prepare_with(
     g: &GitTrain,
     branch: &str,
     onto: Option<&str>,
     relands: &[String],
+    activate: &[String],
     check: &dyn Fn(&Path, &str) -> Result<(), String>,
 ) -> Result<Outcome, String> {
     if !valid_branch(branch) {
@@ -196,6 +200,11 @@ pub fn prepare_with(
         return Ok(Outcome::Conflict { target, files });
     }
     let tree = out.lines().next().unwrap_or("").trim().to_string();
+    let tree = if activate.is_empty() {
+        tree
+    } else {
+        crate::ci_runs::rule54::active_tree(g, &tree, activate)?
+    };
     // The trial's merge carries the same trailers as a real one (`merge member`), written by the one helper: the member, its commit,
     // and for each re-landed revert a `Paddock-Reland` and the `Reverted:` lines that make the merge check accept the re-add.
     let mut relanded = Vec::new();
@@ -230,6 +239,9 @@ pub fn prepare_with(
     }
     let mut lines = crate::trailers::member_lines(&crate::trailers::named(branch), &branch_sha, &relanded);
     lines.extend(reverted);
+    if !activate.is_empty() {
+        lines.push(format!("Paddock-Trial-Activate: {}", activate.join(",")));
+    }
     let message = crate::trailers::with_block(
         &format!(
             "Merge {branch} ({}) into trial of {target}",
@@ -805,7 +817,7 @@ mod tests {
             *seen.borrow_mut() = git_in(root, &["show", "-s", "--format=%B", head]);
             Ok(())
         };
-        let Outcome::Ready { .. } = prepare_with(&g, "feat/r", None, std::slice::from_ref(&revert), &record).unwrap() else {
+        let Outcome::Ready { .. } = prepare_with(&g, "feat/r", None, std::slice::from_ref(&revert), &[], &record).unwrap() else {
             panic!()
         };
         let message = seen.borrow().clone();
@@ -816,10 +828,55 @@ mod tests {
         // Not a commit of the target: refused, and no trial ref is left from this call.
         let main_sha = git_in(&w.origin, &["rev-parse", "refs/heads/main"]);
         let loose = git_in(&w.work, &["commit-tree", "-m", "x", &format!("{main_sha}^{{tree}}")]);
-        let e = prepare_with(&g, "feat/r", None, std::slice::from_ref(&loose), &ok)
+        let e = prepare_with(&g, "feat/r", None, std::slice::from_ref(&loose), &[], &ok)
             .err()
             .unwrap_or_default();
         assert!(e.contains("--reland"), "{e}");
+    }
+
+    /// User decision 306: a member that reaches an inactive app runs ONE trial with the app switched on. The trial's tree differs from the
+    /// plain merge only in `docs/ci-active-apps.toml`; the merge keeps its two parents, so the trial reader finds it as any trial, and
+    /// the apps are named in a trailer. A plain trial of the same head leaves the file as it was.
+    #[test]
+    fn a_trial_with_apps_activated_changes_only_the_active_file_and_keeps_its_two_parents() {
+        let w = world();
+        let active = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/ci-active-apps.toml")).unwrap();
+        commit(&w, "main", "docs/ci-active-apps.toml", &active, "main");
+        commit(&w, "feat/a", "a.txt", "a", "main");
+        let g = open(&w);
+        let apps = vec!["dyno".to_string(), "pitcrew".to_string()];
+        let plain = match prepare_with(&g, "feat/a", Some("origin/main"), &[], &[], &ok).unwrap() {
+            Outcome::Ready { head, .. } => head,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            crate::active_apps::ActiveApps::parse(&git_in(&w.origin, &["show", &format!("{plain}:docs/ci-active-apps.toml")]))
+                .unwrap()
+                .active,
+            Default::default(),
+            "a plain trial leaves the set as the tree has it"
+        );
+        let Outcome::Ready { head, target_sha, .. } = prepare_with(&g, "feat/a", Some("origin/main"), &[], &apps, &ok).unwrap() else {
+            panic!()
+        };
+        let body = git_in(&w.origin, &["show", &format!("{head}:docs/ci-active-apps.toml")]);
+        assert_eq!(
+            crate::active_apps::ActiveApps::parse(&body).unwrap().active,
+            apps.iter().cloned().collect(),
+            "the asked apps are active in the trial's tree"
+        );
+        assert_eq!(git_in(&w.origin, &["diff", "--name-only", &plain, &head]), "docs/ci-active-apps.toml", "nothing else differs");
+        let parents = git_in(&w.origin, &["rev-list", "--parents", "-n", "1", &head]);
+        let parents: Vec<&str> = parents.split_whitespace().collect();
+        assert_eq!(parents.len(), 3, "a merge: {parents:?}");
+        assert_eq!(parents[1], target_sha, "the target is its first parent");
+        assert_eq!(parents[2], git_in(&w.origin, &["rev-parse", "refs/heads/feat/a"]), "the member is its second");
+        let message = git_in(&w.origin, &["show", "-s", "--format=%B", &head]);
+        assert!(message.contains("Paddock-Trial-Activate: dyno,pitcrew"), "{message}");
+        // A tree with no such file cannot be activated, and nothing is pushed for it (the error names the file).
+        commit(&w, "feat/b", "b.txt", "b", "train/open");
+        let e = prepare_with(&g, "feat/b", Some("origin/train/open"), &[], &apps, &ok).err().unwrap_or_default();
+        assert!(e.contains("ci-active-apps") || e.contains("git cat-file"), "{e}");
     }
 
     #[test]

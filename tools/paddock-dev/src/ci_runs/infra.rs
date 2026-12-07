@@ -11,6 +11,13 @@
 //!   replay shapes `lost-report-ui-failed` and `teardown-stall`. A green-steps job whose log ends otherwise (`Job succeeded`, the network
 //!   clean-up, a step) is not this shape.
 //!
+//! - **A follow-on of an infra fault** ([`follows`], user decision 305, run 9859): a job that fails only to report that another job of the
+//!   run failed. A release workflow's last job (`installers verdict`, the `release-verdict` action) ends its run with
+//!   `::error::installers: build FAILED (<app>); see the bundle jobs` when the installers job failed, and a caller job (`installers`)
+//!   fails with its child. When the run's other failed job is an infra fault (an upload that timed out), these follow it: they carry
+//!   the same fault, so the one rerun of its failed jobs applies, and reruns the follow-on with the bundle. A follow-on beside a
+//!   real failure, or a job that failed for any other reason, stays real.
+//!
 //! The verdict readers judge the same log through [`super::job_record::log_shows`] (a lost report, user decisions 137 and 172); this
 //! module reads it through that function too, never a copy. Their step proof is stricter (every step `success`, decision 137); a
 //! teardown stall only asks for a rerun, so a skipped conditional step does not stop it.
@@ -28,6 +35,16 @@ pub const CLEANUP_LINE: &str = "Cleaning up container for job";
 
 /// What an upload timeout is called in a report.
 pub const UPLOAD_TIMEOUT_WHAT: &str = "the artifact upload timed out (CreateArtifact: Request timeout)";
+
+/// What `release-verdict` prints when the installers job of its run failed ([`conformance/ci/release-verdict.mjs`], the one producer): the
+/// part that is the same for every app.
+pub const VERDICT_FAILED_LINE: &str = "installers: build FAILED (";
+
+/// The step of a release workflow's last job (the `release-verdict` action: `Run ./.gitea/actions/release-verdict`).
+pub const VERDICT_STEP: &str = "release-verdict";
+
+/// What a follow-on of an infra fault is called in a report.
+pub const FOLLOW_ON_WHAT: &str = "it only reports the failure of another job of the run, which was an infra fault (the release verdict after a failed bundle job)";
 
 /// What a teardown stall is called in a report.
 pub const TEARDOWN_STALL_WHAT: &str =
@@ -51,6 +68,26 @@ pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
     } else {
         Fault::Real
     }
+}
+
+/// Whether the failed `job` only reports another job's failure: every failed step is the `release-verdict` action's, and the log's
+/// errors are that action's `installers: build FAILED (...)` line and the runner's own `Process completed` lines, nothing else. No log, a
+/// failed step of another action or any other error line is not a follow-on.
+pub fn follows(job: &TimedJob, log: Option<&str>) -> bool {
+    let Some(log) = log else { return false };
+    if job.failed_steps.is_empty() || !job.failed_steps.iter().all(|s| s.contains(VERDICT_STEP)) {
+        return false;
+    }
+    let errors: Vec<String> = log
+        .lines()
+        .map(|l| plain(l).trim_start().to_string())
+        .filter_map(|l| {
+            l.strip_prefix("::error::")
+                .or_else(|| l.strip_prefix("##[error]"))
+                .map(str::to_string)
+        })
+        .collect();
+    errors.iter().any(|e| e.starts_with(VERDICT_FAILED_LINE)) && errors.iter().all(|e| e.starts_with(VERDICT_FAILED_LINE) || e.starts_with("Process completed with exit code"))
 }
 
 /// An upload timeout: the log shows both parts of it AND every failed step is an upload step (there is at least one). A log that shows

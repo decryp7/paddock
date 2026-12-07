@@ -9,16 +9,50 @@ use std::path::{Path, PathBuf};
 
 const TODAY: &str = "2026-12-05";
 
-fn repo_root() -> PathBuf {
+pub(super) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn register() -> Register {
-    Register::load(&repo_root()).expect("the repository's own register")
+/// The repository's working tree as a [`Source`]: what the tests read (the command itself reads a commit, [`AtRev`]).
+pub(super) struct Checkout(pub PathBuf);
+
+impl Source for Checkout {
+    fn read(&self, path: &str) -> Result<Option<String>, String> {
+        match std::fs::read_to_string(self.0.join(path)) {
+            Ok(t) => Ok(Some(t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{path}: {e}")),
+        }
+    }
+
+    fn apps(&self) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(self.0.join("apps")).map_err(|e| e.to_string())? {
+            out.push(e.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned());
+        }
+        Ok(out)
+    }
+
+    fn describe(&self) -> String {
+        format!("the checkout {}", self.0.display())
+    }
+}
+
+pub(super) fn checkout() -> Checkout {
+    Checkout(repo_root())
+}
+
+pub(super) fn register() -> Register {
+    Register::read(&checkout()).expect("the repository's own register")
+}
+
+/// The real target of `app`: its workflow and declared proof, read from the repository's own contract.
+pub(super) fn real_target(app: &str) -> Target {
+    release_workflows(&checkout()).expect("the repository's release workflows")[app].clone()
 }
 
 /// Reads a recorded shape (`tests/rule54/<shape>`) as the command would: returns the read and the URLs the reader asked for.
-fn read_shape(shape: &str, run: u64) -> (RunRead, Vec<String>) {
+pub(super) fn read_shape(shape: &str, run: u64) -> (RunRead, Vec<String>) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rule54").join(shape);
     let mut fake = Fake::from_dir(&dir, "example/paddock");
     let read = read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), run).expect("a readable shape");
@@ -118,7 +152,7 @@ fn an_entry_accepts_only_its_app_and_exactly_one_failing_test_of_its_binary_and_
 #[test]
 fn a_green_run_with_a_passed_bundle_job_is_green_and_costs_two_calls() {
     let (read, urls) = read_shape("green", 7001);
-    assert_eq!(judge(&read, "pitcrew", &register(), TODAY), Verdict::Green);
+    assert_eq!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Green);
     // Budget (rule 85): the run and its jobs, no log of a green run.
     assert_eq!(urls.len(), 2, "{urls:?}");
 }
@@ -126,7 +160,7 @@ fn a_green_run_with_a_passed_bundle_job_is_green_and_costs_two_calls() {
 #[test]
 fn a_real_red_names_the_job_and_its_first_error_and_costs_one_log() {
     let (read, urls) = read_shape("real-red", 7002);
-    match judge(&read, "pitcrew", &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
         Verdict::Red { job, error } => {
             assert_eq!(job, "installers / bundle (windows-latest)");
             assert_eq!(error, "cannot find module 'paddock-ui'");
@@ -159,7 +193,7 @@ fn a_script_line_that_mentions_an_error_annotation_is_not_the_first_error() {
 #[test]
 fn a_recorded_windows_compile_error_is_the_first_error_of_the_red() {
     let (read, _) = read_shape("compile-error-after-script-line", 9846);
-    match judge(&read, "pitcrew", &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
         Verdict::Red { job, error } => {
             assert_eq!(job, "app pitcrew (windows-latest)");
             assert!(error.starts_with("error[E0433]") && !error.contains("rustup"), "{error}");
@@ -173,7 +207,7 @@ fn a_recorded_windows_compile_error_is_the_first_error_of_the_red() {
 #[test]
 fn a_recorded_debrief_run_whose_bundle_jobs_skipped_is_not_measured() {
     let (read, _) = read_shape("debrief-bundles-skipped", 9840);
-    match judge(&read, "debrief", &register(), TODAY) {
+    match judge(&read, &real_target("debrief"), true, &register(), TODAY) {
         Verdict::NotMeasured(why) => assert!(why.contains("no bundle job ran"), "{why}"),
         other => panic!("{other:?}"),
     }
@@ -184,7 +218,7 @@ fn an_upload_timeout_in_an_upload_step_is_an_infra_fault_that_is_rerunnable() {
     let (read, _) = read_shape("infra-upload-timeout", 7003);
     assert!(matches!(read.failed[0].fault, Fault::Infra(_)), "{:?}", read.failed);
     assert!(
-        matches!(judge(&read, "pitcrew", &register(), TODAY), Verdict::Red { .. }),
+        matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Red { .. }),
         "until it is rerun it is red"
     );
     assert!(infra_only(&read, "pitcrew", &register()));
@@ -197,7 +231,7 @@ fn an_unclassified_red_is_never_infra_never_rerun_and_never_green() {
     let (read, _) = read_shape("upload-step-without-timeout", 7004);
     assert_eq!(read.failed[0].fault, Fault::Real);
     assert!(!infra_only(&read, "pitcrew", &register()));
-    match judge(&read, "pitcrew", &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
         Verdict::Red { error, .. } => assert!(error.contains("the bundle is empty"), "{error}"),
         other => panic!("{other:?}"),
     }
@@ -213,7 +247,7 @@ fn an_unclassified_red_is_never_infra_never_rerun_and_never_green() {
 }
 
 /// Reads a recorded run of the replay suite (`tests/fixtures/runs/<shape>`) as the command reads its own runs.
-fn read_recorded(shape: &str, run: u64) -> RunRead {
+pub(super) fn read_recorded(shape: &str, run: u64) -> RunRead {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(shape);
     let mut fake = Fake::from_dir(&dir, "example/paddock");
     read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), run).expect("a readable recording")
@@ -246,7 +280,7 @@ fn a_teardown_stall_of_the_runner_is_an_infra_fault_that_is_rerunnable() {
 #[test]
 fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
     let (read, _) = read_shape("green-without-bundle", 7005);
-    match judge(&read, "pitcrew", &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
         Verdict::NotMeasured(why) => assert!(why.contains("no bundle job ran"), "{why}"),
         other => panic!("{other:?}"),
     }
@@ -255,24 +289,24 @@ fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
 #[test]
 fn a_cancelled_run_is_not_measured() {
     let (read, _) = read_shape("cancelled", 7006);
-    assert!(matches!(judge(&read, "pitcrew", &register(), TODAY), Verdict::NotMeasured(_)));
+    assert!(matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::NotMeasured(_)));
 }
 
 #[test]
 fn a_red_on_the_one_act_gate_test_reads_accepted_with_its_decision_and_when_it_ends() {
     let (read, _) = read_shape("accepted-red", 7007);
     assert_eq!(read.failed[0].tests.as_ref().map(Vec::len), Some(1), "{:?}", read.failed);
-    match judge(&read, "pitcrew", &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
         Verdict::Accepted(why) => assert!(why.contains("decision 226") && why.contains("Pitcrew pipe train"), "{why}"),
         other => panic!("{other:?}"),
     }
     let empty = Register::parse("policy = \"p\"\nlast = [\"pitcrew\"]\n").unwrap();
-    assert!(matches!(judge(&read, "pitcrew", &empty, TODAY), Verdict::Red { .. }));
+    assert!(matches!(judge(&read, &real_target("pitcrew"), true, &empty, TODAY), Verdict::Red { .. }));
     assert!(
-        matches!(judge(&read, "dyno", &register(), TODAY), Verdict::Red { .. }),
+        matches!(judge(&read, &real_target("dyno"), true, &register(), TODAY), Verdict::Red { .. }),
         "another app"
     );
-    match judge(&read, "pitcrew", &register(), "2027-01-01") {
+    match judge(&read, &real_target("pitcrew"), true, &register(), "2027-01-01") {
         Verdict::Accepted(why) => assert!(why.contains("OVERDUE"), "{why}"),
         other => panic!("{other:?}"),
     }
@@ -289,7 +323,7 @@ fn a_red_that_is_not_only_the_act_gate_test_stays_red() {
     ] {
         let (read, _) = read_shape(shape, run);
         assert!(
-            matches!(judge(&read, "pitcrew", &register(), TODAY), Verdict::Red { .. }),
+            matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Red { .. }),
             "{shape}: {:?}",
             read.failed
         );
@@ -306,8 +340,19 @@ fn target(app: &str, takes_gates: bool) -> (String, Target) {
             workflow: format!("{app}-release.yml"),
             takes_gates,
             takes_bundles: false,
+            proof: bundle_only(),
         },
     )
+}
+
+/// A proof that asks only for a bundle job (the scripted runs below have no gates).
+fn bundle_only() -> Proof {
+    Proof {
+        gates_jobs: Vec::new(),
+        gates_legs: Vec::new(),
+        bundle_legs: vec!["bundle (".to_string()],
+        expected_minutes: None,
+    }
 }
 
 #[test]
@@ -345,7 +390,7 @@ fn the_planner_names_the_apps_and_a_whole_tree_plan_names_every_release_app() {
 
 #[test]
 fn the_release_workflows_come_from_each_apps_declared_contract_and_the_seven_gates_are_found() {
-    let release = release_workflows(&repo_root()).unwrap();
+    let release = release_workflows(&checkout()).unwrap();
     for app in ["dyno", "pitcrew", "pitwall", "spotter"] {
         assert!(release[app].takes_gates, "{app} takes gates");
         assert_eq!(release[app].workflow, format!("{app}-release.yml"));
@@ -371,18 +416,28 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_seven_gat
 }
 
 #[test]
-fn the_throwaway_is_named_by_the_train_and_its_tip() {
+fn the_throwaway_is_named_by_the_train_its_tip_and_its_app_set() {
     let tip = "0123456789abcdef0123456789abcdef01234567";
+    let set = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        throwaway_ref("train/2026-12-04-az", tip),
-        "throwaway/rule54-2026-12-04-az-012345678"
+        throwaway_ref("train/2026-12-04-az", tip, &set(&["pitcrew", "dyno"])),
+        "throwaway/rule54-2026-12-04-az-012345678-dyno+pitcrew",
+        "the apps are sorted into the name"
     );
-    assert_eq!(throwaway_ref("origin/train/x y", tip), "throwaway/rule54-x-y-012345678");
+    assert_eq!(
+        throwaway_ref("origin/train/x y", tip, &set(&["dyno"])),
+        "throwaway/rule54-x-y-012345678-dyno"
+    );
     assert_ne!(
-        throwaway_ref("train/a", tip),
-        throwaway_ref("train/a", "f123456789abcdef0123456789abcdef01234567")
+        throwaway_ref("train/a", tip, &set(&["dyno"])),
+        throwaway_ref("train/a", "f123456789abcdef0123456789abcdef01234567", &set(&["dyno"]))
     );
-    assert!(crate::ci_runs::trial::valid_branch(&throwaway_ref("train/we!rd..name", tip)));
+    // A run of other apps on the same tip never names (so never moves) the ref of an earlier run.
+    assert_ne!(
+        throwaway_ref("train/a", tip, &set(&["dyno"])),
+        throwaway_ref("train/a", tip, &set(&["dyno", "pitcrew"]))
+    );
+    assert!(crate::ci_runs::trial::valid_branch(&throwaway_ref("train/we!rd..name", tip, &set(&["dyno", "shell-demo"]))));
 }
 
 // ---- the active-apps file of the throwaway ----
@@ -406,7 +461,7 @@ const ACTIVE: &str = crate::active_apps::FILE;
 // ---- the throwaway commit, in a real repository ----
 
 #[allow(clippy::disallowed_methods, reason = "a test starts git in its own scratch repositories")]
-fn git_in(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git_in(dir: &Path, args: &[&str]) -> String {
     let out = crate::git_env::git()
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -428,12 +483,12 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-fn escaped(p: &Path) -> String {
+pub(super) fn escaped(p: &Path) -> String {
     p.to_str().unwrap().replace('\\', "\\\\")
 }
 
 /// An origin and a working copy with the train's files: docs/ci-active-apps.toml (inactive), another docs file and a root file.
-fn template() -> PathBuf {
+pub(super) fn template() -> PathBuf {
     paddock_testkit::git_fixture::template("rule54", include_str!("tests.rs"), |build, ready| {
         let origin = build.join("origin.git");
         let work = build.join("work");
@@ -472,7 +527,7 @@ fn the_throwaway_commit_is_the_tip_plus_one_change_to_the_active_file_and_is_pus
     let tip = git_in(&work, &["rev-parse", "HEAD"]);
     let g = GitTrain::for_clone(work.clone(), origin.to_str().unwrap());
     let apps = vec!["dyno".to_string(), "pitcrew".to_string()];
-    let git_ref = throwaway_ref("train/x", &tip);
+    let git_ref = throwaway_ref("train/x", &tip, &apps);
     let head = make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap();
     assert_eq!(
         git_in(&origin, &["rev-parse", &format!("refs/heads/{git_ref}")]),
@@ -497,15 +552,15 @@ fn the_throwaway_commit_is_the_tip_plus_one_change_to_the_active_file_and_is_pus
 // ---- the run of the whole command, with scripted ports ----
 
 #[derive(Default)]
-struct Script {
-    dispatched: Vec<(String, bool)>,
-    sent: VecDeque<Sent>,
-    reads: VecDeque<RunRead>,
-    waits: VecDeque<Waited>,
-    reruns: Vec<(u64, u64)>,
-    rerun_fails: bool,
-    calls: usize,
-    window: Option<String>,
+pub(super) struct Script {
+    pub(super) dispatched: Vec<(String, bool)>,
+    pub(super) sent: VecDeque<Sent>,
+    pub(super) reads: VecDeque<RunRead>,
+    pub(super) waits: VecDeque<Waited>,
+    pub(super) reruns: Vec<(u64, u64)>,
+    pub(super) rerun_fails: bool,
+    pub(super) calls: usize,
+    pub(super) window: Option<String>,
 }
 
 impl Ports for Script {
@@ -522,7 +577,7 @@ impl Ports for Script {
         self.calls += 1;
         Ok(self.reads.pop_front().expect("a scripted read"))
     }
-    fn window(&mut self) -> Result<Option<String>, String> {
+    fn window(&mut self, _expected: u32) -> Result<Option<String>, String> {
         Ok(self.window.clone())
     }
     fn rerun_failed(&mut self, run: u64, after: u64) -> Result<(), String> {
@@ -544,7 +599,7 @@ fn read_of(run: u64, attempt: u64, conclusion: &str, failed: Vec<FailedJob>, bun
         failed,
         unread: 0,
         unsettled: Vec::new(),
-        bundle_passed: bundle,
+        passed: if bundle { vec!["bundle (macos-latest)".to_string()] } else { Vec::new() },
     }
 }
 
@@ -555,6 +610,8 @@ fn failed(name: &str, fault: Fault) -> FailedJob {
         fault,
         error: "boom".into(),
         tests: None,
+        sole_nextest: false,
+        flaky: false,
     }
 }
 
@@ -602,6 +659,7 @@ fn an_app_without_a_gates_input_is_dispatched_without_gates() {
         workflow: "shell-demo-release.yml".into(),
         takes_gates: false,
         takes_bundles: false,
+        proof: bundle_only(),
     }];
     execute(&t, "throwaway/x", true, &mut s, &register(), TODAY, &mut Vec::new());
     assert_eq!(s.dispatched, [("shell-demo".to_string(), false)]);
@@ -720,13 +778,7 @@ fn a_dispatch_that_did_not_start_a_known_run_is_not_measured_and_the_next_app_st
 
 #[test]
 fn the_exit_is_red_before_not_measured_before_ok_and_skipped_and_accepted_pass() {
-    let row = |v: Verdict| Row {
-        app: "a".into(),
-        workflow: None,
-        run: None,
-        reran: None,
-        verdict: v,
-    };
+    let row = |v: Verdict| Row::new("a", None, v);
     let red = row(Verdict::Red {
         job: "j".into(),
         error: "e".into(),
@@ -761,6 +813,8 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         token: "t",
         root: Path::new("."),
         max: std::time::Duration::from_secs(5),
+        // Short enough that the quiet window is not what this test is about (the next one is).
+        expected: 1,
     };
     ports.rerun_failed(77, 1).unwrap();
     assert_eq!(
@@ -769,7 +823,7 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
     );
 }
 
-fn cli(args: &[&str]) -> (i32, String, String) {
+pub(super) fn cli(args: &[&str]) -> (i32, String, String) {
     let mut full: Vec<String> = ["ci", "rule54", "--root"].iter().map(|s| s.to_string()).collect();
     full.push(repo_root().to_str().unwrap().to_string());
     full.extend(args.iter().map(|s| s.to_string()));
@@ -798,9 +852,6 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
     );
     assert!(out.contains("gates=true"), "{out}");
     assert!(out.contains("dry run: nothing was pushed or dispatched"), "{out}");
-    let (code, out, _) = cli(&["--train", "HEAD", "--apps", "dyno", "--no-gates", "--dry-run"]);
-    assert_eq!(code, 0);
-    assert!(out.contains("gates=false"), "{out}");
 }
 
 /// Run 9840: Debrief was dispatched with no inputs, its plan never set `full`, and every bundle job skipped. A declared `bundles` input
@@ -812,6 +863,7 @@ fn a_declared_bundles_input_is_sent_true_and_a_gates_input_only_where_declared()
         workflow: "x.yml".into(),
         takes_gates,
         takes_bundles,
+        proof: Proof::default(),
     };
     let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
     assert_eq!(dispatch_inputs(&t(false, true), true), [pair("bundles", "true")]);
@@ -846,29 +898,7 @@ fn bad_arguments_are_refused_before_anything_runs() {
     assert_eq!(code, Exit::Usage.code(), "{err}");
 }
 
-// ---- the quiet window ----
-
-#[test]
-fn no_dispatch_starts_from_04_30_up_to_06_30_local() {
-    for (h, m, inside) in [
-        (4, 29, false),
-        (4, 30, true),
-        (5, 3, true),
-        (6, 29, true),
-        (6, 30, false),
-        (0, 0, false),
-        (23, 59, false),
-    ] {
-        assert_eq!(in_quiet_window(h, m), inside, "{h:02}:{m:02}");
-        assert_eq!(window_refusal(h, m).is_some(), inside, "{h:02}:{m:02}");
-    }
-    let why = window_refusal(5, 3).unwrap();
-    assert!(why.contains("05:03") && why.contains("06:30"), "{why}");
-    assert_eq!(super::real::parse_clock("05:03\n").unwrap(), (5, 3));
-    for bad in ["", "5", "24:00", "12:60", "ab:cd"] {
-        assert!(super::real::parse_clock(bad).is_err(), "{bad:?}");
-    }
-}
+// ---- the quiet window (its UTC arithmetic is in tests_review) ----
 
 #[test]
 fn inside_the_window_nothing_is_dispatched_and_each_app_is_not_measured() {
@@ -888,21 +918,25 @@ fn inside_the_window_nothing_is_dispatched_and_each_app_is_not_measured() {
 
 // ---- the record for landing-held ----
 
-fn row(app: &str, v: Verdict) -> Row {
-    Row {
-        app: app.into(),
-        workflow: None,
-        run: None,
-        reran: None,
-        verdict: v,
-    }
+pub(super) fn row(app: &str, v: Verdict) -> Row {
+    let mut r = Row::new(app, None, v);
+    r.gates = true;
+    r
 }
 
-fn required(apps: &[&str]) -> BTreeSet<String> {
+pub(super) fn required(apps: &[&str]) -> BTreeSet<String> {
     apps.iter().map(|a| a.to_string()).collect()
 }
 
-const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
+/// A history with no earlier tip: the tip's own record is all there is.
+pub(super) fn no_history() -> History<'static> {
+    History {
+        earlier: Vec::new(),
+        between: &|_, _| Err("no earlier tip".into()),
+    }
+}
+
+pub(super) const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[test]
 fn the_record_says_not_held_until_the_run_finished_and_holds_each_verdict_by_the_tip() {
@@ -913,7 +947,7 @@ fn the_record_says_not_held_until_the_run_finished_and_holds_each_verdict_by_the
         matches!(record::read(dir.path(), TIP, &need), S::NotHeld(w) if w.contains("no run of it is recorded")),
         "missing"
     );
-    record::start(dir.path(), TIP).unwrap();
+    record::start(dir.path(), TIP, &["dyno".to_string()]).unwrap();
     assert!(
         matches!(record::read(dir.path(), TIP, &need), S::NotHeld(w) if w.contains("not finished")),
         "unfinished"
@@ -969,24 +1003,24 @@ fn a_landing_asks_rule_54_only_when_the_train_reaches_an_app_with_a_release_work
     let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
     let plan = |apps: &[&str]| Ok(json!({"all": false, "apps": apps}));
     assert_eq!(
-        landing_state_with(dir.path(), TIP, &release, plan(&[])),
+        landing_state_with(dir.path(), TIP, &release, plan(&[]), &no_history()),
         S::NotApplicable,
         "nothing reached"
     );
     assert_eq!(
-        landing_state_with(dir.path(), TIP, &release, plan(&["pacenotes"])),
+        landing_state_with(dir.path(), TIP, &release, plan(&["pacenotes"]), &no_history()),
         S::NotApplicable,
         "an app with no release workflow"
     );
     assert!(
-        matches!(landing_state_with(dir.path(), TIP, &release, plan(&["dyno"])), S::NotHeld(_)),
+        matches!(landing_state_with(dir.path(), TIP, &release, plan(&["dyno"]), &no_history()), S::NotHeld(_)),
         "applies, nothing recorded"
     );
     assert!(
-        matches!(landing_state_with(dir.path(), TIP, &release, Err("planner down".into())), S::NotHeld(w) if w.contains("planner down"))
+        matches!(landing_state_with(dir.path(), TIP, &release, Err("planner down".into()), &no_history()), S::NotHeld(w) if w.contains("planner down"))
     );
     record::finish(dir.path(), TIP, &[row("dyno", Verdict::Green)]).unwrap();
-    assert_eq!(landing_state_with(dir.path(), TIP, &release, plan(&["dyno"])), S::Green);
+    assert_eq!(landing_state_with(dir.path(), TIP, &release, plan(&["dyno"]), &no_history()), S::Green);
     record::finish(
         dir.path(),
         TIP,
@@ -1000,16 +1034,16 @@ fn a_landing_asks_rule_54_only_when_the_train_reaches_an_app_with_a_release_work
     )
     .unwrap();
     assert!(matches!(
-        landing_state_with(dir.path(), TIP, &release, plan(&["dyno"])),
+        landing_state_with(dir.path(), TIP, &release, plan(&["dyno"]), &no_history()),
         S::Failed(_)
     ));
 }
 
 // ---- rule 54 for a member (decision 281) ----
 
-use super::member::{MemberState, chain, required_apps, state_with};
+use super::member::{MemberState, chain, required_apps};
 
-fn release_of(apps: &[&str]) -> BTreeMap<String, Target> {
+pub(super) fn release_of(apps: &[&str]) -> BTreeMap<String, Target> {
     apps.iter().map(|a| target(a, true)).collect()
 }
 
@@ -1038,60 +1072,9 @@ fn the_planners_reach_names_the_required_apps_through_shared_crates_or_inactive_
     );
 }
 
-#[test]
-fn a_member_with_no_record_is_missing_and_one_with_a_green_record_is_held() {
-    let dir = tempfile::tempdir().unwrap();
-    let need = required(&["pitwall"]);
-    let head = TIP.to_string();
-    assert_eq!(
-        state_with(dir.path(), std::slice::from_ref(&head), &required(&[])),
-        MemberState::NotApplicable
-    );
-    assert_eq!(
-        state_with(dir.path(), std::slice::from_ref(&head), &need),
-        MemberState::Missing(need.clone()),
-        "refused without a record"
-    );
-    record::start(dir.path(), &head).unwrap();
-    assert!(
-        matches!(state_with(dir.path(), std::slice::from_ref(&head), &need), MemberState::NotHeld(_)),
-        "an unfinished run holds nothing"
-    );
-    record::finish(dir.path(), &head, &[row("pitwall", Verdict::Green)]).unwrap();
-    assert!(
-        matches!(state_with(dir.path(), std::slice::from_ref(&head), &need), MemberState::Held { .. }),
-        "a green record holds"
-    );
-    record::finish(dir.path(), &head, &[row("pitwall", Verdict::Accepted("226".into()))]).unwrap();
-    assert!(
-        matches!(state_with(dir.path(), std::slice::from_ref(&head), &need), MemberState::Held { .. }),
-        "an accepted record holds"
-    );
-    record::finish(
-        dir.path(),
-        &head,
-        &[row(
-            "pitwall",
-            Verdict::Red {
-                job: "j".into(),
-                error: "e".into(),
-            },
-        )],
-    )
-    .unwrap();
-    assert_eq!(
-        state_with(dir.path(), std::slice::from_ref(&head), &need),
-        MemberState::Red(vec!["pitwall".into()])
-    );
-    // A record that does not cover an app the plan now reaches is not held.
-    record::finish(dir.path(), &head, &[row("dyno", Verdict::Green)]).unwrap();
-    assert!(matches!(state_with(dir.path(), &[head], &need), MemberState::NotHeld(w) if w.contains("pitwall")));
-}
-
-/// A repository with `main`, a member branch with one commit, and a record for that commit; returns (repo, state folder, member tip).
-fn member_repo() -> (tempfile::TempDir, tempfile::TempDir, String) {
+/// A repository with `main` and a member branch with one commit; returns (repo, member tip).
+fn member_repo() -> (tempfile::TempDir, String) {
     let repo = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
     let p = repo.path();
     git_in(p, &["init", "-q", "-b", "main"]);
     std::fs::write(p.join("a.txt"), "a\n").unwrap();
@@ -1102,15 +1085,13 @@ fn member_repo() -> (tempfile::TempDir, tempfile::TempDir, String) {
     git_in(p, &["add", "-A"]);
     git_in(p, &["commit", "-q", "-m", "member work"]);
     let tip = git_in(p, &["rev-parse", "HEAD"]);
-    record::finish(state.path(), &tip, &[row("pitwall", Verdict::Green)]).unwrap();
-    (repo, state, tip)
+    (repo, tip)
 }
 
 #[test]
-fn a_head_that_only_merged_main_since_its_record_is_held_and_one_with_a_new_commit_is_not() {
-    let (repo, state, tip) = member_repo();
+fn a_head_that_only_merged_main_walks_back_to_its_own_tip_and_one_with_a_new_commit_does_not() {
+    let (repo, tip) = member_repo();
     let p = repo.path();
-    let need = required(&["pitwall"]);
     let bases = ["main".to_string()];
     // Main moves on; the member merges it.
     git_in(p, &["checkout", "-q", "main"]);
@@ -1127,18 +1108,13 @@ fn a_head_that_only_merged_main_since_its_record_is_held_and_one_with_a_new_comm
         [merged.clone(), tip.clone()],
         "the walk passes the merge of main and ends at the member's own tip"
     );
-    assert!(
-        matches!(state_with(state.path(), &c, &need), MemberState::Held { record, .. } if record == tip),
-        "the record of the tip holds"
-    );
-    // A new commit of the member's own is another head: no record.
+    // A new commit of the member's own is another head.
     std::fs::write(p.join("m2.txt"), "m2\n").unwrap();
     git_in(p, &["add", "-A"]);
     git_in(p, &["commit", "-q", "-m", "more member work"]);
     let newer = git_in(p, &["rev-parse", "HEAD"]);
     let c = chain(&git, &newer, &bases).unwrap();
     assert_eq!(c, std::slice::from_ref(&newer));
-    assert_eq!(state_with(state.path(), &c, &need), MemberState::Missing(need.clone()));
     // A merge of another branch (not main, not the train) is not a merge of main either.
     git_in(p, &["checkout", "-q", "-b", "side", &tip]);
     std::fs::write(p.join("side.txt"), "s\n").unwrap();
@@ -1164,36 +1140,40 @@ mod step_tests {
 
     struct Says(MemberState, std::cell::Cell<usize>);
     impl Look for Says {
-        fn state(&self, _: &Path, _: &str, _: &[String]) -> MemberState {
+        fn required(&self, _: &Path, _: &str, _: &[String]) -> Result<BTreeSet<String>, String> {
+            Ok(BTreeSet::new())
+        }
+        fn state(&self, _: &Path, _: &str, _: Option<&str>, _: &[String]) -> MemberState {
             self.1.set(self.1.get() + 1);
             self.0.clone()
         }
     }
     fn run(state: MemberState, no_rule54: Option<&str>) -> (crate::merge_check::generator_step::Step, usize) {
         let look = Says(state, std::cell::Cell::new(0));
-        let s = step(Path::new("."), "feat/x", TIP, &["origin/main".into()], no_rule54, &look);
+        let s = step(Path::new("."), "feat/x", TIP, Some("sync/x/abc"), &["origin/main".into()], no_rule54, &look);
         (s, look.1.get())
     }
 
     #[test]
-    fn a_member_with_no_record_is_refused_with_the_exact_command() {
+    fn a_member_with_no_trial_with_the_apps_on_is_refused_with_the_exact_command() {
         let (s, _) = run(MemberState::Missing(required(&["pitcrew", "pitwall"])), None);
         assert_eq!(s.exit, Exit::Findings);
         let text = s.text.join("\n");
-        assert!(text.contains("./dev ci rule54 --member feat/x --max 3h"), "{text}");
-        assert!(text.contains("pitcrew, pitwall") && text.contains("--no-rule54"), "{text}");
+        assert!(text.contains("./dev merge sync-member <train>"), "{text}");
+        assert!(text.contains("pitcrew, pitwall") && text.contains("--no-rule54") && text.contains("decision 306"), "{text}");
+        assert!(!text.contains("ci rule54"), "a member no longer runs the train's installer run: {text}");
     }
 
     #[test]
     fn a_held_member_and_one_that_reaches_nothing_pass_and_a_red_or_unread_one_does_not() {
         assert_eq!(run(MemberState::NotApplicable, None).0.exit, Exit::Ok);
         let held = MemberState::Held {
-            record: TIP.into(),
+            run: Some(9901),
             required: required(&["pitcrew"]),
         };
         let (s, _) = run(held, None);
         assert_eq!(s.exit, Exit::Ok);
-        assert!(s.text.join("\n").contains("is held by the record of"), "{:?}", s.text);
+        assert!(s.text.join("\n").contains("green trial (run 9901) with pitcrew switched on"), "{:?}", s.text);
         assert_eq!(run(MemberState::Red(vec!["pitcrew".into()]), None).0.exit, Exit::Findings);
         assert_eq!(
             run(MemberState::NotHeld("planner down".into()), None).0.exit,
@@ -1203,7 +1183,7 @@ mod step_tests {
     }
 
     #[test]
-    fn the_override_is_logged_and_the_record_is_not_read() {
+    fn the_override_is_logged_and_the_trial_is_not_read() {
         let (s, reads) = run(
             MemberState::Missing(required(&["pitcrew"])),
             Some("docs-only, reaches no release app"),
@@ -1215,20 +1195,6 @@ mod step_tests {
             "{text}"
         );
         assert_eq!(reads, 0, "the override reads nothing");
-    }
-
-    #[test]
-    fn a_member_throwaway_is_named_apart_from_a_trains() {
-        let tip = "0123456789abcdef0123456789abcdef01234567";
-        assert_eq!(
-            throwaway_ref("feat/proc-start", tip),
-            "throwaway/rule54-member-feat-proc-start-012345678"
-        );
-        assert_eq!(
-            throwaway_ref("origin/sync/x/abcdef123", tip),
-            "throwaway/rule54-member-sync-x-abcdef123-012345678"
-        );
-        assert_ne!(throwaway_ref("feat/a", tip), throwaway_ref("train/a", tip));
     }
 }
 
