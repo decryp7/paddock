@@ -1,7 +1,7 @@
 # The Windows tests of paddock-setup (crates/paddock-setup/tests/vm/windows.rs, user decision 301, 2026-12-07): the only tests of the elevated
 # updater's refusals (a hard link, a symlink, a junction, a wrong key, a wrong product, a downgrade, hostile folders). They were written for a
 # Windows VM that was removed on 2026-11-24 and ran nowhere since. They make folders under %ProgramFiles% and values under HKLM, so they
-# need an administrator: the Windows runner is a service outside any login session (ER-60), and scripts/setup-windows-tests.mjs says
+# need an administrator: the Windows runner is a service outside any login session (ER-60), and `./dev ci setup-windows-tests` (tools/paddock-dev/src/ci_setup_windows_tests.rs) says
 # `not measured` and fails the job (ER-33) when its account is not one, and never runs on anything but a Gitea Actions job (ER-14).
 #
 #   nightly.yml        every night, as a job of the nightly (it is part of the green night)
@@ -89,14 +89,10 @@ jobs:
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
-      - uses: ./.gitea/actions/setup-node
-        with:
-          app-dir: .
-
       # Whether this machine may run them (a Gitea Actions job, an administrator), the sweep of what an earlier run left, the three builds of
       # paddock-setup.exe, the fake installer and its signatures (a throw-away key). Exit 6 is `not measured`: the job fails, never passes.
       - name: Prepare (check the machine, build and sign the inputs)
-        run: node scripts/setup-windows-tests.mjs prepare
+        run: ./dev ci setup-windows-tests prepare
 
       # The 26 tests, one at a time (they start programs and share Program Files); the variables are the previous step's. Nextest's own
       # hang detector is the job's timeout.
@@ -107,7 +103,7 @@ jobs:
       # Last, whatever happened above (a failed or cancelled step too): the folders, values and programs the tests make.
       - name: Clean up what the tests make
         if: always()
-        run: node scripts/setup-windows-tests.mjs clean
+        run: ./dev ci setup-windows-tests clean
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()

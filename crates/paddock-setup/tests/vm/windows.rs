@@ -2,8 +2,8 @@
 //! a wrong key, a wrong product, a downgrade, hostile folders). Every test is `#[ignore]` and also refuses to run without
 //! `PADDOCK_SETUP_VM=1`. ER-14: a developer's PC never creates Program Files folders or HKLM values; these run only in the Windows CI
 //! job `.gitea/workflows/setup-windows-tests.yml` (the nightly, and a release of a per-machine app), on the runner, as an administrator.
-//! `node scripts/setup-windows-tests.mjs prepare` builds the programs below, signs the update with a throw-away key and sets the
-//! variables; `nextest run --run-ignored only -p paddock-setup --test vm` runs them; `... clean` removes what a killed test left
+//! `./dev ci setup-windows-tests prepare` builds the programs below, signs the update with a throw-away key and sets the
+//! variables; `nextest run --run-ignored only -p paddock-setup --test vm` runs them; `./dev ci setup-windows-tests clean` removes what a killed test left
 //! (the tests touch only folders, values and processes they make, named `PaddockSetupTest...`, and remove them).
 //!
 //! The variables (all set by that script): `PADDOCK_SETUP_EXE` is a build with `PADDOCK_SETUP_IDENTIFIER=net.decryptology.paddock-setup-test`,
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 const RETRY_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Why these tests do not run by default: they create folders in Program Files and values in HKLM (ER-14).
-const VM_ONLY: &str = "creates folders under Program Files and HKLM values: runs only in the Windows CI job (scripts/setup-windows-tests.mjs) with PADDOCK_SETUP_VM=1";
+const VM_ONLY: &str = "creates folders under Program Files and HKLM values: runs only in the Windows CI job (./dev ci setup-windows-tests) with PADDOCK_SETUP_VM=1";
 
 /// The explicit opt-in. A run without it (CI, a developer's PC) fails loudly instead of touching the machine.
 fn gate() {
@@ -157,7 +157,7 @@ fn junction(link: &Path, target: &Path) {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn self_test_names_the_baked_values() {
     let (code, out) = run(&exe("PADDOCK_SETUP_EXE"), &["self-test"]);
     assert_eq!(code, 0);
@@ -183,7 +183,7 @@ fn self_test_names_the_baked_values() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn the_binary_carries_the_update_description_in_its_version_resource() {
     let ps = format!(
         "(Get-Item '{}').VersionInfo | ForEach-Object {{ $_.FileDescription; $_.ProductName; $_.FileVersion }}",
@@ -203,7 +203,7 @@ fn the_binary_carries_the_update_description_in_its_version_resource() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn same_folder_ignores_case_a_trailing_backslash_and_short_names_but_not_a_junction() {
     let a = scratch("same-a");
     let upper = a.to_string_lossy().to_uppercase();
@@ -311,7 +311,7 @@ fn same_folder_ignores_case_a_trailing_backslash_and_short_names_but_not_a_junct
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn check_dir_accepts_a_program_files_child_makes_updates_and_opens_the_log() {
     let site = Site::new("ok");
     let (code, out) = run(
@@ -329,7 +329,7 @@ fn check_dir_accepts_a_program_files_child_makes_updates_and_opens_the_log() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn check_dir_refuses_the_temp_folder_and_writes_nothing() {
     let dir = scratch("refused");
     let (code, out) = run(
@@ -350,7 +350,7 @@ fn check_dir_refuses_the_temp_folder_and_writes_nothing() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn check_dir_refuses_a_nested_folder_and_a_junction_in_program_files() {
     let nested = Site::new("nested");
     let inner = nested.0.join("inner");
@@ -384,7 +384,7 @@ fn check_dir_refuses_a_nested_folder_and_a_junction_in_program_files() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn a_hostile_updates_folder_is_renamed_aside() {
     let site = Site::new("aside");
     let target = scratch("aside-target");
@@ -420,7 +420,7 @@ fn reg(args: &[&str]) -> bool {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn clean_run_removes_machine_values_that_point_into_the_folder_only() {
     const KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run";
     let site = Site::new("run");
@@ -466,7 +466,7 @@ fn clean_run_removes_machine_values_that_point_into_the_folder_only() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn clean_staging_keeps_only_the_log() {
     let site = Site::new("staging");
     assert_eq!(
@@ -597,7 +597,7 @@ fn e2e_files() -> (PathBuf, String, String) {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn a_validly_signed_update_of_another_family_app_is_refused_and_leaves_nothing() {
     // The fixture is signed with the right key but for `p-9.9.9.bin`; the e2e installer under another product's name.
     let site = Site::with_exe("otherapp", "PADDOCK_SETUP_EXE");
@@ -631,7 +631,7 @@ fn a_validly_signed_update_of_another_family_app_is_refused_and_leaves_nothing()
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn apply_update_refuses_a_wrong_key_a_wrong_signed_version_and_garbage_and_leaves_nothing() {
     let site = Site::with_exe("refuse", "PADDOCK_SETUP_EXE");
     let (dir, file) = write_download("refuse-src");
@@ -649,7 +649,7 @@ fn apply_update_refuses_a_wrong_key_a_wrong_signed_version_and_garbage_and_leave
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn apply_update_refuses_an_update_older_than_the_installed_version_and_leaves_nothing() {
     // The installed copy says 9.9.9, the update is a correctly signed 9.9.9 of this product: not newer? A release over the
     // same numbers is allowed (it may be the release of an installed prerelease), so the update announced here is older.
@@ -661,7 +661,7 @@ fn apply_update_refuses_an_update_older_than_the_installed_version_and_leaves_no
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn apply_update_refuses_hostile_file_arguments_before_opening_anything() {
     let site = Site::with_exe("hostile", "PADDOCK_SETUP_EXE");
     let sig = sig_text(UPDATE_SIG);
@@ -728,7 +728,7 @@ fn apply_update_refuses_hostile_file_arguments_before_opening_anything() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced() {
     let site = Site::with_exe("sources", "PADDOCK_SETUP_EXE");
     let (dir, file) = write_download("sources-src");
@@ -798,7 +798,7 @@ fn apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn apply_update_outside_program_files_is_refused_before_anything_is_written() {
     let dir = scratch("elsewhere");
     std::fs::copy(exe("PADDOCK_SETUP_EXE"), dir.join("paddock-setup.exe")).unwrap();
@@ -824,7 +824,7 @@ fn apply_update_outside_program_files_is_refused_before_anything_is_written() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn a_hostile_programdata_paddock_folder_is_never_touched() {
     let site = Site::with_exe("programdata", "PADDOCK_SETUP_EXE");
     let pd = PathBuf::from(std::env::var("ProgramData").expect("ProgramData")).join("Paddock");
@@ -873,7 +873,7 @@ fn acl_identities(path: &Path) -> Vec<String> {
 /// The success path: signed program, copied, verified on the held copy, started with the fixed arguments and the run
 /// folder's `TEMP`; the staged copy and its folder are readable by Administrators and SYSTEM only.
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn apply_update_starts_the_signed_installer_with_fixed_arguments_and_a_protected_temp() {
     let site = Site::with_exe("e2e", "PADDOCK_SETUP_EXE_E2E");
     let (installer, good, _other) = e2e_files();
@@ -937,7 +937,7 @@ fn apply_update_starts_the_signed_installer_with_fixed_arguments_and_a_protected
 
 /// The installer's own `hold-installing` takes the lock from `apply-update`: no gap, no clock.
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn hold_installing_logs_and_releases_when_its_parent_ends() {
     let site = Site::with_exe("hold", "PADDOCK_SETUP_EXE");
     assert_eq!(
@@ -979,7 +979,7 @@ fn hold_installing_logs_and_releases_when_its_parent_ends() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn clean_staging_keeps_what_is_in_use_and_removes_the_rest() {
     let site = Site::with_exe("staging-busy", "PADDOCK_SETUP_EXE");
     assert_eq!(
@@ -1032,7 +1032,7 @@ fn clean_staging_keeps_what_is_in_use_and_removes_the_rest() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn check_dir_accepts_an_8_3_short_name_and_prints_the_long_one() {
     let site = Site::new("short name");
     let rel = site.0.file_name().unwrap().to_string_lossy().into_owned();
@@ -1051,7 +1051,7 @@ fn check_dir_accepts_an_8_3_short_name_and_prints_the_long_one() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn check_dir_refuses_a_folder_that_users_can_change() {
     let site = Site::new("users-modify");
     let grant = paddock_proc::command("icacls")
@@ -1074,7 +1074,7 @@ fn check_dir_refuses_a_folder_that_users_can_change() {
 }
 
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn same_folder_logs_its_answer() {
     let site = Site::with_exe("samelog", "PADDOCK_SETUP_EXE");
     assert_eq!(
@@ -1101,7 +1101,7 @@ fn same_folder_logs_its_answer() {
 /// `stop-all` over the real stopper (a build with `paddock_proc::installed` in the tree, `PADDOCK_SETUP_EXE_STOP`): a listed program that
 /// runs from the folder is ended; a program with the same file name from another folder is not.
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone() {
     let site = Site::with_exe("stopall", "PADDOCK_SETUP_EXE_STOP");
     let other = Site::new("stopall-other");
@@ -1151,7 +1151,7 @@ fn stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone() 
 /// `guard`: a per-user uninstall key in the installer account's hive blocks a fresh install (exit 2, the message on the
 /// first stdout line); without the key, or when an HKLM key exists, it does not.
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn guard_blocks_on_the_installer_accounts_uninstall_key_only() {
     const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PaddockSetupTest";
     let site = Site::new("guard");
@@ -1214,7 +1214,7 @@ fn guard_blocks_on_the_installer_accounts_uninstall_key_only() {
 
 /// An installer that ends without ever running `hold-installing` is its own exit code (31): the app's Failed path relaunches.
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn an_installer_that_ends_before_it_holds_the_lock_is_exit_31_and_what_is_left_is_protected_and_cleaned()
  {
     let site = Site::with_exe("ended", "PADDOCK_SETUP_EXE_E2E");
@@ -1254,7 +1254,7 @@ fn an_installer_that_ends_before_it_holds_the_lock_is_exit_31_and_what_is_left_i
 /// While a hand-off is running a second `apply-update` is busy (21) and run 1's folder is untouched; after it ends a third
 /// one goes through. The standard-user side of the same hand-off is observed by `handoff-user.ps1`.
 #[test]
-#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (scripts/setup-windows-tests.mjs, ER-14)"]
+#[ignore = "Windows CI only: needs an administrator and PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14)"]
 fn a_second_update_during_a_hand_off_is_busy_and_does_not_touch_the_first_run() {
     let site = Site::with_exe("second", "PADDOCK_SETUP_EXE_E2E");
     let (installer, good, _other) = e2e_files();

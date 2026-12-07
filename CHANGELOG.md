@@ -4,12 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### paddock-setup's Windows tests run on the Windows runner (user decision 301, 2026-12-07)
+### paddock-setup's Windows tests run on the Windows runner (user decisions 301 and 308, 2026-12-07)
 - The 26 tests of `crates/paddock-setup/tests/vm/windows.rs`, the only tests of the elevated updater's refusals (hard link, junction, wrong key,
   wrong product, downgrade, hostile folders), had run nowhere since the local VM harness was removed (6c03e7eb5, 2026-11-24). `setup-windows-tests.yml`
   runs them on the Windows runner as an administrator, in the nightly and on a Dyno or Pitwall release tag (the tag's release waits for them).
-  `scripts/setup-windows-tests.mjs` checks the machine (a Gitea Actions job, an administrator; otherwise `not measured`, exit 6, never a pass), builds
-  the three test programs and the fake installer, signs the update with a throw-away key and removes everything the tests made (`PaddockSetupTest...`
+  `./dev ci setup-windows-tests` checks the machine (a Gitea Actions job, an administrator; otherwise `not measured`, exit 6, never a pass), builds
+  the three test programs and the fake installer, signs the update with a throw-away key (the `sign_update` example of paddock-setup: Ed25519 from `ring`, a dev-dependency already locked through rustls, and a written-out BLAKE2b, tested against `verify_file`; no new crate) and removes everything the tests made (`PaddockSetupTest...`
   folders, Run values, the Uninstall key, programs inside those folders) before the run and in an `if: always()` step after it.
 - One test is deleted: `stop_all_without_the_stopper_says_so_and_fails_cleanly` needed a build without `paddock_proc::installed`, which the tree always has,
   so no build of it can exist; the `cfg(not(has_proc_installed))` branch is dead code (a follow-up removes it). `self_test_names_the_baked_values` now expects `stop_all=present`.

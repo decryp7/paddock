@@ -1752,7 +1752,7 @@ version, in `FileVersion`; 1.2.0 because Dyno 1.1.0 installed a 1.1.0 copy and `
 - **Windows tests** (`tests/vm`): every test is `#[ignore]` and refuses to run without `PADDOCK_SETUP_VM=1`; they create folders
   under Program Files and HKLM values (names `PaddockSetupTest...`), so they run only in the Windows CI job
   `.gitea/workflows/setup-windows-tests.yml` (the nightly and a Dyno or Pitwall release tag), as an administrator, never on a developer's
-  machine (ER-14). `scripts/setup-windows-tests.mjs` checks the machine (`not measured` when it is not an elevated CI runner), builds the
+  machine (ER-14). `./dev ci setup-windows-tests` checks the machine (`not measured` when it is not an elevated CI runner), builds the
   programs, signs a fake installer with a throw-away key and, in an `if: always()` step, removes what a killed test left (ER-51).
 - **App side:** `paddock_setup::installer_probe` / `wait_for_installer` (Windows), `handoff::still_installing`, `checkdir::check`
   with `native::RealDirs` for the app's own install folder, and `versioncheck::compare` with `native::fileversion::file_version`

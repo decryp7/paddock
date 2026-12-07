@@ -59,3 +59,5 @@ windows-sys = { version = "0.61", features = [
 paddock-env = { workspace = true }
 tempfile = "3"
 paddock-testkit = { workspace = true }
+# The Windows tests' throw-away update key (examples/sign_update): Ed25519 from the family's crypto provider (already locked through rustls).
+ring = "0.17"
