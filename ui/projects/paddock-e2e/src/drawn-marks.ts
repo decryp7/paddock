@@ -343,6 +343,15 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
         if (e) e.n += 1;
         else seen.set(k, { c, n: 1 });
       }
+    // A bar that reaches the top of the image (a sparkline at its full height) has no row above it: the columns beside it, at its top.
+    if (!seen.size)
+      for (let y = Math.max(0, topY); y < topY + Math.max(2, Math.round(4 * dpr)); y += 1)
+        for (const c of [...row(y, x0 - 3, x0 - 1, true), ...row(y, x1 + 1, x1 + 3, true)]) {
+          const k = c.join(',');
+          const e = seen.get(k);
+          if (e) e.n += 1;
+          else seen.set(k, { c, n: 1 });
+        }
     return [...seen.values()].sort((a, b) => b.n - a.n)[0]?.c ?? [255, 255, 255];
   };
   // Stacks: segments of one stack at one data index and grid, bottom to top.
@@ -446,14 +455,14 @@ export function layoutProblems(given: ChartLayout, px: Pixels, o: DrawnMarkOptio
           if (c && away(c) >= 4) weakest = Math.min(weakest, away(c));
         }
         const inked = (c: Rgb | null | undefined) => !!c && away(c) >= Math.max(4, weakest / 2);
-        // A line row: drawn in the gaps on both sides and, in this column, in the gaps' own colour (the line itself, over the bar or
-        // above it). A split line the bar is drawn over shows the bar's colour here, so it is the bar's row (Debrief's console theme).
+        // A line row: drawn in a gap beside the stack (no bar ever draws there) and, in this column, in that same colour (the line itself,
+        // over the bar or above it). One side is enough: a 2-column gap can fall wholly in a dash's off phase on the other (Debrief's
+        // Warning #5). A split line the bar is drawn over shows the bar's colour here, so it is the bar's row (Debrief's console theme).
         const same = (a: Rgb | null, b: Rgb | null) => !!a && !!b && Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 12;
         const lineRow = (y: number) => {
-          if (outL === undefined || outR === undefined) return false;
           const c = at(x, y);
-          const [ls, rs] = [outL.map((g) => at(g, y)).filter(inked), outR.map((g) => at(g, y)).filter(inked)];
-          return ls.length > 0 && rs.length > 0 && [...ls, ...rs].some((g) => same(c, g));
+          const seen = [...(outL ?? []), ...(outR ?? [])].map((g) => at(g, y)).filter(inked);
+          return seen.some((g) => same(c, g));
         };
         const drawn = (y: number) => inked(at(x, y)) && !lineRow(y);
         let y = from;
