@@ -431,6 +431,7 @@ fn run_steps(actions: &Value, ctx: &Ctx) -> Result<Option<i32>, String> {
             }
             "ignore_term" => ignore_term()?,
             "stop_self" => stop_self()?,
+            "kill_self" => kill_self()?,
             "sleep_ms" => {
                 let ms = arg
                     .as_i64()
@@ -680,6 +681,24 @@ fn stop_self() -> Result<(), String> {
 #[cfg(not(unix))]
 fn stop_self() -> Result<(), String> {
     Err("stop_self exists only on Unix".into())
+}
+
+/// Ends this process by SIGKILL (9 on every Unix), as a program the OS killed: no exit code, no clean-up.
+#[cfg(unix)]
+fn kill_self() -> Result<(), String> {
+    unsafe extern "C" {
+        fn raise(signum: i32) -> i32;
+    }
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    // SAFETY: `raise` only sends the signal to this process.
+    unsafe { raise(9) };
+    Err("SIGKILL did not end the process".into())
+}
+
+#[cfg(not(unix))]
+fn kill_self() -> Result<(), String> {
+    Err("kill_self exists only on Unix".into())
 }
 
 /// Installs another stand-in: a copy of this program under `path` (a template) and the nested script beside it, whose own strings are

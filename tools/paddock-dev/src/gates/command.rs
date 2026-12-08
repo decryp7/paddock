@@ -225,6 +225,63 @@ pub fn ratchet(root: Option<&Path>, base: &str, tag: &str) -> Result<Report, Cli
     })
 }
 
+/// `dev gates due [--days N]`: the register entries whose `review_by` is within `days` of `today` or has passed, one line each (user
+/// decision 324). Exit 5 when some are listed. `today` is passed in; the register is read through its one parser and the history through
+/// the one reader the date check uses ([`super::register::date_moves`], ER-22).
+pub fn due(root: Option<&Path>, base: &str, days: i64, today: Date) -> Result<Report, CliError> {
+    let root = repo_root(root)?;
+    let text = std::fs::read_to_string(root.join("docs/gates.toml"))
+        .map_err(|e| CliError::failure(format!("cannot read docs/gates.toml: {e}. Next: run it inside a full checkout.")))?;
+    let history = edge::register_history(&root, base).map_err(|e| {
+        CliError::failure(format!(
+            "cannot read the register history against {base}: {e}. Next: run `git fetch origin` and retry."
+        ))
+    })?;
+    due_report(&text, &history, days, today)
+}
+
+/// The pure half of [`due`].
+pub fn due_report(register_text: &str, history: &[super::register::Version], days: i64, today: Date) -> Result<Report, CliError> {
+    let (register, errors) = super::register::parse(register_text);
+    if !errors.is_empty() {
+        return Err(CliError::failure(format!(
+            "docs/gates.toml does not parse ({}). Next: fix the register; `./dev gates check` names every problem.",
+            errors.join("; ")
+        )));
+    }
+    let due = super::register::due_dates(&register, history, today, days);
+    let mut text = String::new();
+    for d in &due {
+        text.push_str(&format!(
+            "{} owner={} review_by={} days_left={} next_move={}\n",
+            d.key,
+            d.owner,
+            d.review_by,
+            d.days_left,
+            if d.needs_user {
+                "approved: user"
+            } else {
+                "approved: coordinator or user"
+            }
+        ));
+    }
+    if due.is_empty() {
+        text.push_str(&format!("gates due: no review_by within {days} days of {today}\n"));
+    }
+    let rows: Vec<Value> = due
+        .iter()
+        .map(|d| {
+            json!({"id": d.key, "owner": d.owner, "review_by": d.review_by.to_string(), "days_left": d.days_left, "needs_user": d.needs_user})
+        })
+        .collect();
+    let report = Report::new(json!({"days": days, "today": today.to_string(), "due": rows}), text);
+    Ok(if due.is_empty() {
+        report
+    } else {
+        report.with_exit(paddock_cli::Exit::Findings)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +368,64 @@ approved = "coordinator"
             &check(Kind::IgnoredTest, "crates/a/tests/it/b.rs::other", Some("crates/a/tests/it/b.rs")),
         );
         assert_eq!(got["review_by"], Value::Null, "an ignored test its entry does not name");
+    }
+}
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+    use paddock_cli::Exit;
+
+    const REG: &str = r#"
+version = 1
+[[not_gated]]
+id = "C1"
+scope = "apps"
+reason = "inside the window"
+owner = "own-a"
+since = 2026-11-08
+review_by = 2026-11-25
+approved = "coordinator"
+
+[[not_gated]]
+id = "C2"
+scope = "apps"
+reason = "outside the window"
+owner = "own-b"
+since = 2026-11-08
+review_by = 2027-02-01
+approved = "coordinator"
+"#;
+
+    fn today() -> Date {
+        Date::parse("2026-11-20").unwrap()
+    }
+
+    #[test]
+    fn it_lists_the_entry_inside_the_window_not_the_one_outside_and_exits_5() {
+        let r = due_report(REG, &[], 7, today()).unwrap();
+        assert_eq!(r.exit, Exit::Findings);
+        let rows = r.json()["due"].as_array().unwrap().clone();
+        let ids: Vec<&str> = rows.iter().map(|v| v["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["C1"], "C2 is 73 days away and must not be listed");
+        assert_eq!(
+            (rows[0]["days_left"].as_i64(), rows[0]["needs_user"].as_bool()),
+            (Some(5), Some(false))
+        );
+    }
+
+    #[test]
+    fn it_exits_0_when_nothing_is_within_the_window_and_a_passed_date_counts() {
+        let r = due_report(REG, &[], 2, today()).unwrap();
+        assert_eq!((r.exit, r.json()["due"].as_array().unwrap().len()), (Exit::Ok, 0));
+        let late = Date::parse("2026-11-30").unwrap();
+        let r = due_report(REG, &[], 2, late).unwrap();
+        assert_eq!(r.json()["due"][0]["days_left"].as_i64(), Some(-5));
+        assert_eq!(r.exit, Exit::Findings);
+    }
+
+    #[test]
+    fn a_register_that_does_not_parse_is_an_error_not_an_empty_list() {
+        assert!(due_report("not toml [", &[], 7, today()).is_err());
     }
 }

@@ -32,7 +32,7 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 const UNPINNED: &str = "jobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n      - uses: ./.gitea/actions/plan\n";
 const PINNED: &str = "jobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - uses: ./.gitea/actions/plan\n";
 
-/// A moving tag is a warning at its line, never an error (report-only, ER-41), and the fix names the SHA form; a local path is no finding.
+/// A moving tag is an error at its line (blocking since run 9910, ER-41), and the fix names the SHA form; a local path is no finding.
 #[test]
 fn c182_reports_a_moving_tag_as_a_warning() {
     let tree = tree_of(&[
@@ -51,7 +51,7 @@ fn c182_reports_a_moving_tag_as_a_warning() {
         r.findings
     );
     assert!(r.findings[0].fix.contains("40-hex"), "{:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 2));
+    assert_eq!((r.errors(), r.warnings()), (2, 0));
 }
 
 /// A SHA with its version comment, local paths and a text that only names `uses:` stay green.
@@ -119,7 +119,7 @@ fn c182_a_workflow_that_does_not_parse_is_not_measured() {
     assert!(r.errors() >= 1, "{:?}", r.findings);
 }
 
-/// This working tree: the check runs over every workflow and action and never fails the run (report-only). After the pinning commit the
+/// This working tree: the check runs over every workflow and action and has no finding (blocking, ER-41). After the pinning commit the
 /// report is empty, which is the first green run recorded in docs/gates.toml.
 #[test]
 fn live_c182_the_real_tree_has_no_unpinned_remote_action() {
@@ -131,7 +131,7 @@ fn live_c182_the_real_tree_has_no_unpinned_remote_action() {
             run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert_eq!(r.errors(), 0, "blocking, no error: {:?}", r.findings);
     assert!(r.findings.is_empty(), "an unpinned remote `uses:`: {:?}", r.findings);
 }
 

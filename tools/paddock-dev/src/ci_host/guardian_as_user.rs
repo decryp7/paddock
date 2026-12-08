@@ -57,7 +57,12 @@ impl Machine for Real<'_> {
         let ran = ToolCall::new("id")
             .args(["-u"])
             .timeout(Duration::from_secs(20))
-            .run(self.env, &mut std::io::sink())?;
+            .run(self.env, &mut std::io::sink());
+        // How a failed `id -u` ended (exit or signal, its last words), not only what it printed (ER-27).
+        if let Some(why) = crate::ci_tool::probe_failure("id -u", &ran) {
+            return Err(why);
+        }
+        let ran = ran?;
         ran.stdout
             .trim()
             .parse()
@@ -432,6 +437,20 @@ fn write_summary(path: &Path, text: &str) {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// ER-27: an `id -u` that dies is named with its signal and its last words, not as "`id -u` said ''".
+    #[cfg(unix)]
+    #[test]
+    fn an_id_probe_that_dies_says_how_it_ended() {
+        let d = crate::ci_host::canonical_tempdir();
+        paddock_testkit::StandIn::new(d.path(), "id")
+            .answers(paddock_testkit::Actions::new().stderr("id: about to go").kills_itself())
+            .install()
+            .unwrap();
+        let env: HashMap<String, String> = [("PATH".to_string(), format!("{}:/usr/bin:/bin", d.path().display()))].into();
+        let got = Real { env: &env }.euid();
+        assert_eq!(got, Err("id -u failed (signal 9): id: about to go".to_string()));
+    }
 
     /// What `cargo build --message-format=json` of the stand-in prints (one artifact line, cut to the fields the step reads).
     const STAND_IN_BUILD: &str = "   Compiling paddock-testkit v0.1.0\n{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"paddock-stand-in\",\"kind\":[\"bin\"]},\"executable\":\"/target/debug/paddock-stand-in\"}\n{\"reason\":\"build-finished\",\"success\":true}\n";
