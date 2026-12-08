@@ -200,7 +200,11 @@ test('tag-rehearsal.yml: a schedule and a dispatch, main only, and it publishes 
   assert.doesNotMatch(code, /contents: write/);
   // the only secret read is the dev tool's read token (BUILD_INPUTS_TOKEN)
   assert.deepEqual([...new Set([...code.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]))], ['BUILD_INPUTS_TOKEN']);
-  for (const id of Object.keys(rehearsal.jobs)) assert.equal(rehearsal.jobs[id].secrets, undefined, `${id} passes no secrets block`);
+  // a job passes no secrets block, except the Windows tests of paddock-setup, which pass the dev tool's read token as the real tag jobs do
+  for (const id of Object.keys(rehearsal.jobs)) {
+    if (id === 'rehearse-setup-windows-tests') assert.deepEqual(Object.keys(rehearsal.jobs[id].secrets), ['BUILD_INPUTS_TOKEN']);
+    else assert.equal(rehearsal.jobs[id].secrets, undefined, `${id} passes no secrets block`);
+  }
 });
 
 test('tag-rehearsal.yml: each app calls app-release.yml with rehearsal: true and the same inputs as its tag release job (no drift)', () => {
@@ -217,7 +221,11 @@ test('tag-rehearsal.yml: each app calls app-release.yml with rehearsal: true and
 });
 
 test('tag-rehearsal.yml: one app at a time (chained, ER-24), after the guard; a train in CI skips it; the verdict is red with the step named', () => {
-  assert.deepEqual(needsOf(job(rehearsal, 'rehearse-dyno')), ['guard', 'tag-checks']);
+  // the paddock-setup Windows tests run first, as a real Dyno or Pitwall tag waits for them (named difference 6 is not needed)
+  assert.deepEqual(needsOf(job(rehearsal, 'rehearse-setup-windows-tests')), ['guard', 'tag-checks']);
+  assert.equal(job(rehearsal, 'rehearse-setup-windows-tests').uses, './.gitea/workflows/setup-windows-tests.yml');
+  assert.deepEqual(needsOf(job(rehearsal, 'rehearse-dyno')), ['guard', 'tag-checks', 'rehearse-setup-windows-tests']);
+  for (const app of ['dyno', 'pitwall']) assert.ok(needsOf(job(loadWorkflow(`${app}-release.yml`), 'release')).includes('setup-windows-tests'), `${app}'s tag needs the Windows tests, so the rehearsal runs them`);
   for (let i = 1; i < APPS.length; i++) assert.deepEqual(needsOf(job(rehearsal, `rehearse-${APPS[i]}`)), ['guard', `rehearse-${APPS[i - 1]}`]);
   for (const app of APPS) assert.match(expr(job(rehearsal, `rehearse-${app}`).if), /needs\.guard\.outputs\.skip != 'true'/);
   const guard = job(rehearsal, 'guard');
