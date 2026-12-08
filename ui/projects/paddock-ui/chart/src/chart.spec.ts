@@ -132,6 +132,33 @@ describe('pd-chart', () => {
     expect((fake.instances[0]!.lastOption as LooseOption)['series'][0].data).toEqual([9, 1]);
   });
 
+  it('loads the chart font before ECharts measures a label, and draws once it has (fonts measured in the fallback stay)', async () => {
+    let release: () => void = () => undefined;
+    // One load for both weights: the chart waits for all of them.
+    const loaded = new Promise<unknown[]>((r) => (release = () => r([])));
+    const load = vi.fn(() => loaded);
+    Object.defineProperty(document, 'fonts', { value: { load }, configurable: true });
+    // The theme's font token as the page would compute it (jsdom does not cascade custom properties).
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation(() => ({ getPropertyValue: (n: string) => (n === '--pd-font-sans' ? 'Inter, sans-serif' : '') }) as unknown as CSSStyleDeclaration);
+    try {
+      const fake = new FakeECharts();
+      TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection(), { provide: PD_ECHARTS, useValue: fakeEchartsLoader(fake.init) }] });
+      const f = TestBed.createComponent(Host);
+      document.body.appendChild(f.nativeElement);
+      await settle(f);
+      expect(load).toHaveBeenCalledWith('400 12px Inter, sans-serif');
+      expect(fake.instances, 'no chart before the font is loaded').toHaveLength(0);
+      style.mockRestore();
+      release();
+      await settle(f);
+      await settle(f);
+      expect(fake.instances).toHaveLength(1);
+    } finally {
+      style.mockRestore();
+      delete (document as { fonts?: unknown }).fonts;
+    }
+  });
+
   it('prefers a ready option over the spec', async () => {
     const { f, fake } = await setup();
     f.componentInstance.option.set({ series: [{ type: 'scatter', data: [] }] });

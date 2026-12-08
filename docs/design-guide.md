@@ -323,7 +323,8 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   no tolerance, beside the spec. A changed picture fails until a reviewer accepts it (ER-23). Goldens hold no machine values (mock
   data, the pinned clock and zone, bundled fonts, animation off) and are macOS pictures, compared on the development Mac; CI's Linux
   skips them and says so. Colours are the token tests' (contrast pairs and colour-vision separation). `defineChartChecks` writes an
-  app's chart tests from its views.
+  app's chart tests from its views. A canvas measures and draws text in the font loaded at that moment: pd-chart loads its chart font
+  before ECharts first measures (`chartFontReady`), and a chart drawn on its own canvas redraws when the fonts finish loading.
 - **Grids**: the theme sets no layout. A one-grid chart may use `containLabel: true`. A chart with **several grids** states
   each grid's insets and sets `containLabel: false`: each grid's labels would otherwise move its own plot, so panels that
   share a time axis stop lining up and a narrow grid can lose its plot (three times: Debrief's monitor plot, Dyno's
