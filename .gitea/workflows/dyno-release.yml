@@ -54,6 +54,8 @@ jobs:
       run: ${{ steps.plan.outputs.run }}
       # 'true' when the app is not active (docs/ci-active-apps.toml): the verdict says so instead of failing a manual run.
       inactive: ${{ steps.plan.outputs.inactive }}
+      # User decision 293: 'true' when this container has a systemd user manager; `linux-units` runs only then.
+      manager: ${{ steps.units.outputs.manager }}
     env:
       PADDOCK_DEV_DOWNLOAD: "0"
     steps:
@@ -78,6 +80,11 @@ jobs:
           workflow: dyno-release.yml
           # Full when the gates job runs (a tag, or a dispatch with gates on): the scope of the plan action's verdict line.
           full: ${{ startsWith(github.ref, 'refs/tags/dyno-v') || github.event.inputs.gates == 'true' }}
+
+      - name: Is there a systemd user manager? (for linux-units)
+        id: units
+        if: ${{ steps.plan.outputs.run == 'true' }}
+        run: ./dev ci dyno-linux-units --probe
 
       # ADR 0072 D8: a tag whose pattern a ratchet entry of docs/ipc-endpoint-ratchet.toml blocks is refused (connection endings
       # not yet made right), before the gates run. Fails this job, so `gates` and `release` do not start.
@@ -222,17 +229,18 @@ jobs:
       APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
-  # Release step 2c (apps/dyno/docs/releasing.md): the benchmark-unit tests need a systemd user manager, which no CI container has. They are
-  # NOT MEASURED BY DESIGN (user decision 159, 2026-11-29, in chat): `./dev ci dyno-linux-units` prints `not measured: no systemd user
-  # manager in CI containers (by design, decision 159)` as a notice and ends exit 0, so the job does not go red. It is not part of the
-  # installers verdict (rule 54; nothing `needs` it, tests/it/dyno_release_units.rs) and the release does not count it. The check is run by
-  # hand on a Linux machine with a user session before a Dyno tag (releasing.md, step 2c).
+  # Release step 2c (apps/dyno/docs/releasing.md): the benchmark-unit tests need a systemd user manager, which no CI container has (user decision
+  # 159, 2026-11-29). User decision 293 (2026-12-07): the job skips itself where there is none, so it shows as skipped, never green or red.
+  # The plan job's `Is there a systemd user manager?` step asks `./dev ci dyno-linux-units --probe` (`manager=true|false`, in this image: the
+  # one `linux-units` runs in) and `linux-units` runs only when that says true, in which case
+  # the tests run and the tool's exits apply (rule 113, decision 288: failing tests are a `::warning::`, cargo that cannot
+  # run is 7). The job is not part of the installers verdict (rule 54; nothing `needs` it, tests/it/dyno_release_units.rs) and the release
+  # does not count them. The check is run by hand on a Linux machine with a user session before a Dyno tag (releasing.md, step 2c).
   linux-units:
     name: benchmark units (Linux, systemd user manager)
     needs: [plan]
-    if: ${{ needs.plan.outputs.run == 'true' }}
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.manager == 'true' }}
     runs-on: ubuntu-latest
-    continue-on-error: true
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:

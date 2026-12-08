@@ -348,6 +348,10 @@ pub struct Request {
     /// At most this many train runs may wait for their runner at once (the Linux slots less one, [`train_waiters`]); 0 when
     /// unknown, and then a train dispatch waits here like any other.
     pub train_waiters: usize,
+    /// `Some(minutes)`: right before the POST (after any wait for a runner, which can last hours) the nightly's quiet window is asked
+    /// for a run that takes that long ([`crate::ci_runs::rule54::window::refusal_now`]); inside it, or with it about to open, nothing
+    /// is sent. Only `ci rule54` sets it.
+    pub quiet_expected: Option<u32>,
 }
 
 /// Parses `--max` and `--input k=v`.
@@ -380,6 +384,7 @@ pub fn parse_request(workflow: &str, git_ref: &str, inputs: &[String], max: &str
         max,
         interval,
         train_waiters: 0,
+        quiet_expected: None,
     })
 }
 
@@ -609,6 +614,12 @@ fn send(http: &mut dyn Http, target: &Target<'_>, req: &Request, waited: Duratio
         req.workflow
     );
     let inputs: serde_json::Map<String, Value> = req.inputs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    // The last look before the POST: the wait above may have ended hours after the dispatch began.
+    if let Some(expected) = req.quiet_expected
+        && let Some(why) = crate::ci_runs::rule54::window::refusal_now(expected)
+    {
+        return Err(format!("not dispatching {} on {}: {why}", req.workflow, req.git_ref));
+    }
     http.post_json(&url, target.token, &json!({"ref": req.git_ref, "inputs": inputs}))?;
     let _ = writeln!(
         log,
@@ -1362,6 +1373,33 @@ mod tests {
             None,
         );
         (r, String::from_utf8(log).unwrap())
+    }
+
+    /// Review P1 (user decision 305): the quiet window is asked right before the POST, after the wait for a runner. A run expected to take a
+    /// whole day always meets the window, so the refusal does not depend on the clock; one with no expected time (every other caller) sends.
+    #[test]
+    fn a_dispatch_that_asks_the_quiet_window_is_refused_right_before_its_post_and_posts_nothing() {
+        let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
+        let target = Target {
+            server: SERVER,
+            repo: REPO,
+            token: "secret-token",
+        };
+        let mut req = parse_request("waits.yml", "train/2026-11-15-12", &[], "10m", Some("15s")).unwrap();
+        req.quiet_expected = Some(24 * 60);
+        let mut http = Script::new(vec![runs(&[])]);
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+        let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
+        let why = r.expect_err("refused before the POST");
+        assert!(why.contains("not dispatching waits.yml") && why.contains("quiet window"), "{why}");
+        assert!(http.posts.is_empty(), "nothing was posted: {:?}", http.posts);
+        // Positive control: without the request for it the same dispatch sends.
+        req.quiet_expected = None;
+        let mut http = Script::new(vec![runs(&[])]);
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+        let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
+        assert!(matches!(r, Ok(Dispatched::Yes { .. })), "{r:?}");
+        assert_eq!(http.posts.len(), 1);
     }
 
     #[test]

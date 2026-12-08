@@ -15,4 +15,7 @@ Starting 2 tests across 1 binary
      Summary [   0.100s] 2 tests run: 1 passed, 1 failed, 0 skipped
         FAIL [   0.050s] (2/2) pitcrew-service::endings the_act_gate_sees_a_wedged_child
 error: test run failed
+::error::failed (exit 100): cargo nextest run --locked --profile ci -p pitcrew-service
+##[error]Process completed with exit code 100.
+##[error]Process completed with exit code 1.
 Job failed

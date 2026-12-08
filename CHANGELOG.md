@@ -28,6 +28,24 @@ Conventional Commits; one semver tag for the whole repo.
   so no build of it can exist; the `cfg(not(has_proc_installed))` branch is dead code (a follow-up removes it). `self_test_names_the_baked_values` now expects `stop_all=present`.
 - `./dev gates check`: a module file of a test folder (`tests/vm/windows.rs`) is selected by `--test vm`, the target Cargo makes of its folder. The register entry for the file is removed.
 
+### CI: a test cache that cannot be held is a typed "not held" outcome, not `continue-on-error` (user decision 287, 2026-12-06; ER-33)
+- The five test-cache steps of ci.yml drop `continue-on-error`. `./dev ci test-cache selfcheck`, `plan` and `record` end exit 0 with one `::warning::test-cache not held (<phase>): <cause>` line and `held=false` in `$GITHUB_OUTPUT` when they cannot do their work (the store does not answer, its self-check fails, the plan or a record cannot be read or written); the tests ran, so it never blocks. A step `Test cache not held (...)` runs on it, and the verdict reader lists each such job as a `::notice::` without changing the grade. **Changed for a developer's shell too:** these three actions now exit 0 with the warning where they exited 1, 5 or 6.
+
+### CI: Debrief's Memory budget step is red when nextest broke (user decision 288, 2026-12-06; rule 113)
+- New `./dev ci nextest-exit --code <n> --name <step>`: nextest exit 100 (a test failed) is a warning and exit 0, 4 (no test ran) is exit 6, any other code (build or set-up broke) is exit 7. debrief.yml's "Memory budget" drops `continue-on-error` and hands nextest's exit code to it.
+
+### CI: the escape monitor's exit comes from `Mode::exit` (user decision 288, 2026-12-06; rule 113)
+- `./dev plan --escapes` ends 0 for an escape (a `::warning::`, report-only), 6 when it read no record and 7 when the command broke (was exit 5 for every finding and exit 1 for a crash); nightly.yml's "Escape monitor" drops `continue-on-error`.
+
+### CI: Dyno's `linux-units` job skips itself without a systemd manager (user decisions 293 and 288, 2026-12-07)
+- New `./dev ci dyno-linux-units --probe` (`manager=true|false` to `$GITHUB_OUTPUT`); the plan job of dyno-release.yml runs it and `linux-units` runs only when it says `true`, so with none the job is skipped (it was a notice with exit 0). With a manager the tool ends 0 for failing tests (a `::warning::`) and 7 when cargo cannot run; a run by hand with no manager is exit 6. The job drops `continue-on-error`.
+
+### Rule 54 for a member plans only the member's own change (user decision 296, 2026-12-07)
+- The member check planned `origin/main..<own tip>`, so a member built on a train (or that merged one) inherited every train member's reach: a tools-only member
+  on train bb was refused as reaching every app. It now plans from the most advanced merge base of its own tip with `origin/main` and the train it joins
+  (`member::plan_base`), so commits the train already holds do not count. A shared-crate change of the member's own is still required, and the rule for merges of
+  main is unchanged.
+
 ### Rule 54 for a member branch (user decision 281, 2026-12-06)
 - `./dev ci rule54 --member <branch>` (an alias of `--train`: any pushed branch) names its throwaway `throwaway/rule54-member-<branch>-<short sha>` and keys
   its record by the branch's head sha. `./dev merge check --gates` and `./dev merge sync-member` refuse a member whose plan (`dev plan origin/main <own tip>`:

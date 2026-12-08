@@ -117,7 +117,10 @@ pub fn run_with(env: &HashMap<String, String>, windows: bool, arch: &str, pin: &
             return fail_plain(&mut step, &e, "run this step in a runner job.");
         }
     }
-    let got = nextest_version(&env);
+    let (got, why) = nextest_version(&env);
+    if let Some(why) = why {
+        step.say(why);
+    }
     if got != pin.version {
         let shown = if got.is_empty() { "missing" } else { &got };
         return fail_plain(
@@ -136,19 +139,27 @@ fn fail_plain(step: &mut Step<'_>, cause: &str, next: &str) -> i32 {
     1
 }
 
-/// The version `cargo nextest --version` reports (second word of its first line), empty when it cannot run.
-fn nextest_version(env: &HashMap<String, String>) -> String {
-    let call = ToolCall::new("cargo-nextest").args(["nextest", "--version"]).timeout(TOOL_TIMEOUT);
-    match call.run(env, &mut std::io::sink()) {
-        Ok(r) if r.success => r
-            .stdout
-            .lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .unwrap_or("")
-            .to_string(),
-        _ => String::new(),
+/// The version `cargo nextest --version` reports (second word of its first line), empty when it cannot run, and when it did not
+/// answer, the line that says how it ended (ER-27: a probe killed by a signal read as "missing", 2026-12-06).
+fn nextest_version(env: &HashMap<String, String>) -> (String, Option<String>) {
+    let ran = ToolCall::new("cargo-nextest")
+        .args(["nextest", "--version"])
+        .timeout(TOOL_TIMEOUT)
+        .run(env, &mut std::io::sink());
+    if let Some(why) = crate::ci_tool::probe_failure("cargo-nextest nextest --version", &ran) {
+        return (String::new(), Some(why));
     }
+    let version = ran
+        .ok()
+        .and_then(|r| {
+            r.stdout
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    (version, None)
 }
 
 /// Downloads, verifies, unpacks and renames the program into `dest`.
@@ -353,6 +364,24 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(sc.d.path().join("github-path")).unwrap(),
             format!("{}\n", kept_dir(&sc).display())
+        );
+    }
+
+    /// ER-27: a version probe that dies says how, not only "missing". The kept stand-in is killed by signal 9, as macOS did to a
+    /// stand-in run through a fresh hard link (docs/lessons.md, 2026-12-06): the log names the probe, the signal and its last words.
+    #[test]
+    fn a_version_probe_that_dies_is_named_with_its_signal_and_its_last_words() {
+        let sc = scene("macOS");
+        std::fs::create_dir_all(kept_dir(&sc)).unwrap();
+        StandIn::new(&kept_dir(&sc), "cargo-nextest")
+            .answers(Actions::new().stderr("dyld: about to go").kills_itself())
+            .install()
+            .unwrap();
+        let (code, out) = go(&sc, &PIN);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("cargo-nextest nextest --version failed (signal 9): dyld: about to go"),
+            "the probe's end is not in the log: {out}"
         );
     }
 

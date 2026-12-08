@@ -1,9 +1,9 @@
 {
- "total_count": 2,
+ "total_count": 4,
  "jobs": [
   {
    "id": 9,
-   "name": "crate (pitcrew, windows-latest)",
+   "name": "app pitcrew (windows-latest)",
    "labels": [
     "ubuntu-latest"
    ],
@@ -28,7 +28,48 @@
   },
   {
    "id": 10,
-   "name": "installers / bundle (macos-latest)",
+   "name": "bundle (macos-latest)",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1,
+   "runner_name": "runner-1",
+   "steps": [
+    {
+     "name": "Build the bundle",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T10:00:00Z",
+     "completed_at": "2026-12-01T10:00:30Z"
+    }
+   ],
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/0/jobs/10",
+   "started_at": "2026-12-01T10:00:00Z",
+   "completed_at": "2026-12-01T10:01:00Z"
+  },
+  {
+   "id": 22,
+   "name": "gates",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "failure",
+   "runner_id": 0,
+   "runner_name": "",
+   "steps": [],
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/0/jobs/10",
+   "started_at": "2026-12-01T10:00:00Z",
+   "completed_at": "2026-12-01T10:01:00Z"
+  },
+  {
+   "id": 23,
+   "name": "app pitcrew (macos-latest)",
    "labels": [
     "ubuntu-latest"
    ],

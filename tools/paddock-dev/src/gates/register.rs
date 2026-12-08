@@ -537,6 +537,64 @@ pub fn check_dates(r: &Register, today: Date) -> Vec<Problem> {
     out
 }
 
+/// A dated entry other than a `[[report_only]]` one (the sunset rule's, [`sunset`]) whose `review_by` is within [`REMINDER_DAYS`] and
+/// has not passed: the reminder before the date blocks (user decision 298; ER-41).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ahead {
+    /// The table (`not_gated`, `defect`, ...).
+    pub kind: &'static str,
+    /// The entry's id (a path for `defect` and `ignored`).
+    pub id: String,
+    /// Its review date.
+    pub review_by: Date,
+}
+
+impl Ahead {
+    /// What the warning says.
+    pub fn message(&self) -> String {
+        format!(
+            "[[{}]] {}: review_by {} is near: it blocks the day after",
+            self.kind, self.id, self.review_by
+        )
+    }
+
+    /// The next step.
+    pub fn fix(&self) -> &'static str {
+        "Review it under ER-41: delete the entry (fix the cause), or move the date with a `Gates-date:` trailer and a user decision."
+    }
+}
+
+/// The entries of [`check_dates`]' kinds (not `report_only`) that come within [`REMINDER_DAYS`] of their `review_by` and have not
+/// passed it. Pure: `today` is passed in (ER-12).
+pub fn review_ahead(r: &Register, today: Date) -> Vec<Ahead> {
+    let mut out = Vec::new();
+    let mut add = |kind: &'static str, id: &str, s: &Stamp| {
+        let left = s.review_by.0 - today.0;
+        if (0..=REMINDER_DAYS).contains(&left) {
+            out.push(Ahead {
+                kind,
+                id: id.to_string(),
+                review_by: s.review_by,
+            });
+        }
+    };
+    for (kind, list) in [("not_gated", &r.not_gated), ("conditional", &r.conditional), ("level", &r.level)] {
+        for e in list {
+            add(kind, &e.id, &e.stamp);
+        }
+    }
+    for p in &r.planned {
+        add("planned", &p.id, &p.stamp);
+    }
+    for d in &r.defects {
+        add("defect", &d.path, &d.stamp);
+    }
+    for e in r.ignored.iter().filter(|e| e.gate == Gate::NotGated) {
+        add("ignored", &e.path, &e.stamp);
+    }
+    out
+}
+
 /// One version of the register in the history: the commit, its trailers and the register text.
 #[derive(Debug, Clone)]
 pub struct Version {
@@ -996,6 +1054,26 @@ approved = "user"
             sunset_limits(&backdated, Some(&backdated), d("2026-11-26")).is_empty(),
             "an entry the base has is not new"
         );
+    }
+
+    /// User decision 298: a date other than a report-only one warns a week ahead and still blocks after the day, as before.
+    #[test]
+    fn a_review_date_warns_for_a_week_then_blocks_as_before() {
+        let r = parse(&report_only("C900", "", "2026-11-25", "2026-12-08").replace("[[report_only]]", "[[not_gated]]")).0;
+        assert!(review_ahead(&r, d("2026-11-30")).is_empty(), "eight days ahead: nothing");
+        for day in ["2026-12-01", "2026-12-07", "2026-12-08"] {
+            let a = review_ahead(&r, d(day));
+            assert_eq!(a.len(), 1, "{day}: {a:?}");
+            assert!(a[0].message().contains("not_gated") && a[0].message().contains("C900") && a[0].message().contains("2026-12-08"));
+            assert!(a[0].fix().contains("Gates-date:"));
+            assert!(check_dates(&r, d(day)).is_empty(), "{day}: a warning, not a problem");
+        }
+        // past the date: no reminder any more, a problem as before
+        assert!(review_ahead(&r, d("2026-12-09")).is_empty());
+        assert!(check_dates(&r, d("2026-12-09")).iter().any(|p| p.message.contains("has passed")));
+        // report-only is the sunset rule's, never listed twice
+        let ro = parse(&report_only("C900", "", "2026-11-25", "2026-12-08")).0;
+        assert!(review_ahead(&ro, d("2026-12-07")).is_empty());
     }
 
     /// The sunset rule's dates: within a week of the expiry date is a reminder, after it overdue; a passed report-only date is the
