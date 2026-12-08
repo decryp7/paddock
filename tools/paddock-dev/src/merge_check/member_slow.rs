@@ -1,6 +1,6 @@
 //! The member's slow rows, read by `./dev merge check --gates` and `./dev merge sync-member` (user decision 323, 2026-12-08): a developer's
 //! push runs the host tests (`tests <ws>`, `text-audits <ws>`) detached on the pushed commit and records the result for it
-//! ([`crate::pre_push::detached_slow`], [`crate::pre_push::train_split`]: the one record, ER-22). This module only reads it for the
+//! ([`crate::pre_push::detached_slow`], [`crate::ci_runs::slow_record`]: the one record, ER-22). This module only reads it for the
 //! member's head:
 //!
 //! - a finished **green** record holds the member's own host tests: the member gate skips exactly the rows the record says passed
@@ -13,8 +13,8 @@
 
 use super::generator_step::Step;
 use crate::ci_runs::rule54::member::chain;
+use crate::ci_runs::slow_record::{self as train_split, SlowState};
 use crate::git::{Git, state_dir};
-use crate::pre_push::train_split::{self, SlowState};
 use paddock_cli::Exit;
 use serde_json::json;
 use std::path::Path;
@@ -100,11 +100,11 @@ pub fn note(reuse: &Reuse) -> Option<String> {
 }
 
 /// The step of a red record: the member is refused with the rows and the next step; `None` for every other state.
-pub fn refusal(reuse: &Reuse, branch: &str) -> Option<Step> {
+pub fn refusal(reuse: &Reuse) -> Option<Step> {
     let Reuse::Red { record, rows } = reuse else { return None };
     Some(Step {
         text: vec![format!(
-            "::error::merge check: the slow rows of {branch} ({}) are RED in their recorded run: {}. Next step: fix on the member, push it (the push starts the slow rows again, detached), and run this again once `./dev ci landing-held --sha <head>` stops naming them.",
+            "::error::merge check: the member's slow rows ({}) are RED in their recorded run: {}. Next step: fix on the member, push it (the push starts the slow rows again, detached), and run this again once `./dev ci landing-held --sha <head>` stops naming them.",
             record.get(..9).unwrap_or(record),
             rows.join(", ")
         )],
@@ -160,14 +160,14 @@ mod tests {
                 rows: vec!["tests apps/dyno".into()]
             }
         );
-        let step = refusal(&r, "feat/x").unwrap();
+        let step = refusal(&r).unwrap();
         assert_eq!(step.exit, Exit::Findings);
         assert!(
-            step.text[0].contains("tests apps/dyno") && step.text[0].contains("feat/x"),
+            step.text[0].contains("tests apps/dyno") && step.text[0].contains("(new"),
             "{:?}",
             step.text
         );
-        assert!(refusal(&Reuse::Held("a".into()), "feat/x").is_none());
+        assert!(refusal(&Reuse::Held("a".into())).is_none());
     }
 
     /// Missing and unfinished are not held: never a pass (ER-33), the rows run.
@@ -208,6 +208,6 @@ mod tests {
                 panic!("asked")
             }
         }
-        assert!(matches!(for_merge(Path::new("/x"), &["a".into()], &Never), Reuse::NotAsked(_)));
+        assert!(matches!(for_merge(Path::new("x"), &["a".into()], &Never), Reuse::NotAsked(_)));
     }
 }

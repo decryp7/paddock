@@ -423,7 +423,7 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         &head,
         &["origin/main".to_string(), train_tip.clone()],
     );
-    let slow = super::member_slow::refusal(&slow_state, &name).unwrap_or_else(|| super::generator_step::Step {
+    let slow = super::member_slow::refusal(&slow_state).unwrap_or_else(|| super::generator_step::Step {
         text: super::member_slow::note(&slow_state).into_iter().collect(),
         data: json!({"outcome": "not red"}),
         exit: paddock_cli::Exit::Ok,

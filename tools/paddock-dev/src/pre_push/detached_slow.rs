@@ -208,7 +208,7 @@ pub fn prune(state: &Path, keep: usize, presence: &dyn Fn(&Entry) -> Presence) -
             _ => {}
         }
     }
-    logs.sort_by(|a, b| b.0.cmp(&a.0));
+    logs.sort_by_key(|l| std::cmp::Reverse(l.0));
     for (_, path) in logs.into_iter().skip(keep) {
         if !live_logs.contains(&path) {
             removed += usize::from(std::fs::remove_file(&path).is_ok());
@@ -407,7 +407,7 @@ mod tests {
             sha: sha.into(),
             pid,
             start_micros: 7,
-            log: PathBuf::from("/x/log"),
+            log: PathBuf::from("x/log"),
         }
     }
 
@@ -623,8 +623,8 @@ mod tests {
 
     #[test]
     fn a_ref_cannot_name_another_folder() {
-        let p = entry_path(Path::new("/s"), "refs/heads/../../etc/x y");
-        assert_eq!(p.parent().unwrap(), Path::new("/s/slow-runs"));
+        let p = entry_path(Path::new("s"), "refs/heads/../../etc/x y");
+        assert_eq!(p.parent().unwrap(), Path::new("s/slow-runs"));
         assert!(!p.file_name().unwrap().to_string_lossy().contains('/'));
     }
 }

@@ -135,7 +135,6 @@ pub fn run(
     enforced: bool,
     base: Option<&str>,
     slow: &super::member_slow::Reuse,
-    branch: &str,
 ) -> Step {
     let Some(first) = merge.parents.first() else {
         return not_run("the merge has no parents");
@@ -153,7 +152,7 @@ pub fn run(
             "",
         );
     }
-    with_slow(slow, branch, |extra| {
+    with_slow(slow, |extra| {
         interpret(gates.run(root, base, extra), short(base), enforced, &merge.subject())
     })
 }
@@ -161,8 +160,8 @@ pub fn run(
 /// The member's slow rows (decision 323; ER-33): a red record refuses before any row runs; a green one leaves out exactly the rows it
 /// holds (`--slow-held-by`, which the gate checks against the record again itself); a missing or unfinished one is not held, so the gate
 /// runs them as before and says so. `gate` runs the member gate with the extra arguments.
-fn with_slow(slow: &super::member_slow::Reuse, branch: &str, gate: impl FnOnce(&[String]) -> Step) -> Step {
-    if let Some(refused) = super::member_slow::refusal(slow, branch) {
+fn with_slow(slow: &super::member_slow::Reuse, gate: impl FnOnce(&[String]) -> Step) -> Step {
+    if let Some(refused) = super::member_slow::refusal(slow) {
         return refused;
     }
     let extra: Vec<String> = match slow {
@@ -364,7 +363,7 @@ mod tests {
     fn a_green_slow_record_is_reused_a_red_one_refuses_and_a_missing_or_running_one_runs_the_rows() {
         use super::super::member_slow::Reuse;
         let spy = Spy::default();
-        let held = with_slow(&Reuse::Held("abc123def".into()), "feat/x", spy_run(&spy));
+        let held = with_slow(&Reuse::Held("abc123def".into()), spy_run(&spy));
         assert_eq!(
             spy.0.borrow().last().unwrap(),
             &["--slow-held-by", "abc123def"],
@@ -383,7 +382,6 @@ mod tests {
                 record: "abc123def".into(),
                 rows: vec!["tests crates".into()],
             },
-            "feat/x",
             spy_run(&spy),
         );
         assert!(spy.0.borrow().is_empty(), "a red record starts no row");
@@ -395,13 +393,13 @@ mod tests {
             "the slow rows of x have not finished (a run that was interrupted or is still going)",
         ] {
             let spy = Spy::default();
-            let s = with_slow(&Reuse::NotHeld(why.into()), "feat/x", spy_run(&spy));
+            let s = with_slow(&Reuse::NotHeld(why.into()), spy_run(&spy));
             assert_eq!(*spy.0.borrow(), [Vec::<String>::new()], "the gate runs every row itself: {why}");
             assert!(s.text[0].starts_with("::warning::member slow rows NOT HELD"), "{:?}", s.text);
             assert_eq!(s.exit, Exit::Ok, "the member's own rows decide, not the missing record");
         }
         let spy = Spy::default();
-        with_slow(&Reuse::NotAsked("a branch".into()), "feat/x", spy_run(&spy));
+        with_slow(&Reuse::NotAsked("a branch".into()), spy_run(&spy));
         assert_eq!(*spy.0.borrow(), [Vec::<String>::new()]);
     }
 

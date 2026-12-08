@@ -622,7 +622,6 @@ fn check(req: &Request) -> Result<Checked, CliError> {
             let gates_step = || {
                 let git = Git::new(&root);
                 let slow = member_slow::for_merge(&root, &merge.parents, &member_slow::Real);
-                let branch = merge.parents.get(1).map_or_else(String::new, |m| member_branch(&root, &merge, m));
                 gates::run(
                     &root,
                     &git,
@@ -631,7 +630,6 @@ fn check(req: &Request) -> Result<Checked, CliError> {
                     gates::ENFORCED,
                     req.gates_base.as_deref(),
                     &slow,
-                    &branch,
                 )
             };
             let (mut pre_gen, mut pre_gates) = (None, None);
