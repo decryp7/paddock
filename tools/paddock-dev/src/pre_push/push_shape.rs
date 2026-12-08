@@ -10,7 +10,13 @@
 //! | `DeleteOnly` (no commit is sent) | none | no | all |
 //! | `Main` (any line names `refs/heads/main`) | full | yes | none |
 //! | `Scratch` (`sync/*`, `trial/sync/*` only) | fast rows | no | [`rows::scratch_leaves`] |
-//! | `Branch` (anything else) | full | no | none |
+//! | `Developer` (commits to `refs/heads/*` only, none scratch) | fast rows, then the slow rows detached | no | [`rows::is_slow`], started detached |
+//! | `Branch` (anything else: a person's run, an unreadable line, a tag, a mix) | full | no | none |
+//!
+//! A `Developer` push (user decision 323, 2026-12-08) runs the fast rows and then starts the slow rows (the host tests) detached on
+//! the exact pushed commit ([`super::detached_slow`]): the 30 to 60 minutes the host tests waited behind train work in throttle's queue
+//! were the main cost of every review round. The detached run writes the slow-row record of that commit ([`super::train_split`]),
+//! which the member gate and `./dev ci landing-held` read; a push that waited for nothing is never a pass for them (ER-33).
 //!
 //! A `Scratch` push (user decision 171, 2026-11-29) skips the slow rows (`member-audits` and the host tests) because the train's
 //! member gate runs them on the merged tree minutes later and landing still needs the full green run (ER-49). The skipped rows are
@@ -38,6 +44,8 @@ pub enum Shape {
     Main,
     /// Sends commits only to scratch refs ([`SCRATCH_PREFIXES`]).
     Scratch,
+    /// Sends commits only to `refs/heads/*` branches that are neither `main` nor scratch: the fast rows now, the slow rows detached.
+    Developer,
     /// Every other push.
     Branch,
 }
@@ -51,6 +59,8 @@ pub struct Rule {
     pub main_guard: bool,
     /// Whether the slow rows are skipped ([`skipped_row`]).
     pub skip_slow: bool,
+    /// Whether the skipped slow rows are started detached on the pushed commit once the fast rows are green.
+    pub detach_slow: bool,
 }
 
 impl Rule {
@@ -63,16 +73,18 @@ impl Rule {
 impl Shape {
     /// The shape's rule: the one table.
     pub fn rule(&self) -> Rule {
-        let (gate, main_guard, skip_slow) = match self {
-            Shape::Reservation | Shape::DeleteOnly(_) => (false, false, false),
-            Shape::Main => (true, true, false),
-            Shape::Scratch => (true, false, true),
-            Shape::Branch => (true, false, false),
+        let (gate, main_guard, skip_slow, detach_slow) = match self {
+            Shape::Reservation | Shape::DeleteOnly(_) => (false, false, false, false),
+            Shape::Main => (true, true, false, false),
+            Shape::Scratch => (true, false, true, false),
+            Shape::Developer => (true, false, true, true),
+            Shape::Branch => (true, false, false, false),
         };
         Rule {
             gate,
             main_guard,
             skip_slow,
+            detach_slow,
         }
     }
 }
@@ -117,6 +129,16 @@ pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
     {
         return Shape::Scratch;
     }
+    // A branch of `refs/heads/` that is not scratch, on every commit line (a tag, a reservation ref that holds a commit or a scratch
+    // ref beside a branch is the full gate: fail closed, ER-33).
+    let sends: Vec<&str> = lines.iter().filter(|(_, _, del)| !*del).map(|(_, r, _)| *r).collect();
+    if !sends.is_empty()
+        && sends
+            .iter()
+            .all(|r| r.starts_with("refs/heads/") && !SCRATCH_PREFIXES.iter().any(|p| r.starts_with(p)))
+    {
+        return Shape::Developer;
+    }
     Shape::Branch
 }
 
@@ -125,18 +147,32 @@ pub fn skipped_row(id: &str) -> bool {
     rows::scratch_leaves(id)
 }
 
+/// Whether a developer's push leaves the row `id` to its detached run: exactly the slow rows (`member-audits` stays in the push).
+pub fn detached_row(id: &str) -> bool {
+    rows::is_slow(id)
+}
+
 /// `planned` with the rows a scratch push leaves out turned into skips that say why; the other rows as they were. Returns how many
 /// rows it turned (0: nothing was left out, so the run is still a complete one).
 pub fn skip_for_scratch(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
+    skip_rows(planned, skipped_row, NotHere::ScratchPush)
+}
+
+/// [`skip_for_scratch`] for a developer's push: the slow rows only, with the reason that names the detached run.
+pub fn skip_for_developer(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
+    skip_rows(planned, detached_row, NotHere::DeveloperPush)
+}
+
+fn skip_rows(planned: Vec<Planned>, left_out: fn(&str) -> bool, why: NotHere) -> (Vec<Planned>, usize) {
     let mut n = 0;
     let out = planned
         .into_iter()
         .map(|p| match p {
-            Planned::Run(g) if skipped_row(&g.id) => {
+            Planned::Run(g) if left_out(&g.id) => {
                 n += 1;
                 Planned::Skip {
                     id: g.id,
-                    reason: SkipReason::NotHere(NotHere::ScratchPush),
+                    reason: SkipReason::NotHere(why.clone()),
                 }
             }
             other => other,
@@ -174,6 +210,7 @@ mod tests {
                     gate: false,
                     main_guard: false,
                     skip_slow: false,
+                    detach_slow: false,
                 },
             ),
             (
@@ -183,6 +220,7 @@ mod tests {
                     gate: false,
                     main_guard: false,
                     skip_slow: false,
+                    detach_slow: false,
                 },
             ),
             (
@@ -192,6 +230,7 @@ mod tests {
                     gate: true,
                     main_guard: true,
                     skip_slow: false,
+                    detach_slow: false,
                 },
             ),
             (
@@ -201,6 +240,7 @@ mod tests {
                     gate: true,
                     main_guard: true,
                     skip_slow: false,
+                    detach_slow: false,
                 },
             ),
             (
@@ -210,6 +250,7 @@ mod tests {
                     gate: true,
                     main_guard: false,
                     skip_slow: true,
+                    detach_slow: false,
                 },
             ),
             (
@@ -219,15 +260,27 @@ mod tests {
                     gate: true,
                     main_guard: false,
                     skip_slow: true,
+                    detach_slow: false,
                 },
             ),
             (
                 line("refs/heads/feat/x", &sha()),
+                Shape::Developer,
+                Rule {
+                    gate: true,
+                    main_guard: false,
+                    skip_slow: true,
+                    detach_slow: true,
+                },
+            ),
+            (
+                line("refs/tags/x-v1.0.0", &sha()),
                 Shape::Branch,
                 Rule {
                     gate: true,
                     main_guard: false,
                     skip_slow: false,
+                    detach_slow: false,
                 },
             ),
             (
@@ -237,6 +290,7 @@ mod tests {
                     gate: true,
                     main_guard: false,
                     skip_slow: false,
+                    detach_slow: false,
                 },
             ),
         ];
@@ -261,7 +315,16 @@ mod tests {
         let del = format!("(delete) {} refs/heads/old {}\n", z(), sha());
         assert_eq!(classify(&(scratch.clone() + &branch), &blob), Shape::Branch);
         assert_eq!(classify(&(scratch.clone() + &del), &blob), Shape::Scratch, "a delete sends nothing");
-        assert_eq!(classify(&(branch.clone() + &del), &blob), Shape::Branch);
+        assert_eq!(
+            classify(&(branch.clone() + &del), &blob),
+            Shape::Developer,
+            "a delete sends nothing"
+        );
+        assert_eq!(
+            classify(&(branch.clone() + &line("refs/tags/v1", &sha())), &blob),
+            Shape::Branch,
+            "a tag beside a branch is the full gate"
+        );
         assert_eq!(classify(&(scratch + &line(MAIN_REF, &sha())), &blob), Shape::Main);
         assert_eq!(classify(&line("refs/paddock/check-ids/C9", &sha()), &blob), Shape::Branch);
         assert_eq!(classify("refs/heads/x only three\n", &blob), Shape::Branch);
@@ -271,7 +334,42 @@ mod tests {
             Shape::Main
         );
         // A ref that merely contains the scratch name is not one.
-        assert_eq!(classify(&line("refs/heads/feat/sync/x", &sha()), &blob), Shape::Branch);
+        assert_eq!(classify(&line("refs/heads/feat/sync/x", &sha()), &blob), Shape::Developer);
+    }
+
+    /// Decision 323: a developer's push leaves out the slow rows and nothing else (member-audits and text-audits-free fast rows stay),
+    /// each skip names the detached run, and a scratch push still leaves the wider set.
+    #[test]
+    fn a_developer_push_lists_only_the_fast_rows_and_names_the_detached_run() {
+        use crate::pre_push::gates::gate as make;
+        let gate = |id: &str| Planned::Run(make(id.into(), "", "true", &[], 0, String::new()));
+        let plan = vec![
+            gate("fmt crates"),
+            gate("tests crates"),
+            gate("text-audits apps/pitwall"),
+            gate("member-audits"),
+            gate("overlap-tests crates"),
+        ];
+        let (out, n) = skip_for_developer(plan.clone());
+        assert_eq!(n, 2);
+        let ran: Vec<&str> = out
+            .iter()
+            .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.as_str()) } else { None })
+            .collect();
+        assert_eq!(ran, ["fmt crates", "member-audits", "overlap-tests crates"]);
+        assert!(out.iter().any(|p| matches!(
+            p,
+            Planned::Skip { id, reason: SkipReason::NotHere(NotHere::DeveloperPush) } if id == "tests crates"
+        )));
+        let (scratch, m) = skip_for_scratch(plan);
+        assert_eq!(m, 3, "a scratch push also leaves member-audits to the train");
+        assert!(scratch.iter().all(|p| !matches!(
+            p,
+            Planned::Skip {
+                reason: SkipReason::NotHere(NotHere::DeveloperPush),
+                ..
+            }
+        )));
     }
 
     #[test]
