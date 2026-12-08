@@ -5177,6 +5177,21 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
   recorded as one class.
 
+## d-gtr9's runner stalls in a job's teardown and the job is closed as failed (2026-12-06, fix/ci-teardown-stall-infra, ER-21, ER-22, decision 289)
+- **What happened.** Trial 9837's `ui` job concluded `failure` with all 19 steps `success`. Its log ends at `Cleaning up container for
+  job ...`; a job that ends well goes on to `Cleaning up network for job ...` and `Job succeeded`. The server closed it 5.5 minutes after
+  that last line. Run 9795's `paddock-dev (ubuntu-latest, 2/3)` (4 minutes) and run 9501's `ui` (recorded as `lost-report-ui-failed`) have
+  the same ending. In 40 failed runs read on 2026-12-06 these were the only jobs failed with green steps, all on d-gtr9.
+- **Cause.** Infrastructure (user decision 289): the act_runner on d-gtr9 stops in the container teardown and the server times the task
+  out. Agents do not touch the runner; the user reads its logs.
+- **Fix.** One infra-fault classifier, `tools/paddock-dev/src/ci_runs/infra.rs` (it was rule54's upload-timeout check alone): an upload
+  timeout, or a teardown stall (every step `success` or `skipped`, at least one `success`, no failure line, and the clean-up line is the
+  log's last). `ci rule54` reruns a red whose failed jobs are all infra once, as before; `ci triage` shows such a job as INFRA with the next
+  step. The verdict's own copy of the lost-report log reading now calls `job_record::log_shows`. A green-steps job whose log ends otherwise
+  (`Job succeeded`, the network clean-up, a step) is not infra; tests and the replay shape `teardown-stall` hold both.
+- **Class (ER-21).** A job's result lost by the runner after its work finished: decisions 137 (run 9388) and 172 (runs 9501, 9502) read
+  it as a lost report for a landing; this is its third and fourth instance.
+
 ## An inactive app's test that reads shared files as text ran nowhere: trial 9746 green, rule-54 run 9765 red (2026-12-05, feat/plan-text-audit-inputs, ER-21, ER-33, ER-52, decision 270)
 - **What happened.** A change to `crates/paddock-proc/src/identity.rs` passed its own CI trial (9746) and failed only on rule-54 run 9765:
   Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls` reads the non-test text of that file, and Pitwall is
@@ -5205,6 +5220,37 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   with a `// skip-ok: <why>` comment. Each fixed reader has a test that feeds it an unreadable line and fails when the skip is put back.
 - **Class (ER-21, ER-33).** A reader answers from the lines it could read. Instances: `ci triage` (2026-11-25), `wait_status`, and the seven
   above; this is the third time the class is written down, so it is now a rule and not another fix.
+
+## A probe's failure never reached the log: `df`, `id -u`, the nextest probe and the boot-volume probes (2026-12-06, feat/hidden-probe-failure-check, ER-21, ER-27, ER-33, decision 291)
+- **What happened.** `fix/probe-exit-status-logged` found four probes whose failure left nothing in the log: a `df` that could not run read as "disk full",
+  an `id -u` that could not run read as "not root", the `cargo-nextest --version` probe and the boot-volume probes. Each threw stderr away
+  (`2>/dev/null`) or read a `Command`'s output without its exit status, so the log showed the wrong answer and no cause.
+- **Cause.** A probe is written as a question with a yes/no answer; the failure of the question itself is a third answer that no line of code names.
+- **Fix.** The shared wording `ci_tool::probe_failure` and the shell function `probe` log how the command ended and its last stderr lines. Report-only
+  C191 (rule 116) finds the next one in shell (tree-sitter-bash) and Rust (syn); a quiet probe says why in `probe-quiet`.
+- **Rule of thumb.** A command that decides something is run through the shared probe, or says in a comment why its failure may stay unlogged.
+- **Class (ER-21).** A failed question read as an answer: four instances in one branch (above); earlier cousins are the skipped unreadable lines of
+  rule 111 and the `not measured` of ER-33.
+
+## A FLAKY test outside the change blocked the local gates (2026-12-07, fix/flaky-outside-reach-not-blocking, ER-12, ER-22, decision 292)
+- **What happened.** ER-12 and rule 5 (4) let a FLAKY test (failed once, passed its one retry) block only a change that reaches its package,
+  and CI graded it that way (`ci_runs::green::grade_flaky`). The push gate and the member sync and gate ran the host tests with
+  `flaky-result = "fail"` and no grade, so every FLAKY test ended its `tests <ws>` or `overlap-tests <ws>` row red, whatever the change was.
+- **Fix.** The rows read the whole nextest output through the one reader (`nextest_log::read`) and the change's reach through the one
+  definition CI uses (`Touched::reaches_workspace_test`, the package level of `reaches_test`, from the plan the row's narrowing comes from).
+  A row that failed only by FLAKY tests outside the reach passes with one `FLAKY (outside this change): <test>` line each, and the tests are
+  filed as a fix item here (`fix_items::record_local`, once per test and commit; the file is changed in the working tree and not
+  committed). A FLAKY test inside the reach, a test that failed both tries, a failure the summary counts and the log does not name
+  as flaky, and a reach that cannot be told (not measured) all keep the row from passing. A row that passed this way is never stored for reuse.
+- **Fix items, open (each FLAKY: failed once, passed its retry; reproduction first, ER-11, ER-28):**
+  `paddock-ipc` `peer::tests::the_open_phase_code_comes_from_the_call_site`;
+  `paddock-chromium` `launch::tests::a_browser_stopped_at_start_is_paused_and_waited_for_not_called_idle`;
+  `tools/paddock-dev` `setup_rust::...` and `ci_host::host_tools::...` (the exact names are in the failing rows' logs). The last two are
+  probably the macOS hard-link kill that train bb fixes (`fix/no-exec-via-shared-hard-link`); the cause is not confirmed (ER-28), so they stay open
+  until a row of a train after bb passes them.
+  Next: a failing reproduction for each first.
+- **Class (ER-21).** A rule applied by one reader and not by its sibling readers of the same question (CI graded the FLAKY test, the local
+  rows did not): the second instance after "two readers of one question" (rules.md, rule 5).
 
 ## Mutants measured nothing for a week behind green runs (2026-12-06, fix/mutants-control-shows-cause, fix/broken-check-not-green, decision 285)
 - **What happened.** Every mutants.yml run on main from at least 9521 (2026-11-30) to 9826 ended each shard in 0.2 s with
@@ -5244,3 +5290,19 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   `paddock_env::program_file::place` (a copy on macOS, a hard link elsewhere); rule 112 says so and C190
   (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
   prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).
+
+## The activated trial was never run through the real merge check (2026-12-07, decision 306, rule 114)
+
+`ci dispatch --trial --activate` rewrote `docs/ci-active-apps.toml` in the trial merge, and its unit test passed an `ok` closure as the merge
+check. The real merge check (`backwards`) refused the file ("the branch never touched it, but the merge changed it"), so no activated trial
+could be dispatched. **Rule:** a tool path whose output another check judges is tested through that real check, with positive controls.
+The check now accepts the change exactly when `Paddock-Trial-Activate` names the apps newly switched on and nothing else of the file
+changed (`backwards::activation_only`; test `the_real_merge_check_accepts_exactly_the_activation_the_trailer_names`).
+
+## Four tests read the live active-apps registry (2026-12-07, decision 316, rule 115)
+
+Run 9891, the activated trial of a serde_json bump, switched apps on in `docs/ci-active-apps.toml`; four tests of `fix/rule54-review` read that
+live file and failed on two Ubuntu shards. **Rule:** a unit test reads its own fixture (`active_apps::TEST_FIXTURE`), and a test of the live
+tree says `live` in its name. C192 (report-only) finds the pattern; its live-tree findings are counted in docs/gates.toml's review, not fixed
+in one sweep. The same run showed that Debrief has no `app debrief (...)` legs in `ci.yml` (its CI is `debrief.yml`) and that the demos have
+only Ubuntu legs by their contract: the activation was right, and `ci trial-verdict --needs-apps` now asks only apps with `ci.yml` legs.

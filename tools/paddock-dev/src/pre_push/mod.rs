@@ -41,6 +41,7 @@ const KEEP_RUN_LOGS: usize = 20;
 pub mod deny;
 pub mod detached_slow;
 pub mod exec;
+pub mod flaky;
 pub mod gates;
 pub mod kept;
 pub mod known;
@@ -605,6 +606,13 @@ fn command_in(
         .filter(|(_, f)| !f.trim().is_empty())
         .map(|(ws, _)| (ws.clone(), reach.narrowed_names(ws).unwrap_or_default()))
         .collect();
+    // A FLAKY test of a host-test row is graded against the same plan (user decision 292, ER-12): a plan with no per-workspace package
+    // list says nothing of the reach, which is not measured, never a pass (ER-33).
+    facts.flaky_reach = if reach.listed {
+        Ok(crate::ci_runs::green::Touched::from_plan(&plan).with_graph(&graph))
+    } else {
+        Err("the planner gave no per-workspace package list".into())
+    };
     facts.goldens = crate::generators::row_due_in(&work, &history, &graph, &change.files);
     facts.overlap = match (&args.overlap_since, &change.base) {
         (None, _) => overlap::Overlap::NotAsked,
@@ -747,6 +755,7 @@ fn command_in(
             eprintln!("{line}");
         }
     }
+    file_flaky_outside(&root, checked.as_deref().or(head_sha.as_deref()), &rows);
     log_queue_times(&state, checked.as_deref(), &base, &timings);
     // The kept build folders of the throw-away worktrees stay bounded (kept.rs): stale incremental state goes, a folder a build
     // holds is skipped.
@@ -832,6 +841,41 @@ fn slow_after_fast(
             state: state.to_path_buf(),
         },
     ))
+}
+
+/// Files the FLAKY tests outside the change's reach that the host-test rows passed with as fix items in the lessons file of `root`
+/// ([`crate::ci_runs::fix_items`], ER-12, user decision 292). The file is changed in the working tree, never committed here. A failure to
+/// file is a warning that names the tests: the lines of the table are the record then.
+fn file_flaky_outside(root: &Path, sha: Option<&str>, rows: &[(String, exec::Row)]) {
+    let items: Vec<crate::ci_runs::fix_items::LocalItem> = rows
+        .iter()
+        .flat_map(|(id, r)| {
+            r.flaky_outside.iter().map(|o| crate::ci_runs::fix_items::LocalItem {
+                row: id.clone(),
+                test: o.test.clone(),
+                log: r.log.clone(),
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    let tests = items.iter().map(|i| i.test.as_str()).collect::<Vec<_>>().join(", ");
+    let Some(sha) = sha else {
+        eprintln!(
+            "::warning::pre-push: FLAKY tests outside this change were not filed as fix items: the commit is unknown. Tests: {tests}"
+        );
+        return;
+    };
+    match crate::ci_runs::fix_items::record_local(root, sha, &items) {
+        Ok(crate::ci_runs::fix_items::Recorded::Added) => {
+            eprintln!(
+                "pre-push: fix item filed in docs/lessons.md for {tests}; it is an uncommitted change: commit it with your next change"
+            );
+        }
+        Ok(crate::ci_runs::fix_items::Recorded::Already) => eprintln!("pre-push: fix item already filed for {tests}"),
+        Err(e) => eprintln!("::warning::pre-push: FLAKY tests outside this change were not filed as fix items: {e}. Tests: {tests}"),
+    }
 }
 
 /// Reuse of green results for the checkout `work`, records in `state` beside the step history ([`reuse::DIR`]); `None` when it is
@@ -1492,6 +1536,10 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         };
         text.push_str(&line);
         text.push('\n');
+        // A host-test row that passed although FLAKY tests outside the change's reach failed once: one loud line each (ER-12, decision 292).
+        for o in &v.flaky_outside {
+            text.push_str(&format!("  {}\n", flaky::line(o)));
+        }
         let mut row = json!({"id": id, "verdict": kind});
         if let Some(s) = &v.skip {
             row["skip_reason"] = json!(s.code());
@@ -1514,6 +1562,14 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         }
         if let Some(p) = &v.first_panic {
             row["first_panic"] = json!(p);
+        }
+        if !v.flaky_outside.is_empty() {
+            row["flaky_outside"] = json!(
+                v.flaky_outside
+                    .iter()
+                    .map(|o| json!({"test": o.test, "why": o.why}))
+                    .collect::<Vec<_>>()
+            );
         }
         if let Some(green) = &v.reused {
             row["reused"] = json!({"green_at": green.time(), "run": green.run});
@@ -1760,6 +1816,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         target_dir: env.get("CARGO_TARGET_DIR").cloned(),
         inactive: Ok(Default::default()),
         test_filters: Default::default(),
+        flaky_reach: Err("the change's reach was not read".into()),
         nextest_config,
         reached: Default::default(),
         goldens: Ok(Vec::new()),

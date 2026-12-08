@@ -10,23 +10,33 @@
 //! read through [`super::client::Client`].
 //!
 //! One run at a time, in the declared order (`last` in the register; Pitcrew), so one integration CI holds a runner class at a time
-//! (ER-24). A run that fails only in jobs whose log shows the artifact upload timing out ([`classify`]) is an infra fault: its failed
-//! jobs are rerun once (`rerun-failed-jobs` on the same run), never more. Every other red stays red. A red the register accepts
+//! (ER-24). A run that fails only in jobs [`super::infra::classify`] calls infra (the artifact upload timing out, or the runner stalling
+//! in its teardown, user decision 289) is an infra fault: its failed jobs are rerun once (`rerun-failed-jobs` on the same run), never more. Every other red stays red. A red the register accepts
 //! ([`REGISTER`], ER-46) reads `accepted:` with its user decision. One line per app: `green`, `red: <job>: <first error>`,
 //! `accepted: <reason>`, `not measured: <why>` (never a pass, ER-33). Exit 5 on a red, 6 on a not-measured, else 0. The throwaway ref
 //! is never deleted here: it is listed at the end and the user removes it.
 //!
 //! It runs inside the integrator's train sequence, which holds the train's CI reservation, so it does not wait on that reservation
-//! itself (user, 2026-12-05). It starts no dispatch in the quiet window of the nightly ([`QUIET_WINDOW`]), and it records its result
-//! for `./dev ci landing-held` ([`record`], keyed by the train tip): a landing needs rule 54 green or accepted when it applies.
+//! itself (user, 2026-12-05). It starts no dispatch in the quiet window of the nightly, nor one that would still run when it opens
+//! ([`window`], UTC), and it records its result for `./dev ci landing-held` ([`record`], one record per train tip, merged per app): a
+//! landing needs rule 54 green or accepted when it applies. What a pass must show is declared by each app ([`proof`]); the workflows,
+//! the register and the active apps are read at the train tip, never from the working checkout. A member branch (user decision 306)
+//! no longer runs this command: it runs one `ci.yml` trial with the apps it reaches switched on ([`member`]).
 //!
 //! This is a tool, not a check: it has no report-only phase (ER-41).
 
 pub mod member;
+pub mod proof;
 mod real;
 pub mod record;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_review;
+pub mod window;
+
+pub use proof::Proof;
+pub use real::active_tree;
 
 use super::client::{Client, TimedJob};
 use super::job_record::{LogShows, log_shows};
@@ -45,31 +55,6 @@ pub use crate::registers::RULE54 as REGISTER;
 
 /// Failed jobs whose log is read for their first error; a run that fails in more reads this many (the others are counted).
 pub const MAX_LOGS: usize = 5;
-
-/// The nightly's quiet window in local time, `((hour, minute) from, (hour, minute) to)`, start included and end excluded (the nightly runs at
-/// 05:03): no dispatch of this command starts inside it.
-pub const QUIET_WINDOW: ((u32, u32), (u32, u32)) = ((4, 30), (6, 30));
-
-/// Whether local `hour:minute` is inside [`QUIET_WINDOW`].
-pub fn in_quiet_window(hour: u32, minute: u32) -> bool {
-    let at = hour * 60 + minute;
-    let ((fh, fm), (th, tm)) = QUIET_WINDOW;
-    at >= fh * 60 + fm && at < th * 60 + tm
-}
-
-/// The text that refuses a dispatch at local `hour:minute`, or `None` outside the window.
-pub fn window_refusal(hour: u32, minute: u32) -> Option<String> {
-    in_quiet_window(hour, minute).then(|| {
-        let ((fh, fm), (th, tm)) = QUIET_WINDOW;
-        format!(
-            "it is {hour:02}:{minute:02} local, inside the nightly's quiet window {fh:02}:{fm:02} to {th:02}:{tm:02}: no dispatch starts now; run it again after {th:02}:{tm:02}"
-        )
-    })
-}
-
-/// What the artifact upload prints when the server does not answer (`@actions/artifact` v2 through the runner): both parts must be
-/// in the log, and the failed step must be an upload step ([`classify`]).
-const UPLOAD_TIMEOUT: [&str; 2] = ["Failed to CreateArtifact", "Request timeout"];
 
 // ---- the register ----
 
@@ -202,9 +187,11 @@ impl Register {
         Ok(Register { policy, last, accepted })
     }
 
-    /// The register of the checkout at `root`.
-    pub fn load(root: &std::path::Path) -> Result<Register, String> {
-        let text = std::fs::read_to_string(root.join(REGISTER)).map_err(|e| format!("{REGISTER} cannot be read ({e})"))?;
+    /// The register of the tree `src` reads (the train tip's, never the working checkout's).
+    pub fn read(src: &dyn Source) -> Result<Register, String> {
+        let text = src
+            .read(REGISTER)?
+            .ok_or_else(|| format!("{REGISTER} does not exist in {}", src.describe()))?;
         Register::parse(&text)
     }
 
@@ -215,6 +202,17 @@ impl Register {
         self.accepted
             .iter()
             .find(|a| a.app == app && binary.contains(a.binary.as_str()) && test.starts_with(a.test_prefix.as_str()))
+    }
+
+    /// The entry that accepts the failed job `j` of `app` (decision 226): [`Register::accepts`], and the job's only failed step is its
+    /// nextest step (its `::error::failed (exit N): <command>` annotations are exactly that nextest command), and no test of its log
+    /// ended flaky. A job that failed for another reason beside the accepted test (a conformance check, a lint, a flaky test) is a
+    /// real red.
+    pub fn accepts_job(&self, app: &str, j: &FailedJob) -> Option<&Accepted> {
+        if !j.sole_nextest || j.flaky {
+            return None;
+        }
+        self.accepts(app, j.tests.as_deref())
     }
 }
 
@@ -231,44 +229,109 @@ pub struct Target {
     pub takes_gates: bool,
     /// Whether it declares the `bundles` input (Debrief's way to ask for the installers on a manual run).
     pub takes_bundles: bool,
+    /// What a pass of it must show (the app's `releaseProof`).
+    pub proof: Proof,
+    /// Whether the app's contract declares its own CI `workflow` (Debrief's `debrief.yml`): it has no app legs in `ci.yml`, so a
+    /// `ci.yml` trial with it switched on can never show a leg of it.
+    pub own_workflow: bool,
+}
+
+impl Target {
+    /// Whether the gates run for a dispatch that asked for `requested`: a workflow with no `gates` input always runs them.
+    pub fn gates_on(&self, requested: bool) -> bool {
+        !self.takes_gates || requested
+    }
+}
+
+/// Where the repository's files are read: a commit's tree (the train tip, never the working checkout), so a checkout that moved or
+/// has uncommitted edits cannot change what is judged.
+pub trait Source {
+    /// The text of `path`, `None` when the tree has no such file.
+    fn read(&self, path: &str) -> Result<Option<String>, String>;
+    /// The folder names under `apps/`.
+    fn apps(&self) -> Result<Vec<String>, String>;
+    /// What is being read, for a message.
+    fn describe(&self) -> String;
+}
+
+/// The tree of commit `rev` (a full sha) of the repository `git` reads.
+pub struct AtRev<'a> {
+    /// The reader.
+    pub git: &'a crate::git::Git<'a>,
+    /// The commit.
+    pub rev: String,
+}
+
+impl Source for AtRev<'_> {
+    fn read(&self, path: &str) -> Result<Option<String>, String> {
+        self.git.text_at(&self.rev, path)
+    }
+
+    fn apps(&self) -> Result<Vec<String>, String> {
+        let out = self
+            .git
+            .text(&["ls-tree", "--name-only", &self.rev, "apps/"])
+            .map_err(|e| format!("git ls-tree {} apps/: {e}", self.rev))?;
+        Ok(out
+            .lines()
+            .filter_map(|l| l.strip_prefix("apps/"))
+            .map(|l| l.trim_end_matches('/').to_string())
+            .collect())
+    }
+
+    fn describe(&self) -> String {
+        format!("commit {}", self.rev.get(..9).unwrap_or(&self.rev))
+    }
 }
 
 /// The release workflow of each app, from the app's declared contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief's
 /// `debrief.yml`) or else the app's own `<app>-release.yml` (AGENTS.md, "Workflows are named after their app": an app whose gates
 /// fit one Linux job, or that is a leg of ci.yml, releases through it). An app with neither has no release workflow. The inputs it
-/// takes are read through the job model's trigger reader, never by matching text (ER-42).
-pub fn release_workflows(root: &std::path::Path) -> Result<BTreeMap<String, Target>, String> {
+/// takes are read through the job model's trigger reader, never by matching text (ER-42), and what a pass must show is its
+/// `releaseProof` ([`Proof`]). All of it is read from `src`.
+pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, String> {
     let mut out = BTreeMap::new();
-    let apps = root.join("apps");
-    for e in std::fs::read_dir(&apps).map_err(|e| format!("{} cannot be read ({e})", apps.display()))? {
-        let app = e.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
-        let contract = apps.join(&app).join("paddock.ci.json");
-        let Ok(text) = std::fs::read_to_string(&contract) else { continue };
-        let declared =
-            serde_json::from_str::<Value>(&text).map_err(|e| format!("apps/{app}/paddock.ci.json is not JSON: {e}"))?["workflow"]
-                .as_str()
-                .filter(|w| !w.is_empty() && w.ends_with(".yml") && !w.contains('/'))
-                .map(str::to_string);
+    for app in src.apps()? {
+        let Some(text) = src.read(&format!("apps/{app}/paddock.ci.json"))? else {
+            continue;
+        };
+        let contract = serde_json::from_str::<Value>(&text).map_err(|e| format!("apps/{app}/paddock.ci.json is not JSON: {e}"))?;
+        let declared = contract["workflow"]
+            .as_str()
+            .filter(|w| !w.is_empty() && w.ends_with(".yml") && !w.contains('/'))
+            .map(str::to_string);
+        let declared_own = declared.is_some();
         let own = format!("{app}-release.yml");
         let workflow = match declared {
             Some(w) => w,
-            None if root.join(".gitea/workflows").join(&own).is_file() => own,
+            None if src.read(&format!(".gitea/workflows/{own}"))?.is_some() => own,
             None => continue,
         };
-        let path = root.join(".gitea/workflows").join(&workflow);
-        let wf = std::fs::read_to_string(&path).map_err(|e| format!("{workflow} (the release workflow of {app}) cannot be read ({e})"))?;
+        let wf = src
+            .read(&format!(".gitea/workflows/{workflow}"))?
+            .ok_or_else(|| format!("{workflow} (the release workflow of {app}) does not exist in {}", src.describe()))?;
         let t = triggers(&wf).map_err(|_| format!("workflow file {workflow} is not read by the CI job model"))?;
         out.insert(
             app.clone(),
             Target {
-                app,
                 takes_gates: t.takes_input("gates"),
                 takes_bundles: t.takes_input("bundles"),
+                proof: Proof::parse(&contract, &app)?,
+                own_workflow: declared_own,
+                app,
                 workflow,
             },
         );
     }
     Ok(out)
+}
+
+/// The apps active in `src`'s `docs/ci-active-apps.toml`.
+pub fn active_apps(src: &dyn Source) -> Result<BTreeSet<String>, String> {
+    let text = src
+        .read(crate::active_apps::FILE)?
+        .ok_or_else(|| format!("{} does not exist in {}", crate::active_apps::FILE, src.describe()))?;
+    Ok(crate::active_apps::ActiveApps::parse(&text)?.active)
 }
 
 /// The apps the planner's answer (`dev plan <base> <head>`) reaches: its `apps`, or every release app when it runs everything.
@@ -311,29 +374,7 @@ pub fn select(reached: &BTreeSet<String>, release: &BTreeMap<String, Target>, re
 
 // ---- reading a run ----
 
-/// Why a failed job failed, as far as its own log says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fault {
-    /// The infrastructure, not the code: the artifact upload timed out. Holds what was seen.
-    Infra(&'static str),
-    /// Anything else, or nothing recognised: a real red.
-    Real,
-}
-
-/// An infra fault only when the log shows the upload timing out AND every failed step is an upload step; a log that shows another
-/// error, no log, or a step that is not an upload is a real red (an unrecognised red is never rerun and never green, ER-33).
-pub fn classify(failed_steps: &[String], log: Option<&str>) -> Fault {
-    let upload = |s: &String| {
-        let s = s.to_ascii_lowercase();
-        s.contains("upload") || s.contains("artifact")
-    };
-    match log {
-        Some(l) if !failed_steps.is_empty() && failed_steps.iter().all(upload) && UPLOAD_TIMEOUT.iter().all(|p| l.contains(p)) => {
-            Fault::Infra("the artifact upload timed out (CreateArtifact: Request timeout)")
-        }
-        _ => Fault::Real,
-    }
-}
+pub use super::infra::Fault;
 
 /// What a log line that starts with an error says: an annotation (`::error::`, `##[error]`) or a rustc error (`error[E0433]: ...`).
 /// A line that only mentions an annotation, such as a script's `echo "::error::rustup is not installed"` that the runner prints as
@@ -381,6 +422,22 @@ pub struct FailedJob {
     pub error: String,
     /// The tests its nextest log shows failed, `None` when the log has no whole nextest run (or no log): nothing is accepted then.
     pub tests: Option<Vec<(String, String)>>,
+    /// Whether its one failed step is a nextest step alone: a single failed step whose `::error::failed (exit N): <command>` annotations
+    /// are exactly one `cargo nextest run` ([`sole_nextest`]). Anything else keeps a register entry from accepting the job.
+    pub sole_nextest: bool,
+    /// Whether a test of its log ended flaky (a retry passed): the job is then never accepted.
+    pub flaky: bool,
+}
+
+/// Whether a failed job's failure is its nextest step alone: one failed step, and its log's composite annotations
+/// ([`crate::plan_since::composite_annotations`], the one reader of them) are exactly one `failed (exit N): ... cargo nextest run ...`.
+pub fn sole_nextest(failed_steps: &[String], log: Option<&str>) -> bool {
+    let Some(log) = log else { return false };
+    let [_] = failed_steps else { return false };
+    match crate::plan_since::composite_annotations(log) {
+        Ok(errs) => matches!(errs.as_slice(), [e] if e.starts_with("failed (exit ") && e.contains("cargo nextest run")),
+        Err(_) => false,
+    }
 }
 
 /// A finished run, read once: its conclusion, its failed jobs and whether a bundle job passed.
@@ -398,8 +455,9 @@ pub struct RunRead {
     pub unread: usize,
     /// Jobs that were cancelled, unfinished or ended in a word this reader does not know.
     pub unsettled: Vec<String>,
-    /// A bundle job ran and passed: the installers were built (a green run with none proves nothing, ER-33).
-    pub bundle_passed: bool,
+    /// The names of the jobs that passed (a caller of a reusable workflow too): what [`Proof`] is checked against. A green run whose
+    /// proof is missing proves nothing (ER-33).
+    pub passed: Vec<String>,
 }
 
 /// Reads run `run`: one call for the run and one for its jobs, then one log per failed job, at most [`MAX_LOGS`] (the budget a test
@@ -419,22 +477,36 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
         failed_jobs = jobs.iter().filter(|j| j.outcome == JobOutcome::Failed).collect();
     }
     let unread = failed_jobs.len().saturating_sub(MAX_LOGS);
-    let mut failed = Vec::new();
+    let mut read_jobs = Vec::new();
     // per-item: the server has no bulk log call; at most MAX_LOGS failed jobs are read, none for a green run
     for j in failed_jobs.into_iter().take(MAX_LOGS) {
         let (log, note) = match client.log(j.id) {
             Ok(l) => (l, None),
             Err(e) => (None, Some(format!("its log could not be read: {e}"))),
         };
-        let tests = log
-            .as_deref()
-            .and_then(|l| crate::nextest_log::read(l).ok())
-            .map(|n| n.failed.into_iter().collect::<Vec<_>>());
+        read_jobs.push((j, log, note));
+    }
+    // A job that only reports another job's failure follows that job's fault: when the run's other failed jobs are infra, it is infra too
+    // (run 9859: the release verdict after a bundle job's upload timed out), so the one rerun applies. Beside any real failure it stays real.
+    let any_infra = read_jobs
+        .iter()
+        .any(|(j, log, _)| matches!(super::infra::classify(j, log.as_deref()), Fault::Infra(_)));
+    let mut failed = Vec::new();
+    for (j, log, note) in read_jobs {
+        let nextest = log.as_deref().and_then(|l| crate::nextest_log::read(l).ok());
+        let flaky = nextest.as_ref().is_some_and(|n| !n.flaky.is_empty());
+        let tests = nextest.map(|n| n.failed.into_iter().collect::<Vec<_>>());
+        let mut fault = super::infra::classify(j, log.as_deref());
+        if fault == Fault::Real && any_infra && super::infra::follows(j, log.as_deref()) {
+            fault = Fault::Infra(super::infra::FOLLOW_ON_WHAT);
+        }
         failed.push(FailedJob {
             name: j.name.clone(),
             steps: j.failed_steps.clone(),
             tests,
-            fault: classify(&j.failed_steps, log.as_deref()),
+            flaky,
+            sole_nextest: sole_nextest(&j.failed_steps, log.as_deref()),
+            fault,
             error: note.unwrap_or_else(|| first_error(log.as_deref(), &j.failed_steps)),
         });
     }
@@ -453,9 +525,11 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
             )
         })
         .collect();
-    let bundle_passed = jobs
+    let passed = jobs
         .iter()
-        .any(|j| !j.is_caller() && j.outcome == JobOutcome::Passed && j.name.to_ascii_lowercase().contains("bundle"));
+        .filter(|j| j.outcome == JobOutcome::Passed)
+        .map(|j| j.name.clone())
+        .collect();
     Ok(RunRead {
         run,
         attempt: info.run_attempt,
@@ -463,7 +537,7 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
         failed,
         unread,
         unsettled,
-        bundle_passed,
+        passed,
     })
 }
 
@@ -489,23 +563,30 @@ pub enum Verdict {
     Skipped(String),
 }
 
-/// Judges a finished run of `app`. Never green unless the run passed AND a bundle job passed AND nothing is unsettled.
-pub fn judge(read: &RunRead, app: &str, register: &Register, today: &str) -> Verdict {
+/// Judges a finished run of `t`'s app, with `gates` the gates that were asked for. Never green and never accepted unless the run's
+/// declared proof ([`Proof`]) is complete: the gates' jobs passed when the gates were on, an installer was built, and nothing is
+/// unsettled; missing proof is `not measured` (ER-33).
+pub fn judge(read: &RunRead, t: &Target, gates: bool, register: &Register, today: &str) -> Verdict {
+    let app = t.app.as_str();
+    let unproven = |accepted: bool| t.proof.missing(&read.passed, t.gates_on(gates), accepted);
     match read.conclusion.as_str() {
         "success" => {
             if !read.unsettled.is_empty() {
-                Verdict::NotMeasured(format!(
+                return Verdict::NotMeasured(format!(
                     "run {} is green but these jobs did not settle: {}",
                     read.run,
                     read.unsettled.join(", ")
-                ))
-            } else if !read.bundle_passed {
-                Verdict::NotMeasured(format!(
-                    "run {} is green but no bundle job ran, so no installer was built (is {app} active in the throwaway's docs/ci-active-apps.toml?)",
-                    read.run
-                ))
-            } else {
+                ));
+            }
+            let missing = unproven(false);
+            if missing.is_empty() {
                 Verdict::Green
+            } else {
+                Verdict::NotMeasured(format!(
+                    "run {} is green but it does not show what a pass must (apps/{app}/paddock.ci.json releaseProof): {} (is {app} active in the throwaway's docs/ci-active-apps.toml?)",
+                    read.run,
+                    missing.join("; ")
+                ))
             }
         }
         "failure" => {
@@ -514,7 +595,7 @@ pub fn judge(read: &RunRead, app: &str, register: &Register, today: &str) -> Ver
             }
             let mut accepted = Vec::new();
             for j in &read.failed {
-                match register.accepts(app, j.tests.as_deref()) {
+                match register.accepts_job(app, j) {
                     Some(a) => accepted.push(format!(
                         "{}: decision {} ({}; review {}{}; {}): {}",
                         j.name,
@@ -545,6 +626,21 @@ pub fn judge(read: &RunRead, app: &str, register: &Register, today: &str) -> Ver
                     read.run, read.unread
                 ));
             }
+            if !read.unsettled.is_empty() {
+                return Verdict::NotMeasured(format!(
+                    "run {} failed only on an accepted red, but these jobs did not settle: {}",
+                    read.run,
+                    read.unsettled.join(", ")
+                ));
+            }
+            let missing = unproven(true);
+            if !missing.is_empty() {
+                return Verdict::NotMeasured(format!(
+                    "run {} failed only on an accepted red, but it does not show the rest of a pass: {}",
+                    read.run,
+                    missing.join("; ")
+                ));
+            }
             Verdict::Accepted(accepted.join("; "))
         }
         "cancelled" => Verdict::NotMeasured(format!("run {} was cancelled: it proves nothing", read.run)),
@@ -557,11 +653,7 @@ pub fn judge(read: &RunRead, app: &str, register: &Register, today: &str) -> Ver
 
 /// Whether a red of this read is worth one rerun: it has a failed job no register entry accepts, and every such job is an infra fault.
 pub fn infra_only(read: &RunRead, app: &str, register: &Register) -> bool {
-    let open: Vec<&FailedJob> = read
-        .failed
-        .iter()
-        .filter(|j| register.accepts(app, j.tests.as_deref()).is_none())
-        .collect();
+    let open: Vec<&FailedJob> = read.failed.iter().filter(|j| register.accepts_job(app, j).is_none()).collect();
     !open.is_empty() && read.unread == 0 && open.iter().all(|j| matches!(j.fault, Fault::Infra(_)))
 }
 
@@ -578,11 +670,26 @@ pub struct Row {
     pub run: Option<u64>,
     /// The infra fault that was rerun once, if one was.
     pub reran: Option<String>,
+    /// Whether the run's gates were on (asked for, or always run by a workflow with no `gates` input): a green or accepted verdict
+    /// without them is not held by a landing ([`record`]).
+    pub gates: bool,
     /// The verdict.
     pub verdict: Verdict,
 }
 
 impl Row {
+    /// A row with no run yet.
+    pub fn new(app: &str, workflow: Option<&str>, verdict: Verdict) -> Row {
+        Row {
+            app: app.to_string(),
+            workflow: workflow.map(str::to_string),
+            run: None,
+            reran: None,
+            gates: false,
+            verdict,
+        }
+    }
+
     /// The line printed for the app.
     pub fn line(&self) -> String {
         let run = self.run.map(|r| format!(" [run {r}]")).unwrap_or_default();
@@ -648,8 +755,9 @@ pub trait Ports {
     fn wait(&mut self, run: u64) -> Waited;
     /// Reads the finished run.
     fn read(&mut self, run: u64) -> Result<RunRead, String>;
-    /// `Some(why)` while a dispatch may not start (the quiet window), `Err` when the local time cannot be read (nothing starts then).
-    fn window(&mut self) -> Result<Option<String>, String>;
+    /// `Some(why)` while a run expected to take `expected` minutes may not start (the quiet window, [`window`]), `Err` when the time
+    /// cannot be read (nothing starts then). Asked before a dispatch; the dispatch and a rerun ask again right before their POST.
+    fn window(&mut self, expected: u32) -> Result<Option<String>, String>;
     /// Reruns the failed jobs of `run` (after attempt `after_attempt`) and returns once the next attempt has started.
     fn rerun_failed(&mut self, run: u64, after_attempt: u64) -> Result<(), String>;
 }
@@ -667,14 +775,9 @@ pub fn execute(
     let mut rows = Vec::new();
     // per-item: one release run per reached app, one at a time (ER-24); that is the command's job
     for t in targets {
-        let mut row = Row {
-            app: t.app.clone(),
-            workflow: Some(t.workflow.clone()),
-            run: None,
-            reran: None,
-            verdict: Verdict::NotMeasured("not started".into()),
-        };
-        match ports.window() {
+        let mut row = Row::new(&t.app, Some(&t.workflow), Verdict::NotMeasured("not started".into()));
+        row.gates = t.gates_on(gates);
+        match ports.window(t.proof.expected()) {
             Ok(None) => {}
             Ok(Some(why)) => {
                 row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}"));
@@ -717,7 +820,7 @@ pub fn execute(
                 Ok(r) => r,
                 Err(e) => break Verdict::NotMeasured(format!("run {run} could not be read: {e}")),
             };
-            let verdict = judge(&read, &t.app, register, today);
+            let verdict = judge(&read, t, gates, register, today);
             if matches!(verdict, Verdict::Red { .. }) && !rerun_done && infra_only(&read, &t.app, register) {
                 rerun_done = true;
                 let why = read
@@ -751,14 +854,37 @@ pub fn execute(
 
 // ---- what a landing asks ----
 
+/// The earlier tips of the train whose records a landing may reuse for an app (user decision 305), and the planner between two commits.
+pub struct History<'a> {
+    /// Earlier commits of the train that have a record, nearest first.
+    pub earlier: Vec<String>,
+    /// `plan(from, to)`: the planner's answer for `from..to`.
+    pub between: &'a dyn Fn(&str, &str) -> Result<Value, String>,
+}
+
+/// Whether the change from `earlier` to the tip reaches nothing of `app`, so `earlier`'s pass for it still holds. Conservative: a plan
+/// that could not run, that runs everything (`all`), that says shared crates changed (`crates`) or that names the app is a no.
+pub fn untouched_since(plan: &Result<Value, String>, app: &str) -> bool {
+    match plan {
+        Ok(p) => {
+            p["all"] != Value::Bool(true)
+                && p["crates"] != Value::Bool(true)
+                && !p["apps"].as_array().into_iter().flatten().any(|a| a.as_str() == Some(app))
+        }
+        Err(_) => false,
+    }
+}
+
 /// Rule 54's answer for a train tip, for `ci landing-held`: whether it applies (the planner reaches an app that has a release workflow),
 /// and if so what the recorded run says ([`record`]). `plan` is the planner's answer for `base..tip`, `Err` when it could not run (not
-/// held: nothing is assumed, ER-33).
+/// held: nothing is assumed, ER-33). An app the tip's own record does not hold is looked for in the train's earlier records
+/// ([`History`]): the nearest pass of it counts when nothing since reaches that app ([`untouched_since`]).
 pub fn landing_state_with(
     state: &std::path::Path,
     tip: &str,
     release: &BTreeMap<String, Target>,
     plan: Result<Value, String>,
+    history: &History<'_>,
 ) -> record::Rule54State {
     use record::Rule54State;
     let plan = match plan {
@@ -772,17 +898,71 @@ pub fn landing_state_with(
     if required.is_empty() {
         return Rule54State::NotApplicable;
     }
-    record::read(state, tip, &required)
+    let running = record::running_path(state, tip).is_file();
+    let mut all = match record::entries(state, tip) {
+        Ok(e) => e.unwrap_or_default(),
+        Err(e) => return Rule54State::NotHeld(e),
+    };
+    let mut between: BTreeMap<&str, Result<Value, String>> = BTreeMap::new();
+    for app in &required {
+        if all.get(app).is_some_and(|e| e.holds() || e.verdict == "red") {
+            continue;
+        }
+        for earlier in &history.earlier {
+            let Ok(Some(old)) = record::entries(state, earlier) else { continue };
+            let Some(entry) = old.get(app).filter(|e| e.holds()) else {
+                continue;
+            };
+            let plan = between.entry(earlier.as_str()).or_insert_with(|| (history.between)(earlier, tip));
+            if untouched_since(plan, app) {
+                all.insert(app.clone(), entry.clone());
+            }
+            // The nearest pass decides: an older one has a longer way to the tip.
+            break;
+        }
+    }
+    if all.is_empty() && !running {
+        return record::read(state, tip, &required);
+    }
+    record::judge(&all, &required, running, tip)
 }
 
-/// [`landing_state_with`] for the checkout at `root`: the planner is run for `origin/main..tip` and the record read from its state folder.
+/// The earlier first-parent commits of the train (`origin/main..tip`, at most [`MAX_HISTORY`]) that have a record, nearest first.
+fn earlier_tips(root: &std::path::Path, state: &std::path::Path, tip: &str) -> Vec<String> {
+    let git = crate::git::Git::new(root);
+    let range = format!("origin/main..{tip}");
+    let Ok(log) = git.text(&["rev-list", "--first-parent", &format!("--max-count={MAX_HISTORY}"), &range]) else {
+        return Vec::new();
+    };
+    log.lines()
+        .map(str::trim)
+        .filter(|c| *c != tip && record::path(state, c).is_file())
+        .map(str::to_string)
+        .collect()
+}
+
+/// How many first-parent commits of the train [`earlier_tips`] looks at.
+pub const MAX_HISTORY: usize = 200;
+
+/// [`landing_state_with`] for the checkout at `root`: the planner is run for `origin/main..tip`, the workflows are read at `tip`, and
+/// the record read from the state folder.
 pub fn landing_state(root: &std::path::Path, tip: &str) -> record::Rule54State {
-    let release = match release_workflows(root) {
+    let git = crate::git::Git::new(root);
+    let release = match release_workflows(&AtRev {
+        git: &git,
+        rev: tip.to_string(),
+    }) {
         Ok(r) => r,
         Err(e) => return record::Rule54State::NotHeld(format!("rule 54: the release workflows could not be read ({e})")),
     };
     let plan = crate::queue::real::run_planner(root, "origin/main", tip);
-    landing_state_with(&crate::git::state_dir(root), tip, &release, plan)
+    let state = crate::git::state_dir(root);
+    let between = |from: &str, to: &str| crate::queue::real::run_planner(root, from, to);
+    let history = History {
+        earlier: earlier_tips(root, &state, tip),
+        between: &between,
+    };
+    landing_state_with(&state, tip, &release, plan, &history)
 }
 
 // ---- the command ----
@@ -790,9 +970,10 @@ pub fn landing_state(root: &std::path::Path, tip: &str) -> record::Rule54State {
 /// Arguments of `ci rule54`.
 #[derive(Args)]
 pub struct Rule54Args {
-    /// The train, or a member branch (`--member`, user decision 281): a branch or ref whose tip is what is built (it must be on origin; the
-    /// throwaway is made on top of it, and the record is keyed by that tip).
-    #[arg(long, visible_alias = "member", value_name = "REF")]
+    /// The train: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record
+    /// is keyed by that tip). A member branch does not run this (user decision 306): it runs one `ci.yml` trial with the apps it
+    /// reaches switched on, `./dev merge sync-member`.
+    #[arg(long, value_name = "REF")]
     train: String,
     /// Only these apps (comma separated), instead of the apps the planner says the train reaches.
     #[arg(long, value_name = "APPS", value_delimiter = ',', conflicts_with = "all")]
@@ -800,7 +981,8 @@ pub struct Rule54Args {
     /// Every app that has a release workflow.
     #[arg(long)]
     all: bool,
-    /// Dispatch with `gates=false` (rule 54 (a3): only when the counting full `ci.yml` run is green on that exact commit). Default: gates on.
+    /// Dispatch with `gates=false` (rule 54 (a3): only for an ACTIVE app, whose full `ci.yml` run is green on that exact commit; an inactive
+    /// app's gates have no other run, so it is refused). A record of such a run is not held by a landing. Default: gates on.
     #[arg(long)]
     no_gates: bool,
     /// The longest each wait takes (for a busy runner, and for each run to finish), for example 3h; default 3h. The wait always ends.
@@ -826,20 +1008,26 @@ pub struct Rule54Args {
     root: Option<PathBuf>,
 }
 
-/// The ref name of the throwaway of a train tip: one per tip sha, so a train that moved gets a new one and an old one is never reused.
-pub fn throwaway_ref(train: &str, tip: &str) -> String {
+/// The ref name of the throwaway of a train tip and an app set: one per tip sha and per set of apps, so a train that moved gets a new
+/// one, a run of other apps never moves the ref of an earlier one, and an old one is never reused.
+pub fn throwaway_ref(train: &str, tip: &str, apps: &[String]) -> String {
     let name = train.strip_prefix("origin/").unwrap_or(train);
     let name = name.strip_prefix("refs/heads/").unwrap_or(name);
-    // A train's name is its own; a member branch (or a sync ref) is marked, so the two never share a throwaway.
-    let (kind, name) = match name.strip_prefix("train/") {
-        Some(rest) => ("", rest),
-        None => ("member-", name),
+    let name = name.strip_prefix("train/").unwrap_or(name);
+    let slug = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || "_-".contains(c) { c } else { '-' })
+            .collect()
     };
-    let slug: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || "_-".contains(c) { c } else { '-' })
-        .collect();
-    format!("throwaway/rule54-{kind}{}-{}", slug.trim_matches('-'), tip.get(..9).unwrap_or(tip))
+    let mut set: Vec<&str> = apps.iter().map(String::as_str).collect();
+    set.sort_unstable();
+    set.dedup();
+    let set = set.iter().map(|a| slug(a)).collect::<Vec<_>>().join("_");
+    format!(
+        "throwaway/rule54-{}-{}-{set}",
+        slug(name).trim_matches('-'),
+        tip.get(..9).unwrap_or(tip)
+    )
 }
 
 fn usage(msg: impl Into<String>) -> CliError {
@@ -864,6 +1052,34 @@ fn plan_text(train: &str, tip: &str, git_ref: &str, targets: &[Target], skipped:
     out
 }
 
+/// The apps `--no-gates` may not be used for: the ones `active` (the tip's `docs/ci-active-apps.toml`) does not name, because no
+/// `ci.yml` run of the tip runs their gates (rule 54 (a3)).
+pub fn no_gates_refused(targets: &[Target], active: &BTreeSet<String>) -> Vec<String> {
+    targets.iter().filter(|t| !active.contains(&t.app)).map(|t| t.app.clone()).collect()
+}
+
+/// The JSON of an answer (`--json`, dry run or real): the one shape both build, so a real run says each app's `verdict` as a dry run does.
+#[allow(clippy::too_many_arguments)]
+pub fn result_data(
+    train: &str,
+    tip: &str,
+    git_ref: &str,
+    pushed: Option<&str>,
+    gates: bool,
+    dry_run: bool,
+    rows: &[Row],
+    policy: &str,
+) -> Value {
+    json!({
+        "train": train, "tip": tip, "throwaway": {"ref": git_ref, "sha": pushed},
+        "gates": gates, "dryRun": dry_run,
+        "apps": rows.iter().map(|r| json!({
+            "app": r.app, "workflow": r.workflow, "run": r.run, "verdict": r.word(), "line": r.line(), "reran": r.reran,
+        })).collect::<Vec<_>>(),
+        "policy": policy,
+    })
+}
+
 /// `ci rule54`.
 pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     let root = a
@@ -875,8 +1091,6 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     if max.is_zero() || max > crate::wait::MAX_LIMIT {
         return Err(usage(format!("--max {} is out of range: use 1s to 24h.", a.max)));
     }
-    let register = Register::load(&root).map_err(|e| CliError::failure(e).with_hint("Restore docs/ci-rule54.toml."))?;
-    let release = release_workflows(&root).map_err(CliError::failure)?;
     let git = crate::git::Git::new(&root);
     let tip = git
         .bytes(&["rev-parse", "--verify", &format!("{}^{{commit}}", a.train)])
@@ -885,6 +1099,14 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
             CliError::failure(format!("the train {} is not in this checkout: {e}", a.train))
                 .with_hint("Run `git fetch origin` in the integrator's worktree, then give the train branch or origin/<train>.")
         })?;
+    // Everything the judgement rests on is read at the tip, never from the working checkout.
+    let src = AtRev {
+        git: &git,
+        rev: tip.clone(),
+    };
+    let register = Register::read(&src).map_err(|e| CliError::failure(e).with_hint("Restore docs/ci-rule54.toml."))?;
+    let release = release_workflows(&src).map_err(CliError::failure)?;
+    let active = active_apps(&src).map_err(CliError::failure)?;
     let reached: BTreeSet<String> = if a.all {
         release.keys().cloned().collect()
     } else if !a.apps.is_empty() {
@@ -899,45 +1121,40 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
         })?;
         reached_apps(&plan, &release)
     };
-    if let Some(bad) = reached
-        .iter()
-        .find(|app| !root.join("apps").join(app).join("paddock.ci.json").is_file())
-    {
+    let known = src.apps().map_err(CliError::failure)?;
+    if let Some(bad) = reached.iter().find(|app| !known.contains(app)) {
         return Err(usage(format!("{bad} is not an app (no apps/{bad}/paddock.ci.json).")));
     }
     let (targets, skipped) = select(&reached, &release, &register);
-    let git_ref = throwaway_ref(&a.train, &tip);
+    if a.no_gates {
+        let inactive = no_gates_refused(&targets, &active);
+        if !inactive.is_empty() {
+            return Err(usage(format!(
+                "--no-gates is refused for {}: not active in {} at the tip, so no ci.yml run of it runs their gates (rule 54 (a3)).",
+                inactive.join(", "),
+                crate::active_apps::FILE
+            ))
+            .with_hint("Run it with the gates on (the default)."));
+        }
+    }
+    let apps: Vec<String> = targets.iter().map(|t| t.app.clone()).collect();
+    let git_ref = throwaway_ref(&a.train, &tip, &apps);
     let gates = !a.no_gates;
     let plan = plan_text(&a.train, &tip, &git_ref, &targets, &skipped, gates);
-    let data = |rows: &[Row], pushed: Option<&str>| {
-        json!({
-            "train": a.train, "tip": tip, "throwaway": {"ref": git_ref, "sha": pushed},
-            "gates": gates, "dryRun": a.dry_run,
-            "apps": rows.iter().map(|r| json!({
-                "app": r.app, "workflow": r.workflow, "run": r.run, "verdict": r.word(), "line": r.line(), "reran": r.reran,
-            })).collect::<Vec<_>>(),
-            "policy": register.policy,
-        })
-    };
+    let data = |rows: &[Row], pushed: Option<&str>| result_data(&a.train, &tip, &git_ref, pushed, gates, a.dry_run, rows, &register.policy);
     let skipped_rows: Vec<Row> = skipped
         .iter()
-        .map(|(app, why)| Row {
-            app: app.clone(),
-            workflow: None,
-            run: None,
-            reran: None,
-            verdict: Verdict::Skipped(why.clone()),
-        })
+        .map(|(app, why)| Row::new(app, None, Verdict::Skipped(why.clone())))
         .collect();
     if a.dry_run {
         let planned: Vec<Row> = targets
             .iter()
-            .map(|t| Row {
-                app: t.app.clone(),
-                workflow: Some(t.workflow.clone()),
-                run: None,
-                reran: None,
-                verdict: Verdict::NotMeasured("dry run: nothing was dispatched".into()),
+            .map(|t| {
+                Row::new(
+                    &t.app,
+                    Some(&t.workflow),
+                    Verdict::NotMeasured("dry run: nothing was dispatched".into()),
+                )
             })
             .chain(skipped_rows)
             .collect();

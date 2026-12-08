@@ -61,6 +61,9 @@ pub struct Gate {
     /// ([`paddock_env::not_measured`]) and reads it after the run. A test that recorded itself there could not look: the row is
     /// reported `not measured`, never passed (ER-33; nextest has no such state).
     pub reads_not_measured: bool,
+    /// The row runs the host tests and grades a FLAKY test against the change's reach ([`super::flaky`], user decision 292): the
+    /// workspace and the reach. `None` for every other row.
+    pub flaky: Option<Box<super::flaky::Grading>>,
 }
 
 impl Gate {
@@ -157,6 +160,9 @@ pub struct Facts {
     /// The ids of the generator entries of `docs/generators.toml` the change reaches ([`crate::generators::row_due_in`]), or why they
     /// cannot be told (the `goldens` row is then not measured, never a pass).
     pub goldens: Result<Vec<String>, String>,
+    /// What a FLAKY test of a host-test row is graded against ([`super::flaky`]): the change's reach from the plan the row's narrowing
+    /// also comes from, or why it cannot be told.
+    pub flaky_reach: Result<crate::ci_runs::green::Touched, String>,
     /// The packages both the member and main changed, when `merge sync-member` asked (`--overlap-since`; [`super::overlap`]).
     pub overlap: super::overlap::Overlap,
     /// Who this run's steps are for: a train run's rows pass it on to every `./dev` child that takes a `throttle` slot of its own
@@ -263,6 +269,7 @@ pub(crate) fn gate(id: String, cwd: &str, program: &str, args: &[&str], rank: u8
         ci_env: false,
         children_queue: false,
         reads_not_measured: false,
+        flaky: None,
     }
 }
 
@@ -874,6 +881,10 @@ fn tests_gate(id: String, ws: &str, facts: &Facts, filter: &str, next: String) -
     g.build_dir = Some(build_dir(facts, ws, None));
     // The row's tests may record that they could not look (`paddock_testkit::not_measured`); the executor reads the file after the run.
     g.reads_not_measured = true;
+    g.flaky = Some(Box::new(super::flaky::Grading {
+        workspace: ws.to_string(),
+        reach: facts.flaky_reach.clone(),
+    }));
     g
 }
 

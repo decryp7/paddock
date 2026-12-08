@@ -3,7 +3,7 @@
  "jobs": [
   {
    "id": 11,
-   "name": "installers / bundle (macos-latest)",
+   "name": "bundle (macos-latest)",
    "labels": [
     "ubuntu-latest"
    ],
