@@ -834,6 +834,31 @@ fn a_stand_in_that_stops_itself_goes_on_after_sigcont() {
     assert!(after.exists());
 }
 
+/// A program the OS killed: the caller sees signal 9 and no exit code, after what it printed before.
+#[cfg(unix)]
+#[test]
+fn a_stand_in_that_kills_itself_ends_by_signal_9_after_its_output() {
+    use std::os::unix::process::ExitStatusExt;
+    let s = Scratch::new();
+    let p = StandIn::new(&s.work(), "df")
+        .answers(
+            Actions::new()
+                .stderr("about to go")
+                .kills_itself()
+                .stdout("never"),
+        )
+        .install()
+        .unwrap();
+    let o = run(p.program(), &[]);
+    assert_eq!(
+        (o.status.code(), o.status.signal()),
+        (None, Some(9)),
+        "{o:?}"
+    );
+    assert_eq!(err(&o), "about to go\n");
+    assert_eq!(out(&o), "");
+}
+
 #[test]
 fn files_are_the_program_and_its_script_to_pack_or_serve_and_they_run_where_they_are_put() {
     let s = Scratch::new();
