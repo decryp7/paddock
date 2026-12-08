@@ -35,7 +35,10 @@ unique (C31).
    A report-only gate reports in the job summary, a `::warning::` per finding and the terminal, with a test
    that a planted finding appears there (ER-41, user, 2026-11-24).
    A FLAKY test (fails, then passes on its one retry) blocks a landing only when the change touches the test itself or the
-   source it exercises (its feature or module); see rule 50 (k) (ER-12, user, 2026-11-19).
+   source it exercises (its feature or module); see rule 50 (k) (ER-12, user, 2026-11-19). The push gate and the member sync and gate grade the
+   host-test rows (`tests <ws>`, `overlap-tests <ws>`) the same way (user decision 292, 2026-12-07): a FLAKY test outside the change's reach does
+   not block the row, it prints `FLAKY (outside this change): <test>` and is filed as a fix item; one inside the reach, a double failure and a reach
+   that cannot be told (not measured) still stop it (`pre_push/flaky.rs`; the reach is `Touched::reaches_workspace_test`, the one CI uses).
    A reviewer of a bug fix runs a mutation check on it (user, 2026-10-30), in their own worktree: for Rust,
    `cargo mutants --in-diff <diff> -p <crate> --timeout-multiplier 3` with `CARGO_BUILD_JOBS=2` (install once with
    `cargo install cargo-mutants --locked`); for TypeScript, revert the fix and run the new test. The review reports whether
@@ -699,8 +702,19 @@ looks like a pass. `ci triage` read a skipped job as a pass (docs/lessons.md, 20
 ` waiting ` and showed an old load-gate line (fix/gate-shows-live-queue-reason); the sweep that followed found the same shape in eight readers
 (docs/lessons.md, "A reader skipped the line it could not read"). Status: in force.
 
+## Programs and hard links (user decision 283, 2026-12-06)
+112. **On macOS, never run a program through a hard link whose other links can be removed; a second
+name for a program is made by `paddock_env::program_file::place`** (user decision 283, 2026-12-06, in chat; ER-21, ER-22, ER-28).
+`place` copies on macOS (a clone on APFS: no bytes written, an inode of its own) and hard-links elsewhere, copying where a link cannot
+be made. A link of a file that is never run (a lock file, a test's data file) takes `// conformance: not-a-program — <why>`; C190
+(report-only) finds a bare `hard_link` anywhere else. *Why:* syspolicyd scans a provenance-tagged program when it starts, and when the
+path it scans is gone it kills a process that shares the inode: two stand-ins died with signal 9 at their start on 2026-12-05, and a
+reproduction gave 14 kills in 26,000 starts with hard links and 0 with copies ([lessons.md](lessons.md#a-removed-hard-link-of-a-program-gets-its-siblings-killed-on-macos-2026-12-06-fixstand-in-sigkill-er-28-er-21-decision-282);
+<https://developer.apple.com/forums/thread/663456>). The same shape was in `./dev`'s holds, the paddock-shim install and a Debrief
+test's fake plug-in. Status: in force.
+
 ## A broken check is never green (user decision 285, 2026-12-06)
-NEW-broken-check-not-green. **A report-only check (a workflow, a job or a gate row) whose positive control fails, or which measures nothing,
+113. **A report-only check (a workflow, a job or a gate row) whose positive control fails, or which measures nothing,
 ends red or not measured, never green; its findings still do not block** (user decision 285, 2026-12-06, in chat; ER-33, ER-41, ER-21).
 (1) Report-only is decided inside the tool, in one place: `locks_guard::Mode::exit` in tools/paddock-dev turns what a run saw into its exit
 code. A broken control or a crash is `Exit::CheckBroken` (7) and a run that measured nothing is `Exit::NotMeasured` (6) in either mode; only a
@@ -712,3 +726,15 @@ change that removes it. (3) A conformance check already follows (1) on both host
 every landing from at least run 9521 (2026-11-30) to 9826 while every shard printed `CHECK BROKEN` (sccache refused its incremental
 baseline), and nobody read the warning for a week; C186 went red on nightlies 9578 and 9661 only because the conformance host already
 did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-green-runs-2026-12-06-decision-285)). Status: in force.
+
+NEW-tool-path-through-real-check. **A new tool path whose output another check judges is tested end to end through that real check, never a
+stand-in** (user decision 309, 2026-12-07). The test builds the output with the tool's own code and feeds it to the real judge (the merge
+check, the planner, the conformance check), and a positive control shows the judge still refuses the near misses. It extends
+NEW-pixel-promise-from-pixels from charts to the tools. *Why:* the activated trial of decision 306 passed its unit test against an `ok`
+closure and was refused by the real merge check on first use ([lessons.md](lessons.md)). Status: in force.
+
+NEW-tests-read-own-fixtures. **A unit test reads only its own fixture, never a live config or register file of the repository** (user decision
+316, 2026-12-07): not `docs/*.toml`, `conformance/*.json`, `apps/*/paddock.ci.json` or the like. The fixture is a const or a file under the
+test's own folder, so the test passes or fails with the code it tests. A test whose purpose is to check the live tree says `live` in its name.
+C192 (report-only) flags a test opening such a file by its real path. *Why:* the activated trial of run 9891 switched apps on in
+`docs/ci-active-apps.toml` and four tests that read it failed ([lessons.md](lessons.md)). Status: in force.

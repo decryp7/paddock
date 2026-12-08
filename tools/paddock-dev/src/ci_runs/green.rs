@@ -337,19 +337,41 @@ impl Touched {
             },
             _ => return Reach::Touched(format!("job {job:?} has no package level and its project was reached")),
         };
-        let krate = binary.split("::").next().unwrap_or(binary);
-        if !self.cargo_only.contains(&project) {
+        self.reaches_package(&project, &workspace, binary.split("::").next().unwrap_or(binary))
+    }
+
+    /// Where a FLAKY test of a push or member gate's `tests <workspace>` row stands (user decision 292, ER-12): the same package level
+    /// as CI's ([`Touched::reaches_package`], one definition, ER-22), the project taken from the workspace folder. `test` is
+    /// `binary test` as the log reader names it; one that is not a nextest name has no package level and is touched.
+    pub fn reaches_workspace_test(&self, workspace: &str, test: &str) -> Reach {
+        if self.all {
+            return Reach::Touched("the change cannot be bounded (no good base to measure it from)".into());
+        }
+        let Some((binary, _)) = nextest_parts(test) else {
+            return Reach::Touched(format!("{test:?} is not a nextest test: it has no package level"));
+        };
+        let Some(project) = crate::plan::project_of_dir(workspace) else {
+            return Reach::Unknown(format!("{workspace} is no project of the repository graph"));
+        };
+        self.reaches_package(&project, workspace, binary.split("::").next().unwrap_or(binary))
+    }
+
+    /// The package level of one Cargo package of `workspace`, the workspace of `project`: touched when the plan reached the project
+    /// for a reason that is not a Cargo reach (every test of it), or the package changed or depends on a changed crate; unknown when
+    /// the graph cannot place the package (fail closed).
+    fn reaches_package(&self, project: &str, workspace: &str, krate: &str) -> Reach {
+        if !self.cargo_only.contains(project) {
             return Reach::Touched(format!(
                 "the plan reached {project} for a reason that is not a Cargo reach (a UI file, a lockfile, a script): every test of it"
             ));
         }
-        let Some(members) = self.members.get(&workspace) else {
+        let Some(members) = self.members.get(workspace) else {
             return Reach::Unknown(format!("the packages of the Cargo workspace {workspace} were not read"));
         };
         if !members.contains(krate) {
             return Reach::Unknown(format!("{krate} is not a package of the Cargo workspace {workspace}"));
         }
-        if self.packages.get(&workspace).is_some_and(|p| p.contains(krate)) {
+        if self.packages.get(workspace).is_some_and(|p| p.contains(krate)) {
             Reach::Touched(format!("package {krate} changed or depends on a changed crate"))
         } else {
             Reach::Untouched(format!(
