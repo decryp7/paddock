@@ -359,8 +359,8 @@ struct SyncMemberArgs {
     /// printed. After the static rows pass the trial is dispatched from the sync tip, pushed as `sync/<member>/<short sha>` (integrator role only); `merge check --gates` reads it.
     #[arg(long, value_name = "REASON")]
     no_trial: Option<String>,
-    /// Do not require the member's rule 54 record (decision 281: a member whose plan reaches a release app through a shared crate or an
-    /// inactive app's build inputs needs a green or accepted `./dev ci rule54 --member <branch>` record for its head); the reason is printed.
+    /// Do not require the member's rule 54 trial (decision 306: a member whose plan reaches a release app through a shared crate or an
+    /// inactive app's build inputs needs a green `ci.yml` trial made with those apps switched on, which `sync-member` dispatches); the reason is printed.
     #[arg(long, value_name = "REASON")]
     no_rule54: Option<String>,
     /// The longest the trial's dispatch waits for a busy runner (default 30m).
@@ -442,8 +442,8 @@ struct MergeCheckArgs {
     /// (like `--old-base-anyway`). A red trial otherwise blocks the member, a running one is not a pass.
     #[arg(long, value_name = "REASON")]
     no_trial: Option<String>,
-    /// Do not require the member's rule 54 record (decision 281: a member whose plan reaches a release app through a shared crate or an
-    /// inactive app's build inputs needs a green or accepted `./dev ci rule54 --member <branch>` record for its head); the reason is printed.
+    /// Do not require the member's rule 54 trial (decision 306: a member whose plan reaches a release app through a shared crate or an
+    /// inactive app's build inputs needs a green `ci.yml` trial made with those apps switched on, which `sync-member` dispatches); the reason is printed.
     #[arg(long, value_name = "REASON")]
     no_rule54: Option<String>,
     /// With `--gates`: measure the member gate from this ref (`origin/main`) instead of the merge's first parent, so it plans the whole
@@ -503,8 +503,7 @@ enum CiCommand {
     /// server marks a job failed but its log is missing or shows every step passed.
     JobRecord(ci_runs::job_record::JobRecordArgs),
     /// Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p
-    /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container, by design: decision 159) is a
-    /// `::notice::` line, not measured, exit 0, never a pass; failing tests are exit 1.
+    /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7.
     DynoLinuxUnits(ci_dyno_linux_units::DynoLinuxUnitsArgs),
     /// CARGO_BUILD_JOBS and NEXTEST_TEST_THREADS for the job: the runner's share of the host (the port of
     /// conformance/ci/build-jobs.sh). Assignments to $GITHUB_ENV (or standard output without it), the reason on standard error.
