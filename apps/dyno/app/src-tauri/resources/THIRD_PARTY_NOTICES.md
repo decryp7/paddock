@@ -416,7 +416,7 @@ Licence expressions (packages):
 - serde_derive 1.0.229 — MIT OR Apache-2.0 [MIT-47]
 - serde_derive_internals 0.29.1 — MIT OR Apache-2.0 [MIT-47]
 - serde_ignored 0.1.14 — MIT OR Apache-2.0 [MIT-47]
-- serde_json 1.0.154 — MIT OR Apache-2.0 [MIT-47]
+- serde_json 1.0.157 — MIT OR Apache-2.0 [MIT-47]
 - serde_repr 0.1.21 — MIT OR Apache-2.0 [MIT-47]
 - serde_spanned 1.1.2 — MIT OR Apache-2.0 [MIT-71]
 - serde_with 3.24.0 — MIT OR Apache-2.0 [MIT-229]
@@ -5248,7 +5248,7 @@ Used by (80):
   proc-macro-crate 2.0.2, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47,
   rustc-hash 2.1.3, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.229,
   serde-untagged 0.1.9, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1,
-  serde_ignored 0.1.14, serde_json 1.0.154, serde_repr 0.1.21, servo_arc 0.4.3, simd_cesu8 1.2.0,
+  serde_ignored 0.1.14, serde_json 1.0.157, serde_repr 0.1.21, servo_arc 0.4.3, simd_cesu8 1.2.0,
   syn 1.0.109, syn 2.0.119, syn 3.0.9, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69,
   thiserror-impl 2.0.21, typed-path 0.12.4, typeid 1.0.3, unicode-ident 1.0.27, utf8-zero 0.8.1,
   wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm-streams 0.5.0,

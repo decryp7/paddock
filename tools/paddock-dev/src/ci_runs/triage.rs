@@ -28,6 +28,7 @@
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::flakes::{self, Kind};
+use super::infra::{self, Fault};
 use super::logfind;
 use crate::job_outcome::JobOutcome;
 use serde_json::{Value, json};
@@ -116,6 +117,9 @@ pub enum Status {
     },
     /// Nothing proves new or old, with the reason.
     Unknown(String),
+    /// The job failed because of the infrastructure, not the code ([`super::infra::classify`]: an upload timeout or the runner's
+    /// teardown stall, user decision 289): rerun its failed jobs once. Its tests are not judged.
+    Infra(&'static str),
 }
 
 /// Flake evidence by test name: runs listed, runs examined.
@@ -235,6 +239,7 @@ impl Status {
                 )
             }
             Status::Unknown(_) => "UNKNOWN".into(),
+            Status::Infra(_) => "INFRA".into(),
         }
     }
 
@@ -245,6 +250,7 @@ impl Status {
             Status::Flaky { .. } | Status::FlakyThisRun { .. } => "flaky",
             Status::Failed { .. } => "failed",
             Status::Unknown(_) => "unknown",
+            Status::Infra(_) => "infra",
         }
     }
 }
@@ -272,7 +278,7 @@ impl Report {
     pub fn text(&self) -> String {
         let (main, brun) = self.baseline.as_ref().map_or((false, None), |b| (b.2, Some(b.0)));
         let mut out = format!(
-            "run {} {} at {}: {} failing test(s) or job(s): {} new, {} already failing, {} flaky, {} failed every attempt, {} unknown\n",
+            "run {} {} at {}: {} failing test(s) or job(s): {} new, {} already failing, {} flaky, {} failed every attempt, {} unknown, {} infra\n",
             self.run,
             self.path,
             self.head.chars().take(9).collect::<String>(),
@@ -281,7 +287,8 @@ impl Report {
             self.count("already-failing"),
             self.count("flaky"),
             self.count("failed"),
-            self.count("unknown")
+            self.count("unknown"),
+            self.count("infra")
         );
         match &self.baseline {
             Some((id, head, true)) => out.push_str(&format!("compared with the last main run {id} ({})\n", &head[..head.len().min(9)])),
@@ -319,6 +326,19 @@ impl Report {
         for w in why {
             out.push_str(&format!("unknown: {w}\n"));
         }
+        let infra: BTreeSet<&str> = self
+            .rows
+            .iter()
+            .filter_map(|r| match &r.status {
+                Status::Infra(w) => Some(*w),
+                _ => None,
+            })
+            .collect();
+        for w in infra {
+            out.push_str(&format!(
+                "infra: {w}; next step: rerun the run's failed jobs once (`./dev ci rule54` does this itself)\n"
+            ));
+        }
         for g in &self.gaps {
             out.push_str(&format!("note: {g}\n"));
         }
@@ -345,6 +365,7 @@ impl Report {
                 "flaky": self.count("flaky"),
                 "failed": self.count("failed"),
                 "unknown": self.count("unknown"),
+                "infra": self.count("infra"),
             },
             "complete": self.complete(),
             "skipped_jobs": self.skipped_jobs,
@@ -368,6 +389,7 @@ impl Report {
                 }
                 match (&r.status, &r.test) {
                     (Status::Unknown(w), _) | (_, Test::Unread(w)) => v["why"] = json!(w),
+                    (Status::Infra(w), _) => v["why"] = json!(w),
                     _ => {}
                 }
                 v
@@ -406,17 +428,20 @@ fn retried_ok(f: &logfind::Findings) -> BTreeSet<String> {
 
 /// A failed job's tests: the names, `WholeJob` when the log has none, or why it cannot be said.
 fn read_job(client: &mut Client, job: &TimedJob) -> Result<BTreeSet<String>, String> {
-    read_job_ends(client, job).map(|(names, _)| names)
+    read_job_ends(client, job).map(|(names, _, _)| names)
 }
 
-/// A failed job's tests and, of them, those that passed on a retry in this run (the runner marked them flaky).
-fn read_job_ends(client: &mut Client, job: &TimedJob) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+/// A failed job's tests, of them those that passed on a retry in this run (the runner marked them flaky), and whether the job failed
+/// because of the infrastructure ([`infra::classify`] over the same log).
+fn read_job_ends(client: &mut Client, job: &TimedJob) -> Result<(BTreeSet<String>, BTreeSet<String>, Fault), String> {
     match client.log(job.id) {
         Ok(Some(t)) if !t.trim().is_empty() => {
+            let fault = infra::classify(job, Some(&t));
             let f = logfind::read(&t);
             match f.broken {
+                Some(_) if fault != Fault::Real => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
                 Some(why) => Err(format!("job \"{}\": {why}", job.name)),
-                None => Ok((names_of(&f), retried_ok(&f))),
+                None => Ok((names_of(&f), retried_ok(&f), fault)),
             }
         }
         Ok(_) => Err(format!("job \"{}\": the server has no log for it", job.name)),
@@ -607,7 +632,7 @@ pub fn flaky_from(r: &flakes::Report) -> Flaky {
 }
 
 /// A failed job read from its log: the job, its failing tests (or why the log could not be read) and those of them a retry passed.
-type FailedJob<'a> = (&'a TimedJob, Result<BTreeSet<String>, String>, BTreeSet<String>);
+type FailedJob<'a> = (&'a TimedJob, Result<BTreeSet<String>, String>, BTreeSet<String>, Fault);
 
 /// Triages a run: reads the run, its failed jobs, the baseline and the history.
 pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) -> Result<Report, String> {
@@ -637,13 +662,13 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
             continue;
         }
         log(&format!("run {} job {} \"{}\": reading the log", run.id, j.id, j.name));
-        let (names, retried) = match read_job_ends(client, j) {
-            Ok((n, r)) => (Ok(n), r),
-            Err(why) => (Err(why), BTreeSet::new()),
+        let (names, retried, fault) = match read_job_ends(client, j) {
+            Ok((n, r, f)) => (Ok(n), r, f),
+            Err(why) => (Err(why), BTreeSet::new(), Fault::Real),
         };
-        failed.push((j, names, retried));
+        failed.push((j, names, retried, fault));
     }
-    let failed_names: BTreeSet<String> = failed.iter().map(|(j, _, _)| j.name.clone()).collect();
+    let failed_names: BTreeSet<String> = failed.iter().map(|(j, _, _, _)| j.name.clone()).collect();
     let mut gaps = Vec::new();
     // The baseline.
     let mut main_runs = MainRuns::new(run.workflow(), run.id);
@@ -683,7 +708,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
     // The history.
     let mut flaky: Flaky = BTreeMap::new();
     if req.history {
-        let names: Vec<String> = failed.iter().map(|(j, _, _)| j.name.clone()).collect();
+        let names: Vec<String> = failed.iter().map(|(j, _, _, _)| j.name.clone()).collect();
         let expected = super::verdict::run_expected(client, &jobs);
         let (apps, shared) = history_apps(req, run.workflow(), &names, &expected);
         if apps.is_empty() {
@@ -718,7 +743,16 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         }
     }
     let mut rows = Vec::new();
-    for (j, tests, retried) in &failed {
+    for (j, tests, retried, fault) in &failed {
+        // An infra fault is one row for the job: its tests are not judged, the job is rerun.
+        if let Fault::Infra(what) = fault {
+            rows.push(Row {
+                job: j.name.clone(),
+                test: Test::WholeJob,
+                status: Status::Infra(what),
+            });
+            continue;
+        }
         let tests: Vec<Test> = match tests {
             Err(why) => vec![Test::Unread(why.clone())],
             Ok(names) if names.is_empty() => vec![Test::WholeJob],
@@ -1221,6 +1255,24 @@ mod tests {
         assert!(r.gaps.iter().any(|g| g.contains("flake history of debrief")), "{:?}", r.gaps);
         assert!(!r.complete());
         assert_eq!(r.rows.len(), 3);
+    }
+
+    /// User decision 289: run 9837's `ui` job (every step passed, its log ends at the container clean-up, closed as failed) is an
+    /// infra fault, never NEW, and the report says to rerun it. Recorded with `./dev ci record-fixture 9795 9837 --name teardown-stall`.
+    #[test]
+    fn a_teardown_stall_is_one_infra_row_never_new_and_says_to_rerun() {
+        let f = Fake::from_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/teardown-stall"),
+            "example/paddock",
+        );
+        let r = triage_with(f, 9837, None);
+        assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
+        assert_eq!(r.rows[0].status, Status::Infra(super::infra::TEARDOWN_STALL_WHAT), "{:?}", r.rows);
+        assert!(r.rows[0].job.starts_with("ui ("), "{:?}", r.rows);
+        let text = r.text();
+        assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
+        assert!(text.contains("rerun the run's failed jobs once"), "{text}");
+        assert_eq!(r.json()["counts"]["infra"], 1);
     }
 
     // Nightly 9021 against main (recorded: runs 9021, 8658, 8331, 8284 and 8226 of nightly.yml). The last finished main nightly,

@@ -123,7 +123,7 @@ id = "C50"
 reason = "fails on the current tree: apps/dyno/app/src-tauri/Cargo.toml opens its own main window (ADR 0029); fix Dyno, then add C50 to the conformance line; user approved 2026-11-23; Dyno shell-start fix (ADR 0029) queued after ADR 0117 lands"
 owner = "Dyno shell start (ADR 0029)"
 since = 2026-11-08
-review_by = 2026-12-07
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -191,16 +191,16 @@ level = "main"
 reason = "macOS only (PlistBuddy) and run with the Debrief bundle on main, nightly and release; a branch run has no macOS bundle"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[level]]
 id = "apps/dyno/scripts/check-bundle.sh"
 level = "release"
-reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, on release and nightly"
+reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, in the release workflows, the nightly and the rule-54 dispatches (docs/ci-rule54.toml)"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -217,7 +217,7 @@ level = "release"
 reason = "reads the built Windows binaries of the release: only the installer jobs build them"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -267,7 +267,7 @@ level = "release"
 reason = "reads the built NSIS installer: only the installer jobs build one"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -292,7 +292,7 @@ level = "nightly"
 reason = "reads the seen-commands file written by the nightly dialog-commands job (nightly.yml): a branch run does not produce it"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -1285,6 +1285,14 @@ review_by = 2026-12-16
 approved = "user"
 
 [[report_only]]
+id = "C191"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c191.rs, then flip the mode to Gate. A probe whose failure cannot reach the log. Shell (tree-sitter-bash, in conformance/ci, conformance/release, scripts/ and the run steps of .gitea YAML): a redirect that discards stderr (2>/dev/null, 2>>/dev/null, &>/dev/null) on a command whose status or output decides something (an if/while condition, an && or || operand, a $(..) or <(..), a pipeline element, a statement followed by one that reads $?); a bare cleanup, `|| true`, `command -v` and the body of the shared `probe` function are not findings. Rust (syn, tools/ and crates/, non-test code): an .output() read for .stdout or .stderr and never for .status, an .output() or .status() consumed by .ok() or .is_ok(), and `let _ =` on either; a function that names probe_failure is exempt. Waiver: `# probe-quiet: <reason>` or `// probe-quiet: <reason>` on or directly above the site, a waiver with no reason is a finding. Lexical: a set -e script whose bare command fails silently, a status read in another function and an .output() passed whole to a helper are documented blind spots. No baseline file (ER-46). Positive control in the check and tests/it/check_c191.rs: every flagged form goes red, every allowed form stays green, and the registered check is deleted-proof. Decision 291 (user, 2026-12-06), relayed by the coordinator; rule 116"
+owner = "ER-27, ER-33 class: a probe whose failure never reached the log (df read as disk full, id -u read as not root, the cargo-nextest version probe, the boot-volume probes; fix/probe-exit-status-logged; decision 291, branch feat/hidden-probe-failure-check)"
+since = 2026-12-06
+review_by = 2026-12-20
+approved = "coordinator"
+
+[[report_only]]
 id = "C189"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c189.rs, then flip the mode to Gate. In test code of an app (apps/<app>), an include_str!/include_bytes! or a string literal with a .. segment that resolves outside apps/<app> must be named by a `reads` entry of `textAudits` in apps/<app>/paddock.ci.json; a textAudits entry whose test function does not exist is flagged too. Lexical (syn): a root made in one function and joined in another is seen as a read of that folder, a root computed at run time is a documented blind spot. Positive control in the check: an include_str! out of the app, a .. literal out of the app and a stale declaration must be flagged, a declared read, a read inside the app and production code must not, else check broken. Decision 270 (user, 2026-12-05, in chat, option B), relayed by the coordinator"
 owner = "ER-21 class: a shared file that an inactive app's test reads as text changes with no test run (Pitwall service::tests, trial 9746 green, rule-54 run 9765 red; decision 270, branch feat/plan-text-audit-inputs)"
@@ -1306,4 +1314,12 @@ reason = "ER-41: report-only until its first green run on the real tree, recorde
 owner = "ER-21 class, seen twice: a program run through a hard link whose other links are removed (stand-ins killed on 2026-12-05; ./dev's holds, the paddock-shim install, the Debrief fake plug-in; decisions 282 and 283)"
 since = 2026-12-06
 review_by = 2026-12-20
+approved = "user"
+
+[[report_only]]
+id = "C192"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c192.rs, then flip the mode to Gate. A string literal in Rust test code (a tests folder, tests.rs, tests_*.rs, *_tests.rs, testutil*.rs, or a cfg(test)/test item) that names a repository config or register file by its real path (docs/*.toml or *.json, conformance/*.json, *paddock.ci.json), also inside macro tokens such as include_str!, is a test that passes or fails with the live tree and not with its code, unless its function name says `live`. Read with syn (ER-42), lexical by design: a path built from separate join segments is not seen. No baseline file (ER-46), the live-tree findings are counted and not mass-fixed. Positive control in the check and tests/it/check_c192.rs: reads in a test file and in a cfg(test) module go red, production code and a live-named test stay green"
+owner = "ER-21 class: tests that read docs/ci-active-apps.toml failed when run 9891 switched apps on in a trial (four tests of fix/rule54-review; user decision 316)"
+since = 2026-12-07
+review_by = 2026-12-21
 approved = "user"
