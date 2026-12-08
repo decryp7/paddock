@@ -13,6 +13,9 @@ Conventional Commits; one semver tag for the whole repo.
 ### CI: the escape monitor's exit comes from `Mode::exit` (user decision 288, 2026-12-06; rule NEW-broken-check-not-green)
 - `./dev plan --escapes` ends 0 for an escape (a `::warning::`, report-only), 6 when it read no record and 7 when the command broke (was exit 5 for every finding and exit 1 for a crash); nightly.yml's "Escape monitor" drops `continue-on-error`.
 
+### CI: Dyno's `linux-units` job skips itself without a systemd manager (user decisions 293 and 288, 2026-12-07)
+- New `./dev ci dyno-linux-units --probe` (`manager=true|false` to `$GITHUB_OUTPUT`); the plan job of dyno-release.yml runs it and `linux-units` runs only when it says `true`, so with none the job is skipped (it was a notice with exit 0). With a manager the tool ends 0 for failing tests (a `::warning::`) and 7 when cargo cannot run; a run by hand with no manager is exit 6. The job drops `continue-on-error`.
+
 ### Rule 54 for a member plans only the member's own change (user decision 296, 2026-12-07)
 - The member check planned `origin/main..<own tip>`, so a member built on a train (or that merged one) inherited every train member's reach: a tools-only member
   on train bb was refused as reaching every app. It now plans from the most advanced merge base of its own tip with `origin/main` and the train it joins

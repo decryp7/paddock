@@ -503,8 +503,7 @@ enum CiCommand {
     /// server marks a job failed but its log is missing or shows every step passed.
     JobRecord(ci_runs::job_record::JobRecordArgs),
     /// Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p
-    /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container, by design: decision 159) is a
-    /// `::notice::` line, not measured, exit 0, never a pass; failing tests are exit 1.
+    /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7.
     DynoLinuxUnits(ci_dyno_linux_units::DynoLinuxUnitsArgs),
     /// What a report-only `cargo nextest run` step ended with, as an exit code (rule NEW-broken-check-not-green, user decision 288): the step
     /// runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the
