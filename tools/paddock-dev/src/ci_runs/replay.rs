@@ -223,6 +223,19 @@ const SHAPES: &[Shape] = &[
         why: "a full green train run with a v3 line and a clean shadow: the newest full run decides, green",
     },
     Shape {
+        name: "green-test-cache-not-held",
+        workflow: "ci.yml",
+        run: 9180,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Green(9180),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Green(9180),
+        reuse: None,
+        trial: None,
+        why: "SYNTHETIC (user decision 287): run 9180 with a `Test cache not held (record)` step added to `crate (macos-latest)` (no recorded run has one yet; the step runs only when a test-cache step wrote `held=false`): still green and landable, because the tests ran; the verdict shows one notice naming the job",
+    },
+    Shape {
         name: "push-reused-v3",
         workflow: "ci.yml",
         run: 9180,
@@ -1094,4 +1107,28 @@ fn the_job_records_a_real_run_uploaded_are_read_back_by_job_name_and_attempt() {
         Found::Missing(_)
     ));
     assert!(matches!(fetch(&mut client(&mut f), 9516, 1, "no such job"), Found::Missing(_)));
+}
+
+/// User decision 287: a run whose job ran the `Test cache not held` step stays green and landable, and the verdict says which job did not
+/// hold the cache; the same run without the step prints no such notice (the positive control, ER-33).
+#[test]
+fn a_green_run_whose_test_cache_was_not_held_stays_green_and_the_verdict_shows_the_job() {
+    let shape = SHAPES.iter().find(|s| s.name == "green-test-cache-not-held").unwrap();
+    let _ = super::green::take_notices();
+    let v = landing_of(shape);
+    assert!(matches!(&v, verdict::Verdict::Green { run: 9180 }), "{v:?}");
+    let notices = super::green::take_notices();
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.contains("test cache not held on job \"crate (macos-latest)\"") && n.contains("decision 287")),
+        "{notices:?}"
+    );
+    let control = SHAPES.iter().find(|s| s.name == "green-full-v3").unwrap();
+    let _ = super::green::take_notices();
+    assert!(matches!(landing_of(control), verdict::Verdict::Green { run: 9180 }));
+    assert!(
+        super::green::take_notices().iter().all(|n| !n.contains("test cache not held")),
+        "no step, no notice"
+    );
 }
