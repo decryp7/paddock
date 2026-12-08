@@ -10,6 +10,9 @@ Conventional Commits; one semver tag for the whole repo.
 ### CI: Debrief's Memory budget step is red when nextest broke (user decision 288, 2026-12-06; rule NEW-broken-check-not-green)
 - New `./dev ci nextest-exit --code <n> --name <step>`: nextest exit 100 (a test failed) is a warning and exit 0, 4 (no test ran) is exit 6, any other code (build or set-up broke) is exit 7. debrief.yml's "Memory budget" drops `continue-on-error` and hands nextest's exit code to it.
 
+### CI: the escape monitor's exit comes from `Mode::exit` (user decision 288, 2026-12-06; rule NEW-broken-check-not-green)
+- `./dev plan --escapes` ends 0 for an escape (a `::warning::`, report-only), 6 when it read no record and 7 when the command broke (was exit 5 for every finding and exit 1 for a crash); nightly.yml's "Escape monitor" drops `continue-on-error`.
+
 ### Rule 54 for a member plans only the member's own change (user decision 296, 2026-12-07)
 - The member check planned `origin/main..<own tip>`, so a member built on a train (or that merged one) inherited every train member's reach: a tools-only member
   on train bb was refused as reaching every app. It now plans from the most advanced merge base of its own tip with `origin/main` and the train it joins
