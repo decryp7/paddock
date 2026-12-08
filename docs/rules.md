@@ -727,10 +727,11 @@ did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-gre
 ## Drawn checks (user decision 269, 2026-12-05)
 NEW-drawn-check-uses-layout. **A drawn check takes geometry from the chart's layout, never by guessing from pixels; every threshold change lands
 with a fixture just inside the old blind spot that must stay red** (user decision 269, 2026-12-05, in chat; ER-33, rule 108). The check reads where
-each mark is from the chart library's own layout (ECharts' `getItemLayout` through the instance on pd-chart's `.pd-surface`), times the device
-pixel ratio, and samples the pixels it names; it judges every laid-out mark alone (never a median across marks), per series and per grid, counts
-the marks it measured against the data and fails on a difference or on none. Each app's drawn spec runs at device pixel ratios 1 and 2 and has one
-committed control that must fail (a stack with no gap, a 1.25:1 bar and a 2:1 bar, set through the app's own token table). *Why:* the pixel-guessing
+each mark is from the chart library's own layout (ECharts' `getItemLayout` and the drawn elements, through the instance on pd-chart's
+`.pd-surface`); it judges every laid-out mark alone (never a median across marks), per series and per grid, counts the marks it read against the
+data and fails on a difference or on none. Since user decision 318 it asserts the layout only, and how a chart looks is its reviewed golden (rule
+NEW-pixel-promise-from-pixels). Each app's chart spec runs at device pixel ratios 1 and 2 and keeps the layout controls that must fail (no gap,
+3 px bars, inflated tops: `LAYOUT_CONTROLS` in `@decryp7/paddock-e2e`). *Why:* the pixel-guessing
 check (a guessed baseline, backdrop, band and edge rows) passed a 1.25:1 bar beside a good one, a chart of only pale bars as "0 bars", a 2.3:1 top
 segment of 2 px, a missing gap beside a drawn one and Spotter's whole upper grid, each patched by another guess (docs/lessons.md, "The drawn check
 guessed geometry from pixels").
@@ -741,8 +742,8 @@ NEW-drawn-check-uses-layout, rule 108). A pattern drawn in the surface colour (F
 the mark's outline and breaks its silhouette; a 2 px border in the mark's fill keeps it whole (ECharts draws the pattern over the bar's
 shape, inset by half its border, so one whole row of a 2 px edge lies outside the pattern). `withPatternEdge` in
 `@decryp7/paddock-ui/chart` adds the edge to any style with a decal, and `withStackGap` applies it to every stacked series; a chart drawn
-without ECharts (Debrief's flame graph) strokes the edge itself. The drawn check measures it: a top edge must reach the mark contrast in
-80% of its columns, and its fixture of a decal without an edge stays red. *Why:* the Failed hatch drew its top edge at 1.1 to 2.8:1 at a
+without ECharts (Debrief's flame graph) strokes the edge itself. Each patterned chart's reviewed golden shows it (decision 318), and the
+unit test of `withPatternEdge` holds the rule. *Why:* the Failed hatch drew its top edge at 1.1 to 2.8:1 at a
 device pixel ratio of 2 and Debrief's flame Other at 1.10:1, the third and fourth time a pattern broke a mark (docs/lessons.md, "The
 drawn check guessed geometry from pixels").
 Status: in force.
@@ -752,32 +753,42 @@ rule NEW-drawn-check-uses-layout). ECharts draws every segment at its true heigh
 layout (`stackLayoutPatch` in `@decryp7/paddock-ui/chart`, user decision 278, and `crispStacks`, decision 279, which moves each
 horizontal edge at most half a device pixel onto the grid: a whole-pixel `barWidth`, the gap where it fits, and a
 segment below the stack minimum, 3 device pixels of fill inside its border at its top and bottom, drawn without that border and read
-from the tooltip, as Grafana and Kibana draw small values). No mechanism makes a small value visible by drawing it larger. The drawn
-check asserts |drawn top − value top| ≤ 1 device pixel for every stack, the value's top taken from the stack's sum through the axis
-(`convertToPixel`), never from the layout a `barMinHeight` would move too; a segment below the minimum is listed (counted; its joins
-are not judged, approved in this decision), a short top is judged as the stack's top edge; its fixture of an inflated top and the live
-`inflated tops` control stay red. *Why:* the minimum segment height of decision 272 drew a 1 px value 5 px tall and pushed the bar's
+from the tooltip, as Grafana and Kibana draw small values). No mechanism makes a small value visible by drawing it larger. The layout
+check asserts |drawn top − value top| ≤ 1 device pixel for every stack, the drawn top read from the drawn element (inside a gapped top's
+surface ring) and the value's top from the stack's sum through the axis (`convertToPixel`), never from the layout a `barMinHeight` would
+move too; a value with no position on the axis fails (decision 318: not measured is a failure); a segment below the minimum is listed
+(counted; its joins are not judged, approved in this decision); its fixture of an inflated top and the live `inflated tops` control
+stay red. Exceptions, each approved by the user: a segment below the stack minimum drawn without its gap (decision 276); Debrief's
+timeline histogram, which keeps a 2 px minimum segment and 2 px buckets (`MIN_SEGMENT` in its `histogram.ts`, user decision 319). *Why:* the minimum segment height of decision 272 drew a 1 px value 5 px tall and pushed the bar's
 top up to 4 px above its value (Debrief's level chart: a cap on every bar), so the chart no longer read true against its axis.
 Status: in force.
 
 NEW-check-tests-promises. **A check asserts the promise of the rule it guards, and an exemption or skip in a check needs the user's
-approval, recorded next to it** (user decision 277, 2026-12-05, in chat; ER-33). The drawn check asserts each part of the chart rules:
-every bar's laid-out width ≥ `MIN_BAR_PX`, every segment's own mark (fill, or its edge) at 3:1 against the gap colour and not only the
-top one, every stack's top true to its value, every join's gap; and each assertion has a fixture or a live control that goes red
-(`DRAWN_CONTROLS` in `@decryp7/paddock-e2e`: no gap, the gap painted in the fill colour, 1.25:1 and 2:1 bars, 3 px bars, inflated tops).
-A skip written into a check (a row, a column, a series left out) carries `// Exemption approved by the user (decision <n>, <date>)`
-beside it; one without it is a finding. *Why:* the check skipped the rows under Dyno's reference line (a halo hid the tops of healthy
+approval, recorded next to it** (user decision 277, 2026-12-05, in chat; ER-33). Since user decision 318 the chart rules are checked in
+two ways. **By layout** (`chartLayoutProblems` in `@decryp7/paddock-e2e`, unit-tested on fixtures): every bar's laid-out width ≥
+`MIN_BAR_PX`, every join separated (a gapped segment's surface ring, or 1 px between two edged segments), every stack's top true to its
+value, every segment of a stack showing the same sides, every stack edge on a whole device pixel; each has a fixture and a live control
+that goes red (`LAYOUT_CONTROLS`: no gap, 3 px bars, inflated tops). **By golden**: everything a chart looks like (each mark's contrast,
+the gap's colour, patterns and edges, legends) is its reviewed screenshot, and colours are the token tests' (contrast and colour-vision
+separation). Whatever the layout check cannot read fails, unless it carries a typed exemption naming the approving decision
+(`EXEMPTIONS`: 267, 269, 276, 280, 319), listed in the test's annotations and never counted as a pass. A skip written into a check (a row,
+a column, a series left out) carries `// Exemption approved by the user (decision <n>, <date>)` beside it; one without it is a finding.
+*Why:* the check skipped the rows under Dyno's reference line (a halo hid the tops of healthy
 bars, so the skip hid a real fault), took a value's top from the same layout a `barMinHeight` would move, and judged only the top
 segment of each stack (review of c43c6a90b, 2026-12-05).
 Status: in force.
 
-NEW-pixel-promise-from-pixels. **Each drawn-chart promise is checked from the drawn pixels, and the check names which pixels it reads;
-any "A matches B" test builds both sides through the real component** (user decision 294, 2026-12-07, in chat; extends rule
-NEW-check-tests-promises). A stack's top is read in its top segment's inner columns, upward from inside its fill to the last drawn row,
-and is within a device pixel of the value (not the layout or the element's shape); a stack's sides are each segment's side positions at
-its middle row, to a fraction of a pixel from the outer column's coverage;
-an export is compared with a chart drawn through the real `PdChart`. The 20% column allowance of decision 280 applies to top edges
-only; fills are judged on every column but the approved rounded-corner and marker-line columns (user decision 295). *Why:* a top read
-from the shape passed while the fill started 2 device pixels below the value (gallery Tue at ratio 2), and an export test compared two
-off-screen charts built the same way, so it could not see that the export skipped the crisping.
+NEW-pixel-promise-from-pixels. **What a chart draws is checked against reviewed pixels: every chart has a screenshot golden, and a
+changed picture fails until a reviewer accepts the new golden; any "A matches B" test builds both sides through the real component**
+(user decisions 294 and 318, in chat; extends rule NEW-check-tests-promises; ER-23). Each app's chart spec compares every shown chart
+with Playwright's `toHaveScreenshot` at device pixel ratios 1 and 2, light and dark (and in each of an app's themes), with no tolerance
+(`maxDiffPixels: 0`), the goldens stored beside the spec (`<spec>-snapshots/<view>-<look>-dpr<n>-<chart>-<project>-darwin.png`). They
+hold no machine values (ER-46): mock data, the pinned clock and zone, bundled fonts, animation off, the pointer off the chart. They are
+macOS pictures compared on the development Mac; elsewhere (CI's Linux) the golden step is skipped and the test says why. Where the
+layout says it exactly (the top, the joins, the sides, the width), the layout check asserts it instead (rule NEW-check-tests-promises); the
+pixel heuristics that read those from a picture (lines told from bars, halos, coverage of side columns) are gone. An export is compared
+with a chart drawn through the real `PdChart`. *Why:* a top read from the shape passed while the fill started 2 device pixels below the
+value (gallery Tue at ratio 2), and an export test compared two off-screen charts built the same way; then the pixel reads that replaced
+them grew a heuristic per chart (a dashed line, a split line, a halo, a ground at the image's edge) and still read wrong ones (review of
+ea05e5867), where a reviewed picture and an exact layout check are what charting libraries use.
 Status: in force.

@@ -36,6 +36,10 @@ export interface PdOutcomeStyle {
   decal?: object;
   borderColor?: string;
   borderWidth?: number;
+  /** The fill of a segment too short for its pattern: drawn as a hollow outline in its edge colour (`stackLayoutPatch`). */
+  pdShortHollow?: string;
+  /** The series' legend key, when it differs from its bars (`stackLayoutPatch` sets it on the legend). */
+  pdLegend?: { color: string; borderColor: string; borderWidth: number; decal: object };
 }
 
 /**
@@ -43,7 +47,9 @@ export interface PdOutcomeStyle {
  * to a red (that pair fails colour-vision deficiency). Every key is a mark the legend swatch shows too, and holds on a 3 px segment:
  * - succeeded: the neutral bar colour, plain;
  * - failed: the danger colour with a hatch of surface-coloured stripes, edged in the danger colour so the hatch never breaks its silhouette;
- * - cancelled: a second neutral tone (`neutralBarAlt`, 1.3:1 or more from the bar and 3:1 on the surfaces) with sparse dots;
+ * - cancelled: a second neutral tone (`neutralBarAlt`, 1.3:1 or more from the bar and 3:1 on the surfaces) with sparse dots; a
+ *   segment too short for the dots is a hollow outline in that tone, and the legend key is that outline (user decision 320: a shape,
+ *   not a shade);
  * - unknown: hollow, the surface colour inside a neutral outline.
  * The words in the legend and the tooltip name them as well: a status is never colour alone.
  */
@@ -56,7 +62,12 @@ export function outcomeItemStyle(outcome: PdOutcome, c: PdOutcomeColors): PdOutc
       // ratio of 2 its top edge measured 1.1 to 2.8:1 without it).
       return withPatternEdge({ color: c.danger, decal: failedDecal(c.surface1) });
     case 'cancelled':
-      return withPatternEdge({ color: c.neutralBarAlt, decal: { ...CANCELLED_DECAL, color: c.surface1 } });
+      return {
+        ...withPatternEdge({ color: c.neutralBarAlt, decal: { ...CANCELLED_DECAL, color: c.surface1 } }),
+        pdShortHollow: c.surface1,
+        // A decal in the key's own fill colour draws nothing (an item decal of 'none' throws in ECharts).
+        pdLegend: { color: c.surface1, borderColor: c.neutralBarAlt, borderWidth: 2, decal: { symbol: 'rect', color: c.surface1 } },
+      };
     case 'unknown':
       // 2 px: a 1.5 px outline lands across two pixel rows at a device pixel ratio of 1 and drew 2.6:1 there.
       return { color: c.surface1, borderColor: c.neutralBar, borderWidth: 2 };
