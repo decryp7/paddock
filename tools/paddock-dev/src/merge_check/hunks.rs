@@ -169,6 +169,7 @@ pub fn check(cx: &Ctx, index: usize, base: &str, to_result: &[FileDiff]) -> Resu
         }
         let absent = if change.deleted { " (the file is not in the result)" } else { "" };
         out.push(Finding {
+            commit: None,
             kind: Kind::DroppedHunk,
             subject: file.path.clone(),
             detail: format!(
