@@ -3,7 +3,7 @@
  "jobs": [
   {
    "id": 14,
-   "name": "crate (pitcrew, windows-latest)",
+   "name": "app pitcrew (windows-latest)",
    "labels": [
     "ubuntu-latest"
    ],

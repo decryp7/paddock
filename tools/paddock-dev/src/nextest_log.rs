@@ -31,6 +31,18 @@ pub struct Nextest {
     pub failed: BTreeSet<TestId>,
     /// Ended flaky (`FLAKY`, `FLKY-*`, or a retry that passed).
     pub flaky: BTreeSet<TestId>,
+    /// The failures the runs' summaries count. With `flaky-result = "fail"` a flaky test counts among them, so a row whose exit is
+    /// non-zero is explained by the log only when this equals what the log names ([`Nextest::explains_failure_by_flaky_only`]).
+    pub counted_failed: usize,
+}
+
+impl Nextest {
+    /// Whether the log accounts for a failed run by flaky tests alone (ER-12, user decision 292): no test failed both tries, at least
+    /// one passed on its retry, and every failure the summaries count is one of those. Anything else (a count the log does not name, a
+    /// failure with no flaky test) is not explained, so the failure stands (ER-33).
+    pub fn explains_failure_by_flaky_only(&self) -> bool {
+        self.failed.is_empty() && !self.flaky.is_empty() && self.counted_failed == self.flaky.len()
+    }
 }
 
 /// Why a log gives no answer.
@@ -78,6 +90,7 @@ static LINE: LazyLock<Regex> = LazyLock::new(|| {
 struct Block {
     started: u64,
     summarised: bool,
+    counted_failed: usize,
     states: BTreeMap<TestId, Last>,
 }
 
@@ -92,6 +105,7 @@ impl Block {
                 "a nextest run ended without its summary (it crashed or was stopped)".into(),
             ));
         }
+        out.counted_failed += self.counted_failed;
         for (id, state) in self.states {
             match state {
                 Last::Failed => out.failed.insert(id),
@@ -237,6 +251,7 @@ pub fn read(log: &str) -> Result<Nextest, NextestError> {
             }
             let count = |r: &Regex| r.captures_iter(&m[2]).filter_map(|c| c[1].parse::<usize>().ok()).sum::<usize>();
             let (failed, flaky) = (count(&FAILED_COUNT), count(&FLAKY_COUNT));
+            b.counted_failed = failed;
             // With `flaky-result = "fail"` nextest counts a flaky test among the failed ones.
             let problems = b.named(&[Last::Failed, Last::Flaky, Last::PassedOnRetry]);
             if problems < failed {
@@ -316,6 +331,28 @@ fn keep(out: &mut BTreeMap<TestId, Timed>, decided: &Nextest, id: TestId, secs: 
     e.failed |= failed;
 }
 
+/// A whole nextest run (`retries = 1`, `flaky-result = "fail"`) in which `test` of `binary` failed once and passed its retry and
+/// one other test passed: the shape of the captured `nextest-r1-fail.log` with the always-failing test removed. Invented names only (ER-46).
+#[cfg(test)]
+pub(crate) fn flaky_only_log(binary: &str, test: &str) -> String {
+    [
+        "     Starting 2 tests across 1 binary".to_string(),
+        format!("        PASS [   0.063s] (1/2) {binary} t::passes"),
+        format!("  TRY 1 FAIL [   0.065s] (───) {binary} {test}"),
+        "  stderr ───".to_string(),
+        "    thread 'x' (279) panicked at src/lib.rs:14:13:".to_string(),
+        "    first attempt fails".to_string(),
+        format!("  TRY 2 PASS [   0.057s] (2/2) {binary} {test}"),
+        "           - test configured to fail if flaky".to_string(),
+        "────────────".to_string(),
+        "     Summary [   0.120s] 2 tests run: 1 passed, 1 failed, 0 skipped".to_string(),
+        format!(" FLKY-FL 2/2 [   0.057s] (2/2) {binary} {test}"),
+        "error: test run failed".to_string(),
+    ]
+    .join("\n")
+        + "\n"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +411,24 @@ mod tests {
         }
         assert_eq!(read(R0_PASS).unwrap().failed.len(), 2);
         assert_eq!(read(TIMEOUT_R1).unwrap().failed, [id("slow::hangs")].into());
+    }
+
+    /// ER-12, user decision 292: a failed run is explained by flaky tests alone only when the summaries count exactly those failures.
+    #[test]
+    fn a_failed_run_is_explained_by_flaky_tests_only_when_the_summary_counts_just_them() {
+        let flaky_only = flaky_only_log("nxflaky", "t::flaky_once");
+        let n = read(&flaky_only).unwrap();
+        assert_eq!((n.counted_failed, n.flaky.len(), n.failed.len()), (1, 1, 0));
+        assert!(n.explains_failure_by_flaky_only());
+        // A test that failed both tries: not explained by flakiness.
+        assert!(!read(R1_FAIL).unwrap().explains_failure_by_flaky_only());
+        // The summary counts a failure the log does not name as flaky (a second, hidden failure): not explained.
+        let hidden = flaky_only.replace("1 passed, 1 failed", "1 passed, 2 failed");
+        assert_ne!(hidden, flaky_only);
+        let n = read(&hidden);
+        assert!(n.map_or(true, |n| !n.explains_failure_by_flaky_only()));
+        // No flaky test at all: nothing to explain it by.
+        assert!(!read(R0_PASS).unwrap().explains_failure_by_flaky_only());
     }
 
     #[test]
