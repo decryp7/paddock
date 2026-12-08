@@ -1073,7 +1073,10 @@ fn split_sddl(sddl: &str) -> (String, String) {
         .find("D:")
         .map(|i| sddl[i..].split("S:").next().unwrap_or(""))
         .unwrap_or("");
-    (owner.to_string(), dacl.to_string())
+    // SE_DACL_AUTO_INHERITED (`AI`) is bookkeeping of the inheritance-aware setters: a folder created with the descriptor reads back `D:P`
+    // although the shipped text says `D:PAI` (run 9934). Protected (`P`) and every ACE still decide, so the control below still goes red.
+    let dacl = dacl.replacen("D:PAI", "D:P", 1);
+    (owner.to_string(), dacl)
 }
 
 fn acl_identities(path: &Path) -> Vec<String> {
