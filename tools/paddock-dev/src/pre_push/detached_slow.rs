@@ -26,7 +26,7 @@
 
 use super::train_split::SlowState;
 use paddock_proc::{Presence, ProcessId, StartTime};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// The environment variable that names the registry entry file of a detached run: set by the starter on the child, read by the child
@@ -333,7 +333,9 @@ fn wait_for_own_hold(pid: u32) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while crate::tool_cache::hold_of_pid(&env, pid).is_none() {
         if std::time::Instant::now() >= deadline {
-            eprintln!("::warning::the detached slow run {pid} made no hold of paddock-dev within 10 s; it may lose its binary when this push ends. Next step: read its log; run `./dev merge check --gates` to run the rows itself.");
+            eprintln!(
+                "::warning::the detached slow run {pid} made no hold of paddock-dev within 10 s; it may lose its binary when this push ends. Next step: read its log; run `./dev merge check --gates` to run the rows itself."
+            );
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));

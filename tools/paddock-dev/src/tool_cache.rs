@@ -29,11 +29,7 @@ pub fn home(env: &HashMap<String, String>) -> Result<PathBuf, String> {
 
 /// `name` with the platform's executable suffix.
 pub fn exe(name: &str) -> String {
-    if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    }
+    if cfg!(windows) { format!("{name}.exe") } else { name.to_string() }
 }
 
 /// Marks a cache entry `dir` as used now (its modification time), so `./dev`'s prune keeps it for a day. Errors are ignored: it
