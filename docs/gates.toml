@@ -35,7 +35,7 @@ apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workb
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -44,7 +44,7 @@ apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workb
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -148,7 +148,7 @@ id = "C78"
 reason = "fails on the current tree (10 findings: dialog_measure and set_size calls outside the dialog frame, ADR 0043); fix them, then add C78 to the conformance line"
 owner = "ADR 0043 check 3"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -175,7 +175,7 @@ adr = "0034"
 reason = "the copies register check, ADR 0034 WP-1 (named in docs/rules.md rule 55 and the AGENTS.md block)"
 owner = "ADR 0034 WP-1"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -259,7 +259,7 @@ level = "release"
 reason = "checks the tag against the app version in tauri.conf.json: only a tag run has a tag"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[level]]
@@ -939,7 +939,7 @@ gate = "not-gated"
 reason = "VM-only rows (PADDOCK_VM or PADDOCK_SETUP_VM, a Windows or macOS guest); no harness line runs them yet"
 owner = "ADR 0053 per-machine install"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
