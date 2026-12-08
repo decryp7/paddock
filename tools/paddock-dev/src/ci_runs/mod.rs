@@ -1529,7 +1529,15 @@ fn trial_merge(
     g.push_hold = crate::wait::parse_duration(&a.max).ok();
     // The trial runs no code of the branch: generator checks and the member gate need a checkout.
     let check = crate::merge_check::check_synthetic;
-    let prepared = trial::prepare_with(&g, branch, a.onto.as_deref(), &a.reland, &a.activate, &crate::merge_check::answer_lines, &check);
+    let prepared = trial::prepare_with(
+        &g,
+        branch,
+        a.onto.as_deref(),
+        &a.reland,
+        &a.activate,
+        &crate::merge_check::answer_lines,
+        &check,
+    );
     // The merge, the check and the push are done with the clone: the dispatch that follows waits for a runner, and another agent's trial
     // must not wait behind that (ER-43: a waiter never holds what the work it waits for needs).
     g.release_clone();
