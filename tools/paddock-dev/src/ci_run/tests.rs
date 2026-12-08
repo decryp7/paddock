@@ -294,7 +294,8 @@ fn keep_going_is_6_for_not_measured_lines_only_and_1_with_a_failure_beside_them(
 /// A caller that named the file (the push gate's rows) reads it itself: the executor neither replaces the variable nor judges.
 #[test]
 fn a_file_the_caller_named_is_left_to_the_caller() {
-    let file = tempfile::tempdir().unwrap().keep().join("nm.jsonl");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("nm.jsonl");
     std::fs::write(&file, "").unwrap();
     let r = Repo::new("ui", &json(&[&records_not_measured("t", "p")]));
     let (code, log) = r.run("ui", "checks", |_| {}, &[(paddock_env::not_measured::VAR, file.to_str().unwrap())]);
@@ -303,7 +304,6 @@ fn a_file_the_caller_named_is_left_to_the_caller() {
         std::fs::read_to_string(&file).unwrap().contains("\"test\":\"t\""),
         "the record went to the caller's file"
     );
-    let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
 #[test]

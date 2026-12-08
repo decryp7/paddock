@@ -2,9 +2,10 @@
 //! file that is gone or cannot be read is not measured, a failed run stays failed, and the file is the run's own unless a step named it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
-use paddock_env::not_measured::Record;
 
+#[cfg(unix)]
 fn record(test: &str, package: &str) -> String {
+    use paddock_env::not_measured::Record;
     Record {
         test: test.into(),
         package: package.into(),
