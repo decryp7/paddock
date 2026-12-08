@@ -5160,6 +5160,10 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Rebase note for feat/dev-debrief-test-setup (408a78528).** Replace the `eprintln!("NOT MEASURED ...")` plus `return` of the store-worker test in
   `apps/debrief/app/src-tauri/src/health/commands/tests.rs` with `paddock_testkit::not_measured!(reason, next_step)`; the `paddock-testkit` dev-dependency is already in that crate's graph through the shared crates.
 - **Not done here (the next step).** CI's nextest steps (about fifteen `cargo nextest run` sites in `.gitea/workflows/` and `.gitea/actions/app-gates`) do not set the variable or read the file.
+- **Done 2026-12-08 (fix/ci-nextest-not-measured; a security review showed it matters for the release-gating workflows).** One shared way: `./dev ci not-measured [--file F] -- <command>` (and `./dev ci run`
+  for every contract line) makes the run's file, runs the command, reads it through `paddock_env::not_measured` and ends 6 (rule 113) when a test recorded itself, a line cannot be read or the file is gone or unreadable; the ci.yml
+  record steps read the same file and store no pass for a recorded package. A test reads every workflow and action through the YAML parser and fails on a nextest step without the wrapper, so a new step cannot skip it.
+  **Rule of thumb:** a channel a gate reads is wired into every runner of the tests, and a test over the workflows keeps it so; wiring one site is how this stayed open for four days.
 - **Not migrated, a decision for the user.** `tools/paddock-dev/tests/it/host_steps.rs` `guardian_as_user_matches_the_shell` returns early when bash is older than 4.4
   (every Mac here has 3.2). With the call it would make `tests tools/paddock-dev` `not measured` on every Mac push of a paddock-dev change (the push gate then needs
   the logged `PADDOCK_ACCEPT_NOT_MEASURED` or a bash 4.4). C188 reports it until the user decides (install bash 4.4 for the tests, or accept).
