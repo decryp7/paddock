@@ -33,6 +33,7 @@ pub mod reservation;
 pub mod reuse;
 pub mod rule54;
 pub mod schedule_skip;
+pub mod slow_record;
 #[cfg(test)]
 mod testutil;
 pub mod time;
@@ -1527,26 +1528,17 @@ fn trial_merge(
     let mut g = GitTrain::open(&url, &scratch, Some(token.to_string()), true, false).map_err(fail)?;
     // The trial's push holds while Gitea is down for at most this command's own --max (already validated by parse_request).
     g.push_hold = crate::wait::parse_duration(&a.max).ok();
-    let check = |root: &std::path::Path, head: &str| {
-        crate::merge_check::command(&crate::merge_check::Request {
-            root: Some(root.to_path_buf()),
-            commit: Some(head.to_string()),
-            branch: None,
-            target: None,
-            // The trial runs no code of the branch: generator checks and the member gate need a checkout.
-            generators: false,
-            gates: false,
-            write_reverted: None,
-            old_base_anyway: None,
-            no_trial: None,
-            no_rule54: None,
-            heavy_generators: false,
-            gates_base: None,
-        })
-        .map(|_| ())
-        .map_err(|e| e.message)
-    };
-    let prepared = trial::prepare_with(&g, branch, a.onto.as_deref(), &a.reland, &a.activate, &check);
+    // The trial runs no code of the branch: generator checks and the member gate need a checkout.
+    let check = crate::merge_check::check_synthetic;
+    let prepared = trial::prepare_with(
+        &g,
+        branch,
+        a.onto.as_deref(),
+        &a.reland,
+        &a.activate,
+        &crate::merge_check::answer_lines,
+        &check,
+    );
     // The merge, the check and the push are done with the clone: the dispatch that follows waits for a runner, and another agent's trial
     // must not wait behind that (ER-43: a waiter never holds what the work it waits for needs).
     g.release_clone();
