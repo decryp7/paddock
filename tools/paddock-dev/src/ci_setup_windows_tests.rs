@@ -1126,8 +1126,8 @@ mod tests {
             Exit::NotMeasured,
             "the step that runs the tests must set the variable"
         );
-        let dir = std::env::temp_dir().join(format!("sw-report-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().to_path_buf();
         let env: HashMap<String, String> = [(paddock_env::not_measured::VAR.to_string(), dir.display().to_string())]
             .into_iter()
             .collect();
@@ -1136,7 +1136,6 @@ mod tests {
             Exit::NotMeasured,
             "a folder where the file should be cannot be read"
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
