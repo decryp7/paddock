@@ -5221,6 +5221,26 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21, ER-33).** A reader answers from the lines it could read. Instances: `ci triage` (2026-11-25), `wait_status`, and the seven
   above; this is the third time the class is written down, so it is now a rule and not another fix.
 
+## A FLAKY test outside the change blocked the local gates (2026-12-07, fix/flaky-outside-reach-not-blocking, ER-12, ER-22, decision 292)
+- **What happened.** ER-12 and rule 5 (4) let a FLAKY test (failed once, passed its one retry) block only a change that reaches its package,
+  and CI graded it that way (`ci_runs::green::grade_flaky`). The push gate and the member sync and gate ran the host tests with
+  `flaky-result = "fail"` and no grade, so every FLAKY test ended its `tests <ws>` or `overlap-tests <ws>` row red, whatever the change was.
+- **Fix.** The rows read the whole nextest output through the one reader (`nextest_log::read`) and the change's reach through the one
+  definition CI uses (`Touched::reaches_workspace_test`, the package level of `reaches_test`, from the plan the row's narrowing comes from).
+  A row that failed only by FLAKY tests outside the reach passes with one `FLAKY (outside this change): <test>` line each, and the tests are
+  filed as a fix item here (`fix_items::record_local`, once per test and commit; the file is changed in the working tree and not
+  committed). A FLAKY test inside the reach, a test that failed both tries, a failure the summary counts and the log does not name
+  as flaky, and a reach that cannot be told (not measured) all keep the row from passing. A row that passed this way is never stored for reuse.
+- **Fix items, open (each FLAKY: failed once, passed its retry; reproduction first, ER-11, ER-28):**
+  `paddock-ipc` `peer::tests::the_open_phase_code_comes_from_the_call_site`;
+  `paddock-chromium` `launch::tests::a_browser_stopped_at_start_is_paused_and_waited_for_not_called_idle`;
+  `tools/paddock-dev` `setup_rust::...` and `ci_host::host_tools::...` (the exact names are in the failing rows' logs). The last two are
+  probably the macOS hard-link kill that train bb fixes (`fix/no-exec-via-shared-hard-link`); the cause is not confirmed (ER-28), so they stay open
+  until a row of a train after bb passes them.
+  Next: a failing reproduction for each first.
+- **Class (ER-21).** A rule applied by one reader and not by its sibling readers of the same question (CI graded the FLAKY test, the local
+  rows did not): the second instance after "two readers of one question" (rules.md, rule 5).
+
 ## Mutants measured nothing for a week behind green runs (2026-12-06, fix/mutants-control-shows-cause, fix/broken-check-not-green, decision 285)
 - **What happened.** Every mutants.yml run on main from at least 9521 (2026-11-30) to 9826 ended each shard in 0.2 s with
   `CHECK BROKEN: the control crate ... showed 0 missed and 0 caught mutants`, and every run was green: the workflow is report-only and
