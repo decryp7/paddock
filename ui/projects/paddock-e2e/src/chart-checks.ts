@@ -1,4 +1,5 @@
 import type { Expect, Locator, Page, TestType } from '@playwright/test';
+import { pinnedInstant, type PinnedClockSetting } from './pinned-clock.ts';
 
 /**
  * How Paddock's charts are checked (user decision 318, the common practice of charting libraries): what can be read from the chart's
@@ -14,7 +15,8 @@ import type { Expect, Locator, Page, TestType } from '@playwright/test';
  *   typed {@link Exemption} and is listed, never counted as a pass.
  * - **Goldens** ({@link expectChartGoldens}): every chart, as Playwright's `toHaveScreenshot` at device pixel ratios 1 and 2, light
  *   and dark, against the reviewed picture beside the spec. A changed picture fails until a reviewer accepts the new golden (ER-23).
- *   Pictures hold no machine values (ER-46): mock data, the pinned clock and zone, bundled fonts, animation off.
+ *   Pictures hold no machine values (ER-46): mock data, the clock fixed at the pin (`Date.now` stands still, timers run), the pinned
+ *   zone, the chart font loaded before the first draw, animation off.
  *
  * Three layout controls ({@link LAYOUT_CONTROLS}) change the live charts so the layout checks must fail: no gap, 3 px bars, inflated
  * tops.
@@ -518,7 +520,10 @@ export function defineChartChecks(s: ChartSuite): void {
         for (const scheme of ['light', 'dark'] as const)
           for (const view of s.views) {
             const look = `${theme ? `${theme} ` : ''}${scheme}`;
-            test(`${view.name} (${look}): the layout holds and every chart matches its golden`, async ({ page }) => {
+            test(`${view.name} (${look}): the layout holds and every chart matches its golden`, async ({ page, pinnedClock }: { page: Page; pinnedClock?: PinnedClockSetting }) => {
+              // The pinned clock runs on from its instant, so a time axis drawn from "now" moved by a fraction between runs and a bar
+              // on a .5 px tie took the other column (two goldens of Pitwall's request chart). Date.now stays at the pin; timers run.
+              if (pinnedClock) await page.clock.setFixedTime(pinnedInstant(pinnedClock));
               await view.open(page, scheme, theme);
               if (view.goldensOnly) test.info().annotations.push({ type: 'layout checks left out', description: view.goldensOnly });
               else {
