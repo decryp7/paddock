@@ -194,16 +194,15 @@ mod tests {
     #[test]
     fn a_wrapped_linux_selection_line_still_covers_the_workspace() {
         let wrapped = "\"$dev\" ci not-measured --file \"$F\" -- cargo nextest run \"${sel[@]}\" --all-features --profile ci";
-        let lines = [line(
-            "ubuntu-latest",
-            &format!("cargo clippy --workspace --all-features\n{wrapped}"),
-        )];
+        let clippy = "cargo clippy --workspace --all-features";
+        // The model gives each command its own line.
+        let lines = [
+            line("ubuntu-latest", clippy),
+            line("ubuntu-latest", wrapped),
+        ];
         assert!(crate_coverage(&lines, &members()).gaps.is_empty());
         // Positive control: without the selection (a host leg) the wrapped line proves nothing.
-        let host = [line(
-            "macos-latest",
-            &format!("cargo clippy --workspace --all-features\n{wrapped}"),
-        )];
+        let host = [line("macos-latest", clippy), line("macos-latest", wrapped)];
         assert_eq!(crate_coverage(&host, &members()).gaps.len(), 2);
     }
 
