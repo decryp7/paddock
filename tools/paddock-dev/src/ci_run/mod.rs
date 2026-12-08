@@ -23,6 +23,7 @@ pub mod select;
 
 use crate::log_text::{describe_status, error_line};
 use clap::Args;
+use paddock_cli::Exit;
 use paddock_proc::{Outcome, Sink, run_waited_cancellable};
 use std::collections::HashMap;
 use std::io::Write;
@@ -259,7 +260,7 @@ fn execute(
     out: &mut dyn Write,
 ) -> i32 {
     let started = Instant::now();
-    let (mut ran, mut failed, mut first_code) = (0usize, 0usize, 0i32);
+    let (mut ran, mut failed, mut first_code, mut other_failures) = (0usize, 0usize, 0i32, 0usize);
     for l in lines {
         let (text, cwd) = match l {
             Line::Cd(dir) => {
@@ -294,10 +295,49 @@ fn execute(
             Some(folder) => with_build_folder(text, folder),
             None => text.clone(),
         };
-        let (code, how) = run_line(&run_text, &dir, env, heavy, args.max_secs, stop, out);
+        // Every line is a test runner as far as the not-measured channel goes (rule 109, ER-33): nextest has no "not measured" state, so a
+        // line that runs tests gets the run's file and is read after it. A line that runs none leaves it empty. A caller that named the
+        // file itself (the push gate's own rows) reads it, so its variable is left alone.
+        let channel = if env.get(paddock_env::not_measured::VAR).is_some_and(|v| !v.is_empty()) {
+            None
+        } else {
+            match crate::ci_not_measured::Channel::open(None, crate::ci_not_measured::scratch_of(&|k| env.get(k).cloned()).as_deref()) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    let cause = format!(
+                        "ci run {} {}: the not-measured file cannot be made ({e}); `{text}` was not started, so nothing is measured",
+                        args.project, args.phase
+                    );
+                    let _ = writeln!(out, "{}", error_line(&cause, "check the temporary folder, then run the step again"));
+                    return Exit::NotMeasured as i32;
+                }
+            }
+        };
+        let line_env;
+        let env_of_line = match &channel {
+            Some(c) => {
+                let mut e = env.clone();
+                e.insert(paddock_env::not_measured::VAR.to_string(), c.file().to_string_lossy().into_owned());
+                line_env = e;
+                &line_env
+            }
+            None => env,
+        };
+        let (mut code, mut how) = run_line(&run_text, &dir, env_of_line, heavy, args.max_secs, stop, out);
+        if let Some(c) = channel {
+            let verdict = c.verdict();
+            c.close();
+            let judged = crate::ci_not_measured::finish(code, &verdict, out);
+            if code == 0 && judged != 0 {
+                (code, how) = (judged, "not measured".to_string());
+            }
+        }
         ran += 1;
         if code != 0 {
             failed += 1;
+            if code != Exit::NotMeasured as i32 {
+                other_failures += 1;
+            }
             if first_code == 0 {
                 first_code = code;
             }
@@ -320,7 +360,14 @@ fn execute(
         args.phase,
         started.elapsed().as_secs_f64()
     );
-    if failed == 0 { 0 } else { 1 }
+    // Only not-measured lines failed: the phase is not measured (6), never a failure it did not have; any other failure is 1.
+    if failed == 0 {
+        0
+    } else if other_failures == 0 {
+        Exit::NotMeasured as i32
+    } else {
+        1
+    }
 }
 
 /// The credentials a CI job has that its test and gate commands never get: the download credential of `./dev` itself, which does not

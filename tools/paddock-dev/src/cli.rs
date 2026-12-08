@@ -1,9 +1,9 @@
 use crate::{
     append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
-    ci_isolation, ci_job_model, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, debrief_test_setup, deny_policy, deps_cache,
-    disk, gates, generators, heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks,
-    locks_guard, merge_check, mutants_gate, places, plan_cmd, pr, pre_push, queue, release_isolation, slots, test_cache, test_features,
-    wait, worktree,
+    ci_isolation, ci_job_model, ci_not_measured, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, debrief_test_setup, deny_policy,
+    deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache,
+    locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr, pre_push, queue, release_isolation, slots, test_cache,
+    test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -526,6 +526,11 @@ enum CiCommand {
     /// lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app
     /// under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing.
     Run(ci_run::RunArgs),
+    /// Runs a test command (`cargo nextest run ...`) with the not-measured file named in `PADDOCK_NOT_MEASURED_FILE`, then reads it
+    /// (rule 109, 113, ER-33): a pass in which a test called `paddock_testkit::not_measured!`, or whose file is gone or unreadable, ends
+    /// 6 (not measured) with one `::error::` line naming the tests; a failure keeps the command's own code. `--file` names the file so a
+    /// later step (the test-cache record step) reads the same one. Every CI step that runs nextest goes through this or `ci run`.
+    NotMeasured(ci_not_measured::NotMeasuredArgs),
     #[command(flatten)]
     Host(ci_host::HostStep),
     /// Release mode (ADR 0085): a tag build reads nothing kept. `setup` makes the job's folders, `record` is the only
@@ -894,6 +899,13 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         return ci_dev_tool_store::run(a, &|k| std::env::var(k).ok(), out, err);
     }
     if let Command::Ci {
+        command: CiCommand::NotMeasured(a),
+    } = &cli.command
+    {
+        // A CI step's contract: the command's own output, one `::error::` line when its tests could not all look, exit 6 (rule 113).
+        return ci_not_measured::run(a, out, err);
+    }
+    if let Command::Ci {
         command: CiCommand::Run(a),
     } = &cli.command
     {
@@ -992,6 +1004,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::Run(_),
         } => Err(CliError::failure("`ci run` was dispatched through the report path.")),
+        Command::Ci {
+            command: CiCommand::NotMeasured(_),
+        } => Err(CliError::failure("`ci not-measured` was dispatched through the report path.")),
         Command::Conformance { .. } => Err(CliError::failure("`conformance` was dispatched through the report path.")),
         Command::Ci {
             command: CiCommand::Host(_),

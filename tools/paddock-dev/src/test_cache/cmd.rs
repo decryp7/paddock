@@ -437,7 +437,7 @@ pub(super) fn run_with(
         let writes = write_allowed(env);
         // A test that could not look recorded itself (`paddock_testkit::not_measured`): its package ran, and a pass is not what it
         // measured, so none is stored for it (ER-33). A file that cannot be read, or a record of no known package, holds back every target.
-        let unmeasured = not_measured_packages(env, &mut text);
+        let unmeasured = not_measured_packages(env, &mut text, false);
         for c in &left {
             match judged.outcome(&c.target.package) {
                 super::result::TestOutcome::Passed { .. } if unmeasured.holds_back(&c.target.package) => {
@@ -534,24 +534,35 @@ pub(super) fn run_with(
 
 /// The packages whose tests recorded that they could not measure in this run ([`paddock_env::not_measured`]).
 #[derive(Default)]
-struct Unmeasured {
+pub(super) struct Unmeasured {
     /// Every target is held back: the file could not be read, or a record names no package.
     all: bool,
     packages: std::collections::BTreeSet<String>,
 }
 
 impl Unmeasured {
-    fn holds_back(&self, package: &str) -> bool {
+    pub(super) fn holds_back(&self, package: &str) -> bool {
         self.all || self.packages.contains(package)
     }
 }
 
 /// Reads the run's not-measured file (the variable the gate set, [`paddock_env::not_measured::VAR`]); no variable is no gate asking.
-/// Says what it found in `text`, one line.
-fn not_measured_packages(env: &dyn Fn(&str) -> Option<String>, text: &mut Vec<String>) -> Unmeasured {
+/// Says what it found in `text`, one line. `made_by_the_step`: the step that ran the tests made the file empty first (`ci not-measured
+/// --file`, [`crate::ci_not_measured::Channel`]), so a file that is gone says nothing about the run and holds every target back; a gate
+/// that never made the file (the local push gate) leaves an absent one clean, as the reader does.
+pub(super) fn not_measured_packages(env: &dyn Fn(&str) -> Option<String>, text: &mut Vec<String>, made_by_the_step: bool) -> Unmeasured {
     let Some(file) = env(paddock_env::not_measured::VAR).filter(|v| !v.is_empty()) else {
         return Unmeasured::default();
     };
+    if made_by_the_step && !Path::new(&file).exists() {
+        text.push(format!(
+            "::warning::test-cache: not measured: the not-measured file {file} is gone; no pass is stored. Next step: run the tests again."
+        ));
+        return Unmeasured {
+            all: true,
+            ..Unmeasured::default()
+        };
+    }
     match paddock_env::not_measured::read(Path::new(&file)) {
         Ok(read) if read.is_clean() => Unmeasured::default(),
         Ok(read) => {
@@ -825,12 +836,19 @@ fn record(
         os_build: os_build(),
     };
     let filter = filter_of(a);
-    let (lines, stored) = record_with(&log, cands, cfg, class, &filter, &meta, store, &trust_check());
-    Ok(Report::new(serde_json::json!({"stored": stored}), lines.join("\n")))
+    // The tests step of the same job ran through `ci not-measured --file` and handed this step the file (`PADDOCK_NOT_MEASURED_FILE`): a
+    // package with a test that could not look gets no pass here either (rule 109, ER-33), as in `ci test-cache run`.
+    let mut notes: Vec<String> = Vec::new();
+    let unmeasured = not_measured_packages(&env_get, &mut notes, true);
+    let (lines, stored) = record_held(&log, cands, cfg, class, &filter, &meta, store, &trust_check(), &unmeasured);
+    notes.extend(lines);
+    Ok(Report::new(serde_json::json!({"stored": stored}), notes.join("\n")))
 }
 
 /// The record step over its ports (the log's text, the store and the trust check), for [`record`] and its tests: the shadow line, then
 /// the passes stored under the write-once rule ([`super::not_overwriting_trusted`]). Returns the lines and how many records were stored.
+/// No test of the run recorded that it could not look ([`record_held`] takes that).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_with(
     log: &str,
@@ -841,6 +859,23 @@ pub(super) fn record_with(
     meta: &super::RunMeta,
     store: &dyn Store,
     trust: &dyn Fn(&Record) -> Result<(), super::trust::Distrust>,
+) -> (Vec<String>, usize) {
+    record_held(log, cands, cfg, class, filter, meta, store, trust, &Unmeasured::default())
+}
+
+/// [`record_with`] for a run whose tests may have recorded that they could not look (`paddock_testkit::not_measured`, rule 109): a
+/// package they name, or every package when the record of them cannot be trusted ([`Unmeasured::all`]), is stored no pass, and each is said.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_held(
+    log: &str,
+    cands: &[Candidate],
+    cfg: &Config,
+    class: &RunnerClass,
+    filter: &str,
+    meta: &super::RunMeta,
+    store: &dyn Store,
+    trust: &dyn Fn(&Record) -> Result<(), super::trust::Distrust>,
+    unmeasured: &Unmeasured,
 ) -> (Vec<String>, usize) {
     let asked: Vec<String> = cands.iter().map(|c| c.target.package.clone()).collect();
     // The shadow phase (ER-41): of the targets a valid record already covered, how many ran here and passed, and which ran and failed (a
@@ -884,7 +919,21 @@ pub(super) fn record_with(
             super::result::TestOutcome::Failed { .. } => failed += 1,
         }
     }
-    let (put, held) = super::not_overwriting_trusted(super::records_from_log(log, cands, cfg, class, filter, meta), cands, &decisions);
+    let mut proven = super::records_from_log(log, cands, cfg, class, filter, meta);
+    for c in cands.iter().filter(|c| unmeasured.holds_back(&c.target.package)) {
+        if proven.iter().any(|r| r.target == c.target.id) {
+            lines.push(format!(
+                "test-cache: not stored target={} (not measured: a test of the run recorded that it could not look)",
+                c.target.id
+            ));
+        }
+    }
+    proven.retain(|r| {
+        !cands
+            .iter()
+            .any(|c| c.target.id == r.target && unmeasured.holds_back(&c.target.package))
+    });
+    let (put, held) = super::not_overwriting_trusted(proven, cands, &decisions);
     let wrote = super::store::Stored::of(&put, store.put_many(&put));
     if let Some(lost) = wrote.lost_line() {
         lines.push(format!("::warning::test-cache: {lost}"));
