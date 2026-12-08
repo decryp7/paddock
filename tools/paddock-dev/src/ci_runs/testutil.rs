@@ -13,6 +13,7 @@ pub struct Fake {
     urls: Vec<String>,
     errors: HashMap<String, String>,
     bytes: HashMap<String, Vec<u8>>,
+    posts: Vec<String>,
 }
 
 impl Fake {
@@ -146,6 +147,11 @@ impl Fake {
     pub fn requested(&self) -> &[String] {
         &self.urls
     }
+
+    /// Every URL posted to, in order (a write is recorded and answers empty).
+    pub fn posted(&self) -> &[String] {
+        &self.posts
+    }
 }
 
 /// A zip with one entry as a server's download holds it: stored (method 0) or deflated (8). The reader does not check the CRC.
@@ -216,6 +222,12 @@ impl Http for Fake {
             .get(url)
             .cloned()
             .ok_or_else(|| format!("curl exited with 22: The requested URL returned error: 404 ({url})"))
+    }
+
+    fn send_json(&mut self, method: &str, url: &str, token: &str, _body: Option<&Value>) -> Result<Value, String> {
+        assert!(!token.is_empty(), "the client must send its token");
+        self.posts.push(format!("{method} {url}"));
+        Ok(Value::Null)
     }
 
     fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {

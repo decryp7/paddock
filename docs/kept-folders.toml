@@ -115,14 +115,14 @@ sites = []
 
 [[entry]]
 id = "pre-push-state"
-path = "<git common dir>/paddock-pre-push/ (logs, records, reuse, slow-rows, build-locks, target-locks, test-cache)"
+path = "<git common dir>/paddock-pre-push/ (logs, records, reuse, slow-rows, rule54, build-locks, target-locks, test-cache)"
 shared_by = "every worktree of the repository, by design (one verdict per commit, one queue of build locks)"
 key = "commit and tree ids, step ids and a lock file per build folder: content or id, never a time"
 lock = "per-file locks and atomic writes; the build-lock files are the locks of pre-push-targets"
 owner = "./dev check --pre-push, ./dev ci test-cache"
 cap = "20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); the test-cache store evicts after its age limit (FsStore::evict)"
 eviction = "prune_run_logs, reuse::evict and FsStore::evict at the end of a run"
-sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/pre_push/landing_held.rs"]
+sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/pre_push/landing_held.rs", "tools/paddock-dev/src/ci_runs/rule54.rs"]
 
 [[entry]]
 id = "dev-tool-cache"
@@ -189,7 +189,7 @@ lock = "one advisory file lock (clone.lock) taken by GitTrain::open and held for
 owner = "./dev ci (queue/real.rs GitTrain)"
 cap = "one clone and one worktree of main (the size of the repository's objects)"
 eviction = "the trial refs it pushed are deleted by `ci trial-prune`; the clone itself is not removed"
-sites = ["tools/paddock-dev/src/merge_check/trial_dispatch.rs", "tools/paddock-dev/src/merge_check/sync_member.rs", "tools/paddock-dev/src/ci_runs/mod.rs"]
+sites = ["tools/paddock-dev/src/merge_check/trial_dispatch.rs", "tools/paddock-dev/src/merge_check/sync_member.rs", "tools/paddock-dev/src/ci_runs/mod.rs", "tools/paddock-dev/src/ci_runs/rule54/real.rs"]
 
 [[entry]]
 id = "mutants-scratch"

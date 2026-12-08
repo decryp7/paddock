@@ -235,7 +235,7 @@ jobs:
       # ADR 0123 §7: the one check at the source of the job layout (the model builds, every job keeps the conventions, `render` is
       # injective over the legs the planner emits). Every run, whatever the change (ER-41); the member gate runs it too (`job-model`
       # row). Report-only (warnings, exit 0) until its first green run on the real tree is recorded in
-      # tools/paddock-dev/src/ci_job_model.rs (`BLOCKING`). Review by 2027-02-27. No `continue-on-error` (rule NEW-broken-check-not-green):
+      # tools/paddock-dev/src/ci_job_model.rs (`BLOCKING`). Review by 2027-02-27. No `continue-on-error` (rule 113):
       # the tool itself exits 0 on findings while report-only, and 6 when it cannot build the model, which must not read as green.
       - name: Job model check
         env:

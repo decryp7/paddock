@@ -359,6 +359,10 @@ struct SyncMemberArgs {
     /// printed. After the static rows pass the trial is dispatched from the sync tip, pushed as `sync/<member>/<short sha>` (integrator role only); `merge check --gates` reads it.
     #[arg(long, value_name = "REASON")]
     no_trial: Option<String>,
+    /// Do not require the member's rule 54 trial (decision 306: a member whose plan reaches a release app through a shared crate or an
+    /// inactive app's build inputs needs a green `ci.yml` trial made with those apps switched on, which `sync-member` dispatches); the reason is printed.
+    #[arg(long, value_name = "REASON")]
+    no_rule54: Option<String>,
     /// The longest the trial's dispatch waits for a busy runner (default 30m).
     #[arg(long, value_name = "DURATION", default_value = merge_check::trial_dispatch::DEFAULT_MAX)]
     trial_max: String,
@@ -438,6 +442,10 @@ struct MergeCheckArgs {
     /// (like `--old-base-anyway`). A red trial otherwise blocks the member, a running one is not a pass.
     #[arg(long, value_name = "REASON")]
     no_trial: Option<String>,
+    /// Do not require the member's rule 54 trial (decision 306: a member whose plan reaches a release app through a shared crate or an
+    /// inactive app's build inputs needs a green `ci.yml` trial made with those apps switched on, which `sync-member` dispatches); the reason is printed.
+    #[arg(long, value_name = "REASON")]
+    no_rule54: Option<String>,
     /// With `--gates`: measure the member gate from this ref (`origin/main`) instead of the merge's first parent, so it plans the whole
     /// train's rows and leaves a pass for each: the push hook and the train-audits guard then reuse them on the same tree.
     #[arg(long, value_name = "REF")]
@@ -580,6 +588,10 @@ enum CiCommand {
     /// Whether a push to main ends early because a full green run of the workflow, with no FLAKY test, already tested this exact
     /// commit (`reuse=true|false` and `run=<id>` to GITHUB_OUTPUT; ER-49). Fails open: anything unreadable lets the run proceed.
     Reuse(ci_runs::ReuseArgs),
+    /// Rule 54 in one command (user decision 271): the apps the train reaches (the planner), a throwaway ref of the train tip with those
+    /// apps active, each `<app>-release.yml` dispatched on it one at a time (gates on, Pitcrew last), the run ids held, one rerun of an
+    /// infra fault, and one line per app: green, red, accepted (docs/ci-rule54.toml) or not measured. `--dry-run` prints the plan only.
+    Rule54(ci_runs::rule54::Rule54Args),
     /// Dispatch a workflow once no other run is on its single-machine runner (macOS, Windows): waits like `wait --ci-run`, at
     /// most --max, then ends with an `::error::` naming the busy run. Linux-only workflows dispatch at once, and so does a train
     /// (`train/*`) whose workflow waits in its own first job (the runner-wait action), so scheduled runs see it queued.
@@ -926,6 +938,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                     write_reverted: a.write_reverted,
                     old_base_anyway: a.old_base_anyway,
                     no_trial: a.no_trial,
+                    no_rule54: a.no_rule54,
                     gates_base: a.gates_base,
                 },
                 out,
@@ -1072,6 +1085,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             command: CiCommand::Dispatch(a),
         } => ci_runs::dispatch(&a),
         Command::Ci {
+            command: CiCommand::Rule54(a),
+        } => ci_runs::rule54::command(&a),
+        Command::Ci {
             command: CiCommand::RunnerWait(a),
         } => ci_runs::runner_wait(&a),
         Command::Ci {
@@ -1201,6 +1217,7 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             write_reverted: a.write_reverted,
             old_base_anyway: a.old_base_anyway,
             no_trial: a.no_trial,
+            no_rule54: a.no_rule54,
             gates_base: a.gates_base,
         }),
         Command::Merge {
@@ -1212,6 +1229,7 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             &merge_check::sync_member::Options {
                 no_static: a.no_static.as_deref(),
                 no_trial: a.no_trial.as_deref(),
+                no_rule54: a.no_rule54.as_deref(),
                 trial_max: &a.trial_max,
                 relands: &a.reland,
             },

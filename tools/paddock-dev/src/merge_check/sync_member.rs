@@ -181,6 +181,8 @@ pub struct Options<'a> {
     pub no_static: Option<&'a str>,
     /// `--no-trial <reason>`: do not dispatch the member's CI trial.
     pub no_trial: Option<&'a str>,
+    /// `--no-rule54 <reason>`: do not switch the apps the member reaches on in its trial, and do not require it (decisions 281 and 306).
+    pub no_rule54: Option<&'a str>,
     /// `--trial-max <duration>`: the longest the dispatch waits for a busy runner.
     pub trial_max: &'a str,
     /// `--reland <revert>` (repeatable): reverts of the member's own earlier merge that the sync tip re-applies, besides the ones
@@ -201,6 +203,7 @@ pub fn command(root: Option<&Path>, train: &str, member: Option<&str>, opts: &Op
             ready: &RealReady,
             pusher: &trial_dispatch::RealPush,
             dispatcher: &trial_dispatch::Real,
+            look: &super::member_rule54::Real,
         },
     )
 }
@@ -211,6 +214,7 @@ struct Ports<'a> {
     ready: &'a dyn Readiness,
     pusher: &'a dyn Pusher,
     dispatcher: &'a dyn Dispatcher,
+    look: &'a dyn super::member_rule54::Look,
 }
 
 /// [`command`] with its ports given.
@@ -220,11 +224,16 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         ready,
         pusher,
         dispatcher,
+        look,
     } = *ports;
     let (no_static, no_trial) = (opts.no_static, opts.no_trial);
     if no_trial.is_some_and(|r| r.trim().is_empty()) {
         return Err(CliError::usage("--no-trial needs a reason.")
             .with_hint("Say why, for example --no-trial \"docs-only member, no job of its own to run\"."));
+    }
+    if opts.no_rule54.is_some_and(|r| r.trim().is_empty()) {
+        return Err(CliError::usage("--no-rule54 needs a reason.")
+            .with_hint("Say why, for example --no-rule54 \"docs-only member, it reaches no release app\"."));
     }
     if no_static.is_some_and(|r| r.trim().is_empty()) {
         return Err(CliError::usage("--no-static needs a reason.")
@@ -360,6 +369,16 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
     };
     text.extend(ready_text);
     text.extend(step.text.iter().cloned());
+    // Rule 54 (decision 306): the apps the member reaches through a shared crate or an inactive app's build inputs are switched on in
+    // its ONE trial. The reach is read at HEAD (the sync tip, or the member itself before the merge); merges of main and of the train
+    // do not make it another head.
+    let bases = ["origin/main".to_string(), train_tip.clone()];
+    let required = if opts.no_rule54.is_some() {
+        Ok(Default::default())
+    } else {
+        look.required(&root, &head, &bases)
+    };
+    let activate: Vec<String> = required.iter().flatten().cloned().collect();
     // The trial follows the static rows: only a sync tip they passed (or that `--no-static` let through, logged) is worth a CI run.
     let trial = match (no_trial, after, step.exit) {
         (Some(reason), _, _) => trial_dispatch::skipped(reason.trim()),
@@ -384,7 +403,17 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
                         Ok(local) if !local.is_empty() => trial_dispatch::local_flat_ref_blocks(&local, &synced),
                         Ok(_) => match pusher.push(&root, &dir, &synced, opts.trial_max) {
                             Ok(()) => trial_dispatch::interpret(
-                                dispatcher.dispatch(&root, &dir, &synced, train, opts.trial_max, &relands),
+                                dispatcher.dispatch(
+                                    &root,
+                                    &dir,
+                                    &synced,
+                                    train,
+                                    opts.trial_max,
+                                    &trial_dispatch::Extra {
+                                        relands: &relands,
+                                        activate: &activate,
+                                    },
+                                ),
                                 &synced,
                                 train,
                             ),
@@ -396,14 +425,19 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         }
     };
     text.extend(trial.text.iter().cloned());
-    let exit = if step.exit != paddock_cli::Exit::Ok {
-        step.exit
-    } else {
-        trial.exit
+    let rule54 = match (&required, opts.no_rule54) {
+        (_, Some(reason)) => super::member_rule54::skipped(reason.trim()),
+        (Ok(apps), None) => super::member_rule54::dispatched_with(apps),
+        (Err(why), None) => super::member_rule54::not_run(&format!("the member's reach could not be read: {why}")),
     };
+    text.extend(rule54.text.iter().cloned());
+    let exit = [step.exit, trial.exit, rule54.exit]
+        .into_iter()
+        .find(|e| *e != paddock_cli::Exit::Ok)
+        .unwrap_or(paddock_cli::Exit::Ok);
     let item = |(m, r, s, b): &(String, String, String, String)| json!({"merge": m, "revert": r, "subject": s, "branch": b});
     Ok(Report::new(
-        json!({"member": name, "train": train_tip, "own": own.iter().map(item).collect::<Vec<_>>(), "other": other.iter().map(item).collect::<Vec<_>>(), "ready": ready_data, "static": step.data, "trial": trial.data}),
+        json!({"member": name, "train": train_tip, "own": own.iter().map(item).collect::<Vec<_>>(), "other": other.iter().map(item).collect::<Vec<_>>(), "ready": ready_data, "static": step.data, "trial": trial.data, "rule54": rule54.data}),
         text.join("\n"),
     )
     .with_exit(exit))

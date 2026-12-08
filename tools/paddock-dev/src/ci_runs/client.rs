@@ -101,6 +101,8 @@ pub struct TimedJob {
     pub failed_steps: Vec<String>,
     /// The names of its steps whose conclusion is anything but `success` (failure, skipped, cancelled, or no conclusion at all).
     pub unpassed_steps: Vec<String>,
+    /// The names of its steps whose conclusion is `skipped` (a step whose `if:` did not hold).
+    pub skipped_steps: Vec<String>,
     /// `queued`, `waiting`, `in_progress`, `completed`... (empty when the server did not say).
     pub status: String,
     /// The runner labels it runs on (`macos-latest`): its `runs-on`, with a matrix value filled in.
@@ -165,6 +167,16 @@ impl TimedJob {
                     steps
                         .iter()
                         .filter(|s| s["conclusion"] != "success")
+                        .map(|s| s["name"].as_str().unwrap_or("").to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            skipped_steps: j["steps"]
+                .as_array()
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .filter(|s| s["conclusion"] == "skipped")
                         .map(|s| s["name"].as_str().unwrap_or("").to_string())
                         .collect()
                 })
