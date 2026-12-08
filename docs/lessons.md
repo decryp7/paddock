@@ -5295,6 +5295,22 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
   prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).
 
+## The trial's synthetic merge could not carry the member's own answer (2026-12-08, fix/trial-carries-member-answers, ER-21, ER-22, ER-33, decision 322)
+
+- **What happened.** `./dev ci dispatch ci.yml --trial <member> --onto origin/main` writes its own merge of the member and judges it with
+  `merge check`. A member that deletes lines an earlier commit added (chore/gates-review-deletions removing C183 from
+  `tools/paddock-dev/src/git.rs`) got `[backwards] ... removes 67 of the 67 lines commit 1d5a7af51 added (a revert of it?)`, and the trial
+  was refused before the dispatch. The merge message could carry `Reverted:` lines only through `--reland`, which names a revert of the target.
+- **Class (ER-21), second instance.** A tool writes a synthetic merge that a check then judges, and the check cannot take the answer. The
+  first was the member's own `docs/ci-active-apps.toml` activation (decision 309, rule NEW-tool-path-through-real-check).
+- **Fix.** One generator, `merge_check::reland::lines`, now also ties a backwards finding to the member's own deletion (the member's
+  commits change the file and the target has not changed it since the merge base, so every lost line is the member's removal) and carries the
+  `Reverted:` or `Hunks-dropped:` line a member commit's message gives. `merge member`, `--write-reverted` and the trial use it (the trial through
+  `merge_check::answer_lines`, which reads the merge as made and writes the lines into the message that is checked and pushed). A stale revert
+  (the target changed the file after the fork) gets no generated line and stays refused: `a_stale_revert_gets_no_generated_answer_and_stays_refused`.
+- **Other synthetic merges.** `merge ready-check` commits a scratch merge but judges it by the member-gate rows, which run no merge check; the
+  parked queue (`queue/real.rs`) merges with its own message and runs the merge check, and nothing runs it (parked since 2026-11-24).
+
 ## The activated trial was never run through the real merge check (2026-12-07, decision 306, rule 114)
 
 `ci dispatch --trial --activate` rewrote `docs/ci-active-apps.toml` in the trial merge, and its unit test passed an `ok` closure as the merge

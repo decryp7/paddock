@@ -431,13 +431,28 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         (Err(why), None) => super::member_rule54::not_run(&format!("the member's reach could not be read: {why}")),
     };
     text.extend(rule54.text.iter().cloned());
-    let exit = [step.exit, trial.exit, rule54.exit]
+    // The member's slow rows (decision 323): its push runs the host tests detached and records them for its head. A red record refuses the
+    // member here, before the train spends a gate on it; a green one is named; a missing or unfinished one is only said (the member gate
+    // runs the rows itself, never a pass without them, ER-33).
+    let slow_state = super::member_slow::Look::reuse(
+        &super::member_slow::Real,
+        &root,
+        &head,
+        &["origin/main".to_string(), train_tip.clone()],
+    );
+    let slow = super::member_slow::refusal(&slow_state).unwrap_or_else(|| super::generator_step::Step {
+        text: super::member_slow::note(&slow_state).into_iter().collect(),
+        data: json!({"outcome": "not red"}),
+        exit: paddock_cli::Exit::Ok,
+    });
+    text.extend(slow.text.iter().cloned());
+    let exit = [step.exit, trial.exit, rule54.exit, slow.exit]
         .into_iter()
         .find(|e| *e != paddock_cli::Exit::Ok)
         .unwrap_or(paddock_cli::Exit::Ok);
     let item = |(m, r, s, b): &(String, String, String, String)| json!({"merge": m, "revert": r, "subject": s, "branch": b});
     Ok(Report::new(
-        json!({"member": name, "train": train_tip, "own": own.iter().map(item).collect::<Vec<_>>(), "other": other.iter().map(item).collect::<Vec<_>>(), "ready": ready_data, "static": step.data, "trial": trial.data, "rule54": rule54.data}),
+        json!({"member": name, "train": train_tip, "own": own.iter().map(item).collect::<Vec<_>>(), "other": other.iter().map(item).collect::<Vec<_>>(), "ready": ready_data, "static": step.data, "trial": trial.data, "rule54": rule54.data, "slow": slow.data}),
         text.join("\n"),
     )
     .with_exit(exit))

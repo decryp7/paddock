@@ -83,6 +83,10 @@ pub enum NotHere {
     CiCoversDependents(Vec<String>),
     /// A push to a scratch ref leaves the slow rows to the train.
     ScratchPush,
+    /// A developer's push leaves the slow rows to the detached run it starts on the pushed commit (user decision 323, 2026-12-08).
+    DeveloperPush,
+    /// The member's own slow-row record (a finished green run of the host tests on its head, `--slow-held-by`) already holds this row.
+    SlowHeld(String),
     /// `--only` names a known row kind this change plans no row for.
     NoRowPlanned(String),
     /// `--warm-linux` has no Cargo workspace to warm.
@@ -143,6 +147,8 @@ impl SkipReason {
                     names.join(", ")
                 ),
                 NotHere::ScratchPush => "a push to a scratch ref (sync/*, trial/sync/*) leaves the slow rows to the train's member gate, which runs them on the merged tree, and to the full green run landing needs (user decision 171, 2026-11-29; ER-49)".into(),
+                NotHere::DeveloperPush => "a developer's push runs only the fast rows; the slow rows (the host tests) run detached on the pushed commit and record their result for it, which the member gate and landing read (user decision 323, 2026-12-08; ER-33)".into(),
+                NotHere::SlowHeld(sha) => format!("a finished green slow-row run is recorded for the member's head {}: the host tests of its own change already passed (decision 323); `overlap-tests` still runs on the combined tree", sha.get(..9).unwrap_or(sha)),
                 NotHere::NoRowPlanned(w) => format!("this change plans no `{w}` row: nothing it touches reaches one"),
                 NotHere::NothingToWarm => "no Cargo workspace to warm".into(),
                 NotHere::NoWindowsLint(ws) => gates::windows_skip_reason(ws),
