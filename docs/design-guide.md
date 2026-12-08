@@ -270,8 +270,9 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   width), at least 1 px under the slot so two categories never touch; the border only where that width keeps 3 device pixels of fill
   inside it (`STACK_GAP_MIN_FILL_DEVICE_PX`), those thin bars keeping their segments apart by colour, measured in every vision. A bar
   centred on a fractional x keeps soft edges at a device pixel ratio of 2 (accepted, decision 278). **Vertical crisping** (user
-  decision 279, which partly reverses 278): after each draw pd-chart puts every horizontal edge of every stack segment on a whole
-  device pixel (`crispStacks`, as Highcharts' `crisp`), moving it at most half a device pixel. With options alone two segments that
+  decision 279, which partly reverses 278; the sides since the review of ea05e5867): after each draw pd-chart puts every edge of every
+  stack segment on a whole device pixel (`crispStacks`, as Highcharts' `crisp`), moving it at most half a device pixel; a 1 px outline
+  at a fractional x had split across two columns at ratio 1. With options alone two segments that
   each draw their own edge (Failed on Cancelled, Debrief's Debug on Information) touched, since ECharts gives a segment one border,
   and a 1 px gap or edge laid out between two rows blended into both at half its colour (Debrief's quiet edges read 2.6 to 2.8:1).
   Widths stay ECharts options; a spec against the real library pins the two facts the pass relies on (the drawn rectangle is the
@@ -299,22 +300,30 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   read bar by bar; its quiet levels' outline is its cue. It also keeps its minimum heights for Warning, Error and Fatal
   (`MIN_SEGMENT` in Debrief's `timeline/histogram.ts`, the one make-small-visible mechanism left outside rule NEW-stack-top-true): the strip
   has no value axis to read a height against, and its point is to show that a single problem happened among thousands of events.
+  Approved by the user as an exception: user decision 319.
 - **Outcomes** (`outcomeItemStyle`): Succeeded the neutral bar; Failed the danger colour hatched with surface-coloured diagonal stripes
   and edged in the danger colour (without the edge the stripes broke its top edge to 1.1 to 2.8:1 at a device pixel ratio of 2);
   Cancelled a second neutral (1.3:1 from Succeeded) with surface-coloured dots 2 px square, 2 in 6 (`CANCELLED_DECAL`), so grey shade is never the
-  only cue (decision 269); Unknown hollow inside a 2 px outline. The legend and the tooltip name each one.
+  only cue (decision 269); a Cancelled segment too short for its dots is a hollow 1 px outline in that neutral (a shape, not a grey
+  shade beside Succeeded's grey), and Cancelled's legend key is that outline (`pdShortHollow`, `pdLegend`; user decision 320);
+  Unknown hollow inside a 2 px outline. The legend and the tooltip name each one.
 - **Reference lines**: a target or threshold a reader judges a series against is a dashed 1 px line with its label at the right end
   ("90", "limit 90%"), in a colour at 3:1 on the card, drawn under the bars (a z below the series), as Highcharts' plot lines and
   Grafana's thresholds are: a bar is never covered by it (user decision 277). Dyno's stability score has one at 90.
-- **The drawn check** (`drawnChartProblems` in `@decryp7/paddock-e2e`, rule NEW-drawn-check-uses-layout): each app's chart spec reads every
-  bar's rectangle from ECharts' layout (`getItemLayout` through the instance on `.pd-surface`, per series and grid, times the device pixel
-  ratio) and samples the pixels it names: each bar's top edge reaches 3:1 (4.5:1 in a high contrast theme) against what it is drawn on in
-  at least 80% of its columns (a hatch reaching the top fails), and
-  each join shows the gap. Every bar is judged alone and counted against the data; a chart with none measured fails. A bar is
-  clipped to its plot as ECharts draws it, and the columns under a line drawn over the bars (a marker and its halo) belong to that
-  line; a bar wholly under one is listed with the slivers. It runs at device
-  pixel ratios 1 and 2, and each app keeps a control that must fail (a stack with no gap, a 1.25:1 bar and a 2:1 bar through its own
-  token table).
+- **How charts are checked** (user decision 318, rules NEW-check-tests-promises and NEW-pixel-promise-from-pixels), the common practice
+  of charting libraries: **what the layout says exactly is asserted from it**, and **what a chart looks like is a reviewed golden**.
+  `chartLayoutProblems` in `@decryp7/paddock-e2e` reads every bar from ECharts' layout and the elements it drew (through the instance
+  on `.pd-surface`, per series and grid) and asserts: every bar the data holds is laid out; every bar at least `MIN_BAR_PX` wide;
+  every join separated (a gapped segment's surface ring, or 1 px between two edged segments); every stack's top within a device pixel
+  of its value (`convertToPixel` of the stack's sum); every segment of a stack showing the same sides; every stack edge on a whole
+  device pixel. It fails closed: what it cannot read fails, unless it carries a typed exemption naming the decision that approved it
+  (267, 269, 276, 280, 319), listed in the test's annotations. Three live controls (no gap, 3 px bars, inflated tops) must turn it red.
+  Everything else a chart shows (contrast, the gap's colour, patterns, edges, legends, labels) is its golden: Playwright's
+  `toHaveScreenshot` of each chart's drawing surface at device pixel ratios 1 and 2, light and dark (and each theme of an app), with
+  no tolerance, beside the spec. A changed picture fails until a reviewer accepts it (ER-23). Goldens hold no machine values (mock
+  data, the pinned clock and zone, bundled fonts, animation off) and are macOS pictures, compared on the development Mac; CI's Linux
+  skips them and says so. Colours are the token tests' (contrast pairs and colour-vision separation). `defineChartChecks` writes an
+  app's chart tests from its views.
 - **Grids**: the theme sets no layout. A one-grid chart may use `containLabel: true`. A chart with **several grids** states
   each grid's insets and sets `containLabel: false`: each grid's labels would otherwise move its own plot, so panels that
   share a time axis stop lining up and a narrow grid can lose its plot (three times: Debrief's monitor plot, Dyno's
