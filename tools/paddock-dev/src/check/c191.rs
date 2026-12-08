@@ -49,10 +49,10 @@ const RULE: u32 = 116;
 /// The waiver word, after the comment sign.
 const MARK: &str = "probe-quiet:";
 
-const SHELL_MESSAGE: &str = "rule 116: this command's status or output decides something and its stderr goes to /dev/null, so when it fails the log says nothing";
+const SHELL_MESSAGE: &str =
+    "rule 116: this command's status or output decides something and its stderr goes to /dev/null, so when it fails the log says nothing";
 const SHELL_FIX: &str = "Run it through `probe <what> <command>` (conformance/ci/boot-volume.sh: it logs how the command ended and its last stderr lines), or add `# probe-quiet: <reason>` on or above the line.";
-const RUST_MESSAGE: &str =
-    "rule 116: the exit status of this Command is dropped, so when it fails the log says nothing";
+const RUST_MESSAGE: &str = "rule 116: the exit status of this Command is dropped, so when it fails the log says nothing";
 const RUST_FIX: &str = "Read the status and log its failure through `ci_tool::probe_failure(what, &ran)`, or add `// probe-quiet: <reason>` on or above the line.";
 const EMPTY_WAIVER: &str = "rule 116: a `probe-quiet` waiver with no reason waives nothing";
 const EMPTY_WAIVER_FIX: &str = "Write why the failure of this command may stay unlogged after the colon, or delete the waiver and log it.";

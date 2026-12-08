@@ -727,12 +727,14 @@ every landing from at least run 9521 (2026-11-30) to 9826 while every shard prin
 baseline), and nobody read the warning for a week; C186 went red on nightlies 9578 and 9661 only because the conformance host already
 did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-green-runs-2026-12-06-decision-285)). Status: in force.
 
+## A tool path is tested through the real check (user decision 309, 2026-12-07)
 114. **A new tool path whose output another check judges is tested end to end through that real check, never a
 stand-in** (user decision 309, 2026-12-07). The test builds the output with the tool's own code and feeds it to the real judge (the merge
 check, the planner, the conformance check), and a positive control shows the judge still refuses the near misses. It extends
 NEW-pixel-promise-from-pixels from charts to the tools. *Why:* the activated trial of decision 306 passed its unit test against an `ok`
 closure and was refused by the real merge check on first use ([lessons.md](lessons.md)). Status: in force.
 
+## A unit test reads its own fixture (user decision 316, 2026-12-07)
 115. **A unit test reads only its own fixture, never a live config or register file of the repository** (user decision
 316, 2026-12-07): not `docs/*.toml`, `conformance/*.json`, `apps/*/paddock.ci.json` or the like. The fixture is a const or a file under the
 test's own folder, so the test passes or fails with the code it tests. A test whose purpose is to check the live tree says `live` in its name.
