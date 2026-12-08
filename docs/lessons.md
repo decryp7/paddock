@@ -5177,6 +5177,21 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
   recorded as one class.
 
+## d-gtr9's runner stalls in a job's teardown and the job is closed as failed (2026-12-06, fix/ci-teardown-stall-infra, ER-21, ER-22, decision 289)
+- **What happened.** Trial 9837's `ui` job concluded `failure` with all 19 steps `success`. Its log ends at `Cleaning up container for
+  job ...`; a job that ends well goes on to `Cleaning up network for job ...` and `Job succeeded`. The server closed it 5.5 minutes after
+  that last line. Run 9795's `paddock-dev (ubuntu-latest, 2/3)` (4 minutes) and run 9501's `ui` (recorded as `lost-report-ui-failed`) have
+  the same ending. In 40 failed runs read on 2026-12-06 these were the only jobs failed with green steps, all on d-gtr9.
+- **Cause.** Infrastructure (user decision 289): the act_runner on d-gtr9 stops in the container teardown and the server times the task
+  out. Agents do not touch the runner; the user reads its logs.
+- **Fix.** One infra-fault classifier, `tools/paddock-dev/src/ci_runs/infra.rs` (it was rule54's upload-timeout check alone): an upload
+  timeout, or a teardown stall (every step `success` or `skipped`, at least one `success`, no failure line, and the clean-up line is the
+  log's last). `ci rule54` reruns a red whose failed jobs are all infra once, as before; `ci triage` shows such a job as INFRA with the next
+  step. The verdict's own copy of the lost-report log reading now calls `job_record::log_shows`. A green-steps job whose log ends otherwise
+  (`Job succeeded`, the network clean-up, a step) is not infra; tests and the replay shape `teardown-stall` hold both.
+- **Class (ER-21).** A job's result lost by the runner after its work finished: decisions 137 (run 9388) and 172 (runs 9501, 9502) read
+  it as a lost report for a landing; this is its third and fourth instance.
+
 ## An inactive app's test that reads shared files as text ran nowhere: trial 9746 green, rule-54 run 9765 red (2026-12-05, feat/plan-text-audit-inputs, ER-21, ER-33, ER-52, decision 270)
 - **What happened.** A change to `crates/paddock-proc/src/identity.rs` passed its own CI trial (9746) and failed only on rule-54 run 9765:
   Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls` reads the non-test text of that file, and Pitwall is
@@ -5205,3 +5220,78 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   with a `// skip-ok: <why>` comment. Each fixed reader has a test that feeds it an unreadable line and fails when the skip is put back.
 - **Class (ER-21, ER-33).** A reader answers from the lines it could read. Instances: `ci triage` (2026-11-25), `wait_status`, and the seven
   above; this is the third time the class is written down, so it is now a rule and not another fix.
+
+## A FLAKY test outside the change blocked the local gates (2026-12-07, fix/flaky-outside-reach-not-blocking, ER-12, ER-22, decision 292)
+- **What happened.** ER-12 and rule 5 (4) let a FLAKY test (failed once, passed its one retry) block only a change that reaches its package,
+  and CI graded it that way (`ci_runs::green::grade_flaky`). The push gate and the member sync and gate ran the host tests with
+  `flaky-result = "fail"` and no grade, so every FLAKY test ended its `tests <ws>` or `overlap-tests <ws>` row red, whatever the change was.
+- **Fix.** The rows read the whole nextest output through the one reader (`nextest_log::read`) and the change's reach through the one
+  definition CI uses (`Touched::reaches_workspace_test`, the package level of `reaches_test`, from the plan the row's narrowing comes from).
+  A row that failed only by FLAKY tests outside the reach passes with one `FLAKY (outside this change): <test>` line each, and the tests are
+  filed as a fix item here (`fix_items::record_local`, once per test and commit; the file is changed in the working tree and not
+  committed). A FLAKY test inside the reach, a test that failed both tries, a failure the summary counts and the log does not name
+  as flaky, and a reach that cannot be told (not measured) all keep the row from passing. A row that passed this way is never stored for reuse.
+- **Fix items, open (each FLAKY: failed once, passed its retry; reproduction first, ER-11, ER-28):**
+  `paddock-ipc` `peer::tests::the_open_phase_code_comes_from_the_call_site`;
+  `paddock-chromium` `launch::tests::a_browser_stopped_at_start_is_paused_and_waited_for_not_called_idle`;
+  `tools/paddock-dev` `setup_rust::...` and `ci_host::host_tools::...` (the exact names are in the failing rows' logs). The last two are
+  probably the macOS hard-link kill that train bb fixes (`fix/no-exec-via-shared-hard-link`); the cause is not confirmed (ER-28), so they stay open
+  until a row of a train after bb passes them.
+  Next: a failing reproduction for each first.
+- **Class (ER-21).** A rule applied by one reader and not by its sibling readers of the same question (CI graded the FLAKY test, the local
+  rows did not): the second instance after "two readers of one question" (rules.md, rule 5).
+
+## Mutants measured nothing for a week behind green runs (2026-12-06, fix/mutants-control-shows-cause, fix/broken-check-not-green, decision 285)
+- **What happened.** Every mutants.yml run on main from at least 9521 (2026-11-30) to 9826 ended each shard in 0.2 s with
+  `CHECK BROKEN: the control crate ... showed 0 missed and 0 caught mutants`, and every run was green: the workflow is report-only and
+  `mutants_gate::report` and `mutants record` exited 0 whatever they saw. The cause (fix/mutants-control-shows-cause, trial 9830): `MUTANTS_ENV`
+  sets `CARGO_INCREMENTAL=1`, CI builds through `RUSTC_WRAPPER=sccache`, and sccache 0.20 refuses incremental compiles unless
+  `SCCACHE_ALLOW_INCREMENTAL` is set; the control also dropped cargo-mutants' exit code and output, so the log never named it.
+- **Fix.** Rule 113: one exit policy for report-only checks (`locks_guard::Mode::exit`): broken is 7 and nothing
+  measured is 6 in either mode, findings stay warnings. The mutants shard, the mutants record and the locks guard use it; ci.yml's job-model
+  step drops `continue-on-error`, since its tool already exits 0 on findings and 6 when it cannot look.
+- **Class (ER-21, ER-33).** A report-only check whose broken state reads as green. Instances: this one, and C186 on nightlies 9578 and 9661,
+  where the conformance host's own exit 7 is what made it visible. Seen twice, so a rule.
+
+## A removed hard link of a program gets its siblings killed on macOS (2026-12-06, fix/stand-in-sigkill, ER-28, ER-21, decision 282)
+- **What happened.** Twice on 2026-12-05 a stand-in died with signal 9 at its start and passed on the retry:
+  `host_tools::a_failed_download_is_one_error_line_with_its_next_step` (curl) and
+  `setup_rust::a_host_slot_gets_its_own_folder_port_and_share_of_the_budget` (sccache; the same program had answered `--version` a moment before).
+- **Cause.** `StandIn::install` hard-linked the kit's one compiled binary, so every stand-in of every test process was one inode, and each test
+  removed its own link with its scratch. Files written under `./dev` carry `com.apple.provenance`, and syspolicyd scans such an ad-hoc signed
+  program when it starts (the kernel's AppleSystemPolicy holds the exec meanwhile). When the path it scans is gone it does not fail the scan: it
+  ends a process that shares the inode. The log of a reproduction: `syspolicyd: Unable (errno: 2) to read file at <private> for pid: N`,
+  `Error performing Yara scan ... Code=3`, `Terminating process due to Malware rejection: N` (or `Gatekeeper rejection`), then
+  `kernel: ASP: Security policy would not allow process: N, <the stand-in>`. The same report, with hard links from a build cache, is
+  <https://developer.apple.com/forums/thread/663456> (the author's fix: `clonefile(2)` instead of hard links). Ruled out: a changed or half-written
+  file (the binary is published once by a hard link after rustc ends and never written again; the kills came with no write), an invalid ad-hoc
+  signature (`codesign -dv`: adhoc, linker-signed; copies of it run), and quarantine (no `com.apple.quarantine`). The unified log of 2026-12-05
+  no longer held those minutes, so the two CI-side kills are matched by shape, not by their own log lines.
+- **Measured (script, 16 to 24 workers, interleaved).** Install by hard link and remove the folder: 14 kills in 26,000 starts. Hard link, folders
+  kept: 0 in 26,000. Copy (an APFS clone) and remove: 0 in 26,000. The binary itself, no install: 0 in 26,000. With the kit itself, nextest
+  `--stress-count 150` of the 59 `stand_in::` tests: hard links, 5 tests killed; copies, 0 (and 0 in a second 150).
+- **Fix.** On macOS `StandIn::install` copies (`std::fs::copy` clones on APFS, so it writes no bytes); elsewhere it still hard-links.
+  `on_macos_an_installed_stand_in_shares_its_file_with_no_other` fails on a hard-linked install.
+- **Rule of thumb.** On macOS never run a program through a hard link whose other links can be removed while it starts: copy (clone) it.
+- **Class (ER-21), closed by decision 283.** Hard links of a program that other runs remove: the same shape was in `./dev`'s holds
+  (`tools/paddock-dev/src/tool_cache.rs`), `crates/paddock-shim/src/install.rs` (Windows only) and the Debrief plug-in host's fake
+  (`apps/debrief/crates/debrief-plugin-host/tests/it/manifests.rs`). All four now go through one function,
+  `paddock_env::program_file::place` (a copy on macOS, a hard link elsewhere); rule 112 says so and C190
+  (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
+  prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).
+
+## The activated trial was never run through the real merge check (2026-12-07, decision 306, rule NEW-tool-path-through-real-check)
+
+`ci dispatch --trial --activate` rewrote `docs/ci-active-apps.toml` in the trial merge, and its unit test passed an `ok` closure as the merge
+check. The real merge check (`backwards`) refused the file ("the branch never touched it, but the merge changed it"), so no activated trial
+could be dispatched. **Rule:** a tool path whose output another check judges is tested through that real check, with positive controls.
+The check now accepts the change exactly when `Paddock-Trial-Activate` names the apps newly switched on and nothing else of the file
+changed (`backwards::activation_only`; test `the_real_merge_check_accepts_exactly_the_activation_the_trailer_names`).
+
+## Four tests read the live active-apps registry (2026-12-07, decision 316, rule NEW-tests-read-own-fixtures)
+
+Run 9891, the activated trial of a serde_json bump, switched apps on in `docs/ci-active-apps.toml`; four tests of `fix/rule54-review` read that
+live file and failed on two Ubuntu shards. **Rule:** a unit test reads its own fixture (`active_apps::TEST_FIXTURE`), and a test of the live
+tree says `live` in its name. C192 (report-only) finds the pattern; its live-tree findings are counted in docs/gates.toml's review, not fixed
+in one sweep. The same run showed that Debrief has no `app debrief (...)` legs in `ci.yml` (its CI is `debrief.yml`) and that the demos have
+only Ubuntu legs by their contract: the activation was right, and `ci trial-verdict --needs-apps` now asks only apps with `ci.yml` legs.

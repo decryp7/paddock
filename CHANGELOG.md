@@ -4,6 +4,39 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Rule 54 for a member plans only the member's own change (user decision 296, 2026-12-07)
+- The member check planned `origin/main..<own tip>`, so a member built on a train (or that merged one) inherited every train member's reach: a tools-only member
+  on train bb was refused as reaching every app. It now plans from the most advanced merge base of its own tip with `origin/main` and the train it joins
+  (`member::plan_base`), so commits the train already holds do not count. A shared-crate change of the member's own is still required, and the rule for merges of
+  main is unchanged.
+
+### Rule 54 for a member branch (user decision 281, 2026-12-06)
+- `./dev ci rule54 --member <branch>` (an alias of `--train`: any pushed branch) names its throwaway `throwaway/rule54-member-<branch>-<short sha>` and keys
+  its record by the branch's head sha. `./dev merge check --gates` and `./dev merge sync-member` refuse a member whose plan (`dev plan origin/main <own tip>`:
+  the `crates` flag and the `apps` it names, never a crate-name list) reaches an app with a release workflow through a shared crate, or an inactive app, unless
+  a green or accepted rule 54 record exists for its head; a head whose only differences are merges of main (or of the train it joins) counts, the rule the
+  trials use. The refusal prints the exact command; `--no-rule54 "<reason>"` skips it and logs the reason, like `--no-trial`. The train's own rule 54 is unchanged.
+  Cause: the paddock-proc start-time fix broke the release gate of an inactive app (Pitwall run 9765, Pitcrew run 9811) that its trial never ran, and was pulled from
+  trains az and ba.
+
+### `./dev ci rule54`: rule 54 in one command (user decision 271, 2026-12-05)
+- `./dev ci rule54 --train <ref> [--apps a,b | --all] [--no-gates] [--max <dur>] [--dry-run] [--json]` replaces the hand steps of rule 54
+  (a throwaway branch of the train tip with every app active, `<app>-release.yml` dispatched with gates on and the bundle built, Pitcrew
+  last, the runs waited on and read). The apps come from the planner (`./dev plan origin/main <train tip>`) unless `--apps` names them;
+  the throwaway `throwaway/rule54-<train>-<short sha>` is made and pushed in the tool's own clone (hooks off, as a trial ref is) with the
+  reached apps active and `by = "user"` untouched; each release workflow is dispatched through the shared held dispatch (runner-busy
+  guard, dispatch token, run id held), one at a time, in the order of `docs/ci-rule54.toml` (`last`); a run whose failed jobs all show the
+  artifact upload timing out (CreateArtifact, an upload step) is rerun once with `rerun-failed-jobs`, never more.
+- One line per app: `green`, `red: <job>: <first error>`, `accepted: <reason>` (a red listed in `docs/ci-rule54.toml` with its user decision
+  and review date; starts with decision 226, Pitcrew's Windows act-gate), `not measured: <why>` or `skipped:` (no `<app>-release.yml`).
+  A green run with no passed bundle job is not green. Exit 5 on a red, 6 on a not-measured. The throwaway ref is listed, never deleted.
+- The release workflow of an app is read from its contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief: `debrief.yml`, dispatched with
+  `bundles=true`) else `<app>-release.yml`; the inputs it takes (`gates`, `bundles`) come from the job model. A red is accepted only by test: the
+  register entry (decision 226) names the binary (`endings`) and test prefix (`the_act_gate_sees_`), and the job must have exactly that one failing test.
+- No dispatch starts from 04:30 to 06:30 local (`QUIET_WINDOW`). The result is recorded per train tip in the state folder; `./dev ci landing-held`
+  refuses while rule 54 is red and holds (exit 6) while it is missing, unfinished or not covering a reached app, for a train that reaches an app with a release workflow.
+- A tool, not a check: no report-only phase. The register's growth is read by hand in review until a check reads it (ER-46).
+
 ### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
 - `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side
   is empty (both sides only added lines, kept ours then theirs, with a blank line before an entry heading). The same entry edited, a changed

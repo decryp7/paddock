@@ -38,7 +38,8 @@
 //! binary's one source file with `rustc` (std only, about a second) into the build folder the test program is in, under a name
 //! that holds a hash of the source, so an edited stand-in is rebuilt and an unchanged one is found by every later test process.
 //! The stand-in finds its script beside itself, so install it where the code under test will look for the program; copying or moving
-//! the installed program alone leaves the script behind. It is installed as a hard link (a copy when the folders are on different volumes), never a symlink: the stand-in finds its
+//! the installed program alone leaves the script behind. It is installed as a hard link (a copy when the folders are on different volumes; always a copy on macOS:
+//! [`paddock_env::program_file::place`]), never a symlink: the stand-in finds its
 //! script from its own path. The copy is the fallback only: a process that forks while another thread of the same process has the
 //! copy open for writing can make that thread's first run of it fail with "Text file busy" (ETXTBSY) on Linux, so tests in one process
 //! that install across volumes take turns (nextest runs each test in its own process, where this cannot happen).
@@ -933,18 +934,7 @@ impl StandIn {
         let record = self.dir.join(format!("{stem}.stand-in.calls"));
         let _ = std::fs::remove_file(&program);
         let _ = std::fs::remove_file(&record);
-        if std::fs::hard_link(&stub, &program).is_err() {
-            std::fs::copy(&stub, &program).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!(
-                        "cannot install {} as {}: {e}",
-                        stub.display(),
-                        program.display()
-                    ),
-                )
-            })?;
-        }
+        paddock_env::program_file::place(&stub, &program)?;
         std::fs::write(
             self.dir.join(format!("{stem}.stand-in.json")),
             self.script(&record).to_json(),
@@ -1209,6 +1199,7 @@ fn compile_stub(profile: &Path, built: &Path) -> Result<(), String> {
 /// system without them), a rename publishes it; on Windows a rename onto a file another test process already started fails, which
 /// is success for the same reason.
 fn publish_stub(out: &Path, built: &Path) -> Result<(), String> {
+    // conformance: not-a-program — publishes the compiled stand-in once; it is never started from either name (installs are copies made by program_file::place)
     if std::fs::hard_link(out, built).is_ok() || built.is_file() {
         return Ok(());
     }

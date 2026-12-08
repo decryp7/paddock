@@ -1,0 +1,22 @@
+2026-12-05T01:47:18.7681838Z Job: paddock-dev
+2026-12-05T01:51:08.7102490Z [32;1m    Starting[0m [1m2866[0m tests across [1m3[0m binaries ([1m113[0m tests [33;1mskipped[0m via [1mprofile.ci.default-filter[0m)
+2026-12-05T01:54:46.2535972Z [35;1m  TRY 1 FAIL[0m [   0.060s] (─────────) [35;1mpaddock-dev::it[0m [36mcheck_test_filters[0m[36m::[0m[34;1mthe_tree_scan_sees_a_planted_selection_by_message_text[0m
+2026-12-05T01:54:46.3158672Z [31;1m  TRY 2 FAIL[0m [   0.049s] (2453/2866) [35;1mpaddock-dev::it[0m [36mcheck_test_filters[0m[36m::[0m[34;1mthe_tree_scan_sees_a_planted_selection_by_message_text[0m
+2026-12-05T02:06:36.8042899Z [31;1m     Summary[0m [ 926.600s] [1m2866[0m tests run: [1m2865[0m [32;1mpassed[0m ([1m3[0m [33;1mslow[0m, [1m1[0m [33;1mleaky[0m), [1m1[0m [31;1mfailed[0m, [1m113[0m [33;1mskipped[0m
+2026-12-05T02:06:36.8042899Z [31;1m  TRY 2 FAIL[0m [   0.049s] (2453/2866) [35;1mpaddock-dev::it[0m [36mcheck_test_filters[0m[36m::[0m[34;1mthe_tree_scan_sees_a_planted_selection_by_message_text[0m
+2026-12-05T02:06:36.8967687Z ##[error]Process completed with exit code 100.
+2026-12-05T02:06:57.2346541Z Success - Post ./.gitea/actions/job-record
+2026-12-05T02:06:57.2383897Z Success - Post ./.gitea/actions/job-isolation
+2026-12-05T02:06:57.2422361Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-05T02:06:57.2460442Z Success - Post ./.gitea/actions/prune-build-folder
+2026-12-05T02:06:57.2491186Z Success - Post ./.gitea/actions/host-tools
+2026-12-05T02:06:57.2533902Z Success - Post ./dev tool cache
+2026-12-05T02:06:57.2560927Z Success - Post ./.gitea/actions/setup-rust
+2026-12-05T02:06:57.2589235Z Success - Post ./.gitea/actions/build-folder
+2026-12-05T02:06:57.2623887Z Success - Post ./.gitea/actions/kept-clone
+2026-12-05T02:06:57.2662261Z Success - Post ./.gitea/actions/job-isolation
+2026-12-05T02:06:57.2714420Z Success - Post ./dev tool cache
+2026-12-05T02:06:57.2765210Z Success - Post ./.gitea/actions/build-jobs
+2026-12-05T02:07:00.7562986Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-05T02:07:00.7568742Z Cleaning up container for job paddock-dev (windows-latest)
+2026-12-05T02:07:02.6435689Z Job failed
