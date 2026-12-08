@@ -598,9 +598,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir(d.path())).unwrap();
         let log = |n: u32| dir(d.path()).join(format!("{n:02}.log"));
-        for n in 0..6 {
-            std::fs::write(log(n), "x").unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(15));
+        // Distinct, known ages (no sleep): log n is n minutes newer than log 0.
+        for n in 0..6u32 {
+            let f = std::fs::File::create(log(n)).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + u64::from(n) * 60))
+                .unwrap();
         }
         let live = Entry {
             log: log(0),

@@ -330,6 +330,11 @@ impl known::Lookups for RealLookups {
 
 /// The command.
 pub fn command(args: &PrePushArgs) -> Result<Report, CliError> {
+    // A detached slow run (decision 323) holds nothing of the hook that started it: the descriptors git handed the hook are closed
+    // before anything is opened, so the push never waits for them (the contract of paddock_proc::spawn_detached).
+    if paddock_env::vars().any(|(k, _)| k == detached_slow::ENTRY_VAR) {
+        paddock_proc::close_inherited();
+    }
     let root = crate::repo_root::repo_root(args.root.as_deref())?;
     let stdin = if args.refs_from_stdin { read_stdin()? } else { String::new() };
     // Prepared on first use by a cargo gate, never here and never in `command_in`: a push that runs no cargo gate, and the tests of

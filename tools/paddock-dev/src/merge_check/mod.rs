@@ -622,15 +622,7 @@ fn check(req: &Request) -> Result<Checked, CliError> {
             let gates_step = || {
                 let git = Git::new(&root);
                 let slow = member_slow::for_merge(&root, &merge.parents, &member_slow::Real);
-                gates::run(
-                    &root,
-                    &git,
-                    &merge,
-                    &gates::Real,
-                    gates::ENFORCED,
-                    req.gates_base.as_deref(),
-                    &slow,
-                )
+                gates::run(&root, &git, &merge, &gates::Real, gates::ENFORCED, req.gates_base.as_deref(), &slow)
             };
             let (mut pre_gen, mut pre_gates) = (None, None);
             if req.generators && req.gates && req.commit.is_some() {
