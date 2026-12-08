@@ -83,7 +83,7 @@ pub fn refusal(os: &str, env: &HashMap<String, String>) -> Option<String> {
 }
 
 /// Printed by every step (ER-33): what only an elevated machine can prove is never claimed by these tests (plan section 5).
-pub const NOT_MEASURED_ELEVATED: &str = "::notice::elevated properties not measured: G1 a real wrong owner, G2 real Program Files inheritance, G3 acceptance of the O:BA descriptors, G4 file symlinks, G5 cross-session stop, G6 the real HKLM views, G7 mutex squatting at the Administrators boundary, G8 the guard's installer account against a second account, G9 an ACE for the elevated administrator's own SID (docs/plans/setup-vm-tests-unelevated.md)";
+pub const NOT_MEASURED_ELEVATED: &str = "::notice::elevated properties not measured: G1 a real wrong owner, G2 real Program Files inheritance, G3 acceptance of the O:BA descriptors, G4 file symlinks, G5 stop-all (any session): not measured without SeDebugPrivilege, G6 the real HKLM views, G7 mutex squatting at the Administrators boundary, G8 the guard's installer account against a second account, G9 an ACE for the elevated administrator's own SID (docs/plans/setup-vm-tests-unelevated.md)";
 
 /// One of the three test programs.
 #[derive(Debug, Clone, PartialEq, Eq)]

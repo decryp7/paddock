@@ -1362,7 +1362,7 @@ fn same_folder_logs_its_answer() {
 #[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone() {
     // `stop-all` enables SeDebugPrivilege around every program it ends (it must reach programs of other sessions) and treats a refusal as "still running". An
-    // unelevated token does not hold that privilege, so the property cannot be shown here: G5 of the plan, not measured, never a pass.
+    // unelevated token does not hold that privilege, so the property cannot be shown here: G5 of the plan ("stop-all (any session): not measured without SeDebugPrivilege"), not measured, never a pass: the test returns before it stops anything.
     let whoami = PathBuf::from(std::env::var("SystemRoot").expect("SystemRoot"))
         .join("System32")
         .join("whoami.exe");
@@ -1372,7 +1372,7 @@ fn stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone() 
         .expect("whoami /priv");
     if !String::from_utf8_lossy(&privileges.stdout).contains("SeDebugPrivilege") {
         paddock_testkit::not_measured!(
-            "G5: this token does not hold SeDebugPrivilege, which stop-all needs to end programs of any session",
+            "G5: stop-all (any session) is not measured without SeDebugPrivilege, which this token does not hold; the whole test returns before it stops anything",
             "run it on an elevated machine (docs/plans/setup-vm-tests-unelevated.md)"
         );
     }

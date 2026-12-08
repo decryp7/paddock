@@ -9,7 +9,7 @@ Conventional Commits; one semver tag for the whole repo.
   SIDs read back show it as Administrators, and the protection rule reads through `SeamedTrust`, which anchors trust at the seeded Program Files. The rule itself is unchanged; shipped output is
   byte-identical (`principals::Mapping::Shipped`, tested against the literal strings). The 32-bit registry view of a mapped HKLM is empty under S1. All 26 tests of `tests/vm/windows.rs` now run on the
   unelevated Windows runner (run 9899), each proving the seam on first use. G1 to G9 are not proved (docs/plans/setup-vm-tests-unelevated.md): the job prints which are not measured and a step
-  after the tests reports the tests that recorded `not measured` (G4, G5, G8) as a warning; any other not-measured record fails the job.
+  after the tests reports the tests that recorded `not measured` (G4, G5, G8) as a warning; G5 is named "stop-all (any session): not measured without SeDebugPrivilege" (the whole of stop-all is unmeasured, not only the cross-session part); any other not-measured record fails the job.
 
 ### paddock-setup test seam S1: the machine registry root (user decision 313, 2026-12-07)
 - New cargo feature `test-seams` of paddock-setup, off in every shipped build. With it and `PADDOCK_SETUP_TEST_HKLM` (a key below `HKCU\Software\PaddockSetupTest\`),

@@ -99,7 +99,7 @@ jobs:
 
       # All 26 tests of tests/vm, one at a time (they start programs). They need no administrator: the program is built with the test seams (S1 a private registry root, S2 a test user
       # playing Administrators; docs/plans/setup-vm-tests-unelevated.md) and each test proves the seam on its first use. A test that cannot look records it in the file below
-      # (G4, G5 and G8 by design); the next step reads it, so a not-measured test is never a silent pass. G1 to G9 are not proved and `prepare` says so.
+      # (G4, G5 and G8 by design; G5 is "stop-all (any session): not measured without SeDebugPrivilege": the whole of stop-all); the next step reads it, so a not-measured test is never a silent pass. G1 to G9 are not proved and `prepare` says so.
       - name: Run the ignored tests of tests/vm
         working-directory: crates
         env:
