@@ -79,6 +79,7 @@ pub fn check(parents: &[String], index: usize, l: &Listings, message: &str, gene
             continue;
         }
         out.push(Finding {
+            commit: None,
             kind: Kind::WholeFile,
             subject: path.clone(),
             detail: format!(
