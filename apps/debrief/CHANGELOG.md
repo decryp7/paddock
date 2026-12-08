@@ -12,6 +12,8 @@ panel reads it at build time); `git cliff` lists every commit if you need the fu
 
 ### Fixed
 
+- **Home:** The events-over-time chart's value axis shows 2 or 3 steps on its short plot instead of 4 or 5 crowded lines.
+- **Charts:** A chart exported as PNG is drawn at twice its size or more, so it stays sharp when scaled in a document.
 - **Charts:** An exported chart (PNG or SVG) now draws its stacked bars as the card on screen does: neighbouring quiet levels such as Debug and Information keep the 1 px gap between them instead of touching.
 - **Live tail:** Turning live tail off and on again while the last line of a file was still waiting to be written (Debrief holds the last line of an idle file back for a moment, because it may continue on the next line) could leave a line of the new session waiting until the file changed again. The waiting follow-up now writes it for the new session.
 - **Jobs:** Starting the same import (the same files in any order, the same project or bundle) or the same export (the same file with the same settings) while it is still running no longer starts a second job: the request is served by the running one, and a message tells you to follow it in the Jobs pane. This also holds when the export's file already exists and Debrief asks whether to replace it. A different file still runs beside it; an export of a file another export is writing with other settings is refused, with the reason, instead of two exports writing one file.

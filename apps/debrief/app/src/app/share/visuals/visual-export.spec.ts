@@ -27,6 +27,12 @@ describe('VisualExportService', () => {
     expect(document.body.children.length).toBe(before);
   });
 
+  it('exports a PNG at the screen\'s pixel ratio but never under 2 (review of ea05e5867, P2-4)', async () => {
+    const { charts, service } = setupVisuals();
+    for (const dpr of [1, 2, 3]) await service.chartPng({ series: [] }, { width: 300, height: 200 }, dpr);
+    expect(charts.map((c) => c.pixelRatio)).toEqual([2, 2, 3]);
+  });
+
   it('exports a stack as the screen draws it through the real PdChart, and keeps the gap at a Debug/Information join (rule NEW-pixel-promise-from-pixels)', async () => {
     const [core, charts, components, renderers, pd] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers'), import('@decryp7/paddock-ui/chart')]);
     core.use([charts.BarChart, components.GridComponent, renderers.SVGRenderer]);

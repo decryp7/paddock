@@ -75,6 +75,18 @@ export interface HistoryLabels {
  * and anomalies as shaded ranges. One axis, a legend (≥ 2 series), an axis tooltip; drag across it to select a
  * range (`EChart` arms brushing).
  */
+/**
+ * The value axis of Home's short history plot: 2 or 3 intervals (review of ea05e5867, P2-2; ECharts takes `splitNumber` as a hint and
+ * drew 4 or 5 lines there). The interval is the nice step (1, 2 or 5 times a power of ten, at least 1: counts are whole) at or above a
+ * third of the tallest stack; the axis ends at the next step above it. Pure.
+ */
+export function historyTicks(peak: number): { max: number; interval: number } {
+  const third = Math.max(peak, 1) / 3;
+  const pow = 10 ** Math.floor(Math.log10(third));
+  const interval = Math.max(1, [1, 2, 5, 10].map((m) => m * pow).find((v) => v >= third - 1e-9) ?? 10 * pow);
+  return { interval, max: Math.max(interval, Math.ceil(Math.max(peak, 1) / interval - 1e-9) * interval) };
+}
+
 export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZoneMode, labels: HistoryLabels): EChartsCoreOption | null {
   if (summary.from === null || summary.to === null || !summary.histogram.length) return null;
   const from = summary.from;
@@ -152,7 +164,7 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
       { type: 'time', gridIndex: 1, min: from, max: summary.to, show: false },
     ],
     yAxis: [
-      { type: 'value', splitNumber: 3, axisLabel: { color: t.faint, fontSize: 11, formatter: (v: number) => formatNumber(v) }, splitLine: { lineStyle: { color: t.grid, type: 'dashed' } } },
+      { type: 'value', min: 0, ...historyTicks(Math.max(0, ...summary.histogram.map((b) => present.reduce((sum, level) => sum + (b[LEVELS.indexOf(level)] ?? 0), 0)))), axisLabel: { color: t.faint, fontSize: 11, formatter: (v: number) => formatNumber(v) }, splitLine: { lineStyle: { color: t.grid, type: 'dashed' } } },
       { type: 'value', gridIndex: 1, min: -1, max: 1, show: false },
     ],
     brush: { xAxisIndex: [0, 1], brushType: 'lineX', brushMode: 'single', throttleType: 'debounce', brushStyle: { color: t.accentSoft, borderColor: t.accent, borderWidth: 1 }, outOfBrush: { colorAlpha: 1 } },

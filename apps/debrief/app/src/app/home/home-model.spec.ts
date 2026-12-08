@@ -2,7 +2,7 @@ import { gridLayoutProblems } from '@decryp7/paddock-ui/testing';
 import { HomeSummary } from '../core/api.types';
 import { ChartTokens } from '../metrics/chart-theme';
 import type { Breadcrumb } from '../core/activity/types';
-import { bucketAt, bucketRange, feedItems, historyOption, sparklinePath } from './home-model';
+import { bucketAt, bucketRange, feedItems, historyOption, historyTicks, sparklinePath } from './home-model';
 
 const TOKENS: ChartTokens = {
   text: '#fff',
@@ -85,6 +85,28 @@ describe('bucketRange and bucketAt', () => {
     expect(bucketRange(summary({ from: null }), 0)).toBeNull();
     expect(bucketRange(summary({ bucketMs: 0 }), 0)).toBeNull();
     expect(bucketAt(summary({ from: null }), 5)).toBe(-1);
+  });
+});
+
+describe('historyTicks', () => {
+  it('gives the short history plot 2 or 3 intervals on a nice whole step (review of ea05e5867, P2-2)', () => {
+    expect([0, 1, 4, 7, 10, 11, 38, 120, 999, 12345].map(historyTicks)).toEqual([
+      { interval: 1, max: 1 },
+      { interval: 1, max: 1 },
+      { interval: 2, max: 4 },
+      { interval: 5, max: 10 },
+      { interval: 5, max: 10 },
+      { interval: 5, max: 15 },
+      { interval: 20, max: 40 },
+      { interval: 50, max: 150 },
+      { interval: 500, max: 1000 },
+      { interval: 5000, max: 15000 },
+    ]);
+    for (let peak = 1; peak <= 5000; peak += 7) {
+      const { interval, max } = historyTicks(peak);
+      expect(max / interval, `${peak}`).toBeLessThanOrEqual(3);
+      expect(max, `${peak}`).toBeGreaterThanOrEqual(peak);
+    }
   });
 });
 
