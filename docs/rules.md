@@ -734,7 +734,7 @@ NEW-tests-unelevated. **Tests run without administrator rights wherever possible
 (a private registry key through `RegOverridePredefKey`, a scratch folder) and the trusted accounts (the invoking user) without changing any decision. The
 program reports it (`self-test` prints `seams=present|absent`), a release-gate check requires `absent` on every shipped artifact, and that check has a positive
 control. (3) A property that truly needs an administrator is listed by name as "elevated, not measured" in the plan and in the job's output, is never claimed
-as covered, and is covered by a run on an elevated machine. (4) A test that cannot run is registered as not run (`[[ignored]]` in docs/gates.toml) with its stage,
+as covered, and is listed until a run on an elevated machine covers it (none yet: plan §5). (4) A test that cannot run is registered as not run (`[[ignored]]` in docs/gates.toml) with its stage,
 never left silently gated. *Why:* the 27 tests of `crates/paddock-setup/tests/vm/windows.rs`, the only tests of the elevated updater's refusals, ran nowhere
 from 2026-11-24, because the Windows runner's token is a filtered administrator (run 9884) and the tests wanted Program Files and HKLM
 ([lessons.md](lessons.md#tests-that-need-admin-rights-ran-nowhere-2026-12-07-decisions-301-312-313-314)). First instance: [the plan](plans/setup-vm-tests-unelevated.md)
