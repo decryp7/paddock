@@ -108,6 +108,9 @@ pub fn open_train(g: &GitTrain) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// What reads a merge commit made in the clone (its root and the commit) and returns lines for its message.
+pub type Answers<'a> = dyn Fn(&Path, &str) -> Result<Vec<String>, String> + 'a;
+
 /// Fetches, merges and pushes. `check` is the merge check on the trial commit (the clone is its root); it returns the findings'
 /// text as an error. `onto` names the target (`origin/train/x`) instead of the open train.
 pub fn prepare(
@@ -132,7 +135,7 @@ pub fn prepare_with(
     branch: &str,
     onto: Option<&str>,
     relands: &[String],
-    answers: &dyn Fn(&Path, &str) -> Result<Vec<String>, String>,
+    answers: &Answers,
     check: &dyn Fn(&Path, &str) -> Result<(), String>,
 ) -> Result<Outcome, String> {
     if !valid_branch(branch) {
