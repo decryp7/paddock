@@ -34,7 +34,7 @@ apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workb
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -43,7 +43,7 @@ apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workb
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -123,7 +123,7 @@ id = "C50"
 reason = "fails on the current tree: apps/dyno/app/src-tauri/Cargo.toml opens its own main window (ADR 0029); fix Dyno, then add C50 to the conformance line; user approved 2026-11-23; Dyno shell-start fix (ADR 0029) queued after ADR 0117 lands"
 owner = "Dyno shell start (ADR 0029)"
 since = 2026-11-08
-review_by = 2026-12-07
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -147,7 +147,7 @@ id = "C78"
 reason = "fails on the current tree (10 findings: dialog_measure and set_size calls outside the dialog frame, ADR 0043); fix them, then add C78 to the conformance line"
 owner = "ADR 0043 check 3"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -174,7 +174,7 @@ adr = "0034"
 reason = "the copies register check, ADR 0034 WP-1 (named in docs/rules.md rule 55 and the AGENTS.md block)"
 owner = "ADR 0034 WP-1"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[not_gated]]
@@ -191,16 +191,16 @@ level = "main"
 reason = "macOS only (PlistBuddy) and run with the Debrief bundle on main, nightly and release; a branch run has no macOS bundle"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[level]]
 id = "apps/dyno/scripts/check-bundle.sh"
 level = "release"
-reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, on release and nightly"
+reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, in the release workflows, the nightly and the rule-54 dispatches (docs/ci-rule54.toml)"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -217,7 +217,7 @@ level = "release"
 reason = "reads the built Windows binaries of the release: only the installer jobs build them"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -258,7 +258,7 @@ level = "release"
 reason = "checks the tag against the app version in tauri.conf.json: only a tag run has a tag"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[level]]
@@ -267,7 +267,7 @@ level = "release"
 reason = "reads the built NSIS installer: only the installer jobs build one"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -292,7 +292,7 @@ level = "nightly"
 reason = "reads the seen-commands file written by the nightly dialog-commands job (nightly.yml): a branch run does not produce it"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -938,7 +938,7 @@ gate = "not-gated"
 reason = "VM-only rows (PADDOCK_VM or PADDOCK_SETUP_VM, a Windows or macOS guest); no harness line runs them yet"
 owner = "ADR 0053 per-machine install"
 since = 2026-11-08
-review_by = 2026-12-06
+review_by = 2026-12-13
 approved = "coordinator"
 
 [[ignored]]
@@ -1298,4 +1298,20 @@ reason = "ER-41: report-only until its first green run on the real tree, recorde
 owner = "ER-33 class: a test that returns early with a NOT MEASURED line passes under nextest (the store-worker test after the Debrief test setup, 0.03 s instead of 1.4 s; Debrief's real-browser tests without a pinned browser; build decision 255)"
 since = 2026-12-04
 review_by = 2026-12-18
+approved = "user"
+
+[[report_only]]
+id = "C190"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c190.rs, then flip the mode to Gate. A call whose path ends in hard_link (std::fs::hard_link, fs::hard_link, hard_link) in any Rust file outside crates/paddock-env/src/program_file.rs is one finding at the call, unless its line or the line above says `conformance: not-a-program` with a reason: on macOS a removed hard link of a starting program gets the processes sharing its inode killed by syspolicyd (rule 112). Read with syn (ER-42), lexical by design: a call inside macro tokens or through a renamed import is not seen, and whether the file is a program is the waiver's to say. No baseline file (ER-46). Positive control in the check and tests/it/check_c190.rs: bare links in three path forms go red, the shared function, a reasoned waiver, a method named is_hard_link and a string stay green"
+owner = "ER-21 class, seen twice: a program run through a hard link whose other links are removed (stand-ins killed on 2026-12-05; ./dev's holds, the paddock-shim install, the Debrief fake plug-in; decisions 282 and 283)"
+since = 2026-12-06
+review_by = 2026-12-20
+approved = "user"
+
+[[report_only]]
+id = "C192"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c192.rs, then flip the mode to Gate. A string literal in Rust test code (a tests folder, tests.rs, tests_*.rs, *_tests.rs, testutil*.rs, or a cfg(test)/test item) that names a repository config or register file by its real path (docs/*.toml or *.json, conformance/*.json, *paddock.ci.json), also inside macro tokens such as include_str!, is a test that passes or fails with the live tree and not with its code, unless its function name says `live`. Read with syn (ER-42), lexical by design: a path built from separate join segments is not seen. No baseline file (ER-46), the live-tree findings are counted and not mass-fixed. Positive control in the check and tests/it/check_c192.rs: reads in a test file and in a cfg(test) module go red, production code and a live-named test stay green"
+owner = "ER-21 class: tests that read docs/ci-active-apps.toml failed when run 9891 switched apps on in a trial (four tests of fix/rule54-review; user decision 316)"
+since = 2026-12-07
+review_by = 2026-12-21
 approved = "user"

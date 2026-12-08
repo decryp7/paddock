@@ -11,6 +11,7 @@
 
 use super::exec::{Kind, Row};
 use super::gates::Planned;
+use crate::ci_runs::rule54::record::Rule54State;
 use crate::gate_rows::is_slow;
 use clap::ValueEnum;
 use serde_json::{Value, json};
@@ -205,6 +206,19 @@ pub fn landing(ci: &Ci, slow: &SlowState) -> Landing {
         (Ci::NotMeasured(why), _) => Landing::NotHeld(format!("CI: {why}")),
         (_, SlowState::NotHeld(why)) => Landing::NotHeld(why.clone()),
         _ => Landing::NotHeld("unreachable combination".into()),
+    }
+}
+
+/// [`landing`] and rule 54 (user decision 271): when rule 54 applies to the train, its run must be green or accepted on the same commit. A
+/// red rule 54 refuses; a missing, unfinished or uncovered one is "not held"; a train it does not apply to is as [`landing`] says.
+pub fn landing_with(ci: &Ci, slow: &SlowState, rule54: &Rule54State) -> Landing {
+    let base = landing(ci, slow);
+    match (&base, rule54) {
+        (Landing::Refused(_), _) => base,
+        (_, Rule54State::Failed(apps)) => Landing::Refused(format!("rule 54 is red: {}", apps.join(", "))),
+        (Landing::NotHeld(_), _) => base,
+        (Landing::Landable, Rule54State::NotHeld(why)) => Landing::NotHeld(why.clone()),
+        _ => base,
     }
 }
 
@@ -405,5 +419,29 @@ mod tests {
             "a fast row failing is not this command's business"
         );
         assert_eq!(should_cancel(&[("tests crates".into(), ok())], Some(9071)), None);
+    }
+
+    #[test]
+    fn rule_54_red_or_missing_stops_a_landing_that_ci_and_the_slow_rows_allow() {
+        let (ci, slow) = (Ci::Green, SlowState::Green);
+        assert_eq!(landing_with(&ci, &slow, &Rule54State::Green), Landing::Landable);
+        assert_eq!(
+            landing_with(&ci, &slow, &Rule54State::NotApplicable),
+            Landing::Landable,
+            "a train it does not reach"
+        );
+        assert!(
+            matches!(landing_with(&ci, &slow, &Rule54State::Failed(vec!["pitcrew".into()])), Landing::Refused(w) if w.contains("pitcrew"))
+        );
+        assert!(matches!(landing_with(&ci, &slow, &Rule54State::NotHeld("no record".into())), Landing::NotHeld(w) if w == "no record"));
+        // Red rule 54 refuses even while CI is still running; a refusal of CI stays a refusal.
+        assert!(matches!(
+            landing_with(&Ci::NotMeasured("running".into()), &slow, &Rule54State::Failed(vec!["a".into()])),
+            Landing::Refused(_)
+        ));
+        assert!(matches!(
+            landing_with(&Ci::Red("x".into()), &slow, &Rule54State::Green),
+            Landing::Refused(_)
+        ));
     }
 }
