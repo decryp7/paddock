@@ -12,6 +12,7 @@ panel reads it at build time); `git cliff` lists every commit if you need the fu
 
 ### Fixed
 
+- **Profiling:** The flame graph draws its labels again once the theme's font has loaded; it could keep the fallback font's letters until the next redraw.
 - **Home:** The events-over-time chart's value axis shows 2 or 3 steps on its short plot instead of 4 or 5 crowded lines.
 - **Charts:** A chart exported as PNG is drawn at twice its size or more, so it stays sharp when scaled in a document.
 - **Charts:** An exported chart (PNG or SVG) now draws its stacked bars as the card on screen does: neighbouring quiet levels such as Debug and Information keep the 1 px gap between them instead of touching.
