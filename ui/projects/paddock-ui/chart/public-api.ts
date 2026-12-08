@@ -5,7 +5,7 @@
  * `PD_ECHARTS` (a tree-shaken default; specs provide the test kit's fake). The default registers the Grid, Legend, Tooltip and DataZoom components, the
  * Line, Bar and Pie charts, the **Graphic** component (the donut's total in its middle) and a renderer.
  */
-export { PD_ECHARTS, PdChart, fakeEchartsLoader, reducedMotion, type PdChartInstance, type PdEchartsLib } from './src/chart';
+export { PD_ECHARTS, PdChart, chartFontReady, fakeEchartsLoader, reducedMotion, type PdChartInstance, type PdEchartsLib } from './src/chart';
 export {
   chartOption,
   durationAxisInterval,
