@@ -120,15 +120,9 @@ shared_by = "every worktree of the repository, by design (one verdict per commit
 key = "commit and tree ids, step ids and a lock file per build folder: content or id, never a time"
 lock = "per-file locks and atomic writes; the build-lock files are the locks of pre-push-targets"
 owner = "./dev check --pre-push, ./dev ci test-cache"
-<<<<<<< HEAD
 cap = "20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); the test-cache store evicts after its age limit (FsStore::evict); slow-runs: one registry entry per remote ref and the newest 20 logs of detached slow runs (detached_slow::KEEP_LOGS)"
 eviction = "prune_run_logs, reuse::evict and FsStore::evict at the end of a run; detached_slow::prune at each developer push (a gone run's entry, logs beyond the newest 20 except a live run's); a run removes its own registry entry however it ends (EntryGuard)"
-sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/pre_push/landing_held.rs", "tools/paddock-dev/src/ci_runs/rule54.rs", "tools/paddock-dev/src/ci_runs/rule54/member.rs", "tools/paddock-dev/src/merge_check/member_slow.rs"]
-=======
-cap = "20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); the test-cache store evicts after its age limit (FsStore::evict)"
-eviction = "prune_run_logs, reuse::evict and FsStore::evict at the end of a run"
-sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/pre_push/landing_held.rs", "tools/paddock-dev/src/ci_runs/rule54.rs"]
->>>>>>> origin/main
+sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/pre_push/landing_held.rs", "tools/paddock-dev/src/ci_runs/rule54.rs", "tools/paddock-dev/src/merge_check/member_slow.rs"]
 
 [[entry]]
 id = "dev-tool-cache"
