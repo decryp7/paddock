@@ -33,6 +33,7 @@ pub mod reservation;
 pub mod reuse;
 pub mod rule54;
 pub mod schedule_skip;
+pub mod slow_record;
 #[cfg(test)]
 mod testutil;
 pub mod time;
