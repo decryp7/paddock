@@ -374,6 +374,117 @@ mod tests {
         )
     }
 
+    /// The sunset extension (user decision 335, 2026-12-08), over real git history: a report-only entry made on 2026-11-25 with
+    /// `review_by` 2026-12-09 may go past since + 14 once, to since + 28 at most, in a move carrying `approved: user`.
+    mod sunset_extension {
+        use super::*;
+        use crate::gates::register::{Date, parse, sunset_limits};
+
+        const FIRST: &str = "2026-12-09";
+
+        fn entry(review: &str) -> String {
+            format!(
+                "version = 1\n[[report_only]]\nid = \"C900\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = {review}\napproved = \"user\"\n"
+            )
+        }
+
+        const IDENT: [&str; 6] = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+
+        /// The fixture repository (a register with the entry at [`FIRST`]), built once per machine and recipe, copied per test.
+        fn repo() -> tempfile::TempDir {
+            let t = paddock_testkit::git_fixture::template("gates-sunset", include_str!("edge.rs"), |build, _ready| {
+                git(build, &["init", "-q", "-b", "main"]);
+                paddock_testkit::git_fixture::lf_only(build);
+                std::fs::create_dir_all(build.join("docs")).unwrap();
+                std::fs::write(build.join("docs/gates.toml"), entry(FIRST)).unwrap();
+                git(build, &["add", "."]);
+                git(build, &[&IDENT[..], &["commit", "-q", "-m", "feat: register"]].concat());
+            });
+            let dir = tempfile::tempdir().unwrap();
+            paddock_testkit::git_fixture::copy_tree(&t, dir.path());
+            dir
+        }
+
+        /// Moves `review_by` in a commit whose trailer block is `trailer` (none: a bare message).
+        fn move_to(root: &Path, new: &str, trailer: Option<&str>) {
+            std::fs::write(root.join("docs/gates.toml"), entry(new)).unwrap();
+            let mut args = vec!["commit", "-q", "-am", "docs: move the date"];
+            if let Some(t) = trailer {
+                args.extend(["-m", t]);
+            }
+            git(root, &[&IDENT[..], &args].concat());
+        }
+
+        fn user(old: &str, new: &str) -> String {
+            format!("Gates-date: C900 {old} -> {new}; approved: user")
+        }
+
+        /// The problems the sunset limits give for the register at HEAD with the real history of the repository.
+        fn problems(root: &Path) -> Vec<String> {
+            let h = register_history(root, "main").unwrap();
+            let reg = parse(&h.last().unwrap().text).0;
+            sunset_limits(&reg, None, Date::parse("2026-12-01").unwrap(), &h)
+                .into_iter()
+                .map(|p| p.message)
+                .collect()
+        }
+
+        #[test]
+        fn plus_28_with_a_user_trailer_passes() {
+            let dir = repo();
+            move_to(dir.path(), "2026-12-23", Some(&user(FIRST, "2026-12-23")));
+            assert_eq!(problems(dir.path()), Vec::<String>::new());
+        }
+
+        #[test]
+        fn plus_28_with_a_coordinator_trailer_fails() {
+            let dir = repo();
+            move_to(
+                dir.path(),
+                "2026-12-23",
+                Some("Gates-date: C900 2026-12-09 -> 2026-12-23; approved: coordinator"),
+            );
+            let p = problems(dir.path());
+            assert!(p.len() == 1 && p[0].contains("approved: user"), "{p:?}");
+        }
+
+        #[test]
+        fn plus_29_with_a_user_trailer_fails() {
+            let dir = repo();
+            move_to(dir.path(), "2026-12-24", Some(&user(FIRST, "2026-12-24")));
+            let p = problems(dir.path());
+            assert!(p.len() == 1 && p[0].contains("more than 28 days"), "{p:?}");
+        }
+
+        #[test]
+        fn a_second_user_extension_fails() {
+            let dir = repo();
+            move_to(dir.path(), "2026-12-16", Some(&user(FIRST, "2026-12-16")));
+            assert_eq!(problems(dir.path()), Vec::<String>::new(), "one extension is allowed");
+            move_to(dir.path(), "2026-12-23", Some(&user("2026-12-16", "2026-12-23")));
+            let p = problems(dir.path());
+            assert!(p.len() == 1 && p[0].contains("second extension"), "{p:?}");
+        }
+
+        #[test]
+        fn plus_15_without_a_trailer_fails() {
+            let dir = repo();
+            move_to(dir.path(), "2026-12-10", None);
+            let p = problems(dir.path());
+            assert!(
+                p.len() == 1 && p[0].contains("more than 14 days") && p[0].contains("approved: user"),
+                "{p:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_checkout_without_conformance_is_told_to_disable_the_sparse_checkout_not_given_a_node_error() {
         let dir = tempfile::tempdir().unwrap();
