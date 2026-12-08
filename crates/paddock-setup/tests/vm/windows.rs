@@ -1079,6 +1079,22 @@ fn split_sddl(sddl: &str) -> (String, String) {
     (owner.to_string(), dacl)
 }
 
+/// Pure control (ER-33): `split_sddl` ignores the `AI` bookkeeping flag only. A descriptor that lost the protected flag (`D:AI(...)`) still differs from
+/// a protected one (`D:PAI(...)`, which reads as `D:P(...)`), so the descriptor comparisons above go red when only `P` is dropped.
+/// Not `#[ignore]`: it touches nothing and runs with the crate's ordinary tests.
+/// (Microsoft: "Automatic Propagation of Inheritable ACEs" and the remarks of `CreatePrivateObjectSecurityEx` on SE_DACL_AUTO_INHERITED.)
+#[test]
+fn split_sddl_drops_the_ai_flag_but_not_the_protected_flag() {
+    assert_ne!(
+        split_sddl("O:XD:AI(A;;FA;;;SY)").1,
+        split_sddl("O:XD:PAI(A;;FA;;;SY)").1
+    );
+    assert_eq!(
+        split_sddl("O:XD:P(A;;FA;;;SY)").1,
+        split_sddl("O:XD:PAI(A;;FA;;;SY)").1
+    );
+}
+
 fn acl_identities(path: &Path) -> Vec<String> {
     let ps = format!(
         "(Get-Acl -LiteralPath '{}').Access | ForEach-Object {{ $_.IdentityReference.Value }}",
