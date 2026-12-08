@@ -101,6 +101,8 @@ pub struct Finding {
     pub detail: String,
     /// Lines that show it (where a dropped hunk was, and what it said); empty when the detail says it all.
     pub excerpts: Vec<String>,
+    /// The earlier commit whose lines a backwards finding says the merge removed (full sha); `None` for every other finding.
+    pub commit: Option<String>,
 }
 
 /// A check's result: the shared [`Outcome`] (ADR 0089; a pass is made only by `measure`, with evidence about the merge) and the
@@ -306,6 +308,7 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
         // is reported with them, never as a pass (ADR 0089).
         Err(why) if out.is_empty() => return Err(why),
         Err(why) => out.push(Finding {
+            commit: None,
             kind: Kind::WorkspaceHack,
             subject: "cargo hakari generate --diff".into(),
             detail: format!("NOT MEASURED: {why}"),

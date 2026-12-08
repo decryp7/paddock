@@ -79,6 +79,7 @@ pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Resu
         }
         if !touched.contains(&file) {
             flagged.push(Finding {
+                commit: None,
                 kind: Kind::Backwards,
                 subject: file,
                 detail: "the branch never touched it, but the merge changed it against the first parent".into(),
@@ -122,7 +123,7 @@ pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Resu
             continue;
         }
         let depth = DEPTH.to_string();
-        let mut args = vec!["log", "--no-merges", "-n", depth.as_str(), "--format=%x01%h", "-p"];
+        let mut args = vec!["log", "--no-merges", "-n", depth.as_str(), "--format=%x01%H", "-p"];
         args.extend(DIFF_FLAGS);
         args.extend([first, "--", file.as_str()]);
         let log = git.text(&args)?;
@@ -138,6 +139,7 @@ pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Resu
             let back = mine.iter().filter(|l| gone.get(l.as_str()).copied().unwrap_or(0) > 0).count();
             if back >= MIN_LINES && back as f64 >= MIN_SHARE * mine.len() as f64 {
                 flagged.push(Finding {
+                    commit: Some(sha.to_string()),
                     kind: Kind::Backwards,
                     subject: file.clone(),
                     detail: format!(

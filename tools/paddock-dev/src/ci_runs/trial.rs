@@ -878,7 +878,7 @@ mod tests {
         assert!(matches!(out, Outcome::Ready { .. }), "{out:?}");
         let message = seen.borrow().clone();
         assert!(
-            message.contains("Reverted: f.txt: the member's own commits remove these lines"),
+            message.contains("Reverted: f.txt: ") && message.contains("(own deletion)"),
             "{message}"
         );
         assert!(git_in(&w.origin, &["branch", "--list", "trial/*"]).contains("trial/feat/del"));

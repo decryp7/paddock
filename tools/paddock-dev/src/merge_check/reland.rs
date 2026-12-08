@@ -226,7 +226,7 @@ pub fn lines(git: &Git, merge: &Merge, found: &[Finding]) -> Result<Vec<String>,
                 short(s),
                 l.subject.replace('\n', " ")
             ));
-        } else if own_deletion(git, target, member, base.trim(), &f.subject)? {
+        } else if own_deletion(git, target, member, base.trim(), f)? {
             out.push(format!(
                 "Reverted: {}: the member's own commits remove these lines from a file the target has not changed since the merge base {} (own deletion)",
                 f.subject,
@@ -245,15 +245,22 @@ fn carried(message: &str, path: &str) -> Option<String> {
         .find_map(|key| crate::trailers::path_reason(message, key, path).map(|why| format!("{key}: {path}: {why}")))
 }
 
-/// Whether the loss in `path` is the member's own deletion: the member's commits change the file (`base..member`) and the target has
-/// not changed it since the merge base, so the merged file is the member's and nothing the target added can be missing from it. A file
-/// the target also changed is never answered here (a stale tree could have taken its work: a person reads it), nor is a file the
-/// member never touched.
-fn own_deletion(git: &Git, target: &str, member: &str, base: &str, path: &str) -> Result<bool, String> {
-    let member_changed = !git
+/// Whether the loss in the finding's file is the member's own deletion: the lines were added by a commit the member already had (an
+/// ancestor of the merge base) that is not a revert, the member's commits change the file (`base..member`), and the target has not
+/// changed it since the merge base, so the merged file is the member's and nothing the target added can be missing from it. A file the
+/// target also changed (a stale tree could have taken its work), lines a revert put back (a member that undoes a train's revert is a
+/// re-land to declare, not a deletion), a finding that names no commit and a file the member never touched are left to a person.
+fn own_deletion(git: &Git, target: &str, member: &str, base: &str, f: &Finding) -> Result<bool, String> {
+    let (path, Some(added)) = (f.subject.as_str(), f.commit.as_deref()) else {
+        return Ok(false);
+    };
+    if !git.succeeds(&["merge-base", "--is-ancestor", added, base])? || is_revert(&git.text(&["show", "-s", "--format=%B", added])?) {
+        return Ok(false);
+    }
+    if git
         .paths(&["diff", "--name-only", "-z", "--no-renames", base, member, "--", path])?
-        .is_empty();
-    if !member_changed {
+        .is_empty()
+    {
         return Ok(false);
     }
     Ok(git
