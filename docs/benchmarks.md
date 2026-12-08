@@ -4210,3 +4210,18 @@ Added to the gates: one row, planned only for an inactive app's declared audit, 
   | `git merge-base <sha> origin/main` | fails (no parent) | the fork point |
 
 - **Notes:** a tag run (`fresh: true`) and a clone remade over `PADDOCK_KEPT_CLONE_MAX_MIB` pay the first-job cost again (1 to 2 s, 4.4 MiB, growing about 0.4 MiB per 1 000 commits). Not measured: the transfer on the runner's network to Gitea, and the Windows runner. The run's own `fetch <sha>` phase line in the job log carries the real figure and now includes this fetch.
+
+### 2026-12-08, the Windows Clippy of Pitcrew and Debrief in a push (chore/windows-clippy-all-apps, user decision 321)
+
+- **Commit:** this branch, base 92545a8a2. `windowsClippy` is now set in `apps/pitcrew/paddock.ci.json` and `apps/debrief/paddock.ci.json` (Dyno and Pitwall already had it), so the `clippy-windows <app>` row (`cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked -- -D warnings`) runs for them whenever a push reaches the app, tests included. Run 9846 (Windows E0433 in a test import) is what it would have caught.
+- **Machine:** Mac mini M4 Pro, 14 cores, macOS 27.2, 1-minute load 14 to 60 (other agents), so an indication only; debug build through sccache, warm Windows SDK cache.
+- **Command:** `./dev check --pre-push --no-reuse --files <one core lib.rs of the app> --only clippy-windows` (one comment line appended, reverted after each run). Run 1 is a cold xwin build folder (first run in this worktree), run 2 the same row after a one-line change.
+- **Runs:** 1 cold and 1 warm per app, single.
+- **Numbers (row run time, seconds; the queue wait is not run time):**
+
+  | App | Cold build folder | Warm, one line changed |
+  |---|---|---|
+  | Pitcrew | 103.4 | 3.0 |
+  | Debrief | 177.2 | 12.7 |
+
+- **Notes:** Dyno's earlier cold run was 139.9 s (2026-12-02 entry above). Both rows are heavy rows that run beside the others (rank 3), so a push adds about the warm figure, and the cold figure once per worktree. Findings raised by the first Clippy of all four apps with all targets on the current tree: none (exit 0 for Pitcrew, Dyno, Debrief and Pitwall).
