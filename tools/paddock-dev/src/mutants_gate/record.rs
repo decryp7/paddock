@@ -245,7 +245,7 @@ pub fn record_seen(jobs: &[ShardJob]) -> crate::locks_guard::Seen {
 }
 
 /// `mutants record`: reads the shard jobs of run `run` and prints [`record_text`] (and appends it to `GITHUB_STEP_SUMMARY`). Its exit is
-/// [`super::MODE`]'s for [`record_seen`] (rule NEW-broken-check-not-green): 7 when a shard's control was broken, 6 when no shard measured
+/// [`super::MODE`]'s for [`record_seen`] (rule 113): 7 when a shard's control was broken, 6 when no shard measured
 /// anything, else 0 while report-only (ER-41); jobs it cannot read are NOT MEASURED, with the cause, never a clean record.
 pub fn command_record(
     run: Option<u64>,
@@ -404,7 +404,7 @@ mod tests {
         );
     }
 
-    /// Rule NEW-broken-check-not-green: the record job of a report-only run ends red when a shard's positive control failed (runs 9521 to
+    /// Rule 113: the record job of a report-only run ends red when a shard's positive control failed (runs 9521 to
     /// 9826: six shards CHECK BROKEN and a green record) and not measured when no shard measured a mutant; a run that measured some
     /// shards stays green with its NOT MEASURED warnings.
     #[test]

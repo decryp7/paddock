@@ -5,7 +5,7 @@
 # It is NOT part of ci.yml: its eight shards took about 55 minutes each in trial 9349, held the Linux runner and made trains queue
 # 43 to 62 minutes. It runs after a landing (a push to main) and by dispatch, report-only (ER-41, review 2026-12-11): a MISSED mutant is a
 # `::warning::` annotation naming the function and the mutation, and the run stays green. A shard whose positive control fails, and a run
-# that measured nothing, end red (rule NEW-broken-check-not-green: exit 7 or 6 from `./dev mutants gate` and `./dev mutants record`).
+# that measured nothing, end red (rule 113: exit 7 or 6 from `./dev mutants gate` and `./dev mutants record`).
 #
 # What it does:
 #   plan    the base (the push's `before`, else the `base` input, else the commit's first parent), then `./dev mutants plan`: how many
@@ -218,7 +218,7 @@ jobs:
           line="mutants record: $HEAD_SHA NOT MEASURED: the plan did not run its diff (plan $PLAN): yielded to a train or failed. Next step: dispatch mutants.yml with base set to the previous main tip"
           echo "::warning::$line"
           echo "$line" >> "$GITHUB_STEP_SUMMARY"
-          # Rule NEW-broken-check-not-green: a run that measured nothing is not measured (6), never green.
+          # Rule 113: a run that measured nothing is not measured (6), never green.
           exit 6
       - name: No mutants
         if: ${{ needs.plan.outputs.base != '' && needs.plan.outputs.run != 'true' }}

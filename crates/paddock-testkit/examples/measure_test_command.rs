@@ -45,6 +45,7 @@ fn fake_toolchain(dir: &Path, saturate: bool) -> PathBuf {
     let rustup = dir.join(exe("rustup"));
     std::fs::write(&rustup, vec![0u8; SIZE]).unwrap();
     for p in PROXIES {
+        // conformance: not-a-program — a 15 MB file of zeros shaped like rustup, never started: this measures how hard links behave (NTFS limit)
         std::fs::hard_link(&rustup, dir.join(exe(p))).unwrap();
     }
     std::fs::write(dir.join(exe("cargo")), vec![0u8; SIZE]).unwrap();
@@ -52,6 +53,7 @@ fn fake_toolchain(dir: &Path, saturate: bool) -> PathBuf {
         let sat = dir.join("saturate");
         std::fs::create_dir_all(&sat).unwrap();
         for i in 0..1020 {
+            // conformance: not-a-program — a 15 MB file of zeros shaped like rustup, never started: this measures how hard links behave (NTFS limit)
             if let Err(e) = std::fs::hard_link(&rustup, sat.join(format!("l{i}"))) {
                 println!("saturate: link {i} failed: {e}");
                 break;
@@ -111,6 +113,7 @@ fn main() {
         let t = Instant::now();
         let mut linked = 0;
         for p in PROXIES.iter().chain(["rustup"].iter()) {
+            // conformance: not-a-program — times a hard link against a copy of the zero-filled fake, never started; place() would hide the difference
             if std::fs::hard_link(&rustup, probe.join(format!("h-{}", exe(p)))).is_ok() {
                 linked += 1;
             }

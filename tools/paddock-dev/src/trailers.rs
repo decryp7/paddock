@@ -29,6 +29,18 @@ pub const SYNC_SHA: &str = "Paddock-Sync-Sha";
 /// `Paddock-Reland`: a revert of the target that the member re-lands.
 pub const RELAND: &str = "Paddock-Reland";
 
+/// `Paddock-Trial-Activate`: the apps a trial merge switches on in `docs/ci-active-apps.toml` (user decision 306).
+pub const TRIAL_ACTIVATE: &str = "Paddock-Trial-Activate";
+
+/// The apps the commit message's `Paddock-Trial-Activate` trailers name (comma separated), read as every other trailer is.
+pub fn trial_activated(message: &str) -> Vec<String> {
+    values(message, TRIAL_ACTIVATE)
+        .flat_map(|v| v.split(','))
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .collect()
+}
+
 /// What a train merge says about its member.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct MergeMember {

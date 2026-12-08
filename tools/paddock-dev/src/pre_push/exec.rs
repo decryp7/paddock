@@ -176,6 +176,9 @@ pub struct Row {
     pub failed_tests: Vec<String>,
     /// A failed step that ran nextest: the first panic line of its output, with the panic's message.
     pub first_panic: Option<String>,
+    /// A host-test row that passed although FLAKY tests outside the change's reach failed once and passed their retry (user decision 292,
+    /// ER-12): the tests, reported loudly and filed as fix items. Empty for every other row.
+    pub flaky_outside: Vec<super::flaky::Outside>,
     /// The earlier green run this row rests on instead of a run of its own ([`super::reuse`]); `None` for a row that ran.
     pub reused: Option<super::reuse::Reused>,
     /// The file that holds the whole output of the step, when it ran (ER-27: the JSON reader names it beside the cause).
@@ -216,6 +219,7 @@ impl Row {
             ended_by: None,
             failed_tests: Vec::new(),
             first_panic: None,
+            flaky_outside: Vec::new(),
             reused: None,
             log: None,
             skip: None,
@@ -234,7 +238,7 @@ impl Row {
     /// A pass this run measured itself: the only kind stored for reuse (never a reused row, a failure, a skipped, not-measured,
     /// broken or excused row).
     pub fn is_fresh_pass(&self) -> bool {
-        matches!(self.outcome, Outcome::Clean(_)) && self.reused.is_none() && self.excused_by.is_none()
+        matches!(self.outcome, Outcome::Clean(_)) && self.reused.is_none() && self.excused_by.is_none() && self.flaky_outside.is_empty()
     }
 
     /// The row with the guard that ended its step named.
@@ -529,12 +533,13 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
             let full = done.log.as_ref().map_or(String::new(), |l| format!(" Full output: {l}."));
             // A failed step that ran nextest names its failed tests and first panic, read from its whole output by the one nextest
             // reader (ER-42): the tail alone often ends in the summary, and the exit code says nothing (member gates, 2026-11-24).
-            let seen = done
+            let text = done
                 .log
                 .as_ref()
                 .filter(|_| !done.success)
                 .and_then(|l| std::fs::read(l).ok())
-                .and_then(|b| crate::nextest_log::seen(&String::from_utf8_lossy(&b)));
+                .map(|b| String::from_utf8_lossy(&b).into_owned());
+            let seen = text.as_deref().and_then(crate::nextest_log::seen);
             let mut cause = format!("{} ({})", gate.rerun(), done.how);
             if let Some(s) = &seen {
                 if !s.failed.is_empty() {
@@ -552,6 +557,11 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
             if !done.success {
                 row.tail = done.tail.trim_end().to_string();
                 row.next = format!("{hint}. Re-run alone: {}.{full}", gate.rerun());
+                // A host-test row that failed only by FLAKY tests (failed once, passed the one retry) is graded against the change's
+                // reach (ER-12, user decision 292).
+                if let (Some(grading), Some(text)) = (&gate.flaky, &text) {
+                    row = flaky_graded(row, grading, text, gate, subject);
+                }
             } else if let Some(file) = exec.not_measured_file(gate) {
                 // nextest passed, but a test may have recorded that it could not look (`paddock_testkit::not_measured`): the run
                 // measured less than it asked for, which is never a pass (ER-33). A failed test stays a failure above.
@@ -562,6 +572,48 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
     };
     row.log = log;
     row
+}
+
+/// The failed host-test `row` read against the change's reach (ER-12, user decision 292, [`super::flaky`]): FLAKY tests outside it
+/// alone make the row a pass that carries them (reported and filed by the caller), one inside it keeps the failure and names it, a
+/// reach that cannot be told is not measured, and any other failure is unchanged.
+fn flaky_graded(row: Row, grading: &super::flaky::Grading, text: &str, gate: &Gate, subject: &Subject) -> Row {
+    use super::flaky::Verdict;
+    let named = |items: &[super::flaky::Outside]| {
+        items
+            .iter()
+            .map(|o| format!("{} ({})", o.test, o.why))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    match super::flaky::grade(grading, text) {
+        Verdict::NotFlakyOnly => row,
+        Verdict::Blocks(items) => {
+            let cause = format!("{}; FLAKY test(s) inside this change's reach: {}", row.reason(), named(&items));
+            let mut out = Row::failed(&gate.id, subject, cause, row.tail, row.next, row.secs);
+            out.log = row.log;
+            out
+        }
+        Verdict::NotMeasured(why) => {
+            let mut out = Row::not_measured(
+                why,
+                format!(
+                    "run `./dev plan origin/main --explain` to see why the reach is unknown, or re-run alone: {}; this is not a finding in your change (ER-33)",
+                    gate.rerun()
+                ),
+            );
+            out.secs = row.secs;
+            out.log = row.log;
+            out
+        }
+        Verdict::Outside(items) => {
+            let o = measure(check_id(&gate.id), subject.clone(), tool(), UnixSeconds::now(), || Ok(Vec::new()));
+            let mut out = Row::plain(o, row.secs, String::new(), String::new());
+            out.flaky_outside = items;
+            out.log = row.log;
+            out
+        }
+    }
 }
 
 /// `row` (a run nextest passed) read against the run's not-measured file ([`paddock_env::not_measured`]): `not measured: <n> tests
@@ -1911,6 +1963,7 @@ mod tests {
             ci_env: false,
             children_queue: false,
             reads_not_measured: false,
+            flaky: None,
         })
     }
 
@@ -1994,6 +2047,7 @@ exit $rc
                 ci_env: false,
                 children_queue: false,
                 reads_not_measured: false,
+                flaky: None,
             }
         }
 
@@ -2294,6 +2348,86 @@ exit $rc
             let cmd = format!("{}; exit 100", records("a::b").replace("; exit 0", ""));
             let row = decide(&tests_row("tests crates", &cmd), &ex, &test_subject());
             assert_eq!(row.kind(), Kind::Failed, "{}", row.reason());
+        }
+
+        /// A `tests crates` row (a failed run: exit 100) whose output is `log`, graded against `reach` (user decision 292, ER-12).
+        fn flaky_row(dir: &Path, log: &str, reach: Result<crate::ci_runs::green::Touched, String>) -> Row {
+            let file = dir.join("nextest.log");
+            std::fs::write(&file, log).unwrap();
+            let ex = real(dir, &dir.join("lock"));
+            let g = Gate {
+                flaky: Some(Box::new(crate::pre_push::flaky::Grading {
+                    workspace: "crates".into(),
+                    reach,
+                })),
+                ..tests_row("tests crates", &format!("cat '{}' >&2; exit 100", file.display()))
+            };
+            decide(&g, &ex, &test_subject())
+        }
+
+        /// The `crates` workspace reached through Cargo alone at the packages `changed`.
+        fn reached(changed: &[&str]) -> crate::ci_runs::green::Touched {
+            crate::ci_runs::green::Touched {
+                cargo_only: ["crates".to_string()].into(),
+                packages: [("crates".to_string(), changed.iter().map(|p| p.to_string()).collect())].into(),
+                members: [("crates".to_string(), ["paddock-core", "paddock-ipc"].map(String::from).into())].into(),
+                ..Default::default()
+            }
+        }
+
+        /// User decision 292 (ER-12): a test that failed once and passed its retry, in a package the change did not reach, does not block
+        /// the host-test row; it is named in one line and kept out of the reuse store. Call site: `decide_with`, the `flaky_graded` call.
+        #[test]
+        fn a_flaky_test_outside_the_reach_passes_the_tests_row_with_its_line() {
+            let d = tempfile::tempdir().unwrap();
+            let log = crate::nextest_log::flaky_only_log("paddock-ipc::it", "peer::tests::a");
+            let row = flaky_row(d.path(), &log, Ok(reached(&["paddock-core"])));
+            assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
+            assert_eq!(row.flaky_outside.len(), 1);
+            assert!(!row.is_fresh_pass(), "a row that needed a retry is never stored for reuse");
+            let r = crate::pre_push::render("h", &[("tests crates".to_string(), row)]);
+            assert!(
+                r.text.contains("FLAKY (outside this change): paddock-ipc::it peer::tests::a"),
+                "{}",
+                r.text
+            );
+            assert_eq!(
+                r.data["gates"][0]["flaky_outside"][0]["test"], "paddock-ipc::it peer::tests::a",
+                "{}",
+                r.data
+            );
+            // The positive control (ER-33): the same output with no grading on the row is the failure it was.
+            let ex = real(d.path(), &d.path().join("lock"));
+            let plain = tests_row(
+                "tests crates",
+                &format!("cat '{}' >&2; exit 100", d.path().join("nextest.log").display()),
+            );
+            assert_eq!(decide(&plain, &ex, &test_subject()).kind(), Kind::Failed);
+        }
+
+        /// A FLAKY test inside the reach, one that failed both tries and a reach that cannot be told never pass the row.
+        #[test]
+        fn a_flaky_test_inside_the_reach_a_double_failure_and_an_unknown_reach_do_not_pass() {
+            let d = tempfile::tempdir().unwrap();
+            let log = crate::nextest_log::flaky_only_log("paddock-ipc::it", "peer::tests::a");
+            let inside = flaky_row(d.path(), &log, Ok(reached(&["paddock-ipc"])));
+            assert_eq!(inside.kind(), Kind::Failed);
+            assert!(
+                inside
+                    .reason()
+                    .contains("inside this change's reach: paddock-ipc::it peer::tests::a"),
+                "{}",
+                inside.reason()
+            );
+            assert!(inside.flaky_outside.is_empty());
+            let twice = log.replace("TRY 2 PASS", "TRY 2 FAIL").replace("FLKY-FL 2/2", "TRY 2 FAIL");
+            assert_ne!(twice, log);
+            let both = flaky_row(d.path(), &twice, Ok(reached(&["paddock-core"])));
+            assert_eq!(both.kind(), Kind::Failed, "{}", both.reason());
+            assert!(both.flaky_outside.is_empty());
+            let unknown = flaky_row(d.path(), &log, Err("the planner gave no per-workspace package list".into()));
+            assert_eq!(unknown.kind(), Kind::NotMeasured, "{}", unknown.reason());
+            assert!(unknown.reason().contains("cannot be told"), "{}", unknown.reason());
         }
 
         /// A row naming many workspaces has an id longer than a file name may be (255 bytes): the log still gets written under a short

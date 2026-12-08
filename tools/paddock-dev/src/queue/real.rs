@@ -157,6 +157,8 @@ pub fn blame_of(status: &Status) -> Blame {
         Status::Failed { .. } => Blame::New,
         Status::Flaky { .. } | Status::FlakyThisRun { .. } => Blame::Flaky,
         Status::Unknown(_) => Blame::Unknown,
+        // The infrastructure, not a member (user decision 289): nobody is blamed until the rerun decides.
+        Status::Infra(_) => Blame::Unknown,
     }
 }
 
@@ -766,6 +768,7 @@ impl Train for GitTrain {
                 write_reverted: None,
                 old_base_anyway: None,
                 no_trial: None,
+                no_rule54: None,
                 heavy_generators: false,
                 gates_base: None,
             };
@@ -1000,6 +1003,7 @@ impl Ci for GiteaCi<'_> {
             max_wait: self.max_wait,
             find_max: dispatch::FIND_MAX,
             find_interval: dispatch::FIND_INTERVAL,
+            quiet_expected: None,
         };
         let mut clock = dispatch::system_clock();
         let mut reach = crate::health::CurlReach;
@@ -1047,6 +1051,8 @@ pub struct HeldDispatch<'a> {
     pub find_max: Duration,
     /// How often it is looked for.
     pub find_interval: Duration,
+    /// Passed to [`dispatch::Request::quiet_expected`]: `ci rule54` asks the nightly's quiet window right before the POST; the queue does not.
+    pub quiet_expected: Option<u32>,
 }
 
 /// The dispatch of the queue, the same path as `./dev ci dispatch`: the landing base, the dispatch guards ([`dispatch_guards::check_train`],
@@ -1074,6 +1080,7 @@ pub fn dispatch_held(
             measured: !stop.not_measured,
         });
     }
+    req.quiet_expected = d.quiet_expected;
     let (with_id, id) = dispatch::with_dispatch_id(&req.workflow, &read, std::mem::take(&mut req.inputs));
     req.inputs = with_id;
     let Some(id) = id else {
