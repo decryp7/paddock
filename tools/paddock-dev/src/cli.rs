@@ -742,6 +742,22 @@ enum GatesCommand {
     CrateCoverage(GatesRootArgs),
     /// Refuse a release tag while the lint-adoption ratchets of its app are not empty (nothing else of C100 can refuse it).
     Ratchet(GatesRatchetArgs),
+    /// The register entries whose review_by is within --days of today or has passed (id, owner, review_by, days left, whether the next
+    /// move needs `approved: user`; use --json). Exit 0 when there are none, 5 when some are listed. The land-train skill runs it first.
+    Due(GatesDueArgs),
+}
+
+#[derive(Args)]
+struct GatesDueArgs {
+    /// The repository root.
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// The window: entries due within this many days of today (or already past) are listed.
+    #[arg(long, default_value_t = 7)]
+    days: i64,
+    /// The revision the register history is read against.
+    #[arg(long, default_value = "origin/main")]
+    base: String,
 }
 
 #[derive(Args)]
@@ -1157,6 +1173,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Gates {
             command: GatesCommand::Ratchet(a),
         } => gates::command::ratchet(a.root.as_deref(), &a.base, &a.release_tag),
+        Command::Gates {
+            command: GatesCommand::Due(a),
+        } => gates::command::due(a.root.as_deref(), &a.base, a.days, gates::register::Date::today()),
         Command::Check {
             command:
                 CheckCommand::Run {

@@ -32,7 +32,7 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 
 const ALLOW: &str = "{\"allow\":[{\"path\":\"x/ok.yml\",\"site\":\"dev.decryptology.net\",\"reason\":\"the project's own registry\"}]}";
 
-/// A host in a workflow and an address and a disk path in code are warnings at their lines (report-only, ER-41), never errors; the
+/// A host in a workflow and an address and a disk path in code are errors at their lines (blocking since run 9910, ER-41); the
 /// listed server, a comment and prose are not findings.
 #[test]
 fn c186_reports_a_machine_in_code_and_lets_the_listed_server_stand() {
@@ -54,7 +54,7 @@ fn c186_reports_a_machine_in_code_and_lets_the_listed_server_stand() {
         "{:?}",
         r.findings
     );
-    assert_eq!((r.errors(), r.warnings()), (0, 3));
+    assert_eq!((r.errors(), r.warnings()), (3, 0));
 }
 
 /// A server site that is not in the list is a warning that names the allow file.
@@ -67,7 +67,7 @@ fn c186_an_unlisted_server_site_is_a_warning() {
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
     assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
     assert!(r.findings[0].message.contains("c186-allow.json"), "{:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 1));
+    assert_eq!((r.errors(), r.warnings()), (1, 0));
 }
 
 /// The positive control (ER-33): the host ran the check over its own planted tree and it saw the planted machine names.
@@ -100,12 +100,12 @@ fn c186_is_registered_reserved_and_listed() {
     );
     let gates = std::fs::read_to_string(root.join("docs/gates.toml")).unwrap();
     let t: toml::Table = gates.parse().unwrap();
-    let listed = t["report_only"]
+    let still_report_only = t["report_only"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|e| e["id"].as_str() == Some("C186") && e["approved"].as_str() == Some("coordinator"));
-    assert!(listed, "C186 has no [[report_only]] entry in docs/gates.toml");
+        .any(|e| e["id"].as_str() == Some("C186"));
+    assert!(!still_report_only, "C186 is blocking since run 9910: its [[report_only]] entry in docs/gates.toml must be gone");
 }
 
 /// "Delete the files": a whole-tree run that reads no code file did not look at anything, which is never a pass.
@@ -128,7 +128,7 @@ fn c186_a_missing_allow_file_is_check_broken() {
     );
 }
 
-/// This working tree: the check runs over every code file and never fails the run (report-only). After the ER-62 audit's fixes the
+/// This working tree: the check runs over every code file and has no finding (blocking, ER-41). After the ER-62 audit's fixes the
 /// machine kind is empty and every server site is listed.
 #[test]
 fn live_c186_no_code_names_a_development_machine() {
@@ -140,7 +140,7 @@ fn live_c186_no_code_names_a_development_machine() {
             run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert_eq!(r.errors(), 0, "blocking, no error: {:?}", r.findings);
     let (_growth, rest) = split_growth(&r);
     assert!(rest.is_empty(), "a machine or an unlisted server in code: {rest:?}");
 }

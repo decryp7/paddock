@@ -104,6 +104,7 @@ pub fn check(git: &Git, tree: &str, files: &HashMap<String, String>, cargo: &str
     match interpret(code, &String::from_utf8_lossy(&out.stdout), &out.stderr_text())? {
         None => Ok(Vec::new()),
         Some(excerpts) => Ok(vec![Finding {
+            commit: None,
             kind: Kind::WorkspaceHack,
             subject: "crates/paddock-workspace-hack/Cargo.toml".into(),
             detail: "does not match `cargo hakari generate` for the merged tree".into(),

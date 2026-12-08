@@ -1,11 +1,12 @@
 # The gate register (ADR 0060 section 3): what is deliberately not gated, conditional, report-only, ratcheted or planned.
 # `./dev gates check` (C100) fails on a check that no reachable CI line runs and that is not listed here, on an entry that
 # is no longer needed, on a review_by that has passed (at most 60 days after since) and on a moved date without a
-# `Gates-date:` trailer. Fix the cause and remove the entry; do not extend the date.
+# `Gates-date:` trailer. Fix the cause and remove the entry rather than extend the date.
 # Sunset rule (user, 2026-11-24; docs/rules.md rule 5): a [[report_only]] entry is a report-only check, register or port, and its
 # review_by is its expiry date. One registered after 2026-11-24 expires at most 14 days after since (and, new on a branch, at most
-# 14 days after the day C100 runs). On that date it is flipped to blocking (remove the entry), switched over (the old side deleted)
-# or removed. C100 warns a week before; an overdue entry is a warning on any other push and blocks only a release tag
+# 14 days after the day C100 runs). The user may extend it once, to at most 28 days after since, with a
+# `Gates-date: <id> <old> -> <new>; approved: user` trailer (user decision 335, 2026-12-08). On that date it is flipped to
+# blocking (remove the entry), switched over (the old side deleted) or removed. C100 warns a week before; an overdue entry is a warning on any other push and blocks only a release tag
 # (`./dev gates ratchet --release-tag`) and a change that touches the entry (ER-41's time rule).
 # ER-41 checklist for a new check with a list (an allow list, a baseline, ESLint bulk suppressions): the list lands on main while the check is still report-only,
 # because a list that does not exist at the merge base is an empty base and every entry of a list created on a branch is growth (ER-46).
@@ -34,7 +35,7 @@ apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workb
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -43,7 +44,7 @@ apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workb
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -97,7 +98,7 @@ apps = ["dyno", "pitcrew", "pitwall", "spotter"]
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2026-12-20
 approved = "coordinator"
 
 [[not_gated]]
@@ -106,7 +107,7 @@ apps = ["dyno", "pitcrew", "pitwall", "spotter"]
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2026-12-20
 approved = "coordinator"
 
 [[not_gated]]
@@ -147,7 +148,7 @@ id = "C78"
 reason = "fails on the current tree (10 findings: dialog_measure and set_size calls outside the dialog frame, ADR 0043); fix them, then add C78 to the conformance line"
 owner = "ADR 0043 check 3"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -174,7 +175,7 @@ adr = "0034"
 reason = "the copies register check, ADR 0034 WP-1 (named in docs/rules.md rule 55 and the AGENTS.md block)"
 owner = "ADR 0034 WP-1"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -208,7 +209,7 @@ id = "apps/dyno/scripts/check-logon-entry.mjs"
 reason = "no reachable CI line runs this script"
 owner = "ADR 0060 WP-7"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2026-12-20
 approved = "coordinator"
 
 [[level]]
@@ -225,7 +226,7 @@ id = "apps/dyno/scripts/check-shipped.mjs"
 reason = "no reachable CI line runs this script"
 owner = "ADR 0060 WP-7"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2026-12-20
 approved = "coordinator"
 
 [[not_gated]]
@@ -233,7 +234,7 @@ id = "apps/dyno/scripts/check-wording.mjs"
 reason = "no reachable CI line runs this script"
 owner = "ADR 0060 WP-7"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2026-12-20
 approved = "coordinator"
 
 [[not_gated]]
@@ -241,7 +242,7 @@ id = "apps/pacenotes/scripts/release/publish.test.mjs"
 reason = "no reachable CI line runs this script"
 owner = "ADR 0060 WP-7"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2026-12-20
 approved = "coordinator"
 
 [[not_gated]]
@@ -249,7 +250,7 @@ id = "apps/sighter/scripts/release/publish.test.mjs"
 reason = "no reachable CI line runs this script"
 owner = "ADR 0060 WP-7"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2026-12-20
 approved = "coordinator"
 
 [[level]]
@@ -258,7 +259,7 @@ level = "release"
 reason = "checks the tag against the app version in tauri.conf.json: only a tag run has a tag"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[level]]
@@ -898,7 +899,7 @@ gate = "not-gated"
 reason = "ignored or env-gated: needs a downloaded Chrome for Testing archive"
 owner = "Spotter 1.0"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
@@ -1093,7 +1094,7 @@ id = "C169"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in C169-write-atomic.mjs, then flip the mode to gate. It flags a rename whose source is a temporary file (tmp, temp) in Rust production code outside paddock-env: write the bytes with paddock_env::write_atomic (user decision 2026-11-25). First count 2026-11-25 on fix/write-atomic-everywhere: about 60 sites before the change, 0 after (the sites left carry a waiver: the tools/throttle lock protocol, which claims a name by rename; Dyno's privileged helper, whose startup checks the fixed pending config.json.new name (ER-38); and two streaming writers)."
 owner = "ER-21 class: writers that share one temporary name lose data (Spotter avatar write_atomic, the pre-push reuse store; fix/write-atomic-everywhere)"
 since = 2026-11-24
-review_by = 2026-12-08
+review_by = 2026-12-15
 approved = "user"
 
 [[report_only]]
@@ -1219,51 +1220,11 @@ review_by = 2026-12-11
 approved = "user"
 
 [[report_only]]
-id = "C180"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c180.rs, then flip the mode to Gate. A pipeline stage after the first that is grep -q, --quiet, --silent, grep -m N or head, in a bash `run:` step (shell absent or bash; read through paddock-ci-config's YAML reader) or in a .sh file after its `set -o pipefail`, exits early and gives the writer SIGPIPE, so pipefail fails the pipeline although the text matched (user decision 130a: the shell demo's macOS verify, run 9247's throttle graph probe, 3+ times). The shell is parsed with tree-sitter-bash, never matched as text. The fix is a here-string or a captured output. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c180.rs: a bash step, a composite step and a pipefail script go red; a here-string, a first-stage grep, a non-bash shell, a script without pipefail and a comment or here-document stay green"
-owner = "ER-21 class: producer | grep -q under pipefail (run 9247 check broken in ci.yml's heavy tool GTK probe; the shell demo's macOS verify; Debrief's and Pitwall's verify scripts)"
-since = 2026-11-27
-review_by = 2026-12-11
-approved = "user"
-
-[[report_only]]
-id = "C181"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c181.rs, then flip the mode to Gate. In test code (a tests folder, tests.rs, testutil*.rs, or a #[test] or #[cfg(test)] item) an assert, assert_eq, assert_ne or debug_assert* macro whose checked expression holds a direct lock-state read (a call named is_held, is_held_now, is_held_settled, is_locked or is_free with an argument, or is_err, is_ok, is_some, is_none, unwrap_err or expect_err on a chain that began with try_lock*) outside paddock_testkit::lock::await_free or await_held is one finding at the read: a just-released lock can read held for a moment, so one read after a release judges the wrong state (user, 2026-11-28, in chat). Read with syn (ER-42), lexical by design: a read bound to a name first, a probe under another name and a Mutex try_lock (in-process, no descriptor; written as a lock_is_held helper in Dyno) are not told apart or not seen. First count 2026-11-28 on fix/settled-lock-reads: 31 warnings (4 were Evidence::is_held, a precondition and no lock, now excluded by the argument rule) plus 17 reads behind the is_free helpers of tools/paddock-dev's slots and isolation tests, all converted to the helper the same day; real tree after conversion: 0 warnings. Widened 2026-12-03 (fix/released-lock-reads-settle): the statement right after `drop(x)` of a lock guard (x calls try_lock*/lock*, or is bound from plant_*, claim*, acquire* or try_lock*) that holds a call named poll, try_hit or evict outside await_* is one finding at the read (an acquirer poll and a cache single try_lock call judged right after the release); first count 5 on the real tree (ported.rs, priority.rs x2, deps_cache/tests.rs x2), all converted to await_free the same day, 0 after. No baseline file (ER-46). Positive control in the check and tests/it/check_c181.rs: direct reads go red, the helper form, a read bound to a name, production code and an argument-less is_held stay green"
-owner = "ER-21 class, seen twice: a just-released flock reads held while another thread spawns (Dyno InstanceLock 2026-10-31; throttle filelock test 2026-11-28); each fix repaired one test"
-since = 2026-11-28
-review_by = 2026-12-12
-approved = "coordinator"
-
-[[report_only]]
-id = "C182"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c182.rs, then flip the mode to Gate. A `uses:` of a remote action or reusable workflow (jobs.<id>.uses, jobs.<id>.steps[].uses, runs.steps[].uses of .gitea/workflows/*.yml, .gitea/actions/**.yml and .gitea/workflow-templates/*.yml, read through paddock-ci-config's YAML reader, ER-42) that is not pinned to a full 40-hex commit SHA is a warning, because a tag or branch moves under the job (ER-26). Local paths (`./...`), `docker://` images and Paddock's own immutable release tags (`decryp7/paddock/<path>@v<semver>`) are exempt. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c182.rs: a tag, a branch, an abbreviated SHA and a reusable workflow on a tag go red; a SHA with its version comment, local paths, an image, a comment and a run body stay green; a test fails when the check is deleted from the registry, the reservation or conformance.rust"
-owner = "ER-26 and ER-57: the user decided on 2026-11-28 (in chat) to pin every remote action to its commit SHA, with the version as a trailing comment; Renovate (helpers:pinGitHubActionDigests) bumps the pins"
-since = 2026-11-28
-review_by = 2026-12-12
-approved = "coordinator"
-
-[[report_only]]
 id = "C183"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c183.rs, then flip the mode to Gate. A file git's own rename detection (`git diff --name-status -M` from the merge base, through the shared git reader) sees renamed or deleted that a path register still names: the registers are declared once in the check (REGISTERS: CODEOWNERS, docs/repo-graph.toml, generators.toml, known-copies.toml, gates.toml, escape-register.toml, ipc-endpoints.toml, shared-crate-features.toml, paddock.waivers.toml, paddock.conformance.json, conformance/ci/*.txt, every paddock.ci.json, inputs.txt, conformance/shared-enums.json, disk/temp-prefixes.toml; the conformance engine's allow lists and baselines follow a rename on their own and are not read). It reports the register line with moved to <new path> or deleted. User decision 2026-11-28, in chat: during the paddock-dev split, conformance mention lines, conformance/ci/checkout-profiles.txt and paddock.ci.json hostTests kept old paths after moves, twice, and only a full conformance run caught it (one gate round each). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c183.rs: a fixture git repository with a moved file and a stale register line goes red; registers that follow the move, a re-created path and longer look-alike paths stay green; a tree with no register or no git is not measured. The pre-push row moved-paths runs it only when the push renames or deletes a file"
 owner = "ER-21 class: path-keyed registers kept old paths after files moved (paddock-dev split: conformance mention lines, checkout-profiles.txt, paddock.ci.json hostTests, twice)"
 since = 2026-11-28
 review_by = 2026-12-12
-approved = "coordinator"
-
-[[report_only]]
-id = "C184"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c184.rs, then flip the mode to Gate. A composite action (.gitea/actions/**/action.yml) that names an expression context the runner does not give an action (vars, secrets, needs; or any expression in a field that allows none, such as a description) is refused when gitea runner 6.1 or later loads it (actionslib 1.7 validates every action.yml against GitHub's action schema). Positive control in the check: the incident's text, `default: ${{ vars.X }}` in an input, must be flagged, else check broken"
-owner = "ER-21 class: a composite action reads a workflow-only context (setup-rust's vars defaults, dev-tool.yml run 9416 on main, 2026-11-28; build-folder's description held ${{ env.* }}, found by this check before a runner refused it)"
-since = 2026-11-28
-review_by = 2026-12-12
-approved = "user"
-
-[[report_only]]
-id = "C186"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c186.rs, then flip the mode to Gate. Code, workflows, actions, checks and tests (not docs/, prose or history) that name a development machine (a host such as d-gtr9, a disk such as vault-dev or /d7, an address on its network, its user's home) are flagged; the project's own server (dev.decryptology.net) is the repository's identity and is allowed per site in conformance/c186-allow.json, which only shrinks (ER-46). Positive control in the check: a host in a workflow and a disk and an address in code must be flagged, else check broken"
-owner = "ER-62 class: tools, CI and checks tied to one development PC (the S3 store's default endpoint was the user's RustFS address, 172.16.1.220:15000, found by the 2026-11-29 audit, branch fix/er62-machine-independence)"
-since = 2026-11-29
-review_by = 2026-12-13
 approved = "coordinator"
 
 [[report_only]]
