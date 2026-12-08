@@ -62,6 +62,7 @@ pub mod ci_fleet;
 pub mod ci_host;
 pub mod ci_isolation;
 pub mod ci_job_model;
+pub mod ci_nextest_exit;
 pub mod ci_run;
 pub mod ci_runs;
 pub mod ci_rust_pin;

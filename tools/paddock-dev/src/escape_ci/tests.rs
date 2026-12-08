@@ -400,3 +400,72 @@ fn the_previous_green_nightly_is_the_newest_green_run_of_the_workflow_but_not_th
     assert_eq!(super::cmd::pick_green(&body, 9).as_deref(), Some("green"));
     assert_eq!(super::cmd::pick_green(&serde_json::json!({"workflow_runs": []}), 9), None);
 }
+
+// Rule NEW-broken-check-not-green (user decision 288): the monitor's exit comes from `Mode::exit`, so a finding is green with a warning, a
+// broken or crashed monitor is red (7), and one that could read nothing is not measured (6).
+mod exit_codes {
+    use super::super::cmd::{report_of, seen_of};
+    use crate::escape::testutil::{c, fail_ui};
+    use crate::escape::{Escape, Judged, Outcome};
+    use crate::locks_guard::Mode;
+    use paddock_cli::Exit;
+
+    fn judged(outcomes: Vec<Outcome>, unreadable: &[usize]) -> Judged {
+        Judged {
+            outcomes,
+            unreadable: unreadable.iter().map(|n| (c(*n), "no record was saved".to_string())).collect(),
+            runs_used: 0,
+        }
+    }
+
+    fn escape() -> Outcome {
+        Outcome::Escape(Escape {
+            commit: c(2),
+            failure: fail_ui(),
+            reason: "npm ui: a dependency changed".into(),
+            bisected: false,
+        })
+    }
+
+    #[test]
+    fn an_escape_is_a_finding_the_report_only_monitor_does_not_fail_on() {
+        let j = judged(vec![escape()], &[]);
+        assert_eq!(Mode::ReportOnly.exit(seen_of(&j, 3)), Exit::Ok);
+        assert_eq!(Mode::Gate.exit(seen_of(&j, 3)), Exit::Findings);
+    }
+
+    #[test]
+    fn a_monitor_that_could_read_no_record_is_not_measured_never_green() {
+        let j = judged(vec![Outcome::NotMeasured(fail_ui(), "no readable record".into())], &[1, 2]);
+        assert_eq!(Mode::ReportOnly.exit(seen_of(&j, 2)), Exit::NotMeasured, "{j:?}");
+    }
+
+    #[test]
+    fn one_unreadable_record_among_readable_ones_stays_a_warning_report_only() {
+        let j = judged(vec![], &[2]);
+        assert_eq!(Mode::ReportOnly.exit(seen_of(&j, 2)), Exit::Ok);
+        assert_eq!(Mode::Gate.exit(seen_of(&j, 2)), Exit::NotMeasured);
+    }
+
+    #[test]
+    fn a_clean_run_is_ok_in_both_modes() {
+        let j = judged(vec![Outcome::Covered(fail_ui())], &[]);
+        assert_eq!(Mode::ReportOnly.exit(seen_of(&j, 1)), Exit::Ok);
+        assert_eq!(Mode::Gate.exit(seen_of(&j, 1)), Exit::Ok);
+    }
+
+    #[test]
+    fn a_crashed_monitor_is_check_broken() {
+        // The command's own error (the nightly's run could not be read, a bad revision) is a crash, not a finding.
+        let r = report_of(Err("the nightly runs could not be read".to_string()));
+        assert_eq!(r.unwrap_err().exit, Exit::CheckBroken);
+    }
+
+    #[test]
+    fn the_report_of_a_finding_is_a_warning_with_exit_0() {
+        let seen = seen_of(&judged(vec![escape()], &[]), 3);
+        let r = report_of(Ok((serde_json::json!({}), "::error::escape: commit abc".to_string(), seen))).unwrap();
+        assert_eq!(r.exit, Exit::Ok);
+        assert!(r.text.starts_with("::warning::escape:"), "{}", r.text);
+    }
+}

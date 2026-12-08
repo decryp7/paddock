@@ -1,7 +1,7 @@
 //! `ci landing-held`: the command that joins the CI verdict with the local slow rows ([`super::train_split`]). It lives with the push gate
 //! (gates layer) because it needs both: the verdict reader of `ci_runs` and the slow record this gate writes.
 
-use super::train_split::{Ci, Landing, SlowState, landing, read};
+use super::train_split::{Ci, Landing, SlowState, landing_with, read};
 use crate::ci_runs::{SERVER, find_root, landing_verdict, verdict};
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
@@ -16,7 +16,8 @@ pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &st
         verdict::Verdict::NotMeasured(why) => Ci::NotMeasured(why),
     };
     let slow: SlowState = read(&crate::git::state_dir(root), sha);
-    landing(&ci, &slow)
+    // Rule 54 (user decision 271): when the train reaches an app with a release workflow, `./dev ci rule54` must have recorded it green or accepted.
+    landing_with(&ci, &slow, &crate::ci_runs::rule54::landing_state(root, sha))
 }
 
 /// Arguments of `ci landing-held`.
@@ -50,7 +51,10 @@ pub fn landing_held(a: &LandingHeldArgs) -> Result<Report, CliError> {
     let (exit, text) = match landing {
         Landing::Landable => (
             Exit::Ok,
-            format!("{} may land: the complete green CI run and the green slow rows hold on it", a.sha),
+            format!(
+                "{} may land: the complete green CI run, the green slow rows and (when it applies) rule 54 hold on it",
+                a.sha
+            ),
         ),
         Landing::Refused(why) => (Exit::Findings, format!("{} may not land: {why}", a.sha)),
         Landing::NotHeld(why) => (Exit::NotMeasured, format!("{} is not held for landing: {why}", a.sha)),

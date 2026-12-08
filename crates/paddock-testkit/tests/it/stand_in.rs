@@ -1490,3 +1490,33 @@ fn a_literal_with_braces_reaches_the_output_unchanged_through_a_template_method(
         .unwrap();
     assert_eq!(out(&run(p.program(), &[])), format!("{text}\n"));
 }
+
+/// On macOS every installed stand-in is a file of its own, never a hard link of the kit's binary. syspolicyd scans a provenance-tagged
+/// program when it starts; when the path it scans is gone (another test removed its scratch, and with it its link of the same inode)
+/// it ends a process that shares the inode with SIGKILL ("Unable (errno: 2) to read file", "Terminating process due to Malware
+/// rejection"). Stress on the Mac mini, 16 to 24 workers: hard links whose folders are removed, 14 kills in 26,000 starts; copies,
+/// 0 in 26,000 (docs/lessons.md, "A removed hard link of a program gets its siblings killed on macOS").
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_an_installed_stand_in_shares_its_file_with_no_other() {
+    use std::os::unix::fs::MetadataExt;
+    let s = Scratch::new();
+    let a = StandIn::new(&s.work().join("a"), "curl");
+    let b = StandIn::new(&s.work().join("b"), "curl");
+    std::fs::create_dir_all(s.work().join("a")).unwrap();
+    std::fs::create_dir_all(s.work().join("b")).unwrap();
+    let (a, b) = (a.install().unwrap(), b.install().unwrap());
+    let (ma, mb) = (
+        std::fs::metadata(a.program()).unwrap(),
+        std::fs::metadata(b.program()).unwrap(),
+    );
+    assert_eq!(
+        ma.nlink(),
+        1,
+        "{} is a hard link of another file",
+        a.program().display()
+    );
+    assert_ne!(ma.ino(), mb.ino(), "two installs share one file");
+    // Each copy still runs.
+    assert_eq!(run(b.program(), &[]).status.code(), Some(0));
+}
