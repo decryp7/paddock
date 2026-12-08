@@ -834,9 +834,16 @@ mod tests {
             *seen.borrow_mut() = git_in(root, &["show", "-s", "--format=%B", head]);
             Ok(())
         };
-        let Outcome::Ready { .. } =
-            prepare_with(&g, "feat/r", None, std::slice::from_ref(&revert), &[], &|_, _| Ok(Vec::new()), &record).unwrap()
-        else {
+        let Outcome::Ready { .. } = prepare_with(
+            &g,
+            "feat/r",
+            None,
+            std::slice::from_ref(&revert),
+            &[],
+            &|_, _| Ok(Vec::new()),
+            &record,
+        )
+        .unwrap() else {
             panic!()
         };
         let message = seen.borrow().clone();
@@ -877,7 +884,16 @@ mod tests {
         let member = deleting_member(&w, "fix: take the lines out");
         let g = open(&w);
         let none = |_: &Path, _: &str| Ok(Vec::new());
-        let refused = prepare_with(&g, member, Some("origin/main"), &[], &[], &none, &crate::merge_check::check_synthetic).unwrap();
+        let refused = prepare_with(
+            &g,
+            member,
+            Some("origin/main"),
+            &[],
+            &[],
+            &none,
+            &crate::merge_check::check_synthetic,
+        )
+        .unwrap();
         let Outcome::Findings(text) = refused else { panic!("{refused:?}") };
         assert!(text.contains("[backwards] f.txt"), "{text}");
         assert!(git_in(&w.origin, &["branch", "--list", "trial/*"]).is_empty());
@@ -944,6 +960,8 @@ mod tests {
         assert_eq!(
             crate::merge_check::answer_lines(&w.work, &merge).unwrap(),
             ["Reverted: f.txt: the member rewrites the file"]
+        );
+    }
 
     /// User decision 306: a member that reaches an inactive app runs ONE trial with the app switched on. The trial's tree differs from the
     /// plain merge only in `docs/ci-active-apps.toml`; the merge keeps its two parents, so the trial reader finds it as any trial, and
@@ -968,7 +986,9 @@ mod tests {
             Default::default(),
             "a plain trial leaves the set as the tree has it"
         );
-        let Outcome::Ready { head, target_sha, .. } = prepare_with(&g, "feat/a", Some("origin/main"), &[], &apps, &|_, _| Ok(Vec::new()), &ok).unwrap() else {
+        let Outcome::Ready { head, target_sha, .. } =
+            prepare_with(&g, "feat/a", Some("origin/main"), &[], &apps, &|_, _| Ok(Vec::new()), &ok).unwrap()
+        else {
             panic!()
         };
         let body = git_in(&w.origin, &["show", &format!("{head}:docs/ci-active-apps.toml")]);
@@ -1033,7 +1053,9 @@ mod tests {
         commit(&w, "feat/a", "a.txt", "a", "main");
         let g = open(&w);
         let apps = vec!["dyno".to_string(), "pitcrew".to_string()];
-        let Outcome::Ready { head, .. } = prepare_with(&g, "feat/a", Some("origin/main"), &[], &apps, &|_, _| Ok(Vec::new()), &real_check).unwrap() else {
+        let Outcome::Ready { head, .. } =
+            prepare_with(&g, "feat/a", Some("origin/main"), &[], &apps, &|_, _| Ok(Vec::new()), &real_check).unwrap()
+        else {
             panic!("the real merge check refused the activated trial")
         };
         // Variants of the same commit: the tree and parents of `head`, another message.
