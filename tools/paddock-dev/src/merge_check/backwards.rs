@@ -60,6 +60,30 @@ fn history_blobs(git: &Git, first: &str, paths: &[&str]) -> Result<HashSet<(Stri
     Ok(seen)
 }
 
+/// Whether the change of `docs/ci-active-apps.toml` from `first` to `result` is exactly the activation a trial merge declares (user
+/// decision 306): the message carries `Paddock-Trial-Activate`, the result's active set is the first parent's plus apps that trailer
+/// names, and nothing else of the file's data changed (`decided`, `by`, `next`; `reason` only as `rule 54 throwaway: <old>`, which
+/// [`crate::ci_runs::rule54::active_tree`] writes). Anything else, or a file that cannot be read, is not an activation.
+fn activation_only(git: &Git, first: &str, result: &str, message: &str) -> bool {
+    let named = trailers::trial_activated(message);
+    if named.is_empty() {
+        return false;
+    }
+    let read = |rev: &str| {
+        git.text_at(rev, crate::active_apps::FILE)
+            .ok()
+            .flatten()
+            .and_then(|t| crate::active_apps::ActiveApps::parse(&t).ok())
+    };
+    let (Some(old), Some(new)) = (read(first), read(result)) else {
+        return false;
+    };
+    old.active.is_subset(&new.active)
+        && new.active.difference(&old.active).all(|a| named.contains(a))
+        && (&old.decided, &old.by, &old.next) == (&new.decided, &new.by, &new.next)
+        && (new.reason == old.reason || new.reason == format!("rule 54 throwaway: {}", old.reason))
+}
+
 /// Files where the result goes backwards against the first parent; `second` is the merged branch tip, `base` their merge base.
 /// `to_result` is the diff from the first parent to the result.
 pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Result<Vec<Finding>, String> {
@@ -75,6 +99,9 @@ pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Resu
             || trailers::path_reason(message, "Reverted", &file).is_some()
             || trailers::path_reason(message, "Hunks-dropped", &file).is_some()
         {
+            continue;
+        }
+        if file == crate::active_apps::FILE && activation_only(git, first, result, message) {
             continue;
         }
         if !touched.contains(&file) {

@@ -17,6 +17,7 @@ pub mod cmd;
 pub mod config;
 #[cfg(test)]
 mod declared_tests;
+pub mod held;
 pub mod key;
 pub mod plan;
 pub mod probe;

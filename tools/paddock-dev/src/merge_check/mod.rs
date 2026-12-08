@@ -355,7 +355,7 @@ pub struct Request {
     pub old_base_anyway: Option<String>,
     /// `--no-trial <reason>`: with `gates`, do not read the member's own CI trial run, and print the reason ([`member_trial`]).
     pub no_trial: Option<String>,
-    /// `--no-rule54 <reason>`: with `gates`, do not require the member's rule 54 record, and print the reason ([`member_rule54`], decision 281).
+    /// `--no-rule54 <reason>`: with `gates`, do not require the member's rule 54 trial (the apps it reaches switched on), and print the reason ([`member_rule54`], decisions 281 and 306).
     pub no_rule54: Option<String>,
     /// `--gates-base <ref>`: the base the member gate measures from, instead of the merge's first parent. A member's gate plans only
     /// that member's delta; the final gate of a train with `--gates-base origin/main` plans the whole train's rows, so the rows the push
@@ -765,6 +765,7 @@ fn check(req: &Request) -> Result<Checked, CliError> {
                             &root,
                             &member_branch(&root, &merge, member),
                             member,
+                            synced_ref(&root, &merge, member).as_deref(),
                             &["origin/main".to_string(), train.clone()],
                             req.no_rule54.as_deref(),
                             &member_rule54::Real,
@@ -852,7 +853,7 @@ fn trial_step(root: &std::path::Path, merge: &Merge, no_trial: Option<&str>, rea
             "neither the merge message, a sync ref nor the member's own subject names its sync ref, so there is no trial ref to read",
         );
     };
-    member_trial::interpret(reader.read(root, &synced, member), &synced)
+    member_trial::interpret(reader.read(root, &synced, member, &[]), &synced)
 }
 
 /// `./dev merge check`. Detector findings are an error (exit 5), so the text goes to standard error like every other failure.
