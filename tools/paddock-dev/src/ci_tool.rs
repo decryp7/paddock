@@ -354,6 +354,28 @@ impl ToolCall {
 /// hundreds of megabytes; the whole file stays on disk for a person.
 pub const FILE_TAIL_BYTES: u64 = 256 * 1024;
 
+/// How many of its last non-blank standard-error lines [`probe_failure`] shows.
+pub const PROBE_TAIL_LINES: usize = 4;
+
+/// The one line for a probe that gave no answer (ER-27): `<what> failed (<how it ended>)`, then `: ` and its last
+/// [`PROBE_TAIL_LINES`] non-blank standard-error lines joined by spaces when it wrote any; `<what> could not start: <why>` when it did
+/// not run. `None` when it succeeded. `conformance/ci/boot-volume.sh`'s `probe` prints the same words for an exit or a signal.
+pub fn probe_failure(what: &str, ran: &Result<Ran, String>) -> Option<String> {
+    match ran {
+        Ok(r) if r.success => None,
+        Ok(r) => {
+            let lines: Vec<&str> = r.stderr.lines().filter(|l| !l.trim().is_empty()).collect();
+            let tail = lines[lines.len().saturating_sub(PROBE_TAIL_LINES)..].join(" ");
+            Some(if tail.is_empty() {
+                format!("{what} failed ({})", r.how)
+            } else {
+                format!("{what} failed ({}): {tail}", r.how)
+            })
+        }
+        Err(e) => Some(format!("{what} could not start: {e}")),
+    }
+}
+
 /// The last `max` bytes of the file at `path` (all of it when it is shorter; lossy UTF-8; empty when it cannot be read). The
 /// first line of a cut text is dropped, as it may start mid-line.
 pub fn read_tail(path: &Path, max: u64) -> String {
@@ -422,6 +444,32 @@ pub fn quote(arg: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_probe_is_one_line_with_how_it_ended_and_its_last_words() {
+        use super::{Ran, probe_failure};
+        let ran = |success: bool, how: &str, stderr: &str| -> Result<Ran, String> {
+            Ok(Ran {
+                success,
+                how: how.into(),
+                stdout: "ignored".into(),
+                stderr: stderr.into(),
+            })
+        };
+        assert_eq!(probe_failure("df -P /x", &ran(true, "exit 0", "a warning")), None);
+        assert_eq!(
+            probe_failure("df -P /x", &ran(false, "exit 1", "")).as_deref(),
+            Some("df -P /x failed (exit 1)")
+        );
+        assert_eq!(
+            probe_failure("df -P /x", &ran(false, "signal 9", "1\n\n2\n3\n  \n4\n5\n")).as_deref(),
+            Some("df -P /x failed (signal 9): 2 3 4 5")
+        );
+        assert_eq!(
+            probe_failure("df -P /x", &Err("df is not installed".into())).as_deref(),
+            Some("df -P /x could not start: df is not installed")
+        );
+    }
+
     #[test]
     fn only_the_end_of_a_big_output_file_is_read_back() {
         let d = tempfile::tempdir().unwrap();

@@ -372,13 +372,16 @@ jobs:
       # (DuckDB's jemalloc is the allocator there; the test skips itself in debug builds).
       # Non-blocking until Debrief 1.2 WP D-0 (user decision 2026-10-27): since the permanent entity catalogue the peak is
       # about 338 MB against 315 and `compare` runs out of DuckDB memory at 64 MB (bisected to the catalogue, already in 1.1.1).
-      # The test still runs and its failure shows as a warning; D-0 fixes the catalogue's memory and removes continue-on-error.
+      # The test still runs and its failure shows as a warning (exit 0), but a build that broke or no test run ends the step red (7)
+      # or not measured (6): `./dev ci nextest-exit` turns nextest's exit code into that, so the step has no `continue-on-error` (rule
+      # 113, user decision 288). D-0 fixes the catalogue's memory and makes it a gate.
       # Debrief 1.2.0 does not ship while this step fails.
       - name: Memory budget
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.rust_test_filter == '' }}
-        continue-on-error: true
         run: |
-          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci not-measured -- cargo nextest run --profile bench --release -p debrief-store-duck --test analysis_memory --no-capture
+          code=0
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci not-measured -- cargo nextest run --profile bench --release -p debrief-store-duck --test analysis_memory --no-capture || code=$?
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-exit --code "$code" --name "Memory budget"
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()

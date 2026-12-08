@@ -1785,6 +1785,9 @@ fn the_selfcheck_says_not_measured_when_the_store_does_not_answer() {
     let down = super::cmd::selfcheck(Some(&s)).unwrap();
     assert_eq!(down.exit, Exit::NotMeasured);
     assert!(down.text.contains("not measured") && !down.text.contains("s3cr3t"), "{}", down.text);
+    let typed = super::held::or_not_held("selfcheck", &|_| None, Ok(down)).unwrap();
+    assert_eq!(typed.exit, Exit::Ok, "a store that does not answer is `not held`, never a red step");
+    assert!(!typed.text.contains("s3cr3t"), "{}", typed.text);
 }
 
 /// The workflow carries the store check on every leg of the crate job, right before the record step, with the record step's secrets and no
@@ -1805,10 +1808,9 @@ fn the_crate_job_checks_the_store_on_every_os_before_it_records() {
     let (check, record) = (at("Test cache store check"), at("Record test results (test cache)"));
     assert_eq!(check + 1, record, "the check is the step right before the record step");
     let c = &steps[check];
-    assert_eq!(
-        c["continue-on-error"].as_bool(),
-        Some(true),
-        "a store that does not answer never fails the job"
+    assert!(
+        c["continue-on-error"].is_badvalue(),
+        "no `continue-on-error` (user decision 287): the tool ends exit 0 with the typed `held=false` outcome"
     );
     assert!(c["run"].as_str().unwrap_or("").contains("ci test-cache selfcheck --shared"));
     let cond = c["if"].as_str().unwrap_or("");
@@ -2324,4 +2326,45 @@ fn the_s3_write_backs_off_and_retries_a_503_and_loses_only_the_record_that_never
     assert_eq!(*waits.borrow(), WRITE_RETRY_WAITS, "a growing wait before each retry");
     assert!(got[0].is_ok() && got[1].is_ok(), "{got:?}");
     assert!(matches!(&got[2], Err(e) if e.0.contains("503")), "{got:?}");
+}
+
+/// User decision 287: none of the five test-cache steps of ci.yml has `continue-on-error`; each has an id, and a step named
+/// `Test cache not held (...)` in the same job reads that id's `held` output, so the run shows a cache that was not held.
+#[test]
+fn the_test_cache_steps_have_no_continue_on_error_and_each_has_its_not_held_step() {
+    let text = include_str!("../../../../.gitea/workflows/ci.yml");
+    let docs = yaml_rust2::YamlLoader::load_from_str(text).unwrap();
+    // (job, step, id)
+    let sites = [
+        ("plan", "Test cache plan", "cache_plan"),
+        ("paddock-dev", "Record test results (test cache)", "cache_record"),
+        ("crate", "Test cache store check", "cache_check"),
+        ("crate", "Record test results (test cache)", "cache_record"),
+    ];
+    let lookup_job = docs[0]["jobs"].as_hash().unwrap().iter().find(|(_, j)| {
+        j["steps"].as_vec().is_some_and(|s| {
+            s.iter()
+                .any(|st| st["name"].as_str() == Some("Test cache lookup (the plan job's own)"))
+        })
+    });
+    let lookup_job = lookup_job.expect("the lookup step").0.as_str().unwrap().to_string();
+    let mut all: Vec<(String, &str, &str)> = sites.iter().map(|(j, s, i)| (j.to_string(), *s, *i)).collect();
+    all.push((lookup_job, "Test cache lookup (the plan job's own)", "cache_lookup"));
+    for (job, name, id) in all {
+        let steps = docs[0]["jobs"][job.as_str()]["steps"]
+            .as_vec()
+            .unwrap_or_else(|| panic!("job {job}"));
+        let step = steps
+            .iter()
+            .find(|s| s["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("{job}: no step {name}"));
+        assert!(step["continue-on-error"].is_badvalue(), "{job}/{name}: no continue-on-error");
+        assert_eq!(step["id"].as_str(), Some(id), "{job}/{name}: its id");
+        let held = format!("steps.{id}.outputs.held == 'false'");
+        let shown = steps.iter().any(|s| {
+            s["name"].as_str().is_some_and(|n| n.starts_with(super::held::SENTINEL_STEP))
+                && s["if"].as_str().is_some_and(|c| c.contains(&held) && c.contains("!cancelled()"))
+        });
+        assert!(shown, "{job}/{name}: a `{}` step reads {held}", super::held::SENTINEL_STEP);
+    }
 }
