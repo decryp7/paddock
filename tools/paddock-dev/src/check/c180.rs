@@ -21,8 +21,8 @@
 //! Each finding names the safe form: match a here-string (`grep -q pat <<<"$out"`) or capture the output first (`out=$(producer)`) and
 //! match that; the first line of a capture is `${out%%$'\n'*}`.
 //!
-//! Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree, recorded here and in docs/gates.toml
-//! (`[[report_only]]` C180). No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
+//! Blocking (errors, mode gate) since its first green run on the real tree, ci.yml run 9910 (05d4d10aa, 2026-12-08; ER-41; user decision 334).
+//! No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::record::Precondition;
@@ -330,7 +330,7 @@ impl Check for C180 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -394,7 +394,7 @@ impl Check for C180 {
                 let (sites, bad) = scan(&src, false);
                 parse_errors += usize::from(bad);
                 for s in sites {
-                    findings.push(Finding::warn("C180", RULE, f, s.line, message(&s, false), FIX));
+                    findings.push(Finding::error("C180", RULE, f, s.line, message(&s, false), FIX));
                 }
             } else if is_yaml_file(f) {
                 let Some(src) = ctx.read(f) else { continue };
@@ -418,7 +418,7 @@ impl Check for C180 {
                     let (sites, bad) = scan(&run.script, run.pipefail);
                     parse_errors += usize::from(bad);
                     for s in sites {
-                        findings.push(Finding::warn("C180", RULE, f, run.line + s.line - 1, message(&s, true), FIX));
+                        findings.push(Finding::error("C180", RULE, f, run.line + s.line - 1, message(&s, true), FIX));
                     }
                 }
             }
