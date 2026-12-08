@@ -1,6 +1,10 @@
 //! The `./dev gates` subcommands: argument handling and output only.
 
-use super::{ci, edge, evaluate, register::Date};
+use super::{
+    checks::{Check, Kind},
+    ci, edge, evaluate,
+    register::{self, Date, Register},
+};
 use crate::repo_root::repo_root;
 use paddock_cli::{CliError, Report};
 use serde_json::{Value, json};
@@ -145,12 +149,15 @@ pub fn list(root: Option<&Path>, base: &str, dev_commands: std::collections::BTr
         stage: paddock_approvals::Stage::Landing,
     };
     let out = evaluate::evaluate(&input);
+    let (reg, _) = register::parse(input.register_text.as_deref().unwrap_or(""));
     let rows: Vec<Value> = out
         .rows
         .iter()
         .map(|r| {
+            let review = review_fields(&reg, &r.check);
             json!({
                 "kind": r.check.kind.name(), "id": r.check.id, "file": r.check.file, "line": r.check.line, "state": r.state,
+                "review_by": review["review_by"], "since": review["since"], "reason": review["reason"],
                 "gated": r.gating.gated.iter().map(|l| l.name()).collect::<Vec<_>>(),
                 "conditional": r.gating.conditional.iter().map(|l| l.name()).collect::<Vec<_>>(),
                 "report_only": r.gating.report_only.iter().map(|l| l.name()).collect::<Vec<_>>(),
@@ -160,6 +167,30 @@ pub fn list(root: Option<&Path>, base: &str, dev_commands: std::collections::BTr
         .collect();
     let text = evaluate::summary(&out.rows);
     Ok(Report::new(json!({"checks": rows}), text))
+}
+
+/// The `review_by`, `since` and `reason` of the register entry that covers `check` (`null` each when no entry does): a `not_gated`,
+/// `conditional`, `report_only` or `level` entry by id, an `ignored` entry for a test by its file and name (ER-50: a review of the
+/// register reads them here, not from a second parse of docs/gates.toml).
+fn review_fields(reg: &Register, check: &Check) -> Value {
+    let stamp = if matches!(check.kind, Kind::IgnoredTest | Kind::EnvGatedTest) {
+        let (file, name) = check.id.split_once("::").unwrap_or((&check.id, ""));
+        reg.ignored
+            .iter()
+            .find(|e| e.path == file && e.tests.iter().any(|t| t == name || t == "*"))
+            .map(|e| &e.stamp)
+    } else {
+        [&reg.not_gated, &reg.conditional, &reg.report_only, &reg.level]
+            .into_iter()
+            .flat_map(|list| list.iter())
+            .find(|e| e.id == check.id)
+            .map(|e| &e.stamp)
+    };
+    json!({
+        "review_by": stamp.map(|s| s.review_by.to_string()),
+        "since": stamp.map(|s| s.since.to_string()),
+        "reason": stamp.map(|s| s.reason.clone()),
+    })
 }
 
 /// `dev gates inputs`: the globs whose files change C100's answer, for the planner (ADR 0060 §4).
@@ -253,6 +284,95 @@ pub fn due_report(register_text: &str, history: &[super::register::Version], day
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::gates::checks::{Check, Kind, Needs, Scope};
+    use crate::gates::register;
+
+    const REG: &str = r#"
+version = 1
+
+[[not_gated]]
+id = "C13"
+reason = "missing lint tables"
+owner = "ADR 0060 WP-4"
+since = 2026-11-08
+review_by = 2026-12-06
+approved = "coordinator"
+
+[[level]]
+id = "tools/x.sh"
+level = "nightly"
+reason = "reads the nightly file"
+owner = "ADR 0060 WP-7"
+since = 2026-11-09
+review_by = 2026-12-13
+approved = "coordinator"
+
+[[ignored]]
+path = "crates/a/tests/it/b.rs"
+tests = ["slow_one"]
+gate = "not-gated"
+reason = "needs a second account"
+owner = "Dyno 1.1.1"
+since = 2026-11-12
+review_by = 2026-12-20
+approved = "coordinator"
+"#;
+
+    fn check(kind: Kind, id: &str, file: Option<&str>) -> Check {
+        Check {
+            kind,
+            id: id.into(),
+            file: file.map(str::to_string),
+            line: 1,
+            scope: Scope::Both,
+            report_only: false,
+            needs: Needs::All,
+            detail: None,
+        }
+    }
+
+    /// `./dev gates list --json` names `review_by`, `since` and `reason` of the register entry that covers a check, so a review of the
+    /// register needs no second read of docs/gates.toml (ER-50).
+    #[test]
+    fn a_listed_check_carries_the_review_fields_of_its_register_entry() {
+        let (reg, errs) = register::parse(REG);
+        assert!(errs.is_empty(), "{errs:?}");
+        let got = review_fields(&reg, &check(Kind::Conformance, "C13", None));
+        assert_eq!(
+            got,
+            json!({"review_by": "2026-12-06", "since": "2026-11-08", "reason": "missing lint tables"})
+        );
+        let got = review_fields(&reg, &check(Kind::Script, "tools/x.sh", Some("tools/x.sh")));
+        assert_eq!(got["review_by"], "2026-12-13");
+        // An ignored test is covered by the entry of its file that names it.
+        let got = review_fields(
+            &reg,
+            &check(
+                Kind::IgnoredTest,
+                "crates/a/tests/it/b.rs::slow_one",
+                Some("crates/a/tests/it/b.rs"),
+            ),
+        );
+        assert_eq!(got["review_by"], "2026-12-20", "{got}");
+    }
+
+    /// A check with no entry says so with nulls, never with a missing key or an invented date (ER-33).
+    #[test]
+    fn a_check_with_no_register_entry_has_null_review_fields() {
+        let (reg, _) = register::parse(REG);
+        let got = review_fields(&reg, &check(Kind::Conformance, "C99", None));
+        assert_eq!(got, json!({"review_by": null, "since": null, "reason": null}));
+        let got = review_fields(
+            &reg,
+            &check(Kind::IgnoredTest, "crates/a/tests/it/b.rs::other", Some("crates/a/tests/it/b.rs")),
+        );
+        assert_eq!(got["review_by"], Value::Null, "an ignored test its entry does not name");
+    }
+}
+
+#[cfg(test)]
+mod due_tests {
     use super::*;
     use paddock_cli::Exit;
 
