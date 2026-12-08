@@ -747,7 +747,11 @@ mod doc_examples {
 /// test is found by the push's xwin Clippy, not by CI's Windows leg (run 9846).
 #[test]
 fn the_four_apps_with_windows_code_opt_into_the_windows_clippy() {
-    let opted: BTreeSet<String> = configs().into_iter().filter(|(_, c)| c["windowsClippy"] == true).map(|(n, _)| n).collect();
+    let opted: BTreeSet<String> = configs()
+        .into_iter()
+        .filter(|(_, c)| c["windowsClippy"] == true)
+        .map(|(n, _)| n)
+        .collect();
     for app in ["debrief", "dyno", "pitcrew", "pitwall"] {
         assert!(opted.contains(app), "apps/{app}/paddock.ci.json has no windowsClippy: {opted:?}");
     }
