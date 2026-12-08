@@ -133,6 +133,7 @@ pub const ROWS: &[RowKind] = &[
     // Decision 270 (2026-12-05): an inactive app's tests that read outside files as text run here (CI runs nothing of that app).
     RowKind {
         inactive: Inactive::Runs,
+        slow: true,
         ..per_workspace("text-audits")
     },
     RowKind {
@@ -254,7 +255,7 @@ mod tests {
 
     #[test]
     fn the_slow_and_scratch_views_are_what_they_were() {
-        for id in ["tests", "tests crates", "tests apps/dyno"] {
+        for id in ["tests", "tests crates", "tests apps/dyno", "text-audits apps/pitwall"] {
             assert!(is_slow(id) && scratch_leaves(id), "{id}");
         }
         assert!(!is_slow("overlap-tests crates") && !is_slow("member-audits"));

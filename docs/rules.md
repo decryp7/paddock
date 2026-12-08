@@ -31,6 +31,8 @@ unique (C31).
    2026-11-24 carries an expiry date (`review_by` of its `[[report_only]]` entry in docs/gates.toml) at most 14 days
    later, and by then it is flipped to blocking, switched over (the old side deleted) or removed. C100 warns a week
    before; after the date it blocks release tags and the entry's own changes, and warns on any other push (user, 2026-11-24).
+   The user may extend an entry once, to 28 days after its `since` at most, in a commit whose `Gates-date:` trailer for that move is approved
+   by the user; no trailer, another approver, a date past 28 days and a second extension are C100 errors (user decision 335, 2026-12-08).
    Every report-only check, register and hook carries a review date; if it caught nothing real by then it is deleted, not extended, and extending needs the user (ER-41, 2026-11-24).
    A report-only gate reports in the job summary, a `::warning::` per finding and the terminal, with a test
    that a planted finding appears there (ER-41, user, 2026-11-24).
@@ -259,7 +261,10 @@ unique (C31).
     agents has its own allowance of 30 min per push and is reported apart (ADR 0102 and its 2026-11-15 amendment). Lint and type-check of the touched
     TS files stay by hand until WP-3. Then dispatch with `./dev`
     and, at the same time, run the slower local checks in parallel: the affected host tests (`tests <ws>`, macOS; the Linux tests are
-    CI's Linux jobs, user 2026-11-26) and timing-sensitive tests under load. In the train this is the ER-53 split: `./dev check
+    CI's Linux jobs, user 2026-11-26) and timing-sensitive tests under load. A developer's push no longer waits for the host tests
+    (user decision 323, 2026-12-08): it runs the fast rows, then starts them detached on the exact pushed commit and prints the run's
+    handle and log; the member gate reuses a green record of the member's head, refuses a red one, and runs the rows itself when
+    the record is missing or unfinished (AGENTS.md, "A developer's push runs the fast rows"). In the train this is the ER-53 split: `./dev check
     --pre-push --member-gate --set fast` first, then `./dev ci dispatch` (prints `run <id>`), then `--set slow --cancel-ci-run <id>`
     beside it: a slow-row failure cancels that run at once through `./dev ci cancel <id>` (the run's own cancel URL, never the newest
     run; a cancelled run reads "cancelled: not measured"), and the landing (ER-49) needs both the complete green CI run and the green

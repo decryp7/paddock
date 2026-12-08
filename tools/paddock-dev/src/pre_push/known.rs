@@ -87,6 +87,7 @@ pub fn applicable(args: &PrePushArgs, pushed: &[String]) -> bool {
         && args.files.is_empty()
         && args.base.is_none()
         && args.only.is_empty()
+        && args.set == super::train_split::RowSet::All
         && !args.dry_run
         && !args.all_apps
         && !pushed.is_empty()
