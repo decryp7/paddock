@@ -1229,51 +1229,11 @@ review_by = 2026-12-11
 approved = "user"
 
 [[report_only]]
-id = "C180"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c180.rs, then flip the mode to Gate. A pipeline stage after the first that is grep -q, --quiet, --silent, grep -m N or head, in a bash `run:` step (shell absent or bash; read through paddock-ci-config's YAML reader) or in a .sh file after its `set -o pipefail`, exits early and gives the writer SIGPIPE, so pipefail fails the pipeline although the text matched (user decision 130a: the shell demo's macOS verify, run 9247's throttle graph probe, 3+ times). The shell is parsed with tree-sitter-bash, never matched as text. The fix is a here-string or a captured output. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c180.rs: a bash step, a composite step and a pipefail script go red; a here-string, a first-stage grep, a non-bash shell, a script without pipefail and a comment or here-document stay green"
-owner = "ER-21 class: producer | grep -q under pipefail (run 9247 check broken in ci.yml's heavy tool GTK probe; the shell demo's macOS verify; Debrief's and Pitwall's verify scripts)"
-since = 2026-11-27
-review_by = 2026-12-11
-approved = "user"
-
-[[report_only]]
-id = "C181"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c181.rs, then flip the mode to Gate. In test code (a tests folder, tests.rs, testutil*.rs, or a #[test] or #[cfg(test)] item) an assert, assert_eq, assert_ne or debug_assert* macro whose checked expression holds a direct lock-state read (a call named is_held, is_held_now, is_held_settled, is_locked or is_free with an argument, or is_err, is_ok, is_some, is_none, unwrap_err or expect_err on a chain that began with try_lock*) outside paddock_testkit::lock::await_free or await_held is one finding at the read: a just-released lock can read held for a moment, so one read after a release judges the wrong state (user, 2026-11-28, in chat). Read with syn (ER-42), lexical by design: a read bound to a name first, a probe under another name and a Mutex try_lock (in-process, no descriptor; written as a lock_is_held helper in Dyno) are not told apart or not seen. First count 2026-11-28 on fix/settled-lock-reads: 31 warnings (4 were Evidence::is_held, a precondition and no lock, now excluded by the argument rule) plus 17 reads behind the is_free helpers of tools/paddock-dev's slots and isolation tests, all converted to the helper the same day; real tree after conversion: 0 warnings. Widened 2026-12-03 (fix/released-lock-reads-settle): the statement right after `drop(x)` of a lock guard (x calls try_lock*/lock*, or is bound from plant_*, claim*, acquire* or try_lock*) that holds a call named poll, try_hit or evict outside await_* is one finding at the read (an acquirer poll and a cache single try_lock call judged right after the release); first count 5 on the real tree (ported.rs, priority.rs x2, deps_cache/tests.rs x2), all converted to await_free the same day, 0 after. No baseline file (ER-46). Positive control in the check and tests/it/check_c181.rs: direct reads go red, the helper form, a read bound to a name, production code and an argument-less is_held stay green"
-owner = "ER-21 class, seen twice: a just-released flock reads held while another thread spawns (Dyno InstanceLock 2026-10-31; throttle filelock test 2026-11-28); each fix repaired one test"
-since = 2026-11-28
-review_by = 2026-12-12
-approved = "coordinator"
-
-[[report_only]]
-id = "C182"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c182.rs, then flip the mode to Gate. A `uses:` of a remote action or reusable workflow (jobs.<id>.uses, jobs.<id>.steps[].uses, runs.steps[].uses of .gitea/workflows/*.yml, .gitea/actions/**.yml and .gitea/workflow-templates/*.yml, read through paddock-ci-config's YAML reader, ER-42) that is not pinned to a full 40-hex commit SHA is a warning, because a tag or branch moves under the job (ER-26). Local paths (`./...`), `docker://` images and Paddock's own immutable release tags (`decryp7/paddock/<path>@v<semver>`) are exempt. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c182.rs: a tag, a branch, an abbreviated SHA and a reusable workflow on a tag go red; a SHA with its version comment, local paths, an image, a comment and a run body stay green; a test fails when the check is deleted from the registry, the reservation or conformance.rust"
-owner = "ER-26 and ER-57: the user decided on 2026-11-28 (in chat) to pin every remote action to its commit SHA, with the version as a trailing comment; Renovate (helpers:pinGitHubActionDigests) bumps the pins"
-since = 2026-11-28
-review_by = 2026-12-12
-approved = "coordinator"
-
-[[report_only]]
 id = "C183"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c183.rs, then flip the mode to Gate. A file git's own rename detection (`git diff --name-status -M` from the merge base, through the shared git reader) sees renamed or deleted that a path register still names: the registers are declared once in the check (REGISTERS: CODEOWNERS, docs/repo-graph.toml, generators.toml, known-copies.toml, gates.toml, escape-register.toml, ipc-endpoints.toml, shared-crate-features.toml, paddock.waivers.toml, paddock.conformance.json, conformance/ci/*.txt, every paddock.ci.json, inputs.txt, conformance/shared-enums.json, disk/temp-prefixes.toml; the conformance engine's allow lists and baselines follow a rename on their own and are not read). It reports the register line with moved to <new path> or deleted. User decision 2026-11-28, in chat: during the paddock-dev split, conformance mention lines, conformance/ci/checkout-profiles.txt and paddock.ci.json hostTests kept old paths after moves, twice, and only a full conformance run caught it (one gate round each). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c183.rs: a fixture git repository with a moved file and a stale register line goes red; registers that follow the move, a re-created path and longer look-alike paths stay green; a tree with no register or no git is not measured. The pre-push row moved-paths runs it only when the push renames or deletes a file"
 owner = "ER-21 class: path-keyed registers kept old paths after files moved (paddock-dev split: conformance mention lines, checkout-profiles.txt, paddock.ci.json hostTests, twice)"
 since = 2026-11-28
 review_by = 2026-12-12
-approved = "coordinator"
-
-[[report_only]]
-id = "C184"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c184.rs, then flip the mode to Gate. A composite action (.gitea/actions/**/action.yml) that names an expression context the runner does not give an action (vars, secrets, needs; or any expression in a field that allows none, such as a description) is refused when gitea runner 6.1 or later loads it (actionslib 1.7 validates every action.yml against GitHub's action schema). Positive control in the check: the incident's text, `default: ${{ vars.X }}` in an input, must be flagged, else check broken"
-owner = "ER-21 class: a composite action reads a workflow-only context (setup-rust's vars defaults, dev-tool.yml run 9416 on main, 2026-11-28; build-folder's description held ${{ env.* }}, found by this check before a runner refused it)"
-since = 2026-11-28
-review_by = 2026-12-12
-approved = "user"
-
-[[report_only]]
-id = "C186"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c186.rs, then flip the mode to Gate. Code, workflows, actions, checks and tests (not docs/, prose or history) that name a development machine (a host such as d-gtr9, a disk such as vault-dev or /d7, an address on its network, its user's home) are flagged; the project's own server (dev.decryptology.net) is the repository's identity and is allowed per site in conformance/c186-allow.json, which only shrinks (ER-46). Positive control in the check: a host in a workflow and a disk and an address in code must be flagged, else check broken"
-owner = "ER-62 class: tools, CI and checks tied to one development PC (the S3 store's default endpoint was the user's RustFS address, 172.16.1.220:15000, found by the 2026-11-29 audit, branch fix/er62-machine-independence)"
-since = 2026-11-29
-review_by = 2026-12-13
 approved = "coordinator"
 
 [[report_only]]

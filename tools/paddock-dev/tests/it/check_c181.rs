@@ -33,7 +33,7 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 /// The shape of the throttle `filelock` test: one read of the slot after the handle was dropped.
 const DIRECT: &str = "#[test]\nfn freed() {\n    drop(held);\n    assert!(!paddock_throttle::slotfile::is_held(&lock).unwrap());\n}\n";
 
-/// A direct read in an assertion is a warning at the read, never an error (report-only, ER-41), and names the helper.
+/// A direct read in an assertion is an error at the read (blocking since run 9910, ER-41), and names the helper.
 #[test]
 fn c181_reports_a_direct_read_as_a_warning() {
     let tree = tree_of(&[("crates/x/tests/it/lock.rs", DIRECT), ("crates/x/src/lib.rs", "pub fn f() {}\n")]);
@@ -41,11 +41,11 @@ fn c181_reports_a_direct_read_as_a_warning() {
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
     assert_eq!(got, vec![("crates/x/tests/it/lock.rs", 4)], "{:?}", r.findings);
     assert!(r.findings[0].fix.contains("await_free"), "the helper is named: {:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 1));
+    assert_eq!((r.errors(), r.warnings()), (1, 0));
 }
 
 /// A read in the statement right after a lock guard is dropped: the acquirer's `poll` (a plant_holder guard) and the cache's single
-/// `try_lock` calls (`try_hit`, `evict`) are warnings at the read; the same through `await_free`, or after another statement, is clean.
+/// `try_lock` calls (`try_hit`, `evict`) are errors at the read; the same through `await_free`, or after another statement, is clean.
 #[test]
 fn c181_reports_a_read_right_after_a_lock_guard_is_dropped() {
     let red = "#[test]\nfn a() {\n    let holder = rig.plant_holder(\"x\");\n    drop(holder);\n    assert_eq!(acq.poll(), Poll::Held);\n}\n\
@@ -62,7 +62,7 @@ fn c181_reports_a_read_right_after_a_lock_guard_is_dropped() {
         "{:?}",
         r.findings
     );
-    assert_eq!((r.errors(), r.warnings()), (0, 3));
+    assert_eq!((r.errors(), r.warnings()), (3, 0));
 }
 
 /// The same expectation through the helper is clean.
@@ -101,7 +101,7 @@ fn c181_is_registered_and_a_tree_with_no_rust_file_is_not_measured() {
     );
 }
 
-/// This working tree: the check runs over every Rust file and never fails the run (report-only).
+/// This working tree: the check runs over every Rust file and has no finding (blocking, ER-41).
 #[test]
 fn live_c181_the_real_tree_runs_and_blocks_nothing() {
     let root = repo_root();
@@ -112,5 +112,5 @@ fn live_c181_the_real_tree_runs_and_blocks_nothing() {
             run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert_eq!(r.errors(), 0, "blocking, no error: {:?}", r.findings);
 }

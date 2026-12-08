@@ -2,7 +2,7 @@
  "findings": [
   {
    "check": "C186",
-   "severity": "warn",
+   "severity": "error",
    "rule": 62,
    "file": "x/bad.rs",
    "line": 1,
@@ -11,7 +11,7 @@
   },
   {
    "check": "C186",
-   "severity": "warn",
+   "severity": "error",
    "rule": 62,
    "file": "x/bad.rs",
    "line": 2,
@@ -30,7 +30,7 @@
    "outcome": "not-measured"
   }
  ],
- "errors": 1,
- "warnings": 2,
+ "errors": 3,
+ "warnings": 0,
  "waived": []
 }
