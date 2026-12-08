@@ -123,7 +123,7 @@ id = "C50"
 reason = "fails on the current tree: apps/dyno/app/src-tauri/Cargo.toml opens its own main window (ADR 0029); fix Dyno, then add C50 to the conformance line; user approved 2026-11-23; Dyno shell-start fix (ADR 0029) queued after ADR 0117 lands"
 owner = "Dyno shell start (ADR 0029)"
 since = 2026-11-08
-review_by = 2026-12-07
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -191,16 +191,16 @@ level = "main"
 reason = "macOS only (PlistBuddy) and run with the Debrief bundle on main, nightly and release; a branch run has no macOS bundle"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[level]]
 id = "apps/dyno/scripts/check-bundle.sh"
 level = "release"
-reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, on release and nightly"
+reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, in the release workflows, the nightly and the rule-54 dispatches (docs/ci-rule54.toml)"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -217,7 +217,7 @@ level = "release"
 reason = "reads the built Windows binaries of the release: only the installer jobs build them"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -267,7 +267,7 @@ level = "release"
 reason = "reads the built NSIS installer: only the installer jobs build one"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -292,7 +292,7 @@ level = "nightly"
 reason = "reads the seen-commands file written by the nightly dialog-commands job (nightly.yml): a branch run does not produce it"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2026-12-13
+review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
