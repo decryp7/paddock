@@ -13,6 +13,8 @@ Conventional Commits; one semver tag for the whole repo.
   app's chart tests from its views; `LAYOUT_CONTROLS` (no gap, 3 px bars, inflated tops) must turn the layout checks red.
   `drawnChartProblems`, `chartPixels`, `chartGround`, `repaintBars`, `greyAt`, `drawnContrast`, `seenBy`, `drawnDeltaE`, `VISIONS`
   and `DRAWN_CONTROLS` are removed (no shims before v1); colours are the token tests'.
+- `chartFontReady`: pd-chart loads the chart font (`--pd-font-sans`) before ECharts measures its first label, which ECharts keeps;
+  measured in the fallback font a plot was laid out a hair differently (a golden caught one bar a column off).
 - `crispStacks` puts a stack's sides on whole device pixels too (review of ea05e5867: a 1 px outline split across two columns at ratio 1).
 - A Cancelled segment too short for its dots is a hollow 1 px outline in its neutral, and Cancelled's legend key is that outline (user
   decision 320): `outcomeItemStyle('cancelled')` carries `pdShortHollow` and `pdLegend`, and `stackLayoutPatch` applies them (its

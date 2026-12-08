@@ -68,6 +68,20 @@ export function fakeEchartsLoader(init: () => PdChartInstance): () => Promise<Pd
   return async () => ({ init: () => init(), registerTheme: () => undefined });
 }
 
+/**
+ * Loads the chart font (`--pd-font-sans`, regular and semibold) before ECharts measures its first label. ECharts measures text on its
+ * canvas and keeps the widths it measured: measured in the fallback font, a plot is laid out a hair differently and stays so (two
+ * goldens of Pitwall's request chart differed by one bar's column, a .5 px tie flipped). A font that cannot load resolves to nothing:
+ * the chart never waits on it. The common practice for web fonts in ECharts and Highcharts: load them before the first draw.
+ */
+export async function chartFontReady(el: Element): Promise<void> {
+  const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+  if (!fonts?.load || typeof getComputedStyle === 'undefined') return;
+  const family = getComputedStyle(el).getPropertyValue('--pd-font-sans').trim();
+  if (!family) return;
+  await Promise.all([`400 12px ${family}`, `600 12px ${family}`].map((f) => fonts.load(f).catch(() => [])));
+}
+
 /** Whether the user (or the app) asked for less motion. */
 export function reducedMotion(): boolean {
   const attr = document.documentElement.getAttribute('data-motion');
@@ -303,7 +317,7 @@ export class PdChart {
 
   private async start(): Promise<void> {
     try {
-      const lib = await this.loader();
+      const [lib] = await Promise.all([this.loader(), chartFontReady(this.host)]);
       if (this.destroyed) return;
       this.lib = lib;
       this.create();
