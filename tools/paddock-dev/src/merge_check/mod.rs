@@ -360,6 +360,50 @@ pub struct Request {
     pub gates_base: Option<String>,
 }
 
+/// The `Reverted:` lines the merge commit `commit` of the repository at `root` needs, found as `--write-reverted` finds them
+/// ([`reland::lines`], the one generator). Tools that write a synthetic merge (the trial's) put them in its message, so the check
+/// judges the merge as a train merge by `merge member` would be judged (rule NEW-tool-path-through-real-check, decision 322).
+pub fn answer_lines(root: &std::path::Path, commit: &str) -> Result<Vec<String>, String> {
+    let git = Git::new(root);
+    let req = Request {
+        root: Some(root.to_path_buf()),
+        commit: Some(commit.to_string()),
+        branch: None,
+        target: None,
+        generators: false,
+        heavy_generators: false,
+        gates: false,
+        write_reverted: None,
+        old_base_anyway: None,
+        no_trial: None,
+        no_rule54: None,
+        gates_base: None,
+    };
+    let merge = resolve(&git, &req).map_err(|e| e.message)?;
+    reland::lines(&git, &merge, &analyze(&git, &merge).found)
+}
+
+/// The merge check of a tool's synthetic merge (the trial's), as `./dev merge check <commit>` runs it in the repository at `root`
+/// without generators or the member gate (the trial runs no code of the branch); the findings' text is the error.
+pub fn check_synthetic(root: &std::path::Path, commit: &str) -> Result<(), String> {
+    command(&Request {
+        root: Some(root.to_path_buf()),
+        commit: Some(commit.to_string()),
+        branch: None,
+        target: None,
+        generators: false,
+        heavy_generators: false,
+        gates: false,
+        write_reverted: None,
+        old_base_anyway: None,
+        no_trial: None,
+        no_rule54: None,
+        gates_base: None,
+    })
+    .map(|_| ())
+    .map_err(|e| e.message)
+}
+
 /// The step for `--write-reverted`: the lines a re-land explains, written with the message to `file`; says plainly when it tied none.
 fn write_reverted_step(git: &Git, merge: &Merge, found: &[Finding], file: &std::path::Path) -> generator_step::Step {
     let step = |text: Vec<String>, data: serde_json::Value, exit| generator_step::Step { text, data, exit };
