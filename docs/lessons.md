@@ -5237,6 +5237,16 @@ drawn relative to the column's own colours; anti-aliased sides are measured by c
 Debrief's marker lines (decision 280) is listed as not measured, where the earlier checks had passed it silently with no column read
 (ER-33). A check that reads pixels needs a fixture for each of these before it meets the apps.
 
+### 2026-12-08: a heuristic per chart is the sign to use common practice (user decision 318)
+
+Each round of the drawn check added a pixel heuristic for the next chart it met (a dashed line, a split line under a quiet fill, a halo,
+a ground at the image's edge), and the review of ea05e5867 still found readings wrong and a blind pass where the top could not be read.
+Charting libraries do this differently: they assert what the layout states exactly in unit and end-to-end code, and keep how a chart
+looks as reviewed screenshot goldens. Fix: `chart-checks.ts` asserts the layout (count, width, separated joins, top at its value, equal
+sides, whole-pixel edges), fails closed with typed exemptions, and compares every chart with its golden; the pixel heuristics are gone.
+**Class: a home-made measuring tool that grows a special case per input; compare it with common practice (ER-37) at the second special
+case, not the sixth.**
+
 ## An inactive app's test that reads shared files as text ran nowhere: trial 9746 green, rule-54 run 9765 red (2026-12-05, feat/plan-text-audit-inputs, ER-21, ER-33, ER-52, decision 270)
 - **What happened.** A change to `crates/paddock-proc/src/identity.rs` passed its own CI trial (9746) and failed only on rule-54 run 9765:
   Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls` reads the non-test text of that file, and Pitwall is
