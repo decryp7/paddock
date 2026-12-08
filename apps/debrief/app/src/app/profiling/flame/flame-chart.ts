@@ -138,6 +138,8 @@ export class FlameChart {
   private readonly canvas = viewChild<ElementRef<HTMLCanvasElement>>('canvas');
   private readonly surface = viewChild<ElementRef<HTMLElement>>('surface');
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  /** Bumped when the page's fonts finish loading, so the canvas text is drawn again in the theme's font. */
+  private readonly fontsLoaded = signal(0);
   protected readonly width = signal(800);
   /** The keyboard cursor; a new graph or orientation resets it. */
   protected readonly current = linkedSignal<number | null>(() => {
@@ -218,6 +220,16 @@ export class FlameChart {
     const destroy = inject(DestroyRef);
     afterNextRender(() => {
       this.readPalette();
+      // Canvas text is drawn once, in whatever font is loaded then: a theme's font that arrives later (the precision theme's
+      // monospace) would leave the fallback's glyphs until the next redraw (two goldens of one view differed by that). Redraw when
+      // the fonts finish loading.
+      const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+      if (fonts) {
+        const redraw = () => this.fontsLoaded.update((n) => n + 1);
+        fonts.addEventListener?.('loadingdone', redraw);
+        void fonts.ready?.then(redraw, () => undefined);
+        destroy.onDestroy(() => fonts.removeEventListener?.('loadingdone', redraw));
+      }
       const el = this.surface()?.nativeElement;
       if (!el) return;
       const ro = new ResizeObserver(() => this.width.set(Math.max(100, el.clientWidth || 800)));
@@ -259,6 +271,7 @@ export class FlameChart {
   }
 
   private draw(): void {
+    this.fontsLoaded();
     const model = this.model();
     const width = this.width();
     const height = this.height();
