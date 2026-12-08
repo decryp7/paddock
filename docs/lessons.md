@@ -5326,3 +5326,20 @@ live file and failed on two Ubuntu shards. **Rule:** a unit test reads its own f
 tree says `live` in its name. C192 (report-only) finds the pattern; its live-tree findings are counted in docs/gates.toml's review, not fixed
 in one sweep. The same run showed that Debrief has no `app debrief (...)` legs in `ci.yml` (its CI is `debrief.yml`) and that the demos have
 only Ubuntu legs by their contract: the activation was right, and `ci trial-verdict --needs-apps` now asks only apps with `ci.yml` legs.
+
+- **From the gates register (ER-41), entries whose review_by is within a week; they block the day after it:**
+  `[[not_gated]] C03` review_by 2026-12-13.
+  `[[not_gated]] C04` review_by 2026-12-13.
+  `[[not_gated]] C32` review_by 2026-12-13.
+  `[[not_gated]] C33` review_by 2026-12-13.
+  `[[not_gated]] C78` review_by 2026-12-13.
+  `[[not_gated]] apps/dyno/scripts/check-logon-entry.mjs` review_by 2026-12-13.
+  `[[not_gated]] apps/dyno/scripts/check-shipped.mjs` review_by 2026-12-13.
+  `[[not_gated]] apps/dyno/scripts/check-wording.mjs` review_by 2026-12-13.
+  `[[not_gated]] apps/pacenotes/scripts/release/publish.test.mjs` review_by 2026-12-13.
+  `[[not_gated]] apps/sighter/scripts/release/publish.test.mjs` review_by 2026-12-13.
+  `[[level]] conformance/ci/check-tag.mjs` review_by 2026-12-13.
+  `[[planned]] C58` review_by 2026-12-13.
+  `[[ignored]] apps/spotter/crates/spotter-render/tests/install.rs` review_by 2026-12-13.
+  `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
+  Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.

@@ -33,7 +33,7 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 const WORKFLOW: &str = "jobs:\n  quick:\n    runs-on: x\n    steps:\n      - name: probe\n        run: |\n          tree=$(cargo tree)\n          echo \"$tree\" | grep -q '^paddock-proc ' || exit 1\n";
 const SCRIPT: &str = "#!/usr/bin/env bash\nset -euo pipefail\nfoo | grep -q a\nfirst=$(foo | head -n1)\n";
 
-/// A workflow step and a script with the bad shape are warnings at their line, never errors (report-only, ER-41), and name the safe form.
+/// A workflow step and a script with the bad shape are errors at their line (blocking since run 9910, ER-41), and name the safe form.
 #[test]
 fn c180_reports_a_workflow_step_and_a_script_as_warnings() {
     let tree = tree_of(&[(".gitea/workflows/w.yml", WORKFLOW), ("scripts/x.sh", SCRIPT)]);
@@ -46,7 +46,7 @@ fn c180_reports_a_workflow_step_and_a_script_as_warnings() {
         r.findings
     );
     assert!(r.findings[0].fix.contains("<<<"), "the safe form is named: {:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 3));
+    assert_eq!((r.errors(), r.warnings()), (3, 0));
 }
 
 /// The safe forms, a shell without pipefail and a Windows shell stay green.
@@ -99,7 +99,7 @@ fn c180_a_workflow_that_does_not_parse_is_not_measured() {
     );
 }
 
-/// This working tree: the check runs over every script and workflow and never fails the run (report-only).
+/// This working tree: the check runs over every script and workflow and has no finding (blocking, ER-41).
 #[test]
 fn live_c180_the_real_tree_runs_and_blocks_nothing() {
     let root = repo_root();
@@ -110,7 +110,7 @@ fn live_c180_the_real_tree_runs_and_blocks_nothing() {
             run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert_eq!(r.errors(), 0, "blocking, no error: {:?}", r.findings);
 }
 
 /// Where a release or a tag run reads shell: the workflows and actions, the demo and Dyno bundle verifiers, Debrief's macOS verifier
