@@ -2087,6 +2087,9 @@ under `held/` (paddock-dev holds itself whenever it runs from the cache, and sta
 comes from its name, a hit touches its entry, and `./dev`'s prune keeps five entries per tool and never removes one used within
 a day or with a file linked more than once; a binary that fails its probe is replaced by an atomic rename, never removed first.
 **Class: a shared cached tool binary is removed while a long run needs it (ER-21).**
+Later instance (2026-12-08, feat/push-slow-rows-after-push): a detached child that outlived its parent lost the binary held under the
+parent's pid (the first real push of 1bc8e7c88: the detached slow run ended exit 127); fixed in 920545437, so that a program started from
+`held/<entry>/` holds itself again (after CI run 7773 and the train-10 `gen check`).
 
 ## Member gates passed, the train's own tests did not: run the full tool suites before a train push (ER-8, ER-36, 2026-11-14)
 Every member of train 11 passed its member gate (fmt, Clippy on three targets, conformance, lockfiles), and the integrator ran the
@@ -5295,6 +5298,22 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
   prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).
 
+## The trial's synthetic merge could not carry the member's own answer (2026-12-08, fix/trial-carries-member-answers, ER-21, ER-22, ER-33, decision 322)
+
+- **What happened.** `./dev ci dispatch ci.yml --trial <member> --onto origin/main` writes its own merge of the member and judges it with
+  `merge check`. A member that deletes lines an earlier commit added (chore/gates-review-deletions removing C183 from
+  `tools/paddock-dev/src/git.rs`) got `[backwards] ... removes 67 of the 67 lines commit 1d5a7af51 added (a revert of it?)`, and the trial
+  was refused before the dispatch. The merge message could carry `Reverted:` lines only through `--reland`, which names a revert of the target.
+- **Class (ER-21), second instance.** A tool writes a synthetic merge that a check then judges, and the check cannot take the answer. The
+  first was the member's own `docs/ci-active-apps.toml` activation (decision 309, rule 114).
+- **Fix.** One generator, `merge_check::reland::lines`, now also ties a backwards finding to the member's own deletion (the member's
+  commits change the file and the target has not changed it since the merge base, so every lost line is the member's removal) and carries the
+  `Reverted:` or `Hunks-dropped:` line a member commit's message gives. `merge member`, `--write-reverted` and the trial use it (the trial through
+  `merge_check::answer_lines`, which reads the merge as made and writes the lines into the message that is checked and pushed). A stale revert
+  (the target changed the file after the fork) gets no generated line and stays refused: `a_stale_revert_gets_no_generated_answer_and_stays_refused`.
+- **Other synthetic merges.** `merge ready-check` commits a scratch merge but judges it by the member-gate rows, which run no merge check; the
+  parked queue (`queue/real.rs`) merges with its own message and runs the merge check, and nothing runs it (parked since 2026-11-24).
+
 ## The activated trial was never run through the real merge check (2026-12-07, decision 306, rule 114)
 
 `ci dispatch --trial --activate` rewrote `docs/ci-active-apps.toml` in the trial merge, and its unit test passed an `ok` closure as the merge
@@ -5310,3 +5329,20 @@ live file and failed on two Ubuntu shards. **Rule:** a unit test reads its own f
 tree says `live` in its name. C192 (report-only) finds the pattern; its live-tree findings are counted in docs/gates.toml's review, not fixed
 in one sweep. The same run showed that Debrief has no `app debrief (...)` legs in `ci.yml` (its CI is `debrief.yml`) and that the demos have
 only Ubuntu legs by their contract: the activation was right, and `ci trial-verdict --needs-apps` now asks only apps with `ci.yml` legs.
+
+- **From the gates register (ER-41), entries whose review_by is within a week; they block the day after it:**
+  `[[not_gated]] C03` review_by 2026-12-13.
+  `[[not_gated]] C04` review_by 2026-12-13.
+  `[[not_gated]] C32` review_by 2026-12-13.
+  `[[not_gated]] C33` review_by 2026-12-13.
+  `[[not_gated]] C78` review_by 2026-12-13.
+  `[[not_gated]] apps/dyno/scripts/check-logon-entry.mjs` review_by 2026-12-13.
+  `[[not_gated]] apps/dyno/scripts/check-shipped.mjs` review_by 2026-12-13.
+  `[[not_gated]] apps/dyno/scripts/check-wording.mjs` review_by 2026-12-13.
+  `[[not_gated]] apps/pacenotes/scripts/release/publish.test.mjs` review_by 2026-12-13.
+  `[[not_gated]] apps/sighter/scripts/release/publish.test.mjs` review_by 2026-12-13.
+  `[[level]] conformance/ci/check-tag.mjs` review_by 2026-12-13.
+  `[[planned]] C58` review_by 2026-12-13.
+  `[[ignored]] apps/spotter/crates/spotter-render/tests/install.rs` review_by 2026-12-13.
+  `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
+  Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.

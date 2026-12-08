@@ -12,6 +12,10 @@
 //! - the target has not changed the file since `S` (`git diff S <target> -- <path>` is empty): a later change on the target,
 //!   a fix for example, is not part of what the re-land undoes, and a merge that lost it must not be excused here.
 //!
+//! Besides the re-land, one more tie: the member's own deletion ([`own_deletion`]): the member's commits change the file and the
+//! target has not changed it since the merge base, so every line the merge lost is the member's own removal (a trial's synthetic
+//! merge and a train merge are then answered the same way; decision 322).
+//!
 //! Every other finding (a file the re-land does not touch, a member that only looks like one, a revert `S` of something else) is
 //! left for a person; this never answers a finding it cannot tie. It reads and prints; it changes no merge.
 
@@ -183,8 +187,16 @@ pub fn lines(git: &Git, merge: &Merge, found: &[Finding]) -> Result<Vec<String>,
     }
     let base = git.text(&["merge-base", target, member])?;
     let all = relands(git, target, member, base.trim())?;
+    // The member's own commit messages: an answer its author wrote there (`Reverted:` or `Hunks-dropped:` for the file) is carried.
+    let own_messages = git.text(&["log", "--no-merges", "--format=%B%x01", &format!("{}..{member}", base.trim())])?;
+    let own_messages: Vec<&str> = own_messages.split('\u{1}').collect();
     let mut out = Vec::new();
     for f in wanted {
+        // The author's own words first, whatever else the finding is: the check decides whether that answer covers it.
+        if let Some(line) = own_messages.iter().find_map(|m| carried(m, &f.subject)) {
+            out.push(line);
+            continue;
+        }
         // Defence in depth: the guard below (the target's diff since the revert) covers this one whenever the member contains the
         // revert; this one also holds when a whole-file take or a dropped hunk is the finding that explains the loss.
         let other_kind = found
@@ -214,9 +226,46 @@ pub fn lines(git: &Git, merge: &Merge, found: &[Finding]) -> Result<Vec<String>,
                 short(s),
                 l.subject.replace('\n', " ")
             ));
+        } else if own_deletion(git, target, member, base.trim(), f)? {
+            out.push(format!(
+                "Reverted: {}: the member's own commits remove these lines from a file the target has not changed since the merge base {} (own deletion)",
+                f.subject,
+                short(base.trim())
+            ));
         }
     }
     Ok(out)
+}
+
+/// The answer a member commit's message gives for `path`: its `Reverted: <path>: <reason>` or `Hunks-dropped: <path>: <reason>`
+/// line (a folder with a trailing slash covers the files under it), written for `path` itself.
+fn carried(message: &str, path: &str) -> Option<String> {
+    ["Reverted", "Hunks-dropped"]
+        .iter()
+        .find_map(|key| crate::trailers::path_reason(message, key, path).map(|why| format!("{key}: {path}: {why}")))
+}
+
+/// Whether the loss in the finding's file is the member's own deletion: the lines were added by a commit the member already had (an
+/// ancestor of the merge base) that is not a revert, the member's commits change the file (`base..member`), and the target has not
+/// changed it since the merge base, so the merged file is the member's and nothing the target added can be missing from it. A file the
+/// target also changed (a stale tree could have taken its work), lines a revert put back (a member that undoes a train's revert is a
+/// re-land to declare, not a deletion), a finding that names no commit and a file the member never touched are left to a person.
+fn own_deletion(git: &Git, target: &str, member: &str, base: &str, f: &Finding) -> Result<bool, String> {
+    let (path, Some(added)) = (f.subject.as_str(), f.commit.as_deref()) else {
+        return Ok(false);
+    };
+    if !git.succeeds(&["merge-base", "--is-ancestor", added, base])? || is_revert(&git.text(&["show", "-s", "--format=%B", added])?) {
+        return Ok(false);
+    }
+    if git
+        .paths(&["diff", "--name-only", "-z", "--no-renames", base, member, "--", path])?
+        .is_empty()
+    {
+        return Ok(false);
+    }
+    Ok(git
+        .paths(&["diff", "--name-only", "-z", "--no-renames", base, target, "--", path])?
+        .is_empty())
 }
 
 #[cfg(test)]

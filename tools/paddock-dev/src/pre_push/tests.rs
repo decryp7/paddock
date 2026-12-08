@@ -1092,9 +1092,42 @@ struct Fake {
     dev_program: Option<String>,
     /// The limits every gate was started with.
     limits: Mutex<Vec<(String, Limits)>>,
+    /// What starts the detached slow run of a developer's push (None: this executor starts none).
+    slow: Option<SpyStarter>,
+}
+
+/// A stand-in for the starter of the detached slow rows: it starts no process (ER-14) and keeps what it was asked.
+#[derive(Default)]
+struct SpyStarter {
+    started: Mutex<Vec<(String, String, String)>>,
+}
+
+impl super::detached_slow::Starter for SpyStarter {
+    fn start(&self, req: &super::detached_slow::Request) -> Result<super::detached_slow::Entry, String> {
+        self.started
+            .lock()
+            .unwrap()
+            .push((req.sha.clone(), req.remote_ref.clone(), req.stdin.clone()));
+        Ok(super::detached_slow::Entry {
+            remote_ref: req.remote_ref.clone(),
+            sha: req.sha.clone(),
+            pid: 4242,
+            start_micros: 77,
+            log: req.state.join("slow-runs/spy.log"),
+        })
+    }
+    fn cancel(&self, e: &super::detached_slow::Entry) -> String {
+        format!("cancel {}", e.pid)
+    }
+    fn presence(&self, _: &super::detached_slow::Entry) -> paddock_proc::Presence {
+        paddock_proc::Presence::Running
+    }
 }
 
 impl Exec for Fake {
+    fn slow_starter(&self) -> Option<&dyn super::detached_slow::Starter> {
+        self.slow.as_ref().map(|s| s as &dyn super::detached_slow::Starter)
+    }
     fn dev_program(&self) -> Result<String, String> {
         self.dev_program.clone().map_or_else(
             || {
@@ -1854,6 +1887,7 @@ mod known_commit {
             accept_not_measured: vec![],
             no_reuse: false,
             overlap_since: None,
+            slow_held_by: None,
             set: Default::default(),
             cancel_ci_run: None,
             priority: Default::default(),
@@ -2268,15 +2302,16 @@ mod known_commit {
         (ran, rep)
     }
 
-    /// User decision 171 (2026-11-29): a push to a scratch ref (`sync/*`, `trial/sync/*`) runs the fast rows only; a normal branch
-    /// still runs the slow ones. Both pushes are of the same commit, so the rows differ by the shape alone.
+    /// User decision 171 (2026-11-29): a push to a scratch ref (`sync/*`, `trial/sync/*`) runs the fast rows only; a full-gate push (a
+    /// tag here; a developer's branch has run only the fast rows since decision 323) still runs the slow ones. Both pushes are of the
+    /// same commit, so the rows differ by the shape alone.
     #[test]
     fn a_scratch_push_runs_only_the_fast_rows_and_a_branch_push_the_slow_ones_too() {
         use super::super::push_shape::skipped_row;
         let (_d, r, _one, two) = repo();
         let zero = "0".repeat(40);
         let to = |remote_ref: &str| format!("refs/heads/x {two} {remote_ref} {zero}\n");
-        let (branch_ran, _) = rows_run(&to("refs/heads/feat/x"), &r);
+        let (branch_ran, _) = rows_run(&to("refs/tags/x-v1.0.0"), &r);
         let slow_in_branch: Vec<&String> = branch_ran.iter().filter(|id| skipped_row(id)).collect();
         assert!(
             !slow_in_branch.is_empty(),
@@ -2295,6 +2330,126 @@ mod known_commit {
                 assert_eq!(row["verdict"], "skipped", "{id} is skipped, never a pass: {row}");
             }
         }
+    }
+
+    /// Decision 323 (2026-12-08): a developer's push runs no slow row in the push itself and says so; the control is the same commit pushed
+    /// as a tag (the full gate), which says nothing of a detached run. This fixture's push is never green (it has no node_modules), so
+    /// no run starts here: the start after a green push is pinned on `slow_after_fast` below.
+    #[test]
+    fn a_developer_push_says_its_slow_rows_run_detached_and_a_red_push_starts_none() {
+        use super::super::push_shape::detached_row;
+        let (_d, r, _one, two) = repo();
+        let zero = "0".repeat(40);
+        let gates = super::Fake {
+            dev_program: Some("/x/dev".into()),
+            slow: Some(Default::default()),
+            ..Default::default()
+        };
+        let push = |remote_ref: &str, g: &super::Fake| {
+            command_in(
+                &PrePushArgs {
+                    root: Some(r.clone()),
+                    ..args()
+                },
+                &r,
+                &format!("refs/heads/x {two} {remote_ref} {zero}\n"),
+                &fake(None, Err("x")),
+                crate::local_sccache::Lazy::off(),
+                Some(g),
+            )
+            .unwrap()
+        };
+        let dev = push("refs/heads/feat/x", &gates);
+        assert!(
+            gates.ran.lock().unwrap().iter().all(|id| !detached_row(id)),
+            "no slow row runs in the push"
+        );
+        assert!(
+            dev.text.contains("developer push:") && dev.text.contains("run detached on the pushed commit"),
+            "{}",
+            dev.text
+        );
+        assert_ne!(dev.exit, Exit::Ok, "this fixture is not green");
+        assert!(
+            gates.slow.as_ref().unwrap().started.lock().unwrap().is_empty(),
+            "a push that is not green starts no run"
+        );
+        let tag_gates = super::Fake {
+            dev_program: Some("/x/dev".into()),
+            slow: Some(Default::default()),
+            ..Default::default()
+        };
+        let tag = push("refs/tags/x-v1.0.0", &tag_gates);
+        assert!(!tag.text.contains("developer push:"), "{}", tag.text);
+    }
+
+    /// The start itself, on a green push: one run of the exact pushed commit, fed the push's own lines, named in one line (pid plus start
+    /// time, log). Not for a red or not-measured push, a partial run, a dry run, a push of another shape, and never from the slow run itself.
+    #[test]
+    fn the_slow_run_starts_once_after_a_green_developer_push_and_in_no_other_case() {
+        use super::super::push_shape::{self, Shape};
+        use super::super::{parse_push, slow_after_fast};
+        use super::SpyStarter;
+        let d = tempfile::tempdir().unwrap();
+        let line = format!("refs/heads/x {} refs/heads/feat/x {}\n", "a".repeat(40), "0".repeat(40));
+        let pushed = parse_push(&line).unwrap().remove(0);
+        let spy = SpyStarter::default();
+        let ask = |a: &PrePushArgs, rule: push_shape::Rule, exit: Exit, st: Option<&dyn super::super::detached_slow::Starter>| {
+            slow_after_fast(rule, a, exit, Some(&pushed), st, d.path(), &line, d.path())
+        };
+        let dev = Shape::Developer.rule();
+        let started = ask(&args(), dev, Exit::Ok, Some(&spy)).expect("a green developer push starts the run");
+        assert_eq!(started.outcome, "started");
+        assert!(
+            started.line.contains("pid 4242 (started at 77") && started.line.contains("log "),
+            "{}",
+            started.line
+        );
+        assert_eq!(
+            *spy.started.lock().unwrap(),
+            [("a".repeat(40), "refs/heads/feat/x".to_string(), line.clone())]
+        );
+        // Every other case starts nothing: positive control above, one change each below.
+        let none = |a: &PrePushArgs, rule, exit| ask(a, rule, exit, Some(&spy)).is_none();
+        assert!(none(&args(), dev, Exit::Findings) && none(&args(), dev, Exit::NotMeasured) && none(&args(), dev, Exit::CheckBroken));
+        assert!(
+            none(&args(), Shape::Branch.rule(), Exit::Ok)
+                && none(&args(), Shape::Scratch.rule(), Exit::Ok)
+                && none(&args(), Shape::Main.rule(), Exit::Ok)
+        );
+        assert!(none(
+            &PrePushArgs {
+                only: vec!["fmt".into()],
+                ..args()
+            },
+            dev,
+            Exit::Ok
+        ));
+        assert!(none(
+            &PrePushArgs {
+                files: vec!["a".into()],
+                ..args()
+            },
+            dev,
+            Exit::Ok
+        ));
+        assert!(none(&PrePushArgs { dry_run: true, ..args() }, dev, Exit::Ok));
+        assert!(
+            none(
+                &PrePushArgs {
+                    set: super::super::train_split::RowSet::Slow,
+                    ..args()
+                },
+                dev,
+                Exit::Ok
+            ),
+            "the slow run starts no run"
+        );
+        assert!(
+            ask(&args(), dev, Exit::Ok, None).is_none(),
+            "an executor with no starter starts none"
+        );
+        assert_eq!(spy.started.lock().unwrap().len(), 1, "exactly the one start");
     }
 
     /// A scratch run skipped rows, so it is not a complete pass and leaves no pass record (the table's `leaves_record` is tested
@@ -2334,7 +2489,7 @@ mod known_commit {
             "the guard asked: {:?}",
             l.asked.borrow()
         );
-        let (branch_ran, _) = rows_run(&format!("refs/heads/x {two} refs/heads/feat/x {}\n", "0".repeat(40)), &r);
+        let (branch_ran, _) = rows_run(&format!("refs/heads/x {two} refs/tags/x-v1.0.0 {}\n", "0".repeat(40)), &r);
         let ran = gates.ran.lock().unwrap().clone();
         assert!(rep.data["verdict"] != "known_commit", "{rep:?}");
         assert!(
@@ -2680,6 +2835,7 @@ mod base_choice {
             accept_not_measured: vec![],
             no_reuse: false,
             overlap_since: None,
+            slow_held_by: None,
             set: Default::default(),
             cancel_ci_run: None,
             priority: Default::default(),
@@ -4664,15 +4820,18 @@ mod member_tests {
     #[test]
     fn the_fast_and_slow_sets_split_the_member_gate_at_the_host_tests() {
         use crate::pre_push::train_split::{RowSet, select};
+        // The host tests: `tests <ws>` and, since decision 323, `text-audits <ws>` (an inactive app's tests that read files as text).
+        let is_host_tests = |i: &str| {
+            ["tests", "text-audits"]
+                .iter()
+                .any(|k| i == *k || i.strip_prefix(*k).is_some_and(|r| r.starts_with(' ')))
+        };
         let planned = plan_gates(&plan2(), &change(FILES), &member());
         let all = ids_of_all(&planned);
         let fast = ids_of_all(&select(planned.clone(), RowSet::Fast));
         let slow = ids_of_all(&select(planned, RowSet::Slow));
-        assert!(
-            !slow.is_empty() && slow.iter().all(|i| i == "tests" || i.starts_with("tests ")),
-            "{slow:?}"
-        );
-        assert!(fast.iter().all(|i| i != "tests" && !i.starts_with("tests ")), "{fast:?}");
+        assert!(!slow.is_empty() && slow.iter().all(|i| is_host_tests(i)), "{slow:?}");
+        assert!(fast.iter().all(|i| !is_host_tests(i)), "{fast:?}");
         for want in [
             "fmt ",
             "lockfile ",
