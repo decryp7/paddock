@@ -153,6 +153,11 @@ pub trait Exec: Sync {
             .map(|p| p.to_string_lossy().to_string())
             .map_err(|e| e.to_string())
     }
+    /// What starts the detached slow run of a developer's push ([`super::detached_slow`]). `None`: this executor starts none (a test's
+    /// stand-in unless it gives one, so a test never starts a process on the machine, ER-14).
+    fn slow_starter(&self) -> Option<&dyn super::detached_slow::Starter> {
+        None
+    }
 }
 
 /// One table row: a shared [`Outcome`] (ADR 0089 amendment, WP-T3) plus what the table prints around it. A pass or a failure is

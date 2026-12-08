@@ -170,6 +170,56 @@ pub fn state_of(text: &str, sha: &str) -> SlowState {
     SlowState::Green
 }
 
+/// The ids of the rows a finished record of `sha` says passed (not the skipped ones): what the member gate may leave out because the
+/// run already measured them. Empty for a record that is missing, unfinished, another commit's or unreadable (never a guess, ER-33).
+pub fn passed_rows(state: &Path, sha: &str) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(record_path(state, sha)) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    if v["sha"].as_str() != Some(sha) || v["finished"] != true {
+        return Vec::new();
+    }
+    v["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["verdict"] == "passed")
+        .filter_map(|r| r["id"].as_str().map(String::from))
+        .collect()
+}
+
+/// The rows the member gate leaves out for `--slow-held-by <sha>`: the passed rows of a finished GREEN record of `sha`, read here by the
+/// gate itself (the flag alone proves nothing). A red, unfinished, missing or foreign record holds no row, so every row runs (ER-33).
+pub fn held_rows(state: &Path, sha: &str) -> Vec<String> {
+    match read(state, sha) {
+        SlowState::Green => passed_rows(state, sha),
+        _ => Vec::new(),
+    }
+}
+
+/// `planned` with each `Run` row whose id is in `held` turned into a skip that names the record `sha`; the other rows as they were.
+/// Returns how many rows it turned.
+pub fn hold(planned: Vec<Planned>, held: &[String], sha: &str) -> (Vec<Planned>, usize) {
+    let mut n = 0;
+    let out = planned
+        .into_iter()
+        .map(|p| match p {
+            Planned::Run(g) if is_slow(&g.id) && held.contains(&g.id) => {
+                n += 1;
+                Planned::Skip {
+                    id: g.id,
+                    reason: crate::pre_push::skip::SkipReason::NotHere(crate::pre_push::skip::NotHere::SlowHeld(sha.to_string())),
+                }
+            }
+            other => other,
+        })
+        .collect();
+    (out, n)
+}
+
 /// What CI said about the commit (the `ci verdict --landing` answer, reduced).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ci {
@@ -443,5 +493,55 @@ mod tests {
             landing_with(&Ci::Red("x".into()), &slow, &Rule54State::Green),
             Landing::Refused(_)
         ));
+    }
+
+    /// The member gate's reuse (decision 323): only the rows a finished green record says passed are left out; with the reuse deleted
+    /// (`hold` not called) every row runs, which is the positive control the member-gate tests rest on.
+    #[test]
+    fn a_green_record_holds_exactly_its_passed_slow_rows_and_a_red_or_missing_one_holds_none() {
+        let d = tempfile::tempdir().unwrap();
+        let run = |id: &str| Planned::Run(crate::pre_push::gates::gate(id.into(), "", "true", &[], 0, String::new()));
+        let plan = || {
+            vec![
+                run("fmt crates"),
+                run("tests crates"),
+                run("tests apps/dyno"),
+                run("overlap-tests crates"),
+            ]
+        };
+        let ids = |p: &[Planned]| {
+            p.iter()
+                .filter(|p| matches!(p, Planned::Run(_)))
+                .map(|p| id_of(p).to_string())
+                .collect::<Vec<_>>()
+        };
+        write(
+            d.path(),
+            "h",
+            &json!({"sha": "h", "finished": true, "rows": [{"id": "tests crates", "verdict": "passed"}, {"id": "tests apps/dyno", "verdict": "skipped"}]}),
+        )
+        .unwrap();
+        let held = held_rows(d.path(), "h");
+        assert_eq!(held, ["tests crates"]);
+        let (out, n) = hold(plan(), &held, "h");
+        assert_eq!(n, 1);
+        assert_eq!(
+            ids(&out),
+            ["fmt crates", "tests apps/dyno", "overlap-tests crates"],
+            "only the passed slow row is left out"
+        );
+        // Positive control: without the reuse every row runs.
+        assert_eq!(ids(&plan()).len(), 4);
+        // Red, unfinished, missing: no row is held.
+        write(
+            d.path(),
+            "r",
+            &json!({"sha": "r", "finished": true, "rows": [{"id": "tests crates", "verdict": "failed"}]}),
+        )
+        .unwrap();
+        start(d.path(), "u").unwrap();
+        for sha in ["r", "u", "none"] {
+            assert!(held_rows(d.path(), sha).is_empty(), "{sha}");
+        }
     }
 }

@@ -45,6 +45,7 @@ mod hunks;
 mod lost_tests;
 pub mod member;
 pub mod member_rule54;
+pub mod member_slow;
 mod member_trial;
 pub mod merged_intake;
 pub mod ready_check;
@@ -620,7 +621,18 @@ fn check(req: &Request) -> Result<Checked, CliError> {
             };
             let gates_step = || {
                 let git = Git::new(&root);
-                gates::run(&root, &git, &merge, &gates::Real, gates::ENFORCED, req.gates_base.as_deref())
+                let slow = member_slow::for_merge(&root, &merge.parents, &member_slow::Real);
+                let branch = merge.parents.get(1).map_or_else(String::new, |m| member_branch(&root, &merge, m));
+                gates::run(
+                    &root,
+                    &git,
+                    &merge,
+                    &gates::Real,
+                    gates::ENFORCED,
+                    req.gates_base.as_deref(),
+                    &slow,
+                    &branch,
+                )
             };
             let (mut pre_gen, mut pre_gates) = (None, None);
             if req.generators && req.gates && req.commit.is_some() {

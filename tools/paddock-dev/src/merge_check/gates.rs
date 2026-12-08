@@ -51,8 +51,9 @@ pub struct GateRun {
 
 /// Starts the fast gates of a checkout against a base.
 pub trait Gates {
-    /// Runs `check --pre-push --member-gate --base <base>` in `root`; an error is a failure to start.
-    fn run(&self, root: &Path, base: &str) -> Result<GateRun, String>;
+    /// Runs `check --pre-push --member-gate --base <base>` in `root`, with `extra` arguments after the member-gate ones (the member's
+    /// slow-row record, `--slow-held-by <sha>`); an error is a failure to start.
+    fn run(&self, root: &Path, base: &str, extra: &[String]) -> Result<GateRun, String>;
 }
 
 /// The program that runs the gates: this tool, or `PADDOCK_MERGE_CHECK_GATES` (tests point it at a stand-in).
@@ -67,8 +68,10 @@ fn program() -> Result<std::path::PathBuf, String> {
 pub struct Real;
 
 impl Gates for Real {
-    fn run(&self, root: &Path, base: &str) -> Result<GateRun, String> {
-        run_pre_push(root, base, &["--member-gate", "--priority", "train"])
+    fn run(&self, root: &Path, base: &str, extra: &[String]) -> Result<GateRun, String> {
+        let mut args: Vec<&str> = vec!["--member-gate", "--priority", "train"];
+        args.extend(extra.iter().map(String::as_str));
+        run_pre_push(root, base, &args)
     }
 }
 
@@ -124,7 +127,16 @@ pub fn not_run(why: &str) -> Step {
 /// Runs the gates on the merge `merge` (checked out in `root`) and turns the answer into a step. `enforced` is [`ENFORCED`] outside the
 /// tests. They are measured from `base` (`--gates-base`) when given, else from the merge's first parent: the rows of the whole range, so
 /// a later push of the same tree finds a pass record for each of them.
-pub fn run(root: &Path, git: &Git, merge: &Merge, gates: &dyn Gates, enforced: bool, base: Option<&str>) -> Step {
+pub fn run(
+    root: &Path,
+    git: &Git,
+    merge: &Merge,
+    gates: &dyn Gates,
+    enforced: bool,
+    base: Option<&str>,
+    slow: &super::member_slow::Reuse,
+    branch: &str,
+) -> Step {
     let Some(first) = merge.parents.first() else {
         return not_run("the merge has no parents");
     };
@@ -141,7 +153,27 @@ pub fn run(root: &Path, git: &Git, merge: &Merge, gates: &dyn Gates, enforced: b
             "",
         );
     }
-    interpret(gates.run(root, base), short(base), enforced, &merge.subject())
+    with_slow(slow, branch, |extra| {
+        interpret(gates.run(root, base, extra), short(base), enforced, &merge.subject())
+    })
+}
+
+/// The member's slow rows (decision 323; ER-33): a red record refuses before any row runs; a green one leaves out exactly the rows it
+/// holds (`--slow-held-by`, which the gate checks against the record again itself); a missing or unfinished one is not held, so the gate
+/// runs them as before and says so. `gate` runs the member gate with the extra arguments.
+fn with_slow(slow: &super::member_slow::Reuse, branch: &str, gate: impl FnOnce(&[String]) -> Step) -> Step {
+    if let Some(refused) = super::member_slow::refusal(slow, branch) {
+        return refused;
+    }
+    let extra: Vec<String> = match slow {
+        super::member_slow::Reuse::Held(record) => vec!["--slow-held-by".into(), record.clone()],
+        _ => Vec::new(),
+    };
+    let mut s = gate(&extra);
+    if let Some(line) = super::member_slow::note(slow) {
+        s.text.insert(0, line);
+    }
+    s
 }
 
 /// What a failure costs: nothing while report-only, the exit code once enforced.
@@ -243,7 +275,7 @@ mod tests {
 
     struct Fake(Result<GateRun, String>);
     impl Gates for Fake {
-        fn run(&self, _root: &Path, _base: &str) -> Result<GateRun, String> {
+        fn run(&self, _root: &Path, _base: &str, _extra: &[String]) -> Result<GateRun, String> {
             self.0.clone()
         }
     }
@@ -303,6 +335,74 @@ mod tests {
             // The next step names the member-gate command: a plain `check --pre-push` skips the audits and would not reproduce the finding.
             assert!(text.contains("`check --pre-push --member-gate --base "), "{text}");
         }
+    }
+
+    /// Records the arguments the gate was started with, and answers clean.
+    #[derive(Default)]
+    struct Spy(std::cell::RefCell<Vec<Vec<String>>>);
+
+    fn spy_run(spy: &Spy) -> impl FnOnce(&[String]) -> Step + '_ {
+        move |extra| {
+            spy.0.borrow_mut().push(extra.to_vec());
+            interpret(
+                Ok(GateRun {
+                    code: Some(0),
+                    text: "ok".into(),
+                    wire: clean().map(|o| serde_json::json!({ "outcome": o })),
+                }),
+                "b",
+                true,
+                &subject(),
+            )
+        }
+    }
+
+    /// Decision 323: a green record of the member's head is reused (the gate is started with `--slow-held-by <record>`); a red one refuses
+    /// before any row runs; a missing or still running one runs the rows itself and says it is not held. Deleting the reuse (an empty
+    /// `extra` for `Held`) turns the first assertion red: the positive control.
+    #[test]
+    fn a_green_slow_record_is_reused_a_red_one_refuses_and_a_missing_or_running_one_runs_the_rows() {
+        use super::super::member_slow::Reuse;
+        let spy = Spy::default();
+        let held = with_slow(&Reuse::Held("abc123def".into()), "feat/x", spy_run(&spy));
+        assert_eq!(
+            spy.0.borrow().last().unwrap(),
+            &["--slow-held-by", "abc123def"],
+            "the green record is passed to the gate"
+        );
+        assert_eq!(held.exit, Exit::Ok);
+        assert!(
+            held.text.join("\n").contains("held by the green record of abc123def"),
+            "{:?}",
+            held.text
+        );
+
+        let spy = Spy::default();
+        let red = with_slow(
+            &Reuse::Red {
+                record: "abc123def".into(),
+                rows: vec!["tests crates".into()],
+            },
+            "feat/x",
+            spy_run(&spy),
+        );
+        assert!(spy.0.borrow().is_empty(), "a red record starts no row");
+        assert_eq!(red.exit, Exit::Findings);
+        assert!(red.text.join("\n").contains("tests crates"), "{:?}", red.text);
+
+        for why in [
+            "no slow-row run is recorded",
+            "the slow rows of x have not finished (a run that was interrupted or is still going)",
+        ] {
+            let spy = Spy::default();
+            let s = with_slow(&Reuse::NotHeld(why.into()), "feat/x", spy_run(&spy));
+            assert_eq!(*spy.0.borrow(), [Vec::<String>::new()], "the gate runs every row itself: {why}");
+            assert!(s.text[0].starts_with("::warning::member slow rows NOT HELD"), "{:?}", s.text);
+            assert_eq!(s.exit, Exit::Ok, "the member's own rows decide, not the missing record");
+        }
+        let spy = Spy::default();
+        with_slow(&Reuse::NotAsked("a branch".into()), "feat/x", spy_run(&spy));
+        assert_eq!(*spy.0.borrow(), [Vec::<String>::new()]);
     }
 
     #[test]

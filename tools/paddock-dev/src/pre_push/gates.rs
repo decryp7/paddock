@@ -245,7 +245,7 @@ fn dev_run(facts: &Facts, g: Gate) -> Planned {
     }
 }
 
-fn gate(id: String, cwd: &str, program: &str, args: &[&str], rank: u8, next: String) -> Gate {
+pub(crate) fn gate(id: String, cwd: &str, program: &str, args: &[&str], rank: u8, next: String) -> Gate {
     Gate {
         id,
         cwd: cwd.to_string(),
