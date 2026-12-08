@@ -185,6 +185,23 @@ thread_local! {
     static NOTICES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The name of the workflow step that marks a job whose test cache was not held (user decision 287, 2026-12-06): it runs only when a
+/// test-cache step wrote `held=false` ([`crate::test_cache::held`]), so a job that has it ran and passed it is one whose cache did not hold.
+pub const CACHE_NOT_HELD_STEP: &str = "Test cache not held";
+
+/// The jobs of a run whose test cache was not held: those that ran a step named [`CACHE_NOT_HELD_STEP`] (or starting with it) to the end.
+/// It says nothing about the run's grade: the tests ran (user decision 287), so it is shown and never counted as a failure.
+pub fn cache_not_held(jobs: &[TimedJob]) -> Vec<String> {
+    jobs.iter()
+        .filter(|j| {
+            j.steps
+                .iter()
+                .any(|(n, _)| n.starts_with(CACHE_NOT_HELD_STEP) && !j.unpassed_steps.iter().any(|u| u == n))
+        })
+        .map(|j| j.name.clone())
+        .collect()
+}
+
 /// Prints one grade as a `::notice::` line and keeps it for the job summary ([`take_notices`]).
 pub fn notice(line: &str) {
     eprintln!("::notice::{line}");
@@ -320,19 +337,41 @@ impl Touched {
             },
             _ => return Reach::Touched(format!("job {job:?} has no package level and its project was reached")),
         };
-        let krate = binary.split("::").next().unwrap_or(binary);
-        if !self.cargo_only.contains(&project) {
+        self.reaches_package(&project, &workspace, binary.split("::").next().unwrap_or(binary))
+    }
+
+    /// Where a FLAKY test of a push or member gate's `tests <workspace>` row stands (user decision 292, ER-12): the same package level
+    /// as CI's ([`Touched::reaches_package`], one definition, ER-22), the project taken from the workspace folder. `test` is
+    /// `binary test` as the log reader names it; one that is not a nextest name has no package level and is touched.
+    pub fn reaches_workspace_test(&self, workspace: &str, test: &str) -> Reach {
+        if self.all {
+            return Reach::Touched("the change cannot be bounded (no good base to measure it from)".into());
+        }
+        let Some((binary, _)) = nextest_parts(test) else {
+            return Reach::Touched(format!("{test:?} is not a nextest test: it has no package level"));
+        };
+        let Some(project) = crate::plan::project_of_dir(workspace) else {
+            return Reach::Unknown(format!("{workspace} is no project of the repository graph"));
+        };
+        self.reaches_package(&project, workspace, binary.split("::").next().unwrap_or(binary))
+    }
+
+    /// The package level of one Cargo package of `workspace`, the workspace of `project`: touched when the plan reached the project
+    /// for a reason that is not a Cargo reach (every test of it), or the package changed or depends on a changed crate; unknown when
+    /// the graph cannot place the package (fail closed).
+    fn reaches_package(&self, project: &str, workspace: &str, krate: &str) -> Reach {
+        if !self.cargo_only.contains(project) {
             return Reach::Touched(format!(
                 "the plan reached {project} for a reason that is not a Cargo reach (a UI file, a lockfile, a script): every test of it"
             ));
         }
-        let Some(members) = self.members.get(&workspace) else {
+        let Some(members) = self.members.get(workspace) else {
             return Reach::Unknown(format!("the packages of the Cargo workspace {workspace} were not read"));
         };
         if !members.contains(krate) {
             return Reach::Unknown(format!("{krate} is not a package of the Cargo workspace {workspace}"));
         }
-        if self.packages.get(&workspace).is_some_and(|p| p.contains(krate)) {
+        if self.packages.get(workspace).is_some_and(|p| p.contains(krate)) {
             Reach::Touched(format!("package {krate} changed or depends on a changed crate"))
         } else {
             Reach::Untouched(format!(
@@ -650,6 +689,12 @@ fn grade_run_inner(
             }
             Earlier::Unknown(w) => return Outcome::of(scope, GradedResult::NotMeasured(w)).noted(why),
         }
+    }
+    for job in cache_not_held(&read.jobs) {
+        notice(&format!(
+            "test cache not held on job {job:?} of run {}: its tests ran, so the grade is unchanged (user decision 287)",
+            run.id
+        ));
     }
     if state == "success" {
         // A job the server marks success is complete only when its log, or its own result record, shows the finished run (the one
