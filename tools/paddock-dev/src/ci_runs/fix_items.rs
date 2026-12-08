@@ -11,8 +11,11 @@
 //!   integrator's by hand, records here with `./dev ci fix-items --workflow <file> --sha <sha>` on the landed commit.
 
 use super::green::FixItem;
+use crate::gates::register::{self, Ahead, Date};
 use crate::registers::LESSONS;
 use std::path::Path;
+
+const REGISTER: &str = "docs/gates.toml";
 
 /// One line a comment gives for each item: workflow, run, job (with its id), test and the job's page.
 pub fn lines(workflow: &str, run: u64, items: &[FixItem]) -> Vec<String> {
@@ -125,6 +128,55 @@ pub fn record_local(root: &Path, sha: &str, items: &[LocalItem]) -> Result<Recor
             Ok(Recorded::Added)
         }
     }
+}
+
+/// How a review date near its end is named in the lessons bullet: the key that dedupes it (register id plus `review_by`, user decision 298).
+fn review_key(a: &Ahead) -> String {
+    format!("`[[{}]] {}` review_by {}", a.kind, a.id, a.review_by)
+}
+
+/// The lessons bullet for gates-register entries whose `review_by` is near (user decision 298; ER-41).
+pub fn review_entry(items: &[&Ahead]) -> String {
+    let mut out =
+        "- **From the gates register (ER-41), entries whose review_by is within a week; they block the day after it:**\n".to_string();
+    for a in items {
+        out.push_str(&format!("  {}.\n", review_key(a)));
+    }
+    out.push_str("  Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.\n");
+    out
+}
+
+/// The lessons text with the entries of `items` it does not hold yet added in one bullet, `None` when it holds them all: an entry is
+/// filed once per register id and `review_by`, not once per push.
+pub fn add_review_to_lessons(text: &str, items: &[Ahead]) -> Option<String> {
+    let new: Vec<&Ahead> = items.iter().filter(|a| !text.contains(&review_key(a))).collect();
+    if new.is_empty() {
+        return None;
+    }
+    Some(append_entry(text, &review_entry(&new)))
+}
+
+/// Files the register entries of the checkout at `root` whose review date is near `today` (the edge passes the clock in, ER-12) in the
+/// lessons file; the number filed. A register that cannot be read or parsed is an error, never "nothing near" (ER-33).
+pub fn record_review_ahead(root: &Path, today: Date) -> Result<usize, String> {
+    let reg_file = root.join(REGISTER);
+    let src = std::fs::read_to_string(&reg_file).map_err(|e| format!("{} cannot be read ({e})", reg_file.display()))?;
+    let (reg, errs) = register::parse(&src);
+    if let Some(e) = errs.first() {
+        return Err(format!(
+            "{} cannot be read whole ({e}), so its review dates are not measured",
+            reg_file.display()
+        ));
+    }
+    let ahead = register::review_ahead(&reg, today);
+    let file = root.join(LESSONS);
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{} cannot be read ({e})", file.display()))?;
+    let Some(next) = add_review_to_lessons(&text, &ahead) else {
+        return Ok(0);
+    };
+    let filed = ahead.iter().filter(|a| !text.contains(&review_key(a))).count();
+    std::fs::write(&file, next).map_err(|e| format!("{} cannot be written ({e})", file.display()))?;
+    Ok(filed)
 }
 
 /// What [`record`] did.
@@ -269,5 +321,65 @@ mod tests {
         std::fs::write(dir.path().join(LESSONS), "# Lessons\n").unwrap();
         assert_eq!(record_local(dir.path(), SHA, &items), Ok(Recorded::Added));
         assert_eq!(record_local(dir.path(), SHA, &items), Ok(Recorded::Already));
+    }
+
+    #[test]
+    fn a_near_review_date_is_filed_once_per_entry_and_date() {
+        let ahead = |id: &str, by: &str| Ahead {
+            kind: "not_gated",
+            id: id.into(),
+            review_by: Date::parse(by).unwrap(),
+        };
+        let lessons = "# Lessons\n\n## A section\nText.\n";
+        let a = [ahead("C06", "2026-12-13"), ahead("C13", "2026-12-13")];
+        let once = add_review_to_lessons(lessons, &a).expect("added");
+        assert!(
+            once.contains("`[[not_gated]] C06` review_by 2026-12-13") && once.contains("`[[not_gated]] C13` review_by 2026-12-13"),
+            "{once}"
+        );
+        assert!(
+            once.contains("Gates-date:") && once.contains("\n\n- **From the gates register"),
+            "{once}"
+        );
+        // the next push or night files nothing again
+        assert_eq!(add_review_to_lessons(&once, &a), None);
+        // a new entry is filed alone; a moved date is a new item
+        let more = add_review_to_lessons(
+            &once,
+            &[ahead("C13", "2026-12-13"), ahead("C20", "2026-12-14"), ahead("C06", "2026-12-20")],
+        )
+        .unwrap();
+        assert_eq!(more.matches("review_by 2026-12-13").count(), 2, "{more}");
+        assert!(more.contains("`[[not_gated]] C20` review_by 2026-12-14") && more.contains("`[[not_gated]] C06` review_by 2026-12-20"));
+        assert!(crate::check::c145::lessons_sites(&more).iter().all(|s| s.kind != "glued"));
+        assert_eq!(add_review_to_lessons(lessons, &[]), None);
+    }
+
+    #[test]
+    fn the_filing_reads_the_register_with_an_injected_clock_and_an_unreadable_one_is_not_measured() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+        std::fs::write(dir.path().join(LESSONS), "# Lessons\n").unwrap();
+        // no register: an error, never a pass
+        assert!(record_review_ahead(dir.path(), Date::parse("2026-12-07").unwrap()).is_err());
+        std::fs::write(dir.path().join(REGISTER), "not = toml = at all").unwrap();
+        assert!(
+            record_review_ahead(dir.path(), Date::parse("2026-12-07").unwrap())
+                .unwrap_err()
+                .contains("not measured")
+        );
+        let reg = "version = 1\n\n[[not_gated]]\nid = \"C06\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = 2026-12-13\napproved = \"user\"\n";
+        std::fs::write(dir.path().join(REGISTER), reg).unwrap();
+        assert_eq!(
+            record_review_ahead(dir.path(), Date::parse("2026-12-05").unwrap()).unwrap(),
+            0,
+            "eight days ahead"
+        );
+        assert_eq!(record_review_ahead(dir.path(), Date::parse("2026-12-06").unwrap()).unwrap(), 1);
+        assert_eq!(
+            record_review_ahead(dir.path(), Date::parse("2026-12-07").unwrap()).unwrap(),
+            0,
+            "once, not per run"
+        );
     }
 }
