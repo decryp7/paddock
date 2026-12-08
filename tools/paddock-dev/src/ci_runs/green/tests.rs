@@ -1730,3 +1730,35 @@ fn a_job_reaches_by_the_projects_its_runs_expected_map_gives_not_by_its_name() {
     // A name the line does not hold cannot be placed: reached, the safe side.
     assert!(with("crates").reaches("another name"));
 }
+
+/// User decision 287: a job that ran the `Test cache not held` step (a test-cache step wrote `held=false`) is listed so the verdict can show
+/// it; a job whose step was skipped (the cache held), a failed one, or no such step is not. The grade is never read from it.
+#[test]
+fn a_job_that_ran_the_cache_not_held_step_is_listed_and_a_skipped_or_failed_one_is_not() {
+    let job = |name: &str, steps: &[(&str, &str)]| {
+        crate::ci_runs::client::TimedJob::from_json(&json!({
+            "id": 1, "name": name, "conclusion": "success", "status": "completed",
+            "steps": steps.iter().map(|(n, c)| json!({"name": n, "conclusion": c})).collect::<Vec<_>>(),
+        }))
+    };
+    let jobs = [
+        job(
+            "crate (windows-latest)",
+            &[
+                ("Test cache store check", "success"),
+                ("Test cache not held (store check)", "success"),
+            ],
+        ),
+        job(
+            "crate (ubuntu-latest)",
+            &[
+                ("Test cache store check", "success"),
+                ("Test cache not held (store check)", "skipped"),
+            ],
+        ),
+        job("paddock-dev (macos-latest)", &[("Test cache not held (record)", "failure")]),
+        job("ui", &[("Run tests", "success")]),
+    ];
+    assert_eq!(cache_not_held(&jobs), vec!["crate (windows-latest)".to_string()]);
+    assert_eq!(CACHE_NOT_HELD_STEP, "Test cache not held");
+}

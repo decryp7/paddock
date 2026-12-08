@@ -40,6 +40,7 @@ fn facts() -> Facts {
         target_dir: Some("/t/".into()),
         inactive: Ok(BTreeSet::new()),
         test_filters: Default::default(),
+        flaky_reach: Err("not read in this test".into()),
         nextest_config: Default::default(),
         reached: Default::default(),
         goldens: Ok(Vec::new()),
@@ -3243,6 +3244,7 @@ fn heavy_gate(id: &str, rank: u8) -> Planned {
         ci_env: false,
         children_queue: false,
         reads_not_measured: false,
+        flaky: None,
     })
 }
 
@@ -4521,6 +4523,66 @@ mod member_tests {
             rows.iter().filter(|g| !g.id.starts_with("tests ")).all(|g| !g.reads_not_measured),
             "only the nextest rows read it"
         );
+    }
+
+    /// User decision 292 (ER-12): every row that runs nextest carries the grading of a FLAKY test (its workspace and the change's reach,
+    /// from the facts); no other row does. Delete the assignment in `tests_gate` and this goes red (call site, rule 106: `gates::tests_gate`).
+    #[test]
+    fn every_nextest_row_carries_the_flaky_grading_with_its_workspace_and_no_other_row_does() {
+        let mut facts = Facts {
+            member_gate: false,
+            ..member()
+        };
+        facts
+            .test_filters
+            .insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
+        facts.flaky_reach = Err("the control: an unknown reach".into());
+        let planned = plan_gates(&plan2(), &change(&["tools/paddock-dev/src/check/c141.rs"]), &facts);
+        let rows = run_gates(&planned);
+        let tests: Vec<_> = rows.iter().filter(|g| g.id.starts_with("tests ")).collect();
+        assert!(!tests.is_empty(), "the control: a tests row is planned: {:?}", ids(&planned));
+        for g in &tests {
+            let grading = g.flaky.as_ref().unwrap_or_else(|| panic!("{} has no grading", g.id));
+            assert_eq!(format!("tests {}", grading.workspace), g.id);
+            assert_eq!(
+                grading.reach,
+                Err("the control: an unknown reach".to_string()),
+                "the facts' reach, not another"
+            );
+        }
+        assert!(
+            rows.iter().filter(|g| !g.id.starts_with("tests ")).all(|g| g.flaky.is_none()),
+            "only the nextest rows grade"
+        );
+    }
+
+    /// User decision 292 (ER-12): the FLAKY tests a row passed with are filed in the lessons file of the checkout, once per test and
+    /// commit; a failure to file warns and never changes a verdict.
+    #[test]
+    fn the_flaky_tests_outside_the_reach_are_filed_in_the_lessons_file_once() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("docs")).unwrap();
+        std::fs::write(d.path().join("docs/lessons.md"), "# Lessons\n").unwrap();
+        let mut row = Row::not_measured("x", "y");
+        row.log = Some("/runs/a.log".into());
+        row.flaky_outside = vec![crate::pre_push::flaky::Outside {
+            test: "paddock-ipc::it peer::tests::a".into(),
+            why: "w".into(),
+        }];
+        let rows = vec![("tests crates".to_string(), row)];
+        crate::pre_push::file_flaky_outside(d.path(), Some("b3c254a2d50f1f21e4ce1be3721994e8070e6be5"), &rows);
+        crate::pre_push::file_flaky_outside(d.path(), Some("b3c254a2d50f1f21e4ce1be3721994e8070e6be5"), &rows);
+        let text = std::fs::read_to_string(d.path().join("docs/lessons.md")).unwrap();
+        assert_eq!(
+            text.matches("`paddock-ipc::it peer::tests::a` (gate row tests crates, commit b3c254a2d); log /runs/a.log")
+                .count(),
+            1,
+            "{text}"
+        );
+        // No commit and no lessons file: a warning, nothing written, no panic.
+        crate::pre_push::file_flaky_outside(d.path(), None, &rows);
+        crate::pre_push::file_flaky_outside(&d.path().join("missing"), Some("abc"), &rows);
+        assert_eq!(std::fs::read_to_string(d.path().join("docs/lessons.md")).unwrap(), text);
     }
 
     /// User decision 164 (2026-11-29): a developer's push runs the host tests of the workspaces it touches, narrowed to the packages the
