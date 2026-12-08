@@ -66,6 +66,9 @@ defineChartChecks({
       name: 'threads',
       selector: 'debrief-chart-card:has-text("ThreadId") pd-chart',
       charts: [/ThreadId wide/, /ThreadId thin/],
+      // Exemption approved by the user (decisions 269 and 276): the thin chart is too thin for the gap and the wide chart's thread
+      // segments are below the stack minimum, so neither has a gap for the no-gap control to take out.
+      controls: ['3 px bars', 'inflated tops'],
       open: (page, scheme, theme) => openMetrics(page, theme, scheme, true),
     },
     {
