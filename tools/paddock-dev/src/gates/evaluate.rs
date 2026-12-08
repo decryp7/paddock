@@ -266,7 +266,7 @@ pub fn evaluate(input: &Input) -> Outcome {
     // and a change that touches the entry (or a run whose base register cannot be read: not measured never passes, ER-33); on any
     // other push it is a warning, as is the reminder before the date.
     let base_reg = input.base_register_text.as_deref().map(|t| register::parse(t).0);
-    problems.extend(register::sunset_limits(&reg, base_reg.as_ref(), input.today));
+    problems.extend(register::sunset_limits(&reg, base_reg.as_ref(), input.today, &input.history));
     let tag_app = input
         .release_tag
         .as_deref()
@@ -289,6 +289,18 @@ pub fn evaluate(input: &Input) -> Outcome {
         } else {
             out.warnings.push(f);
         }
+    }
+    // User decision 298: a date of any other kind warns a week ahead, naming the entry, its date and the next step; on and after the
+    // date it blocks as before (`check_dates`). The same warning on every push gate and in the nightly (the one C100 call).
+    for a in register::review_ahead(&reg, input.today) {
+        out.warnings.push(Finding {
+            file: Some(REGISTER.to_string()),
+            line: None,
+            id: "register".to_string(),
+            message: a.message(),
+            fix: a.fix().to_string(),
+            sunset: true,
+        });
     }
     if let Some(why) = &input.history_error {
         finding(
@@ -1137,6 +1149,35 @@ mod tests {
         assert_eq!(sunset(&run_sunset(&reg, None, "2026-12-09", None)).len(), 1);
         // overdue, a release tag: a finding
         assert_eq!(sunset(&run_sunset(&reg, Some(&reg), "2026-12-09", Some("dyno-v1.2.0"))).len(), 1);
+    }
+
+    /// User decision 298: a `[[not_gated]]` date within a week is a warning naming the entry, its date and the next step; eight days
+    /// ahead nothing; on the date still a warning; the day after it blocks as before. `today` is injected.
+    #[test]
+    fn a_not_gated_review_date_warns_a_week_ahead_and_blocks_after_the_date() {
+        let reg = format!(
+            "{REG_HEAD}\n[[not_gated]]\nid = \"C06\"\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = 2026-12-08\napproved = \"coordinator\"\n"
+        );
+        let near = |o: &Outcome| o.warnings.iter().filter(|w| w.sunset).count();
+        let o = run_sunset(&reg, Some(&reg), "2026-11-30", None);
+        assert_eq!(near(&o), 0, "eight days ahead: {:?}", o.warnings);
+        for day in ["2026-12-01", "2026-12-07", "2026-12-08"] {
+            let o = run_sunset(&reg, Some(&reg), day, None);
+            assert_eq!(near(&o), 1, "{day}: {:?}", o.warnings);
+            let w = o.warnings.iter().find(|w| w.sunset).unwrap();
+            assert!(w.message.contains("2026-12-08") && w.fix.contains("Gates-date:"), "{w:?}");
+            assert!(w.warning().starts_with("::warning file=docs/gates.toml::C100 register "), "{w:?}");
+            assert!(!messages(&o).iter().any(|m| m.contains("has passed")), "{day}: {:?}", messages(&o));
+        }
+        let o = run_sunset(&reg, Some(&reg), "2026-12-09", None);
+        assert!(
+            messages(&o)
+                .iter()
+                .any(|m| m.contains("[[not_gated]] C06: review_by 2026-12-08 has passed")),
+            "{:?}",
+            messages(&o)
+        );
+        assert_eq!(near(&o), 0);
     }
 
     #[test]

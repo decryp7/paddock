@@ -108,6 +108,9 @@ pub fn open_train(g: &GitTrain) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// What reads a merge commit made in the clone (its root and the commit) and returns lines for its message.
+pub type Answers<'a> = dyn Fn(&Path, &str) -> Result<Vec<String>, String> + 'a;
+
 /// Fetches, merges and pushes. `check` is the merge check on the trial commit (the clone is its root); it returns the findings'
 /// text as an error. `onto` names the target (`origin/train/x`) instead of the open train.
 pub fn prepare(
@@ -116,18 +119,27 @@ pub fn prepare(
     onto: Option<&str>,
     check: &dyn Fn(&Path, &str) -> Result<(), String>,
 ) -> Result<Outcome, String> {
-    prepare_with(g, branch, onto, &[], check)
+    prepare_with(g, branch, onto, &[], &[], &|_, _| Ok(Vec::new()), check)
 }
 
 /// [`prepare`] for a member that re-lands work the target reverted: `relands` are the target's revert commits (any name git resolves
 /// in the clone; each must be an ancestor of the target) whose work the member re-applies. The trial's merge message then carries a
 /// `Reverted: <path>: ...` line for every file such a revert changed, which is how the merge check accepts the re-add (the
-/// integrator's real merge carries the same lines, `merge check --write-reverted`).
+/// integrator's real merge carries the same lines, `merge check --write-reverted`). `activate` are apps the trial's tree has switched
+/// on in `docs/ci-active-apps.toml` ([`crate::ci_runs::rule54::active_tree`]; user decision 306): the member reaches them through a shared
+/// crate or their own build inputs, and one `ci.yml` trial with their legs on is what lets it join a train. The merge keeps its two
+/// parents (so the trial reader finds it as any trial) and names the apps in a `Paddock-Trial-Activate` trailer.
+///
+/// `answers` reads the merge commit made first (the clone is its root) and returns the `Reverted:` lines the merge check would ask
+/// for and the member's own commits explain ([`crate::merge_check::answer_lines`], the generator `merge member` uses); they join the
+/// message, so the check judges the trial's merge as it would judge the train's (decision 322).
 pub fn prepare_with(
     g: &GitTrain,
     branch: &str,
     onto: Option<&str>,
     relands: &[String],
+    activate: &[String],
+    answers: &Answers,
     check: &dyn Fn(&Path, &str) -> Result<(), String>,
 ) -> Result<Outcome, String> {
     if !valid_branch(branch) {
@@ -196,6 +208,11 @@ pub fn prepare_with(
         return Ok(Outcome::Conflict { target, files });
     }
     let tree = out.lines().next().unwrap_or("").trim().to_string();
+    let tree = if activate.is_empty() {
+        tree
+    } else {
+        crate::ci_runs::rule54::active_tree(g, &tree, activate)?
+    };
     // The trial's merge carries the same trailers as a real one (`merge member`), written by the one helper: the member, its commit,
     // and for each re-landed revert a `Paddock-Reland` and the `Reverted:` lines that make the merge check accept the re-add.
     let mut relanded = Vec::new();
@@ -230,20 +247,32 @@ pub fn prepare_with(
     }
     let mut lines = crate::trailers::member_lines(&crate::trailers::named(branch), &branch_sha, &relanded);
     lines.extend(reverted);
-    let message = crate::trailers::with_block(
-        &format!(
-            "Merge {branch} ({}) into trial of {target}",
-            branch_sha.get(..9).unwrap_or(&branch_sha)
-        ),
-        &lines,
+    if !activate.is_empty() {
+        lines.push(format!("Paddock-Trial-Activate: {}", activate.join(",")));
+    }
+    let subject = format!(
+        "Merge {branch} ({}) into trial of {target}",
+        branch_sha.get(..9).unwrap_or(&branch_sha)
     );
-    let head = git(
-        g,
-        Child::Local,
-        &["commit-tree", &tree, "-p", &target_sha, "-p", &branch_sha, "-m", &message],
-    )?
-    .trim()
-    .to_string();
+    let commit_with = |lines: &[String]| -> Result<String, String> {
+        let message = crate::trailers::with_block(&subject, lines);
+        Ok(git(
+            g,
+            Child::Local,
+            &["commit-tree", &tree, "-p", &target_sha, "-p", &branch_sha, "-m", &message],
+        )?
+        .trim()
+        .to_string())
+    };
+    let mut head = commit_with(&lines)?;
+    // What the member's own commits explain (a file it deletes lines from on purpose) is read from the merge as made, then written
+    // into the message of the merge that is checked and pushed: the same lines a train merge of the member carries.
+    let mut own = answers(&g.root, &head).map_err(|e| format!("the trial's merge could not be read for answers: {e}"))?;
+    own.retain(|l| !lines.contains(l));
+    if !own.is_empty() {
+        lines.extend(own);
+        head = commit_with(&lines)?;
+    }
     if let Err(findings) = check(&g.root, &head) {
         delete(g, &format!("trial/{branch}"))?;
         return Ok(Outcome::Findings(findings));
@@ -805,7 +834,16 @@ mod tests {
             *seen.borrow_mut() = git_in(root, &["show", "-s", "--format=%B", head]);
             Ok(())
         };
-        let Outcome::Ready { .. } = prepare_with(&g, "feat/r", None, std::slice::from_ref(&revert), &record).unwrap() else {
+        let Outcome::Ready { .. } = prepare_with(
+            &g,
+            "feat/r",
+            None,
+            std::slice::from_ref(&revert),
+            &[],
+            &|_, _| Ok(Vec::new()),
+            &record,
+        )
+        .unwrap() else {
             panic!()
         };
         let message = seen.borrow().clone();
@@ -816,10 +854,245 @@ mod tests {
         // Not a commit of the target: refused, and no trial ref is left from this call.
         let main_sha = git_in(&w.origin, &["rev-parse", "refs/heads/main"]);
         let loose = git_in(&w.work, &["commit-tree", "-m", "x", &format!("{main_sha}^{{tree}}")]);
-        let e = prepare_with(&g, "feat/r", None, std::slice::from_ref(&loose), &ok)
+        let e = prepare_with(&g, "feat/r", None, std::slice::from_ref(&loose), &[], &|_, _| Ok(Vec::new()), &ok)
             .err()
             .unwrap_or_default();
         assert!(e.contains("--reland"), "{e}");
+    }
+
+    /// A file `f.txt` of main that an earlier commit (`old`) gave four lines, and a member that takes them out again on purpose
+    /// (its file is the one before them). Returns the member's branch name.
+    const OLD: &str = "alpha\nbeta\ngamma\ndelta\n";
+    const ADDED: &str = "one one\ntwo two\nthree three\nfour four\n";
+
+    fn deleting_member(w: &World, message: &str) -> &'static str {
+        commit(w, "main", "f.txt", OLD, "main");
+        commit(w, "main", "f.txt", &format!("{OLD}{ADDED}"), "main");
+        git_in(&w.work, &["checkout", "-q", "-B", "feat/del", "main"]);
+        std::fs::write(w.work.join("f.txt"), OLD).unwrap();
+        git_in(&w.work, &["add", "-A"]);
+        git_in(&w.work, &["commit", "-q", "-m", message]);
+        git_in(&w.work, &["push", "-q", "-f", "origin", "feat/del"]);
+        "feat/del"
+    }
+
+    /// Decision 322: the trial's synthetic merge of a member that deletes lines an earlier commit added carries the answer a train merge
+    /// of it carries, so the real merge check accepts it. Without the answers the same merge is refused (the control: the check sees it).
+    #[test]
+    fn a_trial_of_a_member_that_deletes_what_an_earlier_commit_added_is_judged_with_its_own_answer() {
+        let w = world();
+        let member = deleting_member(&w, "fix: take the lines out");
+        let g = open(&w);
+        let none = |_: &Path, _: &str| Ok(Vec::new());
+        let refused = prepare_with(
+            &g,
+            member,
+            Some("origin/main"),
+            &[],
+            &[],
+            &none,
+            &crate::merge_check::check_synthetic,
+        )
+        .unwrap();
+        let Outcome::Findings(text) = refused else { panic!("{refused:?}") };
+        assert!(text.contains("[backwards] f.txt"), "{text}");
+        assert!(git_in(&w.origin, &["branch", "--list", "trial/*"]).is_empty());
+        let seen = std::cell::RefCell::new(String::new());
+        let check = |root: &Path, head: &str| {
+            *seen.borrow_mut() = git_in(root, &["show", "-s", "--format=%B", head]);
+            crate::merge_check::check_synthetic(root, head)
+        };
+        let out = prepare_with(&g, member, Some("origin/main"), &[], &[], &crate::merge_check::answer_lines, &check).unwrap();
+        assert!(matches!(out, Outcome::Ready { .. }), "{out:?}");
+        let message = seen.borrow().clone();
+        assert!(
+            message.contains("Reverted: f.txt: ") && message.contains("(own deletion)"),
+            "{message}"
+        );
+        assert!(git_in(&w.origin, &["branch", "--list", "trial/*"]).contains("trial/feat/del"));
+    }
+
+    /// A merge made by hand on a stale tree: the member forked before the target gave `f.txt` its four lines, and the merge result is
+    /// the file without them (the target changed the file since the fork, so the member's diff does not explain the loss).
+    fn stale_merge(w: &World, member_message: &str) -> String {
+        commit(w, "main", "f.txt", OLD, "main");
+        git_in(&w.work, &["checkout", "-q", "-B", "feat/stale", "main"]);
+        std::fs::write(w.work.join("f.txt"), format!("{OLD}own\n")).unwrap();
+        git_in(&w.work, &["add", "-A"]);
+        git_in(&w.work, &["commit", "-q", "-m", member_message]);
+        commit(w, "main", "f.txt", &format!("{OLD}{ADDED}"), "main");
+        git_in(&w.work, &["checkout", "-q", "-B", "stale-result", "main"]);
+        std::fs::write(w.work.join("f.txt"), OLD).unwrap();
+        git_in(&w.work, &["add", "-A"]);
+        git_in(&w.work, &["commit", "-q", "-m", "tree of the stale merge"]);
+        let tree = git_in(&w.work, &["rev-parse", "stale-result^{tree}"]);
+        git_in(
+            &w.work,
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                "main",
+                "-p",
+                "feat/stale",
+                "-m",
+                "Merge feat/stale into main",
+            ],
+        )
+    }
+
+    /// The positive control: a stale revert (the target changed the file after the fork, the member did not delete those lines) is not
+    /// answered by anything generated, and the real check still refuses it.
+    #[test]
+    fn a_stale_revert_gets_no_generated_answer_and_stays_refused() {
+        let w = world();
+        let merge = stale_merge(&w, "feat: own line");
+        assert_eq!(crate::merge_check::answer_lines(&w.work, &merge).unwrap(), Vec::<String>::new());
+        let e = crate::merge_check::check_synthetic(&w.work, &merge).unwrap_err();
+        assert!(e.contains("[backwards] f.txt"), "{e}");
+    }
+
+    /// An answer the member's own commit message gives (`Reverted: <path>: <reason>`) is carried even where nothing is generated.
+    #[test]
+    fn an_answer_in_a_member_commit_message_is_carried() {
+        let w = world();
+        let merge = stale_merge(&w, "feat: own line\n\nReverted: f.txt: the member rewrites the file");
+        assert_eq!(
+            crate::merge_check::answer_lines(&w.work, &merge).unwrap(),
+            ["Reverted: f.txt: the member rewrites the file"]
+        );
+    }
+
+    /// User decision 306: a member that reaches an inactive app runs ONE trial with the app switched on. The trial's tree differs from the
+    /// plain merge only in `docs/ci-active-apps.toml`; the merge keeps its two parents, so the trial reader finds it as any trial, and
+    /// the apps are named in a trailer. A plain trial of the same head leaves the file as it was.
+    #[test]
+    fn a_trial_with_apps_activated_changes_only_the_active_file_and_keeps_its_two_parents() {
+        let w = world();
+        let active = crate::active_apps::TEST_FIXTURE.to_string();
+        std::fs::create_dir_all(w.work.join("docs")).unwrap();
+        commit(&w, "main", "docs/ci-active-apps.toml", &active, "main");
+        commit(&w, "feat/a", "a.txt", "a", "main");
+        let g = open(&w);
+        let apps = vec!["dyno".to_string(), "pitcrew".to_string()];
+        let plain = match prepare_with(&g, "feat/a", Some("origin/main"), &[], &[], &|_, _| Ok(Vec::new()), &ok).unwrap() {
+            Outcome::Ready { head, .. } => head,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            crate::active_apps::ActiveApps::parse(&git_in(&w.origin, &["show", &format!("{plain}:docs/ci-active-apps.toml")]))
+                .unwrap()
+                .active,
+            Default::default(),
+            "a plain trial leaves the set as the tree has it"
+        );
+        let Outcome::Ready { head, target_sha, .. } =
+            prepare_with(&g, "feat/a", Some("origin/main"), &[], &apps, &|_, _| Ok(Vec::new()), &ok).unwrap()
+        else {
+            panic!()
+        };
+        let body = git_in(&w.origin, &["show", &format!("{head}:docs/ci-active-apps.toml")]);
+        assert_eq!(
+            crate::active_apps::ActiveApps::parse(&body).unwrap().active,
+            apps.iter().cloned().collect(),
+            "the asked apps are active in the trial's tree"
+        );
+        assert_eq!(
+            git_in(&w.origin, &["diff", "--name-only", &plain, &head]),
+            "docs/ci-active-apps.toml",
+            "nothing else differs"
+        );
+        let parents = git_in(&w.origin, &["rev-list", "--parents", "-n", "1", &head]);
+        let parents: Vec<&str> = parents.split_whitespace().collect();
+        assert_eq!(parents.len(), 3, "a merge: {parents:?}");
+        assert_eq!(parents[1], target_sha, "the target is its first parent");
+        assert_eq!(
+            parents[2],
+            git_in(&w.origin, &["rev-parse", "refs/heads/feat/a"]),
+            "the member is its second"
+        );
+        let message = git_in(&w.origin, &["show", "-s", "--format=%B", &head]);
+        assert!(message.contains("Paddock-Trial-Activate: dyno,pitcrew"), "{message}");
+        // A tree with no such file cannot be activated, and nothing is pushed for it (the error names the file).
+        commit(&w, "feat/b", "b.txt", "b", "train/open");
+        let e = prepare_with(&g, "feat/b", Some("origin/train/open"), &[], &apps, &|_, _| Ok(Vec::new()), &ok)
+            .err()
+            .unwrap_or_default();
+        assert!(e.contains("ci-active-apps") || e.contains("git cat-file"), "{e}");
+    }
+
+    /// The real merge check, as `ci dispatch --trial` runs it on the trial commit (rule 114, decision 309).
+    fn real_check(root: &Path, head: &str) -> Result<(), String> {
+        crate::merge_check::command(&crate::merge_check::Request {
+            root: Some(root.to_path_buf()),
+            commit: Some(head.to_string()),
+            branch: None,
+            target: None,
+            generators: false,
+            gates: false,
+            write_reverted: None,
+            old_base_anyway: None,
+            no_trial: None,
+            no_rule54: None,
+            heavy_generators: false,
+            gates_base: None,
+        })
+        .map(|_| ())
+        .map_err(|e| e.message)
+    }
+
+    /// Decision 306, reported by the first real use: the merge check refused the activated trial ("the branch never touched
+    /// docs/ci-active-apps.toml, but the merge changed it"). It accepts the change exactly when the commit's `Paddock-Trial-Activate`
+    /// trailer names the apps the file newly switches on and nothing else of the file changed.
+    #[test]
+    fn the_real_merge_check_accepts_exactly_the_activation_the_trailer_names() {
+        let w = world();
+        let active = crate::active_apps::TEST_FIXTURE.to_string();
+        std::fs::create_dir_all(w.work.join("docs")).unwrap();
+        commit(&w, "main", "docs/ci-active-apps.toml", &active, "main");
+        commit(&w, "feat/a", "a.txt", "a", "main");
+        let g = open(&w);
+        let apps = vec!["dyno".to_string(), "pitcrew".to_string()];
+        let Outcome::Ready { head, .. } =
+            prepare_with(&g, "feat/a", Some("origin/main"), &[], &apps, &|_, _| Ok(Vec::new()), &real_check).unwrap()
+        else {
+            panic!("the real merge check refused the activated trial")
+        };
+        // Variants of the same commit: the tree and parents of `head`, another message.
+        let variant = |message: &str| {
+            let tree = git_in(&g.root, &["rev-parse", &format!("{head}^{{tree}}")]);
+            let parents = git_in(&g.root, &["rev-list", "--parents", "-n", "1", &head]);
+            let mut args = vec!["commit-tree".to_string(), tree];
+            for p in parents.split_whitespace().skip(1) {
+                args.extend(["-p".to_string(), p.to_string()]);
+            }
+            args.extend(["-m".to_string(), message.to_string()]);
+            git_in(&g.root, &args.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        let msg = git_in(&g.root, &["show", "-s", "--format=%B", &head]);
+        assert!(real_check(&g.root, &variant(&msg)).is_ok(), "same message: accepted");
+        // Positive controls (ER-33): no trailer, a trailer naming only one of the two, one naming other apps: all refused.
+        let without = msg.replace("Paddock-Trial-Activate: dyno,pitcrew", "");
+        let e = real_check(&g.root, &variant(&without)).unwrap_err();
+        assert!(e.contains("ci-active-apps.toml"), "{e}");
+        let partial = msg.replace("Paddock-Trial-Activate: dyno,pitcrew", "Paddock-Trial-Activate: dyno");
+        assert!(real_check(&g.root, &variant(&partial)).unwrap_err().contains("ci-active-apps.toml"));
+        let other = msg.replace("Paddock-Trial-Activate: dyno,pitcrew", "Paddock-Trial-Activate: spotter");
+        assert!(real_check(&g.root, &variant(&other)).unwrap_err().contains("ci-active-apps.toml"));
+        // Another change to the file under a valid trailer (an extra `next` entry beside the activation) is refused too.
+        let altered = active
+            .replace("active = []", "active = [\"dyno\", \"pitcrew\"]")
+            .replace("next = [", "next = [\"x\", ");
+        git_in(&w.work, &["checkout", "-q", "-B", "alt", "main"]);
+        std::fs::write(w.work.join("docs/ci-active-apps.toml"), altered).unwrap();
+        git_in(&w.work, &["commit", "-q", "-am", "alt"]);
+        let tree = git_in(&w.work, &["rev-parse", "alt^{tree}"]);
+        let (first, second) = (git_in(&w.work, &["rev-parse", "main"]), git_in(&w.work, &["rev-parse", "feat/a"]));
+        let bad = git_in(&w.work, &["commit-tree", &tree, "-p", &first, "-p", &second, "-m", &msg]);
+        assert!(
+            real_check(&w.work, &bad).unwrap_err().contains("ci-active-apps.toml"),
+            "another change is refused"
+        );
     }
 
     #[test]

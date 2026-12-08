@@ -4055,6 +4055,33 @@ Reason: four times a branch passed its author's push and failed the train's memb
 Reading: the added wall time of a developer's push is the row's run time plus the slot queue behind other gates, about 2 to 4.5 minutes of
 run for a paddock-dev or a one-package crates change; a docs change adds none. A paddock-dev change always runs the whole workspace.
 
+## Slow rows detached after a developer's push (2026-12-08, feat/push-slow-rows-after-push, decision 323)
+
+User decision 323 (2026-12-08): a developer's push runs the fast rows only and starts the slow rows (`tests <ws>`, `text-audits <ws>`) detached on the
+exact pushed commit; the member gate reuses a green record of the member's head. Reason: the host tests of decision 164 waited 30 to 60 minutes behind
+train work in throttle's queue and were the main cost of every review round.
+
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, other agents' gates running (1-minute load 4.0 to 8.6 at the start of each run, from `uptime`).
+- **Change measured:** this branch's own push, `tools/paddock-dev` plus docs (19 changed files at the first run). Every run is one run, wall time of the
+  whole `./dev check --pre-push` command (`date +%s` before and after), so a guide and not a claim (ER-28).
+- **Before (the old shape, the full gate):** `./dev check --pre-push --base origin/main` on the working tree, no stdin, which is the `Branch` shape that
+  still runs every row: **525 s wall**; its `tests tools/paddock-dev` row 410.6 s run plus 32.0 s queued, the other rows 0.1 to 80 s each. The machine
+  was lightly loaded, so the queue was short; the push's whole cost beyond the fast rows was 443 s here.
+- **After (the hook's shape):** `./dev check --pre-push --refs-from-stdin --remote origin` fed the push's own line (`refs/heads/feat/... <sha> ... 000`):
+  **182 s wall** at the first run (conformance-tests 133.5 s was the longest row; five rows red on fixable findings, all rows ran) and **117 s wall** at the last
+  commit with every fast row green except the expired C50 date (conformance-tests 81.3 s, conformance 42.5 s, member-audits 24.6 s). `tests tools/paddock-dev`
+  is listed as skipped with the reason "a developer's push runs only the fast rows; the slow rows run detached on the pushed commit".
+- **The detached run itself** (the command the hook starts, `check --pre-push --refs-from-stdin --set slow` fed the same line, run by hand here because
+  this branch's push could not yet start it: C50 was red on origin/main): **415 s wall**, `tests tools/paddock-dev` 408.4 s run, 0.0 s queued; it ran no
+  fast row and wrote `<state>/slow-rows/<sha>.json` with `passed` for `tests tools/paddock-dev` and `skipped` for `text-audits`.
+- **Why the saving is larger in practice than here:** the host tests wait in throttle's queue behind train work. The step queue of every push run since
+  decision 164 (`queue-times.log`, 1,257 push runs from 2026-11-29 to 2026-12-08, queued plus run seconds of the push's heavy steps): median 798 s, 75th
+  percentile 1,787 s, 90th percentile 3,681 s; queued alone median 426 s, 90th percentile 3,175 s. The fast rows are cheap and mostly outside the heavy
+  queue; the host tests are the part that waits. After this change that wait is not the push's.
+- **Not measured:** the push wall time under a 30 to 60 minute train queue (the machine was not in that state); a detached run superseded by a newer push
+  (tested with a stand-in starter, `detached_slow::tests`, never with a real process); the member gate's saving on a real train (it skips the member's
+  `tests <ws>` rows when the record is green, and `overlap-tests` still runs on the combined tree).
+
 ## The Rust check lists (2026-11-28, feat/generated-check-lists)
 
 Question: what do the generated check lists cost (user, 2026-11-28, in chat: each check declares itself once; the lists are generated and checked by `./dev gen check`)?

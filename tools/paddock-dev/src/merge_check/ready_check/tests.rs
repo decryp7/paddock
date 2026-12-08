@@ -449,27 +449,80 @@ fn with_every_lane_held_nothing_is_measured_and_the_run_says_why() {
     );
 }
 
-/// The lanes really run side by side: two stand-ins that each wait for the other can only finish when two lanes run at once; the wait is
-/// a hang detector (the deadline), not a timing assumption (ER-12).
+/// A rendezvous for the stand-in rows: `arrive` counts a lane in, `all_here` is true once `n` lanes have arrived. Arrivals are never
+/// counted out, so a lane that arrived late still sees the others after they have left (a count of the lanes *inside* would not: the
+/// first lane to see both leaves at once and the late one then waits for a partner that is gone, until its deadline).
+struct Meet {
+    arrived: AtomicUsize,
+    inside: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl Meet {
+    fn new() -> Self {
+        Meet {
+            arrived: AtomicUsize::new(0),
+            inside: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        }
+    }
+
+    fn arrive(&self) {
+        self.arrived.fetch_add(1, Ordering::SeqCst);
+        let now = self.inside.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+    }
+
+    fn leave(&self) {
+        self.inside.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Spins until `n` lanes have arrived; the deadline is a hang detector (ER-12), the answer is whether they did.
+    fn all_here(&self, n: usize) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while self.arrived.load(Ordering::SeqCst) < n {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+}
+
+/// The interleaving that made the lane test wait for its whole deadline under load, made explicit and single-threaded: the second lane
+/// arrives, the first sees both and leaves, and only then does the second look. It must still see that both arrived.
+#[test]
+fn a_late_lane_still_sees_the_lane_that_already_left() {
+    let m = Meet::new();
+    m.arrive();
+    m.arrive();
+    assert!(m.all_here(2));
+    m.leave();
+    assert!(m.all_here(2), "the second lane would wait for a partner that is gone");
+    m.leave();
+}
+
+/// The lanes really run side by side: two stand-ins that each wait for the other can only finish when two lanes run at once. No timing
+/// is assumed (ER-12): the wait ends on the other lane's arrival, and its deadline only detects a hang.
 #[test]
 fn branches_run_in_parallel_lanes_up_to_the_limit() {
     let r = repo();
-    let inside = AtomicUsize::new(0);
-    let peak = AtomicUsize::new(0);
-    let meet = Fake(|root: &Path| {
-        let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
-        peak.fetch_max(now, Ordering::SeqCst);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        while inside.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        let done = compiles(root);
-        inside.fetch_sub(1, Ordering::SeqCst);
+    let meet = Meet::new();
+    let rows = Fake(|root: &Path| {
+        meet.arrive();
+        let met = meet.all_here(2);
+        let done = if met {
+            compiles(root)
+        } else {
+            Err("the other lane never arrived".into())
+        };
+        meet.leave();
         done
     });
-    let (report, _) = check(&r, &["clean", "clean"], &meet, 2);
+    let (report, _) = check(&r, &["clean", "clean"], &rows, 2);
     assert_eq!(report.exit, Exit::Ok, "{}", report.text);
-    assert_eq!(peak.load(Ordering::SeqCst), 2, "two lanes were never inside the rows together");
+    assert_eq!(meet.peak.load(Ordering::SeqCst), 2, "two lanes were never inside the rows together");
     // With one lane the branches go one after the other.
     let inside = AtomicUsize::new(0);
     let peak = AtomicUsize::new(0);

@@ -21,6 +21,7 @@ pub mod dispatch_guards;
 pub mod fix_items;
 pub mod flakes;
 pub mod green;
+pub mod infra;
 pub mod job_record;
 pub mod landing;
 pub mod logfind;
@@ -32,6 +33,7 @@ pub mod reservation;
 pub mod reuse;
 pub mod rule54;
 pub mod schedule_skip;
+pub mod slow_record;
 #[cfg(test)]
 mod testutil;
 pub mod time;
@@ -310,6 +312,11 @@ pub struct DispatchArgs {
     /// merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add.
     #[arg(long, value_name = "REVERT", requires = "trial")]
     reland: Vec<String>,
+    /// With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, so their app legs run in this
+    /// one `ci.yml` trial on every OS (user decision 306: a member that reaches an inactive app through a shared crate or its inputs).
+    /// The trial merge keeps its two parents; its tree differs from the merge only in that file. Nothing of the branch is changed.
+    #[arg(long, value_name = "APPS", value_delimiter = ',', requires = "trial")]
+    activate: Vec<String>,
     /// A workflow input, `key=value` (repeat for more).
     #[arg(long = "input", value_name = "KEY=VALUE")]
     inputs: Vec<String>,
@@ -519,6 +526,10 @@ pub struct TrialVerdictArgs {
     /// The member's head, the full 40-hex commit id: only a trial merge of exactly this head counts.
     #[arg(long)]
     member_sha: String,
+    /// Apps (comma separated) whose legs the trial's declared scope must hold: a trial made with `--activate` for them (user decision 306).
+    /// A green trial that has no leg of one of them is not measured.
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    needs_apps: Vec<String>,
     /// The repository.
     #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
@@ -542,7 +553,7 @@ pub fn trial_verdict(a: &TrialVerdictArgs) -> Result<Report, CliError> {
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
-            verdict::trial(&mut client, &a.workflow, &a.branch, &a.member_sha)
+            verdict::trial_needing(&mut client, &a.workflow, &a.branch, &a.member_sha, &a.needs_apps)
         }
     };
     Ok(trial_report(&t, &a.branch))
@@ -1093,6 +1104,18 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
         .root
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+    // User decision 298: the same landing step files the gates-register review dates a week or less away (once per entry and
+    // date); push gates and the nightly only warn.
+    match fix_items::record_review_ahead(&root, crate::gates::register::Date::today()) {
+        Ok(0) => {}
+        Ok(n) => eprintln!(
+            "{n} gates-register review date(s) near their end added to {}",
+            crate::registers::LESSONS
+        ),
+        Err(e) => {
+            eprintln!("::warning::gates-register review dates not filed: {e}. Next step: run it in a checkout of the repository (--root).")
+        }
+    }
     let v = match token() {
         Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
         Ok(token) => {
@@ -1505,26 +1528,17 @@ fn trial_merge(
     let mut g = GitTrain::open(&url, &scratch, Some(token.to_string()), true, false).map_err(fail)?;
     // The trial's push holds while Gitea is down for at most this command's own --max (already validated by parse_request).
     g.push_hold = crate::wait::parse_duration(&a.max).ok();
-    let check = |root: &std::path::Path, head: &str| {
-        crate::merge_check::command(&crate::merge_check::Request {
-            root: Some(root.to_path_buf()),
-            commit: Some(head.to_string()),
-            branch: None,
-            target: None,
-            // The trial runs no code of the branch: generator checks and the member gate need a checkout.
-            generators: false,
-            gates: false,
-            write_reverted: None,
-            old_base_anyway: None,
-            no_trial: None,
-            no_rule54: None,
-            heavy_generators: false,
-            gates_base: None,
-        })
-        .map(|_| ())
-        .map_err(|e| e.message)
-    };
-    let prepared = trial::prepare_with(&g, branch, a.onto.as_deref(), &a.reland, &check);
+    // The trial runs no code of the branch: generator checks and the member gate need a checkout.
+    let check = crate::merge_check::check_synthetic;
+    let prepared = trial::prepare_with(
+        &g,
+        branch,
+        a.onto.as_deref(),
+        &a.reland,
+        &a.activate,
+        &crate::merge_check::answer_lines,
+        &check,
+    );
     // The merge, the check and the push are done with the clone: the dispatch that follows waits for a runner, and another agent's trial
     // must not wait behind that (ER-43: a waiter never holds what the work it waits for needs).
     g.release_clone();
