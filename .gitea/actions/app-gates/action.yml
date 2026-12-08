@@ -137,11 +137,15 @@ runs:
           if [ "$rc" -ne 0 ]; then
             status=1
             names=$(sed $'s/\x1b\\[[0-9;]*m//g' "$log" | sed -nE 's/^ *(FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL|LEAK-FAIL) +\[[^]]*\] +(\([^)]*\) +)?//p' | sort -u | sed -n '1,10p' | paste -sd ';' - | sed 's/;/; /g')
-            echo "::error::failed (exit $rc): $*${names:+ | failing tests: $names}"
+            # Exit 6 is `ci not-measured` (rule 109, 113): the tests passed but one could not look, never "failed".
+            if [ "$rc" -eq 6 ]; then echo "::error::not measured (exit 6): $*"; else echo "::error::failed (exit $rc): $*${names:+ | failing tests: $names}"; fi
           fi
           rm -f "$log"
           echo "::endgroup::"
         }
+        # Every nextest run goes through `ci not-measured` (rule 109, ER-33): nextest passes a test that returned early with a not-measured
+        # record, so the step reads the file the tests wrote and ends 6 (not measured), never green. `$dev` is the dev tool of the job.
+        dev="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev"
         config=()
         if [ -n "$NEXTEST_CONFIG" ]; then config=(--config-file "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$NEXTEST_CONFIG"); fi
         filter=(); notests=()
@@ -203,7 +207,7 @@ runs:
           echo "::notice::nextest: no test of the workspace matches the member filter ($FILTER); this half is skipped, not passed"
         else
           ran_tests=true
-          step ${wrap[@]+"${wrap[@]}"} cargo nextest run "${sel[@]}" --profile ci ${notests[@]+"${notests[@]}"}
+          step "$dev" ci not-measured -- ${wrap[@]+"${wrap[@]}"} cargo nextest run "${sel[@]}" --profile ci ${notests[@]+"${notests[@]}"}
         fi
         if [ "$RUNNER_OS" = Linux ] && [ ${#last[@]} -gt 0 ]; then
           sel=(${last[@]+"${last[@]}"} ${config[@]+"${config[@]}"} ${filter[@]+"${filter[@]}"})
@@ -211,7 +215,7 @@ runs:
             echo "::notice::nextest: no test of the last packages ($LAST_PACKAGES) matches the member filter ($FILTER); this half is skipped, not passed"
           else
             ran_tests=true
-            step ${wrap[@]+"${wrap[@]}"} cargo nextest run "${sel[@]}" --profile ci --no-tests=pass
+            step "$dev" ci not-measured -- ${wrap[@]+"${wrap[@]}"} cargo nextest run "${sel[@]}" --profile ci --no-tests=pass
           fi
         fi
         if [ "${GRAPH_FILTER:-}" = true ] && [ -n "$FILTER" ] && [ "$ran_tests" != true ] && [ "$RUNNER_OS" = Linux ]; then

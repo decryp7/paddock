@@ -392,6 +392,8 @@ jobs:
           PADDOCK_TEST_COST_REPORT: ${{ runner.temp }}/test-cost-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
           # A failed-only round (since_run): each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
           RERUN: ${{ github.event.inputs.since_run }}
+          # The not-measured file, one expression for this step and the record step below (rule 109).
+          PADDOCK_NOT_MEASURED_FILE: ${{ runner.temp }}/not-measured-paddock-dev.jsonl
         run: |
           # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
           if [ -z "$FILTER" ] && [ "$TEST_SKIP" = true ]; then echo "::notice::this run's selection holds no test of paddock-dev: nothing to test here"; exit 0; fi
@@ -410,7 +412,8 @@ jobs:
           part=()
           if [ -n "$PART_LABEL" ] && [ -z "$FILTER" ]; then part=(--partition "hash:${PART_LABEL#, }"); echo "::notice::nextest partition ${PART_LABEL#, } (hash of the test)"; fi
           set -o pipefail
-          cargo nextest run --profile ci --locked --no-fail-fast ${part[@]+"${part[@]}"} ${filter[@]+"${filter[@]}"} 2>&1 | tee "$RUNNER_TEMP/nextest-paddock-dev.log"
+          # Through `ci not-measured` (rule 109, ER-33): a test that could not look ends the step 6, not measured; the file stays for the record step.
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci not-measured --file "$PADDOCK_NOT_MEASURED_FILE" -- cargo nextest run --profile ci --locked --no-fail-fast ${part[@]+"${part[@]}"} ${filter[@]+"${filter[@]}"} 2>&1 | tee "$RUNNER_TEMP/nextest-paddock-dev.log"
 
       # ADR 0116, report-only (ER-41): the test-result record of paddock-dev's package (see the crates leg's step). Unlike the crates
       # job, paddock-dev's Linux leg runs its tests plainly (no coverage run), so it is cacheable on every runner. A leg that runs only a
@@ -427,6 +430,8 @@ jobs:
           # The job's display name (the `name:` of this job) and the run's attempt: the reader trusts a record by its own job's result.
           PADDOCK_JOB_NAME: paddock-dev (${{ matrix.os }}${{ matrix.part_label }})
           PADDOCK_RUN_ATTEMPT: ${{ github.run_attempt }}
+          # The tests step's not-measured file: a package with a test that could not look is stored no pass (rule 109).
+          PADDOCK_NOT_MEASURED_FILE: ${{ runner.temp }}/not-measured-paddock-dev.jsonl
           PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}
           PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}
           PADDOCK_SCCACHE_S3_ENDPOINT: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
@@ -1216,6 +1221,8 @@ jobs:
           TEST_CACHE_EXCLUDE: ${{ matrix.test_cache_exclude }}
           # A failed-only round (since_run): each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
           RERUN: ${{ github.event.inputs.since_run }}
+          # The not-measured file, one expression for this step and the record step below (rule 109).
+          PADDOCK_NOT_MEASURED_FILE: ${{ runner.temp }}/not-measured-crates.jsonl
         run: |
           # A member run that reaches none of the host packages has nothing to test on this host (the plan says so, never an empty list).
           if [ -z "$FILTER" ] && [ "$TEST_SKIP" = true ]; then echo "::notice::this member run reaches no package with OS-specific code: nothing to test on this runner (hostTests)"; exit 0; fi
@@ -1235,7 +1242,8 @@ jobs:
             echo "::notice::test-cache: nextest leaves out the packages with a reusable pass of the same key (and filter): $TEST_CACHE_EXCLUDE"
             if [ -n "$TEST_FILTER" ]; then filter=(-E "($TEST_FILTER) & ($TEST_CACHE_EXCLUDE)" --no-tests=warn); else filter=(-E "$TEST_CACHE_EXCLUDE" --no-tests=warn); fi
           fi
-          cargo nextest run "${sel[@]}" --all-features --profile ci ${filter[@]+"${filter[@]}"} 2>&1 | tee "$RUNNER_TEMP/nextest-crates.log"
+          # Through `ci not-measured` (rule 109, ER-33): a test that could not look ends the step 6, not measured; the file stays for the record step.
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci not-measured --file "$PADDOCK_NOT_MEASURED_FILE" -- cargo nextest run "${sel[@]}" --all-features --profile ci ${filter[@]+"${filter[@]}"} 2>&1 | tee "$RUNNER_TEMP/nextest-crates.log"
 
       # ADR 0116 amendment (ER-33): the positive control of the record step below. One put, get, list and delete of a scratch object in the
       # shared store, from this runner, on every OS and every ref (it writes only its own scratch key and removes it). A store that cannot
@@ -1264,6 +1272,8 @@ jobs:
           # The job's display name (the `name:` of this job) and the run's attempt: the reader trusts a record by its own job's result.
           PADDOCK_JOB_NAME: crate (${{ matrix.os }}${{ matrix.part_label }})
           PADDOCK_RUN_ATTEMPT: ${{ github.run_attempt }}
+          # The tests step's not-measured file: a package with a test that could not look is stored no pass (rule 109).
+          PADDOCK_NOT_MEASURED_FILE: ${{ runner.temp }}/not-measured-crates.jsonl
           PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}
           PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}
           PADDOCK_SCCACHE_S3_ENDPOINT: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
@@ -1292,12 +1302,14 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
         run: |
-          cargo nextest run -p paddock-shell -p paddock-secrets -p paddock-siblings --profile ci
-          cargo nextest run -p paddock-diag -p paddock-updater --profile ci
-          cargo nextest run -p paddock-download --no-default-features --profile ci
+          # Each run goes through `ci not-measured` (rule 109, ER-33): a test that could not look ends the step 6, not measured.
+          dev="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev"
+          "$dev" ci not-measured -- cargo nextest run -p paddock-shell -p paddock-secrets -p paddock-siblings --profile ci
+          "$dev" ci not-measured -- cargo nextest run -p paddock-diag -p paddock-updater --profile ci
+          "$dev" ci not-measured -- cargo nextest run -p paddock-download --no-default-features --profile ci
           # paddock-repo-graph's git and cargo adapters sit behind features that only paddock-dev (its own workspace) turns on;
           # its default build, without them, is the one Pacenotes uses.
-          cargo nextest run -p paddock-repo-graph --profile ci
+          "$dev" ci not-measured -- cargo nextest run -p paddock-repo-graph --profile ci
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
@@ -1720,7 +1732,9 @@ jobs:
       - name: heavy tool, tests
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
         working-directory: tools/throttle
-        run: cargo nextest run --profile ci --locked --no-fail-fast
+        # Through `ci not-measured` (rule 109, ER-33): a test that could not look ends the step 6, not measured.
+        run: |
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci not-measured -- cargo nextest run --profile ci --locked --no-fail-fast
 
       - name: heavy tool, deny
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}

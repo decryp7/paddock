@@ -1584,6 +1584,77 @@ fn a_target_with_a_read_the_graph_cannot_resolve_is_never_reused_and_says_why() 
     );
 }
 
+/// The CI record step and rule 109 (ER-33): a package with a test that recorded it could not look gets no pass from a log that shows it
+/// green; a file the tests step made and that is gone, or cannot be read, holds every package back; and the same log with a clean file
+/// stores both (the positive control: the check sees what the file says and nothing else).
+#[test]
+fn the_record_step_stores_no_pass_for_a_package_with_a_not_measured_test() {
+    let class = RunnerClass::of("linux", "x86_64");
+    let (mut a, mut b) = (cand("crates/a", "h1"), cand("crates/b", "h2"));
+    a.target.package = "pa".into();
+    b.target.package = "pb".into();
+    let cands = [a.clone(), b.clone()];
+    let log = [
+        "    Starting 2 tests across 2 binaries",
+        "        PASS [   0.010s] ( 1/2) pa t::ok",
+        "        PASS [   0.010s] ( 2/2) pb t::ok",
+        "     Summary [   0.020s] 2 tests run: 2 passed, 0 failed, 0 skipped",
+    ]
+    .join("\n");
+    let meta = RunMeta {
+        run: "9300".into(),
+        job: "crate (linux)".into(),
+        attempt: 1,
+        git_ref: "refs/heads/main".into(),
+        commit: "c0ffee".into(),
+        at: NOW,
+        os_build: String::new(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("nm.jsonl");
+    let env = |k: &str| (k == paddock_env::not_measured::VAR).then(|| file.to_string_lossy().into_owned());
+    let record = |stored_by: &str, text: &mut Vec<String>| {
+        let held = super::cmd::not_measured_packages(&env, text, true);
+        let (_d, s) = scratch();
+        let (lines, stored) = super::cmd::record_held(&log, &cands, &cfg(), &class, "", &meta, &s, OK, &held);
+        (lines, stored, stored_by.to_string())
+    };
+    // Control: the step made the file empty, nothing recorded: both packages are stored.
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(record("empty", &mut Vec::new()).1, 2);
+    // One test of pa could not look: pa is not stored, pb is, and the line says why.
+    let line = paddock_env::not_measured::Record {
+        test: "t::ok".into(),
+        package: "pa".into(),
+        reason: "no browser".into(),
+        next: "install it".into(),
+    }
+    .line();
+    std::fs::write(&file, format!("{line}\n")).unwrap();
+    let mut text = Vec::new();
+    let (lines, stored, _) = record("one", &mut text);
+    assert_eq!(stored, 1, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("not stored target=rust:crates/a") && l.contains("could not look")),
+        "{lines:?}"
+    );
+    assert!(text.iter().any(|l| l.contains("not measured: 1 tests (pa t::ok)")), "{text:?}");
+    // A line that cannot be read, and a file that is gone: nothing is stored.
+    std::fs::write(&file, "garbage\n").unwrap();
+    assert_eq!(record("garbage", &mut Vec::new()).1, 0);
+    std::fs::remove_file(&file).unwrap();
+    let mut text = Vec::new();
+    assert_eq!(record("gone", &mut text).1, 0);
+    assert!(text.iter().any(|l| l.contains("is gone")), "{text:?}");
+    // No variable, no gate asking (a local run without one): both are stored.
+    let none = |_: &str| None;
+    let held = super::cmd::not_measured_packages(&none, &mut Vec::new(), true);
+    let (_d, s) = scratch();
+    assert_eq!(super::cmd::record_held(&log, &cands, &cfg(), &class, "", &meta, &s, OK, &held).1, 2);
+}
+
 fn d_text(d: &Decision) -> String {
     match d {
         Decision::Run(w) => w.text(),

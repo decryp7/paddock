@@ -13,12 +13,22 @@ const rustStep = () => stepsOf(loadAction('app-gates')).find((s) => s.run?.inclu
 
 /**
  * Runs the Rust step with a fake `cargo` that logs its calls; `list` is what `cargo nextest list` prints (or "FAIL"). A fake `dev`
- * at the workspace root logs its calls too and exits with `devExit` (the rerun check's verdict).
+ * at the workspace root logs its calls too and exits with `devExit` (the rerun check's verdict). `dev ci not-measured -- <command>` is
+ * the one way the step runs nextest (rule 109): the fake runs the command after `--` and ends 6 when `notMeasured` (a test that could not look).
  */
-function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '', graph = '', devExit = 0 }) {
+function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '', graph = '', devExit = 0, notMeasured = false }) {
   const dir = mkdtempSync(join(tmpdir(), 'app-gates-'));
   const calls = join(dir, 'calls');
-  writeFileSync(join(dir, 'dev'), ['#!/bin/bash', `echo "dev $*" >> "${calls}"`, `exit ${devExit}`, ''].join('\n'));
+  writeFileSync(
+    join(dir, 'dev'),
+    [
+      '#!/bin/bash',
+      `echo "dev $*" >> "${calls}"`,
+      'if [ "$1 $2 $3" = "ci not-measured --" ]; then shift 3; "$@" || exit $?; exit ' + (notMeasured ? 6 : 0) + '; fi',
+      `exit ${devExit}`,
+      '',
+    ].join('\n'),
+  );
   chmodSync(join(dir, 'dev'), 0o755);
   writeFileSync(
     join(dir, 'cargo'),
@@ -77,6 +87,18 @@ test('the last packages are listed apart: an empty one is skipped with a notice,
 test('a nextest list that fails is not an empty selection: the run goes on and fails visibly', () => {
   const r = run({ filter: 'package(=x-a)', list: 'FAIL' });
   assert.equal(runs(r).length, 1, `the run must still be attempted\n${r.calls.join('\n')}`);
+});
+
+test('every nextest run goes through `dev ci not-measured`, and a run that ends 6 is shown as not measured, never failed (rule 109, 113)', () => {
+  const r = run({ filter: 'package(=x-a)', last: 'x-agent', list: 'x-a tests::one\n', lastList: 'x-agent t\n' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(runs(r).length, 2, r.calls.join('\n'));
+  assert.equal(r.calls.filter((c) => c.startsWith('dev ci not-measured -- cargo nextest run')).length, 2, r.calls.join('\n'));
+  // The same run with a test that could not look: the step is red and says not measured, not failed.
+  const nm = run({ filter: 'package(=x-a)', list: 'x-a tests::one\n', notMeasured: true });
+  assert.equal(nm.status, 1, nm.stdout + nm.stderr);
+  assert.match(nm.stdout, /::error::not measured \(exit 6\): .*ci not-measured -- cargo nextest run/);
+  assert.doesNotMatch(nm.stdout, /::error::failed \(exit 6\)/);
 });
 
 test('without a member filter nothing is listed and the full run is not narrowed (positive control)', () => {

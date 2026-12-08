@@ -23,6 +23,8 @@ pub const MODE: Mode = Mode::ReportOnly;
 pub const TEST_RUN_FAILED: i32 = 100;
 /// nextest: no test was run.
 pub const NO_TESTS_RUN: i32 = 4;
+/// `ci not-measured` (rule 109): the run passed, but a test recorded that it could not look (its own exit code, not nextest's).
+pub const TESTS_NOT_MEASURED: i32 = 6;
 
 /// Arguments of `dev ci nextest-exit`.
 #[derive(Args, Debug)]
@@ -43,7 +45,7 @@ pub fn seen(code: i32) -> Seen {
             findings: true,
             ..Seen::default()
         },
-        NO_TESTS_RUN => Seen {
+        NO_TESTS_RUN | TESTS_NOT_MEASURED => Seen {
             nothing_measured: true,
             ..Seen::default()
         },
@@ -63,6 +65,11 @@ pub fn report(mode: Mode, name: &str, code: i32) -> Report {
                 "{name}: cargo nextest ended with exit {code} before it could tell a test result (the build or the run set-up broke)."
             ),
             "read the output above; the step is red because a check that cannot run is never green (rule 113).",
+        )
+    } else if code == TESTS_NOT_MEASURED {
+        crate::log_text::error_line(
+            &format!("{name}: a test could not look (exit {TESTS_NOT_MEASURED} of `ci not-measured`), so it is not measured."),
+            "read the not-measured line above and make the machine able to look.",
         )
     } else if s.nothing_measured {
         crate::log_text::error_line(
@@ -90,6 +97,14 @@ mod tests {
 
     fn exit(code: i32) -> Exit {
         report(Mode::ReportOnly, "Memory budget", code).exit
+    }
+
+    /// Rule 109: `ci not-measured` ends 6 when a test could not look; in this step that is not measured, never the finding's green.
+    #[test]
+    fn a_test_that_could_not_look_is_not_measured_never_green() {
+        let r = report(Mode::ReportOnly, "Memory budget", TESTS_NOT_MEASURED);
+        assert_eq!(r.exit, Exit::NotMeasured);
+        assert!(r.text.starts_with("::error::") && r.text.contains("could not look"), "{}", r.text);
     }
 
     #[test]
