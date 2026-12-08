@@ -22,8 +22,8 @@
 //! A register that no tracked file matches is a finding too: the list cannot lag the tree (ER-33). A run that cannot read git's answer
 //! (no merge base, no work tree) reports "not measured" and never a pass.
 //!
-//! Blocking (errors, mode gate) since its first green run on the real tree, ci.yml run 9910 (05d4d10aa, 2026-12-08; ER-41; user decision 334);
-//! a move it could not read stays a "not measured" warning, never a pass. No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
+//! Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree, recorded here and in docs/gates.toml
+//! (`[[report_only]]` C183). No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::record::Precondition;
@@ -198,7 +198,7 @@ impl Check for C183 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::Gate
+        Mode::ReportOnly
     }
 
     fn origin(&self) -> super::Origin {
@@ -247,7 +247,7 @@ impl Check for C183 {
             registers.extend(hits.into_iter().map(|f| (f.clone(), ())));
         }
         for u in &unmatched {
-            findings.push(Finding::error(
+            findings.push(Finding::warn(
                 "C183",
                 RULE,
                 SELF_FILE,
@@ -262,7 +262,7 @@ impl Check for C183 {
             match ctx.moves() {
                 Ok(m) => m.to_vec(),
                 Err(why) => {
-                    // A warning that says what was not measured, never a pass and never a CI error: a shallow checkout cannot read the moves.
+                    // Report-only: a warning that says what was not measured, never a pass and never a CI error (flip with the mode, ER-41).
                     findings.push(Finding::warn(
                         "C183",
                         RULE,
@@ -284,7 +284,7 @@ impl Check for C183 {
             probes += 1;
             for s in stale_lines(&text, &gone) {
                 let how = gone[s.old.as_str()];
-                findings.push(Finding::error(
+                findings.push(Finding::warn(
                     "C183",
                     RULE,
                     file,

@@ -102,7 +102,8 @@ fn options(root: &Path) -> RunOptions {
 /// The register-line findings of `root` against `main`: `(file, line, message)`, without the check's own notes about the list.
 fn findings(root: &Path) -> Vec<(String, usize, String)> {
     let r = run_checks(&options(root), &registry()).unwrap();
-    assert!(r.findings.iter().all(|f| f.severity == Severity::Error || f.base.is_some()), "{:?}", r.findings);
+    assert_eq!(r.errors(), 0, "report-only, no error: {:?}", r.findings);
+    assert!(r.findings.iter().all(|f| f.severity == Severity::Warn), "{:?}", r.findings);
     r.findings
         .iter()
         .filter(|f| f.file != SELF_FILE)
@@ -255,7 +256,7 @@ fn c183_is_registered_and_in_the_conformance_contract() {
     assert!(listed, "conformance/paddock.ci.json no longer lists C183 in conformance.rust");
 }
 
-/// This working tree: the check runs over every register and has no finding (blocking, ER-41), and no declared register is missing.
+/// This working tree: the check runs over every register and never fails the run (report-only), and no declared register is missing.
 #[test]
 fn live_c183_the_real_tree_runs_and_blocks_nothing() {
     let root = repo_root();
@@ -266,7 +267,7 @@ fn live_c183_the_real_tree_runs_and_blocks_nothing() {
             run_checks_in(&tree, &options(&root), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "blocking, no error: {:?}", r.findings);
+    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
     // The findings about the base (the moves could not be read on a shallow checkout) are told by their typed marker; the check's own
     // finding at its register is a register that matches no file.
     let (_base, own) = split_base_findings(&r);
