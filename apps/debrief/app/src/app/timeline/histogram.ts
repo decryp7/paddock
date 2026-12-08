@@ -12,7 +12,11 @@ export const HIST_VB = 100;
 const TOP_PAD = 4;
 /** Stack order from the baseline: the one order of every level chart ({@link LEVEL_STACK}). */
 export const HIST_STACK: readonly Level[] = LEVEL_STACK;
-/** Smallest segment drawn for a level that is present in a bucket (viewBox units). */
+/**
+ * Smallest segment drawn for a level that is present in a bucket (viewBox units). Approved by the user (user decision 319, in chat):
+ * the timeline histogram keeps this minimum segment and its 2 px buckets, an exception to rule NEW-stack-top-true, so a rare level
+ * stays visible in the narrow strip.
+ */
 const MIN_SEGMENT: Partial<Record<Level, number>> = { Fatal: 3, Error: 3, Warning: 2 };
 /** Bar width as a share of the bucket; the rest is the gap between bars. */
 const BAR = 0.76;

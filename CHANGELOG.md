@@ -4,6 +4,20 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Breaking: charts are checked by layout and by reviewed goldens (user decision 318)
+- `@decryp7/paddock-e2e`: `chart-checks.ts` replaces `drawn-marks.ts`. `chartLayoutProblems` reads every bar from ECharts' layout and
+  drawn elements and asserts the bar count, `MIN_BAR_PX`, separated joins, tops true to their value (`convertToPixel`), equal sides
+  and stack edges on whole device pixels; what it cannot read fails unless a typed `Exemption` (267, 269, 276, 280, 319) names the
+  approving decision. `expectChartGoldens` compares each chart with its reviewed `toHaveScreenshot` golden (ratios 1 and 2, light and
+  dark, no tolerance; macOS pictures compared on the development Mac, skipped with a reason elsewhere). `defineChartChecks` writes an
+  app's chart tests from its views; `LAYOUT_CONTROLS` (no gap, 3 px bars, inflated tops) must turn the layout checks red.
+  `drawnChartProblems`, `chartPixels`, `chartGround`, `repaintBars`, `greyAt`, `drawnContrast`, `seenBy`, `drawnDeltaE`, `VISIONS`
+  and `DRAWN_CONTROLS` are removed (no shims before v1); colours are the token tests'.
+- `crispStacks` puts a stack's sides on whole device pixels too (review of ea05e5867: a 1 px outline split across two columns at ratio 1).
+- A Cancelled segment too short for its dots is a hollow 1 px outline in its neutral, and Cancelled's legend key is that outline (user
+  decision 320): `outcomeItemStyle('cancelled')` carries `pdShortHollow` and `pdLegend`, and `stackLayoutPatch` applies them (its
+  result may now carry `legend`).
+
 ### Breaking: the ECharts theme carries look only
 - `createEchartsTheme` (and so `registerPaddockTheme` and `pd-chart`) no longer sets a palette (`color`), a layout (`grid`, whose
   `containLabel: true` turned an app's grid insets into an outer box), series defaults (`line`, `bar`, `scatter`) or mark styles

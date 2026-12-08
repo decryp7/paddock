@@ -92,6 +92,8 @@ export interface StackLayoutChart {
         i: number,
       ) => void,
     ): void;
+    /** The chart's legend, when it has one: {@link stackLayoutPatch} gives a series its own legend key (`pdLegend`). */
+    getComponent?(type: string): { get(path: string | string[]): unknown } | undefined;
   };
 }
 
@@ -103,11 +105,12 @@ export interface CrispElement {
 }
 
 /**
- * Puts every horizontal edge of every stack segment on a whole device pixel, as Highcharts' `crisp` does (user decision 279, which
- * partly reverses 278): a segment boundary laid out between two rows blended the 1 px gap (or an edge) over both at half its colour, and
+ * Puts every edge of every stack segment on a whole device pixel, as Highcharts' `crisp` does (user decision 279, which partly
+ * reverses 278; the sides since the review of ea05e5867): a segment boundary laid out between two rows blended the 1 px gap (or an edge)
+ * over both at half its colour, a side between two columns split a 1 px outline over both, and
  * two edged segments (Failed on Cancelled, Debug on Information) touched: of two edged segments the upper one is drawn from 1 px higher. Every other
- * edge moves at most half a device pixel, so a stack's top stays within that of its value (rule NEW-stack-top-true); widths stay
- * ECharts options ({@link stackLayoutPatch}).
+ * edge moves at most half a device pixel, so a stack's top stays within that of its value (rule NEW-stack-top-true); the bar width is
+ * still the whole-pixel `barWidth` of {@link stackLayoutPatch}, its left edge rounded.
  * It relies on two facts of ECharts' BarView, pinned by a spec against the real library: the drawn rectangle is the layout less
  * `min(borderWidth, |width|, |height|) / 2` on each side, and `setShape` on it draws until the next render. pd-chart calls it after each
  * `finished` (no setOption, so no timer); it returns how many segments it moved, 0 once all are in place.
@@ -156,7 +159,10 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
       // border's width below it: 2 device pixels at a ratio of 2, the drawn check's gallery Tue).
       const lift = g.gapped && i === topIndex ? 2 * inset : 0;
       const side = mixed && !g.gapped ? STACK_GAP_PX : 0;
-      const next = { y: t - lift + inset, height: Math.max(0, b - t + lift - 2 * inset), x: g.left + inset + side, width: Math.max(0, g.width - 2 * inset - 2 * side) };
+      // The sides on whole device pixels too (review of ea05e5867, P1-2): a 1 px outline at a fractional x split across two columns at
+      // a device pixel ratio of 1 (Debrief's quiet levels on Home's history, calm light). Every segment of a stack snaps the same edges.
+      const [left, right] = [snap(g.left), snap(g.left + g.width)];
+      const next = { y: t - lift + inset, height: Math.max(0, b - t + lift - 2 * inset), x: left + inset + side, width: Math.max(0, right - left - 2 * inset - 2 * side) };
       const sh = g.el.shape!;
       const [nowTop, nowH] = sh.height < 0 ? [sh.y + sh.height, -sh.height] : [sh.y, sh.height];
       const [nowX, nowW] = sh.width < 0 ? [sh.x + sh.width, -sh.width] : [sh.x, sh.width];
@@ -217,11 +223,13 @@ function barShare(gap: unknown): number {
  * post-draw pass, no pixel snapping (the edges of a bar centred on a fractional x stay soft at a device pixel ratio of 2). Pure over
  * the chart it reads.
  */
-export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series: object[] } | null {
+export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series?: object[]; legend?: { data: unknown[] } } | null {
   const patch: object[] = [];
   let changed = false;
   // An instance with no option yet (a theme set first) has no model: nothing to lay out.
-  chart.getModel()?.eachSeries((s, i) => {
+  const model = chart.getModel();
+  if (!model) return null;
+  model.eachSeries((s, i) => {
     patch[i] = {};
     if (s.subType !== 'bar' || !s.get('stack')) return;
     const data = s.getData();
@@ -263,9 +271,20 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
       // off: too short for the pattern inside its edge, the stripes broke its top (Pitcrew's sparklines, 1.1 to 2.0:1) and a hollow
       // Unknown showed nothing. Corners stay: ECharts fits a radius into a short bar itself.
       const edgeColour = gapped ? undefined : s.get(['itemStyle', 'borderColor']);
-      const edge = gapped ? 0 : Math.min(border, Math.floor(heights[k]! / 2));
+      // A series that asks for it (`pdShortHollow`, Cancelled: user decision 320) is drawn as a hollow 1 px outline in its edge colour
+      // instead: a shape, not a grey shade beside Succeeded's grey. Too short for a hollow (under 2 px) it is solid like the others.
+      const hollow = s.get(['itemStyle', 'pdShortHollow']);
+      const hollowFill = typeof hollow === 'string' && heights[k]! >= 2 * STACK_GAP_PX ? hollow : undefined;
+      const edge = gapped ? 0 : Math.min(hollowFill ? STACK_GAP_PX : border, Math.floor(heights[k]! / 2));
+      const fill = hollowFill ?? edgeColour;
       // ECharts has no "no decal" for an item (a null inherits the series' one): a decal in the fill's own colour draws nothing.
-      const want = { ...own, borderWidth: edge, ...(typeof edgeColour === 'string' ? { color: edgeColour, decal: { symbol: 'rect', color: edgeColour } } : {}) };
+      const want = {
+        ...own,
+        borderWidth: edge,
+        ...(typeof fill === 'string' ? { color: fill, decal: { symbol: 'rect', color: fill } } : {}),
+        // The hollow's outline is stated, never inherited from the series.
+        ...(hollowFill && typeof edgeColour === 'string' ? { borderColor: edgeColour } : {}),
+      };
       if (obj?.pdItemStyle && obj.itemStyle?.['borderWidth'] === edge) return item;
       itemsChanged = true;
       return obj ? { ...obj, pdItemStyle: own ?? {}, itemStyle: want } : { value: item, pdItemStyle: {}, itemStyle: want };
@@ -276,7 +295,28 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
       changed = true;
     }
   });
-  return changed ? { series: patch.map((p) => p ?? {}) } : null;
+  // A series' own legend key (`pdLegend` in its item style, Cancelled's hollow outline: user decision 320), set once.
+  const legend = model.getComponent?.('legend');
+  let legendPatch: { data: unknown[] } | undefined;
+  if (legend) {
+    const keys: { name: string; style: unknown }[] = [];
+    model.eachSeries((s) => keys.push({ name: String(s.get('name') ?? ''), style: s.get(['itemStyle', 'pdLegend']) }));
+    if (keys.some((k) => k.style && typeof k.style === 'object')) {
+      const data = keys.map((k) => (k.style && typeof k.style === 'object' ? { name: k.name, itemStyle: k.style } : k.name));
+      // Compared by name and the key's colour, border colour and width: ECharts fills a decal's defaults into the stored key, so a
+      // settled legend compared whole would be set again on every pass.
+      const norm = (items: unknown): string =>
+        JSON.stringify(
+          (Array.isArray(items) ? items : []).map((d) => {
+            const o = (typeof d === 'string' ? { name: d } : d) as { name?: unknown; itemStyle?: { color?: unknown; borderColor?: unknown; borderWidth?: unknown } };
+            return [o.name, o.itemStyle?.color, o.itemStyle?.borderColor, o.itemStyle?.borderWidth];
+          }),
+        );
+      if (norm(legend.get('data')) !== norm(data)) legendPatch = { data };
+    }
+  }
+  if (!changed && !legendPatch) return null;
+  return { ...(changed ? { series: patch.map((p) => p ?? {}) } : {}), ...(legendPatch ? { legend: legendPatch } : {}) };
 }
 
 /**

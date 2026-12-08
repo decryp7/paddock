@@ -129,7 +129,10 @@ export class VisualExportService {
     }
   }
 
-  /** The chart as a PNG data URL at `dpr` (the screen's ratio from a card; twice the size by default), on the theme's background. */
+  /**
+   * The chart as a PNG data URL on the theme's background, at the screen's ratio `dpr` from a card but never under 2 (review of
+   * ea05e5867, P2-4: a PNG at ratio 1 was blurry when scaled in a document); its stacks are laid out for the ratio it is drawn at.
+   */
   async chartPng(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE, dpr = 2): Promise<string> {
     const init = await this.loadECharts();
     const host = document.createElement('div');
@@ -137,9 +140,10 @@ export class VisualExportService {
     document.body.appendChild(host);
     const chart = init(host, undefined, { renderer: 'canvas', ...size });
     try {
+      const ratio = Math.max(2, dpr);
       chart.setOption(VisualExportService.staticOption(option));
-      VisualExportService.layOut(chart, dpr);
-      return chart.getDataURL({ type: 'png', pixelRatio: dpr, backgroundColor: SVG_PALETTES[this.theme()].background });
+      VisualExportService.layOut(chart, ratio);
+      return chart.getDataURL({ type: 'png', pixelRatio: ratio, backgroundColor: SVG_PALETTES[this.theme()].background });
     } finally {
       chart.dispose();
       host.remove();
