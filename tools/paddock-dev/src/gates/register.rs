@@ -640,7 +640,7 @@ pub struct Version {
     pub text: String,
 }
 
-fn dated(r: &Register) -> BTreeMap<String, Date> {
+fn stamps(r: &Register) -> BTreeMap<String, Stamp> {
     let mut m = BTreeMap::new();
     for e in r.not_gated.iter().chain(&r.conditional).chain(&r.report_only).chain(&r.level) {
         m.insert(
@@ -653,19 +653,30 @@ fn dated(r: &Register) -> BTreeMap<String, Date> {
                     format!(" [{}]", e.apps.join(","))
                 }
             ),
-            e.stamp.review_by,
+            e.stamp.clone(),
         );
     }
     for p in &r.planned {
-        m.insert(p.id.clone(), p.stamp.review_by);
+        m.insert(p.id.clone(), p.stamp.clone());
     }
     for e in &r.ignored {
-        m.insert(e.path.clone(), e.stamp.review_by);
+        m.insert(e.path.clone(), e.stamp.clone());
     }
     for d in &r.defects {
-        m.insert(format!("defect:{}", d.path), d.stamp.review_by);
+        m.insert(format!("defect:{}", d.path), d.stamp.clone());
     }
     m
+}
+
+fn dated(r: &Register) -> BTreeMap<String, Date> {
+    stamps(r).into_iter().map(|(k, s)| (k, s.review_by)).collect()
+}
+
+/// The entries whose `review_by` differs between two versions, as `(key, old, new)`: the one definition of "a date moved", shared by
+/// the history check, the due listing and the sunset rule's extension (ER-22, ER-42).
+fn moved_dates<'a>(before: &'a BTreeMap<String, Date>, now: &'a BTreeMap<String, Date>) -> impl Iterator<Item = (&'a String, Date, Date)> {
+    now.iter()
+        .filter_map(|(k, new)| before.get(k).filter(|o| *o != new).map(|old| (k, *old, *new)))
 }
 
 /// Each ratchet's target release and `blocks_tag`, keyed `<id> <app>`.
@@ -674,6 +685,56 @@ fn ratchet_state(r: &Register) -> BTreeMap<String, (String, String)> {
         .iter()
         .map(|x| (format!("{} {}", x.id, x.app), (x.target.clone(), x.blocks_tag.clone())))
         .collect()
+}
+
+/// One register entry whose `review_by` is within a window of today or has passed (`dev gates due`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DueDate {
+    /// The entry key, as the date history names it (`C50`, `C13 [dyno]`, `defect:<path>`).
+    pub key: String,
+    /// Who works on it.
+    pub owner: String,
+    /// When it is reviewed at the latest.
+    pub review_by: Date,
+    /// Days from today to `review_by`; negative once it has passed.
+    pub days_left: i64,
+    /// Moving the date again is a second (or later) move of the entry, which takes `approved: user`.
+    pub needs_user: bool,
+}
+
+/// How many times each entry's `review_by` moved over `versions` (oldest first): the count `date_history_by_commit` judges a move by.
+pub fn date_moves(versions: &[Version]) -> BTreeMap<String, u32> {
+    let mut moves: BTreeMap<String, u32> = BTreeMap::new();
+    let mut prev: Option<BTreeMap<String, Date>> = None;
+    for v in versions {
+        let now = dated(&parse(&v.text).0);
+        if let Some(before) = &prev {
+            for (k, _, _) in moved_dates(before, &now) {
+                *moves.entry(k.clone()).or_insert(0) += 1;
+            }
+        }
+        prev = Some(now);
+    }
+    moves
+}
+
+/// Every dated entry of `r` whose `review_by` is within `days` of `today` or already past, soonest first (then by key). `versions` is the
+/// register's history (oldest first, as [`date_history_by_commit`] reads it): an entry that has moved once needs the user for its next move.
+pub fn due_dates(r: &Register, versions: &[Version], today: Date, days: i64) -> Vec<DueDate> {
+    let moves = date_moves(versions);
+    let mut out: Vec<DueDate> = stamps(r)
+        .into_iter()
+        .filter(|(_, s)| s.review_by.0 - today.0 <= days)
+        .map(|(key, s)| DueDate {
+            needs_user: moves.get(&key).is_some_and(|n| *n >= 1),
+            key,
+            owner: s.owner,
+            review_by: s.review_by,
+            days_left: s.review_by.0 - today.0,
+        })
+        .collect();
+    out.sort_by(|a, b| (a.days_left, &a.key).cmp(&(b.days_left, &b.key)));
+    out
 }
 
 /// The trailer key that approves a move of a date or of a ratchet's target.
@@ -738,17 +799,15 @@ pub fn date_history_by_commit(versions: &[Version]) -> Vec<(String, Problem)> {
         }
         prev_state = Some(now_state);
         if let Some(before) = &prev {
-            for (k, old, new) in moves_between(before, &now) {
-                {
-                    let k = &k;
-                    let id = k.split(" [").next().unwrap_or(k);
-                    let move_ = format!("{id} {old} -> {new}");
-                    let n = moves.entry(k.clone()).or_insert(0);
-                    *n += 1;
-                    // The first move takes the coordinator's or the user's approval, a second move of the entry the user's.
-                    let needs = if *n >= 2 { Approver::User } else { Approver::Coordinator };
-                    let line = format!("{GATES_DATE}: {move_}; approved: {}", needs.as_str());
-                    match date_move_claim(&v.trailers, GATES_DATE, &move_).verdict("approved", needs, line) {
+            for (k, old, new) in moved_dates(before, &now) {
+                let id = k.split(" [").next().unwrap_or(k);
+                let move_ = format!("{id} {old} -> {new}");
+                let n = moves.entry(k.clone()).or_insert(0);
+                *n += 1;
+                // The first move takes the coordinator's or the user's approval, a second move of the entry the user's.
+                let needs = if *n >= 2 { Approver::User } else { Approver::Coordinator };
+                let line = format!("{GATES_DATE}: {move_}; approved: {}", needs.as_str());
+                match date_move_claim(&v.trailers, GATES_DATE, &move_).verdict("approved", needs, line) {
                         Verdict::Approved => {}
                         Verdict::Mismatch { why } if *n >= 2 => out.push((
                             v.sha.clone(),
@@ -771,21 +830,12 @@ pub fn date_history_by_commit(versions: &[Version]) -> Vec<(String, Problem)> {
                             },
                         )),
                     }
-                }
             }
         }
         prev = Some(now);
     }
     let _ = entry_key_matches;
     out
-}
-
-/// The dates that differ between two versions: (key, old, new). The one finder of a moved date, shared by the history check and the
-/// sunset rule's extension (ER-22, ER-42).
-fn moves_between(before: &BTreeMap<String, Date>, now: &BTreeMap<String, Date>) -> Vec<(String, Date, Date)> {
-    now.iter()
-        .filter_map(|(k, new)| before.get(k).filter(|o| *o != new).map(|old| (k.clone(), *old, *new)))
-        .collect()
 }
 
 /// The register key of an entry ([`dated`]'s: its id, with its apps when it names some).
@@ -811,8 +861,8 @@ fn moves_of(versions: &[Version], key: &str) -> Vec<Move> {
     for v in versions {
         let now = dated(&parse(&v.text).0);
         if let Some(before) = &prev {
-            for (k, old, new) in moves_between(before, &now).into_iter().filter(|(k, _, _)| k == key) {
-                let id = k.split(" [").next().unwrap_or(&k);
+            for (k, old, new) in moved_dates(before, &now).filter(|(k, _, _)| k.as_str() == key) {
+                let id = k.split(" [").next().unwrap_or(k);
                 let move_ = format!("{id} {old} -> {new}");
                 let line = format!("{GATES_DATE}: {move_}; approved: user");
                 let by_user =
@@ -1491,5 +1541,69 @@ approved = "user"
                 .filter(|e| e.id == "C13")
                 .all(|e| !e.apps.iter().any(|a| a == "debrief"))
         );
+    }
+
+    const DUE: &str = r#"
+version = 1
+[[not_gated]]
+id = "C1"
+scope = "apps"
+reason = "inside the window"
+owner = "own-a"
+since = 2026-11-08
+review_by = 2026-11-25
+approved = "coordinator"
+
+[[not_gated]]
+id = "C2"
+scope = "apps"
+reason = "outside the window"
+owner = "own-b"
+since = 2026-11-08
+review_by = 2027-02-01
+approved = "coordinator"
+
+[[not_gated]]
+id = "C3"
+scope = "apps"
+reason = "already passed"
+owner = "own-c"
+since = 2026-10-01
+review_by = 2026-11-10
+approved = "coordinator"
+"#;
+
+    #[test]
+    fn due_dates_lists_only_the_entries_inside_the_window_or_past_soonest_first() {
+        let (r, errs) = parse(DUE);
+        assert!(errs.is_empty(), "{errs:?}");
+        let due = due_dates(&r, &[], today(), 7);
+        let keys: Vec<(&str, i64)> = due.iter().map(|d| (d.key.as_str(), d.days_left)).collect();
+        // positive control: C2 is outside the window and is not listed; without the window filter it would be
+        assert_eq!(keys, [("C3", -10), ("C1", 5)], "{due:?}");
+        let narrow = due_dates(&r, &[], today(), 3);
+        let keys: Vec<(&str, i64)> = narrow.iter().map(|d| (d.key.as_str(), d.days_left)).collect();
+        assert_eq!(keys, [("C3", -10)]);
+        let wider = due_dates(&r, &[], today(), 10);
+        let keys: Vec<(&str, i64)> = wider.iter().map(|d| (d.key.as_str(), d.days_left)).collect();
+        assert_eq!(keys, [("C3", -10), ("C1", 5)]);
+        assert_eq!(wider[1].owner, "own-a");
+    }
+
+    #[test]
+    fn a_second_move_of_a_listed_entry_is_marked_as_needing_the_user() {
+        let moved = DUE.replacen("review_by = 2026-11-25", "review_by = 2026-11-26", 1);
+        let versions = [
+            version("a1", "feat: add", DUE),
+            version("b2", "x\n\nGates-date: C1 2026-11-25 -> 2026-11-26; approved: coordinator", &moved),
+        ];
+        assert_eq!(date_moves(&versions).get("C1"), Some(&1));
+        let (r, _) = parse(&moved);
+        let due = due_dates(&r, &versions, today(), 7);
+        let c1 = due.iter().find(|d| d.key == "C1").expect("C1 is within 7 days");
+        assert!(c1.needs_user, "C1 moved once, so its next move is a second one: {due:?}");
+        let (r0, _) = parse(DUE);
+        let c3 = due_dates(&r0, &versions, today(), 7);
+        assert!(!c3.iter().find(|d| d.key == "C3").unwrap().needs_user, "C3 never moved: {c3:?}");
     }
 }
