@@ -305,7 +305,7 @@ pub fn command(
     Ok((data, lines.join("\n"), seen_of(&judged, commits.len())))
 }
 
-/// What a nightly's judgement saw, for the exit code ([`MODE`]`.exit`, rule NEW-broken-check-not-green): `commits` is how many records it
+/// What a nightly's judgement saw, for the exit code ([`MODE`]`.exit`, rule 113): `commits` is how many records it
 /// had to read. It measured nothing when no record could be read or every failure is unmeasured; an escape is a finding. (Here, not in
 /// `escape`: that module is the repo layer and the exit rule lives in the host layer, `locks_guard`.)
 pub fn seen_of(judged: &crate::escape::Judged, commits: usize) -> crate::locks_guard::Seen {
@@ -321,7 +321,7 @@ pub fn seen_of(judged: &crate::escape::Judged, commits: usize) -> crate::locks_g
 
 /// The mode of the escape monitor: report-only until its first green run on the real tree is recorded here by run id (ER-41), in the same
 /// change that sets it to [`Mode::Gate`]. Report-only means an escape is a `::warning::` and the exit stays 0; it never means green when the
-/// monitor is broken or measured nothing ([`Mode::exit`], rule NEW-broken-check-not-green, user decision 288).
+/// monitor is broken or measured nothing ([`Mode::exit`], rule 113, user decision 288).
 pub const MODE: crate::locks_guard::Mode = crate::locks_guard::Mode::ReportOnly;
 
 /// The report of a run of [`command`]: its exit comes from [`MODE`]`.exit`. An error of the command (the nightly's run or a record store could

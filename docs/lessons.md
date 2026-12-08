@@ -5227,7 +5227,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   (`2>/dev/null`) or read a `Command`'s output without its exit status, so the log showed the wrong answer and no cause.
 - **Cause.** A probe is written as a question with a yes/no answer; the failure of the question itself is a third answer that no line of code names.
 - **Fix.** The shared wording `ci_tool::probe_failure` and the shell function `probe` log how the command ended and its last stderr lines. Report-only
-  C191 (rule NEW-probe-failure-reaches-log) finds the next one in shell (tree-sitter-bash) and Rust (syn); a quiet probe says why in `probe-quiet`.
+  C191 (rule 116) finds the next one in shell (tree-sitter-bash) and Rust (syn); a quiet probe says why in `probe-quiet`.
 - **Rule of thumb.** A command that decides something is run through the shared probe, or says in a comment why its failure may stay unlogged.
 - **Class (ER-21).** A failed question read as an answer: four instances in one branch (above); earlier cousins are the skipped unreadable lines of
   rule 111 and the `not measured` of ER-33.
@@ -5291,7 +5291,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
   prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).
 
-## The activated trial was never run through the real merge check (2026-12-07, decision 306, rule NEW-tool-path-through-real-check)
+## The activated trial was never run through the real merge check (2026-12-07, decision 306, rule 114)
 
 `ci dispatch --trial --activate` rewrote `docs/ci-active-apps.toml` in the trial merge, and its unit test passed an `ok` closure as the merge
 check. The real merge check (`backwards`) refused the file ("the branch never touched it, but the merge changed it"), so no activated trial
@@ -5299,7 +5299,7 @@ could be dispatched. **Rule:** a tool path whose output another check judges is 
 The check now accepts the change exactly when `Paddock-Trial-Activate` names the apps newly switched on and nothing else of the file
 changed (`backwards::activation_only`; test `the_real_merge_check_accepts_exactly_the_activation_the_trailer_names`).
 
-## Four tests read the live active-apps registry (2026-12-07, decision 316, rule NEW-tests-read-own-fixtures)
+## Four tests read the live active-apps registry (2026-12-07, decision 316, rule 115)
 
 Run 9891, the activated trial of a serde_json bump, switched apps on in `docs/ci-active-apps.toml`; four tests of `fix/rule54-review` read that
 live file and failed on two Ubuntu shards. **Rule:** a unit test reads its own fixture (`active_apps::TEST_FIXTURE`), and a test of the live

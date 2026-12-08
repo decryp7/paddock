@@ -1,5 +1,5 @@
 //! C191: a probe whose failure cannot reach the log (user decision 291, 2026-12-06; ER-27, ER-33, ER-41, ER-42; rule
-//! NEW-probe-failure-reaches-log). ER-21 class: **a command whose status or output decides something ran with its stderr thrown away, or a
+//! 116). ER-21 class: **a command whose status or output decides something ran with its stderr thrown away, or a
 //! `Command` result was read without its exit status, so when it failed the log said nothing**. Instances fixed by
 //! `fix/probe-exit-status-logged`: `df`, `id -u`, the `cargo-nextest --version` probe and the boot-volume probes (a failed `df` read as "disk
 //! full", an `id` that could not run as "not root"). That branch added the shared wording `ci_tool::probe_failure` and the shell function
@@ -43,18 +43,18 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 use tree_sitter::{Node, Parser};
 
-/// The rule field: the rule is still `NEW-probe-failure-reaches-log` (the train integrator numbers it), so the field is 0.
-const RULE: u32 = 0;
+/// The rule field: docs/rules.md rule 116.
+const RULE: u32 = 116;
 
 /// The waiver word, after the comment sign.
 const MARK: &str = "probe-quiet:";
 
-const SHELL_MESSAGE: &str = "rule NEW-probe-failure-reaches-log: this command's status or output decides something and its stderr goes to /dev/null, so when it fails the log says nothing";
+const SHELL_MESSAGE: &str = "rule 116: this command's status or output decides something and its stderr goes to /dev/null, so when it fails the log says nothing";
 const SHELL_FIX: &str = "Run it through `probe <what> <command>` (conformance/ci/boot-volume.sh: it logs how the command ended and its last stderr lines), or add `# probe-quiet: <reason>` on or above the line.";
 const RUST_MESSAGE: &str =
-    "rule NEW-probe-failure-reaches-log: the exit status of this Command is dropped, so when it fails the log says nothing";
+    "rule 116: the exit status of this Command is dropped, so when it fails the log says nothing";
 const RUST_FIX: &str = "Read the status and log its failure through `ci_tool::probe_failure(what, &ran)`, or add `// probe-quiet: <reason>` on or above the line.";
-const EMPTY_WAIVER: &str = "rule NEW-probe-failure-reaches-log: a `probe-quiet` waiver with no reason waives nothing";
+const EMPTY_WAIVER: &str = "rule 116: a `probe-quiet` waiver with no reason waives nothing";
 const EMPTY_WAIVER_FIX: &str = "Write why the failure of this command may stay unlogged after the colon, or delete the waiver and log it.";
 
 // ---------------------------------------------------------------------------------------------------------------------------------

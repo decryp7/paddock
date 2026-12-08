@@ -1,4 +1,4 @@
-//! The typed "cache not held" outcome (user decision 287, 2026-12-06; ER-33, rule NEW-broken-check-not-green).
+//! The typed "cache not held" outcome (user decision 287, 2026-12-06; ER-33, rule 113).
 //!
 //! The test cache is an optimisation: a run whose cache steps cannot do their work (the store does not answer, its self-check fails, the
 //! plan cannot be read or written, a record cannot be stored) still ran every test. Their steps had `continue-on-error`, which hid the

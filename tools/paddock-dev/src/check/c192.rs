@@ -1,5 +1,5 @@
 //! C192: a unit test reads only its own fixture, never a live config or register file of the repository (rule
-//! NEW-tests-read-own-fixtures, user decision 316, 2026-12-07; ER-21, ER-42). A test that opens `docs/ci-active-apps.toml`,
+//! 115, user decision 316, 2026-12-07; ER-21, ER-42). A test that opens `docs/ci-active-apps.toml`,
 //! `docs/ci-rule54.toml`, `apps/<app>/paddock.ci.json` or `conformance/*.json` by its real path passes or fails with the state of
 //! the tree it runs in, not with the code it tests: the activated trial of run 9891 switched apps on in `ci-active-apps.toml` and four
 //! tests that read it failed. A test whose purpose is to check the live tree says so in its function name (it contains `live`).
@@ -19,10 +19,10 @@ use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use paddock_repo_graph::model::os::is_test_file;
 use syn::visit::Visit;
 
-/// The rule field: docs/rules.md `NEW-tests-read-own-fixtures` (numbered when its train lands).
-const RULE: u32 = 42;
+/// The rule field: docs/rules.md rule 115.
+const RULE: u32 = 115;
 
-const FIX: &str = "Rule NEW-tests-read-own-fixtures: give the test its own fixture (a string const or a file under the test's own folder) instead of the repository's live file. A test that checks the live tree on purpose says `live` in its function name.";
+const FIX: &str = "Rule 115: give the test its own fixture (a string const or a file under the test's own folder) instead of the repository's live file. A test that checks the live tree on purpose says `live` in its function name.";
 
 /// Whether a string literal names a repository config or register file.
 pub fn is_live_path(v: &str) -> bool {

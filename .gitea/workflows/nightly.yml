@@ -129,7 +129,7 @@ jobs:
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
       - name: Escape monitor
         # Report-only until its first green run is recorded (ER-41) is decided in the tool (`escape_ci::cmd::MODE`): an escape is a warning and
-        # exit 0, a broken run is exit 7 and one that read no record is exit 6, so no `continue-on-error` (rule NEW-broken-check-not-green).
+        # exit 0, a broken run is exit 7 and one that read no record is exit 6, so no `continue-on-error` (rule 113).
         env:
           PLAN_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         run: ./dev plan --escapes --head "$GITHUB_SHA" --run "${{ github.run_number }}"

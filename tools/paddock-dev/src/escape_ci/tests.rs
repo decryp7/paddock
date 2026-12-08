@@ -401,7 +401,7 @@ fn the_previous_green_nightly_is_the_newest_green_run_of_the_workflow_but_not_th
     assert_eq!(super::cmd::pick_green(&serde_json::json!({"workflow_runs": []}), 9), None);
 }
 
-// Rule NEW-broken-check-not-green (user decision 288): the monitor's exit comes from `Mode::exit`, so a finding is green with a warning, a
+// Rule 113 (user decision 288): the monitor's exit comes from `Mode::exit`, so a finding is green with a warning, a
 // broken or crashed monitor is red (7), and one that could read nothing is not measured (6).
 mod exit_codes {
     use super::super::cmd::{report_of, seen_of};

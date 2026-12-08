@@ -373,7 +373,7 @@ jobs:
       # about 338 MB against 315 and `compare` runs out of DuckDB memory at 64 MB (bisected to the catalogue, already in 1.1.1).
       # The test still runs and its failure shows as a warning (exit 0), but a build that broke or no test run ends the step red (7)
       # or not measured (6): `./dev ci nextest-exit` turns nextest's exit code into that, so the step has no `continue-on-error` (rule
-      # NEW-broken-check-not-green, user decision 288). D-0 fixes the catalogue's memory and makes it a gate.
+      # 113, user decision 288). D-0 fixes the catalogue's memory and makes it a gate.
       # Debrief 1.2.0 does not ship while this step fails.
       - name: Memory budget
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.rust_test_filter == '' }}

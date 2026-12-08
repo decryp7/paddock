@@ -505,7 +505,7 @@ enum CiCommand {
     /// Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p
     /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7.
     DynoLinuxUnits(ci_dyno_linux_units::DynoLinuxUnitsArgs),
-    /// What a report-only `cargo nextest run` step ended with, as an exit code (rule NEW-broken-check-not-green, user decision 288): the step
+    /// What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step
     /// runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the
     /// build or the set-up broke) is exit 7, so the step needs no `continue-on-error`.
     NextestExit(ci_nextest_exit::NextestExitArgs),

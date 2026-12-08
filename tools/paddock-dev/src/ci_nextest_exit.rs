@@ -1,5 +1,5 @@
 //! `dev ci nextest-exit --code <n> --name <step>`: what a report-only nextest step ended with, as an exit code (rule
-//! NEW-broken-check-not-green, user decision 288, 2026-12-06). The workflow runs nextest itself, keeps its exit code and hands it here, so
+//! 113, user decision 288, 2026-12-06). The workflow runs nextest itself, keeps its exit code and hands it here, so
 //! the one place that decides "finding, measured nothing or broken" is [`crate::locks_guard::Mode::exit`] and the step needs no
 //! `continue-on-error` (which turned a build that broke into green as well as the finding it was meant to tolerate).
 //!
@@ -62,7 +62,7 @@ pub fn report(mode: Mode, name: &str, code: i32) -> Report {
             &format!(
                 "{name}: cargo nextest ended with exit {code} before it could tell a test result (the build or the run set-up broke)."
             ),
-            "read the output above; the step is red because a check that cannot run is never green (rule NEW-broken-check-not-green).",
+            "read the output above; the step is red because a check that cannot run is never green (rule 113).",
         )
     } else if s.nothing_measured {
         crate::log_text::error_line(

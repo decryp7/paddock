@@ -890,7 +890,7 @@ mod tests {
         assert!(e.contains("ci-active-apps") || e.contains("git cat-file"), "{e}");
     }
 
-    /// The real merge check, as `ci dispatch --trial` runs it on the trial commit (rule NEW-tool-path-through-real-check, decision 309).
+    /// The real merge check, as `ci dispatch --trial` runs it on the trial commit (rule 114, decision 309).
     fn real_check(root: &Path, head: &str) -> Result<(), String> {
         crate::merge_check::command(&crate::merge_check::Request {
             root: Some(root.to_path_buf()),

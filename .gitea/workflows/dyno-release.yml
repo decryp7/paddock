@@ -222,7 +222,7 @@ jobs:
   # 159, 2026-11-29). User decision 293 (2026-12-07): the job skips itself where there is none, so it shows as skipped, never green or red.
   # The plan job's `Is there a systemd user manager?` step asks `./dev ci dyno-linux-units --probe` (`manager=true|false`, in this image: the
   # one `linux-units` runs in) and `linux-units` runs only when that says true, in which case
-  # the tests run and the tool's exits apply (rule NEW-broken-check-not-green, decision 288: failing tests are a `::warning::`, cargo that cannot
+  # the tests run and the tool's exits apply (rule 113, decision 288: failing tests are a `::warning::`, cargo that cannot
   # run is 7). The job is not part of the installers verdict (rule 54; nothing `needs` it, tests/it/dyno_release_units.rs) and the release
   # does not count them. The check is run by hand on a Linux machine with a user session before a Dyno tag (releasing.md, step 2c).
   linux-units:

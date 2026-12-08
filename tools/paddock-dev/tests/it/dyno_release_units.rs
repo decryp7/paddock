@@ -54,7 +54,7 @@ fn nothing_needs_the_units_job_so_it_cannot_fail_the_verdict_or_the_release() {
     let doc = &YamlLoader::load_from_str(&wf).unwrap()[0];
     assert!(
         doc["jobs"][JOB]["continue-on-error"].is_badvalue(),
-        "no `continue-on-error` (rule NEW-broken-check-not-green, user decision 288): the tool ends 0 for a finding and red (7) when it \
+        "no `continue-on-error` (rule 113, user decision 288): the tool ends 0 for a finding and red (7) when it \
          could not run, so a broken check is not hidden"
     );
     // User decision 293: the job skips itself where there is no systemd manager: its `if:` reads the probe job's output.

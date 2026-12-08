@@ -11,7 +11,7 @@
 //!    first line and the report's JSON; the tests do not run).
 //! 4. In `apps/dyno`, `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1`, its output streamed. Passing prints
 //!    `linux-units: passed` and exits 0. Failing tests are a finding and cargo that cannot start is a broken check; [`MODE`]`.exit` (rule
-//!    NEW-broken-check-not-green, user decision 288) turns them into an exit code: report-only, a finding is one `::warning::` line and exit
+//!    113, user decision 288) turns them into an exit code: report-only, a finding is one `::warning::` line and exit
 //!    0, a check that could not run is `::error::` and exit 7. The job has no `continue-on-error` (it hid the broken case as well).
 //!    Step 3, no manager, is "measured nothing": exit 6 ([`MODE`]`.exit`). In CI it never gets there: the workflow's plan job runs
 //!    `dev ci dyno-linux-units --probe` first (`manager=true|false` to `$GITHUB_OUTPUT`) and `linux-units` runs only when its `if:` reads
@@ -112,7 +112,7 @@ pub fn run(machine: &dyn Machine, env: &HashMap<String, String>, root: &Path, ou
             }),
             "broken",
             format!(
-                "::error::linux-units: cargo could not run: {why} Next step: install cargo on this runner; the check is red, never green, when it cannot run (rule NEW-broken-check-not-green)."
+                "::error::linux-units: cargo could not run: {why} Next step: install cargo on this runner; the check is red, never green, when it cannot run (rule 113)."
             ),
         ),
     }
@@ -310,7 +310,7 @@ mod tests {
         }
     }
 
-    /// Rule NEW-broken-check-not-green: failing tests are a finding (a warning, exit 0 while report-only); cargo that cannot start is a
+    /// Rule 113: failing tests are a finding (a warning, exit 0 while report-only); cargo that cannot start is a
     /// broken check, exit 7, never the finding's green.
     #[test]
     fn failing_tests_are_a_warning_and_a_cargo_that_cannot_start_is_check_broken() {
