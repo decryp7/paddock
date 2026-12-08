@@ -2087,6 +2087,9 @@ under `held/` (paddock-dev holds itself whenever it runs from the cache, and sta
 comes from its name, a hit touches its entry, and `./dev`'s prune keeps five entries per tool and never removes one used within
 a day or with a file linked more than once; a binary that fails its probe is replaced by an atomic rename, never removed first.
 **Class: a shared cached tool binary is removed while a long run needs it (ER-21).**
+Later instance (2026-12-08, feat/push-slow-rows-after-push): a detached child that outlived its parent lost the binary held under the
+parent's pid (the first real push of 1bc8e7c88: the detached slow run ended exit 127); fixed in 920545437, so that a program started from
+`held/<entry>/` holds itself again (after CI run 7773 and the train-10 `gen check`).
 
 ## Member gates passed, the train's own tests did not: run the full tool suites before a train push (ER-8, ER-36, 2026-11-14)
 Every member of train 11 passed its member gate (fmt, Clippy on three targets, conformance, lockfiles), and the integrator ran the
@@ -5298,7 +5301,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   `tools/paddock-dev/src/git.rs`) got `[backwards] ... removes 67 of the 67 lines commit 1d5a7af51 added (a revert of it?)`, and the trial
   was refused before the dispatch. The merge message could carry `Reverted:` lines only through `--reland`, which names a revert of the target.
 - **Class (ER-21), second instance.** A tool writes a synthetic merge that a check then judges, and the check cannot take the answer. The
-  first was the member's own `docs/ci-active-apps.toml` activation (decision 309, rule NEW-tool-path-through-real-check).
+  first was the member's own `docs/ci-active-apps.toml` activation (decision 309, rule 114).
 - **Fix.** One generator, `merge_check::reland::lines`, now also ties a backwards finding to the member's own deletion (the member's
   commits change the file and the target has not changed it since the merge base, so every lost line is the member's removal) and carries the
   `Reverted:` or `Hunks-dropped:` line a member commit's message gives. `merge member`, `--write-reverted` and the trial use it (the trial through

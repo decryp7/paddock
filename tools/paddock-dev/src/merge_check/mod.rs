@@ -366,7 +366,7 @@ pub struct Request {
 
 /// The `Reverted:` lines the merge commit `commit` of the repository at `root` needs, found as `--write-reverted` finds them
 /// ([`reland::lines`], the one generator). Tools that write a synthetic merge (the trial's) put them in its message, so the check
-/// judges the merge as a train merge by `merge member` would be judged (rule NEW-tool-path-through-real-check, decision 322).
+/// judges the merge as a train merge by `merge member` would be judged (rule 114, decision 322).
 pub fn answer_lines(root: &std::path::Path, commit: &str) -> Result<Vec<String>, String> {
     let git = Git::new(root);
     let req = Request {
