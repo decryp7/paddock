@@ -138,6 +138,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   the merge is clean, runs the rows `merge sync-member` runs (the one table of `gate_rows.rs`, the one reader `static_rows::interpret`) on the merged tree in the normal lane of the queue. One line per branch, in the order given: `ok`,
   `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives one object; exit 5 for a conflict or a red branch, 6 when one could not be measured (never a pass, ER-33). It pushes nothing and writes no ref, and never fetches: run `git fetch origin` first.
   Up to four branches run at once (`MAX_LANES`; throttle admits the heavy rows); the refs and the base are read once, each branch costs a fixed number of git starts (a budget test, rule 85). The land-train skill runs it on every queued member after a landing (step 15).
+- `./dev gates due [--days 7] [--json]` lists every gate-register entry whose `review_by` is within the window or past (exit 5 when it lists any; user decision 324): the integrator runs it as step 0 of the land-train skill before a train starts and, when it lists anything, stops and reports to the coordinator, who takes the moves to the user; integrators never move a date.
 - **Train merges are made by `./dev merge member` (user decision 100, 2026-11-27).** In the train's worktree: `./dev merge member <member-branch-or-sync-ref> [--reland <revert>]...`
   does the `git merge --no-ff` itself with the fixed subject `Merge <member> into <train>` and the trailers `Paddock-Member`, `Paddock-Sync-Ref` (a
   `sync/<member>/<sha>` ref was given), `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write and `Paddock-Reland`
@@ -247,13 +248,24 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   only by CI four times in a day), as heavy rows in parallel with the others and through sccache; Windows tests stay CI's. The register (`NOT_RUN` in
   `pre_push/gates.rs`) names them CI-owned.
   A builder may run its affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main`, never main or `train/*`; playbook ER-9 amendment, user 2026-11-27); locally only the fast static rows run.
-- **A developer's push runs the touched host tests (user decision 164, 2026-11-29).** `./dev check --pre-push` runs the nextest `ci`
-  profile of every touched Cargo workspace (a changed file of its own, documentation aside) on the host (`tests <ws>`), narrowed to the
-  packages the plan reaches (merge-base..tip), through `ci test-cache run`, so a package with a trusted pass record is not run again
-  and a commit with a pass record does not run its rows again. A docs-only push skips the row with its reason; a plan that names no
-  reach leaves it not measured (ER-33). Reason: four times a branch passed its author's push and failed the train's member gate on a host
-  test the push skipped. The member gate (`./dev merge check --gates`, `--member-gate`) builds the very same row, run on the train's
-  combined tree. Inactive apps are skipped and named. Measured: docs/benchmarks.md, "Host tests in a developer's push".
+- **A developer's push runs the fast rows, and the touched host tests detached after it (user decisions 164, 2026-11-29, and 323, 2026-12-08).**
+  `./dev check --pre-push` used to run the nextest `ci` profile of every touched Cargo workspace (`tests <ws>`, and `text-audits <ws>`) inside the
+  push; they waited 30 to 60 minutes behind train work in throttle's queue and were the main cost of every review round. Now a push of commits to
+  `refs/heads/*` (not `main`, not `sync/*`) is the `Developer` shape (`pre_push/push_shape.rs`): it runs the fast rows and shows the rows `gate_rows.rs`
+  marks `slow` (`tests`, `text-audits`) as skipped with the reason. When the fast rows are green the hook starts `check --pre-push --refs-from-stdin --set slow`
+  **detached** (`pre_push/detached_slow.rs`; its own process group, the normal throttle lane) on the exact pushed commit, in a throw-away worktree of that
+  commit, never on what the worktree holds later; the push prints one line with the run's pid and start time and its log path. The run writes the
+  slow-row record of that commit (`pre_push/train_split.rs`, `<state>/slow-rows/<sha>.json`, the record `./dev ci landing-held` reads); its last log line is
+  the result. **Hold, watch, end (ER-51):** the starter keeps the handle in `<state>/slow-runs/<ref>.json`, one per remote ref; the run removes its own entry
+  however it ends (an `EntryGuard`, only if the entry is still its own). A later push of another branch never touches it; the same commit while it lives
+  starts nothing; **a newer commit of the same branch cancels the unfinished older run through its handle** (SIGTERM, only while the pid still belongs to
+  it: it stops its rows, writes its record as not finished and removes its worktree) and starts a new one; a commit with a green or red record starts
+  nothing (ER-49). **The member gate and `merge sync-member` read that record** (`merge_check/member_slow.rs`, the head or a commit it differs from only by
+  merges of main or of the train): green leaves out exactly the rows it says passed (`--slow-held-by <sha>`, read again by the gate itself; `overlap-tests`
+  and every other row still run on the combined tree), red refuses the member naming the rows, missing or unfinished is not held and the gate runs the rows
+  itself, never a pass (ER-33). A person's run with no stdin, a tag, a mixed push and `main` stay the full gate. The 2026-11-29 reason stands (four times a
+  branch passed its author's push and failed the member gate on a host test): the test still runs on the pushed commit, only not inside the push. Inactive
+  apps are skipped and named. Measured: docs/benchmarks.md, "Host tests in a developer's push" and "Slow rows detached after a developer's push".
 - **The train's ER-53 split (user, 2026-11-26).** `./dev check --pre-push --member-gate --set fast` runs every row `gate_rows.rs` does not mark `slow`
   (the host tests) before CI is dispatched; then
   `./dev ci dispatch` prints `run <id>`; `--set slow --cancel-ci-run <id>` runs the host tests beside CI and, on a failure, cancels that
