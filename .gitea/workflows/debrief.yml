@@ -351,7 +351,8 @@ jobs:
             cargo nextest list --workspace -E "$RERUN_FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
             "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci rerun-check --filter "$RERUN_FILTER" --listed "$RUNNER_TEMP/rerun-listed.json" || exit 1
           fi
-          xvfb-run -a cargo nextest run --workspace --profile ci ${RERUN_FILTER:+-E "$RERUN_FILTER"}
+          # Through `ci not-measured` (rule 109, ER-33): a test that could not look (no pinned browser) ends the step 6, not measured.
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci not-measured -- xvfb-run -a cargo nextest run --workspace --profile ci ${RERUN_FILTER:+-E "$RERUN_FILTER"}
 
       - name: Test report (JUnit)
         if: always()
@@ -376,7 +377,8 @@ jobs:
       - name: Memory budget
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.rust_test_filter == '' }}
         continue-on-error: true
-        run: cargo nextest run --profile bench --release -p debrief-store-duck --test analysis_memory --no-capture
+        run: |
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci not-measured -- cargo nextest run --profile bench --release -p debrief-store-duck --test analysis_memory --no-capture
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
@@ -484,7 +486,8 @@ jobs:
           no_window='not (package(chromium-driver) & test(/^real_browser::/))'
           if [ ${#filter[@]} -gt 0 ]; then filter=(-E "(${filter[1]}) & $no_window"); else filter=(-E "$no_window"); fi
           echo "::notice::not run on this runner (no window server): chromium-driver's real_browser:: tests"
-          cargo nextest run "${sel[@]}" --profile ci "${filter[@]}"
+          # Through `ci not-measured` (rule 109, ER-33): a test that could not look ends the step 6, not measured.
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci not-measured -- cargo nextest run "${sel[@]}" --profile ci "${filter[@]}"
 
       - name: No temp folders left behind
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}

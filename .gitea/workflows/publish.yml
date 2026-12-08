@@ -55,7 +55,7 @@ jobs:
         run: |
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --all-features -- -D warnings
-          cargo nextest run --workspace --all-features --profile ci
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci not-measured -- cargo nextest run --workspace --all-features --profile ci
           cargo deny check
 
       - name: UI (install, tokens, specs, script tests)
