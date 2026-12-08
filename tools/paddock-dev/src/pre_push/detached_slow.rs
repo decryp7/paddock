@@ -26,7 +26,7 @@
 
 use super::train_split::SlowState;
 use paddock_proc::{Presence, ProcessId, StartTime};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// The environment variable that names the registry entry file of a detached run: set by the starter on the child, read by the child
@@ -287,6 +287,7 @@ impl Starter for Real {
                 .map_err(|e| format!("the push's lines could not be handed to the run: {e}"))?;
         }
         let pid = child.id();
+        wait_for_own_hold(pid);
         let start_micros = ProcessId::of(pid).map_or(0, |p| p.started().as_micros());
         Ok(Entry {
             remote_ref: req.remote_ref.clone(),
@@ -318,6 +319,24 @@ impl Starter for Real {
 
     fn presence(&self, entry: &Entry) -> Presence {
         entry.process().map_or(Presence::Unknown, ProcessId::presence)
+    }
+}
+
+/// The run holds paddock-dev itself ([`crate::tool_cache::hold_self`]) as its first step; this push releases its own hold when it ends,
+/// and the run was started from it. Waits (bounded, ER-32) for the run's own hold before the push goes on; a run that makes none
+/// within the bound is said on standard error, and the push still ends (its record then says what the run met).
+fn wait_for_own_hold(pid: u32) {
+    if !crate::tool_cache::holds_self() {
+        return;
+    }
+    let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while crate::tool_cache::hold_of_pid(&env, pid).is_none() {
+        if std::time::Instant::now() >= deadline {
+            eprintln!("::warning::the detached slow run {pid} made no hold of paddock-dev within 10 s; it may lose its binary when this push ends. Next step: read its log; run `./dev merge check --gates` to run the rows itself.");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
 }
 
