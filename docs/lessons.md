@@ -5247,6 +5247,16 @@ sides, whole-pixel edges), fails closed with typed exemptions, and compares ever
 **Class: a home-made measuring tool that grows a special case per input; compare it with common practice (ER-37) at the second special
 case, not the sixth.**
 
+### 2026-12-08: canvas text drawn before its font loaded (two in one round; the goldens found them)
+
+The first golden comparisons failed where nothing had changed: Debrief's flame graph drew its labels in the fallback font on one run
+and the theme's monospace on the other, and Pitwall's request chart had one bar a column off, a .5 px tie flipped because ECharts had
+measured its axis labels in the fallback font and kept those widths. A canvas draws text in whatever font is loaded at that moment and
+does not redraw when the font arrives. Fix, the common practice for web fonts on a canvas: pd-chart loads its chart font before ECharts
+first measures (`chartFontReady`), and the flame graph redraws when the fonts finish loading. **Class: a canvas that measures or draws
+text before its font has loaded; seen twice (flame graph, pd-chart), so every canvas drawing text waits for its font or redraws on
+`document.fonts` `loadingdone`.**
+
 ## An inactive app's test that reads shared files as text ran nowhere: trial 9746 green, rule-54 run 9765 red (2026-12-05, feat/plan-text-audit-inputs, ER-21, ER-33, ER-52, decision 270)
 - **What happened.** A change to `crates/paddock-proc/src/identity.rs` passed its own CI trial (9746) and failed only on rule-54 run 9765:
   Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls` reads the non-test text of that file, and Pitwall is
