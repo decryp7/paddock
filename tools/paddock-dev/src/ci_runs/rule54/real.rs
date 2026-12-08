@@ -2,7 +2,7 @@
 //! The real world of `ci rule54`: the throwaway ref made and pushed in the tool's own clone, and the Gitea Actions API behind
 //! [`super::Ports`]. No decision lives here; they are in the parent module.
 
-use super::{Ports, Register, Row, Rule54Args, Target, Waited, execute, exit_of, read_run};
+use super::{Ports, Register, Row, Rule54Args, Target, Waited, execute, exit_of, read_run, window};
 use crate::active_apps::{ActiveApps, FILE as ACTIVE_FILE};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::dispatch;
@@ -20,30 +20,6 @@ const INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long a rerun may take to show its next attempt: the server answers within seconds, so this only ends a hang.
 const RERUN_START_MAX: Duration = Duration::from_secs(120);
-
-/// The local hour and minute, read from the system's `date` (the crate forbids unsafe code, so no `localtime` call); bounded.
-pub fn local_time() -> Result<(u32, u32), String> {
-    let mut cmd = paddock_proc::command("date");
-    cmd.arg("+%H:%M");
-    let out =
-        paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10))).map_err(|e| format!("cannot run date: {e}"))?;
-    if !out.success() {
-        return Err(format!("date failed: {}", out.stderr_text().trim()));
-    }
-    parse_clock(&out.stdout_text())
-}
-
-/// `HH:MM` as `(hour, minute)`.
-pub fn parse_clock(text: &str) -> Result<(u32, u32), String> {
-    let (h, m) = text
-        .trim()
-        .split_once(':')
-        .ok_or_else(|| format!("the time {text:?} is not HH:MM"))?;
-    match (h.parse::<u32>(), m.parse::<u32>()) {
-        (Ok(h), Ok(m)) if h < 24 && m < 60 => Ok((h, m)),
-        _ => Err(format!("the time {text:?} is not HH:MM")),
-    }
-}
 
 /// Today as `YYYY-MM-DD` (UTC), what a register's review date is compared with.
 pub fn today() -> String {
@@ -117,17 +93,26 @@ fn replace_entry(entries: &str, name: &str, sha: &str) -> Result<String, String>
     }
 }
 
-/// Makes the throwaway commit on `tip` (the tip plus one commit that makes `apps` active) and pushes it to `refs/heads/<git_ref>`
-/// (forced: the ref is this command's own, named by the tip). Returns the commit. The clone's lock is held by the caller's `g`.
-pub fn make_throwaway(g: &GitTrain, train: &str, tip: &str, git_ref: &str, apps: &[String]) -> Result<String, String> {
+/// The tree of `treeish` (a commit or a tree) with `apps` active in its `docs/ci-active-apps.toml`: the one place that rewrites the
+/// file ([`active_text`]). Written through git's own object commands in the clone; nothing is checked out. A trial of a member that
+/// reaches inactive apps (user decision 306) and the throwaway of a train both make their tree here (ER-22).
+pub fn active_tree(g: &GitTrain, treeish: &str, apps: &[String]) -> Result<String, String> {
     let (dir, file) = ACTIVE_FILE.rsplit_once('/').ok_or("the active-apps file has no folder")?;
-    let original = git(g, Child::Local, &["cat-file", "blob", &format!("{tip}:{ACTIVE_FILE}")])?;
+    let original = git(g, Child::Local, &["cat-file", "blob", &format!("{treeish}:{ACTIVE_FILE}")])?;
     let text = active_text(&original, apps)?;
     let blob = git_input(g, &["hash-object", "-w", "--stdin"], text.into_bytes())?;
-    let sub = git(g, Child::Local, &["ls-tree", "-z", &format!("{tip}:{dir}")])?;
+    let sub = git(g, Child::Local, &["ls-tree", "-z", &format!("{treeish}:{dir}")])?;
     let sub = git_input(g, &["mktree", "-z"], replace_entry(&sub, file, &blob)?.into_bytes())?;
-    let root = git(g, Child::Local, &["ls-tree", "-z", tip])?;
-    let root = git_input(g, &["mktree", "-z"], replace_entry(&root, dir, &sub)?.into_bytes())?;
+    let root = git(g, Child::Local, &["ls-tree", "-z", treeish])?;
+    git_input(g, &["mktree", "-z"], replace_entry(&root, dir, &sub)?.into_bytes())
+}
+
+/// Makes the throwaway commit on `tip` (the tip plus one commit that makes `apps` active) and pushes it to `refs/heads/<git_ref>`. The
+/// commit is the same for the same tip and apps (the tip's own commit date, the clone's fixed identity), and the push is a plain one,
+/// never forced: a throwaway ref that exists at another commit is not moved, it is refused (user decision 305). Returns the commit.
+/// The clone's lock is held by the caller's `g`.
+pub fn make_throwaway(g: &GitTrain, train: &str, tip: &str, git_ref: &str, apps: &[String]) -> Result<String, String> {
+    let root = active_tree(g, tip, apps)?;
     let message = crate::trailers::with_block(
         &format!(
             "chore: rule 54 throwaway of {} ({}): {} active",
@@ -137,12 +122,24 @@ pub fn make_throwaway(g: &GitTrain, train: &str, tip: &str, git_ref: &str, apps:
         ),
         &[format!("Paddock-Rule54-Train: {train}"), format!("Paddock-Rule54-Tip: {tip}")],
     );
-    let head = git(g, Child::Local, &["commit-tree", &root, "-p", tip, "-m", &message])?;
-    git(
-        g,
-        Child::Authed,
-        &["push", "--quiet", "--force", "origin", &format!("{head}:refs/heads/{git_ref}")],
-    )?;
+    let when = format!("{} +0000", git(g, Child::Local, &["show", "-s", "--format=%ct", tip])?);
+    let mut cmd = g.command(None, Child::Local);
+    cmd.args(["commit-tree", &root, "-p", tip, "-m", &message]);
+    cmd.env("GIT_AUTHOR_DATE", &when).env("GIT_COMMITTER_DATE", &when);
+    let out = paddock_proc::run_bounded_with_input(cmd, Vec::new(), paddock_proc::Limits::new(g.timeout))
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if !out.success() {
+        return Err(format!("git commit-tree failed: {}", out.stderr_text().trim()));
+    }
+    let head = out.stdout_text().trim().to_string();
+    let target = format!("refs/heads/{git_ref}");
+    let (ok, said) = g.run_git(Child::Authed, &["push", "--quiet", "origin", &format!("{head}:{target}")])?;
+    if !ok {
+        return Err(format!(
+            "{git_ref} was not pushed ({}): a throwaway ref that already exists at another commit is never moved. Next step: delete it (`git push origin --delete {git_ref}`) if it is yours, or run again on the new train tip",
+            said.trim()
+        ));
+    }
     Ok(head)
 }
 
@@ -187,11 +184,16 @@ pub struct HttpPorts<'a> {
     pub root: &'a Path,
     /// The longest one wait takes.
     pub max: Duration,
+    /// How many minutes the run being dispatched is expected to take (its app's `releaseProof`): the quiet window is asked with it right
+    /// before every POST, the dispatch's and a rerun's.
+    pub expected: u32,
 }
 
 impl Ports for HttpPorts<'_> {
     fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Sent {
+        self.expected = t.proof.expected();
         let d = HeldDispatch {
+            quiet_expected: Some(self.expected),
             target: dispatch::Target {
                 server: self.server,
                 repo: self.repo,
@@ -203,11 +205,7 @@ impl Ports for HttpPorts<'_> {
             find_max: dispatch::FIND_MAX,
             find_interval: dispatch::FIND_INTERVAL,
         };
-        let inputs: Vec<(String, String)> = if t.takes_gates {
-            vec![("gates".into(), gates.to_string())]
-        } else {
-            Vec::new()
-        };
+        let inputs = crate::ci_runs::rule54::dispatch_inputs(t, gates);
         let mut clock = dispatch::system_clock();
         let mut reach = crate::health::CurlReach;
         let mut health = crate::health::Health::new(crate::health::real_services(self.server, "rule54", false), &mut reach);
@@ -245,12 +243,15 @@ impl Ports for HttpPorts<'_> {
         read_run(&mut Client::new(self.http, self.server, self.repo, self.token), run)
     }
 
-    fn window(&mut self) -> Result<Option<String>, String> {
-        let (h, m) = local_time()?;
-        Ok(super::window_refusal(h, m))
+    fn window(&mut self, expected: u32) -> Result<Option<String>, String> {
+        Ok(window::refusal_now(expected))
     }
 
     fn rerun_failed(&mut self, run: u64, after_attempt: u64) -> Result<(), String> {
+        // Right before the POST, as a dispatch asks: a rerun after a long run may land in the nightly's window.
+        if let Some(why) = window::refusal_now(self.expected) {
+            return Err(format!("not rerun: {why}"));
+        }
         // Only this run's own rerun URL on the configured server is posted to (ER-51: the handle, never "the newest run").
         let url = format!(
             "{}/api/v1/repos/{}/actions/runs/{run}/rerun-failed-jobs",
@@ -304,14 +305,18 @@ pub fn run(
         eprintln!("::error::rule54: {why}");
         CliError::failure(why).with_hint("Check GITEA_TOKEN's write scope, that the train is pushed to origin, and the network.")
     };
-    // Before anything is pushed or recorded: inside the nightly's quiet window nothing starts (each dispatch asks again).
-    let (h, m) = local_time().map_err(|e| fail(format!("the local time could not be read ({e}); nothing starts blind")))?;
-    if let Some(why) = super::window_refusal(h, m) {
+    // Before anything is pushed or recorded: inside the nightly's quiet window, or with the window about to open before the longest run
+    // ends, nothing starts (each dispatch and rerun asks again right before its POST).
+    let first = targets.first().map_or(window::DEFAULT_EXPECTED_MINUTES, |t| t.proof.expected());
+    if let Some(why) = window::refusal_now(first) {
         return Err(CliError::refused(format!("::error::rule54: {why}"))
             .with_hint("Run it again after the window; nothing was pushed or dispatched."));
     }
     let state = crate::git::state_dir(root);
-    super::record::start(&state, tip).map_err(fail)?;
+    // One lock per tip for the whole run (ER-51): a second run on this tip is refused, and the record has one writer.
+    let _held = super::record::lock(&state, tip).map_err(fail)?;
+    let apps: Vec<String> = targets.iter().map(|t| t.app.clone()).collect();
+    super::record::start(&state, tip, &apps).map_err(fail)?;
     let mut g = GitTrain::open(&url, &scratch, Some(token.clone()), true, false).map_err(fail)?;
     g.push_hold = Some(max);
     let train_branch = a.train.strip_prefix("origin/").unwrap_or(&a.train);
@@ -338,7 +343,6 @@ pub fn run(
             "origin/{train_branch} is {origin_tip}, not the local tip {tip}: push the train (or fetch) so the throwaway sits on the commit that lands"
         )));
     }
-    let apps: Vec<String> = targets.iter().map(|t| t.app.clone()).collect();
     let head = make_throwaway(&g, &a.train, tip, git_ref, &apps).map_err(fail)?;
     // The clone is done with: the dispatches below wait for runners and another agent's trial must not wait behind them (ER-43).
     g.release_clone();
@@ -351,6 +355,7 @@ pub fn run(
         token: &token,
         root,
         max,
+        expected: window::DEFAULT_EXPECTED_MINUTES,
     };
     let mut rows = execute(targets, git_ref, gates, &mut ports, register, &today(), &mut std::io::stderr());
     rows.extend(skipped);
@@ -367,13 +372,8 @@ pub fn run(
         "throwaway ref {git_ref} at {} stays on origin: the user deletes it (`git push origin --delete {git_ref}`)",
         head.get(..9).unwrap_or(&head)
     ));
-    let data = json!({
-        "train": a.train, "tip": tip, "throwaway": {"ref": git_ref, "sha": head}, "gates": gates, "dryRun": false,
-        "apps": rows.iter().map(|r| json!({
-            "app": r.app, "workflow": r.workflow, "run": r.run, "line": r.line(), "reran": r.reran,
-        })).collect::<Vec<_>>(),
-        "exit": exit.code(),
-    });
+    let mut data = super::result_data(&a.train, tip, git_ref, Some(&head), gates, false, &rows, &register.policy);
+    data["exit"] = json!(exit.code());
     if exit != Exit::Ok {
         eprintln!(
             "::error::rule54: {} app(s) are not green; see the lines above. Next: fix what the red job's first error says on the train, or record the user's decision in {}",

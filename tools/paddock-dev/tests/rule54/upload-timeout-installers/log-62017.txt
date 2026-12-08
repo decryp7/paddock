@@ -1,0 +1,8 @@
+2026-12-07T03:09:26.3478148Z Job: linux-units
+2026-12-07T03:12:38.2620815Z Success - Post ./dev tool cache
+2026-12-07T03:12:38.3418233Z Success - Post ./.gitea/actions/setup-rust
+2026-12-07T03:12:38.4084974Z Success - Post ./dev tool cache
+2026-12-07T03:12:38.4736581Z Success - Post ./.gitea/actions/build-jobs
+2026-12-07T03:12:38.9050126Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-07T03:12:38.9051676Z Cleaning up container for job benchmark units (Linux, systemd user manager)
+2026-12-07T03:12:40.4025797Z Job succeeded
