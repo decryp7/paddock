@@ -1,0 +1,12 @@
+2026-12-06T02:22:03.3537313Z Job: conformance
+2026-12-06T02:24:54.3433372Z [32;1m    Starting[0m [1m18[0m tests across [1m3[0m binaries ([1m3640[0m tests [33;1mskipped[0m)
+2026-12-06T02:24:55.4219385Z [32;1m     Summary[0m [   1.079s] [1m18[0m tests run: [1m18[0m [32;1mpassed[0m, [1m3640[0m [33;1mskipped[0m
+2026-12-06T02:27:30.0327568Z ::error::Failed to CreateArtifact: Failed to make request after 5 attempts: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact
+2026-12-06T02:27:40.4287613Z ##[error]The action 'Upload the result record' has timed out after 1 minutes.
+2026-12-06T02:27:40.7064692Z Success - Post ./.gitea/actions/job-record
+2026-12-06T02:27:40.7654402Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-06T02:27:40.8246362Z Success - Post ./dev tool cache
+2026-12-06T02:27:40.8808328Z Success - Post ./.gitea/actions/setup-rust
+2026-12-06T02:27:41.4131319Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T02:27:41.4132842Z Cleaning up container for job conformance (checks, release scripts)
+2026-12-06T02:27:43.8314185Z Job succeeded

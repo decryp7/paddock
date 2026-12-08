@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Rule 54 for a member plans only the member's own change (user decision 296, 2026-12-07)
+- The member check planned `origin/main..<own tip>`, so a member built on a train (or that merged one) inherited every train member's reach: a tools-only member
+  on train bb was refused as reaching every app. It now plans from the most advanced merge base of its own tip with `origin/main` and the train it joins
+  (`member::plan_base`), so commits the train already holds do not count. A shared-crate change of the member's own is still required, and the rule for merges of
+  main is unchanged.
+
 ### Rule 54 for a member branch (user decision 281, 2026-12-06)
 - `./dev ci rule54 --member <branch>` (an alias of `--train`: any pushed branch) names its throwaway `throwaway/rule54-member-<branch>-<short sha>` and keys
   its record by the branch's head sha. `./dev merge check --gates` and `./dev merge sync-member` refuse a member whose plan (`dev plan origin/main <own tip>`:

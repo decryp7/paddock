@@ -36,12 +36,22 @@ pub const DEFAULT_MAX: &str = "30m";
 /// sensible `--trial-max`, not a speed limit.
 const TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
+/// What a trial carries besides its member and train.
+pub struct Extra<'a> {
+    /// The full shas of the train's reverts of this member's own merges that the sync tip re-applies (`--reland`).
+    pub relands: &'a [String],
+    /// The apps to switch on in the trial's tree (`--activate`, user decision 306): the ones the member reaches through a shared crate
+    /// or an inactive app's build inputs.
+    pub activate: &'a [String],
+}
+
 /// Starts the trial.
 pub trait Dispatcher {
     /// `ci dispatch ci.yml --trial <member> --onto <train> --max <max>` in `root`, with `PADDOCK_TRIAL_DIR` = `trial_dir` and one
     /// `--reland <revert>` for each of `relands` (the full shas of the train's reverts of this member's own merges that the sync tip
-    /// re-applies: the trial's merge carries `Reverted:` lines for them); an error is a failure to start.
-    fn dispatch(&self, root: &Path, trial_dir: &Path, member: &str, train: &str, max: &str, relands: &[String]) -> Result<GateRun, String>;
+    /// re-applies: the trial's merge carries `Reverted:` lines for them) and `--activate <apps>` for the apps the member reaches
+    /// through a shared crate or an inactive app's inputs (user decision 306); an error is a failure to start.
+    fn dispatch(&self, root: &Path, trial_dir: &Path, member: &str, train: &str, max: &str, extra: &Extra<'_>) -> Result<GateRun, String>;
 }
 
 /// Pushes the sync tip.
@@ -124,7 +134,7 @@ pub fn trial_dir(root: &Path) -> Result<PathBuf, String> {
 pub struct Real;
 
 impl Dispatcher for Real {
-    fn dispatch(&self, root: &Path, trial_dir: &Path, member: &str, train: &str, max: &str, relands: &[String]) -> Result<GateRun, String> {
+    fn dispatch(&self, root: &Path, trial_dir: &Path, member: &str, train: &str, max: &str, extra: &Extra<'_>) -> Result<GateRun, String> {
         let program = match std::env::var_os("PADDOCK_SYNC_TRIAL_DISPATCH") {
             Some(p) => p.into(),
             None => crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}"))?,
@@ -134,8 +144,11 @@ impl Dispatcher for Real {
             "ci", "dispatch", "ci.yml", "--trial", member, "--onto", train, "--max", max, "--root",
         ])
         .arg(root);
-        for r in relands {
+        for r in extra.relands {
             cmd.args(["--reland", r]);
+        }
+        if !extra.activate.is_empty() {
+            cmd.args(["--activate", &extra.activate.join(",")]);
         }
         cmd.env("PADDOCK_TRIAL_DIR", trial_dir).current_dir(root);
         let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("`ci dispatch` could not run: {e}"))?;
