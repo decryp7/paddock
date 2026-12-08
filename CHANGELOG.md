@@ -7,6 +7,9 @@ Conventional Commits; one semver tag for the whole repo.
 ### CI: a test cache that cannot be held is a typed "not held" outcome, not `continue-on-error` (user decision 287, 2026-12-06; ER-33)
 - The five test-cache steps of ci.yml drop `continue-on-error`. `./dev ci test-cache selfcheck`, `plan` and `record` end exit 0 with one `::warning::test-cache not held (<phase>): <cause>` line and `held=false` in `$GITHUB_OUTPUT` when they cannot do their work (the store does not answer, its self-check fails, the plan or a record cannot be read or written); the tests ran, so it never blocks. A step `Test cache not held (...)` runs on it, and the verdict reader lists each such job as a `::notice::` without changing the grade. **Changed for a developer's shell too:** these three actions now exit 0 with the warning where they exited 1, 5 or 6.
 
+### CI: Debrief's Memory budget step is red when nextest broke (user decision 288, 2026-12-06; rule NEW-broken-check-not-green)
+- New `./dev ci nextest-exit --code <n> --name <step>`: nextest exit 100 (a test failed) is a warning and exit 0, 4 (no test ran) is exit 6, any other code (build or set-up broke) is exit 7. debrief.yml's "Memory budget" drops `continue-on-error` and hands nextest's exit code to it.
+
 ### Rule 54 for a member plans only the member's own change (user decision 296, 2026-12-07)
 - The member check planned `origin/main..<own tip>`, so a member built on a train (or that merged one) inherited every train member's reach: a tools-only member
   on train bb was refused as reaching every app. It now plans from the most advanced merge base of its own tip with `origin/main` and the train it joins
