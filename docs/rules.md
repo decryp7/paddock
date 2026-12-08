@@ -31,6 +31,8 @@ unique (C31).
    2026-11-24 carries an expiry date (`review_by` of its `[[report_only]]` entry in docs/gates.toml) at most 14 days
    later, and by then it is flipped to blocking, switched over (the old side deleted) or removed. C100 warns a week
    before; after the date it blocks release tags and the entry's own changes, and warns on any other push (user, 2026-11-24).
+   The user may extend an entry once, to 28 days after its `since` at most, in a commit whose `Gates-date:` trailer for that move is approved
+   by the user; no trailer, another approver, a date past 28 days and a second extension are C100 errors (user decision 335, 2026-12-08).
    Every report-only check, register and hook carries a review date; if it caught nothing real by then it is deleted, not extended, and extending needs the user (ER-41, 2026-11-24).
    A report-only gate reports in the job summary, a `::warning::` per finding and the terminal, with a test
    that a planted finding appears there (ER-41, user, 2026-11-24).

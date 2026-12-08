@@ -423,9 +423,11 @@ pub const SUNSET_FROM: &str = "2026-11-25";
 /// How long a new report-only check, register or port may stay report-only: on its `review_by` (the expiry date) it is flipped to
 /// blocking, switched over (the old side deleted) or removed.
 pub const SUNSET_DAYS: i64 = 14;
+/// The most days after `since` a report-only entry may stay, once, with the user's approval of the move (user decision 335, 2026-12-08).
+pub const SUNSET_MAX_DAYS: i64 = 28;
 /// How many days before the expiry date the reminder warning starts (ER-41: a reminder a week before).
 pub const REMINDER_DAYS: i64 = 7;
-const SUNSET_FIX: &str = "Flip the check to blocking (mode gate, its first green run id recorded where it is defined) and remove the entry, switch it over (delete the old side), or remove the check and the entry. A later date needs a `Gates-date:` trailer approved by the user.";
+const SUNSET_FIX: &str = "Flip the check to blocking (mode gate, its first green run id recorded where it is defined) and remove the entry, switch it over (delete the old side), or remove the check and the entry. The user may extend it once, to 28 days after since at most, with a `Gates-date: <id> <old> -> <new>; approved: user` trailer.";
 
 fn sunset_from() -> Date {
     Date::parse(SUNSET_FROM).unwrap_or(Date(i64::MAX))
@@ -480,18 +482,49 @@ pub fn sunset(r: &Register, today: Date) -> Vec<Due> {
 /// The sunset rule's limit for new entries: a `[[report_only]]` entry made on or after [`SUNSET_FROM`] expires at most [`SUNSET_DAYS`]
 /// after its `since`, and one the register at the base lacks (new on this branch, whatever its `since` says) at most [`SUNSET_DAYS`]
 /// after today. `base` is None when the base register could not be read: then only the first half is judged.
-pub fn sunset_limits(r: &Register, base: Option<&Register>, today: Date) -> Vec<Problem> {
+///
+/// One exception (user decision 335, 2026-12-08): the entry may go past `since` + [`SUNSET_DAYS`] ONCE, to `since` + [`SUNSET_MAX_DAYS`]
+/// at most, in a move whose commit carries `Gates-date: <id> <old> -> <new>; approved: user`, read from `history` (oldest first) by the
+/// same reader the date history uses. A coordinator's trailer, no trailer, a date past the maximum and a second extension are errors.
+pub fn sunset_limits(r: &Register, base: Option<&Register>, today: Date, history: &[Version]) -> Vec<Problem> {
     let mut out = Vec::new();
     for e in &r.report_only {
         let s = &e.stamp;
-        if s.since >= sunset_from() && s.review_by.0 - s.since.0 > SUNSET_DAYS {
-            out.push(Problem {
-                message: format!(
-                    "[[report_only]] {}: review_by {} is more than {SUNSET_DAYS} days after since {} (sunset rule)",
-                    e.id, s.review_by, s.since
-                ),
-                fix: format!("A new report-only check, register or port expires within {SUNSET_DAYS} days of its registration: set review_by to {} at the latest.", Date(s.since.0 + SUNSET_DAYS)),
-            });
+        let (soft, hard) = (Date(s.since.0 + SUNSET_DAYS), Date(s.since.0 + SUNSET_MAX_DAYS));
+        if s.since >= sunset_from() && s.review_by > soft {
+            let past: Vec<Move> = moves_of(history, &entry_key(e)).into_iter().filter(|m| m.new > soft).collect();
+            let why = if s.review_by > hard {
+                Some(format!(
+                    "is more than {SUNSET_MAX_DAYS} days after since {} (sunset rule: no extension goes past that, whoever approves it)",
+                    s.since
+                ))
+            } else if past.len() >= 2 {
+                Some(format!(
+                    "is more than {SUNSET_DAYS} days after since {} and is a second extension (sunset rule: an entry is extended once)",
+                    s.since
+                ))
+            } else if past.is_empty() {
+                Some(format!(
+                    "is more than {SUNSET_DAYS} days after since {} and no commit moved it there with a `{GATES_DATE}: {} <old> -> <new>; approved: user` trailer (sunset rule)",
+                    s.since, e.id
+                ))
+            } else if !past.iter().all(|m| m.by_user) {
+                Some(format!(
+                    "is more than {SUNSET_DAYS} days after since {} and its move lacks `approved: user` (sunset rule: only the user extends past {SUNSET_DAYS} days)",
+                    s.since
+                ))
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                out.push(Problem {
+                    message: format!("[[report_only]] {}: review_by {} {why}", e.id, s.review_by),
+                    fix: format!(
+                        "A new report-only check, register or port expires within {SUNSET_DAYS} days of its registration: set review_by to {soft} at the latest. The user may extend it once, to {hard} at the latest, in a commit with a `{GATES_DATE}: {} <old> -> <new>; approved: user` trailer.",
+                        e.id
+                    ),
+                });
+            }
         }
         let new = base.is_some_and(|b| !b.report_only.iter().any(|x| x.id == e.id));
         if new && s.review_by.0 - today.0 > SUNSET_DAYS {
@@ -705,8 +738,9 @@ pub fn date_history_by_commit(versions: &[Version]) -> Vec<(String, Problem)> {
         }
         prev_state = Some(now_state);
         if let Some(before) = &prev {
-            for (k, new) in &now {
-                if let Some(old) = before.get(k).filter(|o| *o != new) {
+            for (k, old, new) in moves_between(before, &now) {
+                {
+                    let k = &k;
                     let id = k.split(" [").next().unwrap_or(k);
                     let move_ = format!("{id} {old} -> {new}");
                     let n = moves.entry(k.clone()).or_insert(0);
@@ -743,6 +777,51 @@ pub fn date_history_by_commit(versions: &[Version]) -> Vec<(String, Problem)> {
         prev = Some(now);
     }
     let _ = entry_key_matches;
+    out
+}
+
+/// The dates that differ between two versions: (key, old, new). The one finder of a moved date, shared by the history check and the
+/// sunset rule's extension (ER-22, ER-42).
+fn moves_between(before: &BTreeMap<String, Date>, now: &BTreeMap<String, Date>) -> Vec<(String, Date, Date)> {
+    now.iter()
+        .filter_map(|(k, new)| before.get(k).filter(|o| *o != new).map(|old| (k.clone(), *old, *new)))
+        .collect()
+}
+
+/// The register key of an entry ([`dated`]'s: its id, with its apps when it names some).
+fn entry_key(e: &Entry) -> String {
+    if e.apps.is_empty() {
+        e.id.clone()
+    } else {
+        format!("{} [{}]", e.id, e.apps.join(","))
+    }
+}
+
+/// A move of the entry `key` seen in the history: where it went and whether its commit carries the user's approval, judged by the one
+/// reader of the trailers (`paddock_approvals`).
+struct Move {
+    new: Date,
+    by_user: bool,
+}
+
+/// Every move of the date of `key` in `versions` (oldest first), with the user's approval of each.
+fn moves_of(versions: &[Version], key: &str) -> Vec<Move> {
+    let mut out = Vec::new();
+    let mut prev: Option<BTreeMap<String, Date>> = None;
+    for v in versions {
+        let now = dated(&parse(&v.text).0);
+        if let Some(before) = &prev {
+            for (k, old, new) in moves_between(before, &now).into_iter().filter(|(k, _, _)| k == key) {
+                let id = k.split(" [").next().unwrap_or(&k);
+                let move_ = format!("{id} {old} -> {new}");
+                let line = format!("{GATES_DATE}: {move_}; approved: user");
+                let by_user =
+                    date_move_claim(&v.trailers, GATES_DATE, &move_).verdict("approved", Approver::User, line) == Verdict::Approved;
+                out.push(Move { new, by_user });
+            }
+        }
+        prev = Some(now);
+    }
     out
 }
 
@@ -1036,22 +1115,22 @@ approved = "user"
     fn a_report_only_entry_made_after_the_sunset_start_expires_within_14_days() {
         let reg = |since: &str, by: &str| parse(&report_only("C900", "", since, by)).0;
         let fourteen = reg("2026-11-25", "2026-12-09");
-        assert!(sunset_limits(&fourteen, None, d("2026-11-25")).is_empty());
+        assert!(sunset_limits(&fourteen, None, d("2026-11-25"), &[]).is_empty());
         assert!(check_dates(&fourteen, d("2026-11-25")).is_empty());
         let fifteen = reg("2026-11-25", "2026-12-10");
-        let p = sunset_limits(&fifteen, None, d("2026-11-25"));
+        let p = sunset_limits(&fifteen, None, d("2026-11-25"), &[]);
         assert_eq!(p.len(), 1, "{p:?}");
         assert!(p[0].message.contains("more than 14 days after since 2026-11-25"), "{p:?}");
         assert!(p[0].fix.contains("2026-12-09"), "the fix names the last allowed day: {p:?}");
         // made before the rule: only the 60-day limit of every entry
-        assert!(sunset_limits(&reg("2026-11-24", "2027-01-20"), None, d("2026-11-25")).is_empty());
+        assert!(sunset_limits(&reg("2026-11-24", "2027-01-20"), None, d("2026-11-25"), &[]).is_empty());
         // new on this branch (the base lacks it) with a backdated since: held to today + 14
         let backdated = reg("2026-11-20", "2027-01-10");
         let base = parse("version = 1\n").0;
-        let p = sunset_limits(&backdated, Some(&base), d("2026-11-26"));
+        let p = sunset_limits(&backdated, Some(&base), d("2026-11-26"), &[]);
         assert!(p.iter().any(|x| x.message.contains("is new")), "{p:?}");
         assert!(
-            sunset_limits(&backdated, Some(&backdated), d("2026-11-26")).is_empty(),
+            sunset_limits(&backdated, Some(&backdated), d("2026-11-26"), &[]).is_empty(),
             "an entry the base has is not new"
         );
     }
