@@ -4,6 +4,7 @@ import { PD_ECHARTS, type PdChartInstance, type PdEchartsLib } from '@decryp7/pa
 /* v8 ignore next 4 -- the real library needs a canvas */
 export async function loadEcharts(): Promise<PdEchartsLib> {
   const { init, registerTheme } = await import('./echarts-setup');
+  // canvas-font: pd-chart calls this init only after its awaited chartFontReady (paddock-ui chart.ts, start())
   return { init: (el, theme, opts) => init(el, theme, { renderer: 'canvas', ...(opts as object) }) as unknown as PdChartInstance, registerTheme };
 }
 

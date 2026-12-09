@@ -291,6 +291,7 @@ export class FlameChart {
     canvas.height = Math.round(height * dpr);
     canvas.style.width = `${width}px`;
     canvas.style.height = `${height}px`;
+    // canvas-font: draw() returns until fontsLoaded, which chartFontReady's .then sets (afterNextRender above)
     const ctx = canvas.getContext('2d') as (FlameCtx & { setTransform?: (a: number, b: number, c: number, d: number, e: number, f: number) => void }) | null;
     if (!ctx) return;
     ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);

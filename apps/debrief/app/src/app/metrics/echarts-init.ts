@@ -9,6 +9,7 @@ use([LineChart, BarChart, ScatterChart, GridComponent, TooltipComponent, LegendC
 
 /** What `pd-chart` draws with: ECharts with the chart types Debrief uses registered (the off-screen export imports this module too). */
 export function loadEcharts(): Promise<PdEchartsLib> {
+  // canvas-font: pd-chart calls this init only after its awaited chartFontReady (paddock-ui chart.ts, start())
   return Promise.resolve({ init: (el, theme, opts) => init(el, theme, { renderer: 'canvas', ...(opts as object) }) as unknown as PdChartInstance, registerTheme });
 }
 

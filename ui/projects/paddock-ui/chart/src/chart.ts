@@ -425,6 +425,7 @@ export class PdChart {
     if (!lib) return;
     const tokens = readPaddockTokens(this.host);
     const theme = registerPaddockTheme(lib, tokens);
+    // canvas-font: create() runs only after start()'s awaited chartFontReady, and on a re-theme of a chart it made
     const instance = lib.init(this.surface().nativeElement, theme);
     instance.on('click', (e) => this.chartClick.emit(e));
     instance.on('datazoom', () => this.chartZoom.emit());

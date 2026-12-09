@@ -19,6 +19,16 @@ ts().run('canvas-after-fonts', rules['canvas-after-fonts'], {
     "const gl = canvas.getContext('webgl');",
     "// canvas-font: measures text the DOM shows itself, again on every resize\nconst ctx = document.createElement('canvas').getContext('2d');",
     "const ctx = canvas.getContext('2d'); // canvas-font: draws an image, no text",
+    // Round 10 P2-8: a bare `init` from echarts/core, after the wait in its own function; a draw inside the wait's `.then`.
+    "import { init } from 'echarts/core';\nasync function draw(el) { await chartFontReady(el, option); init(el); }",
+    "import { init as start } from 'echarts';\nfunction draw(el) { return chartFontReady(el, option).then(() => start(el)); }",
+    "function draw(el) { chartFontReady(el).then(() => { const c = echarts.init(el); }); }",
+    // An `init` the loader hands back (Debrief's export), after the wait in the same statement.
+    'async function png(el) { const [init] = await Promise.all([this.loadECharts(), chartFontReady(el, option)]); init(el, undefined, {}); }',
+    // A nested callback inherits its function's earlier wait.
+    "async function draw(el) { await chartFontReady(el); requestAnimationFrame(() => el.getContext('2d')); }",
+    // An `init` that is not ECharts'.
+    "import { init } from './store';\ninit(state);",
   ],
   invalid: [
     { code: "const ctx = canvas.getContext('2d');", errors: [{ messageId: 'draw' }] },
@@ -26,6 +36,15 @@ ts().run('canvas-after-fonts', rules['canvas-after-fonts'], {
     { code: 'const chart = lib.init(this.surface, theme);', errors: [{ messageId: 'draw' }] },
     { code: "const c = this.echartsLib.init(el);", errors: [{ messageId: 'draw' }] },
     { code: "// canvas-font:\nconst ctx = canvas.getContext('2d');", errors: [{ messageId: 'reason' }] },
+    // Round 10 P2-8: a bare `init` imported from echarts/core or echarts, with no wait.
+    { code: "import { init } from 'echarts/core';\nconst chart = init(el);", errors: [{ messageId: 'draw' }] },
+    { code: "import { init as start } from 'echarts';\nconst chart = start(el, 'paddock');", errors: [{ messageId: 'draw' }] },
+    // Judged per draw, not per file: a wait in another function does not cover this draw.
+    { code: "async function ready(el) { await chartFontReady(el); }\nfunction draw(el) { return el.getContext('2d'); }", errors: [{ messageId: 'draw' }] },
+    // A wait after the draw does not cover it; nor does a wait that is not awaited.
+    { code: 'async function draw(el) { const c = echarts.init(el); await chartFontReady(el); }', errors: [{ messageId: 'draw' }] },
+    { code: "function draw(el) { chartFontReady(el); return el.getContext('2d'); }", errors: [{ messageId: 'draw' }] },
+    { code: 'async function png(el) { const [init] = await this.loadECharts(); init(el, undefined, {}); }', errors: [{ messageId: 'draw' }] },
   ],
 });
 

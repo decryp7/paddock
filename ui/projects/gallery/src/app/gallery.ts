@@ -423,6 +423,7 @@ export class Gallery {
     // Created once; an appearance change re-themes the same instance (ECharts 6 setTheme, after the new option goes in without
     // drawing), like pd-chart: a new instance per switch makes a new canvas and replays the first-draw animation.
     const existing = this.chart;
+    // canvas-font: this returns until fontsReady, which chartFontReady's .then sets
     const chart = existing ?? echarts.init(el, registerPaddockTheme(echarts, tokens), { renderer: 'canvas' });
     this.chart = chart;
     const t0 = Date.UTC(2026, 9, 22, 8, 0, 0);

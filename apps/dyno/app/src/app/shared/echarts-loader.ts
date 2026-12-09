@@ -19,6 +19,7 @@ export async function loadEcharts(): Promise<PdEchartsLib> {
   return {
     init: (el, theme, opts) => {
       if (!hasCanvas2d(el.ownerDocument)) throw new Error('This window cannot draw a canvas.');
+      // canvas-font: pd-chart calls this init only after its awaited chartFontReady (paddock-ui chart.ts, start())
       return init(el, theme, { renderer: 'canvas', ...(opts as object) }) as unknown as PdChartInstance;
     },
     registerTheme,

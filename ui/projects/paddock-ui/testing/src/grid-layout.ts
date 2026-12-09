@@ -24,6 +24,7 @@ const list = (v: unknown): Loose[] => (Array.isArray(v) ? v : v == null ? [] : [
 
 /** Lays `option` out with the real ECharts (server-side rendering, no canvas) and returns each grid's plot box. */
 export function plotBoxes(option: object, o: GridLayoutOptions = {}): PlotBox[] {
+  // canvas-font: a unit-test helper laying out plot boxes without a page; it shows no text
   const chart = echarts.init(null, o.theme, { renderer: 'svg', ssr: true, width: o.width ?? 800, height: o.height ?? 400 });
   try {
     chart.setOption(option as echarts.EChartsOption);
