@@ -50,7 +50,7 @@ describe('repoDaysOption', () => {
     // 30 days (10 bars of 9 px) and 7 days (12 px): the same Failed style; pd-chart draws the narrow ones in its short shape.
     for (const n of [7, 30]) {
       expect(failed(n).decal).toBeDefined();
-      expect(failed(n).pdShort?.cue).toBe('dashes');
+      expect(failed(n).pdShort?.cue).toBe('wide-cuts');
     }
   });
 

@@ -97,6 +97,7 @@ defineChartChecks({
       // checks it (round 9, P1-5: the pixel-share test that stood in for it is gone).
       exempt: 319,
       goldensOnly: 'the timeline histogram is an SVG drawn without ECharts (user decision 319: its golden checks it)',
+      drawsNoText: 'the histogram strip has no axis or labels: its times and counts are the panel\'s own DOM text',
       async open(page, scheme, theme) {
         await themed(page, theme, scheme);
         await openApp(page);

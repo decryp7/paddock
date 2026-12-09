@@ -304,11 +304,14 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
 - **Outcomes** (`outcomeItemStyle`): Succeeded the neutral bar; Failed the danger colour hatched with surface-coloured diagonal stripes
   and edged in the danger colour (without the edge the stripes broke its top edge to 1.1 to 2.8:1 at a device pixel ratio of 2);
   Cancelled a second neutral (1.3:1 from Succeeded) with surface-coloured dots 2 px square, 2 in 6 (`CANCELLED_DECAL`), so grey shade is never the
-  only cue (decision 269); Unknown hollow inside a 2 px outline. The legend and the tooltip name each one, and each legend key is its
-  status's tall look. **At any size** (user decision 328, rule NEW-status-cue-any-size): a segment too short or narrow for its pattern
-  (its edge and one period) is its status's short shape, its tall look collapsed to one row, never a plain fill: Failed a row of
-  dashes (3 px on, 2 off), Cancelled a row of dots (2 on, 4 off), Unknown a 1 px outline, or ticks (1 on, 1 off) where even that does not
-  fit; Succeeded stays solid (`OUTCOME_SHORT_CUE`, `shortCueStyle`). This replaces decision 320's hollow short Cancelled, which matched
+  only cue (decision 269); Unknown hollow inside a 2 px outline. The legend and the tooltip name each one; each legend key is its
+  status's tall look, with its short row (16 by 2 px) between the key and the name (user decision 351), Succeeded's solid; a legend
+  that wraps onto a second line moves the plot down (`legendClearancePatch`, at least `LEGEND_CLEARANCE_PX` 4 px clear). **At any
+  size** (user decision 328, rule NEW-status-cue-any-size): a segment too short or narrow for its pattern (its edge and one period) is
+  its status's short shape, its tall look collapsed to one row at least 2 px tall (`SHORT_ROW_MIN_PX`; at 1 px a row averaged 1.4 to
+  2.0:1 at a ratio of 1), never a plain fill: Failed wide cuts (3 px on, 2 off), Cancelled sparse cuts (2 on, 4 off), Unknown a 1 px
+  outline, or fine cuts (1 on, 1 off) where even that does not fit; Succeeded stays solid (`OUTCOME_SHORT_CUE`, `shortCueStyle`). The
+  names are the rhythm along the row: the row is as tall as its segment, so the same cuts read as dashes, blocks or ticks by height. This replaces decision 320's hollow short Cancelled, which matched
   Unknown's key in all but shade. A short Unknown had been drawn solid in exactly Succeeded's grey. **Checked in the drawing** (user
   decision 344): a short row is one image the bar's own width, starting and ending in ink at the bar's sides (`crispStacks`), never a
   pattern from the canvas origin; a status too short for any cue is raised to the minimum height that shows it; and the layout check
@@ -324,7 +327,8 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   or one its app bundles, up to the stack's first generic family (user decision 345): Debrief's Inter, JetBrains Mono, Geist and IBM
   Plex and Pitwall's Inter (400 and 600) are `@fontsource` faces (OFL-1.1) the app imports, never fetched; a stack read from the theme
   goes through `chartFontStack`, so Pitcrew's Segoe UI stack draws in system-ui. The system UI font is the OS's, and that is why the
-  goldens keep one set per OS. `chart-fonts.test.ts` reads every chart `fontFamily` of every app and ui.
+  goldens keep one set per OS. The font check of every chart view (user decision 350) reads what the browser drew: `ctx.font` at each
+  canvas text call and the font of each SVG text, against `document.fonts`, in every app's chart views, the flame graph included.
 - **How charts are checked** (user decision 318, rules NEW-check-tests-promises and NEW-pixel-promise-from-pixels), the common practice
   of charting libraries: **what the layout says exactly is asserted from it**, and **what a chart looks like is a reviewed golden**.
   `chartLayoutProblems` in `@decryp7/paddock-e2e` reads every bar from ECharts' layout and the elements it drew (through the instance
@@ -340,8 +344,8 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   no tolerance, beside the spec. A changed picture fails until a reviewer accepts it (ER-23). Goldens hold no machine values (mock
   data, the pinned clock and zone, bundled fonts, animation off). One reviewed set per OS (user decision 327): the gallery's Linux set is
   compared in CI's `ui` job, the macOS sets on the development Mac; elsewhere the golden test is skipped with its reason. Every golden
-  step runs through `golden-run.ts` (user decision 346), which forces comparison on and is NOT MEASURED, never green, when it compared
-  no picture. Colours are the token tests' (contrast pairs and colour-vision separation). `defineChartChecks` writes an
+  step runs through `golden-run.ts` (user decisions 346 and 350), which forces comparison on, refuses `--update-snapshots` and
+  `--ignore-snapshots`, counts the comparisons Playwright reports, and is NOT MEASURED, never green, when it compared no picture. Colours are the token tests' (contrast pairs and colour-vision separation). `defineChartChecks` writes an
   app's chart tests from its views. A canvas measures and draws text in the font loaded at that moment: pd-chart loads its chart font
   before ECharts first measures (`chartFontReady`), and a chart drawn on its own canvas redraws when the fonts finish loading.
 - **Grids**: the theme sets no layout. A one-grid chart may use `containLabel: true`. A chart with **several grids** states

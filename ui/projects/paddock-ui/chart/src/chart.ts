@@ -18,7 +18,7 @@ import { createEchartsTheme, readPaddockTokens, registerPaddockTheme, type Paddo
 import { PdStatusGlyph } from '@decryp7/paddock-ui/icons';
 import { chartOption, chartSummary, donutNarrowHeight, optionHasData, type PdChartSpec } from './options';
 import { marksBeneath } from './marks';
-import { crispStacks, layOutAndCrisp, plotArea, type StackLayoutChart } from './stack';
+import { crispStacks, layOutAndCrisp, legendClearancePatch, plotArea, type LegendLayoutChart, type StackLayoutChart } from './stack';
 
 /** Whether an option has a stacked bar series (pd-chart lays those out with options after the draw, stackLayoutPatch). */
 function hasStackedBars(option: Record<string, unknown>): boolean {
@@ -288,6 +288,8 @@ export class PdChart {
   private themed: PaddockChartTokens | null = null;
   /** Counts the times the instance was created, so the option is applied to each. */
   private readonly generation = signal(0);
+  /** A legend clearance is waiting for its frame (one at a time). */
+  private clearing = false;
   /** Counts the font waits that finished, so a draw held for its fonts runs once they are loaded. */
   private readonly fontEpoch = signal(0);
   /** Counts appearance changes, so a spec is turned into an option again with the new motion setting. */
@@ -425,13 +427,24 @@ export class PdChart {
     if (!lib) return;
     const tokens = readPaddockTokens(this.host);
     const theme = registerPaddockTheme(lib, tokens);
-    // canvas-font: create() runs only after start()'s awaited chartFontReady, and on a re-theme of a chart it made
+    // canvas-font: create() is called only from start(), after its awaited chartFontReady (a re-theme calls setTheme, not create)
     const instance = lib.init(this.surface().nativeElement, theme);
     instance.on('click', (e) => this.chartClick.emit(e));
     instance.on('datazoom', () => this.chartZoom.emit());
     // After each draw (a legend toggle and a zoom included), every stack's horizontal edges on whole device pixels (user decision 279).
     // Shapes only, no setOption, so it runs inside the event; it settles in one pass.
-    instance.on('finished', () => this.crisp(instance));
+    instance.on('finished', () => {
+      this.crisp(instance);
+      // A chart drawn lazily (no stacked bars) is laid out after layOut read it: a legend that wrapped then is cleared on the next frame
+      // (round 12). It settles: the second pass finds the legend clear.
+      if (!this.clearing && this.instance === instance && legendClearancePatch(instance as unknown as LegendLayoutChart)) {
+        this.clearing = true;
+        requestAnimationFrame(() => {
+          this.clearing = false;
+          if (this.instance === instance) this.layOut(instance);
+        });
+      }
+    });
     this.instance = instance;
     // The instance on its drawing surface too, for tools outside Angular (a production build has no `ng` global): the drawn check reads
     // the bars' layout through it (`.pd-surface`'s `pdEcharts`).
@@ -464,7 +477,7 @@ export class PdChart {
     const laid = instance as Partial<StackLayoutChart> & PdChartInstance;
     if (typeof laid.getModel !== 'function') return;
     // The one lay-out pass the export shares (layOutAndCrisp: the option patch, then the vertical crisping).
-    layOutAndCrisp(laid as StackLayoutChart & PdChartInstance, window.devicePixelRatio || 1);
+    layOutAndCrisp(laid as StackLayoutChart & LegendLayoutChart & PdChartInstance, window.devicePixelRatio || 1);
     const area = plotArea(laid as StackLayoutChart);
     if (area && area.width > 0 && Math.round(area.width) !== untracked(this.plot)) this.plot.set(Math.round(area.width));
   }

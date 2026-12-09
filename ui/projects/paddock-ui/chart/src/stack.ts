@@ -105,6 +105,8 @@ export interface StackLayoutChart {
         i: number,
       ) => void,
     ): void;
+    /** A component's model (the first legend): {@link stackLayoutPatch} reads its keys and formatter (user decision 351). */
+    getComponent?(type: string, index?: number): { get(path: string | string[]): unknown } | null | undefined;
   };
 }
 
@@ -281,10 +283,18 @@ export function crispStacks(chart: StackLayoutChart, dpr: number, rowImage: RowI
  * SVG) so both draw the same (ER-22): the option patch ({@link stackLayoutPatch}, applied with `setOption`), then the vertical crisping
  * ({@link crispStacks}). A chart with no model yet is left as it is.
  */
-export function layOutAndCrisp(chart: StackLayoutChart & { setOption(option: unknown): void }, dpr: number): void {
+export function layOutAndCrisp(chart: StackLayoutChart & LegendLayoutChart & { setOption(option: unknown): void }, dpr: number): void {
   if (!chart.getModel()) return;
   const patch = stackLayoutPatch(chart, dpr);
   if (patch) chart.setOption(patch);
+  // After the legend keys (the stack patch draws them): a legend that wrapped moves the plot down, and the stacks are laid out again
+  // for the new plot (round 12).
+  const clear = legendClearancePatch(chart);
+  if (clear) {
+    chart.setOption(clear);
+    const again = stackLayoutPatch(chart, dpr);
+    if (again) chart.setOption(again);
+  }
   crispStacks(chart, dpr);
 }
 
@@ -323,17 +333,19 @@ function barShare(gap: unknown): number {
  *   edge kept, no wider than half the segment; rule NEW-stack-top-true), with square corners, and gets its own style back once it is
  *   tall enough;
  * - an item of a status series (`pdShort`, decision 328) too small for its look in height or width takes its short shape
- *   ({@link shortCueStyle}): a row cut by the surface or a 1 px outline, never a plain fill.
+ *   ({@link shortCueStyle}): a row cut by the surface or a 1 px outline, never a plain fill;
+ * - a chart with status series gets the legend patch of `statusLegendPatch`: each status key shows its short row too (decision 351).
  * Merged by series index. It reads only ECharts' layout, which `setOption` computes at once, so pd-chart applies it straight after: no
  * post-draw pass, no pixel snapping (the edges of a bar centred on a fractional x stay soft at a device pixel ratio of 2). Pure over
- * the chart it reads.
+ * the chart it reads, but for the legend keys' row images (`rowImage`, cached canvases by default).
  */
-export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series: object[] } | null {
+export function stackLayoutPatch(chart: StackLayoutChart, dpr: number, rowImage: RowImage = canvasRowImage): { series: object[]; legend?: object } | null {
   const patch: object[] = [];
   let changed = false;
   // An instance with no option yet (a theme set first) has no model: nothing to lay out.
   const model = chart.getModel();
   if (!model) return null;
+  const legend = statusLegendPatch(model, dpr, rowImage);
   // Per stack and data index, whether the segment on top so far has a surface ring: ECharts stacks in series order, so this is what
   // the series at hand sits on. A segment on one without a ring gives it the 1 px gap (crispStacks) and is drawn that much shorter.
   const under = new Map<string, boolean>();
@@ -406,8 +418,55 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
       changed = true;
     }
   });
-  if (!changed) return null;
-  return { series: patch.map((p) => p ?? {}) };
+  if (!changed && !legend) return null;
+  return legend ? { series: patch.map((p) => p ?? {}), legend } : { series: patch.map((p) => p ?? {}) };
+}
+
+/** The width of a legend key's short row, in CSS pixels (user decision 351): three periods of the sparsest rhythm. */
+export const LEGEND_ROW_PX = 16;
+
+/**
+ * The legend patch of a chart with status series (user decision 351; round 11 P2-2): every status key also shows its short look, a row
+ * of its rhythm {@link SHORT_ROW_MIN_PX} tall drawn beside its name (rich text whose background is the row's image), so a reader without
+ * colour can match a short segment to its name; Succeeded's row is solid. The series' own legend icon stays the tall look. The first
+ * legend's formatter is wrapped (the original kept as `pdFormatter`); `pdKeys` records what was drawn, so the patch settles and is drawn
+ * again when a colour or the device pixel ratio changes. Null when there is nothing to change, or no row image can be made (no canvas).
+ */
+function statusLegendPatch(model: NonNullable<ReturnType<StackLayoutChart['getModel']>>, dpr: number, rowImage: RowImage): object | null {
+  const legend = model.getComponent?.('legend', 0);
+  if (!legend) return null;
+  const keys: { name: string; fill: string; surface: string; rhythm: { fill: number; cut: number } | null }[] = [];
+  model.eachSeries((s) => {
+    const outcome = s.get(['itemStyle', 'pdOutcome']);
+    if (typeof outcome !== 'string') return;
+    const shape = s.get(['itemStyle', 'pdShort']) as PdShortShape | undefined;
+    const name = String(s.get('name') ?? '');
+    const colour = s.get(['itemStyle', 'color']);
+    if (shape) keys.push({ name, fill: shape.fill, surface: shape.surface, rhythm: shape.cue === 'wide-cuts' ? SHORT_RHYTHM.wide : shape.cue === 'sparse-cuts' ? SHORT_RHYTHM.sparse : SHORT_RHYTHM.fine });
+    else if (typeof colour === 'string') keys.push({ name, fill: colour, surface: colour, rhythm: null });
+  });
+  if (keys.length === 0) return null;
+  const sig = JSON.stringify([dpr, keys]);
+  if (legend.get('pdKeys') === sig) return null;
+  const width = Math.round(LEGEND_ROW_PX * dpr);
+  const rich: Record<string, object> = {};
+  const index = new Map<string, number>();
+  for (const [i, k] of keys.entries()) {
+    const runs = k.rhythm ? cutRowRuns(width, k.rhythm.fill * dpr, k.rhythm.cut * dpr) : [width];
+    const image = rowImage(runs, k.fill, k.surface, 0);
+    if (!image) return null;
+    rich[`pdk${i}`] = { width: LEGEND_ROW_PX, height: SHORT_ROW_MIN_PX, backgroundColor: { image }, verticalAlign: 'middle' };
+    index.set(k.name, i);
+  }
+  const had = legend.get('pdKeys') !== undefined;
+  const original = (had ? legend.get('pdFormatter') : legend.get('formatter')) as ((name: string) => string) | string | null | undefined;
+  const label = (name: string) => (typeof original === 'function' ? original(name) : typeof original === 'string' ? original.replace(/\{name\}/g, name) : name);
+  const formatter = (name: string) => {
+    const i = index.get(name);
+    return i === undefined ? label(name) : `{pdk${i}|} ${label(name)}`;
+  };
+  const textStyle = (legend.get('textStyle') as { rich?: object } | undefined) ?? {};
+  return { pdKeys: sig, pdFormatter: original ?? null, formatter, textStyle: { rich: { ...(textStyle.rich ?? {}), ...rich } } };
 }
 
 /**
@@ -460,13 +519,23 @@ export function withPatternEdge<T extends { color?: unknown; decal?: unknown; bo
  */
 export const PATTERN_EDGE_PX = 2;
 
-/** The fill and cut lengths of a cut row, in CSS pixels: what each short cue draws (`ticks` is a hollow too short for its outline). */
-export const SHORT_RHYTHM = { dashes: { fill: 3, cut: 2 }, dots: { fill: 2, cut: 4 }, ticks: { fill: 1, cut: 1 } } as const;
+/**
+ * The fill and cut lengths of a cut row, in CSS pixels: what each short cue draws (`fine` is a hollow too short for its outline). Named by
+ * their rhythm along the row, not by a shape: the row is as tall as its segment, so one rhythm draws dashes, blocks or ticks by height
+ * (round 11 P3-1).
+ */
+export const SHORT_RHYTHM = { wide: { fill: 3, cut: 2 }, sparse: { fill: 2, cut: 4 }, fine: { fill: 1, cut: 1 } } as const;
+
+/**
+ * The least height of a cut row, in CSS pixels: 2 (round 11 P2-1: at 1 px, at a device pixel ratio of 1, a row averaged 1.4 to 2.0:1
+ * against the surface and a single cancelled job read as faint as a grid line). A shorter status is raised to it (decision 344).
+ */
+export const SHORT_ROW_MIN_PX = 2;
 
 /** What a series carries for its short segments (`pdShort` in its item style): read by `stackLayoutPatch`. */
 export interface PdShortShape {
-  /** A row cut by the surface (`dashes`, `dots`) or a 1 px outline (`hollow`; `ticks` below that). */
-  cue: 'dashes' | 'dots' | 'hollow';
+  /** A row cut by the surface (`wide-cuts`: 3 on, 2 off; `sparse-cuts`: 2 on, 4 off) or a 1 px outline (`hollow`; fine cuts below that). */
+  cue: 'wide-cuts' | 'sparse-cuts' | 'hollow';
   /** The segment's colour: the fill of a cut row, the outline of a hollow. */
   fill: string;
   /** The chart surface: the cuts of a row, the inside of a hollow. */
@@ -489,10 +558,10 @@ export interface PdShortDraw {
 /**
  * A row cut by the surface: `fill` px of colour then `cut` px of surface, across the segment, at any height (no edge), centred on its
  * bar so both ends are fill ({@link cutRowRuns}). The option draws the plain fill with the series' pattern off (a decal in the fill's
- * own colour draws nothing); {@link crispStacks} fills it with the row (`pdShortDraw`), at least 1 px tall.
+ * own colour draws nothing); {@link crispStacks} fills it with the row (`pdShortDraw`), at least {@link SHORT_ROW_MIN_PX} tall.
  */
 function cutRow(shape: PdShortShape, rhythm: { fill: number; cut: number }): Record<string, unknown> {
-  const pdShortDraw: PdShortDraw = { need: 1, row: { fill: rhythm.fill, cut: rhythm.cut, ink: shape.fill, surface: shape.surface } };
+  const pdShortDraw: PdShortDraw = { need: SHORT_ROW_MIN_PX, row: { fill: rhythm.fill, cut: rhythm.cut, ink: shape.fill, surface: shape.surface } };
   return { color: shape.fill, borderWidth: 0, borderRadius: 0, decal: { symbol: 'rect', color: shape.fill }, pdShortDraw };
 }
 
@@ -505,8 +574,90 @@ export function shortCueStyle(shape: PdShortShape, heightPx: number, dpr: number
     // A 1 px outline at its top and bottom and at least a device pixel of surface between them.
     const need = 2 + 1 / dpr;
     if (heightPx >= need - 1e-9) return { color: shape.surface, borderColor: shape.fill, borderWidth: 1, borderRadius: 0, decal: { symbol: 'rect', color: shape.surface }, pdShortDraw: { need } satisfies PdShortDraw };
-    return cutRow(shape, SHORT_RHYTHM.ticks);
+    return cutRow(shape, SHORT_RHYTHM.fine);
   }
-  return cutRow(shape, SHORT_RHYTHM[shape.cue]);
+  return cutRow(shape, shape.cue === 'wide-cuts' ? SHORT_RHYTHM.wide : SHORT_RHYTHM.sparse);
 }
 
+/**
+ * A legend above a plot keeps clear of it (round 12). A legend wraps onto a second line when its keys do not fit the chart's width
+ * (the status keys of user decision 351 in a narrow card did), and ECharts does not move the plot for it: the second line lay over the
+ * plot and its top axis label. {@link legendClearancePatch} reads the drawn legend and moves the plot's top down by what it needs, and
+ * back up to the option's own top when the legend is one line again.
+ */
+
+/** The least room, in CSS pixels, between a legend above a plot and the first thing the plot draws under it (its top axis label). */
+export const LEGEND_CLEARANCE_PX = 4;
+
+/** A box in CSS pixels. */
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** A drawn zrender element: its own box and its transform to the chart (a group's box holds its children's). */
+interface Drawn {
+  type?: string;
+  ignore?: boolean;
+  invisible?: boolean;
+  style?: { text?: unknown };
+  getBoundingRect?(): { clone(): Box & { applyTransform(m: unknown): void } };
+  getComputedTransform?(): unknown;
+  traverse?(cb: (el: Drawn) => void): void;
+}
+
+/** A component's model: its options and, for a grid, its laid-out rectangle. */
+interface ComponentModel {
+  get(path: string | string[]): unknown;
+  coordinateSystem?: { getRect?(): Box };
+}
+
+/** What {@link legendClearancePatch} reads of a laid-out chart: ECharts' instance, typed to the calls it makes. */
+export interface LegendLayoutChart {
+  getModel(): undefined | { getComponent?(type: string, index?: number): ComponentModel | null | undefined };
+  getViewOfComponentModel?(model: ComponentModel): { group?: Drawn } | null | undefined;
+}
+
+function boxOf(el: Drawn | undefined): Box | null {
+  const r = el?.getBoundingRect?.()?.clone();
+  if (!r) return null;
+  const m = el?.getComputedTransform?.();
+  if (m) r.applyTransform(m);
+  return [r.x, r.y, r.width, r.height].every(Number.isFinite) ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+}
+
+/**
+ * The grid patch that keeps the first legend clear of the plot under it, or null when it is clear (the patch settles: a second call
+ * after it is applied returns null: whole pixels, rounded). Only a chart with one grid whose `top` is a number of pixels is moved, and only by a legend that
+ * starts above its plot (a donut's legend at its side or below is left alone). The option's own top is kept as `pdTop`, the least
+ * the plot's top goes back to.
+ */
+export function legendClearancePatch(chart: LegendLayoutChart): { grid: { top: number; pdTop: number } } | null {
+  // A test kit's fake instance has no model.
+  const model = typeof chart.getModel === 'function' ? chart.getModel() : undefined;
+  const legend = model?.getComponent?.('legend', 0);
+  const grid = model?.getComponent?.('grid', 0);
+  if (!model?.getComponent || !legend || !grid || model.getComponent('grid', 1) || legend.get('show') === false || !chart.getViewOfComponentModel) return null;
+  const top = grid.get('top');
+  const area = grid.coordinateSystem?.getRect?.();
+  const box = boxOf(chart.getViewOfComponentModel(legend)?.group ?? undefined);
+  if (typeof top !== 'number' || !area || !box || box.height <= 0 || box.y >= area.y) return null;
+  // The first thing the plot draws under the legend: its top, or an axis label above it (a value axis's top label is centred on it).
+  let first = area.y;
+  for (const type of ['xAxis', 'yAxis'])
+    for (let i = 0; ; i += 1) {
+      const axis = model.getComponent(type, i);
+      if (!axis) break;
+      chart.getViewOfComponentModel(axis)?.group?.traverse?.((el) => {
+        if (el.type !== 'text' || el.ignore || el.invisible || String(el.style?.text ?? '') === '') return;
+        const b = boxOf(el);
+        if (b && b.height > 0 && b.x < box.x + box.width && box.x < b.x + b.width) first = Math.min(first, b.y);
+      });
+    }
+  const own = grid.get('pdTop');
+  const base = typeof own === 'number' ? own : top;
+  const want = Math.max(base, Math.round(top + box.y + box.height + LEGEND_CLEARANCE_PX - first));
+  return want === top ? null : { grid: { top: want, pdTop: base } };
+}

@@ -47,16 +47,31 @@ Conventional Commits; one semver tag for the whole repo.
   height drawn, so a short status starts where its cue stops fitting again.
 - `chartFontStack`, `bundledFontFamilies`, `GENERIC_FONT_FAMILIES` (decision 345): `readPaddockTokens().fontFamily` keeps only the
   generic families and those the document bundles, up to the first generic one; Debrief's and Pitcrew's chart fonts go through it.
-  Pitwall imports `@fontsource/inter` 400 and 600, which its charts named but never loaded. `chart-fonts.test.ts` reads every chart
-  `fontFamily` in every app and ui, and the layout check fails text drawn in another family.
-- `golden-run.ts` and `judgeGoldenRun` (decision 346): the one way to compare goldens, in CI and locally; it forces comparison on and
-  is NOT MEASURED (exit 6) when it compared no picture. Each golden test records `goldens compared`.
+  Pitwall imports `@fontsource/inter` 400 and 600, which its charts named but never loaded (its titles now ask for 600, not the
+  unbundled 500). The font check (`chart-fonts.ts`, decision 350) reads what the browser drew in every chart view of every app,
+  Debrief's flame graph included: `ctx.font` at each canvas text call and each SVG text's font, against `document.fonts`. The static
+  `chart-fonts.test.ts` and the layout check's read of option keys are removed. Debrief's spread end labels no longer carry a fallback
+  family of their own.
+- `golden-run.ts` and `judgeGoldenRun` (decisions 346 and 350): the one way to compare goldens, in CI and locally; it forces comparison
+  on (`--update-snapshots=none`), refuses `-u`, `--update-snapshots`, `--ignore-snapshots`, `--reporter`, `--grep` and `--list`, counts
+  the `toHaveScreenshot` steps Playwright reports (`golden-reporter.ts`), and is NOT MEASURED (exit 6) when it compared no picture or
+  Playwright resolved snapshots as updated or ignored. The `goldens compared` annotation is removed.
 - `PADDOCK_E2E_SERVERS` (`ServerSpec.name`): a run starts only the servers it names; the gallery's golden step starts the gallery alone.
-- `paddock/canvas-after-fonts` judges each draw: it needs an awaited `chartFontReady` earlier in a function around it, or the draw in
-  the wait's `.then`; a bare `init` imported from `echarts`, `echarts/core` or `@decryp7/...`, or destructured from an awaited ECharts
-  loader, is a draw. It blocks (`error`) since its first green run on the tree (CI run 9978, every app's lint report).
+- `paddock/canvas-after-fonts` judges each draw: it needs an awaited `chartFontReady` for the same element (same root, or the whole
+  document) earlier in a block that holds the draw and not behind an `if`, `?:`, `&&`, loop or `try`, or the draw in the wait's `.then`;
+  a bare `init` imported from `echarts`, `echarts/core` or `@decryp7/...`, or destructured from an awaited ECharts loader, `init` on a
+  namespace or default import, a `require` or an awaited loader's result, and a `getContext` whose kind is not a literal are draws. It
+  blocks (`error`) since its first green run on the tree (CI run 9978, every app's lint report).
+- Status keys and short rows (decision 351): each status's legend key also shows its short row beside the name (Succeeded's solid);
+  a short row is at least 2 px tall (`SHORT_ROW_MIN_PX`); the short shapes are named by rhythm (`wide-cuts`, `sparse-cuts`; the
+  `SHORT_RHYTHM` keys `wide`, `sparse`, `fine`), as a row is as tall as its segment. `stackLayoutPatch` takes a `RowImage` and may
+  return a `legend` patch.
+- A legend above a plot keeps clear of it (`legendClearancePatch`, `LEGEND_CLEARANCE_PX`): pd-chart moves the plot's top down when its
+  legend wraps onto a second line (the status keys did in the gallery's narrow card) and back when it fits again. The layout check fails
+  a legend that overlaps a plot or an axis label, and `waitChartsSettled` waits for an SVG chart's pattern pictures (a Pitcrew golden
+  was written with its Failed hatch not yet drawn).
 - Dyno's event markers draw at full colour (ECharts drew the scatter at 0.8, the olive ring at 2.83:1); Pitwall's event lane puts
-  markers that would touch in a second row. The gallery's "Outcome per day" shows all four statuses and every short shape.
+  markers that would touch in a second row. The gallery's "Outcome per day" shows all four statuses and every short shape, and on Tue one Unknown alone on a plain Succeeded bar.
 
 ### Breaking: the ECharts theme carries look only
 - `createEchartsTheme` (and so `registerPaddockTheme` and `pd-chart`) no longer sets a palette (`color`), a layout (`grid`, whose

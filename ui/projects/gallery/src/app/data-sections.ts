@@ -261,14 +261,15 @@ export class GalData {
     kind: 'stackedBar',
     x: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
     unit: 'jobs',
-    // Every status, tall and short (user decision 344; round 10 P1-2): at about 2 px a job, Failed is hatched on Wed and dashed on Mon,
-    // Fri and Sun; Cancelled dotted on Thu and dots on Tue, Fri and Sun; Unknown hollow on Sat, a short outline on Wed and ticks on Mon
-    // and Sun. Sun stacks three short statuses on each other. The pictures in CI's Linux set show each look at both pixel ratios.
+    // Every status, tall and short (user decisions 344 and 351; round 10 P1-2, round 11 P2-1): at about 2 px a job, Failed is hatched on
+    // Wed and a row of wide cuts on Mon, Fri and Sun; Cancelled dotted on Thu and a row of sparse cuts on Fri and Sun; Unknown hollow on
+    // Sat, a short outline on Wed and a row of fine cuts on Mon, Tue and Sun. Tue is one Unknown alone on a plain Succeeded bar (its row
+    // in Succeeded's own grey, round 11 P2-1); Sun stacks three short statuses on each other. CI's Linux set shows each at both ratios.
     series: [
       { name: 'Succeeded', values: [30, 38, 22, 40, 34, 12, 8], outcome: 'succeeded' },
       { name: 'Failed', values: [2, 0, 6, 1, 2, 0, 1], outcome: 'failed' },
-      { name: 'Cancelled', values: [0, 1, 0, 6, 2, 0, 1], outcome: 'cancelled' },
-      { name: 'Unknown', values: [1, 0, 2, 0, 0, 4, 1], outcome: 'unknown' },
+      { name: 'Cancelled', values: [0, 0, 0, 6, 2, 0, 1], outcome: 'cancelled' },
+      { name: 'Unknown', values: [1, 1, 2, 0, 0, 4, 1], outcome: 'unknown' },
     ],
   };
   protected readonly area: PdChartSpec = { kind: 'area', x: this.hours, unit: 'ms', series: [{ name: 'p95 latency', values: [220, 240, 210, 260, 480, 420, 390, 360, 340, 300, 270, 250] }] };

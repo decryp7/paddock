@@ -1627,12 +1627,12 @@ status = "built"
   note = "The layout check reads which cue a status segment is drawn with from its pixels (user decisions 328 and 344, pixelCue); the cue each status must show and the rhythm of each short row are copies of outcome.ts and shortCueStyle, which the published e2e package cannot import. chart-checks.test.ts reads every short row cutRowRuns draws and every tall look on every run. It leaves with the copies above."
 
   [[mechanism.copy]]
-  paths = ["ui/projects/paddock-e2e/src/chart-checks.ts"]
+  paths = ["ui/projects/paddock-e2e/src/chart-fonts.ts"]
   symbols = ["item:GENERIC_FONT_FAMILIES"]
   kind = "copy"
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The CSS generic font families the layout check allows a chart to draw in (user decision 345), a copy of GENERIC_FONT_FAMILIES in paddock-ui's echarts/tokens.ts, which the published e2e package cannot import. chart-checks.test.ts compares the two on every run. It leaves with the copies above."
+  note = "The CSS generic font families the font check allows a chart to draw in (user decisions 345 and 350), a copy of GENERIC_FONT_FAMILIES in paddock-ui's echarts/tokens.ts, which the published e2e package cannot import. chart-checks.test.ts compares the two on every run. It leaves with the copies above."
 
 [[mechanism]]
 id = "debrief-nice-bucket"

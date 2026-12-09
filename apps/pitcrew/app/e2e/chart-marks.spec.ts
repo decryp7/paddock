@@ -10,9 +10,10 @@ import { defineChartChecks, LAYOUT_CONTROLS, waitChartsSettled, type ChartView }
  */
 test.use({ viewport: { width: 1440, height: 1400 } });
 
-const view = (name: string, route: string, charts: RegExp[]): ChartView => ({
+const view = (name: string, route: string, charts: RegExp[], drawsNoText?: string): ChartView => ({
   name,
   charts,
+  ...(drawsNoText ? { drawsNoText } : {}),
   // Every view draws status series (Failed, Cancelled, Unknown): the status cue control too (decision 328).
   controls: [...LAYOUT_CONTROLS, 'status cues lost'],
   async open(page: Page, scheme) {
@@ -31,6 +32,6 @@ defineChartChecks({
   views: [
     view('home', '/', [/^Jobs per day by outcome/]),
     view('activity', '/#/activity', [/^Jobs per day by outcome/]),
-    view('insights', '/#/insights', [/^acme\/storefront: /, /^acme\/payments-api: /, /^acme\/design-system: /, /^acme\/mobile-app: /]),
+    view('insights', '/#/insights', [/^acme\/storefront: /, /^acme\/payments-api: /, /^acme\/design-system: /, /^acme\/mobile-app: /], 'the per-repository day bars have no axes or labels: the card around each names it in the DOM'),
   ],
 });

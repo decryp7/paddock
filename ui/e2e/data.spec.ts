@@ -334,11 +334,18 @@ const COSTS_PROBE = () => {
   for (const owner of [CSSStyleDeclaration.prototype, Object.getPrototypeOf(CSSStyleDeclaration.prototype) as object]) {
     if (Object.getOwnPropertyDescriptor(owner, 'colorScheme')?.get) timed('colorScheme', owner, 'colorScheme', 'getter');
   }
-  // A new canvas is a chart created again (ECharts makes one per instance).
+  // A new canvas on a chart's drawing surface is a chart created again (ECharts makes one per instance). Every canvas is counted for the
+  // costs; the guard reads only those that end up on a surface (round 12: the status legend keys and short rows are pictures drawn on
+  // small canvases of their own, one per colour, so a theme switch makes new ones without creating any chart).
   const create = Document.prototype.createElement;
+  let created: HTMLCanvasElement[] = [];
   Document.prototype.createElement = function (this: Document, tag: string, opts?: ElementCreationOptions) {
-    if (String(tag).toLowerCase() === 'canvas') (totals['canvasCreated'] ??= { calls: 0, ms: 0 }).calls++;
-    return create.call(this, tag, opts);
+    const el = create.call(this, tag, opts);
+    if (String(tag).toLowerCase() === 'canvas') {
+      (totals['canvasCreated'] ??= { calls: 0, ms: 0 }).calls++;
+      created.push(el as HTMLCanvasElement);
+    }
+    return el;
   } as typeof Document.prototype.createElement;
   let longestBlockMs = 0;
   let last = now();
@@ -347,11 +354,13 @@ const COSTS_PROBE = () => {
     longestBlockMs = Math.max(longestBlockMs, t - last - 10);
     last = t;
   }, 10);
-  const w = window as unknown as { __pdCosts: () => unknown; __pdCostsReset: () => void };
+  const w = window as unknown as { __pdCosts: () => unknown; __pdCostsReset: () => void; __pdChartCanvasesCreated: () => number };
   w.__pdCosts = () => ({ totals, longestBlockMs: Math.round(longestBlockMs) });
+  w.__pdChartCanvasesCreated = () => created.filter((c) => c.isConnected && !!c.closest('.pd-surface')).length;
   // Counts from here on: the switch's own costs, not the first draw's.
   w.__pdCostsReset = () => {
     for (const k of Object.keys(totals)) delete totals[k];
+    created = [];
     longestBlockMs = 0;
     last = now();
   };
@@ -380,6 +389,8 @@ test('chart: switching the theme draws the charts again with the new colours', a
       return same;
     }, { message: 'the chart has drawn (inked pixels) and stopped drawing (two reads agree)' })
     .toBe(true);
+  // The probe sees a chart's canvas when one is made (ER-33): the first draw made them, before the counts are reset.
+  expect(await page.evaluate(() => (window as unknown as { __pdChartCanvasesCreated: () => number }).__pdChartCanvasesCreated()), 'chart canvases the first draw made').toBeGreaterThan(0);
   const reads: number[] = [];
   try {
     await page.evaluate(() => (window as unknown as { __pdCostsReset?: () => void }).__pdCostsReset?.());
@@ -405,8 +416,8 @@ test('chart: switching the theme draws the charts again with the new colours', a
       )
       .not.toBe(before);
     // The mechanism, not the time (ER-20 count guard): a switch re-themes the live charts and creates none again.
-    const created = await page.evaluate(() => (window as unknown as { __pdCosts: () => { totals: Record<string, { calls: number }> } }).__pdCosts().totals['canvasCreated']?.calls ?? 0);
-    expect(created, 'canvases created by the theme switch (a chart disposed and created again)').toBe(0);
+    const created = await page.evaluate(() => (window as unknown as { __pdChartCanvasesCreated: () => number }).__pdChartCanvasesCreated());
+    expect(created, 'chart canvases created by the theme switch (a chart disposed and created again)').toBe(0);
   } finally {
     const costs = await page.evaluate(() => (window as unknown as { __pdCosts?: () => unknown }).__pdCosts?.()).catch((e: unknown) => ({ unreadable: String(e) }));
     // One line in every run's log, green ones too: the CI runner's numbers for docs/benchmarks.md (ER-27).

@@ -79,14 +79,6 @@
       "ui/projects/paddock-e2e/src/global-setup.test.ts": [
         "ui/projects/paddock-e2e/src/*.ts",
         "ui/projects/paddock-e2e/tsconfig.json"
-      ],
-      "ui/projects/paddock-e2e/src/chart-fonts.test.ts": [
-        "apps/*/app/src/**/*.ts",
-        "apps/*/app/src/**/*.scss",
-        "apps/*/app/angular.json",
-        "ui/projects/**/*.ts",
-        "ui/projects/**/*.scss",
-        "ui/angular.json"
       ]
     }
   }

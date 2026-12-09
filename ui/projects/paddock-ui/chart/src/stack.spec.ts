@@ -265,7 +265,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
   });
 
   it('a status segment too small for its look takes its short shape, in height or width, and gets its look back (decision 328)', () => {
-    const dashes: PdShortShape = { cue: 'dashes', fill: '#c00', surface: '#fff', fits: 9 };
+    const dashes: PdShortShape = { cue: 'wide-cuts', fill: '#c00', surface: '#fff', fits: 9 };
     const xs = [100, 120, 140];
     const p = stackLayoutPatch(laid([{ gap: false, border: 2, short: dashes, xs, w: 16, hs: [30, 4, 8.9], barWidth: 16, data: [30, 4, 8.9] }]), 2)!;
     const data = (p.series[0] as { data: unknown[] }).data;
@@ -282,23 +282,23 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect((grown.series[0] as { data: unknown[] }).data.slice(1)).toEqual([{ value: 4, itemStyle: {} }, { value: 8.9, itemStyle: {} }]);
   });
 
-  it('shortCueStyle says what crispStacks draws: a cut row (its rhythm, no decal) at least 1 px tall, or a 1 px hollow where one fits (decision 344)', () => {
+  it('shortCueStyle says what crispStacks draws: a cut row (its rhythm, no decal) at least 2 px tall (round 11 P2-1), or a 1 px hollow where one fits (decision 344)', () => {
     const shape = (cue: PdShortShape['cue']): PdShortShape => ({ cue, fill: '#5a6270', surface: '#fff', fits: 10 });
     // A cut row: the fill colour, square, the series' pattern off; crispStacks fills it with the row anchored to the bar.
-    expect(shortCueStyle(shape('dashes'), 1, 1)).toEqual({ color: '#5a6270', borderWidth: 0, borderRadius: 0, decal: { symbol: 'rect', color: '#5a6270' }, pdShortDraw: { need: 1, row: { fill: 3, cut: 2, ink: '#5a6270', surface: '#fff' } } });
-    expect((shortCueStyle(shape('dots'), 6, 2)['pdShortDraw'] as PdShortDraw).row).toEqual({ fill: SHORT_RHYTHM.dots.fill, cut: SHORT_RHYTHM.dots.cut, ink: '#5a6270', surface: '#fff' });
+    expect(shortCueStyle(shape('wide-cuts'), 1, 1)).toEqual({ color: '#5a6270', borderWidth: 0, borderRadius: 0, decal: { symbol: 'rect', color: '#5a6270' }, pdShortDraw: { need: 2, row: { fill: 3, cut: 2, ink: '#5a6270', surface: '#fff' } } });
+    expect((shortCueStyle(shape('sparse-cuts'), 6, 2)['pdShortDraw'] as PdShortDraw).row).toEqual({ fill: SHORT_RHYTHM.sparse.fill, cut: SHORT_RHYTHM.sparse.cut, ink: '#5a6270', surface: '#fff' });
     // A hollow needs its two 1 px outline rows and a device pixel of surface between them: 3 px at a ratio of 1, 2.5 at 2.
     expect(shortCueStyle(shape('hollow'), 3, 1)).toEqual({ color: '#fff', borderColor: '#5a6270', borderWidth: 1, borderRadius: 0, decal: { symbol: 'rect', color: '#fff' }, pdShortDraw: { need: 3 } });
     expect(shortCueStyle(shape('hollow'), 2.5, 2)['borderWidth']).toBe(1);
     expect((shortCueStyle(shape('hollow'), 2.9, 1)['pdShortDraw'] as PdShortDraw).row).toEqual({ fill: 1, cut: 1, ink: '#5a6270', surface: '#fff' });
-    expect((shortCueStyle(shape('hollow'), 2.4, 2)['pdShortDraw'] as PdShortDraw).need).toBe(1);
+    expect((shortCueStyle(shape('hollow'), 2.4, 2)['pdShortDraw'] as PdShortDraw).need).toBe(2);
     // Every rhythm differs from every other (decision 328: a shape, not a shade).
     const rhythms = Object.values(SHORT_RHYTHM).map((r) => `${r.fill}/${r.cut}`);
     expect(new Set(rhythms).size).toBe(rhythms.length);
   });
 
   it('cutRowRuns centres a cut row on its bar: it starts and ends with fill, every cut whole (decision 344, round 10 P2-4)', () => {
-    // 16 px of dashes (fill 3, cut 2): two cuts, the 3 px left over split between the two ends.
+    // 16 px of wide cuts (fill 3, cut 2): two cuts, the 3 px left over split between the two ends.
     expect(cutRowRuns(16, 3, 2)).toEqual([4, 2, 3, 2, 5]);
     // At a ratio of 2 the same bar is 32 device px: lengths in device px.
     expect(cutRowRuns(32, 6, 4)).toEqual([9, 4, 6, 4, 9]);
@@ -377,7 +377,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
   });
 
   it('stackLayoutPatch judges a status segment by the height it is drawn at: less the 1 px gap it gives a segment under it (round 10 P2-5)', () => {
-    const dashes: PdShortShape = { cue: 'dashes', fill: '#c00', surface: '#fff', fits: 9 };
+    const dashes: PdShortShape = { cue: 'wide-cuts', fill: '#c00', surface: '#fff', fits: 9 };
     // Alone (the bottom of its stack), 9 px fits a 2 px edge on both sides and one 5 px period: its tall look.
     expect(stackLayoutPatch(laid([{ gap: false, border: 2, short: dashes, xs: [100, 120], w: 16, hs: [9, 9], barWidth: 16 }]), 1)).toBeNull();
     // On a segment without a surface ring it gives 1 px to the gap and is drawn 8 px: short.
@@ -385,7 +385,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect((p.series[1] as { data: { itemStyle: unknown }[] }).data[0]!.itemStyle).toEqual(shortCueStyle(dashes, 8, 1));
   });
 
-  it('the short shapes draw in real ECharts and settle: Failed dashes, Cancelled dots, Unknown hollow (decision 328)', async () => {
+  it('the short shapes draw in real ECharts and settle: Failed wide cuts, Cancelled sparse cuts, Unknown hollow (decision 328)', async () => {
     const [core, charts, components, renderers, outcome] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers'), import('./outcome')]);
     core.use([charts.BarChart, components.GridComponent, components.LegendComponent, components.AriaComponent, renderers.SVGRenderer]);
     const c = { neutralBar: '#868f9d', neutralBarAlt: '#5a6270', danger: '#c00', surface1: '#ffffff' };
@@ -397,16 +397,31 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       { name: 'Cancelled', type: 'bar', stack: 's', itemStyle: outcome.outcomeItemStyle('cancelled', c), data: [6, 30] },
       { name: 'Unknown', type: 'bar', stack: 's', itemStyle: outcome.outcomeItemStyle('unknown', c), data: [6, 30] },
     ], c.surface1) });
-    const patch = stackLayoutPatch(chart as unknown as StackLayoutChart, 1)!;
+    // A row image as a data URL (no canvas in the test DOM): what the SVG renderer writes for a canvas.
+    const made: string[] = [];
+    const img = (runs: readonly number[], ink: string, surface: string) => {
+      made.push(`${runs.join(',')}|${ink}|${surface}`);
+      return `data:image/png;base64,${btoa(`${runs.join(',')}|${ink}`)}`;
+    };
+    const patch = stackLayoutPatch(chart as unknown as StackLayoutChart, 1, img)!;
     chart.setOption(patch);
     const short = (i: number) => (patch.series[i] as { data: { itemStyle?: Record<string, unknown> }[] }).data[0]!.itemStyle!;
     expect((short(1)['pdShortDraw'] as PdShortDraw).row).toMatchObject({ fill: 3, cut: 2 });
     expect((short(2)['pdShortDraw'] as PdShortDraw).row).toMatchObject({ fill: 2, cut: 4 });
     expect([short(3)['color'], short(3)['borderColor'], short(3)['borderWidth']]).toEqual(['#ffffff', '#868f9d', 1]);
-    // The tall ones keep their look (no item override), and the legend keys are the series' own (the tall look): no legend patch.
+    // The tall ones keep their look (no item override).
     expect((patch.series[2] as { data: unknown[] }).data[1]).toBe(30);
-    expect(() => chart.renderToSVGString()).not.toThrow();
-    expect(stackLayoutPatch(chart as unknown as StackLayoutChart, 1), 'settled').toBeNull();
+    // Each status's legend key shows its short look too (user decision 351): a 16 px row of its rhythm beside its name, Succeeded's solid.
+    expect(made).toEqual([`16|#868f9d|#868f9d`, `${cutRowRuns(16, 3, 2).join(',')}|#c00|#ffffff`, `${cutRowRuns(16, 2, 4).join(',')}|#5a6270|#ffffff`, `${cutRowRuns(16, 1, 1).join(',')}|#868f9d|#ffffff`]);
+    const legend = patch.legend as { formatter: (n: string) => string; textStyle: { rich: Record<string, { width: number; height: number }> } };
+    expect(['Succeeded', 'Failed', 'Cancelled', 'Unknown', 'Other'].map(legend.formatter)).toEqual(['{pdk0|} Succeeded', '{pdk1|} Failed', '{pdk2|} Cancelled', '{pdk3|} Unknown', 'Other']);
+    expect(legend.textStyle.rich['pdk1']).toMatchObject({ width: 16, height: 2 });
+    const svg = chart.renderToSVGString();
+    for (const m of made) expect(svg).toContain(btoa(m.split('|').slice(0, 2).join('|')));
+    expect(stackLayoutPatch(chart as unknown as StackLayoutChart, 1, img), 'settled').toBeNull();
+    // A new ratio draws the rows again, from the app's own formatter, never the wrapped one.
+    const again = stackLayoutPatch(chart as unknown as StackLayoutChart, 2, img)!;
+    expect((again.legend as { formatter: (n: string) => string }).formatter('Failed')).toBe('{pdk1|} Failed');
     chart.dispose();
   });
 

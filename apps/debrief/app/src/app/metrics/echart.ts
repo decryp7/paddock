@@ -219,14 +219,16 @@ export class EChart {
     labelled.forEach((l, i) => {
       const s = series[l.index];
       const e = s?.endLabel;
-      if (!s || !e) return;
+      // A label without its font is left to the series (ECharts draws it in the chart's text style): no fallback family here, so the
+      // label is drawn only in the font the option names (user decision 350; round 11 F6: a fallback no chart reached could name any face).
+      if (!s || !e || !e.fontFamily) return;
       patched[l.index] = { ...s, endLabel: { ...e, show: false } };
       elements.push({
         type: 'text',
         silent: true,
         x: l.x + (e.distance ?? 8),
         y: l.y + (offsets[i] ?? 0),
-        style: { text: !e.formatter || e.formatter === '{a}' ? s.name : e.formatter, fill: e.color, font: `${e.fontSize ?? 10.5}px ${e.fontFamily ?? 'monospace'}`, textVerticalAlign: 'middle', verticalAlign: 'middle' },
+        style: { text: !e.formatter || e.formatter === '{a}' ? s.name : e.formatter, fill: e.color, font: `${e.fontSize ?? 10.5}px ${e.fontFamily}`, textVerticalAlign: 'middle', verticalAlign: 'middle' },
       });
     });
     this.applySpread({ ...options, series: patched, graphic: { elements } } as EChartsCoreOption, this.lastMerge);

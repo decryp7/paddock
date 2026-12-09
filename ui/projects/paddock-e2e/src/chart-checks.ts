@@ -98,9 +98,20 @@ export interface ChartLayout {
   horizontal: number;
   /** The chart's reference lines and bands (decision 329). */
   marks?: LaidMark[];
-  /** Every font stack the chart drew text with (its text elements), and the families the document bundles, lower case (decision 345). */
-  fonts?: string[];
-  bundledFonts?: string[];
+  /** The first shown legend's drawn box, in CSS pixels (round 12: a wrapped legend must not lie over the plot). */
+  legend?: Box;
+  /** Every grid's plot area. */
+  plots?: Box[];
+  /** Every drawn axis label's box, with its text. */
+  axisLabels?: (Box & { text: string })[];
+}
+
+/** A box in CSS pixels. */
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 /**
@@ -146,24 +157,24 @@ export interface LayoutReport {
 /**
  * A cue a segment is drawn with, read from its pixels ({@link pixelCue}): `solid` (all ink), `hatch` (diagonal stripes inside an edge),
  * `dotted` (a field of dots inside an edge), `hollow` (the surface inside an outline), or a row cut by the surface, centred on its bar:
- * `dashes` (fill 3, cut 2), `dots` (fill 2, cut 4), `ticks` (fill 1, cut 1). What a broken one draws: `blank` (nothing), `ragged sides` (a
+ * `wide cuts` (fill 3, cut 2), `sparse cuts` (fill 2, cut 4), `fine cuts` (fill 1, cut 1), named by rhythm (the row is as tall as its segment). What a broken one draws: `blank` (nothing), `ragged sides` (a
  * row that starts or ends in a cut), `broken edge` (a pattern with no edge on a side), `unknown pattern`.
  */
-export type DrawnCue = 'solid' | 'hatch' | 'dotted' | 'hollow' | 'dashes' | 'dots' | 'ticks' | 'blank' | 'ragged sides' | 'broken edge' | 'unknown pattern';
+export type DrawnCue = 'solid' | 'hatch' | 'dotted' | 'hollow' | 'wide cuts' | 'sparse cuts' | 'fine cuts' | 'blank' | 'ragged sides' | 'broken edge' | 'unknown pattern';
 
 /** The cues each status may be drawn with, tall and short (decision 328): no two statuses share one. */
 export const STATUS_CUES: Readonly<Record<string, readonly DrawnCue[]>> = {
   succeeded: ['solid'],
-  failed: ['hatch', 'dashes'],
-  cancelled: ['dotted', 'dots'],
-  unknown: ['hollow', 'ticks'],
+  failed: ['hatch', 'wide cuts'],
+  cancelled: ['dotted', 'sparse cuts'],
+  unknown: ['hollow', 'fine cuts'],
 };
 
 /**
  * The fill and cut of each cut row, in CSS pixels: a registered copy of `SHORT_RHYTHM` in @decryp7/paddock-ui/chart (`status-cues` in
  * docs/known-copies.toml), checked against it by the unit test.
  */
-export const SHORT_RHYTHM = { dashes: { fill: 3, cut: 2 }, dots: { fill: 2, cut: 4 }, ticks: { fill: 1, cut: 1 } } as const;
+export const SHORT_RHYTHM = { wide: { fill: 3, cut: 2 }, sparse: { fill: 2, cut: 4 }, fine: { fill: 1, cut: 1 } } as const;
 
 /** The runs of one row of `#` and `.`, as [char, length]. */
 function runsOf(row: string): [string, number][] {
@@ -202,8 +213,8 @@ export function pixelCue(drawn: readonly string[], dpr: number, corners: readonl
     const cuts = runs.filter((r) => r[0] === '.').map((r) => r[1] / dpr);
     const fills = runs.slice(1, -1).filter((r) => r[0] === '#').map((r) => r[1] / dpr);
     const near = (v: number, want: number) => Math.abs(v - want) < 0.5 / dpr + 1e-9;
-    for (const [cue, r] of Object.entries(SHORT_RHYTHM) as [DrawnCue, { fill: number; cut: number }][])
-      if (cuts.every((v) => near(v, r.cut)) && fills.every((v) => near(v, r.fill))) return cue;
+    for (const [rhythm, r] of Object.entries(SHORT_RHYTHM) as [keyof typeof SHORT_RHYTHM, { fill: number; cut: number }][])
+      if (cuts.every((v) => near(v, r.cut)) && fills.every((v) => near(v, r.fill))) return `${rhythm} cuts`;
     return 'unknown pattern';
   }
   const inkRow = (r: number) => !rows[r]!.includes('.');
@@ -234,14 +245,8 @@ export function pixelCue(drawn: readonly string[], dpr: number, corners: readonl
   return differ ? 'hatch' : match ? 'dotted' : 'unknown pattern';
 }
 
-/**
- * The CSS generic font families: a registered copy of `GENERIC_FONT_FAMILIES` in @decryp7/paddock-ui (`chart-fonts` in
- * docs/known-copies.toml), checked against it by the unit test.
- */
-export const GENERIC_FONT_FAMILIES = ['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong'] as const;
-
-/** The families of a font stack, quotes off. */
-const familiesOf = (stack: string) => (stack.match(/"[^"]*"|'[^']*'|[^,]+/g) ?? []).map((f) => f.trim().replace(/^["']|["']$/g, '').trim()).filter(Boolean);
+export { GENERIC_FONT_FAMILIES } from './chart-fonts.ts';
+import { drawnFontProblems, installFontRecorder, readDrawnFonts } from './chart-fonts.ts';
 
 /** The contrast of two relative luminances (WCAG's formula). */
 const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
@@ -291,14 +296,15 @@ export function layoutProblems(layout: ChartLayout): LayoutReport {
     else if (!cue) out.problems.push(`${name}: ${label(b)}: a ${b.outcome} segment has no pixels read (not measured)`);
     else if (!allowed.includes(cue)) out.problems.push(`${name}: ${label(b)}: a ${b.outcome} segment is drawn ${cue}, not as ${allowed.join(' or ')} (decision 328: a status keeps its cue at any size)`);
   }
-  // Fonts (decision 345): every family a drawn stack reaches (up to its first generic one) is generic or bundled by the app.
-  const unbundled = new Set<string>();
-  for (const stack of layout.fonts ?? [])
-    for (const f of familiesOf(stack)) {
-      if ((GENERIC_FONT_FAMILIES as readonly string[]).includes(f.toLowerCase())) break;
-      if (!(layout.bundledFonts ?? []).includes(f.toLowerCase())) unbundled.add(f);
-    }
-  for (const f of unbundled) out.problems.push(`${name}: draws text in "${f}", neither a generic family nor bundled by the app (decision 345: a picture must not depend on the fonts a machine has)`);
+  // The legend (round 12): clear of every plot and every axis label. A legend that wraps onto a second line (the status keys of decision
+  // 351 at a narrow width) must move the plot down, never lie over it.
+  if (layout.legend) {
+    const lg = layout.legend;
+    const hit = (b: Box) => lg.x < b.x + b.width - EPS && b.x < lg.x + lg.width - EPS && lg.y < b.y + b.height - EPS && b.y < lg.y + lg.height - EPS;
+    const at = (b: Box) => `${b.x.toFixed(1)},${b.y.toFixed(1)} ${b.width.toFixed(1)}x${b.height.toFixed(1)}`;
+    for (const p of layout.plots ?? []) if (hit(p)) out.problems.push(`${name}: the legend overlaps the plot (legend ${at(lg)}, plot ${at(p)})`);
+    for (const l of layout.axisLabels ?? []) if (hit(l)) out.problems.push(`${name}: the legend overlaps the axis label "${l.text}" (legend ${at(lg)}, label ${at(l)})`);
+  }
   // Marks (decision 329): beneath the bars, and no halo.
   for (const m of layout.marks ?? []) {
     out.marks += 1;
@@ -544,18 +550,41 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         // ECharts' default z of a mark line and a mark area (MarkLineModel, MarkAreaModel): above the series.
         marks.push({ kind, series: String(sr.name ?? ''), z: typeof m.z === 'number' ? m.z : 5, barZ, halo });
       }
-    // Fonts (decision 345): the stacks the chart's text elements were drawn with, and the families the document's @font-face rules bundle.
-    const fonts = new Set<string>();
+    // The legend, the plots and the axis labels as drawn (round 12), in CSS pixels: each element's box through its whole transform.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    for (const el of inst.getZr().storage.getDisplayList(true) as any[]) {
-      const st = el?.style;
-      if (!st || (typeof st.text !== 'string' && el.type !== 'tspan')) continue;
-      const fam = typeof st.fontFamily === 'string' && st.fontFamily ? st.fontFamily : (/(?:^|\s)[\d.]+px(?:\/\S+)?\s+(.+)$/.exec(String(st.font ?? ''))?.[1] ?? '');
-      if (fam) fonts.add(fam.trim());
-    }
-    const bundledFonts = new Set<string>();
-    document.fonts.forEach((f) => bundledFonts.add(f.family.replace(/^["']|["']$/g, '').toLowerCase()));
-    return { name: surface.getAttribute('aria-label') ?? '', dpr, bars, expected, barSeries, horizontal, marks, fonts: [...fonts], bundledFonts: [...bundledFonts] };
+    const boxOf = (el: any): Box | null => {
+      const r = el?.getBoundingRect?.()?.clone?.();
+      if (!r) return null;
+      const m = el.getComputedTransform?.();
+      if (m) r.applyTransform(m);
+      return [r.x, r.y, r.width, r.height].every(Number.isFinite) ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+    };
+    let legend: Box | undefined;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    model.eachComponent('legend', (lm: any) => {
+      if (legend || lm.get('show') === false) return;
+      const b = boxOf(inst.getViewOfComponentModel(lm)?.group);
+      if (b && b.width > 0 && b.height > 0) legend = b;
+    });
+    const plots: Box[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    model.eachComponent('grid', (gm: any) => {
+      const a = gm.coordinateSystem?.getRect?.();
+      if (a) plots.push({ x: a.x, y: a.y, width: a.width, height: a.height });
+    });
+    const axisLabels: (Box & { text: string })[] = [];
+    for (const comp of ['xAxis', 'yAxis'])
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      model.eachComponent(comp, (am: any) => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        inst.getViewOfComponentModel(am)?.group?.traverse((el: any) => {
+          const text = String(el?.style?.text ?? '');
+          if (el.type !== 'text' || el.ignore || el.invisible || !text) return;
+          const b = boxOf(el);
+          if (b && b.width > 0 && b.height > 0) axisLabels.push({ ...b, text });
+        });
+      });
+    return { name: surface.getAttribute('aria-label') ?? '', dpr, bars, expected, barSeries, horizontal, marks, legend, plots, axisLabels };
   });
   return layout;
 }
@@ -572,6 +601,31 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeo
     (sel) => {
       const hosts = [...document.querySelectorAll(sel)];
       if (hosts.length === 0) return false;
+      // An SVG chart's patterns (the status hatches and dots) are <image> elements with data URLs that load after the markup is in place,
+      // so under load the markup can stay the same for the whole settle while a pattern is not yet drawn (round 12: a Pitcrew golden was
+      // written with its Failed hatch missing). Each picture is decoded once; until all are, and every <image> has its size, the chart
+      // has not settled.
+      const st = window as unknown as { __pdDecoded?: Map<string, boolean> };
+      const decoded = (st.__pdDecoded ??= new Map());
+      let pending = false;
+      for (const im of hosts.flatMap((h) => [...h.querySelectorAll('svg image')])) {
+        const href = im.getAttribute('href') ?? im.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ?? '';
+        if (!href) continue;
+        if (!decoded.has(href)) {
+          decoded.set(href, false);
+          const img = new Image();
+          img.src = href;
+          // A picture that cannot be decoded is not waited for: the golden comparison then shows what the browser drew.
+          void img.decode().then(
+            () => decoded.set(href, true),
+            () => decoded.set(href, true),
+          );
+        }
+        if (!decoded.get(href)) pending = true;
+        // zrender gives a pattern's <image> its size only when its own copy of the picture has loaded (svg/graphic.js): until then the
+        // pattern draws nothing.
+        if (!(Number(im.getAttribute('width')) > 0 && Number(im.getAttribute('height')) > 0)) pending = true;
+      }
       // A cheap signature that sees colour as well as shape: each canvas drawn down to 96 x 48 and summed, each SVG's markup hashed.
       const small = Object.assign(document.createElement('canvas'), { width: 96, height: 48 });
       const sctx = small.getContext('2d', { willReadFrequently: true });
@@ -595,7 +649,7 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeo
         })
         .join(',');
       const w = window as unknown as { __pdSettle: { sig: string; same: number } };
-      w.__pdSettle.same = w.__pdSettle.sig === sig ? w.__pdSettle.same + 1 : 0;
+      w.__pdSettle.same = !pending && w.__pdSettle.sig === sig ? w.__pdSettle.same + 1 : 0;
       w.__pdSettle.sig = sig;
       return w.__pdSettle.same >= 12;
     },
@@ -870,9 +924,6 @@ export function goldensSkipReason(
 }
 
 /** The OSes a reviewed golden set is kept for (user decision 327). */
-/** The annotation a golden test leaves with the number of pictures it compared: what {@link judgeGoldenRun} adds up (decision 346). */
-export const GOLDENS_COMPARED = 'goldens compared';
-
 export type GoldenPlatform = 'darwin' | 'linux';
 export const GOLDEN_PLATFORMS: readonly GoldenPlatform[] = ['darwin', 'linux'];
 
@@ -931,6 +982,11 @@ export interface ChartView {
   charts: RegExp[];
   /** The pd-chart hosts of this view (default every `pd-chart`). */
   selector?: string;
+  /**
+   * The view's charts draw no text at all (Pitcrew's sparklines, Debrief's timeline strip), with the reason: its font check then asserts
+   * that nothing drew text, instead of failing as not measured (user decision 350).
+   */
+  drawsNoText?: string;
   /** Leave the layout checks out (a chart that is not an ECharts bar chart: Debrief's flame graph): goldens only, with the reason. */
   goldensOnly?: string;
   /** The user decision that approved leaving this view's layout out, listed as such (Debrief's timeline histogram: 319). */
@@ -987,6 +1043,18 @@ export function defineChartChecks(s: ChartSuite): void {
                 for (const e of r.exempt) test.info().annotations.push({ type: `left out (user decision ${e.decision})`, description: e.what });
                 expect.soft(r.problems).toEqual([]);
               });
+            // Fonts (user decisions 345 and 350): what the browser drew with, in every view (the goldens-only ones too: Debrief's flame
+            // graph is a plain canvas), at one ratio (a font does not change with it).
+            if (dpr === 1)
+              test(`${view.name} (${look}): draws text only in fonts the app bundles or generic ones`, async ({ page, pinnedClock }: { page: Page; pinnedClock?: PinnedClockSetting }) => {
+                await installFontRecorder(page);
+                await open(page, pinnedClock);
+                const drawn = await readDrawnFonts(page, view.selector ?? 'pd-chart');
+                if (view.drawsNoText) {
+                  test.info().annotations.push({ type: 'draws no text', description: view.drawsNoText });
+                  expect(drawn.filter((f) => f.draws > 0).map((f) => f.font), `${view.name} declares it draws no text`).toEqual([]);
+                } else expect(drawnFontProblems(view.name, drawn)).toEqual([]);
+              });
             test(`${view.name} (${look}): every chart matches its reviewed golden`, async ({ page, pinnedClock, browserName }: { page: Page; pinnedClock?: PinnedClockSetting; browserName: string }) => {
               const skip = goldensSkipReason(browserName, process.platform, process.env, s.goldens);
               test.skip(skip !== null, skip ?? '');
@@ -1002,8 +1070,7 @@ export function defineChartChecks(s: ChartSuite): void {
               // While goldens are being written (`--update-snapshots`), a renamed chart's old file is still on disk: compared otherwise.
               if (['none', 'missing'].includes(test.info().config.updateSnapshots)) expect(shown, `goldens kept in ${dirname(probe)}`).toEqual(kept);
               expect(shown.length, 'goldens compared').toBeGreaterThanOrEqual(Math.max(1, view.charts.length));
-              // Counted by the golden run (golden-run.ts, user decision 346): a run that compared none is not measured, never green.
-              test.info().annotations.push({ type: GOLDENS_COMPARED, description: String(shown.length) });
+              // The golden run (golden-run.ts, user decision 350) counts the toHaveScreenshot steps Playwright ran, not a number from here.
             });
           }
       for (const view of s.views.filter((v) => !v.goldensOnly))

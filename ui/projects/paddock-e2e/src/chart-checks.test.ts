@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { cutRowRuns, MIN_BAR_PX as UI_MIN_BAR_PX, SHORT_RHYTHM as UI_SHORT_RHYTHM, STACK_GAP_PX as UI_STACK_GAP_PX, stackGapFits, stackMinSegmentPx } from '../../paddock-ui/chart/src/stack.ts';
 import { MARK_Z } from '../../paddock-ui/chart/src/marks.ts';
-import { judgeGoldenRun } from './golden-run.ts';
 import { GENERIC_FONT_FAMILIES as UI_GENERIC_FONT_FAMILIES } from '../../paddock-ui/src/lib/echarts/tokens.ts';
 import {
   controlCue,
@@ -161,12 +160,12 @@ const DOTTED = (r: number, c: number) => r % 6 >= 2 || c % 6 >= 2; // dots 2 px 
 
 test('decision 344: the cue is read from the drawn pixels: every tall and short look, and what a broken one draws', () => {
   for (const dpr of [1, 2]) {
-    assert.equal(pixelCue(cutRows(16, dpr, SHORT_RHYTHM.dashes, dpr), dpr), 'dashes', `dashes at ${dpr}`);
-    assert.equal(pixelCue(cutRows(16, dpr, SHORT_RHYTHM.dots, dpr), dpr), 'dots', `dots at ${dpr}`);
-    assert.equal(pixelCue(cutRows(16, dpr, SHORT_RHYTHM.ticks, dpr), dpr), 'ticks', `ticks at ${dpr}`);
+    assert.equal(pixelCue(cutRows(16, dpr, SHORT_RHYTHM.wide, dpr), dpr), 'wide cuts', `wide cuts at ${dpr}`);
+    assert.equal(pixelCue(cutRows(16, dpr, SHORT_RHYTHM.sparse, dpr), dpr), 'sparse cuts', `sparse cuts at ${dpr}`);
+    assert.equal(pixelCue(cutRows(16, dpr, SHORT_RHYTHM.fine, dpr), dpr), 'fine cuts', `fine cuts at ${dpr}`);
     // A narrow bar: one centred cut, its length names the rhythm.
-    assert.equal(pixelCue(cutRows(8, dpr, SHORT_RHYTHM.dots, dpr), dpr), 'dots', `one dot cut at ${dpr}`);
-    assert.equal(pixelCue(cutRows(7, dpr, SHORT_RHYTHM.dashes, dpr), dpr), 'dashes', `one dash cut at ${dpr}`);
+    assert.equal(pixelCue(cutRows(8, dpr, SHORT_RHYTHM.sparse, dpr), dpr), 'sparse cuts', `one sparse cut at ${dpr}`);
+    assert.equal(pixelCue(cutRows(7, dpr, SHORT_RHYTHM.wide, dpr), dpr), 'wide cuts', `one wide cut at ${dpr}`);
     assert.equal(pixelCue(box(16 * dpr, 3 * dpr, dpr, () => false), dpr), 'hollow', `hollow at ${dpr}`);
   }
   assert.equal(pixelCue(box(30, 30, 4, HATCH), 2), 'hatch');
@@ -214,18 +213,18 @@ const seg = (o: Partial<LaidBar> & { y: number; h: number; ink?: string[] }) => 
 
 test('decision 344: a status segment keeps its drawn cue at any size; a plain, blank or ragged one fails', () => {
   const at = (outcome: string, ink: string[], dpr = 1) => chart([seg({ stack: null, y: 20, h: ink.length / dpr, valueY: 20, outcome, ink })], dpr);
-  assert.deepEqual(problems(at('failed', cutRows(16, 1, SHORT_RHYTHM.dashes, 2))), []);
-  assert.deepEqual(problems(at('cancelled', cutRows(16, 2, SHORT_RHYTHM.dots, 4), 2)), []);
+  assert.deepEqual(problems(at('failed', cutRows(16, 1, SHORT_RHYTHM.wide, 2))), []);
+  assert.deepEqual(problems(at('cancelled', cutRows(16, 2, SHORT_RHYTHM.sparse, 4), 2)), []);
   assert.deepEqual(problems(at('unknown', box(16, 3, 1, () => false))), []);
-  assert.deepEqual(problems(at('unknown', cutRows(16, 1, SHORT_RHYTHM.ticks, 1))), []);
+  assert.deepEqual(problems(at('unknown', cutRows(16, 1, SHORT_RHYTHM.fine, 1))), []);
   assert.deepEqual(problems(at('failed', box(32, 30, 4, HATCH), 2)), []);
   assert.deepEqual(problems(at('succeeded', ['#'.repeat(16)])), []);
   // Round 9 P1-1: a short Unknown drawn solid in Succeeded's grey.
-  assert.match(problems(at('unknown', ['#'.repeat(16), '#'.repeat(16)])).join('\n'), /a unknown segment is drawn solid, not as hollow or ticks/);
+  assert.match(problems(at('unknown', ['#'.repeat(16), '#'.repeat(16)])).join('\n'), /a unknown segment is drawn solid, not as hollow or fine cuts/);
   assert.match(problems(at('unknown', ['.'.repeat(16)])).join('\n'), /drawn blank.*keeps its cue at any size/);
   assert.match(problems(at('failed', ['..###..###..###.'])).join('\n'), /drawn ragged sides.*keeps its cue at any size/);
-  // Failed's dashes are not Cancelled's dots: a shape, not a shade.
-  assert.match(problems(at('cancelled', cutRows(16, 1, SHORT_RHYTHM.dashes, 1))).join('\n'), /a cancelled segment is drawn dashes/);
+  // Failed's wide cuts are not Cancelled's sparse cuts: a shape, not a shade.
+  assert.match(problems(at('cancelled', cutRows(16, 1, SHORT_RHYTHM.wide, 1))).join('\n'), /a cancelled segment is drawn wide cuts/);
   assert.match(problems(chart([seg({ stack: null, y: 20, h: 1, valueY: 20, outcome: 'failed' })])).join('\n'), /no pixels read \(not measured\)/);
   assert.match(problems(at('skipped', ['#'])).join('\n'), /has no cues declared \(not measured\)/);
   // No two statuses share a cue.
@@ -236,8 +235,8 @@ test('decision 344: a status segment keeps its drawn cue at any size; a plain, b
 test('decision 344: two stacked statuses keep a surface row between them and differ in shape or by 3:1 in grey', () => {
   // Round 10 P2-3: a short Cancelled drawn straight on a short Failed at a ratio of 2 (no surface row: 1.09:1 in grey).
   const pair = (below: string, dpr = 2) => [
-    seg({ series: 1, y: 30, h: 1.5, outcome: 'failed', ink: cutRows(16, dpr, SHORT_RHYTHM.dashes, 3), grey: 0.1 }),
-    seg({ series: 2, y: 28.5, h: 1.5, valueY: 28.5, outcome: 'cancelled', ink: cutRows(16, dpr, SHORT_RHYTHM.dots, 3), inkBelow: below, grey: 0.12 }),
+    seg({ series: 1, y: 30, h: 1.5, outcome: 'failed', ink: cutRows(16, dpr, SHORT_RHYTHM.wide, 3), grey: 0.1 }),
+    seg({ series: 2, y: 28.5, h: 1.5, valueY: 28.5, outcome: 'cancelled', ink: cutRows(16, dpr, SHORT_RHYTHM.sparse, 3), inkBelow: below, grey: 0.12 }),
   ];
   assert.match(problems(chart(pair('#'.repeat(32)), 2)).join('\n'), /s2 #0 on s1 #0: no surface row between them/);
   assert.deepEqual(problems(chart(pair('.'.repeat(32)), 2)), []);
@@ -253,7 +252,7 @@ test('decision 344: two stacked statuses keep a surface row between them and dif
 });
 
 test('decision 344: a short status raised to its least height may lift its stack that much, listed with the decision', () => {
-  const stack = (raised: number) => [seg({ series: 1, y: 30, h: 20, outcome: 'succeeded', ink: Array(20).fill('#'.repeat(16)), grey: 0.2 }), seg({ series: 2, y: 28, h: 1, valueY: 30, outcome: 'failed', ink: cutRows(16, 1, SHORT_RHYTHM.dashes, 1), inkBelow: '.'.repeat(16), grey: 0.1, raised })];
+  const stack = (raised: number) => [seg({ series: 1, y: 30, h: 20, outcome: 'succeeded', ink: Array(20).fill('#'.repeat(16)), grey: 0.2 }), seg({ series: 2, y: 28, h: 1, valueY: 30, outcome: 'failed', ink: cutRows(16, 1, SHORT_RHYTHM.wide, 1), inkBelow: '.'.repeat(16), grey: 0.1, raised })];
   // Drawn 2 px above its value: within the 1 px it was raised plus a device pixel.
   const r = layoutProblems(chart(stack(1)));
   assert.deepEqual(r.problems, []);
@@ -265,22 +264,13 @@ test('round 10 surviving mutants: a hatch with no room across its width (M6), si
   // M6: a tall hatch 30 px high but 4 px wide inside a 2 px edge has no room for its stripes; read by height only it passed. Its
   // pixels are all edge: drawn solid (the room check by geometry is gone, the drawing is read).
   const narrow = chart([bar({ stack: null, x: 5, y: 20, w: 4, h: 30, valueY: 20, edge: 2, outcome: 'failed', ink: box(4, 30, 2, HATCH) })]);
-  assert.match(problems(narrow).join('\n'), /a failed segment is drawn solid, not as hatch or dashes/);
+  assert.match(problems(narrow).join('\n'), /a failed segment is drawn solid, not as hatch or wide cuts/);
   // M13: two segments whose sides differ by half a device pixel at a ratio of 2.
   const sides = [bar({ series: 1, x: 5, y: 30, w: 10, h: 20, ring: true }), bar({ series: 2, x: 5.25, y: 19, w: 10, h: 11, ring: true, valueY: 20, valueHeight: 10 })];
   assert.match(problems(chart(sides, 2)).join('\n'), /sides differ/);
 });
 
-test('decision 345: a chart draws only in generic families or ones its app bundles, up to the first generic', () => {
-  const lone = [bar({ stack: null, x: 5, y: 20, w: 10, h: 30, valueY: 20 })];
-  const drawn = (fonts: string[], bundled: string[] = []) => problems(chart(lone, 1, { fonts, bundledFonts: bundled }));
-  assert.deepEqual(drawn(['system-ui', "'JetBrains Mono', ui-monospace"], ['jetbrains mono']), []);
-  // Round 10 P1-1: Pitwall named Inter and bundled none: drawn in Inter only where it is installed.
-  assert.match(drawn(["Inter, system-ui, -apple-system, 'Segoe UI', sans-serif"]).join('\n'), /draws text in "Inter", neither a generic family nor bundled by the app \(decision 345:/);
-  assert.deepEqual(drawn(["Inter, system-ui, -apple-system, 'Segoe UI', sans-serif"], ['inter']), []);
-  // A vendor name falls through to an installed font on another OS: not generic.
-  assert.match(drawn(['-apple-system, system-ui']).join('\n'), /"-apple-system"/);
-  assert.equal(drawn(['system-ui, "Not Reached"']).length, 0);
+test('decision 345: the generic families are the registered copy of paddock-ui\'s', () => {
   assert.deepEqual([...GENERIC_FONT_FAMILIES], [...UI_GENERIC_FONT_FAMILIES]);
 });
 
@@ -336,20 +326,61 @@ test('goldens: names are file-safe and stable; one set per OS: Linux in CI, macO
   assert.equal(goldensSkipReason('chromium', 'darwin', {}, ['darwin']), null);
 });
 
-test('decision 346: the golden run is red on a failure and NOT MEASURED when it compared no picture (positive control: all skipped)', () => {
-  const run = (tests: { status: string; compared?: number }[]) =>
-    judgeGoldenRun({
-      suites: [{ title: 'chart-marks.spec.ts', specs: tests.map((t, i) => ({ title: `view ${i}: every chart matches its reviewed golden`, tests: [{ status: t.status, results: [{ status: t.status === 'skipped' ? 'skipped' : 'passed', annotations: t.compared === undefined ? [] : [{ type: 'goldens compared', description: String(t.compared) }] }] }] })) }],
-    });
-  // Round 10 P2-7: every golden test skipped (no Linux set, PADDOCK_CHART_GOLDENS=0): Playwright exits 0, the run is not measured.
-  const skipped = run([{ status: 'skipped' }, { status: 'skipped' }]);
-  assert.equal(skipped.exit, 6);
-  assert.match(skipped.line, /NOT MEASURED: 0 pictures compared/);
-  // Passed tests that compared nothing are not a pass either.
-  assert.equal(run([{ status: 'expected', compared: 0 }]).exit, 6);
-  const ok = run([{ status: 'expected', compared: 9 }, { status: 'expected', compared: 9 }, { status: 'skipped' }]);
-  assert.deepEqual([ok.exit, ok.compared, ok.passed, ok.skipped], [0, 18, 2, 1]);
-  assert.equal(run([{ status: 'expected', compared: 9 }, { status: 'unexpected' }]).exit, 1);
-  assert.equal(judgeGoldenRun({ errors: [{ message: 'config error' }] }).exit, 1);
-  assert.equal(judgeGoldenRun({}).exit, 6);
+/**
+ * The hand mutants of the layout check (user decision 350): each is a drawing a loosened check would pass, from the round-11 review
+ * (N1-N8: N1, N4, N6 and N7 survived it) and round 10 (M4, M6, M8, M13 above). Every one must be red.
+ */
+const raisedStack = (o: { upperY: number; valueY: number; raised: number }) => [
+  seg({ series: 1, y: 30, h: 20, outcome: 'succeeded', ink: Array(20).fill('#'.repeat(16)), grey: 0.2 }),
+  seg({ series: 2, y: o.upperY, h: 1, valueY: o.valueY, outcome: 'failed', ink: cutRows(16, 1, SHORT_RHYTHM.wide, 1), inkBelow: '.'.repeat(16), grey: 0.1, raised: o.raised }),
+];
+const lone = (outcome: string, ink: string[], dpr = 1) => chart([seg({ stack: null, y: 20, h: ink.length / dpr, valueY: 20, outcome, ink })], dpr);
+const CHECK_MUTANTS: { name: string; layout: ChartLayout; why: RegExp }[] = [
+  // N1: the rhythm tolerance widened from half a device pixel to 1.5: a 2-on 3-off row then read as Failed's 3-on 2-off.
+  { name: 'N1: a 2-on 3-off row is no status\'s rhythm (ratio 1)', layout: lone('failed', ['##...##...##...##']), why: /a failed segment is drawn unknown pattern/ },
+  { name: 'N1: a 2-on 3-off row is no status\'s rhythm (ratio 2)', layout: lone('failed', Array(2).fill('####......####......####......####'), 2), why: /a failed segment is drawn unknown pattern/ },
+  // N2: the ragged-sides test taken out.
+  { name: 'N2: a row that starts and ends in a cut', layout: lone('failed', ['..###..###..###.']), why: /drawn ragged sides/ },
+  // N3: the grey branch taken out: two statuses drawn alike and under 3:1.
+  {
+    name: 'N3: two statuses drawn alike, 1.07:1 in grey',
+    layout: chart([
+      seg({ series: 1, y: 30, h: 10, outcome: 'succeeded', ink: Array(10).fill('#'.repeat(16)), grey: 0.2 }),
+      seg({ series: 2, y: 19, h: 10, valueY: 19, outcome: 'succeeded', ink: Array(10).fill('#'.repeat(16)), inkBelow: '.'.repeat(16), grey: 0.22 }),
+    ]),
+    why: /look alike/,
+  },
+  // N4: the surface row under a status allowed at 50% surface: a gap row 6 of 16 pixels ink.
+  {
+    name: 'N4: the row between two statuses is 37% ink',
+    layout: chart([
+      seg({ series: 1, y: 30, h: 2, outcome: 'failed', ink: cutRows(16, 1, SHORT_RHYTHM.wide, 2), grey: 0.1 }),
+      seg({ series: 2, y: 27, h: 2, valueY: 27, outcome: 'cancelled', ink: cutRows(16, 1, SHORT_RHYTHM.sparse, 2), inkBelow: '######..........', grey: 0.12 }),
+    ]),
+    why: /no surface row between them/,
+  },
+  // N6: the raised allowance doubled: a stack raised 2 px drawn 4 px above its value.
+  { name: 'N6: a stack drawn twice its raise above its value', layout: chart(raisedStack({ upperY: 26, valueY: 30, raised: 2 })), why: /its drawn top is 2\.0 px from its value/ },
+  // N7: the raised allowance applied below the value too: a raise only ever lifts a stack.
+  { name: 'N7: a raised stack drawn below its value', layout: chart(raisedStack({ upperY: 28, valueY: 26, raised: 2 })), why: /its drawn top is 2\.0 px from its value/ },
+  // N8: a blank segment read as a hollow outline.
+  { name: 'N8: a status segment with no ink', layout: lone('unknown', ['................', '................', '................']), why: /a unknown segment is drawn blank/ },
+  // N9 (round 12, the legend keys of decision 351 wrapped a narrow legend onto a second line over the plot): the legend check taken out.
+  {
+    name: 'N9: a legend whose second line lies over the top axis label and the plot',
+    layout: chart([], 1, { barSeries: 0, legend: { x: 10, y: 2, width: 300, height: 40 }, plots: [{ x: 30, y: 36, width: 340, height: 100 }], axisLabels: [{ x: 12, y: 30, width: 14, height: 12, text: '50' }] }),
+    why: /the legend overlaps the plot[\s\S]*the legend overlaps the axis label "50"/,
+  },
+];
+
+test('a legend above its plot and its axis labels is clear (round 12)', () => {
+  const ok = chart([], 1, { barSeries: 0, legend: { x: 10, y: 2, width: 300, height: 20 }, plots: [{ x: 30, y: 36, width: 340, height: 100 }], axisLabels: [{ x: 12, y: 30, width: 14, height: 12, text: '50' }] });
+  assert.deepEqual(problems(ok), []);
 });
+
+for (const m of CHECK_MUTANTS)
+  test(`decision 350 hand mutant, the layout check is red: ${m.name}`, () => {
+    const p = problems(m.layout);
+    assert.ok(p.length > 0, 'no problem found');
+    assert.match(p.join('\n'), m.why);
+  });

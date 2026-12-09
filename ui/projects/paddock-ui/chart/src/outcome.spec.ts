@@ -71,8 +71,8 @@ describe('the short shape of each outcome (user decision 328)', () => {
 
   it('is carried by each patterned or hollow outcome with the size its look needs: its 2 px edge on both sides and one period (round 10 P2-5: the gap is judged where it is given)', () => {
     expect(outcomeItemStyle('succeeded', colours).pdShort).toBeUndefined();
-    expect(outcomeItemStyle('failed', colours).pdShort).toEqual({ cue: 'dashes', fill: colours.danger, surface: colours.surface1, fits: 9 });
-    expect(outcomeItemStyle('cancelled', colours).pdShort).toEqual({ cue: 'dots', fill: colours.neutralBarAlt, surface: colours.surface1, fits: 10 });
+    expect(outcomeItemStyle('failed', colours).pdShort).toEqual({ cue: 'wide-cuts', fill: colours.danger, surface: colours.surface1, fits: 9 });
+    expect(outcomeItemStyle('cancelled', colours).pdShort).toEqual({ cue: 'sparse-cuts', fill: colours.neutralBarAlt, surface: colours.surface1, fits: 10 });
     expect(outcomeItemStyle('unknown', colours).pdShort).toEqual({ cue: 'hollow', fill: colours.neutralBar, surface: colours.surface1, fits: 5 });
     for (const o of PD_OUTCOMES) expect(outcomeItemStyle(o, colours).pdOutcome).toBe(o);
   });

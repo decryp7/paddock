@@ -296,8 +296,8 @@ export function throughputChart(points: HistoryPoint[], range: HistoryRange, t: 
       { left: Y_LABELS, right: 12, top: '66%', bottom: 22, containLabel: false },
     ],
     title: [
-      { text: 'Generation', left: 4, top: 0, textStyle: { fontSize: 11, fontWeight: 500, color: t.text2 } },
-      { text: 'Prompt processing', left: 4, top: '52%', textStyle: { fontSize: 11, fontWeight: 500, color: t.text2 } },
+      { text: 'Generation', left: 4, top: 0, textStyle: { fontSize: 11, fontWeight: 600, color: t.text2 } },
+      { text: 'Prompt processing', left: 4, top: '52%', textStyle: { fontSize: 11, fontWeight: 600, color: t.text2 } },
     ],
     xAxis: [timeAxis(t, range, 0, false), timeAxis(t, range, 1)],
     yAxis: [valueAxis(t, 0, (v) => `${Math.round(v)}`, { splitNumber: 2 }), valueAxis(t, 1, (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}`), { splitNumber: 2 })],

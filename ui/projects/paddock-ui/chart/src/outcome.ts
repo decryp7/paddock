@@ -32,18 +32,19 @@ export function failedDecal(surface: string): typeof FAILED_DECAL & { color: str
 
 /**
  * The shape a status segment takes when it is too small for its own look (user decision 328): every status keeps a cue that is not
- * colour at any size, and no two statuses share one. Each short shape is its tall look collapsed to a row, so the legend key (the tall
- * look) still names it:
+ * colour at any size, and no two statuses share one. Each short shape is its tall look collapsed to a row:
  * - `solid`: Succeeded, plain at every size;
- * - `dashes`: Failed's hatch as one row: fill 3 px, cut 2 px in the surface colour (the hatch's 5 px period);
- * - `dots`: Cancelled's dots as one row: fill 2 px, cut 4 px (the dots' 6 px period);
- * - `hollow`: Unknown's outline, 1 px; too short for a hollow (under 1 px of surface between two outline rows) it is `ticks`, fill
+ * - `wide-cuts`: Failed's hatch as one row: fill 3 px, cut 2 px in the surface colour (the hatch's 5 px period);
+ * - `sparse-cuts`: Cancelled's dots as one row: fill 2 px, cut 4 px (the dots' 6 px period);
+ * - `hollow`: Unknown's outline, 1 px; too short for a hollow (under 1 px of surface between two outline rows) it is fine cuts, fill
  *   1 px, cut 1 px, its own rhythm.
+ * A row is as tall as its segment (at least 2 px, round 11 P2-1), so its cuts read as dashes, blocks or ticks by height: the names say
+ * the rhythm along the row (round 11 P3-1). The legend draws each status's row beside its name (user decision 351).
  */
 export type PdShortCue = 'solid' | PdShortShape['cue'];
 
 /** The short shape of each outcome (decision 328): pairwise different, and none but Succeeded's is solid. */
-export const OUTCOME_SHORT_CUE: Readonly<Record<PdOutcome, PdShortCue>> = { succeeded: 'solid', failed: 'dashes', cancelled: 'dots', unknown: 'hollow' };
+export const OUTCOME_SHORT_CUE: Readonly<Record<PdOutcome, PdShortCue>> = { succeeded: 'solid', failed: 'wide-cuts', cancelled: 'sparse-cuts', unknown: 'hollow' };
 
 /** The item style of an outcome series: what a bar and the legend swatch of that series are drawn with. */
 export interface PdOutcomeStyle {
@@ -76,7 +77,7 @@ const OUTCOME_EDGE_PX = 2;
  */
 export function outcomeItemStyle(outcome: PdOutcome, c: PdOutcomeColors): PdOutcomeStyle {
   // The look fits where its edge on both sides and one period of its pattern do, in the height it is drawn at: stackLayoutPatch takes
-  // off the 1 px gap only where the segment gives one (round 10 P2-5: adding the gap to every size drew an 8 px Failed as dashes).
+  // off the 1 px gap only where the segment gives one (round 10 P2-5: adding the gap to every size drew an 8 px Failed as a cut row).
   const short = (cue: PdShortShape['cue'], fill: string, period: number): PdShortShape => ({ cue, fill, surface: c.surface1, fits: 2 * OUTCOME_EDGE_PX + period });
   switch (outcome) {
     case 'succeeded':
@@ -84,9 +85,9 @@ export function outcomeItemStyle(outcome: PdOutcome, c: PdOutcomeColors): PdOutc
     case 'failed':
       // An edge in its own colour: the stripes reach the bar's sides and top, and would break its silhouette there (at a device pixel
       // ratio of 2 its top edge measured 1.1 to 2.8:1 without it).
-      return { ...withPatternEdge({ color: c.danger, decal: failedDecal(c.surface1) }), pdOutcome: outcome, pdShort: short('dashes', c.danger, HATCH_PERIOD_PX) };
+      return { ...withPatternEdge({ color: c.danger, decal: failedDecal(c.surface1) }), pdOutcome: outcome, pdShort: short('wide-cuts', c.danger, HATCH_PERIOD_PX) };
     case 'cancelled':
-      return { ...withPatternEdge({ color: c.neutralBarAlt, decal: { ...CANCELLED_DECAL, color: c.surface1 } }), pdOutcome: outcome, pdShort: short('dots', c.neutralBarAlt, DOTS_PERIOD_PX) };
+      return { ...withPatternEdge({ color: c.neutralBarAlt, decal: { ...CANCELLED_DECAL, color: c.surface1 } }), pdOutcome: outcome, pdShort: short('sparse-cuts', c.neutralBarAlt, DOTS_PERIOD_PX) };
     case 'unknown':
       // 2 px: a 1.5 px outline lands across two pixel rows at a device pixel ratio of 1 and drew 2.6:1 there.
       return { color: c.surface1, borderColor: c.neutralBar, borderWidth: OUTCOME_EDGE_PX, pdOutcome: outcome, pdShort: short('hollow', c.neutralBar, 1) };

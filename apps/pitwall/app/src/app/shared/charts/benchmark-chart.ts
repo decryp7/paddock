@@ -83,8 +83,8 @@ export function benchmarkChart(rows: BenchRow[], t: ThemeTokens): EChartsCoreOpt
       },
     },
     title: [
-      { text: 'Generation, tok/s', subtext: 'higher is better', left: LABEL_W, top: 0, itemGap: 2, textStyle: { fontSize: 11, fontWeight: 500, color: t.text2 }, subtextStyle: { fontSize: 11, color: t.text3 } },
-      { text: 'Time to first token, ms', subtext: 'lower is better', left: '58%', top: 0, itemGap: 2, textStyle: { fontSize: 11, fontWeight: 500, color: t.text2 }, subtextStyle: { fontSize: 11, color: t.text3 } },
+      { text: 'Generation, tok/s', subtext: 'higher is better', left: LABEL_W, top: 0, itemGap: 2, textStyle: { fontSize: 11, fontWeight: 600, color: t.text2 }, subtextStyle: { fontSize: 11, color: t.text3 } },
+      { text: 'Time to first token, ms', subtext: 'lower is better', left: '58%', top: 0, itemGap: 2, textStyle: { fontSize: 11, fontWeight: 600, color: t.text2 }, subtextStyle: { fontSize: 11, color: t.text3 } },
     ],
     grid: [
       // LABEL_W already holds the row labels: containLabel counted them again and left the first plot 0 px wide at a 636 px card.

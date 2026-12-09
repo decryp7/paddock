@@ -357,9 +357,9 @@ describe.each(MODES)('short status shapes (user decision 328), %s, %s contrast',
   it('round 9, P1-1: no short status is drawn solid in Succeeded\'s fill', () => {
     const succeeded = outcomeItemStyle('succeeded', tokens).color;
     for (const o of PD_OUTCOMES.filter((x) => x !== 'succeeded')) for (const h of [0.5, 1, 2, 3, 4]) expect(drawn(o, h).cue, `${o} at ${h}`).not.toBe('solid');
-    // A row of cuts at its rhythm: Failed's dashes are longer than Cancelled's dots, and Unknown's ticks finer than both.
-    expect(SHORT_RHYTHM.dashes.fill).toBeGreaterThan(SHORT_RHYTHM.dots.fill);
-    expect(SHORT_RHYTHM.ticks.fill).toBeLessThan(SHORT_RHYTHM.dots.fill);
+    // A row of cuts at its rhythm: Failed's wide cuts are longer than Cancelled's sparse cuts, and Unknown's fine cuts finer than both.
+    expect(SHORT_RHYTHM.wide.fill).toBeGreaterThan(SHORT_RHYTHM.sparse.fill);
+    expect(SHORT_RHYTHM.fine.fill).toBeLessThan(SHORT_RHYTHM.sparse.fill);
     expect(succeeded).toBe(tokens.neutralBar);
   });
 });

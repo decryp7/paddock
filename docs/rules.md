@@ -799,16 +799,21 @@ data, the pinned clock and zone, animation off, the pointer off the chart, and f
 decisions 326, 330 and 345): a chart draws only in CSS generic families (system-ui, monospace, ...) or in families with an `@font-face`
 its app imports (Debrief's and Pitwall's `@fontsource` faces), up to the stack's first generic one, and waits for them through
 `chartFontReady`. A stack read from the theme goes through `chartFontStack` in @decryp7/paddock-ui, which keeps only those families;
-`chart-fonts.test.ts` in @decryp7/paddock-e2e reads every `fontFamily` of every app and ui with the TypeScript compiler and fails on any
-other, and each chart spec's layout check fails a chart that drew text in one (system-ui text is the OS's and is why each OS has its
-own set).
+the font check of each chart view (`chart-fonts.ts` in @decryp7/paddock-e2e, user decision 350) reads what the browser drew, never
+option keys: `ctx.font` at every canvas `fillText` and `strokeText` and the computed font of every SVG text, against `document.fonts`,
+in every view of every app's chart spec (Debrief's flame graph included), and fails a family that is neither generic nor bundled, text
+drawn before its face loaded, and a view that drew no text (system-ui text is the OS's and is why each OS has its own set).
 One reviewed set per OS, as Playwright keeps them (user decision 327): the `-linux` set is compared in CI's pinned image on the Linux
 runner (the gallery's in the `ui` job on every ui change; an app's, once its browser jobs run in CI, until then `goldens: ['darwin']`
 in its spec), the `-darwin` set on the development Mac outside CI; in Chromium only. Elsewhere the golden test is skipped with its reason,
 shown as skipped and never as a pass (ER-33). Every golden step, in CI and on a developer's machine, runs through the one wrapper
-`golden-run.ts` of @decryp7/paddock-e2e (user decision 346): it forces comparison on (`PADDOCK_CHART_GOLDENS=1`), adds up the pictures
-each golden test compared, and exits 6, NOT MEASURED, when that is 0 (a run whose golden tests all skipped, which Playwright reports as
-exit 0), 1 on any failure; its unit test is the positive control. Charts with no golden yet are named in their app's chart spec (Dyno's counters and flight recorder,
+`golden-run.ts` of @decryp7/paddock-e2e (user decisions 346 and 350): it forces comparison on (`PADDOCK_CHART_GOLDENS=1`,
+`--update-snapshots=none`), refuses the arguments that bypass it (`-u`, `--update-snapshots`, `--ignore-snapshots`, `--reporter`,
+`--grep`, `--list`), counts the `toHaveScreenshot` steps Playwright itself reports (its reporter, `golden-reporter.ts`; the JSON
+reporter drops them), and exits 6, NOT MEASURED, when that is 0 (a run whose golden tests all skipped, which Playwright reports as exit
+0) or when Playwright resolved `updateSnapshots` other than `none` or a project with `ignoreSnapshots`, 1 on any failure. Each chart
+check (the layout check, the font check, the wrapper, the lint rule) keeps a list of hand mutants in its own tests, every one red (user
+decision 350). Charts with no golden yet are named in their app's chart spec (Dyno's counters and flight recorder,
 Pitwall's benchmark, Debrief's monitor and field-stats charts: round 9 of decision 318, P1-2). Where the
 layout says it exactly (the top, the joins, the sides, the width), the layout check asserts it instead (rule NEW-check-tests-promises); the
 pixel heuristics that read those from a picture (lines told from bars, halos, coverage of side columns) are gone. An export is compared
@@ -821,9 +826,11 @@ Status: in force.
 NEW-status-cue-any-size. **A status segment keeps a cue that is not colour at any size** (user decision 328, 2026-12-08, in chat; WCAG
 1.4.1; rule NEW-pattern-has-edge). A status that is not the plain one (Failed, Cancelled, Unknown) is drawn with its pattern (hatch,
 dots, a hollow outline) where the pattern fits (its edge and one period of it, in height and width); a segment too short or narrow for
-it becomes the status's short shape, its tall look collapsed to one row, and no two statuses share one: Failed a row of dashes (3 on,
-2 off), Cancelled a row of dots (2 on, 4 off), Unknown a 1 px outline or, thinner, ticks (1 on, 1 off), Succeeded solid
-(`OUTCOME_SHORT_CUE`, `shortCueStyle` in `@decryp7/paddock-ui/chart`). A legend key is the status's tall look. The token test holds every
+it becomes the status's short shape, its tall look collapsed to one row at least 2 px tall, and no two statuses share one. The rows
+are named by their rhythm along the row, as a row is as tall as its segment and draws dashes, blocks or ticks by height (round 11):
+Failed wide cuts (3 on, 2 off), Cancelled sparse cuts (2 on, 4 off), Unknown a 1 px outline or, thinner, fine cuts (1 on, 1 off),
+Succeeded solid (`OUTCOME_SHORT_CUE`, `shortCueStyle` in `@decryp7/paddock-ui/chart`). A legend key is the status's tall look with its
+short row beside the name (user decision 351), so a reader without colour can name any segment. The token test holds every
 short shape distinct and its cuts at 3:1 against its fill in every scheme and contrast mode. The cue is checked in the drawing (user
 decision 344, 2026-12-09): the layout check reads each segment's own pixels from the canvas (or the SVG, rasterised) at ratios 1 and 2
 (`pixelCue` in @decryp7/paddock-e2e) and fails one whose drawn look is not its status's: an unbroken edge round a hatch, dots or a
