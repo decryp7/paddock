@@ -69,7 +69,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C180 | under pipefail, no `\| grep -q`, `\| grep -m` or `\| head`: match a here-string or the captured output | root | gate | all | born in Rust |
 | C181 | a test reads a lock's state through paddock_testkit::lock::await_free or await_held, never once in an assertion | root | gate | all | born in Rust |
 | C182 | a remote `uses:` in a workflow or action is pinned to a full commit SHA (local paths are exempt) | root | gate | all | born in Rust |
-| C183 | a file git sees renamed or deleted is not still named by a path register | root | report-only | all | born in Rust |
+| C183 | a file git sees renamed or deleted is not still named by a path register | root | gate | all | born in Rust |
 | C184 | a composite action reads only the expression contexts an action gets (no vars, secrets or needs) | root | gate | all | born in Rust |
 | C186 | code, workflows and checks name no development machine (ER-62); the project's server only where listed | root | gate | all | born in Rust |
 | C187 | a function does not delete state beside a bare-pid judgement that is not `Gone`, nor make a lock file with create_new(true) (rule 105) | root | gate | all | born in Rust |

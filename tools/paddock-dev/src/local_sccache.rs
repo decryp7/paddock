@@ -1017,6 +1017,12 @@ fn ensure_binary(env: &HashMap<String, String>, install: Install) -> Result<Path
 /// Makes the wrapper ready: the pinned binary, one server on the default port for the chosen backend (started when none runs). Never
 /// fails a build: every problem is an [`Outcome::Off`] with its cause and next step.
 pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
+    prepare_in(env, install, std::env::current_dir().ok().as_deref())
+}
+
+/// [`prepare`] for the repository `cwd` is in: its worktrees are the server's base folders. The tests pass a folder of their own,
+/// so no test reads the machine's real worktree list (ER-14, ER-46).
+fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path>) -> Outcome {
     if let Some(why) = declined(env) {
         return off(why, false);
     }
@@ -1084,10 +1090,7 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
         return off(format!("cannot make the cache folder {dir}: {e}. Next: fix SCCACHE_DIR"), true);
     }
     let log = error_log(&run);
-    let basedirs = basedir_vars(
-        &std::env::current_dir().map(|c| worktree_roots(&c)).unwrap_or_default(),
-        cfg!(windows),
-    );
+    let basedirs = basedir_vars(&cwd.map(worktree_roots).unwrap_or_default(), cfg!(windows));
     let server = Server {
         bin: &bin,
         run: &run,
@@ -1255,9 +1258,9 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
         return off(why, true);
     }
     if matches!(install, Install::OnDemand)
-        && let Ok(cwd) = std::env::current_dir()
+        && let Some(cwd) = cwd
     {
-        record_launcher(&run, &cwd);
+        record_launcher(&run, cwd);
     }
     Outcome::Ready(Ready {
         vars: ready_vars(&bin, &backend, &basedirs),
@@ -1381,6 +1384,13 @@ mod tests {
     }
 
     use super::*;
+
+    /// [`super::prepare`] from a folder that is no repository: no worktree of the machine is read (ER-14, ER-46).
+    fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
+        static HERE: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        let here = HERE.get_or_init(|| tempfile::tempdir().unwrap());
+        prepare_in(env, install, Some(here.path()))
+    }
 
     fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
@@ -2901,6 +2911,40 @@ mod tests {
         assert_eq!(worktree_roots(&bare), Vec::<String>::new());
     }
 
+    /// The list the server is restarted with is the repository `prepare` runs in, whatever its worktrees are called: a worktree named
+    /// `old-...` made the restart test red on the dev machine, whose real list it read (run of 2026-12-09).
+    #[cfg(unix)]
+    #[test]
+    fn the_restart_records_the_repositorys_worktrees_even_when_one_is_named_old() {
+        let (_h, mut e, bin) = fake(0, None);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        e.insert("SCCACHE_SERVER_PORT".into(), listener.local_addr().unwrap().port().to_string());
+        let run = run_folder(&e).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(stamp_file(&run), "bases=/old\nprefix=\n").unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let root = paddock_env::winpath::real(t.path()).unwrap();
+        let main = root.join("main");
+        repo_with(&main);
+        git_in(
+            &main,
+            &["worktree", "add", "-q", "-b", "old-shots", root.join("old-shots").to_str().unwrap()],
+        );
+        assert!(matches!(prepare_in(&e, Install::OnDemand, Some(&main)), Outcome::Ready(_)));
+        assert_eq!(
+            calls(&bin),
+            ["--stop-server", "--start-server"],
+            "stopped, then started with the current list"
+        );
+        let recorded = std::fs::read_to_string(stamp_file(&run)).unwrap();
+        let line = recorded.lines().find(|l| l.starts_with("bases=")).unwrap();
+        assert!(
+            line.contains("old-shots") && line != "bases=/old",
+            "the repository's own list is recorded: {recorded}"
+        );
+        drop(listener);
+    }
+
     #[test]
     fn the_local_prefix_is_ci_s_for_the_same_os_and_arch() {
         assert_eq!(
@@ -2973,7 +3017,7 @@ mod tests {
             "stopped, then started with the current list"
         );
         let recorded = std::fs::read_to_string(stamp_file(&run)).unwrap();
-        assert!(!recorded.contains("/old"), "the new list is recorded: {recorded}");
+        assert!(!recorded.contains("bases=/old"), "the new list is recorded: {recorded}");
         assert!(matches!(prepare(&e, Install::OnDemand), Outcome::Ready(_)));
         assert_eq!(calls(&bin), ["--stop-server", "--start-server"], "unchanged: no second restart");
         // The positive control: a recorded list that equals the current one is what stops the restarts.

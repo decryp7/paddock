@@ -7,6 +7,30 @@ Conventional Commits; one semver tag for the whole repo.
 ### C187 blocks (rule 105)
 - C187 (a delete beside a bare-pid judgement, a lock file made by `create_new(true)`) is a gate: the four Debrief findings are fixed, its first green run is ci.yml trial run 9973, and its `[[report_only]]` entry is gone.
 
+### paddock-setup test seam S2: a test user plays Administrators; the 26 Windows tests run unelevated (user decision 313, 2026-12-07)
+- With the `test-seams` feature (off in every shipped build) and `PADDOCK_SETUP_TEST_ACCOUNT=1`, the invoking user plays Administrators: protected objects are made for that user, the owner and ACE
+  SIDs read back show it as Administrators, and the protection rule reads through `SeamedTrust`, which anchors trust at the seeded Program Files. The rule itself is unchanged; shipped output is
+  byte-identical (`principals::Mapping::Shipped`, tested against the literal strings). The 32-bit registry view of a mapped HKLM is empty under S1. All 26 tests of `tests/vm/windows.rs` now run on the
+  unelevated Windows runner (run 9899), each proving the seam on first use. G1 to G9 are not proved (docs/plans/setup-vm-tests-unelevated.md): the job prints which are not measured and a step
+  after the tests reports the tests that recorded `not measured` (G4, G5, G8) as a warning; G5 is named "stop-all (any session): not measured without SeDebugPrivilege" (the whole of stop-all is unmeasured, not only the cross-session part); any other not-measured record fails the job.
+
+### paddock-setup test seam S1: the machine registry root (user decision 313, 2026-12-07)
+- New cargo feature `test-seams` of paddock-setup, off in every shipped build. With it and `PADDOCK_SETUP_TEST_HKLM` (a key below `HKCU\Software\PaddockSetupTest\`),
+  the program maps its own `HKEY_LOCAL_MACHINE` to that key (`RegOverridePredefKey`, this process only, no privilege), so the Windows tests can seed "Program Files" and the
+  Run values without an administrator. `self-test` prints `seams=present|absent`; the release gate requires `seams=absent` (and refuses a program that says nothing).
+  The Windows test `check_dir_refuses_a_nested_folder_and_a_junction_in_program_files` now runs unelevated through it.
+
+### paddock-setup's Windows tests run on the Windows runner (user decisions 301 and 308, 2026-12-07)
+- The 26 tests of `crates/paddock-setup/tests/vm/windows.rs`, the only tests of the elevated updater's refusals (hard link, junction, wrong key,
+  wrong product, downgrade, hostile folders), had run nowhere since the local VM harness was removed (6c03e7eb5, 2026-11-24). `setup-windows-tests.yml`
+  runs them on the Windows runner, unelevated, with the test seams S1 and S2 (G1 to G9 not measured; docs/plans/setup-vm-tests-unelevated.md), in the nightly and on a Dyno or Pitwall release tag (the tag's release waits for them).
+  `./dev ci setup-windows-tests` checks the machine (a Gitea Actions job; otherwise `not measured`, exit 6, never a pass; no administrator is asked for), builds
+  the three test programs and the fake installer, signs the update with a throw-away key (the `sign_update` example of paddock-setup: Ed25519 from `ring`, a dev-dependency already locked through rustls, and a written-out BLAKE2b, tested against `verify_file`; no new crate) and removes everything the tests made (`PaddockSetupTest...`
+  folders, Run values, the Uninstall key, programs inside those folders) before the run and in an `if: always()` step after it.
+- One test is deleted: `stop_all_without_the_stopper_says_so_and_fails_cleanly` needed a build without `paddock_proc::installed`, which the tree always has,
+  so no build of it can exist; the `cfg(not(has_proc_installed))` branch is dead code (a follow-up removes it). `self_test_names_the_baked_values` now expects `stop_all=present`.
+- `./dev gates check`: a module file of a test folder (`tests/vm/windows.rs`) is selected by `--test vm`, the target Cargo makes of its folder. The register entry for the file is removed.
+
 ### CI: a test cache that cannot be held is a typed "not held" outcome, not `continue-on-error` (user decision 287, 2026-12-06; ER-33)
 - The five test-cache steps of ci.yml drop `continue-on-error`. `./dev ci test-cache selfcheck`, `plan` and `record` end exit 0 with one `::warning::test-cache not held (<phase>): <cause>` line and `held=false` in `$GITHUB_OUTPUT` when they cannot do their work (the store does not answer, its self-check fails, the plan or a record cannot be read or written); the tests ran, so it never blocks. A step `Test cache not held (...)` runs on it, and the verdict reader lists each such job as a `::notice::` without changing the grade. **Changed for a developer's shell too:** these three actions now exit 0 with the warning where they exited 1, 5 or 6.
 

@@ -142,12 +142,23 @@ jobs:
       APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
+  # User decisions 301, 312 and 313: the Windows tests of the elevated updater's refusals (paddock-setup tests/vm) on the Windows runner, unelevated, with the test seams S1
+  # and S2 (docs/plans/setup-vm-tests-unelevated.md; G1 to G9 are not measured and the job says so), in their own confined folders and values (setup-windows-tests.yml). Pitwall ships
+  # paddock-setup.exe, so a tag waits for them: the release below needs a green run, and a run that cannot look (`not measured`) stops the tag, never passes it (ER-33).
+  setup-windows-tests:
+    name: paddock-setup Windows tests
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/pitwall-v') }}
+    uses: ./.gitea/workflows/setup-windows-tests.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   # A tag: the gates first (ER-15: no release past red gates), then the same installers and the Gitea release. Only a tag run has
   # the gates, so this job never waits on a skipped need.
   release:
     name: installers + release
-    needs: [plan, gates]
-    if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/pitwall-v') && needs.gates.result == 'success' }}
+    needs: [plan, gates, setup-windows-tests]
+    if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/pitwall-v') && needs.gates.result == 'success' && needs.setup-windows-tests.result == 'success' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
