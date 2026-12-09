@@ -1364,7 +1364,9 @@ fn threads_writing_one_record_all_succeed_and_leave_a_whole_one() {
             .map(|_| {
                 s.spawn(|| {
                     // per-item: one write per iteration is the point of the test
-                    (0..60).filter_map(|_| record::start(dir.path(), TIP, &apps).err()).collect::<Vec<_>>()
+                    (0..60)
+                        .filter_map(|_| record::start(dir.path(), TIP, &apps).err())
+                        .collect::<Vec<_>>()
                 })
             })
             .collect();
