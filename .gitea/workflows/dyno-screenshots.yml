@@ -1,10 +1,14 @@
 # Whether Dyno's tracked documentation screenshots are current (apps/dyno/app/e2e/screenshots-check.spec.ts): regenerates the two documentation
 # specs on the Mac host runner and compares them with apps/dyno/docs/screenshots by a pixel tolerance (apps/dyno/app/e2e/screenshot-tolerance.ts,
 # limits with their measurement). A stale picture fails with the command that regenerates it (ER-40).
-# REPORT-ONLY until its first green run on the real tree (ER-41): `continue-on-error: true`; record the run id here, then remove it.
+# REPORT-ONLY until its first green run on the real tree (ER-41), decided in the tool (rule 113, user decision 288): a stale
+# picture is a warning and exit 0, a harness that broke (the regeneration, a config error, no report) is exit 7 and a run in which no
+# check test ran is exit 6 (`./dev ci playwright-exit`, MODE in tools/paddock-dev/src/ci_playwright_exit.rs); no `continue-on-error`.
+# Record the run id here, then set the tool's MODE to Gate in the same change.
 # Recorded first green run: not yet.
 # Runs only when Dyno's UI, its mock or the pictures change (push to main, paths below), on demand, and in the nightly safety net.
 name: dyno-screenshots
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
 on:
   push:
@@ -17,6 +21,11 @@ on:
       - "ui/projects/paddock-ui/**"
       - ".gitea/workflows/dyno-screenshots.yml"
   workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
 
 env:
   # The fallback switch of conformance/ci/kit.sh (WP-1), as in ci.yml: the shared actions call kit.sh.
@@ -30,7 +39,6 @@ jobs:
   screenshots:
     name: screenshots current (macOS)
     runs-on: macos-latest
-    continue-on-error: true # report-only (ER-41)
     timeout-minutes: 45
     env:
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -62,8 +70,10 @@ jobs:
         run: |
           # The job slot's own port (conformance/ci/ports.txt); the scratch folder is the runner's temp, never the checkout.
           port=$(bash ../../../conformance/ci/kit.sh isolation port webkit)
-          export PW_PORT=$port SCREENSHOT_DIR="$RUNNER_TEMP/dyno-screenshots"
-          npm run screenshots:check
+          export PW_PORT=$port SCREENSHOT_DIR="$RUNNER_TEMP/dyno-screenshots" PLAYWRIGHT_JSON_OUTPUT_NAME="$RUNNER_TEMP/dyno-screenshots-report.json"
+          code=0
+          npm run screenshots:check -- --reporter=list,json || code=$?
+          ../../../dev ci playwright-exit --code "$code" --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" --finding-project screenshots-check --name "screenshots current"
       - uses: ./.gitea/actions/job-isolation
         if: always()
         with:
