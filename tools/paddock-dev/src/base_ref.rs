@@ -9,7 +9,7 @@
 //! cause: the caller reports "not measured", never a comparison against an old ref (ER-33).
 //!
 //! A ref with no remote behind it (a commit id, a ref of a clone with no remote, a local-only branch) is checked to name a commit
-//! and returned as written. One answer per clone and ref is kept for the process, so a run that reads the base many times asks the
+//! and returned as written. One answer per clone and remote branch is kept for the process, so a run that reads the base many times asks the
 //! remote once.
 
 use crate::git::Git;
@@ -23,13 +23,22 @@ type Answer = Result<String, String>;
 /// Answers already given in this process, by clone folder and ref.
 static ANSWERS: LazyLock<Mutex<HashMap<(PathBuf, String), Answer>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The commit `base_ref` means now, as a full id, or why it cannot be told (see the module text).
+/// The commit `base_ref` means now, as a full id, or why it cannot be told (see the module text). Only an answer that took the remote
+/// is kept for the process; a ref no remote follows is read from the clone each time, because its holder may move it.
 pub fn resolve(root: &Path, base_ref: &str) -> Result<String, String> {
-    let key = (root.to_path_buf(), base_ref.to_string());
+    let git = Git::new(root);
+    let Some((remote, branch)) = follows(&git, base_ref)? else {
+        let spec = format!("{base_ref}^{{commit}}");
+        return git
+            .text(&["rev-parse", "--verify", "--quiet", &spec])
+            .map(|t| t.trim().to_string())
+            .map_err(|_| format!("the base {base_ref} names no commit in this clone (no remote follows it)"));
+    };
+    let key = (root.to_path_buf(), format!("{remote}/{branch}"));
     if let Some(known) = ANSWERS.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
         return known.clone();
     }
-    let answer = resolve_uncached(root, base_ref);
+    let answer = ask_remote(root, &git, &remote, &branch);
     ANSWERS.lock().unwrap_or_else(|p| p.into_inner()).insert(key, answer.clone());
     answer
 }
@@ -60,19 +69,12 @@ fn follows(git: &Git<'_>, base_ref: &str) -> Result<Option<(String, String)>, St
     Ok(None)
 }
 
-fn resolve_uncached(root: &Path, base_ref: &str) -> Result<String, String> {
-    let git = Git::new(root);
-    let Some((remote, branch)) = follows(&git, base_ref)? else {
-        let spec = format!("{base_ref}^{{commit}}");
-        return git
-            .text(&["rev-parse", "--verify", "--quiet", &spec])
-            .map(|t| t.trim().to_string())
-            .map_err(|_| format!("the base {base_ref} names no commit in this clone (no remote follows it)"));
-    };
+/// The remote branch's tip now, with its objects in the clone.
+fn ask_remote(root: &Path, git: &Git<'_>, remote: &str, branch: &str) -> Result<String, String> {
     let reference = format!("refs/heads/{branch}");
     let asked = Git::new(root)
         .with_own_environment()
-        .output(&["ls-remote", &remote, &reference])
+        .output(&["ls-remote", remote, &reference])
         .map_err(|e| format!("cannot ask {remote} for {branch}: {e}"))?;
     if !asked.ok {
         let why = asked.stderr.lines().next().unwrap_or("").trim().to_string();
@@ -93,7 +95,7 @@ fn resolve_uncached(root: &Path, base_ref: &str) -> Result<String, String> {
     let refspec = format!("+{reference}:refs/remotes/{remote}/{branch}");
     let fetched = Git::new(root)
         .with_own_environment()
-        .output(&["fetch", "--quiet", "--no-tags", &remote, &refspec])
+        .output(&["fetch", "--quiet", "--no-tags", remote, &refspec])
         .map_err(|e| format!("cannot fetch {branch} from {remote}: {e}"))?;
     if !fetched.ok {
         let why = fetched.stderr.lines().next().unwrap_or("").trim().to_string();

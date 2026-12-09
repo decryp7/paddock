@@ -162,8 +162,8 @@ pub type Rekey<'a, T> = dyn Fn(T, &Renames) -> T + 'a;
 /// asked for, never a stale local ref; user decision 336); on the target branch itself (HEAD is its own merge base) the commit's first
 /// parent. A base that cannot be resolved is the error, so a growth check reports "not measured" with the cause.
 pub(super) fn merge_base(root: &Path, base_ref: &str) -> Result<String, (String, String)> {
-    let tip = crate::base_ref::resolve(root, base_ref).map_err(|why| (format!("Command failed: git merge-base HEAD {base_ref}"), why))?;
     let head = git(root, &["rev-parse", "HEAD"])?.trim_matches(is_js_space).to_string();
+    let tip = crate::base_ref::resolve(root, base_ref).map_err(|why| (format!("Command failed: git merge-base HEAD {base_ref}"), why))?;
     let base = git(root, &["merge-base", "HEAD", &tip])?.trim_matches(is_js_space).to_string();
     if base == head {
         return Ok(git(root, &["rev-parse", "HEAD^1"])?.trim_matches(is_js_space).to_string());
