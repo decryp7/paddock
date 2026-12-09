@@ -137,7 +137,7 @@ jobs:
 
   # The Windows tests of paddock-setup, as the `setup-windows-tests` job of dyno-release.yml and pitwall-release.yml runs them before a tag's
   # installers (a real Dyno or Pitwall tag waits for a green run). They run once here, before the first rehearsal, on the one Windows runner.
-  # The only secret is the dev tool's read token (BUILD_INPUTS_TOKEN), as in the real jobs; the tests make no release and publish nothing.
+  # The secrets are the dev tool's read token (BUILD_INPUTS_TOKEN) and the compile cache's key (C141, rule 79), never a release credential; the tests make no release and publish nothing.
   # The G1 to G7 properties and the tests that record `not measured` (G4, G5, G8) are named in that job's output, as in a tag run.
   rehearse-setup-windows-tests:
     name: rehearse paddock-setup Windows tests
@@ -146,6 +146,8 @@ jobs:
     uses: ./.gitea/workflows/setup-windows-tests.yml
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
 
   # Dyno's release path as a tag runs it, with a throw-away key and nothing published. The `with:` block is the `release` job's of
   # dyno-release.yml (a test compares them); NO secrets are passed, so the real updater key and RELEASE_TOKEN do not reach the run.

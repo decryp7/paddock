@@ -198,11 +198,11 @@ test('tag-rehearsal.yml: a schedule and a dispatch, main only, and it publishes 
   const code = text('tag-rehearsal.yml').replace(/^\s*#.*$/gm, '');
   assert.doesNotMatch(code, /RELEASE_BOT_TOKEN|RELEASE_TOKEN|TAURI_SIGNING|APPLE_SIGNING|PADDOCK_TAURI|publish-release|publish\.mjs|git push|git tag|\bgit -c [^\n]* tag /);
   assert.doesNotMatch(code, /contents: write/);
-  // the only secret read is the dev tool's read token (BUILD_INPUTS_TOKEN)
-  assert.deepEqual([...new Set([...code.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]))], ['BUILD_INPUTS_TOKEN']);
-  // a job passes no secrets block, except the Windows tests of paddock-setup, which pass the dev tool's read token as the real tag jobs do
+  // the only secrets read are the dev tool's read token (BUILD_INPUTS_TOKEN) and the compile cache's key pair (C141, rule 79): no release credential
+  assert.deepEqual([...new Set([...code.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]))].sort(), ['BUILD_INPUTS_TOKEN', 'PADDOCK_SCCACHE_S3_ACCESS_KEY_ID', 'PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY']);
+  // a job passes no secrets block, except the Windows tests of paddock-setup, which passes the dev tool's read token and the compile cache's key (C141)
   for (const id of Object.keys(rehearsal.jobs)) {
-    if (id === 'rehearse-setup-windows-tests') assert.deepEqual(Object.keys(rehearsal.jobs[id].secrets), ['BUILD_INPUTS_TOKEN']);
+    if (id === 'rehearse-setup-windows-tests') assert.deepEqual(Object.keys(rehearsal.jobs[id].secrets), ['BUILD_INPUTS_TOKEN', 'PADDOCK_SCCACHE_S3_ACCESS_KEY_ID', 'PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY']);
     else assert.equal(rehearsal.jobs[id].secrets, undefined, `${id} passes no secrets block`);
   }
 });
