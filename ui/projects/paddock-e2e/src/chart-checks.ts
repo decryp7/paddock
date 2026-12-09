@@ -20,8 +20,12 @@ import { pinnedInstant, type PinnedClockSetting } from './pinned-clock.ts';
  *   Pictures hold no machine values (ER-46): mock data, the clock fixed at the pin (`Date.now` stands still, timers run), the pinned
  *   zone, the chart font loaded before the first draw, animation off.
  *
- * Three layout controls ({@link LAYOUT_CONTROLS}) change the live charts so the layout checks must fail: no gap, 3 px bars, inflated
- * tops.
+ * - **Status cues** ({@link pixelCue}, user decisions 328 and 344): every segment of a status series is read from the pixels it drew, not
+ *   its option values: its cue (a tall look or a short shape), a surface row between it and its neighbour, and a shape or a 3:1 grey step
+ *   that tells two neighbouring statuses apart.
+ *
+ * Six layout controls ({@link LAYOUT_CONTROLS}) change the live charts so the layout checks must fail, and two more where a view has what
+ * they change ({@link OPT_IN_CONTROLS}).
  */
 
 /** One bar segment as ECharts laid it out and drew it, in CSS pixels from the drawing surface's top left. */
@@ -53,10 +57,19 @@ export interface LaidBar {
   clipped?: boolean;
   /** The status it draws (`pdOutcome` of an outcome series, decision 328), or undefined for a series that is not a status. */
   outcome?: string;
-  /** The style it is drawn with (a status segment's only), read in the page. */
-  style?: DrawnStyle;
-  /** The cue that style draws ({@link drawnCue}): what a status segment must keep at any size. */
-  cue?: DrawnCue;
+  /**
+   * A status segment's drawn pixels, one string per device row of its rectangle: `#` ink, `.` the chart surface (or nothing drawn).
+   * Read from the canvas (decision 344), classified by {@link pixelCue}; a tall segment is sampled to its first, middle and last rows.
+   */
+  ink?: string[];
+  /** The radius of each drawn corner (top left, top right, bottom right, bottom left), in device px: a rounded top is not a broken edge. */
+  corners?: [number, number, number, number];
+  /** The device row just under it, across its width, as {@link ink}: the surface row a stacked neighbour below must leave. */
+  inkBelow?: string;
+  /** The relative luminance of its ink (the mean of its ink pixels): two neighbouring statuses drawn alike differ by 3:1 in it. */
+  grey?: number;
+  /** How far its stack grew under and in it, in CSS px: short statuses raised to their least height (`pdRaised`, decision 344). */
+  raised?: number;
 }
 
 /** A mark (reference line, event marker, band) as the chart draws it: decision 329 puts it beneath the data with no halo. */
@@ -85,6 +98,9 @@ export interface ChartLayout {
   horizontal: number;
   /** The chart's reference lines and bands (decision 329). */
   marks?: LaidMark[];
+  /** Every font stack the chart drew text with (its text elements), and the families the document bundles, lower case (decision 345). */
+  fonts?: string[];
+  bundledFonts?: string[];
 }
 
 /**
@@ -96,6 +112,7 @@ export const EXEMPTIONS = {
   269: 'a stack too thin for the gap is told apart by its colours, not a gap (decisions 267 and 269)',
   276: 'a segment below the stack minimum is drawn without its gap at its true height and read from the tooltip',
   280: 'a horizontal bar series is not read by the vertical layout checks',
+  344: "a short status too small for any cue is raised to its least height, and its stack's top that much above its value",
   319: "Debrief's timeline histogram keeps a 2 px minimum segment and 2 px buckets",
 } as const;
 /** An approved exemption, by the number of the user decision that approved it. */
@@ -127,11 +144,12 @@ export interface LayoutReport {
 }
 
 /**
- * A cue a segment is drawn with, read from its drawn style: `solid` (a plain fill), `hatch` (diagonal stripes), `dotted` (a field of
- * dots), `hollow` (the surface inside an outline), or a row cut by the surface: `dashes` (fill 3, cut 2), `dots` (fill 2, cut 4),
- * `ticks` (fill 1, cut 1). A registered copy of the shapes of `outcomeItemStyle` and `shortCueStyle` (@decryp7/paddock-ui/chart).
+ * A cue a segment is drawn with, read from its pixels ({@link pixelCue}): `solid` (all ink), `hatch` (diagonal stripes inside an edge),
+ * `dotted` (a field of dots inside an edge), `hollow` (the surface inside an outline), or a row cut by the surface, centred on its bar:
+ * `dashes` (fill 3, cut 2), `dots` (fill 2, cut 4), `ticks` (fill 1, cut 1). What a broken one draws: `blank` (nothing), `ragged sides` (a
+ * row that starts or ends in a cut), `broken edge` (a pattern with no edge on a side), `unknown pattern`.
  */
-export type DrawnCue = 'solid' | 'hatch' | 'dotted' | 'hollow' | 'dashes' | 'dots' | 'ticks' | 'unknown pattern';
+export type DrawnCue = 'solid' | 'hatch' | 'dotted' | 'hollow' | 'dashes' | 'dots' | 'ticks' | 'blank' | 'ragged sides' | 'broken edge' | 'unknown pattern';
 
 /** The cues each status may be drawn with, tall and short (decision 328): no two statuses share one. */
 export const STATUS_CUES: Readonly<Record<string, readonly DrawnCue[]>> = {
@@ -141,31 +159,92 @@ export const STATUS_CUES: Readonly<Record<string, readonly DrawnCue[]>> = {
   unknown: ['hollow', 'ticks'],
 };
 
-/** A drawn style as the check reads it: its fill, its outline, the chart surface and its decal, if any. */
-export interface DrawnStyle {
-  fill?: string;
-  stroke?: string;
-  lineWidth?: number;
-  surface?: string;
-  decal?: { color?: string; dashArrayX?: unknown; dashArrayY?: unknown; rotation?: number; symbol?: string } | null;
+/**
+ * The fill and cut of each cut row, in CSS pixels: a registered copy of `SHORT_RHYTHM` in @decryp7/paddock-ui/chart (`status-cues` in
+ * docs/known-copies.toml), checked against it by the unit test.
+ */
+export const SHORT_RHYTHM = { dashes: { fill: 3, cut: 2 }, dots: { fill: 2, cut: 4 }, ticks: { fill: 1, cut: 1 } } as const;
+
+/** The runs of one row of `#` and `.`, as [char, length]. */
+function runsOf(row: string): [string, number][] {
+  const out: [string, number][] = [];
+  for (const ch of row) {
+    const last = out[out.length - 1];
+    if (last && last[0] === ch) last[1] += 1;
+    else out.push([ch, 1]);
+  }
+  return out;
 }
 
-const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
-const pair = (v: unknown): string => (Array.isArray(v) ? v.map(Number).join('/') : typeof v === 'number' ? `${v}` : '');
-
-/** The cue a segment is drawn with ({@link DrawnCue}). Pure. */
-export function drawnCue(st: DrawnStyle): DrawnCue {
-  const d = st.decal;
-  if (st.surface && same(st.fill, st.surface) && (st.lineWidth ?? 0) > 0) return 'hollow';
-  // A decal in the fill's own colour draws nothing (stackLayoutPatch's way to switch a series' pattern off).
-  if (!d || same(d.color, st.fill) || d.symbol === 'none') return 'solid';
-  if (d.rotation && Math.abs(d.rotation) > 1e-6) return 'hatch';
-  const [x, y] = [pair(d.dashArrayX), pair(d.dashArrayY)];
-  if (y === '1/0') return x === '2/3' ? 'dashes' : x === '4/2' ? 'dots' : x === '1/1' ? 'ticks' : 'unknown pattern';
-  if (x === '2/4' && y === '2/4') return 'dotted';
-  return 'unknown pattern';
+/**
+ * The cue a segment drew, from its pixels: `rows` one string per device row of its rectangle, `#` ink and `.` surface (decision 344).
+ * A row cut by the surface has every column all ink or all surface; it must start and end with ink, and its cuts (and the fills between
+ * them) name its rhythm. Anything else is read as an edge ring (whole rows and columns of ink at each side) around an inside: all
+ * surface is a hollow; two neighbouring rows with surface that differ are a hatch, that match a field of dots. Pure.
+ */
+export function pixelCue(drawn: readonly string[], dpr: number, corners: readonly number[] = [0, 0, 0, 0]): DrawnCue {
+  const h = drawn.length;
+  const w = h ? drawn[0]!.length : 0;
+  if (!h || !w) return 'blank';
+  // A rounded corner is the bar's silhouette, not a broken edge: its square counts as ink.
+  const [tl, tr, br, bl] = corners.map((c) => Math.min(Math.ceil(c), h, w));
+  const rows = drawn.map((r, y) =>
+    Array.from(r, (ch, x) => ((y < tl! && x < tl!) || (y < tr! && x >= w - tr!) || (y >= h - br! && x >= w - br!) || (y >= h - bl! && x < bl!) ? '#' : ch)).join(''),
+  );
+  const all = rows.join('');
+  if (!all.includes('#')) return 'blank';
+  if (!all.includes('.')) return 'solid';
+  const column = (c: number) => rows.map((r) => r[c]).join('');
+  const uniform = Array.from({ length: w }, (_, c) => column(c)).every((col) => !col.includes('#') || !col.includes('.'));
+  if (uniform) {
+    const runs = runsOf(rows[0]!);
+    if (runs[0]![0] === '.' || runs[runs.length - 1]![0] === '.') return 'ragged sides';
+    const cuts = runs.filter((r) => r[0] === '.').map((r) => r[1] / dpr);
+    const fills = runs.slice(1, -1).filter((r) => r[0] === '#').map((r) => r[1] / dpr);
+    const near = (v: number, want: number) => Math.abs(v - want) < 0.5 / dpr + 1e-9;
+    for (const [cue, r] of Object.entries(SHORT_RHYTHM) as [DrawnCue, { fill: number; cut: number }][])
+      if (cuts.every((v) => near(v, r.cut)) && fills.every((v) => near(v, r.fill))) return cue;
+    return 'unknown pattern';
+  }
+  const inkRow = (r: number) => !rows[r]!.includes('.');
+  const inkCol = (c: number) => !column(c).includes('.');
+  let [top, bottom, left, right] = [0, 0, 0, 0];
+  while (top < h && inkRow(top)) top += 1;
+  while (bottom < h - top && inkRow(h - 1 - bottom)) bottom += 1;
+  while (left < w && inkCol(left)) left += 1;
+  while (right < w - left && inkCol(w - 1 - right)) right += 1;
+  if (!top || !bottom || !left || !right) return 'broken edge';
+  // The inside, less the rows a rounded corner reaches (an outline's inner arc lies there).
+  const first = Math.max(top, tl!, tr!);
+  const last = h - Math.max(bottom, br!, bl!);
+  const inside = rows.slice(first, last).map((r) => r.slice(left, w - right));
+  if (!inside.length) return 'unknown pattern';
+  // A stroked outline's inner arc reaches past its radius's rows, by up to the outline's width: in those rows only, ink joined to the
+  // inside's side and no wider than the radius is still the arc (the gallery's tall Unknown at ratio 2). It decides a hollow only.
+  const radius = Math.max(tl!, tr!, br!, bl!);
+  const arcRow = (y: number) => radius > 0 && (y < Math.max(tl!, tr!) + top || y >= h - Math.max(br!, bl!) - bottom);
+  const edge = (r: string) => r.replace(new RegExp(`^#{1,${Math.max(radius, 1)}}`), (m) => '.'.repeat(m.length)).replace(new RegExp(`#{1,${Math.max(radius, 1)}}$`), (m) => '.'.repeat(m.length));
+  if (inside.every((r, i) => !(arcRow(first + i) ? edge(r) : r).includes('#'))) return 'hollow';
+  let [differ, match] = [false, false];
+  for (let r = 1; r < inside.length; r += 1)
+    if (inside[r]!.includes('.') && inside[r - 1]!.includes('.')) {
+      if (inside[r] === inside[r - 1]) match = true;
+      else differ = true;
+    }
+  return differ ? 'hatch' : match ? 'dotted' : 'unknown pattern';
 }
 
+/**
+ * The CSS generic font families: a registered copy of `GENERIC_FONT_FAMILIES` in @decryp7/paddock-ui (`chart-fonts` in
+ * docs/known-copies.toml), checked against it by the unit test.
+ */
+export const GENERIC_FONT_FAMILIES = ['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong'] as const;
+
+/** The families of a font stack, quotes off. */
+const familiesOf = (stack: string) => (stack.match(/"[^"]*"|'[^']*'|[^,]+/g) ?? []).map((f) => f.trim().replace(/^["']|["']$/g, '').trim()).filter(Boolean);
+
+/** The contrast of two relative luminances (WCAG's formula). */
+const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 
 /**
  * Whether a bar `widthPx` wide at `dpr` keeps the stack gap: 3 device pixels of fill inside a 1 px border on both sides. A registered
@@ -201,16 +280,25 @@ const onGrid = (v: number, dpr: number) => Math.abs(v * dpr - Math.round(v * dpr
 export function layoutProblems(layout: ChartLayout): LayoutReport {
   const { dpr, name } = layout;
   const out: LayoutReport = { measured: layout.bars.length, expected: layout.expected, problems: [], exempt: [], gapJoins: 0, sideStacks: 0, marks: 0 };
-  // Status cues (decision 328): every segment of a status series shows one of its status's cues, at any size.
+  // Status cues (decisions 328 and 344): every segment of a status series shows one of its status's cues, at any size, read from its pixels.
+  const cues = new Map<LaidBar, DrawnCue>();
   for (const b of layout.bars) {
     if (!b.outcome) continue;
     const allowed = STATUS_CUES[b.outcome];
+    const cue = b.ink ? pixelCue(b.ink, dpr, b.corners) : undefined;
+    if (cue) cues.set(b, cue);
     if (!allowed) out.problems.push(`${name}: ${label(b)}: its status "${b.outcome}" has no cues declared (not measured)`);
-    else if (!b.cue || !allowed.includes(b.cue)) out.problems.push(`${name}: ${label(b)}: a ${b.outcome} segment is drawn ${b.cue ?? 'with no style read'}, not as ${allowed.join(' or ')} (decision 328: a status keeps its cue at any size)`);
-    // A tall look (hatch, dots, hollow) shows only inside its edge: with no device pixel left there it is drawn solid in its edge colour.
-    else if ((b.cue === 'hatch' || b.cue === 'dotted' || b.cue === 'hollow') && b.drawnBorder > 0 && Math.min(b.height, b.width) - 2 * b.drawnBorder < 1 / layout.dpr - EPS)
-      out.problems.push(`${name}: ${label(b)}: its ${b.cue} has no room inside its ${b.drawnBorder} px edge (${b.height.toFixed(2)} px tall), so it is drawn solid (decision 328: a status keeps its cue at any size)`);
+    else if (!cue) out.problems.push(`${name}: ${label(b)}: a ${b.outcome} segment has no pixels read (not measured)`);
+    else if (!allowed.includes(cue)) out.problems.push(`${name}: ${label(b)}: a ${b.outcome} segment is drawn ${cue}, not as ${allowed.join(' or ')} (decision 328: a status keeps its cue at any size)`);
   }
+  // Fonts (decision 345): every family a drawn stack reaches (up to its first generic one) is generic or bundled by the app.
+  const unbundled = new Set<string>();
+  for (const stack of layout.fonts ?? [])
+    for (const f of familiesOf(stack)) {
+      if ((GENERIC_FONT_FAMILIES as readonly string[]).includes(f.toLowerCase())) break;
+      if (!(layout.bundledFonts ?? []).includes(f.toLowerCase())) unbundled.add(f);
+    }
+  for (const f of unbundled) out.problems.push(`${name}: draws text in "${f}", neither a generic family nor bundled by the app (decision 345: a picture must not depend on the fonts a machine has)`);
   // Marks (decision 329): beneath the bars, and no halo.
   for (const m of layout.marks ?? []) {
     out.marks += 1;
@@ -240,7 +328,10 @@ export function layoutProblems(layout: ChartLayout): LayoutReport {
     if (top.valueY === undefined || !Number.isFinite(top.valueY)) out.problems.push(`${name}: ${label(top)}: its value has no position on the axis (not measured)`);
     else {
       const drawnTop = top.y + (ring(top) ? top.drawnBorder : 0);
-      const off = Math.abs(drawnTop - top.valueY) * dpr;
+      // A stack lifted by short statuses raised to their least height (decision 344): that much above its value, listed.
+      const raised = Math.max(0, ...segs.map((b) => b.raised ?? 0));
+      if (raised > 0) out.exempt.push({ what: `${name}: ${label(top)}: raised ${raised.toFixed(2)} px`, decision: 344 });
+      const off = Math.max(0, Math.abs(drawnTop - top.valueY) - (drawnTop < top.valueY ? raised : 0)) * dpr;
       if (off > 1 + EPS) out.problems.push(`${name}: ${label(top)}: its drawn top is ${(off / dpr).toFixed(1)} px from its value (at most 1 device pixel; drawn at ${drawnTop.toFixed(2)}, value at ${top.valueY.toFixed(2)})`);
     }
     if (segs.length < 2 || segs[0]!.stack === null) continue;
@@ -250,6 +341,16 @@ export function layoutProblems(layout: ChartLayout): LayoutReport {
       const what = `${name}: ${label(up)} on ${label(lo)}`;
       if (!gapFits(laid, dpr)) {
         out.exempt.push({ what, decision: 269 });
+        continue;
+      }
+      // Two statuses (decision 344): a surface row between them, read from the pixels, at any size; drawn alike, 3:1 apart in grey.
+      if (lo.outcome && up.outcome) {
+        out.gapJoins += 1;
+        if (up.inkBelow === undefined) out.problems.push(`${what}: no row read between them (not measured)`);
+        else if (up.inkBelow.split('').filter((c) => c === '.').length < 0.9 * up.inkBelow.length) out.problems.push(`${what}: no surface row between them (they touch with no gap drawn; decision 344)`);
+        const [cl, cu] = [cues.get(lo), cues.get(up)];
+        if (cl && cl === cu && lo.grey !== undefined && up.grey !== undefined && contrast(lo.grey, up.grey) < 3)
+          out.problems.push(`${what}: they look alike: both ${cl}, ${contrast(lo.grey, up.grey).toFixed(2)}:1 in grey (decision 344: a shape or 3:1)`);
         continue;
       }
       if (short(lo) || short(up)) {
@@ -280,7 +381,7 @@ export function layoutProblems(layout: ChartLayout): LayoutReport {
  * drawing surface: every vertical bar series' laid-out and drawn bars, per series and per grid, and how many bars the data holds.
  */
 export async function chartLayout(host: Locator): Promise<ChartLayout> {
-  const layout = await host.locator('.pd-surface').first().evaluate((surface) => {
+  const layout = await host.locator('.pd-surface').first().evaluate(async (surface) => {
     // The ECharts model is walked untyped here: it is ECharts' own API, read in the page.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const inst = (surface as any).pdEcharts;
@@ -288,6 +389,72 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
     const model = inst.getModel();
     const bars: LaidBar[] = [];
     let [expected, horizontal, barSeries] = [0, 0, 0];
+    const dpr = window.devicePixelRatio || 1;
+    // The drawn pixels of status segments (decision 344), read from the chart's canvas: ink, or the surface (the colour cuts are drawn
+    // in, or nothing drawn). The surface is a status series' own cut colour (`pdShort.surface`), else the chart's surface token.
+    // The canvas renderer's own canvas; the SVG renderer's drawing (Pitcrew) rasterised by the browser at the device pixel ratio, in the
+    // same coordinates.
+    let canvas = surface.querySelector('canvas');
+    if (!canvas) {
+      const svg = surface.querySelector('svg');
+      if (svg) {
+        const box = svg.getBoundingClientRect();
+        const img = new Image();
+        img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`;
+        await img.decode().catch(() => undefined);
+        canvas = document.createElement('canvas');
+        canvas.width = Math.round(box.width * dpr);
+        canvas.height = Math.round(box.height * dpr);
+        const c2 = canvas.getContext('2d');
+        c2?.scale(dpr, dpr);
+        if (img.complete && img.naturalWidth > 0) c2?.drawImage(img, 0, 0, box.width, box.height);
+        else canvas = null;
+      }
+    }
+    const ctx = canvas?.getContext('2d', { willReadFrequently: true }) ?? null;
+    const rgbOf = (css: string): [number, number, number] | null => {
+      const probe = document.createElement('canvas').getContext('2d');
+      if (!probe || !css) return null;
+      probe.fillStyle = css;
+      probe.fillRect(0, 0, 1, 1);
+      const d = probe.getImageData(0, 0, 1, 1).data;
+      return [d[0]!, d[1]!, d[2]!];
+    };
+    let surfaceRgb: [number, number, number] | null = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    model.eachSeries((s: any) => {
+      surfaceRgb ??= rgbOf(String(s.get(['itemStyle', 'pdShort'])?.surface ?? ''));
+    });
+    surfaceRgb ??= rgbOf(getComputedStyle(surface).getPropertyValue('--pd-surface-1').trim());
+    const lum = (c: number) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+    /** One device row, `#` ink or `.` surface, and the ink's colour sums, of the canvas from (`x0`, `y`) `w` px long. */
+    const rowAt = (x0: number, y: number, w: number, sum?: number[]): string | undefined => {
+      if (!ctx || !canvas || y < 0 || y >= canvas.height || w <= 0) return undefined;
+      const d = ctx.getImageData(x0, y, w, 1).data;
+      let row = '';
+      for (let p = 0; p < w; p += 1) {
+        const [r, g, b, a] = [d[4 * p]!, d[4 * p + 1]!, d[4 * p + 2]!, d[4 * p + 3]!];
+        const bare = a < 128 || (!!surfaceRgb && Math.max(Math.abs(r - surfaceRgb[0]), Math.abs(g - surfaceRgb[1]), Math.abs(b - surfaceRgb[2])) <= 24);
+        row += bare ? '.' : '#';
+        if (!bare && sum) {
+          sum[0]! += r;
+          sum[1]! += g;
+          sum[2]! += b;
+          sum[3]! += 1;
+        }
+      }
+      return row;
+    };
+    /** A segment's pixels: its rows (a tall one sampled to its first, middle and last 16), the row under it and its ink's luminance. */
+    const pixelsOf = (x: number, y: number, w: number, h: number) => {
+      const [X, Y, W, H] = [Math.round(x * dpr), Math.round(y * dpr), Math.round(w * dpr), Math.round(h * dpr)];
+      const pick = H > 48 ? [...Array.from({ length: 16 }, (_, k) => k), ...Array.from({ length: 16 }, (_, k) => Math.floor(H / 2) - 8 + k), ...Array.from({ length: 16 }, (_, k) => H - 16 + k)] : Array.from({ length: H }, (_, k) => k);
+      const sum = [0, 0, 0, 0];
+      const ink = pick.map((k) => rowAt(X, Y + k, W, sum));
+      if (ink.some((r) => r === undefined)) return {};
+      const grey = sum[3]! ? 0.2126 * lum(sum[0]! / sum[3]!) + 0.7152 * lum(sum[1]! / sum[3]!) + 0.0722 * lum(sum[2]! / sum[3]!) : undefined;
+      return { ink: ink as string[], inkBelow: rowAt(X, Y + H, W), grey };
+    };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     model.eachSeries((s: any, i: number) => {
       if (s.subType !== 'bar') return;
@@ -305,7 +472,6 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
       const area = s.coordinateSystem?.getArea?.() as { x: number; y: number; width: number; height: number } | undefined;
       const gapBorder = s.get('pdStackGap') && s.get(['itemStyle', 'borderColor']) ? Number(s.get(['itemStyle', 'borderWidth'])) || 0 : 0;
       const outcome = s.get(['itemStyle', 'pdOutcome']) as string | undefined;
-      const shortShape = s.get(['itemStyle', 'pdShort']) as { surface?: string } | undefined;
       for (let k = 0; k < data.count(); k += 1) {
         const v = Number(data.get(valueDim, k));
         if (Number.isFinite(v) && v > 0) expected += 1;
@@ -321,10 +487,6 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         const sh = el?.shape;
         // Not drawn (no shape, or an element zrender skips): counted against `expected`.
         if (!sh || el.ignore || el.invisible || ![sh.x, sh.width, sh.y, sh.height].every(Number.isFinite)) continue;
-        // The drawn style and decal of this item (decision 328): what its status cue is read from.
-        const vis = data.getItemVisual(k, 'style') ?? {};
-        // The item's decal as its option sets it (the item's own over the series'), ECharts' own merge of the two.
-        const decal = data.getItemVisual(k, 'decal') ?? data.getItemModel(k)?.get(['itemStyle', 'decal']) ?? null;
         const inset = Math.min(drawnBorder, Math.abs(l.width), Math.abs(l.height)) / 2;
         const x0 = Math.min(sh.x, sh.x + sh.width) - inset;
         const w0 = Math.abs(sh.width) + 2 * inset;
@@ -335,10 +497,12 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
           // counted against `expected`.
           const xv = Number(data.get(data.mapDimension('x'), k));
           const ext = base?.scale?.getExtent?.() as [number, number] | undefined;
-          const outside = !ext || !Number.isFinite(xv) || xv < ext[0] || xv > ext[1];
+          // An axis range that cannot be read leaves it counted (not measured, round 10 P3-9: it was taken as outside).
+          const outside = !!ext && Number.isFinite(xv) && (xv < ext[0] || xv > ext[1]);
           if (outside && Number.isFinite(v) && v > 0) expected -= 1;
           continue;
         }
+        const [by, bh] = [Math.min(sh.y, sh.y + sh.height) - inset, Math.abs(sh.height) + 2 * inset];
         bars.push({
           series: i,
           seriesName: String(s.name ?? ''),
@@ -346,9 +510,9 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
           stack,
           index: k,
           x,
-          y: Math.min(sh.y, sh.y + sh.height) - inset,
+          y: by,
           width: right - x,
-          height: Math.abs(sh.height) + 2 * inset,
+          height: bh,
           border: gapBorder,
           drawnBorder,
           valueHeight: Math.abs(l.height),
@@ -356,9 +520,10 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
           layoutWidth: Math.abs(l.width),
           clipped: x !== x0 || right !== x0 + w0,
           outcome: outcome ?? undefined,
-          style: outcome
-            ? { fill: String(vis.fill ?? ''), stroke: String(vis.stroke ?? ''), lineWidth: Number(vis.lineWidth) || 0, surface: shortShape?.surface, decal: decal ? { color: decal.color, dashArrayX: decal.dashArrayX, dashArrayY: decal.dashArrayY, rotation: decal.rotation, symbol: decal.symbol } : null }
-            : undefined,
+          raised: Number(el.pdRaised) || undefined,
+          corners: ((r: unknown) => (Array.isArray(r) ? [0, 1, 2, 3].map((n) => (Number(r[n]) || 0) * dpr) : [0, 0, 0, 0].map(() => (Number(r) || 0) * dpr)))(sh.r) as [number, number, number, number],
+          // Inside a surface ring (a gapped segment's border is the gap, not its look).
+          ...(outcome ? (gapBorder > 0 && drawnBorder > 0 ? pixelsOf(x + drawnBorder, by + drawnBorder, right - x - 2 * drawnBorder, bh - 2 * drawnBorder) : pixelsOf(x, by, right - x, bh)) : {}),
         });
       }
     });
@@ -379,10 +544,19 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         // ECharts' default z of a mark line and a mark area (MarkLineModel, MarkAreaModel): above the series.
         marks.push({ kind, series: String(sr.name ?? ''), z: typeof m.z === 'number' ? m.z : 5, barZ, halo });
       }
-    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal, marks };
+    // Fonts (decision 345): the stacks the chart's text elements were drawn with, and the families the document's @font-face rules bundle.
+    const fonts = new Set<string>();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    for (const el of inst.getZr().storage.getDisplayList(true) as any[]) {
+      const st = el?.style;
+      if (!st || (typeof st.text !== 'string' && el.type !== 'tspan')) continue;
+      const fam = typeof st.fontFamily === 'string' && st.fontFamily ? st.fontFamily : (/(?:^|\s)[\d.]+px(?:\/\S+)?\s+(.+)$/.exec(String(st.font ?? ''))?.[1] ?? '');
+      if (fam) fonts.add(fam.trim());
+    }
+    const bundledFonts = new Set<string>();
+    document.fonts.forEach((f) => bundledFonts.add(f.family.replace(/^["']|["']$/g, '').toLowerCase()));
+    return { name: surface.getAttribute('aria-label') ?? '', dpr, bars, expected, barSeries, horizontal, marks, fonts: [...fonts], bundledFonts: [...bundledFonts] };
   });
-  // The drawn style read in the page is classified here, by the one definition ({@link drawnCue}).
-  for (const b of layout.bars) if (b.style) b.cue = drawnCue(b.style);
   return layout;
 }
 
@@ -612,7 +786,9 @@ export async function applyControl(page: Page, selector: string, control: Layout
           const short = s.itemStyle?.pdShort;
           if (!s.itemStyle?.pdOutcome || s.itemStyle.pdOutcome === 'succeeded' || !short?.fill) return {};
           n += 1;
-          const plain = { color: short.fill, borderWidth: 0, decal: { symbol: 'rect', color: short.fill } };
+          // The plain fill, and no row for crispStacks to draw (its pass is stopped too).
+          inst.off('finished');
+          const plain = { color: short.fill, borderWidth: 0, decal: { symbol: 'rect', color: short.fill }, pdShortDraw: null };
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const data = (s.data as any[]).map((d) => (d !== null && typeof d === 'object' && !Array.isArray(d) ? { ...d, itemStyle: { ...d.itemStyle, ...plain } } : d));
           return { itemStyle: plain, data };
@@ -694,6 +870,9 @@ export function goldensSkipReason(
 }
 
 /** The OSes a reviewed golden set is kept for (user decision 327). */
+/** The annotation a golden test leaves with the number of pictures it compared: what {@link judgeGoldenRun} adds up (decision 346). */
+export const GOLDENS_COMPARED = 'goldens compared';
+
 export type GoldenPlatform = 'darwin' | 'linux';
 export const GOLDEN_PLATFORMS: readonly GoldenPlatform[] = ['darwin', 'linux'];
 
@@ -823,6 +1002,8 @@ export function defineChartChecks(s: ChartSuite): void {
               // While goldens are being written (`--update-snapshots`), a renamed chart's old file is still on disk: compared otherwise.
               if (['none', 'missing'].includes(test.info().config.updateSnapshots)) expect(shown, `goldens kept in ${dirname(probe)}`).toEqual(kept);
               expect(shown.length, 'goldens compared').toBeGreaterThanOrEqual(Math.max(1, view.charts.length));
+              // Counted by the golden run (golden-run.ts, user decision 346): a run that compared none is not measured, never green.
+              test.info().annotations.push({ type: GOLDENS_COMPARED, description: String(shown.length) });
             });
           }
       for (const view of s.views.filter((v) => !v.goldensOnly))

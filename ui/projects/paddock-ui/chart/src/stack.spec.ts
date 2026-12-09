@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { crispStacks, shortCueStyle, SHORT_RHYTHM, type PdShortShape, BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX, PATTERN_EDGE_PX, PD_BAR_RADIUS, plotArea, stackLayoutPatch, stackMinSegmentPx, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackTops, withStackGap, type StackLayoutChart } from './stack';
+import { crispStacks, cutRowRuns, shortCueStyle, SHORT_RHYTHM, type PdShortDraw, type PdShortShape, BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX, PATTERN_EDGE_PX, PD_BAR_RADIUS, plotArea, stackLayoutPatch, stackMinSegmentPx, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackTops, withStackGap, type StackLayoutChart } from './stack';
 
 describe('stack corners', () => {
   it('finds the top segment of each stack, skipping empty series', () => {
@@ -282,19 +282,107 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect((grown.series[0] as { data: unknown[] }).data.slice(1)).toEqual([{ value: 4, itemStyle: {} }, { value: 8.9, itemStyle: {} }]);
   });
 
-  it('shortCueStyle draws a row cut by the surface at any height, or a 1 px hollow where one fits, always with square corners', () => {
+  it('shortCueStyle says what crispStacks draws: a cut row (its rhythm, no decal) at least 1 px tall, or a 1 px hollow where one fits (decision 344)', () => {
     const shape = (cue: PdShortShape['cue']): PdShortShape => ({ cue, fill: '#5a6270', surface: '#fff', fits: 10 });
-    // The cut rows: fill then cut (ECharts draws the decal's dash in the surface colour), every row, no edge.
-    expect(shortCueStyle(shape('dashes'), 1, 1)).toEqual({ color: '#5a6270', borderWidth: 0, borderRadius: 0, decal: { symbol: 'rect', symbolSize: 1, dashArrayX: [2, 3], dashArrayY: [1, 0], rotation: 0, color: '#fff' } });
-    expect((shortCueStyle(shape('dots'), 6, 2)['decal'] as { dashArrayX: number[] }).dashArrayX).toEqual([SHORT_RHYTHM.dots.cut, SHORT_RHYTHM.dots.fill]);
+    // A cut row: the fill colour, square, the series' pattern off; crispStacks fills it with the row anchored to the bar.
+    expect(shortCueStyle(shape('dashes'), 1, 1)).toEqual({ color: '#5a6270', borderWidth: 0, borderRadius: 0, decal: { symbol: 'rect', color: '#5a6270' }, pdShortDraw: { need: 1, row: { fill: 3, cut: 2, ink: '#5a6270', surface: '#fff' } } });
+    expect((shortCueStyle(shape('dots'), 6, 2)['pdShortDraw'] as PdShortDraw).row).toEqual({ fill: SHORT_RHYTHM.dots.fill, cut: SHORT_RHYTHM.dots.cut, ink: '#5a6270', surface: '#fff' });
     // A hollow needs its two 1 px outline rows and a device pixel of surface between them: 3 px at a ratio of 1, 2.5 at 2.
-    expect(shortCueStyle(shape('hollow'), 3, 1)).toEqual({ color: '#fff', borderColor: '#5a6270', borderWidth: 1, borderRadius: 0, decal: { symbol: 'rect', color: '#fff' } });
+    expect(shortCueStyle(shape('hollow'), 3, 1)).toEqual({ color: '#fff', borderColor: '#5a6270', borderWidth: 1, borderRadius: 0, decal: { symbol: 'rect', color: '#fff' }, pdShortDraw: { need: 3 } });
     expect(shortCueStyle(shape('hollow'), 2.5, 2)['borderWidth']).toBe(1);
-    expect((shortCueStyle(shape('hollow'), 2.9, 1)['decal'] as { dashArrayX: number[] }).dashArrayX).toEqual([SHORT_RHYTHM.ticks.cut, SHORT_RHYTHM.ticks.fill]);
-    expect((shortCueStyle(shape('hollow'), 2.4, 2)['decal'] as { dashArrayX: number[] }).dashArrayX).toEqual([1, 1]);
+    expect((shortCueStyle(shape('hollow'), 2.9, 1)['pdShortDraw'] as PdShortDraw).row).toEqual({ fill: 1, cut: 1, ink: '#5a6270', surface: '#fff' });
+    expect((shortCueStyle(shape('hollow'), 2.4, 2)['pdShortDraw'] as PdShortDraw).need).toBe(1);
     // Every rhythm differs from every other (decision 328: a shape, not a shade).
     const rhythms = Object.values(SHORT_RHYTHM).map((r) => `${r.fill}/${r.cut}`);
     expect(new Set(rhythms).size).toBe(rhythms.length);
+  });
+
+  it('cutRowRuns centres a cut row on its bar: it starts and ends with fill, every cut whole (decision 344, round 10 P2-4)', () => {
+    // 16 px of dashes (fill 3, cut 2): two cuts, the 3 px left over split between the two ends.
+    expect(cutRowRuns(16, 3, 2)).toEqual([4, 2, 3, 2, 5]);
+    // At a ratio of 2 the same bar is 32 device px: lengths in device px.
+    expect(cutRowRuns(32, 6, 4)).toEqual([9, 4, 6, 4, 9]);
+    // Narrower than a whole period on both sides: one cut, centred, with at least a device pixel of fill at each end.
+    expect(cutRowRuns(7, 3, 2)).toEqual([2, 2, 3]);
+    // No room for a cut between two fills: the row is solid, which the chart check reports.
+    expect(cutRowRuns(3, 3, 2)).toEqual([3]);
+    for (const w of [5, 8, 13, 40, 77]) for (const [f, c] of [[3, 2], [2, 4], [1, 1]] as const) {
+      const runs = cutRowRuns(w, f, c);
+      expect(runs.reduce((a: number, b: number) => a + b, 0), `${w} ${f}/${c}`).toBe(w);
+      expect(runs.length % 2, `${w} ${f}/${c}: ends with fill`).toBe(1);
+      expect(runs.filter((_, i) => i % 2 === 1).every((r) => r === c), `${w} ${f}/${c}: whole cuts`).toBe(true);
+    }
+  });
+
+  it('crispStacks keeps a surface row under every short status, raises one too small to its least height and anchors its row to the bar (decision 344)', () => {
+    type Shape = { x: number; y: number; width: number; height: number };
+    const made: { runs: readonly number[]; ink: string; surface: string; offset: number }[] = [];
+    // Cached by its runs, colours and turn, as the canvas one is.
+    const rowImage = (runs: readonly number[], ink: string, surface: string, offset: number) => {
+      const have = made.find((m) => m.ink === ink && m.offset === offset && m.runs.join() === runs.join());
+      if (have) return have;
+      const img = { runs, ink, surface, offset };
+      made.push(img);
+      return img;
+    };
+    // Succeeded 20 px, then a short Failed and a short Cancelled of 1.5 px each (3 device px at a ratio of 2): round 10 P2-3 drew the
+    // Cancelled row straight on the Failed one (1.09:1 in grey).
+    const layouts = [
+      { x: 10, y: 100, width: 16, height: -20 },
+      { x: 10, y: 80, width: 16, height: -1.5 },
+      { x: 10, y: 78.5, width: 16, height: -1.5 },
+    ];
+    const draws: (PdShortDraw | undefined)[] = [undefined, { need: 1, row: { fill: 3, cut: 2, ink: '#c00', surface: '#fff' } }, { need: 1, row: { fill: 2, cut: 4, ink: '#555', surface: '#fff' } }];
+    const els = layouts.map((l) => {
+      const e = {
+        shape: { x: l.x, y: l.y + l.height, width: l.width, height: -l.height } as Shape,
+        style: { lineWidth: 0, stroke: 'none', fill: '#000' as unknown, decal: {} as unknown },
+        pdRaised: undefined as number | undefined,
+        setShape: (n: Partial<Shape>) => void (e.shape = { ...e.shape, ...n }),
+        setStyle: (k: string, v: unknown) => void ((e.style as Record<string, unknown>)[k] = v),
+      };
+      return e;
+    });
+    const chart: StackLayoutChart = {
+      getModel: () => ({
+        eachSeries: (cb) =>
+          layouts.forEach((l, i) =>
+            cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : p === 'pdStackGap' ? false : undefined), getData: () => ({ count: () => 1, getItemLayout: () => l, getItemGraphicEl: () => els[i], getItemModel: () => ({ get: () => draws[i] }) }) }, i),
+          ),
+      }),
+    };
+    crispStacks(chart, 2, rowImage);
+    const span = els.map((e) => [e.shape.y, e.shape.y + e.shape.height]);
+    // Bottom first: Succeeded 80-100; Failed gives 1 px to the gap and is raised to 1 px (78-79); Cancelled likewise (76-77).
+    expect(span).toEqual([
+      [80, 100],
+      [78, 79],
+      [76, 77],
+    ]);
+    // A surface row between each pair, every short status at least its least height.
+    for (let k = 1; k < span.length; k += 1) expect(span[k - 1]![0]! - span[k]![1]!, `gap under ${k}`).toBeGreaterThanOrEqual(1);
+    // How far the stack grew under each segment: the chart check allows the top that much above its value.
+    expect(els.map((e) => e.pdRaised ?? 0)).toEqual([0, 0.5, 1]);
+    // Each short row is one image of the bar's own width (device px), turned by the bar's left (20 device px) modulo that width so a
+    // pattern from the drawing's origin starts it at the bar, the series' decal off.
+    expect(made.map((m) => [m.runs, m.ink, m.offset])).toEqual([
+      [cutRowRuns(32, 6, 4), '#c00', 20],
+      [cutRowRuns(32, 4, 8), '#555', 20],
+    ]);
+    for (const e of els.slice(1)) {
+      expect(e.style.fill).toMatchObject({ repeat: 'repeat', scaleX: 0.5, scaleY: 0.5 });
+      expect(e.style.decal).toBeNull();
+    }
+    expect(crispStacks(chart, 2, rowImage), 'settled').toBe(0);
+  });
+
+  it('stackLayoutPatch judges a status segment by the height it is drawn at: less the 1 px gap it gives a segment under it (round 10 P2-5)', () => {
+    const dashes: PdShortShape = { cue: 'dashes', fill: '#c00', surface: '#fff', fits: 9 };
+    // Alone (the bottom of its stack), 9 px fits a 2 px edge on both sides and one 5 px period: its tall look.
+    expect(stackLayoutPatch(laid([{ gap: false, border: 2, short: dashes, xs: [100, 120], w: 16, hs: [9, 9], barWidth: 16 }]), 1)).toBeNull();
+    // On a segment without a surface ring it gives 1 px to the gap and is drawn 8 px: short.
+    const p = stackLayoutPatch(laid([{ gap: false, border: 0, xs: [100, 120], w: 16, hs: [20, 20], barWidth: 16 }, { gap: false, border: 2, short: dashes, xs: [100, 120], w: 16, hs: [9, 9], barWidth: 16 }]), 1)!;
+    expect((p.series[1] as { data: { itemStyle: unknown }[] }).data[0]!.itemStyle).toEqual(shortCueStyle(dashes, 8, 1));
   });
 
   it('the short shapes draw in real ECharts and settle: Failed dashes, Cancelled dots, Unknown hollow (decision 328)', async () => {
@@ -312,8 +400,8 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     const patch = stackLayoutPatch(chart as unknown as StackLayoutChart, 1)!;
     chart.setOption(patch);
     const short = (i: number) => (patch.series[i] as { data: { itemStyle?: Record<string, unknown> }[] }).data[0]!.itemStyle!;
-    expect((short(1)['decal'] as { dashArrayX: number[] }).dashArrayX).toEqual([2, 3]);
-    expect((short(2)['decal'] as { dashArrayX: number[] }).dashArrayX).toEqual([4, 2]);
+    expect((short(1)['pdShortDraw'] as PdShortDraw).row).toMatchObject({ fill: 3, cut: 2 });
+    expect((short(2)['pdShortDraw'] as PdShortDraw).row).toMatchObject({ fill: 2, cut: 4 });
     expect([short(3)['color'], short(3)['borderColor'], short(3)['borderWidth']]).toEqual(['#ffffff', '#868f9d', 1]);
     // The tall ones keep their look (no item override), and the legend keys are the series' own (the tall look): no legend patch.
     expect((patch.series[2] as { data: unknown[] }).data[1]).toBe(30);

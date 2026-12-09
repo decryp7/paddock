@@ -98,6 +98,8 @@ export interface StackLayoutChart {
             getItemLayout(k: number): { x?: number; y?: number; width?: number; height?: number } | null;
             /** The rectangle ECharts drew for item `k` (zrender's Rect): read and moved by {@link crispStacks} only. */
             getItemGraphicEl?(k: number): CrispElement | null | undefined;
+            /** Item `k`'s own option: {@link crispStacks} reads its `pdShortDraw` (decision 344). */
+            getItemModel?(k: number): { get(path: string | string[]): unknown } | null | undefined;
           };
         },
         i: number,
@@ -109,8 +111,73 @@ export interface StackLayoutChart {
 /** A drawn bar as zrender holds it: its shape (the layout less half its border on each side), its border and the call that moves it. */
 export interface CrispElement {
   shape?: { x: number; y: number; width: number; height: number };
-  style?: { lineWidth?: number; stroke?: unknown };
+  style?: { lineWidth?: number; stroke?: unknown; fill?: unknown; decal?: unknown };
   setShape?(shape: { y: number; height: number; x?: number; width?: number }): void;
+  /** Sets one style key and redraws (zrender's `setStyle`): a short status's row ({@link crispStacks}). */
+  setStyle?(key: string, value: unknown): void;
+  /**
+   * How far, in CSS pixels, the stack has grown under and in this segment: the short statuses raised to their least height
+   * ({@link PdShortDraw}, decision 344). The chart check allows the stack's top that much above its value, listed with the decision.
+   */
+  pdRaised?: number;
+}
+
+/**
+ * Makes the image of one cut row: `runs` device pixels long, alternately `ink` and `surface`, starting and ending with ink, one pixel
+ * tall, turned `offset` pixels to the right (what falls off its end comes back at its start). {@link crispStacks} fills a short status
+ * with it as a pattern from the drawing's origin: turned by the bar's left modulo its own width, it starts exactly at the bar (decision
+ * 344). A turn, not a translated pattern: zrender's SVG renderer writes the translation as `translate(10px,0px)`, which an SVG transform
+ * attribute does not take, so the SVG drawing (Pitcrew) lost it. The default draws on a canvas; a spec passes its own.
+ */
+export type RowImage = (runs: readonly number[], ink: string, surface: string, offset: number) => unknown;
+
+const rowImages = new Map<string, unknown>();
+
+/** The default {@link RowImage}: a 1 px tall canvas, cached by its runs and colours; null where there is no 2D canvas (a test DOM). */
+export function canvasRowImage(runs: readonly number[], ink: string, surface: string, offset: number): unknown {
+  const key = `${runs.join(',')}|${ink}|${surface}|${offset}`;
+  if (rowImages.has(key)) return rowImages.get(key);
+  const width = runs.reduce((a, b) => a + b, 0);
+  const canvas = typeof document === 'undefined' ? null : document.createElement('canvas');
+  // canvas-font: a one-pixel row of runs, no text
+  const ctx = canvas?.getContext('2d') ?? null;
+  if (!canvas || !ctx || width <= 0) return null;
+  canvas.width = width;
+  canvas.height = 1;
+  let x = offset;
+  runs.forEach((r, i) => {
+    ctx.fillStyle = i % 2 === 0 ? ink : surface;
+    // Drawn twice, one width apart, so the part turned past the end shows at the start.
+    ctx.fillRect(x, 0, r, 1);
+    ctx.fillRect(x - width, 0, r, 1);
+    x += r;
+  });
+  // Bounded: one image per bar width, colour scheme and rhythm a chart draws.
+  if (rowImages.size > 256) rowImages.clear();
+  rowImages.set(key, canvas);
+  return canvas;
+}
+
+/**
+ * The runs of a cut row `width` device pixels long with fill `fill` and cut `cut` (device pixels), centred on its bar so it starts and
+ * ends with fill (decision 344; round 10, P2-4: a pattern anchored to the canvas began with a cut on one bar and ended in a 1 px sliver on
+ * the next): as many whole cuts as fit between whole fills, the rest split between the two ends. Narrower than a cut between two fills,
+ * one cut is centred with at least a pixel of fill at each end; narrower still, the row is solid (the chart check reports it). Pure.
+ */
+export function cutRowRuns(width: number, fill: number, cut: number): number[] {
+  const w = Math.max(0, Math.round(width));
+  const n = Math.floor((w - fill) / (fill + cut));
+  if (n >= 1) {
+    const slack = w - ((n + 1) * fill + n * cut);
+    const runs = [fill + Math.floor(slack / 2)];
+    for (let k = 0; k < n; k += 1) runs.push(cut, k === n - 1 ? fill + slack - Math.floor(slack / 2) : fill);
+    return runs;
+  }
+  if (w >= cut + 2) {
+    const left = Math.floor((w - cut) / 2);
+    return [left, cut, w - cut - left];
+  }
+  return [w];
 }
 
 /**
@@ -124,10 +191,10 @@ export interface CrispElement {
  * `min(borderWidth, |width|, |height|) / 2` on each side, and `setShape` on it draws until the next render. pd-chart calls it after each
  * `finished` (no setOption, so no timer); it returns how many segments it moved, 0 once all are in place.
  */
-export function crispStacks(chart: StackLayoutChart, dpr: number): number {
+export function crispStacks(chart: StackLayoutChart, dpr: number, rowImage: RowImage = canvasRowImage): number {
   let moved = 0;
   const snap = (v: number) => Math.round(v * dpr) / dpr;
-  type Seg = { el: CrispElement; top: number; bottom: number; left: number; width: number; inset: number; gapped: boolean };
+  type Seg = { el: CrispElement; top: number; bottom: number; left: number; width: number; inset: number; gapped: boolean; draw?: PdShortDraw };
   const stacks = new Map<string, Seg[]>();
   chart.getModel()?.eachSeries((s) => {
     if (s.subType !== 'bar' || !s.get('stack')) return;
@@ -143,7 +210,8 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
       const inset = Math.min(stroke, Math.abs(l.width ?? 0), Math.abs(l.height)) / 2;
       const key = `${String(s.get('stack'))}|${Math.round((l.x ?? 0) * 2)}`;
       const [left, width] = (l.width ?? 0) < 0 ? [(l.x ?? 0) + (l.width ?? 0), -(l.width ?? 0)] : [l.x ?? 0, l.width ?? 0];
-      stacks.set(key, [...(stacks.get(key) ?? []), { el, top, bottom, left, width, inset, gapped: gapped && stroke > 0 }]);
+      const draw = (data.getItemModel?.(k)?.get(['itemStyle', 'pdShortDraw']) ?? undefined) as PdShortDraw | undefined;
+      stacks.set(key, [...(stacks.get(key) ?? []), { el, top, bottom, left, width, inset, gapped: gapped && stroke > 0, draw }]);
     }
   });
   for (const segs of stacks.values()) {
@@ -152,13 +220,25 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
     // another series, draws nothing and must not take the lift: Debrief's Error under such a sliver kept its border inside its top).
     let topIndex = segs.length - 1;
     while (topIndex > 0 && snap(segs[topIndex]!.bottom) - snap(segs[topIndex]!.top) < 1 / dpr - 1e-9) topIndex -= 1;
+    // How far the stack has grown under the segment at hand: a short status too small for any cue is raised to its least height
+    // (decision 344), and every segment above it moves up as much.
+    let raised = 0;
     segs.forEach((g, i) => {
       // A boundary shared by two segments rounds the same for both, so they stay flush; where two segments with no surface ring meet
-      // (each edged, or short), the upper one starts 1 px higher where it has room, so they never touch (the gap a surface border gives).
+      // (each edged, or short), the upper one starts 1 px higher, so they never touch (the gap a surface border gives). A plain segment
+      // gives it only where it keeps a pixel (one of 1 px would vanish: read from the tooltip, decision 276); a short status always
+      // does, and is raised to its least height instead (decision 344; round 10 P2-3: a short Cancelled drawn straight on a short
+      // Failed, 1.09:1 in grey).
       const below = segs[i - 1];
-      const [t, b0] = [snap(g.top), snap(g.bottom)];
-      // Not from a segment of 1 px: it would vanish (it touches, and is read from the tooltip as a short segment, decision 276).
-      const b = below && !below.gapped && !g.gapped && b0 - t >= 2 * STACK_GAP_PX ? b0 - STACK_GAP_PX : b0;
+      const [t0, b0] = [snap(g.top) - raised, snap(g.bottom) - raised];
+      const gives = !!below && !below.gapped && !g.gapped && (g.draw !== undefined || b0 - t0 >= 2 * STACK_GAP_PX);
+      const b = gives ? b0 - STACK_GAP_PX : b0;
+      let t = t0;
+      if (g.draw && b - t < g.draw.need - 1e-9) {
+        const up = snap(g.draw.need - (b - t));
+        t -= up;
+        raised += up;
+      }
       const inset = Math.min(g.inset, (b - t) / 2);
       // The top of a gapped stack: its surface-coloured border goes above the value, so the fill starts at the value (it started a
       // border's width below it: 2 device pixels at a ratio of 2, the drawn check's gallery Tue).
@@ -170,6 +250,21 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
       const [left, right] = [snap(g.left), snap(g.left + g.width)];
       const out = g.gapped ? inset : -inset;
       const next = { y: t - lift + inset, height: Math.max(0, b - t + lift - 2 * inset), x: left - out, width: Math.max(0, right - left + 2 * out) };
+      if (raised > 0 || g.el.pdRaised !== undefined) g.el.pdRaised = raised;
+      if (g.draw?.row && g.el.setStyle) {
+        // The cut row, one image the bar's own width, turned to start at its left (decision 344): a pattern from the drawing's origin
+        // started and ended each bar at a different phase (round 10 P2-4). The series' decal is switched off on the element.
+        const r = g.draw.row;
+        const width = Math.round((right - left) * dpr);
+        const offset = width > 0 ? ((Math.round(left * dpr) % width) + width) % width : 0;
+        const image = rowImage(cutRowRuns(width, r.fill * dpr, r.cut * dpr), r.ink, r.surface, offset);
+        const fill = g.el.style?.fill as { image?: unknown } | undefined;
+        if (image && (fill?.image !== image || g.el.style?.decal !== null)) {
+          g.el.setStyle('fill', { image, repeat: 'repeat', scaleX: 1 / dpr, scaleY: 1 / dpr });
+          g.el.setStyle('decal', null);
+          moved += 1;
+        }
+      }
       const sh = g.el.shape!;
       const [nowTop, nowH] = sh.height < 0 ? [sh.y + sh.height, -sh.height] : [sh.y, sh.height];
       const [nowX, nowW] = sh.width < 0 ? [sh.x + sh.width, -sh.width] : [sh.x, sh.width];
@@ -239,6 +334,9 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
   // An instance with no option yet (a theme set first) has no model: nothing to lay out.
   const model = chart.getModel();
   if (!model) return null;
+  // Per stack and data index, whether the segment on top so far has a surface ring: ECharts stacks in series order, so this is what
+  // the series at hand sits on. A segment on one without a ring gives it the 1 px gap (crispStacks) and is drawn that much shorter.
+  const under = new Map<string, boolean>();
   model.eachSeries((s, i) => {
     patch[i] = {};
     if (s.subType !== 'bar' || !s.get('stack')) return;
@@ -251,6 +349,11 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
       heights[k] = Math.abs(l?.height ?? Number.NaN);
       if (l && Number.isFinite(l.x) && Number.isFinite(l.width)) centres.push((l.x ?? 0) + (l.width ?? 0) / 2);
     }
+    const [stackKey, ringed] = [String(s.get('stack')), !!s.get('pdStackGap')];
+    const gives = heights.map((_, k) => under.get(`${stackKey}|${k}`) === false && !ringed);
+    heights.forEach((h, k) => {
+      if (h > 0) under.set(`${stackKey}|${k}`, ringed);
+    });
     if (centres.length === 0) return;
     centres.sort((a, b) => a - b);
     let slot = s.coordinateSystem?.getArea?.()?.width ?? Number.POSITIVE_INFINITY;
@@ -273,7 +376,9 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
       const obj = typeof item === 'object' && !Array.isArray(item) ? (item as Exclude<BarItem, readonly unknown[] | number | string | null | undefined>) : null;
       const own = obj ? (obj.pdItemStyle ?? obj.itemStyle) : undefined;
       const h = heights[k]!;
-      const short = shape?.cue ? !(h >= shape.fits && width >= shape.fits) : border > 0 && h < stackMinSegmentPx(border, dpr);
+      // A status is judged by the height it is drawn at, less the gap it gives (round 10 P2-5: the gap was added to every look's size).
+      const drawn = h - (gives[k] ? STACK_GAP_PX : 0);
+      const short = shape?.cue ? !(drawn >= shape.fits && width >= shape.fits) : border > 0 && h < stackMinSegmentPx(border, dpr);
       if (!short) {
         if (!obj?.pdItemStyle) return item;
         itemsChanged = true;
@@ -281,7 +386,7 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
         return { ...rest, itemStyle: pdItemStyle };
       }
       let want: Record<string, unknown>;
-      if (shape?.cue) want = { ...own, ...shortCueStyle(shape, Number.isFinite(h) ? h : 0, dpr) };
+      if (shape?.cue) want = { ...own, ...shortCueStyle(shape, Number.isFinite(drawn) ? drawn : 0, dpr) };
       else {
         // The gap is dropped. A segment with its own edge is drawn solid in that edge's colour, its pattern off: too short for the
         // pattern inside its edge, the stripes broke its top (1.1 to 2.0:1). Square corners: a radius on a segment of a few pixels drew
@@ -370,9 +475,25 @@ export interface PdShortShape {
   fits: number;
 }
 
-/** A row cut by the surface: `fill` px of colour then `cut` px of surface, across the segment, at any height (no edge). */
+/**
+ * What a short status segment needs from {@link crispStacks} (decision 344), carried on its item style as `pdShortDraw` by
+ * {@link stackLayoutPatch}.
+ */
+export interface PdShortDraw {
+  /** Its least drawn height, in CSS pixels, once its stack gap is given: a status too small to show any cue is raised to it. */
+  need: number;
+  /** A row cut by the surface: its rhythm (CSS pixels) and colours, drawn as one image per bar anchored at the bar's left. */
+  row?: { fill: number; cut: number; ink: string; surface: string };
+}
+
+/**
+ * A row cut by the surface: `fill` px of colour then `cut` px of surface, across the segment, at any height (no edge), centred on its
+ * bar so both ends are fill ({@link cutRowRuns}). The option draws the plain fill with the series' pattern off (a decal in the fill's
+ * own colour draws nothing); {@link crispStacks} fills it with the row (`pdShortDraw`), at least 1 px tall.
+ */
 function cutRow(shape: PdShortShape, rhythm: { fill: number; cut: number }): Record<string, unknown> {
-  return { color: shape.fill, borderWidth: 0, borderRadius: 0, decal: { symbol: 'rect', symbolSize: 1, dashArrayX: [rhythm.cut, rhythm.fill], dashArrayY: [1, 0], rotation: 0, color: shape.surface } };
+  const pdShortDraw: PdShortDraw = { need: 1, row: { fill: rhythm.fill, cut: rhythm.cut, ink: shape.fill, surface: shape.surface } };
+  return { color: shape.fill, borderWidth: 0, borderRadius: 0, decal: { symbol: 'rect', color: shape.fill }, pdShortDraw };
 }
 
 /**
@@ -382,7 +503,8 @@ function cutRow(shape: PdShortShape, rhythm: { fill: number; cut: number }): Rec
 export function shortCueStyle(shape: PdShortShape, heightPx: number, dpr: number): Record<string, unknown> {
   if (shape.cue === 'hollow') {
     // A 1 px outline at its top and bottom and at least a device pixel of surface between them.
-    if (heightPx * dpr >= 2 * dpr + 1 - 1e-9) return { color: shape.surface, borderColor: shape.fill, borderWidth: 1, borderRadius: 0, decal: { symbol: 'rect', color: shape.surface } };
+    const need = 2 + 1 / dpr;
+    if (heightPx >= need - 1e-9) return { color: shape.surface, borderColor: shape.fill, borderWidth: 1, borderRadius: 0, decal: { symbol: 'rect', color: shape.surface }, pdShortDraw: { need } satisfies PdShortDraw };
     return cutRow(shape, SHORT_RHYTHM.ticks);
   }
   return cutRow(shape, SHORT_RHYTHM[shape.cue]);

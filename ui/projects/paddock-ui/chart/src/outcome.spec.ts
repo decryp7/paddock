@@ -69,11 +69,11 @@ describe('the short shape of each outcome (user decision 328)', () => {
     expect(PD_OUTCOMES.filter((o) => OUTCOME_SHORT_CUE[o] === 'solid')).toEqual(['succeeded']);
   });
 
-  it('is carried by each patterned or hollow outcome with the size its look needs: its 2 px edge on both sides, one period and the 1 px between edged segments', () => {
+  it('is carried by each patterned or hollow outcome with the size its look needs: its 2 px edge on both sides and one period (round 10 P2-5: the gap is judged where it is given)', () => {
     expect(outcomeItemStyle('succeeded', colours).pdShort).toBeUndefined();
-    expect(outcomeItemStyle('failed', colours).pdShort).toEqual({ cue: 'dashes', fill: colours.danger, surface: colours.surface1, fits: 10 });
-    expect(outcomeItemStyle('cancelled', colours).pdShort).toEqual({ cue: 'dots', fill: colours.neutralBarAlt, surface: colours.surface1, fits: 11 });
-    expect(outcomeItemStyle('unknown', colours).pdShort).toEqual({ cue: 'hollow', fill: colours.neutralBar, surface: colours.surface1, fits: 6 });
+    expect(outcomeItemStyle('failed', colours).pdShort).toEqual({ cue: 'dashes', fill: colours.danger, surface: colours.surface1, fits: 9 });
+    expect(outcomeItemStyle('cancelled', colours).pdShort).toEqual({ cue: 'dots', fill: colours.neutralBarAlt, surface: colours.surface1, fits: 10 });
+    expect(outcomeItemStyle('unknown', colours).pdShort).toEqual({ cue: 'hollow', fill: colours.neutralBar, surface: colours.surface1, fits: 5 });
     for (const o of PD_OUTCOMES) expect(outcomeItemStyle(o, colours).pdOutcome).toBe(o);
   });
 
@@ -82,7 +82,7 @@ describe('the short shape of each outcome (user decision 328)', () => {
     for (const dpr of [1, 2])
       for (const h of [0.5, 1, 2, 2.5, 3, 4.9]) {
         const st = shortCueStyle(shape, h, dpr);
-        const plain = st['color'] === colours.neutralBar && !(st['decal'] as { dashArrayX?: unknown } | undefined)?.dashArrayX;
+        const plain = st['color'] === colours.neutralBar && !(st['pdShortDraw'] as { row?: unknown } | undefined)?.row;
         expect(plain, `${h} px at ${dpr}`).toBe(false);
       }
   });

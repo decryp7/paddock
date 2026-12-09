@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MIN_BAR_PX as UI_MIN_BAR_PX, PATTERN_EDGE_PX, shortCueStyle, type PdShortShape, STACK_GAP_PX as UI_STACK_GAP_PX, stackGapFits, stackMinSegmentPx } from '../../paddock-ui/chart/src/stack.ts';
+import { cutRowRuns, MIN_BAR_PX as UI_MIN_BAR_PX, SHORT_RHYTHM as UI_SHORT_RHYTHM, STACK_GAP_PX as UI_STACK_GAP_PX, stackGapFits, stackMinSegmentPx } from '../../paddock-ui/chart/src/stack.ts';
 import { MARK_Z } from '../../paddock-ui/chart/src/marks.ts';
+import { judgeGoldenRun } from './golden-run.ts';
+import { GENERIC_FONT_FAMILIES as UI_GENERIC_FONT_FAMILIES } from '../../paddock-ui/src/lib/echarts/tokens.ts';
 import {
   controlCue,
-  drawnCue,
+  pixelCue,
+  GENERIC_FONT_FAMILIES,
+  SHORT_RHYTHM,
   OPT_IN_CONTROLS,
   STATUS_CUES,
   EXEMPTIONS,
@@ -43,12 +47,15 @@ function bar(o: Partial<LaidBar> & { x: number; y: number; w: number; h: number;
     layoutWidth: o.layoutWidth ?? o.w,
     clipped: o.clipped,
     outcome: o.outcome,
-    cue: o.cue,
+    ink: o.ink,
+    corners: o.corners,
+    inkBelow: o.inkBelow,
+    grey: o.grey,
+    raised: o.raised,
   };
 }
 
 const chart = (bars: LaidBar[], dpr = 1, extra: Partial<ChartLayout> = {}): ChartLayout => ({ name: 'fixture', dpr, bars, expected: bars.length, barSeries: 1, horizontal: 0, ...extra });
-const COLOURS = { neutralBar: '#7a8391', neutralBarAlt: '#5a6270', danger: '#c62828', surface1: '#ffffff' };
 const problems = (c: ChartLayout) => layoutProblems(c).problems;
 
 /** A good gapped stack of two at `dpr`: the lower from 30 to 50, the upper from 20 to 30, its ring above its value (crispStacks' lift). */
@@ -58,6 +65,7 @@ test("the registered copies agree with paddock-ui (stack-gap-fits in docs/known-
   for (const dpr of [1, 1.25, 1.5, 2, 3]) for (let w = 0; w <= 8; w += 0.125) assert.equal(gapFits(w, dpr), stackGapFits(w, dpr), `${w} at ${dpr}`);
   for (const lw of [1, 2]) for (const dpr of [1, 1.25, 1.5, 2, 3]) for (let h = 0; h <= 10; h += 0.125) assert.equal(gapFitsTall(h, dpr, lw), h >= stackMinSegmentPx(lw, dpr) - 1e-9, `${h} at ${dpr}, ${lw}`);
   assert.equal(MIN_BAR_PX, UI_MIN_BAR_PX);
+  assert.deepEqual(SHORT_RHYTHM, UI_SHORT_RHYTHM);
   assert.equal(STACK_GAP_PX, UI_STACK_GAP_PX);
 });
 
@@ -136,50 +144,144 @@ for (const dpr of [1, 2]) {
   });
 }
 
-/**
- * Each outcome as `outcomeItemStyle` (@decryp7/paddock-ui/chart) draws it, tall: its fill, edge and decal (the node test cannot import
- * outcome.ts, which imports extensionless; outcome.spec.ts holds these values against it), and its short shape for `shortCueStyle`.
- */
-const OUTCOMES: Record<string, { tall: Parameters<typeof drawnCue>[0]; short?: PdShortShape }> = {
-  succeeded: { tall: { fill: COLOURS.neutralBar, surface: COLOURS.surface1 } },
-  failed: {
-    tall: { fill: COLOURS.danger, stroke: COLOURS.danger, lineWidth: PATTERN_EDGE_PX, surface: COLOURS.surface1, decal: { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [2, 3], rotation: Math.PI / 4, color: COLOURS.surface1 } },
-    short: { cue: 'dashes', fill: COLOURS.danger, surface: COLOURS.surface1, fits: 10 },
-  },
-  cancelled: {
-    tall: { fill: COLOURS.neutralBarAlt, stroke: COLOURS.neutralBarAlt, lineWidth: PATTERN_EDGE_PX, surface: COLOURS.surface1, decal: { symbol: 'rect', dashArrayX: [2, 4], dashArrayY: [2, 4], rotation: 0, color: COLOURS.surface1 } },
-    short: { cue: 'dots', fill: COLOURS.neutralBarAlt, surface: COLOURS.surface1, fits: 11 },
-  },
-  unknown: { tall: { fill: COLOURS.surface1, stroke: COLOURS.neutralBar, lineWidth: 2, surface: COLOURS.surface1 }, short: { cue: 'hollow', fill: COLOURS.neutralBar, surface: COLOURS.surface1, fits: 6 } },
-};
+/** A cut row as crispStacks draws it, `w` CSS px wide at `dpr`, `rows` device rows tall: '#' ink, '.' surface (decision 344). */
+function cutRows(w: number, dpr: number, rhythm: { fill: number; cut: number }, rows: number): string[] {
+  const runs = cutRowRuns(w * dpr, rhythm.fill * dpr, rhythm.cut * dpr);
+  const line = runs.map((r, i) => (i % 2 === 0 ? '#' : '.').repeat(r)).join('');
+  return Array.from({ length: rows }, () => line);
+}
 
-test('decision 328: every status segment keeps its cue at any size; a plain Unknown, Failed or Cancelled fails', () => {
-  const at = (outcome: string, style: Parameters<typeof drawnCue>[0]) => bar({ stack: null, x: 5, y: 20, w: 10, h: 30, valueY: 20, outcome, cue: drawnCue(style) });
-  // Tall and short, every status drawn as the shared styles draw it passes.
-  for (const [o, { tall, short }] of Object.entries(OUTCOMES)) {
-    assert.deepEqual(problems(chart([at(o, tall)])), [], `${o} tall`);
-    if (!short) continue;
-    for (const [h, dpr] of [[1, 1], [2.4, 2], [4, 1], [8, 2]] as const) {
-      const sh = shortCueStyle(short, h, dpr) as { color: string; borderColor?: string; borderWidth: number; decal: never };
-      assert.deepEqual(problems(chart([at(o, { fill: sh.color, stroke: sh.borderColor, lineWidth: sh.borderWidth, surface: COLOURS.surface1, decal: sh.decal })])), [], `${o} short ${h} at ${dpr}`);
-    }
+/** A box `w` by `h` device px with an ink ring `edge` thick and `inside(r, c)` for the rest (true: ink). */
+function box(w: number, h: number, edge: number, inside: (r: number, c: number) => boolean): string[] {
+  return Array.from({ length: h }, (_, r) => Array.from({ length: w }, (_, c) => (r < edge || c < edge || r >= h - edge || c >= w - edge || inside(r, c) ? '#' : '.')).join(''));
+}
+
+const HATCH = (r: number, c: number) => (r + c) % 5 >= 2; // stripes 2 px in every 5, at 45 degrees
+const DOTTED = (r: number, c: number) => r % 6 >= 2 || c % 6 >= 2; // dots 2 px in every 6, both ways
+
+test('decision 344: the cue is read from the drawn pixels: every tall and short look, and what a broken one draws', () => {
+  for (const dpr of [1, 2]) {
+    assert.equal(pixelCue(cutRows(16, dpr, SHORT_RHYTHM.dashes, dpr), dpr), 'dashes', `dashes at ${dpr}`);
+    assert.equal(pixelCue(cutRows(16, dpr, SHORT_RHYTHM.dots, dpr), dpr), 'dots', `dots at ${dpr}`);
+    assert.equal(pixelCue(cutRows(16, dpr, SHORT_RHYTHM.ticks, dpr), dpr), 'ticks', `ticks at ${dpr}`);
+    // A narrow bar: one centred cut, its length names the rhythm.
+    assert.equal(pixelCue(cutRows(8, dpr, SHORT_RHYTHM.dots, dpr), dpr), 'dots', `one dot cut at ${dpr}`);
+    assert.equal(pixelCue(cutRows(7, dpr, SHORT_RHYTHM.dashes, dpr), dpr), 'dashes', `one dash cut at ${dpr}`);
+    assert.equal(pixelCue(box(16 * dpr, 3 * dpr, dpr, () => false), dpr), 'hollow', `hollow at ${dpr}`);
   }
-  // Round 9, P1-1: a short Unknown drawn solid in Succeeded's grey, and a short Failed or Cancelled drawn plain, fail.
-  const plain = (fill: string) => ({ fill, surface: COLOURS.surface1, decal: { symbol: 'rect', color: fill } });
-  assert.match(problems(chart([at('unknown', plain(COLOURS.neutralBar))])).join('\n'), /a unknown segment is drawn solid, not as hollow or ticks/);
-  assert.match(problems(chart([at('failed', plain(COLOURS.danger))])).join('\n'), /keeps its cue at any size/);
-  assert.match(problems(chart([at('cancelled', plain(COLOURS.neutralBarAlt))])).join('\n'), /keeps its cue at any size/);
-  // Round 10 (seen in the regenerated Pitcrew golden): a hollow 4 px tall inside a 2 px edge has no surface left and is drawn solid; a
-  // hatch with no room inside its edge likewise. 5 px keeps a pixel of surface.
-  const tallSeg = (h: number, outcome: string, style: Parameters<typeof drawnCue>[0]) => bar({ stack: null, x: 5, y: 20, w: 10, h, valueY: 20, valueHeight: h, edge: 2, outcome, cue: drawnCue(style) });
-  assert.match(problems(chart([tallSeg(4, 'unknown', OUTCOMES['unknown']!.tall)], 2)).join('\n'), /no room inside its 2 px edge/);
-  assert.match(problems(chart([tallSeg(4, 'failed', OUTCOMES['failed']!.tall)], 2)).join('\n'), /no room inside its 2 px edge/);
-  assert.deepEqual(problems(chart([tallSeg(5, 'unknown', OUTCOMES['unknown']!.tall)], 2)), []);
-  // A status with no cues declared is not measured, never a pass.
-  assert.match(problems(chart([at('skipped', plain('#000'))])).join('\n'), /has no cues declared \(not measured\)/);
-  // No two statuses share a cue (a shape, not a shade).
+  assert.equal(pixelCue(box(30, 30, 4, HATCH), 2), 'hatch');
+  assert.equal(pixelCue(box(30, 30, 4, DOTTED), 2), 'dotted');
+  assert.equal(pixelCue(['##########', '##########'], 1), 'solid');
+  // Round 10 M8: an Unknown drawn in the surface with no outline draws nothing; it was read as hollow from its option values.
+  assert.equal(pixelCue(['..........', '..........', '..........'], 1), 'blank');
+  // Round 10 P2-4: a row anchored to the canvas starts or ends in a cut, and breaks its bar's side.
+  assert.equal(pixelCue(['..###..###..###', '..###..###..###'], 1), 'ragged sides');
+  // A tall pattern with no edge on one side (rule NEW-pattern-has-edge).
+  assert.equal(pixelCue(box(30, 30, 4, HATCH).map((r, i) => (i >= 10 && i < 20 ? `.${r.slice(1)}` : r)), 2), 'broken edge');
+  assert.equal(pixelCue([], 1), 'blank');
+  // The top of a stack has rounded corners: with their radius given they are its silhouette, not a broken edge.
+  const rounded = box(30, 30, 4, DOTTED).map((r, y) => (y < 3 ? `${'.'.repeat(3 - y)}${r.slice(3 - y, 30 - (3 - y))}${'.'.repeat(3 - y)}` : r));
+  assert.equal(pixelCue(rounded, 2), 'broken edge');
+  assert.equal(pixelCue(rounded, 2, [4, 4, 0, 0]), 'dotted');
+  // A hollow with rounded top corners: its outline's inner arc lies inside the corners, not in its inside.
+  const arc = box(30, 20, 2, (r, c) => r < 4 && (c < 4 || c > 25));
+  assert.equal(pixelCue(arc, 2), 'hatch');
+  assert.equal(pixelCue(arc, 2, [4, 4, 0, 0]), 'hollow');
+  // The gallery's tall Unknown at ratio 2 as drawn (Sat): the outline's inner arc reaches one row past its corner's radius (the stroke
+  // sits across the path), so a corner row count alone read it as hatch.
+  const drawnHollow = [
+    '......##########################################################......',
+    '.....############################################################.....',
+    '...################################################################...',
+    '..##################################################################..',
+    '..#######....................................................#######..',
+    '.######........................................................######.',
+    '######..........................................................######',
+    '#####............................................................#####',
+    '#####............................................................#####',
+    '####..............................................................####',
+    '####..............................................................####',
+    '####..............................................................####',
+    '######################################################################',
+    '######################################################################',
+    '######################################################################',
+    '######################################################################',
+  ];
+  assert.equal(pixelCue(drawnHollow, 2, [8, 8, 0, 0]), 'hollow');
+});
+
+const seg = (o: Partial<LaidBar> & { y: number; h: number; ink?: string[] }) => bar({ x: 5, w: 16, ...o });
+
+test('decision 344: a status segment keeps its drawn cue at any size; a plain, blank or ragged one fails', () => {
+  const at = (outcome: string, ink: string[], dpr = 1) => chart([seg({ stack: null, y: 20, h: ink.length / dpr, valueY: 20, outcome, ink })], dpr);
+  assert.deepEqual(problems(at('failed', cutRows(16, 1, SHORT_RHYTHM.dashes, 2))), []);
+  assert.deepEqual(problems(at('cancelled', cutRows(16, 2, SHORT_RHYTHM.dots, 4), 2)), []);
+  assert.deepEqual(problems(at('unknown', box(16, 3, 1, () => false))), []);
+  assert.deepEqual(problems(at('unknown', cutRows(16, 1, SHORT_RHYTHM.ticks, 1))), []);
+  assert.deepEqual(problems(at('failed', box(32, 30, 4, HATCH), 2)), []);
+  assert.deepEqual(problems(at('succeeded', ['#'.repeat(16)])), []);
+  // Round 9 P1-1: a short Unknown drawn solid in Succeeded's grey.
+  assert.match(problems(at('unknown', ['#'.repeat(16), '#'.repeat(16)])).join('\n'), /a unknown segment is drawn solid, not as hollow or ticks/);
+  assert.match(problems(at('unknown', ['.'.repeat(16)])).join('\n'), /drawn blank.*keeps its cue at any size/);
+  assert.match(problems(at('failed', ['..###..###..###.'])).join('\n'), /drawn ragged sides.*keeps its cue at any size/);
+  // Failed's dashes are not Cancelled's dots: a shape, not a shade.
+  assert.match(problems(at('cancelled', cutRows(16, 1, SHORT_RHYTHM.dashes, 1))).join('\n'), /a cancelled segment is drawn dashes/);
+  assert.match(problems(chart([seg({ stack: null, y: 20, h: 1, valueY: 20, outcome: 'failed' })])).join('\n'), /no pixels read \(not measured\)/);
+  assert.match(problems(at('skipped', ['#'])).join('\n'), /has no cues declared \(not measured\)/);
+  // No two statuses share a cue.
   const all = Object.values(STATUS_CUES).flat();
   assert.equal(new Set(all).size, all.length);
+});
+
+test('decision 344: two stacked statuses keep a surface row between them and differ in shape or by 3:1 in grey', () => {
+  // Round 10 P2-3: a short Cancelled drawn straight on a short Failed at a ratio of 2 (no surface row: 1.09:1 in grey).
+  const pair = (below: string, dpr = 2) => [
+    seg({ series: 1, y: 30, h: 1.5, outcome: 'failed', ink: cutRows(16, dpr, SHORT_RHYTHM.dashes, 3), grey: 0.1 }),
+    seg({ series: 2, y: 28.5, h: 1.5, valueY: 28.5, outcome: 'cancelled', ink: cutRows(16, dpr, SHORT_RHYTHM.dots, 3), inkBelow: below, grey: 0.12 }),
+  ];
+  assert.match(problems(chart(pair('#'.repeat(32)), 2)).join('\n'), /s2 #0 on s1 #0: no surface row between them/);
+  assert.deepEqual(problems(chart(pair('.'.repeat(32)), 2)), []);
+  // No row read under the upper one: not measured, never a pass.
+  assert.match(problems(chart(pair(undefined as unknown as string), 2)).join('\n'), /no row read between them \(not measured\)/);
+  // Two statuses drawn alike (here two Succeeded series) must differ by 3:1 in grey.
+  const alike = (g1: number, g2: number) => [
+    seg({ series: 1, y: 30, h: 10, outcome: 'succeeded', ink: Array(10).fill('#'.repeat(16)), grey: g1 }),
+    seg({ series: 2, y: 19, h: 10, valueY: 19, outcome: 'succeeded', ink: Array(10).fill('#'.repeat(16)), inkBelow: '.'.repeat(16), grey: g2 }),
+  ];
+  assert.match(problems(chart(alike(0.2, 0.22))).join('\n'), /look alike: both solid, 1\.0\d?:1 in grey/);
+  assert.deepEqual(problems(chart(alike(0.05, 0.5))), []);
+});
+
+test('decision 344: a short status raised to its least height may lift its stack that much, listed with the decision', () => {
+  const stack = (raised: number) => [seg({ series: 1, y: 30, h: 20, outcome: 'succeeded', ink: Array(20).fill('#'.repeat(16)), grey: 0.2 }), seg({ series: 2, y: 28, h: 1, valueY: 30, outcome: 'failed', ink: cutRows(16, 1, SHORT_RHYTHM.dashes, 1), inkBelow: '.'.repeat(16), grey: 0.1, raised })];
+  // Drawn 2 px above its value: within the 1 px it was raised plus a device pixel.
+  const r = layoutProblems(chart(stack(1)));
+  assert.deepEqual(r.problems, []);
+  assert.deepEqual(r.exempt.map((e) => e.decision), [344]);
+  assert.match(problems(chart(stack(0))).join('\n'), /its drawn top is 2\.0 px from its value/);
+});
+
+test('round 10 surviving mutants: a hatch with no room across its width (M6), sides half a device pixel apart (M13)', () => {
+  // M6: a tall hatch 30 px high but 4 px wide inside a 2 px edge has no room for its stripes; read by height only it passed. Its
+  // pixels are all edge: drawn solid (the room check by geometry is gone, the drawing is read).
+  const narrow = chart([bar({ stack: null, x: 5, y: 20, w: 4, h: 30, valueY: 20, edge: 2, outcome: 'failed', ink: box(4, 30, 2, HATCH) })]);
+  assert.match(problems(narrow).join('\n'), /a failed segment is drawn solid, not as hatch or dashes/);
+  // M13: two segments whose sides differ by half a device pixel at a ratio of 2.
+  const sides = [bar({ series: 1, x: 5, y: 30, w: 10, h: 20, ring: true }), bar({ series: 2, x: 5.25, y: 19, w: 10, h: 11, ring: true, valueY: 20, valueHeight: 10 })];
+  assert.match(problems(chart(sides, 2)).join('\n'), /sides differ/);
+});
+
+test('decision 345: a chart draws only in generic families or ones its app bundles, up to the first generic', () => {
+  const lone = [bar({ stack: null, x: 5, y: 20, w: 10, h: 30, valueY: 20 })];
+  const drawn = (fonts: string[], bundled: string[] = []) => problems(chart(lone, 1, { fonts, bundledFonts: bundled }));
+  assert.deepEqual(drawn(['system-ui', "'JetBrains Mono', ui-monospace"], ['jetbrains mono']), []);
+  // Round 10 P1-1: Pitwall named Inter and bundled none: drawn in Inter only where it is installed.
+  assert.match(drawn(["Inter, system-ui, -apple-system, 'Segoe UI', sans-serif"]).join('\n'), /draws text in "Inter", neither a generic family nor bundled by the app \(decision 345:/);
+  assert.deepEqual(drawn(["Inter, system-ui, -apple-system, 'Segoe UI', sans-serif"], ['inter']), []);
+  // A vendor name falls through to an installed font on another OS: not generic.
+  assert.match(drawn(['-apple-system, system-ui']).join('\n'), /"-apple-system"/);
+  assert.equal(drawn(['system-ui, "Not Reached"']).length, 0);
+  assert.deepEqual([...GENERIC_FONT_FAMILIES], [...UI_GENERIC_FONT_FAMILIES]);
 });
 
 test('decision 329: a mark beneath the bars with no halo passes; above them, or with a halo, fails', () => {
@@ -187,6 +289,8 @@ test('decision 329: a mark beneath the bars with no halo passes; above them, or 
   const mark = (z: number, halo: number) => chart(lone, 1, { marks: [{ kind: 'markLine', series: 'Error', z, barZ: 2, halo }] });
   assert.deepEqual(problems(mark(MARK_Z, 0)), []);
   assert.match(problems(mark(5, 0)).join('\n'), /markLine of Error draws over the bars/);
+  // Round 10 M4: a mark at the bars' own z draws over them (it is added after them).
+  assert.match(problems(mark(2, 0)).join('\n'), /markLine of Error draws over the bars/);
   assert.match(problems(mark(MARK_Z, 4)).join('\n'), /casts a halo/);
   assert.equal(layoutProblems(mark(MARK_Z, 0)).marks, 1);
 });
@@ -210,7 +314,7 @@ test('every check has a control and every control its cue, matched against the p
     ['one segment narrower', chart(narrow)],
     ['one bar hidden', chart(goodStack(1), 1, { expected: 3 })],
     ['marks above', chart(goodStack(1), 1, { marks: [{ kind: 'markLine', series: 'x', z: 10, barZ: 2, halo: 4 }] })],
-    ['status cues lost', chart([bar({ stack: null, x: 5, y: 20, w: 10, h: 30, valueY: 20, outcome: 'failed', cue: 'solid' })])],
+    ['status cues lost', chart([bar({ stack: null, x: 5, y: 20, w: 10, h: 2, valueY: 20, outcome: 'failed', ink: ['#'.repeat(10), '#'.repeat(10)] })])],
   ];
   for (const [control, c] of each) assert.ok(problems(c).some((p) => controlCue(control).test(p)), `${control}: ${problems(c).join(' | ')}`); // message-filter: each control's cue against its own fixture
 });
@@ -230,4 +334,22 @@ test('goldens: names are file-safe and stable; one set per OS: Linux in CI, macO
   // A suite with no reviewed Linux set yet skips there with the reason, never compares against nothing (decision 327).
   assert.match(goldensSkipReason('chromium', 'linux', { CI: 'true' }, ['darwin']) ?? '', /no reviewed linux set/);
   assert.equal(goldensSkipReason('chromium', 'darwin', {}, ['darwin']), null);
+});
+
+test('decision 346: the golden run is red on a failure and NOT MEASURED when it compared no picture (positive control: all skipped)', () => {
+  const run = (tests: { status: string; compared?: number }[]) =>
+    judgeGoldenRun({
+      suites: [{ title: 'chart-marks.spec.ts', specs: tests.map((t, i) => ({ title: `view ${i}: every chart matches its reviewed golden`, tests: [{ status: t.status, results: [{ status: t.status === 'skipped' ? 'skipped' : 'passed', annotations: t.compared === undefined ? [] : [{ type: 'goldens compared', description: String(t.compared) }] }] }] })) }],
+    });
+  // Round 10 P2-7: every golden test skipped (no Linux set, PADDOCK_CHART_GOLDENS=0): Playwright exits 0, the run is not measured.
+  const skipped = run([{ status: 'skipped' }, { status: 'skipped' }]);
+  assert.equal(skipped.exit, 6);
+  assert.match(skipped.line, /NOT MEASURED: 0 pictures compared/);
+  // Passed tests that compared nothing are not a pass either.
+  assert.equal(run([{ status: 'expected', compared: 0 }]).exit, 6);
+  const ok = run([{ status: 'expected', compared: 9 }, { status: 'expected', compared: 9 }, { status: 'skipped' }]);
+  assert.deepEqual([ok.exit, ok.compared, ok.passed, ok.skipped], [0, 18, 2, 1]);
+  assert.equal(run([{ status: 'expected', compared: 9 }, { status: 'unexpected' }]).exit, 1);
+  assert.equal(judgeGoldenRun({ errors: [{ message: 'config error' }] }).exit, 1);
+  assert.equal(judgeGoldenRun({}).exit, 6);
 });
