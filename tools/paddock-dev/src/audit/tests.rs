@@ -804,7 +804,10 @@ fn an_npm_severity_npm_does_not_define_is_not_measured_and_a_missing_one_too() {
 fn the_base_folder_is_the_remotes_tip_not_a_stale_main() {
     let s = crate::base_ref::fixture::stale();
     for base in ["origin/main", "main"] {
-        let b = GitBase { root: s.clone.clone(), base: base.to_string() };
+        let b = GitBase {
+            root: s.clone.clone(),
+            base: base.to_string(),
+        };
         let work = b.prepare().unwrap();
         assert!(work.join("moved-by-main.toml").is_file(), "base {base}");
         b.release();

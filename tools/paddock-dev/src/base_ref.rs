@@ -17,8 +17,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
+/// An answer of [`resolve`]: the commit id, or why it cannot be told.
+type Answer = Result<String, String>;
+
 /// Answers already given in this process, by clone folder and ref.
-static ANSWERS: LazyLock<Mutex<HashMap<(PathBuf, String), Result<String, String>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static ANSWERS: LazyLock<Mutex<HashMap<(PathBuf, String), Answer>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The commit `base_ref` means now, as a full id, or why it cannot be told (see the module text).
 pub fn resolve(root: &Path, base_ref: &str) -> Result<String, String> {
@@ -47,7 +50,11 @@ fn follows(git: &Git<'_>, base_ref: &str) -> Result<Option<(String, String)>, St
         return Ok(Some((remote.to_string(), branch.to_string())));
     }
     let tracked = format!("refs/remotes/origin/{name}");
-    if remotes.contains(&"origin") && git.succeeds(&["rev-parse", "--verify", "--quiet", &tracked]).map_err(|e| e.to_string())? {
+    if remotes.contains(&"origin")
+        && git
+            .succeeds(&["rev-parse", "--verify", "--quiet", &tracked])
+            .map_err(|e| e.to_string())?
+    {
         return Ok(Some(("origin".to_string(), name.to_string())));
     }
     Ok(None)
@@ -74,7 +81,11 @@ fn resolve_uncached(root: &Path, base_ref: &str) -> Result<String, String> {
     let tip = asked
         .stdout
         .lines()
-        .find_map(|l| l.split_once('\t').filter(|(_, r)| *r == reference).map(|(sha, _)| sha.trim().to_string()))
+        .find_map(|l| {
+            l.split_once('\t')
+                .filter(|(_, r)| *r == reference)
+                .map(|(sha, _)| sha.trim().to_string())
+        })
         .ok_or_else(|| format!("{remote} has no branch {branch}"))?;
     if git.has_commit(&tip)? {
         return Ok(tip);
@@ -103,7 +114,14 @@ pub(crate) mod fixture {
     /// Runs git in `dir` through the one way this tool starts it.
     pub fn git(dir: &Path, args: &[&str]) -> String {
         let out = crate::git_env::git()
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(args)
             .current_dir(dir)
             .output()
@@ -151,7 +169,11 @@ pub(crate) mod fixture {
         std::fs::write(clone.join("topic.txt"), "t\n").unwrap();
         git(&clone, &["add", "."]);
         git(&clone, &["commit", "-q", "-m", "topic"]);
-        assert_eq!(git(&clone, &["rev-parse", "origin/main"]), old, "the fixture's origin/main must be stale");
+        assert_eq!(
+            git(&clone, &["rev-parse", "origin/main"]),
+            old,
+            "the fixture's origin/main must be stale"
+        );
         assert_eq!(git(&clone, &["rev-parse", "main"]), old, "the fixture's main must be stale");
         Stale { dir, clone, old, tip }
     }
