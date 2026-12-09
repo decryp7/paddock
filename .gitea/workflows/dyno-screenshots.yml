@@ -1,10 +1,9 @@
 # Whether Dyno's tracked documentation screenshots are current (apps/dyno/app/e2e/screenshots-check.spec.ts): regenerates the two documentation
 # specs on the Mac host runner and compares them with apps/dyno/docs/screenshots by a pixel tolerance (apps/dyno/app/e2e/screenshot-tolerance.ts,
 # limits with their measurement). A stale picture fails with the command that regenerates it (ER-40).
-# Gate since its first green run on the real tree (ER-41, below), decided in the tool (rule 113, user decision 288): a stale
-# picture is a warning and exit 0, a harness that broke (the regeneration, a config error, no report) is exit 7 and a run in which no
-# check test ran is exit 6 (`./dev ci playwright-exit`, MODE in tools/paddock-dev/src/ci_playwright_exit.rs); no `continue-on-error`.
-# A stale picture is now exit 7 (red) too; the tool's MODE is Gate.
+# A GATE since its first green run on the real tree (ER-41): a stale picture or a broken harness fails the job, and a run in which no
+# check test ran is not measured (exit 6): `./dev ci playwright-exit` decides (MODE is Gate in tools/paddock-dev/src/ci_playwright_exit.rs).
+# C100 reads `cmd || code=$?` plus the tool as a gate because the tool is declared in .gitea/exit-tools.toml.
 # Recorded first green run: run 9990 on fix/dyno-screenshots-render-cause (209cf1743): 185 passed, screenshots current: passed, no warning;
 # run 9989 (ac9cc6a07) had shown the stale pictures as a warning before they were regenerated.
 # Runs only when Dyno's UI, its mock or the pictures change (push to main, paths below), on demand, and in the nightly safety net.
@@ -72,10 +71,9 @@ jobs:
           # The job slot's own port (conformance/ci/ports.txt); the scratch folder is the runner's temp, never the checkout.
           port=$(bash ../../../conformance/ci/kit.sh isolation port webkit)
           export PW_PORT=$port SCREENSHOT_DIR="$RUNNER_TEMP/dyno-screenshots" PLAYWRIGHT_JSON_OUTPUT_NAME="$RUNNER_TEMP/dyno-screenshots-report.json"
-          # A gate since the first green run: the step's own exit code decides (a stale picture, a broken harness and a run in which no
-          # check test ran all fail it; the spec prints the command that regenerates the pictures). The `|| code=$?` shape of the report-only
-          # phase hid the check from C100 as "cannot fail the job", so it is gone.
-          npm run screenshots:check -- --reporter=list
+          code=0
+          npm run screenshots:check -- --reporter=list,json || code=$?
+          ../../../dev ci playwright-exit --code "$code" --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" --finding-project screenshots-check --name "screenshots current"
       # What the run made and where it differs, kept 14 days so a person can look at a picture that does not match (ER-23: the pictures are
       # reviewed, never trusted). The tracked pictures are the ones in the commit. A missing folder is a warning, never a failure of the step.
       - name: Keep the regenerated pictures and the diffs
