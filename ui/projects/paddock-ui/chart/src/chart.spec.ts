@@ -175,21 +175,28 @@ describe('pd-chart', () => {
   });
 
   it('takes the new colours on the same instance when the theme changes, and the option follows', async () => {
-    const { f, fake } = await setup();
-    const reads = vi.spyOn(window, 'getComputedStyle');
-    document.documentElement.setAttribute('data-motion', 'reduce');
-    await new Promise((r) => setTimeout(r, 0));
-    await settle(f);
-    // One instance for the chart's life: a switch re-themes it (ECharts' setTheme), never disposes and creates it again (the
-    // gallery's WebKit run spent seconds re-creating every chart on a theme switch).
-    expect(fake.instances).toHaveLength(1);
-    const chart = fake.instances[0]!;
-    expect(chart.disposed).toBe(false);
-    expect(chart.themes).toHaveLength(1);
-    expect((chart.lastOption as LooseOption)['animation']).toBe(false);
-    // The tokens are read once per switch (one computed style), not once per series or element.
-    expect(reads).toHaveBeenCalledTimes(1);
-    reads.mockRestore();
+    // The host here has no token styles, so the chart re-reads them on each frame until they come (decision 354). Frames are fake and
+    // never step: only the switch's own read is counted, whatever the timing of real frames.
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+    try {
+      const { f, fake } = await setup();
+      const reads = vi.spyOn(window, 'getComputedStyle');
+      document.documentElement.setAttribute('data-motion', 'reduce');
+      await new Promise((r) => setTimeout(r, 0));
+      await settle(f);
+      // One instance for the chart's life: a switch re-themes it (ECharts' setTheme), never disposes and creates it again (the
+      // gallery's WebKit run spent seconds re-creating every chart on a theme switch).
+      expect(fake.instances).toHaveLength(1);
+      const chart = fake.instances[0]!;
+      expect(chart.disposed).toBe(false);
+      expect(chart.themes).toHaveLength(1);
+      expect((chart.lastOption as LooseOption)['animation']).toBe(false);
+      // The tokens are read once per switch (one computed style), not once per series or element.
+      expect(reads).toHaveBeenCalledTimes(1);
+      reads.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('resizes with its box and disposes with the component', async () => {
