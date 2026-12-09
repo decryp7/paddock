@@ -1,11 +1,12 @@
 # Whether Dyno's tracked documentation screenshots are current (apps/dyno/app/e2e/screenshots-check.spec.ts): regenerates the two documentation
 # specs on the Mac host runner and compares them with apps/dyno/docs/screenshots by a pixel tolerance (apps/dyno/app/e2e/screenshot-tolerance.ts,
 # limits with their measurement). A stale picture fails with the command that regenerates it (ER-40).
-# REPORT-ONLY until its first green run on the real tree (ER-41), decided in the tool (rule 113, user decision 288): a stale
+# Gate since its first green run on the real tree (ER-41, below), decided in the tool (rule 113, user decision 288): a stale
 # picture is a warning and exit 0, a harness that broke (the regeneration, a config error, no report) is exit 7 and a run in which no
 # check test ran is exit 6 (`./dev ci playwright-exit`, MODE in tools/paddock-dev/src/ci_playwright_exit.rs); no `continue-on-error`.
-# Record the run id here, then set the tool's MODE to Gate in the same change.
-# Recorded first green run: not yet.
+# A stale picture is now exit 7 (red) too; the tool's MODE is Gate.
+# Recorded first green run: run 9990 on fix/dyno-screenshots-render-cause (209cf1743): 185 passed, screenshots current: passed, no warning;
+# run 9989 (ac9cc6a07) had shown the stale pictures as a warning before they were regenerated.
 # Runs only when Dyno's UI, its mock or the pictures change (push to main, paths below), on demand, and in the nightly safety net.
 name: dyno-screenshots
 run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
