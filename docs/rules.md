@@ -795,12 +795,20 @@ changed picture fails until a reviewer accepts the new golden; any "A matches B"
 with Playwright's `toHaveScreenshot` at device pixel ratios 1 and 2, light and dark (and in each of an app's themes), with no tolerance
 (`maxDiffPixels: 0`), the goldens stored beside the spec (`<spec>-snapshots/<view>-<look>-dpr<n>-<chart>-<project>-<platform>.png`), and the
 charts shown are exactly the goldens kept for the view (a chart that stops rendering fails). They hold no machine values (ER-46): mock
-data, the pinned clock and zone, the fonts the charts name bundled as local `@font-face` assets and awaited through `chartFontReady`
-(user decisions 326 and 330; system-ui text is the OS's and is why each OS has its own set), animation off, the pointer off the chart.
+data, the pinned clock and zone, animation off, the pointer off the chart, and fonts that are the same on every machine of an OS (user
+decisions 326, 330 and 345): a chart draws only in CSS generic families (system-ui, monospace, ...) or in families with an `@font-face`
+its app imports (Debrief's and Pitwall's `@fontsource` faces), up to the stack's first generic one, and waits for them through
+`chartFontReady`. A stack read from the theme goes through `chartFontStack` in @decryp7/paddock-ui, which keeps only those families;
+`chart-fonts.test.ts` in @decryp7/paddock-e2e reads every `fontFamily` of every app and ui with the TypeScript compiler and fails on any
+other, and each chart spec's layout check fails a chart that drew text in one (system-ui text is the OS's and is why each OS has its
+own set).
 One reviewed set per OS, as Playwright keeps them (user decision 327): the `-linux` set is compared in CI's pinned image on the Linux
 runner (the gallery's in the `ui` job on every ui change; an app's, once its browser jobs run in CI, until then `goldens: ['darwin']`
 in its spec), the `-darwin` set on the development Mac outside CI; in Chromium only. Elsewhere the golden test is skipped with its reason,
-shown as skipped and never as a pass (ER-33). Charts with no golden yet are named in their app's chart spec (Dyno's counters and flight recorder,
+shown as skipped and never as a pass (ER-33). Every golden step, in CI and on a developer's machine, runs through the one wrapper
+`golden-run.ts` of @decryp7/paddock-e2e (user decision 346): it forces comparison on (`PADDOCK_CHART_GOLDENS=1`), adds up the pictures
+each golden test compared, and exits 6, NOT MEASURED, when that is 0 (a run whose golden tests all skipped, which Playwright reports as
+exit 0), 1 on any failure; its unit test is the positive control. Charts with no golden yet are named in their app's chart spec (Dyno's counters and flight recorder,
 Pitwall's benchmark, Debrief's monitor and field-stats charts: round 9 of decision 318, P1-2). Where the
 layout says it exactly (the top, the joins, the sides, the width), the layout check asserts it instead (rule NEW-check-tests-promises); the
 pixel heuristics that read those from a picture (lines told from bars, halos, coverage of side columns) are gone. An export is compared
@@ -816,10 +824,17 @@ dots, a hollow outline) where the pattern fits (its edge and one period of it, i
 it becomes the status's short shape, its tall look collapsed to one row, and no two statuses share one: Failed a row of dashes (3 on,
 2 off), Cancelled a row of dots (2 on, 4 off), Unknown a 1 px outline or, thinner, ticks (1 on, 1 off), Succeeded solid
 (`OUTCOME_SHORT_CUE`, `shortCueStyle` in `@decryp7/paddock-ui/chart`). A legend key is the status's tall look. The token test holds every
-short shape distinct and its cuts at 3:1 against its fill in every scheme and contrast mode; the layout check reads each segment's
-drawn style and fails one whose cue is not its status's, and the `status cues lost` control goes red. *Why:* a short Unknown was drawn
-solid in exactly Succeeded's grey, a short Cancelled solid in a grey 1.6:1 from it, and every Pitcrew sparkline drew Failed plain red
-(review of be2b6616c, P1-1).
+short shape distinct and its cuts at 3:1 against its fill in every scheme and contrast mode. The cue is checked in the drawing (user
+decision 344, 2026-12-09): the layout check reads each segment's own pixels from the canvas (or the SVG, rasterised) at ratios 1 and 2
+(`pixelCue` in @decryp7/paddock-e2e) and fails one whose drawn look is not its status's: an unbroken edge round a hatch, dots or a
+hollow, a cut row that starts and ends with ink and keeps its rhythm. Between two stacked statuses it reads the drawn row: a surface
+gap, and the two either different shapes or 3:1 apart in grey. A short row is one image the bar's own width, anchored at the bar
+(`crispStacks`), never a pattern from the canvas origin, so both sides end in ink; a status too short for any cue (its edge, or one
+row) is raised to the minimum height that shows it, the stack above it moving up by as much. The gallery's "Outcome per day" draws
+every short shape at both ratios, so CI holds a picture of each, and the `status cues lost` control goes red. *Why:* a short Unknown
+was drawn solid in exactly Succeeded's grey, a short Cancelled solid in a grey 1.6:1 from it, and every Pitcrew sparkline drew Failed
+plain red (review of be2b6616c, P1-1); then the check read option values while a short Failed and Cancelled touched at ratio 2 and the
+cut rows lost their sides at the canvas's phase (review of b738c3d7d, P2-3 to P2-6).
 Status: in force.
 
 NEW-marks-beneath-data. **Reference lines and areas are drawn beneath the data, with no halo over it** (user decision 329, 2026-12-08,

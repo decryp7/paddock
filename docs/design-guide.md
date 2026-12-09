@@ -309,7 +309,10 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   (its edge and one period) is its status's short shape, its tall look collapsed to one row, never a plain fill: Failed a row of
   dashes (3 px on, 2 off), Cancelled a row of dots (2 on, 4 off), Unknown a 1 px outline, or ticks (1 on, 1 off) where even that does not
   fit; Succeeded stays solid (`OUTCOME_SHORT_CUE`, `shortCueStyle`). This replaces decision 320's hollow short Cancelled, which matched
-  Unknown's key in all but shade. A short Unknown had been drawn solid in exactly Succeeded's grey.
+  Unknown's key in all but shade. A short Unknown had been drawn solid in exactly Succeeded's grey. **Checked in the drawing** (user
+  decision 344): a short row is one image the bar's own width, starting and ending in ink at the bar's sides (`crispStacks`), never a
+  pattern from the canvas origin; a status too short for any cue is raised to the minimum height that shows it; and the layout check
+  reads each segment's pixels (`pixelCue`), the surface row between two statuses, and their difference (a shape, or 3:1 in grey).
 - **Reference lines**: a target or threshold a reader judges a series against is a dashed 1 px line with its label at the right end
   ("90", "limit 90%"), in a colour at 3:1 on the card, drawn under the bars (a z below the series), as Highcharts' plot lines and
   Grafana's thresholds are: a bar is never covered by it (user decision 277). Dyno's stability score has one at 90. **Every mark line
@@ -317,9 +320,11 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   and strips any shadow (`marksBeneath`); a mark is told from a bar of its own hue by its dash and its tooltip. Debrief's lifecycle
   lines had a surface-coloured halo that washed out the bars they crossed.
 - **Fonts** (user decisions 326 and 330, rule NEW-canvas-after-fonts): every chart canvas waits for the fonts it draws with through
-  `chartFontReady` before its first draw; ECharts keeps the layout of its first measure. A font a chart names by family is bundled
-  (Debrief's JetBrains Mono, Geist Mono and IBM Plex Mono, `@fontsource`, OFL-1.1), never fetched; the system UI font is the OS's, and
-  that is why the goldens keep one set per OS.
+  `chartFontReady` before its first draw; ECharts keeps the layout of its first measure. A chart draws only in a CSS generic family
+  or one its app bundles, up to the stack's first generic family (user decision 345): Debrief's Inter, JetBrains Mono, Geist and IBM
+  Plex and Pitwall's Inter (400 and 600) are `@fontsource` faces (OFL-1.1) the app imports, never fetched; a stack read from the theme
+  goes through `chartFontStack`, so Pitcrew's Segoe UI stack draws in system-ui. The system UI font is the OS's, and that is why the
+  goldens keep one set per OS. `chart-fonts.test.ts` reads every chart `fontFamily` of every app and ui.
 - **How charts are checked** (user decision 318, rules NEW-check-tests-promises and NEW-pixel-promise-from-pixels), the common practice
   of charting libraries: **what the layout says exactly is asserted from it**, and **what a chart looks like is a reviewed golden**.
   `chartLayoutProblems` in `@decryp7/paddock-e2e` reads every bar from ECharts' layout and the elements it drew (through the instance
@@ -334,7 +339,9 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   `toHaveScreenshot` of each chart's drawing surface at device pixel ratios 1 and 2, light and dark (and each theme of an app), with
   no tolerance, beside the spec. A changed picture fails until a reviewer accepts it (ER-23). Goldens hold no machine values (mock
   data, the pinned clock and zone, bundled fonts, animation off). One reviewed set per OS (user decision 327): the gallery's Linux set is
-  compared in CI's `ui` job, the macOS sets on the development Mac; elsewhere the golden test is skipped with its reason. Colours are the token tests' (contrast pairs and colour-vision separation). `defineChartChecks` writes an
+  compared in CI's `ui` job, the macOS sets on the development Mac; elsewhere the golden test is skipped with its reason. Every golden
+  step runs through `golden-run.ts` (user decision 346), which forces comparison on and is NOT MEASURED, never green, when it compared
+  no picture. Colours are the token tests' (contrast pairs and colour-vision separation). `defineChartChecks` writes an
   app's chart tests from its views. A canvas measures and draws text in the font loaded at that moment: pd-chart loads its chart font
   before ECharts first measures (`chartFontReady`), and a chart drawn on its own canvas redraws when the fonts finish loading.
 - **Grids**: the theme sets no layout. A one-grid chart may use `containLabel: true`. A chart with **several grids** states

@@ -36,6 +36,28 @@ Conventional Commits; one semver tag for the whole repo.
 - `crispStacks` spans every segment of a stack over the same laid width, a gapped segment's ring outside it (round 9, P2-11: a mixed
   stack was 4 device pixels narrower than its neighbours).
 
+### Charts round 11: cues checked in pixels, fonts bundled or generic, no golden run on nothing (user decisions 344 to 346)
+- `@decryp7/paddock-e2e`: the layout check reads each status segment's own pixels from the canvas, or the SVG rasterised (`pixelCue`,
+  decision 344): a hatch, dots or hollow inside an unbroken edge, a cut row that starts and ends in ink with its rhythm. Between two
+  stacked statuses it reads the drawn row: a surface gap, and different shapes or 3:1 in grey. `drawnCue` and `LaidBar.style`/`cue` are
+  removed (no shims before v1); `LaidBar` carries `ink`, `corners`, `grey` and `raised`.
+- `crispStacks` draws a short status's row as one image the bar's own width, starting at the bar (a pattern from the canvas origin cut
+  its ends at a different phase per bar), and raises a status too short for any cue to the height that shows it, the stack above
+  moving up by as much (`pdShortDraw`, `cutRowRuns`). A short Failed and Cancelled no longer touch at ratio 2; short shapes judge the
+  height drawn, so a short status starts where its cue stops fitting again.
+- `chartFontStack`, `bundledFontFamilies`, `GENERIC_FONT_FAMILIES` (decision 345): `readPaddockTokens().fontFamily` keeps only the
+  generic families and those the document bundles, up to the first generic one; Debrief's and Pitcrew's chart fonts go through it.
+  Pitwall imports `@fontsource/inter` 400 and 600, which its charts named but never loaded. `chart-fonts.test.ts` reads every chart
+  `fontFamily` in every app and ui, and the layout check fails text drawn in another family.
+- `golden-run.ts` and `judgeGoldenRun` (decision 346): the one way to compare goldens, in CI and locally; it forces comparison on and
+  is NOT MEASURED (exit 6) when it compared no picture. Each golden test records `goldens compared`.
+- `PADDOCK_E2E_SERVERS` (`ServerSpec.name`): a run starts only the servers it names; the gallery's golden step starts the gallery alone.
+- `paddock/canvas-after-fonts` judges each draw: it needs an awaited `chartFontReady` earlier in a function around it, or the draw in
+  the wait's `.then`; a bare `init` imported from `echarts`, `echarts/core` or `@decryp7/...`, or destructured from an awaited ECharts
+  loader, is a draw.
+- Dyno's event markers draw at full colour (ECharts drew the scatter at 0.8, the olive ring at 2.83:1); Pitwall's event lane puts
+  markers that would touch in a second row. The gallery's "Outcome per day" shows all four statuses and every short shape.
+
 ### Breaking: the ECharts theme carries look only
 - `createEchartsTheme` (and so `registerPaddockTheme` and `pd-chart`) no longer sets a palette (`color`), a layout (`grid`, whose
   `containLabel: true` turned an app's grid insets into an outer box), series defaults (`line`, `bar`, `scatter`) or mark styles
