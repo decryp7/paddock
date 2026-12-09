@@ -11,10 +11,11 @@
 
 use super::exec::{Kind, Row};
 use super::gates::Planned;
+use crate::ci_runs::rule54::record::Rule54State;
 use crate::gate_rows::is_slow;
 use clap::ValueEnum;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Which rows of the plan a run takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
@@ -48,6 +49,8 @@ pub fn select(planned: Vec<Planned>, set: RowSet) -> Vec<Planned> {
         .collect()
 }
 
+pub use crate::ci_runs::slow_record::{SlowState, held_rows, passed_rows, read, record_path, start, state_of, write};
+
 /// One step of the train's flow, in order (the commands to run for the commit `sha` of the train branch, `dispatch` being the full
 /// `./dev ci dispatch` line the integrator uses, which prints the `run <id>` handle the later steps name).
 #[derive(Debug, Clone, PartialEq)]
@@ -76,33 +79,6 @@ pub fn train_flow(dispatch: &str, run_id: &str) -> Vec<Step> {
     ]
 }
 
-/// What the slow rows of one commit came to.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SlowState {
-    /// Every slow row passed or does not apply, and the run finished.
-    Green,
-    /// A slow row failed (the ids).
-    Failed(Vec<String>),
-    /// Nothing is held: no record, an unfinished run, another commit's record, or a row that was not measured (why).
-    NotHeld(String),
-}
-
-/// The record of a slow run on disk: `<state>/slow-rows/<sha>.json`.
-pub fn record_path(state: &Path, sha: &str) -> PathBuf {
-    state.join("slow-rows").join(format!("{sha}.json"))
-}
-
-fn write(state: &Path, sha: &str, value: &Value) -> Result<(), String> {
-    let path = record_path(state, sha);
-    std::fs::create_dir_all(path.parent().unwrap_or(state)).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::write(&path, value.to_string()).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// A slow run on `sha` has begun: the record says unfinished until [`finish`] replaces it (a run that dies leaves "not held").
-pub fn start(state: &Path, sha: &str) -> Result<(), String> {
-    write(state, sha, &json!({ "sha": sha, "finished": false, "rows": [] }))
-}
-
 /// The verdict word stored for a row.
 fn word(row: &Row) -> &'static str {
     match row.kind() {
@@ -123,50 +99,24 @@ pub fn finish(state: &Path, sha: &str, rows: &[(String, Row)]) -> Result<(), Str
     write(state, sha, &json!({ "sha": sha, "finished": true, "rows": rows }))
 }
 
-/// Reads the record of `sha`: [`SlowState::NotHeld`] unless a finished run of this commit says every slow row passed or did not apply.
-pub fn read(state: &Path, sha: &str) -> SlowState {
-    let path = record_path(state, sha);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return SlowState::NotHeld(format!(
-            "no slow-row run is recorded for {sha}: run `./dev check --pre-push --member-gate --set slow` on it"
-        ));
-    };
-    state_of(&text, sha)
-}
-
-/// [`read`] over the record's text.
-pub fn state_of(text: &str, sha: &str) -> SlowState {
-    let Ok(v) = serde_json::from_str::<Value>(text) else {
-        return SlowState::NotHeld("the slow-row record cannot be read".into());
-    };
-    if v["sha"].as_str() != Some(sha) {
-        return SlowState::NotHeld(format!("the slow-row record is for another commit than {sha}"));
-    }
-    if v["finished"] != true {
-        return SlowState::NotHeld(format!(
-            "the slow rows of {sha} have not finished (a run that was interrupted or is still going)"
-        ));
-    }
-    let rows = v["rows"].as_array().cloned().unwrap_or_default();
-    let ids = |want: &str| -> Vec<String> {
-        rows.iter()
-            .filter(|r| r["verdict"] == want)
-            .filter_map(|r| r["id"].as_str().map(String::from))
-            .collect()
-    };
-    let failed = ids("failed");
-    if !failed.is_empty() {
-        return SlowState::Failed(failed);
-    }
-    let unknown: Vec<String> = rows
-        .iter()
-        .filter(|r| !matches!(r["verdict"].as_str(), Some("passed" | "skipped")))
-        .filter_map(|r| r["id"].as_str().map(String::from))
+/// `planned` with each `Run` row whose id is in `held` turned into a skip that names the record `sha`; the other rows as they were.
+/// Returns how many rows it turned.
+pub fn hold(planned: Vec<Planned>, held: &[String], sha: &str) -> (Vec<Planned>, usize) {
+    let mut n = 0;
+    let out = planned
+        .into_iter()
+        .map(|p| match p {
+            Planned::Run(g) if is_slow(&g.id) && held.contains(&g.id) => {
+                n += 1;
+                Planned::Skip {
+                    id: g.id,
+                    reason: crate::pre_push::skip::SkipReason::NotHere(crate::pre_push::skip::NotHere::SlowHeld(sha.to_string())),
+                }
+            }
+            other => other,
+        })
         .collect();
-    if !unknown.is_empty() {
-        return SlowState::NotHeld(format!("slow row(s) not measured: {}", unknown.join(", ")));
-    }
-    SlowState::Green
+    (out, n)
 }
 
 /// What CI said about the commit (the `ci verdict --landing` answer, reduced).
@@ -205,6 +155,19 @@ pub fn landing(ci: &Ci, slow: &SlowState) -> Landing {
         (Ci::NotMeasured(why), _) => Landing::NotHeld(format!("CI: {why}")),
         (_, SlowState::NotHeld(why)) => Landing::NotHeld(why.clone()),
         _ => Landing::NotHeld("unreachable combination".into()),
+    }
+}
+
+/// [`landing`] and rule 54 (user decision 271): when rule 54 applies to the train, its run must be green or accepted on the same commit. A
+/// red rule 54 refuses; a missing, unfinished or uncovered one is "not held"; a train it does not apply to is as [`landing`] says.
+pub fn landing_with(ci: &Ci, slow: &SlowState, rule54: &Rule54State) -> Landing {
+    let base = landing(ci, slow);
+    match (&base, rule54) {
+        (Landing::Refused(_), _) => base,
+        (_, Rule54State::Failed(apps)) => Landing::Refused(format!("rule 54 is red: {}", apps.join(", "))),
+        (Landing::NotHeld(_), _) => base,
+        (Landing::Landable, Rule54State::NotHeld(why)) => Landing::NotHeld(why.clone()),
+        _ => base,
     }
 }
 
@@ -405,5 +368,79 @@ mod tests {
             "a fast row failing is not this command's business"
         );
         assert_eq!(should_cancel(&[("tests crates".into(), ok())], Some(9071)), None);
+    }
+
+    #[test]
+    fn rule_54_red_or_missing_stops_a_landing_that_ci_and_the_slow_rows_allow() {
+        let (ci, slow) = (Ci::Green, SlowState::Green);
+        assert_eq!(landing_with(&ci, &slow, &Rule54State::Green), Landing::Landable);
+        assert_eq!(
+            landing_with(&ci, &slow, &Rule54State::NotApplicable),
+            Landing::Landable,
+            "a train it does not reach"
+        );
+        assert!(
+            matches!(landing_with(&ci, &slow, &Rule54State::Failed(vec!["pitcrew".into()])), Landing::Refused(w) if w.contains("pitcrew"))
+        );
+        assert!(matches!(landing_with(&ci, &slow, &Rule54State::NotHeld("no record".into())), Landing::NotHeld(w) if w == "no record"));
+        // Red rule 54 refuses even while CI is still running; a refusal of CI stays a refusal.
+        assert!(matches!(
+            landing_with(&Ci::NotMeasured("running".into()), &slow, &Rule54State::Failed(vec!["a".into()])),
+            Landing::Refused(_)
+        ));
+        assert!(matches!(
+            landing_with(&Ci::Red("x".into()), &slow, &Rule54State::Green),
+            Landing::Refused(_)
+        ));
+    }
+
+    /// The member gate's reuse (decision 323): only the rows a finished green record says passed are left out; with the reuse deleted
+    /// (`hold` not called) every row runs, which is the positive control the member-gate tests rest on.
+    #[test]
+    fn a_green_record_holds_exactly_its_passed_slow_rows_and_a_red_or_missing_one_holds_none() {
+        let d = tempfile::tempdir().unwrap();
+        let run = |id: &str| Planned::Run(crate::pre_push::gates::gate(id.into(), "", "true", &[], 0, String::new()));
+        let plan = || {
+            vec![
+                run("fmt crates"),
+                run("tests crates"),
+                run("tests apps/dyno"),
+                run("overlap-tests crates"),
+            ]
+        };
+        let ids = |p: &[Planned]| {
+            p.iter()
+                .filter(|p| matches!(p, Planned::Run(_)))
+                .map(|p| id_of(p).to_string())
+                .collect::<Vec<_>>()
+        };
+        write(
+            d.path(),
+            "h",
+            &json!({"sha": "h", "finished": true, "rows": [{"id": "tests crates", "verdict": "passed"}, {"id": "tests apps/dyno", "verdict": "skipped"}]}),
+        )
+        .unwrap();
+        let held = held_rows(d.path(), "h");
+        assert_eq!(held, ["tests crates"]);
+        let (out, n) = hold(plan(), &held, "h");
+        assert_eq!(n, 1);
+        assert_eq!(
+            ids(&out),
+            ["fmt crates", "tests apps/dyno", "overlap-tests crates"],
+            "only the passed slow row is left out"
+        );
+        // Positive control: without the reuse every row runs.
+        assert_eq!(ids(&plan()).len(), 4);
+        // Red, unfinished, missing: no row is held.
+        write(
+            d.path(),
+            "r",
+            &json!({"sha": "r", "finished": true, "rows": [{"id": "tests crates", "verdict": "failed"}]}),
+        )
+        .unwrap();
+        start(d.path(), "u").unwrap();
+        for sha in ["r", "u", "none"] {
+            assert!(held_rows(d.path(), sha).is_empty(), "{sha}");
+        }
     }
 }

@@ -1,5 +1,5 @@
 //! `dev ci playwright-exit --code <n> --report <json> --finding-project <name> --name <step>`: what a report-only Playwright step ended
-//! with, as an exit code (rule NEW-broken-check-not-green, user decision 288, 2026-12-06). The workflow runs Playwright with the `json`
+//! with, as an exit code (rule 113, user decision 288, 2026-12-06). The workflow runs Playwright with the `json`
 //! reporter, keeps its exit code and hands both here, so the one place that decides "finding, measured nothing or broken" is
 //! [`crate::locks_guard::Mode::exit`] and the step and its job need no `continue-on-error` (which turned a harness that broke into green as
 //! well as the finding it was meant to tolerate). Playwright's own exit code is 1 for a failed test and for a config error alike, so the
@@ -127,7 +127,7 @@ pub fn report(mode: Mode, name: &str, report: Option<&str>, code: i32, finding_p
     let text = if j.seen.broken {
         crate::log_text::error_line(
             &format!("{name}: the check is broken: {}.", j.why),
-            "read the output above; a check that cannot run is red, never green (rule NEW-broken-check-not-green).",
+            "read the output above; a check that cannot run is red, never green (rule 113).",
         )
     } else if j.seen.nothing_measured {
         crate::log_text::error_line(

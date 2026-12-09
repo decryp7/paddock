@@ -16,7 +16,7 @@
 //!
 //! What a stand-in can do: the steps of an [`Actions`] run top to bottom in the order they were added, then it exits with the code
 //! (default 0). The steps: print stdout and stderr lines, write or append files, sleep (at most two minutes: a longer sleep is refused
-//! at install), start a named grandchild (for tree-kill tests, optionally writing its pid to a file), echo what it read on stdin.
+//! at install), start a named grandchild (for tree-kill tests, optionally writing its pid to a file), end itself by SIGKILL (Unix), echo what it read on stdin.
 //! A path or text that has to reach the stand-in untouched goes through [`template_literal`] (or a non-template method such as
 //! [`Actions::writes`]), since the `_with` methods read `{` and `}` as template syntax. [`StandIn::when_args`] answers a call whose first arguments match differently (the first match wins), so one
 //! program answers `--version` and `build` its own way. Calls are recorded when [`StandIn::records_args`] is set: arguments
@@ -38,7 +38,8 @@
 //! binary's one source file with `rustc` (std only, about a second) into the build folder the test program is in, under a name
 //! that holds a hash of the source, so an edited stand-in is rebuilt and an unchanged one is found by every later test process.
 //! The stand-in finds its script beside itself, so install it where the code under test will look for the program; copying or moving
-//! the installed program alone leaves the script behind. It is installed as a hard link (a copy when the folders are on different volumes), never a symlink: the stand-in finds its
+//! the installed program alone leaves the script behind. It is installed as a hard link (a copy when the folders are on different volumes; always a copy on macOS:
+//! [`paddock_env::program_file::place`]), never a symlink: the stand-in finds its
 //! script from its own path. The copy is the fallback only: a process that forks while another thread of the same process has the
 //! copy open for writing can make that thread's first run of it fail with "Text file busy" (ETXTBSY) on Linux, so tests in one process
 //! that install across volumes take turns (nextest runs each test in its own process, where this cannot happen).
@@ -316,6 +317,13 @@ impl Actions {
     pub fn repeats(mut self, each: &Actions) -> Actions {
         self.refused = self.refused.or_else(|| each.refused.clone());
         self.step("repeat", each.to_value())
+    }
+
+    /// Ends itself by SIGKILL (Unix only), as a program the OS killed does: the caller sees `signal 9`, never an exit code (a test
+    /// of what a caller logs for a probe that died, ER-27).
+    #[must_use]
+    pub fn kills_itself(self) -> Actions {
+        self.step("kill_self", Value::Null)
     }
 
     /// Ignores SIGTERM from here on (Unix only), as `trap '' TERM` does.
@@ -926,18 +934,7 @@ impl StandIn {
         let record = self.dir.join(format!("{stem}.stand-in.calls"));
         let _ = std::fs::remove_file(&program);
         let _ = std::fs::remove_file(&record);
-        if std::fs::hard_link(&stub, &program).is_err() {
-            std::fs::copy(&stub, &program).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!(
-                        "cannot install {} as {}: {e}",
-                        stub.display(),
-                        program.display()
-                    ),
-                )
-            })?;
-        }
+        paddock_env::program_file::place(&stub, &program)?;
         std::fs::write(
             self.dir.join(format!("{stem}.stand-in.json")),
             self.script(&record).to_json(),
@@ -1202,6 +1199,7 @@ fn compile_stub(profile: &Path, built: &Path) -> Result<(), String> {
 /// system without them), a rename publishes it; on Windows a rename onto a file another test process already started fails, which
 /// is success for the same reason.
 fn publish_stub(out: &Path, built: &Path) -> Result<(), String> {
+    // conformance: not-a-program — publishes the compiled stand-in once; it is never started from either name (installs are copies made by program_file::place)
     if std::fs::hard_link(out, built).is_ok() || built.is_file() {
         return Ok(());
     }

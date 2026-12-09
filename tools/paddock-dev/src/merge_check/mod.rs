@@ -39,11 +39,13 @@
 mod backwards;
 mod gates;
 mod generated;
-mod generator_step;
+pub mod generator_step;
 mod hakari;
 mod hunks;
 mod lost_tests;
 pub mod member;
+pub mod member_rule54;
+pub mod member_slow;
 mod member_trial;
 pub mod merged_intake;
 pub mod ready_check;
@@ -100,6 +102,8 @@ pub struct Finding {
     pub detail: String,
     /// Lines that show it (where a dropped hunk was, and what it said); empty when the detail says it all.
     pub excerpts: Vec<String>,
+    /// The earlier commit whose lines a backwards finding says the merge removed (full sha); `None` for every other finding.
+    pub commit: Option<String>,
 }
 
 /// A check's result: the shared [`Outcome`] (ADR 0089; a pass is made only by `measure`, with evidence about the merge) and the
@@ -305,6 +309,7 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
         // is reported with them, never as a pass (ADR 0089).
         Err(why) if out.is_empty() => return Err(why),
         Err(why) => out.push(Finding {
+            commit: None,
             kind: Kind::WorkspaceHack,
             subject: "cargo hakari generate --diff".into(),
             detail: format!("NOT MEASURED: {why}"),
@@ -351,10 +356,56 @@ pub struct Request {
     pub old_base_anyway: Option<String>,
     /// `--no-trial <reason>`: with `gates`, do not read the member's own CI trial run, and print the reason ([`member_trial`]).
     pub no_trial: Option<String>,
+    /// `--no-rule54 <reason>`: with `gates`, do not require the member's rule 54 trial (the apps it reaches switched on), and print the reason ([`member_rule54`], decisions 281 and 306).
+    pub no_rule54: Option<String>,
     /// `--gates-base <ref>`: the base the member gate measures from, instead of the merge's first parent. A member's gate plans only
     /// that member's delta; the final gate of a train with `--gates-base origin/main` plans the whole train's rows, so the rows the push
     /// hook and the train-audits guard will ask for already have a pass on this tree and are reused, not run again (user, 2026-11-26).
     pub gates_base: Option<String>,
+}
+
+/// The `Reverted:` lines the merge commit `commit` of the repository at `root` needs, found as `--write-reverted` finds them
+/// ([`reland::lines`], the one generator). Tools that write a synthetic merge (the trial's) put them in its message, so the check
+/// judges the merge as a train merge by `merge member` would be judged (rule 114, decision 322).
+pub fn answer_lines(root: &std::path::Path, commit: &str) -> Result<Vec<String>, String> {
+    let git = Git::new(root);
+    let req = Request {
+        root: Some(root.to_path_buf()),
+        commit: Some(commit.to_string()),
+        branch: None,
+        target: None,
+        generators: false,
+        heavy_generators: false,
+        gates: false,
+        write_reverted: None,
+        old_base_anyway: None,
+        no_trial: None,
+        no_rule54: None,
+        gates_base: None,
+    };
+    let merge = resolve(&git, &req).map_err(|e| e.message)?;
+    reland::lines(&git, &merge, &analyze(&git, &merge).found)
+}
+
+/// The merge check of a tool's synthetic merge (the trial's), as `./dev merge check <commit>` runs it in the repository at `root`
+/// without generators or the member gate (the trial runs no code of the branch); the findings' text is the error.
+pub fn check_synthetic(root: &std::path::Path, commit: &str) -> Result<(), String> {
+    command(&Request {
+        root: Some(root.to_path_buf()),
+        commit: Some(commit.to_string()),
+        branch: None,
+        target: None,
+        generators: false,
+        heavy_generators: false,
+        gates: false,
+        write_reverted: None,
+        old_base_anyway: None,
+        no_trial: None,
+        no_rule54: None,
+        gates_base: None,
+    })
+    .map(|_| ())
+    .map_err(|e| e.message)
 }
 
 /// The step for `--write-reverted`: the lines a re-land explains, written with the message to `file`; says plainly when it tied none.
@@ -580,6 +631,10 @@ fn check(req: &Request) -> Result<Checked, CliError> {
         return Err(CliError::usage("--no-trial needs a reason.")
             .with_hint("Say why, for example --no-trial \"docs-only member, no job of its own to run\"."));
     }
+    if req.no_rule54.as_deref().is_some_and(|r| r.trim().is_empty()) {
+        return Err(CliError::usage("--no-rule54 needs a reason.")
+            .with_hint("Say why, for example --no-rule54 \"docs-only member, it reaches no release app\"."));
+    }
     let root = crate::repo_root::repo_root(req.root.as_deref())?;
     let git = Git::new(&root);
     let merge = resolve(&git, req)?;
@@ -613,7 +668,8 @@ fn check(req: &Request) -> Result<Checked, CliError> {
             };
             let gates_step = || {
                 let git = Git::new(&root);
-                gates::run(&root, &git, &merge, &gates::Real, gates::ENFORCED, req.gates_base.as_deref())
+                let slow = member_slow::for_merge(&root, &merge.parents, &member_slow::Real);
+                gates::run(&root, &git, &merge, &gates::Real, gates::ENFORCED, req.gates_base.as_deref(), &slow)
             };
             let (mut pre_gen, mut pre_gates) = (None, None);
             if req.generators && req.gates && req.commit.is_some() {
@@ -703,20 +759,31 @@ fn check(req: &Request) -> Result<Checked, CliError> {
                         trial_step(&root, &merge, req.no_trial.as_deref(), &member_trial::Real)
                     }),
                 );
+                steps.push(
+                    "rule54",
+                    Some(match merge.parents.as_slice() {
+                        _ if req.commit.is_none() => member_rule54::not_run("a branch is checked before it is merged"),
+                        [train, member] => member_rule54::step(
+                            &root,
+                            &member_branch(&root, &merge, member),
+                            member,
+                            synced_ref(&root, &merge, member).as_deref(),
+                            &["origin/main".to_string(), train.clone()],
+                            req.no_rule54.as_deref(),
+                            &member_rule54::Real,
+                        ),
+                        _ => member_rule54::not_run("the merge does not have two parents"),
+                    }),
+                );
             }
             Ok((merge.label, found, steps, result))
         }
     }
 }
 
-/// The member's own CI trial (`merge sync-member` dispatched it): what the one reader says about the member's head, the second parent.
-fn trial_step(root: &std::path::Path, merge: &Merge, no_trial: Option<&str>, reader: &dyn member_trial::Reader) -> generator_step::Step {
-    if let Some(reason) = no_trial {
-        return member_trial::skipped(reason.trim());
-    }
-    let [_, member] = merge.parents.as_slice() else {
-        return member_trial::not_run("the merge does not have two parents");
-    };
+/// The ref sync-member pushed for the member's head, `sync/<member>/<short sha of the second parent>`, found from the first source that has it
+/// (see [`trial_step`]); `None` when no source names it.
+fn synced_ref(root: &std::path::Path, merge: &Merge, member: &str) -> Option<String> {
     // The trial of this head is of the ref sync-member pushed for it, `sync/<member>/<short sha of the second parent>`. Its name comes
     // from the first source that has it: the merge's `Paddock-Sync-Ref` trailer (else, for a merge made by hand, `synced as <ref>` in
     // its subject: both are [`crate::trailers::merge_member`]'s), a sync ref of origin that points at the member's head, the second parent's
@@ -763,12 +830,32 @@ fn trial_step(root: &std::path::Path, merge: &Merge, no_trial: Option<&str>, rea
             },
         )
     };
-    let Some(synced) = named_in_message.or_else(pointing).or_else(from_parent).or_else(from_message) else {
+    named_in_message.or_else(pointing).or_else(from_parent).or_else(from_message)
+}
+
+/// The member's branch name for a message to a person: the one its sync ref names (`sync/<member>/<sha>`), else the merge's own reading, else
+/// the sha.
+fn member_branch(root: &std::path::Path, merge: &Merge, member: &str) -> String {
+    synced_ref(root, merge, member)
+        .and_then(|r| crate::trailers::split_sync_ref(&r).map(|(m, _)| m.to_string()))
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| merge.member_name.clone())
+}
+
+/// The member's own CI trial (`merge sync-member` dispatched it): what the one reader says about the member's head, the second parent.
+fn trial_step(root: &std::path::Path, merge: &Merge, no_trial: Option<&str>, reader: &dyn member_trial::Reader) -> generator_step::Step {
+    if let Some(reason) = no_trial {
+        return member_trial::skipped(reason.trim());
+    }
+    let [_, member] = merge.parents.as_slice() else {
+        return member_trial::not_run("the merge does not have two parents");
+    };
+    let Some(synced) = synced_ref(root, merge, member) else {
         return member_trial::not_run(
             "neither the merge message, a sync ref nor the member's own subject names its sync ref, so there is no trial ref to read",
         );
     };
-    member_trial::interpret(reader.read(root, &synced, member), &synced)
+    member_trial::interpret(reader.read(root, &synced, member, &[]), &synced)
 }
 
 /// `./dev merge check`. Detector findings are an error (exit 5), so the text goes to standard error like every other failure.

@@ -4,8 +4,53 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### CI: Dyno's screenshots check is red when its harness broke (user decision 288, 2026-12-06; rule NEW-broken-check-not-green)
+### CI: Dyno's screenshots check is red when its harness broke (user decision 288, 2026-12-06; rule 113)
 - New `./dev ci playwright-exit --code <n> --report <json> --finding-project <p> --name <step>` reads Playwright's JSON report: a failed test of `screenshots-check` is a warning and exit 0; a failed regeneration, a global error, a missing report or an unexplained exit code is exit 7; no check test run is exit 6. dyno-screenshots.yml drops its job-level `continue-on-error`.
+
+### CI: a test cache that cannot be held is a typed "not held" outcome, not `continue-on-error` (user decision 287, 2026-12-06; ER-33)
+- The five test-cache steps of ci.yml drop `continue-on-error`. `./dev ci test-cache selfcheck`, `plan` and `record` end exit 0 with one `::warning::test-cache not held (<phase>): <cause>` line and `held=false` in `$GITHUB_OUTPUT` when they cannot do their work (the store does not answer, its self-check fails, the plan or a record cannot be read or written); the tests ran, so it never blocks. A step `Test cache not held (...)` runs on it, and the verdict reader lists each such job as a `::notice::` without changing the grade. **Changed for a developer's shell too:** these three actions now exit 0 with the warning where they exited 1, 5 or 6.
+
+### CI: Debrief's Memory budget step is red when nextest broke (user decision 288, 2026-12-06; rule 113)
+- New `./dev ci nextest-exit --code <n> --name <step>`: nextest exit 100 (a test failed) is a warning and exit 0, 4 (no test ran) is exit 6, any other code (build or set-up broke) is exit 7. debrief.yml's "Memory budget" drops `continue-on-error` and hands nextest's exit code to it.
+
+### CI: the escape monitor's exit comes from `Mode::exit` (user decision 288, 2026-12-06; rule 113)
+- `./dev plan --escapes` ends 0 for an escape (a `::warning::`, report-only), 6 when it read no record and 7 when the command broke (was exit 5 for every finding and exit 1 for a crash); nightly.yml's "Escape monitor" drops `continue-on-error`.
+
+### CI: Dyno's `linux-units` job skips itself without a systemd manager (user decisions 293 and 288, 2026-12-07)
+- New `./dev ci dyno-linux-units --probe` (`manager=true|false` to `$GITHUB_OUTPUT`); the plan job of dyno-release.yml runs it and `linux-units` runs only when it says `true`, so with none the job is skipped (it was a notice with exit 0). With a manager the tool ends 0 for failing tests (a `::warning::`) and 7 when cargo cannot run; a run by hand with no manager is exit 6. The job drops `continue-on-error`.
+
+### Rule 54 for a member plans only the member's own change (user decision 296, 2026-12-07)
+- The member check planned `origin/main..<own tip>`, so a member built on a train (or that merged one) inherited every train member's reach: a tools-only member
+  on train bb was refused as reaching every app. It now plans from the most advanced merge base of its own tip with `origin/main` and the train it joins
+  (`member::plan_base`), so commits the train already holds do not count. A shared-crate change of the member's own is still required, and the rule for merges of
+  main is unchanged.
+
+### Rule 54 for a member branch (user decision 281, 2026-12-06)
+- `./dev ci rule54 --member <branch>` (an alias of `--train`: any pushed branch) names its throwaway `throwaway/rule54-member-<branch>-<short sha>` and keys
+  its record by the branch's head sha. `./dev merge check --gates` and `./dev merge sync-member` refuse a member whose plan (`dev plan origin/main <own tip>`:
+  the `crates` flag and the `apps` it names, never a crate-name list) reaches an app with a release workflow through a shared crate, or an inactive app, unless
+  a green or accepted rule 54 record exists for its head; a head whose only differences are merges of main (or of the train it joins) counts, the rule the
+  trials use. The refusal prints the exact command; `--no-rule54 "<reason>"` skips it and logs the reason, like `--no-trial`. The train's own rule 54 is unchanged.
+  Cause: the paddock-proc start-time fix broke the release gate of an inactive app (Pitwall run 9765, Pitcrew run 9811) that its trial never ran, and was pulled from
+  trains az and ba.
+
+### `./dev ci rule54`: rule 54 in one command (user decision 271, 2026-12-05)
+- `./dev ci rule54 --train <ref> [--apps a,b | --all] [--no-gates] [--max <dur>] [--dry-run] [--json]` replaces the hand steps of rule 54
+  (a throwaway branch of the train tip with every app active, `<app>-release.yml` dispatched with gates on and the bundle built, Pitcrew
+  last, the runs waited on and read). The apps come from the planner (`./dev plan origin/main <train tip>`) unless `--apps` names them;
+  the throwaway `throwaway/rule54-<train>-<short sha>` is made and pushed in the tool's own clone (hooks off, as a trial ref is) with the
+  reached apps active and `by = "user"` untouched; each release workflow is dispatched through the shared held dispatch (runner-busy
+  guard, dispatch token, run id held), one at a time, in the order of `docs/ci-rule54.toml` (`last`); a run whose failed jobs all show the
+  artifact upload timing out (CreateArtifact, an upload step) is rerun once with `rerun-failed-jobs`, never more.
+- One line per app: `green`, `red: <job>: <first error>`, `accepted: <reason>` (a red listed in `docs/ci-rule54.toml` with its user decision
+  and review date; starts with decision 226, Pitcrew's Windows act-gate), `not measured: <why>` or `skipped:` (no `<app>-release.yml`).
+  A green run with no passed bundle job is not green. Exit 5 on a red, 6 on a not-measured. The throwaway ref is listed, never deleted.
+- The release workflow of an app is read from its contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief: `debrief.yml`, dispatched with
+  `bundles=true`) else `<app>-release.yml`; the inputs it takes (`gates`, `bundles`) come from the job model. A red is accepted only by test: the
+  register entry (decision 226) names the binary (`endings`) and test prefix (`the_act_gate_sees_`), and the job must have exactly that one failing test.
+- No dispatch starts from 04:30 to 06:30 local (`QUIET_WINDOW`). The result is recorded per train tip in the state folder; `./dev ci landing-held`
+  refuses while rule 54 is red and holds (exit 6) while it is missing, unfinished or not covering a reached app, for a train that reaches an app with a release workflow.
+- A tool, not a check: no report-only phase. The register's growth is read by hand in review until a check reads it (ER-46).
 
 ### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
 - `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side

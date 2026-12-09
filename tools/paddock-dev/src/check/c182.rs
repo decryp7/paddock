@@ -15,8 +15,8 @@
 //! tells a reader the version is the convention, and what Renovate's `helpers:pinGitHubActionDigests` writes and bumps; the YAML
 //! reader does not keep comments, so the check judges the SHA only.
 //!
-//! Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree, recorded here and in docs/gates.toml
-//! (`[[report_only]]` C182). No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
+//! Blocking (errors, mode gate) since its first green run on the real tree, ci.yml run 9910 (05d4d10aa, 2026-12-08; ER-41; user decision 334).
+//! No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::record::Precondition;
@@ -118,7 +118,7 @@ impl Check for C182 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -175,7 +175,7 @@ impl Check for C182 {
                 .filter(|n| n.text().is_some_and(|u| !is_exempt(u.trim())))
                 .count();
             for s in scan(&doc) {
-                findings.push(Finding::warn(
+                findings.push(Finding::error(
                     "C182",
                     RULE,
                     f,

@@ -1,9 +1,9 @@
 use crate::{
     append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
-    ci_isolation, ci_job_model, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, debrief_test_setup,
-    deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load,
-    local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr, pre_push, queue, release_isolation, slots,
-    test_cache, test_features, wait, worktree,
+    ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
+    debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints,
+    lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr, pre_push, queue,
+    release_isolation, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -359,6 +359,10 @@ struct SyncMemberArgs {
     /// printed. After the static rows pass the trial is dispatched from the sync tip, pushed as `sync/<member>/<short sha>` (integrator role only); `merge check --gates` reads it.
     #[arg(long, value_name = "REASON")]
     no_trial: Option<String>,
+    /// Do not require the member's rule 54 trial (decision 306: a member whose plan reaches a release app through a shared crate or an
+    /// inactive app's build inputs needs a green `ci.yml` trial made with those apps switched on, which `sync-member` dispatches); the reason is printed.
+    #[arg(long, value_name = "REASON")]
+    no_rule54: Option<String>,
     /// The longest the trial's dispatch waits for a busy runner (default 30m).
     #[arg(long, value_name = "DURATION", default_value = merge_check::trial_dispatch::DEFAULT_MAX)]
     trial_max: String,
@@ -438,6 +442,10 @@ struct MergeCheckArgs {
     /// (like `--old-base-anyway`). A red trial otherwise blocks the member, a running one is not a pass.
     #[arg(long, value_name = "REASON")]
     no_trial: Option<String>,
+    /// Do not require the member's rule 54 trial (decision 306: a member whose plan reaches a release app through a shared crate or an
+    /// inactive app's build inputs needs a green `ci.yml` trial made with those apps switched on, which `sync-member` dispatches); the reason is printed.
+    #[arg(long, value_name = "REASON")]
+    no_rule54: Option<String>,
     /// With `--gates`: measure the member gate from this ref (`origin/main`) instead of the merge's first parent, so it plans the whole
     /// train's rows and leaves a pass for each: the push hook and the train-audits guard then reuse them on the same tree.
     #[arg(long, value_name = "REF")]
@@ -495,10 +503,13 @@ enum CiCommand {
     /// server marks a job failed but its log is missing or shows every step passed.
     JobRecord(ci_runs::job_record::JobRecordArgs),
     /// Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p
-    /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container, by design: decision 159) is a
-    /// `::notice::` line, not measured, exit 0, never a pass; failing tests are exit 1.
+    /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7.
     DynoLinuxUnits(ci_dyno_linux_units::DynoLinuxUnitsArgs),
-    /// What a report-only `playwright test` step ended with, as an exit code (rule NEW-broken-check-not-green, user decision 288): the step runs
+    /// What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step
+    /// runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the
+    /// build or the set-up broke) is exit 7, so the step needs no `continue-on-error`.
+    NextestExit(ci_nextest_exit::NextestExitArgs),
+    /// What a report-only `playwright test` step ended with, as an exit code (rule 113, user decision 288): the step runs
     /// Playwright with the json reporter and hands its exit code and report here; a failed test of the finding project is a warning and exit 0,
     /// no test run is exit 6, and a broken harness (another project failed, a global error, no report) is exit 7.
     PlaywrightExit(ci_playwright_exit::PlaywrightExitArgs),
@@ -580,6 +591,10 @@ enum CiCommand {
     /// Whether a push to main ends early because a full green run of the workflow, with no FLAKY test, already tested this exact
     /// commit (`reuse=true|false` and `run=<id>` to GITHUB_OUTPUT; ER-49). Fails open: anything unreadable lets the run proceed.
     Reuse(ci_runs::ReuseArgs),
+    /// Rule 54 in one command (user decision 271): the apps the train reaches (the planner), a throwaway ref of the train tip with those
+    /// apps active, each `<app>-release.yml` dispatched on it one at a time (gates on, Pitcrew last), the run ids held, one rerun of an
+    /// infra fault, and one line per app: green, red, accepted (docs/ci-rule54.toml) or not measured. `--dry-run` prints the plan only.
+    Rule54(ci_runs::rule54::Rule54Args),
     /// Dispatch a workflow once no other run is on its single-machine runner (macOS, Windows): waits like `wait --ci-run`, at
     /// most --max, then ends with an `::error::` naming the busy run. Linux-only workflows dispatch at once, and so does a train
     /// (`train/*`) whose workflow waits in its own first job (the runner-wait action), so scheduled runs see it queued.
@@ -727,6 +742,22 @@ enum GatesCommand {
     CrateCoverage(GatesRootArgs),
     /// Refuse a release tag while the lint-adoption ratchets of its app are not empty (nothing else of C100 can refuse it).
     Ratchet(GatesRatchetArgs),
+    /// The register entries whose review_by is within --days of today or has passed (id, owner, review_by, days left, whether the next
+    /// move needs `approved: user`; use --json). Exit 0 when there are none, 5 when some are listed. The land-train skill runs it first.
+    Due(GatesDueArgs),
+}
+
+#[derive(Args)]
+struct GatesDueArgs {
+    /// The repository root.
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// The window: entries due within this many days of today (or already past) are listed.
+    #[arg(long, default_value_t = 7)]
+    days: i64,
+    /// The revision the register history is read against.
+    #[arg(long, default_value = "origin/main")]
+    base: String,
 }
 
 #[derive(Args)]
@@ -926,6 +957,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                     write_reverted: a.write_reverted,
                     old_base_anyway: a.old_base_anyway,
                     no_trial: a.no_trial,
+                    no_rule54: a.no_rule54,
                     gates_base: a.gates_base,
                 },
                 out,
@@ -1045,6 +1077,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             command: CiCommand::DynoLinuxUnits(a),
         } => ci_dyno_linux_units::command(&a),
         Command::Ci {
+            command: CiCommand::NextestExit(a),
+        } => ci_nextest_exit::command(&a),
+        Command::Ci {
             command: CiCommand::PlaywrightExit(a),
         } => ci_playwright_exit::command(&a),
         Command::Ci {
@@ -1071,6 +1106,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::Dispatch(a),
         } => ci_runs::dispatch(&a),
+        Command::Ci {
+            command: CiCommand::Rule54(a),
+        } => ci_runs::rule54::command(&a),
         Command::Ci {
             command: CiCommand::RunnerWait(a),
         } => ci_runs::runner_wait(&a),
@@ -1135,6 +1173,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Gates {
             command: GatesCommand::Ratchet(a),
         } => gates::command::ratchet(a.root.as_deref(), &a.base, &a.release_tag),
+        Command::Gates {
+            command: GatesCommand::Due(a),
+        } => gates::command::due(a.root.as_deref(), &a.base, a.days, gates::register::Date::today()),
         Command::Check {
             command:
                 CheckCommand::Run {
@@ -1201,6 +1242,7 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             write_reverted: a.write_reverted,
             old_base_anyway: a.old_base_anyway,
             no_trial: a.no_trial,
+            no_rule54: a.no_rule54,
             gates_base: a.gates_base,
         }),
         Command::Merge {
@@ -1212,6 +1254,7 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             &merge_check::sync_member::Options {
                 no_static: a.no_static.as_deref(),
                 no_trial: a.no_trial.as_deref(),
+                no_rule54: a.no_rule54.as_deref(),
                 trial_max: &a.trial_max,
                 relands: &a.reland,
             },

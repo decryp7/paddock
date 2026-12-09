@@ -53,7 +53,7 @@ pub struct Seen {
 }
 
 impl Mode {
-    /// The exit code of a run that saw `seen` (rule NEW-broken-check-not-green, user decision 285; ER-33): a broken check is
+    /// The exit code of a run that saw `seen` (rule 113, user decision 285; ER-33): a broken check is
     /// [`Exit::CheckBroken`] and a run that measured nothing [`Exit::NotMeasured`] in either mode, so a report-only check never ends green
     /// without having looked. Only a gate turns findings ([`Exit::Findings`]) or a part it could not read ([`Exit::NotMeasured`]) into a
     /// failure; report-only, those stay warnings.
@@ -549,7 +549,7 @@ fn write_pins(meta: &dyn Metadata, root: &Path, files: &[String]) -> Result<Repo
 mod tests {
     use super::*;
 
-    /// Rule NEW-broken-check-not-green: whatever the mode, a broken check is red (7) and one that measured nothing is not measured (6);
+    /// Rule 113: whatever the mode, a broken check is red (7) and one that measured nothing is not measured (6);
     /// report-only findings and a part not measured stay a pass with warnings, and a gate fails on them.
     #[test]
     fn a_report_only_check_that_is_broken_or_measured_nothing_never_exits_green() {
@@ -585,7 +585,7 @@ mod tests {
         items.iter().map(|s| (*s).to_string()).collect()
     }
 
-    /// Rule NEW-broken-check-not-green: the guard is report-only, but a pins file it cannot read, or no workspace resolved, means it
+    /// Rule 113: the guard is report-only, but a pins file it cannot read, or no workspace resolved, means it
     /// compared nothing: not measured (exit 6), never green. A finding stays a warning.
     #[test]
     fn a_report_only_guard_that_could_not_read_its_pins_or_any_workspace_is_not_measured() {

@@ -2,9 +2,10 @@
 //! (`<hash>/paddock-dev-<host>`) and paddock-dev keeps the tools it builds (`throttle-<hash>/heavy`, [`crate::heavy_tool`]).
 //! One mechanism for every cached tool, so a long run never loses the binary it resolved (ER-21; CI run 7773's job-isolation, and
 //! on 2026-11-14 six generators of one train-10 `gen check` found heavy gone):
-//!  - [`hold`]: a run that starts a cached tool more than once holds its own name for it, a hard link (else a copy) under
-//!    `<home>/held/`, and starts that. No prune, failed probe or publish by another run can take it away. `./dev`'s prune never
-//!    removes an entry with a held file (a link count above one), so the entry stays as well.
+//!  - [`hold`]: a run that starts a cached tool more than once holds its own name for it under `<home>/held/<entry>/` (a copy on
+//!    macOS, a hard link elsewhere: `paddock_env::program_file::place`, rule 112), and starts that. No
+//!    prune, failed probe or publish by another run can take it away. `./dev`'s prune never removes an entry whose folder under
+//!    `held/` holds a file (nor one with a file of more than one link, a flat hold an older paddock-dev made), so the entry stays as well.
 //!  - [`touch`]: a cache hit marks its entry as used; the prune keeps an entry used within the last day.
 //!  - [`hold_self`]: paddock-dev holds its own binary for the whole run when it runs from the cache, and [`self_exe`] names that
 //!    hold, so the tool's own children (the planner, the pre-push gates) never start a path that is gone.
@@ -67,22 +68,46 @@ pub fn hold(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Hel
 
 /// [`hold`] without the message: paddock-dev's hold of itself happens on every run and would say it every time.
 fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, String> {
-    let dir = home(env)?.join("held");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot hold {tool}: cannot make {}: {e}. Next: make it writable", dir.display()))?;
-    sweep_holds(&dir);
+    let home = home(env)?;
+    let held = home.join("held");
+    std::fs::create_dir_all(&held)
+        .map_err(|e| format!("cannot hold {tool}: cannot make {}: {e}. Next: make it writable", held.display()))?;
+    sweep_holds(&held);
+    let dir = held.join(entry_of(&home, bin).unwrap_or_default());
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let path = dir.join(exe(&format!("{tool}-{}-{nanos:x}.{}", std::process::id(), own_namespace())));
-    // A hard link costs nothing and keeps the file alive whatever happens to the cache's name; a copy where links do not work.
-    std::fs::hard_link(bin, &path)
-        .or_else(|_| std::fs::copy(bin, &path).map(|_| ()))
+    // A file of its own on macOS, a hard link elsewhere (rule 112): either keeps the binary whatever
+    // happens to the cache's name. The entry's folder is made again once if the prune removed it in between (it removes only an
+    // empty one).
+    let place = || std::fs::create_dir_all(&dir).and_then(|()| paddock_env::program_file::place(bin, &path));
+    place()
+        .or_else(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound && bin.is_file() {
+                place()
+            } else {
+                Err(e)
+            }
+        })
         .map_err(|e| {
-            format!(
-                "cannot hold {tool}: {} could not be linked or copied to {}: {e}. Next: run the command again (another agent may have replaced the cache at that moment)",
-                bin.display(),
-                path.display()
-            )
+            format!("cannot hold {tool}: {e}. Next: run the command again (another agent may have replaced the cache at that moment)")
         })?;
     Ok(Held { path })
+}
+
+/// Whether `root` is one of the cache's folders: its builds (`bin`, `bin-source`) or a run's own holds (`held`). A program started from
+/// a hold (a detached run its parent started from the parent's own hold, user decision 323) holds itself again, so it does not lose
+/// its binary when the parent ends and releases its hold.
+fn in_cache_roots(home: &Path, root: &Path) -> bool {
+    ["bin", "bin-source", "held"].iter().any(|b| root == home.join(b))
+}
+
+/// The cache entry `bin` sits in (`<home>/bin*/<entry>/<tool>`): the folder under `held/` its holds go in, which `./dev`'s prune
+/// reads to keep the entry. `None` for a binary outside the cache: its holds go in `held/` itself.
+fn entry_of(home: &Path, bin: &Path) -> Option<std::ffi::OsString> {
+    let entry = bin.parent()?;
+    let root = entry.parent()?;
+    let cached = in_cache_roots(home, root);
+    cached.then(|| entry.file_name().map(std::ffi::OsStr::to_os_string)).flatten()
 }
 
 /// The namespace id from what was read (pure, so its edges are tested on every platform): the boot id's hex digits followed by the
@@ -184,7 +209,7 @@ pub struct SweepReport {
 /// one that names none says nothing about this process table, so it goes only when over a week old (ER-51: never evict another
 /// holder's copy). A hold that cannot be checked stays and is counted: a wrong removal takes the binary from a running tool (ER-33).
 pub fn sweep_holds(dir: &Path) -> SweepReport {
-    sweep_with(
+    sweep_tree(
         dir,
         &own_namespace(),
         &paddock_proc::ProcessId::recorded_presence,
@@ -193,6 +218,28 @@ pub fn sweep_holds(dir: &Path) -> SweepReport {
         cfg!(target_os = "linux"),
         SystemTime::now(),
     )
+}
+
+/// [`sweep_with`] over `dir` and over each entry's folder in it (`held/<entry>/`, see [`hold`]); the folders themselves stay.
+fn sweep_tree(
+    dir: &Path,
+    own: &str,
+    presence: &dyn Fn(u32, i64) -> paddock_proc::Presence,
+    alive: &dyn Fn(u32) -> paddock_proc::Presence,
+    linux: bool,
+    now: SystemTime,
+) -> SweepReport {
+    let mut report = sweep_with(dir, own, presence, alive, linux, now);
+    let Ok(entries) = std::fs::read_dir(dir) else { return report };
+    // per-item: one folder per cached entry that was ever held, a handful
+    for e in entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+        let r = sweep_with(&e.path(), own, presence, alive, linux, now);
+        report.removed += r.removed;
+        report.live += r.live;
+        report.foreign += r.foreign;
+        report.unverified += r.unverified;
+    }
+    report
 }
 
 fn sweep_with(
@@ -208,7 +255,8 @@ fn sweep_with(
     let now_ms = now
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    for e in entries.flatten() {
+    // An entry's folder is read by `sweep_tree`, never counted as a hold.
+    for e in entries.flatten().filter(|e| !e.file_type().is_ok_and(|t| t.is_dir())) {
         let file_name = e.file_name().to_string_lossy().into_owned();
         let Some((pid, written_ms, namespace)) = parse_hold(&file_name) else {
             report.unverified += 1;
@@ -276,7 +324,7 @@ pub fn hold_self(env: &HashMap<String, String>) -> Option<&'static Path> {
         .get_or_init(|| {
             let me = std::env::current_exe().ok()?;
             let home = home(env).ok()?;
-            let cached = ["bin", "bin-source"].iter().any(|b| me.starts_with(home.join(b)));
+            let cached = ["bin", "bin-source", "held"].iter().any(|b| me.starts_with(home.join(b)));
             if !cached {
                 return None;
             }
@@ -284,6 +332,25 @@ pub fn hold_self(env: &HashMap<String, String>) -> Option<&'static Path> {
         })
         .as_ref()
         .map(Held::path)
+}
+
+/// The hold the process `pid` made of paddock-dev ([`hold_self`]), if it has made one: `held/<entry>/paddock-dev-<pid>-*`.
+pub fn hold_of_pid(env: &HashMap<String, String>, pid: u32) -> Option<PathBuf> {
+    let held = home(env).ok()?.join("held");
+    let prefix = format!("paddock-dev-{pid}-");
+    // per-item: one folder per cached entry that was ever held, a handful
+    std::fs::read_dir(held)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .flat_map(|e| std::fs::read_dir(e.path()).into_iter().flatten().flatten())
+        .map(|f| f.path())
+        .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
+}
+
+/// Whether this process holds itself ([`hold_self`] made a hold): the parent of a detached run waits for the run's own hold only then.
+pub fn holds_self() -> bool {
+    matches!(SELF_HOLD.get(), Some(Some(_)))
 }
 
 /// Ends this process's own hold ([`hold_self`]): `std::process::exit` runs no destructors.
@@ -359,14 +426,11 @@ mod tests {
                 !held.path().starts_with(home.path().join("bin")),
                 "outside the folder `./dev` prunes"
             );
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                assert!(
-                    std::fs::metadata(&cached).unwrap().nlink() > 1,
-                    "{tool}: `./dev`'s prune sees the entry is held"
-                );
-            }
+            assert_eq!(
+                held.path().parent(),
+                Some(home.path().join("held").join(format!("{tool}-abc")).as_path()),
+                "{tool}: `./dev`'s prune sees the entry is held (its folder under held/ is not empty)"
+            );
             // Another agent's `./dev` prunes the entry (or a failed probe removes the binary) mid-run: the cached name is gone.
             std::fs::remove_file(&cached).unwrap();
             assert!(held.path().is_file(), "{tool}: the held binary is still there for the later steps");
@@ -408,6 +472,77 @@ mod tests {
         );
         drop(second);
         drop(first);
+    }
+
+    /// Rule 112: on macOS a hold is a file of its own, since a removed hard link of a program that starts
+    /// gets the processes sharing its file killed there (lessons.md, "A removed hard link of a program gets its siblings killed on
+    /// macOS"). It sits in `held/<entry>/`, which `./dev`'s prune reads to keep the entry (a copy adds no link to count); the folder
+    /// stays when the hold ends.
+    #[test]
+    fn a_hold_sits_in_its_entrys_folder_and_on_macos_shares_no_file_with_the_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let env = env_for(home.path());
+        let cached = fake_tool(home.path(), "throttle-abc", "throttle");
+        let held = hold("throttle", &cached, &env).unwrap();
+        let folder = home.path().join("held/throttle-abc");
+        assert_eq!(held.path().parent(), Some(folder.as_path()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (c, h) = (std::fs::metadata(&cached).unwrap(), std::fs::metadata(held.path()).unwrap());
+            if cfg!(target_os = "macos") {
+                assert_ne!(
+                    c.ino(),
+                    h.ino(),
+                    "on macOS the hold is a copy, never a hard link of the cached binary"
+                );
+                assert_eq!(c.nlink(), 1);
+            } else {
+                assert_eq!(c.ino(), h.ino(), "elsewhere a hard link: free");
+            }
+        }
+        drop(held);
+        assert!(
+            folder.is_dir(),
+            "the entry's folder stays for the next hold; the prune removes it with the entry"
+        );
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    }
+
+    /// The sweep reads the holds in every entry's folder as well as the old flat ones, and never counts a folder as a hold.
+    #[test]
+    fn the_sweep_reads_each_entrys_folder_and_counts_no_folder_as_a_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("throttle-abc");
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::create_dir_all(dir.path().join("0123456789abcdef0123456789abcdef01234567")).unwrap();
+        let ns = Some(OWN);
+        let dead_in_entry = hold_name("throttle", dead_pid(), Duration::from_secs(60), ns);
+        let live_in_entry = hold_name("throttle", std::process::id(), Duration::ZERO, ns);
+        let dead_flat = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), ns);
+        touch_all(&entry, &[&dead_in_entry, &live_in_entry]);
+        touch_all(dir.path(), &[&dead_flat]);
+        let r = sweep_tree(
+            dir.path(),
+            OWN,
+            &paddock_proc::ProcessId::recorded_presence,
+            // conformance: pid-liveness — the process table alone is the point: the recorded start is what a clock step breaks; a reused pid only keeps a record up to a week
+            &|pid| paddock_proc::presence(pid),
+            cfg!(target_os = "linux"),
+            SystemTime::now(),
+        );
+        assert_eq!(
+            r,
+            SweepReport {
+                removed: 2,
+                live: 1,
+                foreign: 0,
+                unverified: 0
+            },
+            "{r:?}"
+        );
+        assert!(!entry.join(&dead_in_entry).exists() && !dir.path().join(&dead_flat).exists());
+        assert!(entry.join(&live_in_entry).exists() && entry.is_dir());
     }
 
     /// A hold named as `hold` names it (`<tool>-<pid>-<nanos, hex>.<namespace, hex>`, the namespace left out for the old name), made
@@ -686,6 +821,33 @@ mod tests {
             .err()
             .unwrap();
         assert!(why.contains("cannot hold throttle") && why.contains("Next:"), "{why}");
+    }
+
+    /// A program started from a hold (a detached run, user decision 323) is in the cache for [`hold_self`]: it holds itself again, in the
+    /// same entry's folder, so the parent releasing its hold does not take the binary away (the first real detached run died with exit 127).
+    #[test]
+    fn a_program_started_from_a_hold_is_in_the_cache_and_names_its_entry() {
+        let home = Path::new("home");
+        let held = home.join("held").join("e1").join("paddock-dev-1-a.0");
+        assert_eq!(entry_of(home, &held), Some("e1".into()));
+        assert_eq!(entry_of(home, &home.join("bin").join("e2").join("paddock-dev")), Some("e2".into()));
+        assert_eq!(entry_of(home, &home.join("elsewhere").join("e3").join("paddock-dev")), None);
+    }
+
+    #[test]
+    fn the_hold_of_a_pid_is_found_by_its_name_and_a_missing_one_is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("held").join("e1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("paddock-dev-77-abc.0"), b"x").unwrap();
+        let env = env_for(home.path());
+        assert_eq!(hold_of_pid(&env, 77), Some(dir.join("paddock-dev-77-abc.0")));
+        assert_eq!(
+            hold_of_pid(&env, 7),
+            None,
+            "a pid that only starts with the same digits is another run"
+        );
+        assert_eq!(hold_of_pid(&env, 78), None);
     }
 
     #[cfg(unix)]

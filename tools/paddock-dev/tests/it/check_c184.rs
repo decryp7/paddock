@@ -47,7 +47,7 @@ fn c184_reports_both_incidents_as_warnings() {
     );
     assert!(r.findings[1].message.contains("`vars`"), "{:?}", r.findings);
     assert!(r.findings[0].fix.contains("with:"), "{:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 2));
+    assert_eq!((r.errors(), r.warnings()), (2, 0));
 }
 
 /// The contexts an action gets stay green, `env` in a step field included; a workflow may read `vars`.
@@ -118,7 +118,7 @@ fn c184_an_action_that_does_not_parse_is_not_measured() {
     assert!(r.errors() >= 1, "{:?}", r.findings);
 }
 
-/// This working tree: the check runs over every composite action and never fails the run (report-only). After the composite fix
+/// This working tree: the check runs over every composite action and has no finding (blocking, ER-41). After the composite fix
 /// (setup-rust, build-folder) the report is empty.
 #[test]
 fn live_c184_the_real_actions_read_only_the_contexts_they_get() {
@@ -130,6 +130,6 @@ fn live_c184_the_real_actions_read_only_the_contexts_they_get() {
             run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert_eq!(r.errors(), 0, "blocking, no error: {:?}", r.findings);
     assert!(r.findings.is_empty(), "a context a composite action does not get: {:?}", r.findings);
 }
