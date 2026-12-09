@@ -1327,3 +1327,34 @@ fn dev_command_paths() -> std::collections::BTreeSet<String> {
     walk(&Cli::command(), "", &mut out);
     out
 }
+
+#[cfg(test)]
+mod exit_tools_tests {
+    use super::Cli;
+    use crate::gates::shell::ExitTools;
+    use clap::CommandFactory;
+
+    /// `.gitea/exit-tools.toml` (what C100 reads) names real `./dev` commands that take the declared flag: a tool that is renamed or
+    /// loses its code flag fails here, and an emptied register fails the non-empty check (ER-33).
+    #[test]
+    fn the_exit_tools_register_names_real_commands() {
+        let text = include_str!("../../../.gitea/exit-tools.toml");
+        let tools = ExitTools::parse(text).expect("the register parses");
+        let declared = tools.commands();
+        assert!(!declared.is_empty(), "the register declares no tool");
+        let cli = Cli::command();
+        for (command, flag) in declared {
+            let mut node = &cli;
+            for word in command.split_whitespace() {
+                node = node
+                    .find_subcommand(word)
+                    .unwrap_or_else(|| panic!("`./dev {command}` is not a command"));
+            }
+            let long = flag.trim_start_matches("--");
+            assert!(
+                node.get_arguments().any(|a| a.get_long() == Some(long)),
+                "`./dev {command}` takes no {flag}"
+            );
+        }
+    }
+}
