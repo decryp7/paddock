@@ -199,6 +199,8 @@ fn resolve<'a>(refs: &'a HashMap<String, String>, name: &str) -> Option<&'a Stri
 }
 
 /// The refs and the base are read once; the branches run in `lanes` threads; the answer is in the order of `names`.
+// `rows`, `look` and `ready` are the three seams the tests replace (the static rows, the rule 54 reader, the readiness step).
+#[allow(clippy::too_many_arguments)]
 fn run(
     root: Option<&Path>,
     names: &[String],

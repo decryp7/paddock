@@ -333,7 +333,12 @@ fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
         .filter(|id| !crate::gate_rows::kind_of(id).is_some_and(|k| k.per_workspace))
         .collect();
     fixed.sort();
-    let mut want: Vec<String> = crate::gate_rows::row_set().iter().map(|s| s.to_string()).collect();
+    // `rule54` is never a run gate: it plans a skip, or a not-measured row with the trial command (its own test, above).
+    let mut want: Vec<String> = crate::gate_rows::row_set()
+        .iter()
+        .filter(|s| **s != "rule54")
+        .map(|s| s.to_string())
+        .collect();
     want.sort();
     assert_eq!(fixed, want, "add the new row to the table in gate_rows.rs");
 }

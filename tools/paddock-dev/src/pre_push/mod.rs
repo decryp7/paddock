@@ -1363,7 +1363,7 @@ fn rule54_fact(args: &PrePushArgs, shape: &push_shape::Shape, pushes: &[Pushed],
         return gates::Rule54Fact::NotAsked;
     }
     if args.dry_run {
-        return gates::Rule54Fact::Read(Err("a dry run reads no trial".into()));
+        return gates::Rule54Fact::Read(Err("a dry run does not read the trial".into()));
     }
     let head = match pushes.first() {
         Some(p) => Some(p.sha.clone()),

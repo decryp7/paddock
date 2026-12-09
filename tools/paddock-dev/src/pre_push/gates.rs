@@ -1069,7 +1069,7 @@ fn rule54(facts: &Facts) -> Planned {
         },
         Rule54Fact::Read(Err(why)) => Planned::NotMeasured {
             id,
-            reason: format!("rule54: the apps the push reaches or their trial could not be read: {why}"),
+            reason: format!("rule54: not measured ({why})"),
             next: "run `./dev plan origin/main --explain` and `./dev ci trial-verdict --help`; this is not a finding in your change".into(),
         },
         Rule54Fact::Read(Ok(Reach::NotApplicable)) => Planned::Skip {

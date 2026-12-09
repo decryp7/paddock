@@ -137,7 +137,9 @@ pub fn required_at_with(
 }
 
 /// The full sha of `head`, and the release workflows and active apps of its tree.
-fn tree_facts(git: &Git, head: &str) -> Result<(String, BTreeMap<String, Target>, BTreeSet<String>), String> {
+type TreeFacts = (String, BTreeMap<String, Target>, BTreeSet<String>);
+
+fn tree_facts(git: &Git, head: &str) -> Result<TreeFacts, String> {
     let full = git
         .text(&["rev-parse", "--verify", &format!("{head}^{{commit}}")])
         .map(|t| t.trim().to_string())
