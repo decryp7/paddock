@@ -318,7 +318,7 @@ Reverted: a.txt: known\nPaddock-Trial-Activate: dyno\n"
             Ok(vec!["Reverted: a.txt: known".into(), "Reverted: b.txt: own".into()])
         };
         let mut seen = Vec::new();
-        let out = merge(&mut m, Path::new("/r"), &spec(&[]), &answers, &mut |_, c| seen.push(c.to_string())).unwrap();
+        let out = merge(&mut m, Path::new("repo"), &spec(&[]), &answers, &mut |_, c| seen.push(c.to_string())).unwrap();
         let Merged::Made {
             head, message, answered, ..
         } = out
@@ -342,7 +342,7 @@ Reverted: a.txt: known\nPaddock-Trial-Activate: dyno\n"
             refuse: false,
         };
         let mut seen = Vec::new();
-        let out = merge(&mut m, Path::new("/r"), &spec(&[]), &|_, _| Ok(Vec::new()), &mut |_, c| {
+        let out = merge(&mut m, Path::new("repo"), &spec(&[]), &|_, _| Ok(Vec::new()), &mut |_, c| {
             seen.push(c.to_string())
         })
         .unwrap();
@@ -357,7 +357,7 @@ Reverted: a.txt: known\nPaddock-Trial-Activate: dyno\n"
             calls: RefCell::default(),
             refuse: true,
         };
-        let out = merge(&mut m, Path::new("/r"), &spec(&[]), &|_, _| panic!("not read"), &mut |_, _| {
+        let out = merge(&mut m, Path::new("repo"), &spec(&[]), &|_, _| panic!("not read"), &mut |_, _| {
             panic!("not checked")
         })
         .unwrap();
@@ -366,7 +366,7 @@ Reverted: a.txt: known\nPaddock-Trial-Activate: dyno\n"
             calls: RefCell::default(),
             refuse: false,
         };
-        let e = merge(&mut m, Path::new("/r"), &spec(&[]), &|_, _| Err("no".into()), &mut |_, _| {
+        let e = merge(&mut m, Path::new("repo"), &spec(&[]), &|_, _| Err("no".into()), &mut |_, _| {
             panic!("not checked")
         })
         .unwrap_err();
