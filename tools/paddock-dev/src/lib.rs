@@ -50,6 +50,7 @@
 pub mod active_apps;
 pub mod append_driver;
 pub mod audit;
+pub mod base_ref;
 pub mod cargo_target;
 pub mod check;
 pub mod check_ids;
