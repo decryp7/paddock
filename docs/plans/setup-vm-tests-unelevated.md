@@ -136,7 +136,7 @@ change whose cost buys 21 tests that still leave G1 to G7 open.
 
 ## 8. Stage log (what each stage proved)
 
-- **Decision 313 (2026-12-07): option A, staged; decision 314: rule NEW-tests-unelevated.** Stages: 1 class A; 2 S1 then class B; 3 S2 (a pure refactor first, then the seam) then class C;
+- **Decision 313 (2026-12-07): option A, staged; decision 314: rule 117.** Stages: 1 class A; 2 S1 then class B; 3 S2 (a pure refactor first, then the seam) then class C;
   4 independent security review (ER-8) before anything lands past S2.
 - **Stage 1, head 64fe6ca0f, run 9890 (green).** The command no longer asks for an administrator and every step prints `elevated properties not measured: G1 to G7`; the workflow runs the five
   class-A tests by module path (`binary(vm) and (test(=windows::<name>) ...)`); the other 21 are registered as not run in `docs/gates.toml`
@@ -172,7 +172,7 @@ change whose cost buys 21 tests that still leave G1 to G7 open.
   key that stays (the Uninstall key and the seam hive, tracked apart). New gap G9 (above).
 - **Round 2 of the security review of stage 3 (APPROVE for landing as far as security goes, no P1; head ebd090376).** The independent reviewer's findings, as the coordinator passed them on (the reviewer's own report text is not in this repository; this is the record of its verdict and findings):
   (1) P2, the G5 label under-reported: without SeDebugPrivilege `stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone` returns `not measured` before it does anything, so all of stop-all is unmeasured, the same-session namesake rule included, not only the cross-session part. G5 is now "stop-all (any session): not measured without SeDebugPrivilege" in the job's notice, this plan, the workflow comment, the test's record and the CHANGELOG.
-  (2) P2, rule NEW-tests-unelevated (3) said an elevated-only property "is covered by a run on an elevated machine", but no such run exists: it now says "is listed until a run on an elevated machine covers it (none yet: plan §5)".
+  (2) P2, rule 117 (3) said an elevated-only property "is covered by a run on an elevated machine", but no such run exists: it now says "is listed until a run on an elevated machine covers it (none yet: plan §5)".
   (3) P2, `tag-rehearsal.yml` did not run `setup-windows-tests` although a real Dyno or Pitwall tag waits for it (`dyno-release.yml`, `pitwall-release.yml`): the rehearsal runs it once, before `rehearse-dyno`, and its verdict reads it. It passes `BUILD_INPUTS_TOKEN` as the real jobs do; `tag-rehearsal.test.mjs` allows that one secrets block. No named difference 6 was needed.
   (4) P3, a pure control for `split_sddl` (`split_sddl_drops_the_ai_flag_but_not_the_protected_flag`): dropping only the protected flag still reads as different.
   The `D:PAI` against `D:P` finding (run 9934, fixed in ebd090376): the shipped text carries `AI` (SE_DACL_AUTO_INHERITED), which only the inheritance-aware setters keep; a folder created with the descriptor reads back `D:P`. Sources, by title (read by the reviewer, not re-read here): Microsoft Learn, "Automatic Propagation of Inheritable ACEs", and the remarks of `CreatePrivateObjectSecurityEx` on SE_DACL_AUTO_INHERITED. The comparison ignores `AI` only; the protected flag and every ACE still decide.

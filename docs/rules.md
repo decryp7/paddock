@@ -733,7 +733,7 @@ baseline), and nobody read the warning for a week; C186 went red on nightlies 95
 did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-green-runs-2026-12-06-decision-285)). Status: in force.
 
 ## Tests run without admin rights (user decision 314, 2026-12-07)
-NEW-tests-unelevated. **Tests run without administrator rights wherever possible** (user decisions 313 and 314, 2026-12-07, in chat; ER-14, ER-33, ER-37, ER-44).
+117. **Tests run without administrator rights wherever possible** (user decisions 313 and 314, 2026-12-07, in chat; ER-14, ER-33, ER-37, ER-44).
 (1) A test never needs an elevated token when the property it proves can be shown without one. (2) Code whose decisions depend on elevation
 (Program Files, HKLM, the owner SYSTEM or Administrators) gets a test-only seam: a cargo feature, off in every shipped build, that substitutes the root
 (a private registry key through `RegOverridePredefKey`, a scratch folder) and the trusted accounts (the invoking user) without changing any decision. The

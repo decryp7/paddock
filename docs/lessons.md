@@ -5303,7 +5303,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   replaced (decision 312) by moving the tests off administrator rights.
 - **Cause.** The program reads Program Files from HKLM, trusts a fixed set of accounts (SYSTEM, Administrators, TrustedInstaller) and creates its protected folders with
   `O:BA` descriptors, so nothing of it can run for a standard token; the tests had no seam.
-- **Fix, staged (rule NEW-tests-unelevated, docs/plans/setup-vm-tests-unelevated.md).** Stage 1: the 5 tests that need nothing run now; the other 21 are registered as
+- **Fix, staged (rule 117, docs/plans/setup-vm-tests-unelevated.md).** Stage 1: the 5 tests that need nothing run now; the other 21 are registered as
   not run, and every job prints `elevated properties not measured: G1 to G7`. Next: S1 (a registry root) and S2 (trusted accounts as a value) behind a cargo feature
   that is off in shipped builds and checked absent by the release gate, then the 21 tests ported.
 - **Rule of thumb.** A check that needs a privilege the runner does not have is a design question about the code under test, not a runner question: give the code a
