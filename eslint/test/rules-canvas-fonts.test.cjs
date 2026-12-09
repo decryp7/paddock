@@ -69,9 +69,9 @@ async function lintPlanted(file, text, env) {
 
 const DRAW = "export function draw(c: HTMLCanvasElement) { return c.getContext('2d'); }\n";
 
-test('the preset reports a canvas drawn without the font wait only when the report-only switch is on (positive control, ER-33)', async () => {
-  assert.deepEqual(await lintPlanted('src/app/flame.ts', DRAW, 'warn'), [1]);
-  assert.deepEqual(await lintPlanted('src/app/flame.ts', DRAW, undefined), []);
+test('the preset blocks a canvas drawn without the font wait, whatever the report-only switch says (ER-41: first green run recorded)', async () => {
+  assert.deepEqual(await lintPlanted('src/app/flame.ts', DRAW, 'warn'), [2]);
+  assert.deepEqual(await lintPlanted('src/app/flame.ts', DRAW, undefined), [2]);
 });
 
 test('specs and e2e helpers are not chart code', async () => {

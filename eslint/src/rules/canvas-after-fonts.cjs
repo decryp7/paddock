@@ -9,8 +9,9 @@
 // before it (`await chartFontReady(el)`, `await Promise.all([lib(), chartFontReady(el, o)])`), or when it sits in a callback passed to
 // `.then` of such a call. A canvas that draws no text, or measures text that the DOM shows anyway, says why in a
 // `// canvas-font: <reason>` comment on or directly above the call; a waiver without a reason is a finding.
-// Report-only (ER-41): the severity comes from PADDOCK_BULK_LINT like `paddock/no-navigator-platform`; it blocks after its first green
-// run on the real tree, recorded here. First run id: pending. Review date: 2027-02-28 (delete it if nothing was caught).
+// Blocks (ER-41) since its first green run on the real tree, recorded 2026-12-09: CI run 9978's ui lint report (0 findings of this rule
+// in 982 files) and lint:report of every app with a chart (Debrief, Dyno, Pitcrew, Pitwall, Spotter: 0 findings) on 2076dcaa3, after
+// the per-draw judgement of the charts round 11 (review of b738c3d7d, P2-8). Review date: 2027-02-28 (delete it if nothing was caught).
 
 const ECHARTS_HOSTS = /^(echarts|ec|core|lib|echartsLib)$/;
 

@@ -849,7 +849,7 @@ NEW-canvas-after-fonts. **A canvas is drawn only after the fonts it draws with h
 Every chart canvas waits through the one helper `chartFontReady` in `@decryp7/paddock-ui/chart` (over `document.fonts.ready`, then each
 font the chart's option names, once); pd-chart draws again when a font arrives. The ESLint rule `paddock/canvas-after-fonts` flags a
 `getContext('2d')` or an ECharts `init` in a file that never calls it; a canvas that measures no text of its own carries
-`// canvas-font: <reason>`. Report-only until its first green run on the tree (ER-41), review 2027-02-28. *Why:* the first draw
+`// canvas-font: <reason>`. It blocks since its first green run on the tree, recorded 2026-12-09 (CI run 9978 and every app's lint report on 2076dcaa3; ER-41), review 2027-02-28. *Why:* the first draw
 measured its labels in the fallback font and kept that layout, so pictures differed by machine (review of be2b6616c, P2-8).
 Status: in force.
 

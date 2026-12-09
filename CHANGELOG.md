@@ -54,7 +54,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `PADDOCK_E2E_SERVERS` (`ServerSpec.name`): a run starts only the servers it names; the gallery's golden step starts the gallery alone.
 - `paddock/canvas-after-fonts` judges each draw: it needs an awaited `chartFontReady` earlier in a function around it, or the draw in
   the wait's `.then`; a bare `init` imported from `echarts`, `echarts/core` or `@decryp7/...`, or destructured from an awaited ECharts
-  loader, is a draw.
+  loader, is a draw. It blocks (`error`) since its first green run on the tree (CI run 9978, every app's lint report).
 - Dyno's event markers draw at full colour (ECharts drew the scatter at 0.8, the olive ring at 2.83:1); Pitwall's event lane puts
   markers that would touch in a second row. The gallery's "Outcome per day" shows all four statuses and every short shape.
 
