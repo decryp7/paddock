@@ -222,18 +222,24 @@ describe('pd-chart', () => {
       const s = real(el, pseudo);
       return { colorScheme: s.colorScheme, getPropertyValue: (n: string) => (!styled ? '' : n === '--pd-text' ? '#111111' : n === '--pd-font-sans' ? 'Inter, system-ui' : s.getPropertyValue(n)) } as unknown as CSSStyleDeclaration;
     });
+    // Only the frames are fake: each step is one frame, so the spec counts re-reads without waiting on real ones (rule 49).
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
     try {
       const { f, fake } = await setup();
       const chart = fake.instances[0]!;
-      expect(chart.themes).toHaveLength(0);
+      vi.advanceTimersToNextFrame();
+      await settle(f);
+      expect(chart.themes, 'no theme while the styles are missing').toHaveLength(0);
       styled = true;
-      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      vi.advanceTimersToNextFrame();
       await settle(f);
       expect(chart.themes, 'one re-theme once the styles are there').toHaveLength(1);
-      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      vi.advanceTimersToNextFrame();
+      vi.advanceTimersToNextFrame();
       await settle(f);
       expect(chart.themes, 'and no more').toHaveLength(1);
     } finally {
+      vi.useRealTimers();
       style.mockRestore();
     }
   });

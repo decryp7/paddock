@@ -191,13 +191,13 @@ export async function readUsedFonts(page: Page, limit = 400): Promise<UsedText[]
     await cdp.send('CSS.enable');
     const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
     const { nodeIds } = await cdp.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: '[data-pd-font-probe]' });
+    // The protocol answers one node per call; every call is sent at once and the session pipelines them (one round, not 2 x nodes).
+    const answers = await Promise.all(
+      nodeIds.map((nodeId) => Promise.all([cdp.send('DOM.getAttributes', { nodeId }), cdp.send('CSS.getPlatformFontsForNode', { nodeId })])),
+    );
     const used: UsedText[] = [];
-    // per-item: the protocol answers one node per call; bounded by `limit` (400) text elements of one page.
-    for (const nodeId of nodeIds) {
-      const { attributes } = await cdp.send('DOM.getAttributes', { nodeId });
-      const i = Number(attributes[attributes.indexOf('data-pd-font-probe') + 1]);
-      const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId });
-      const t = texts[i];
+    for (const [{ attributes }, { fonts }] of answers) {
+      const t = texts[Number(attributes[attributes.indexOf('data-pd-font-probe') + 1])];
       if (t) used.push({ ...t, fonts: fonts.map((f) => ({ family: f.familyName, glyphs: f.glyphCount })) });
     }
     await page.evaluate(() => document.querySelectorAll('[data-pd-font-probe]').forEach((el) => el.removeAttribute('data-pd-font-probe')));

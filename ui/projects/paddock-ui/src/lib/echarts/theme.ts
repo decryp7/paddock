@@ -161,7 +161,6 @@ export function registerPaddockTheme(echarts: EchartsRegistry, tokens: PaddockCh
 /** FNV-1a, 32 bits, as 8 hex digits: a short, stable name for a theme's content. Pure. */
 function contentHash(text: string): string {
   let h = 0x811c9dc5;
-  // per-item: one multiply per character of one theme's JSON (a few kilobytes), no I/O.
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
   return (h >>> 0).toString(16).padStart(8, '0');
 }
