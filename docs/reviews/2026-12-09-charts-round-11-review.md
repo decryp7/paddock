@@ -1,4 +1,7 @@
-# Charts round 11: independent review of a4d367761 (feat/charts-round-10)
+# Charts, round 11: independent review of a4d367761
+
+The independent reviewer's hand-back for `feat/charts-round-10` at a4d367761 (ER-23), kept as the record round 12
+answered (user decisions 350-351). Text as handed back below this line; the reviewer's scratch folders (`reviewer-r11/...`) are relative to its own scratch.
 
 ## Tree, method and load
 
