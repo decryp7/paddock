@@ -160,13 +160,40 @@ export interface MemoryChartInput {
 const gbText = (v: number) => `${(v / GB).toFixed(1)} GB`;
 
 /** Height of the event lane under the plot (px), and the room the time axis labels need between them. */
-const LANE = 16;
+const LANE = 24;
 const AXIS_LABELS = 22;
 
 /**
  * RAM, VRAM and Pitwall's own memory over time (the guide's sky blue, orange and bluish green; Pitwall's line dashed),
  * with loads, releases and restarts on their own lane under the plot instead of lines drawn through the data.
  */
+/**
+ * The row of each lane marker (in the order given), so markers that would touch go in another row instead of over each other (round
+ * 10 P2-12: the shape is the cue, and an overlapped shape cannot be told): greedy in time, a marker takes the first row whose last
+ * marker is `minGapMs` or more before it, else the row whose last marker is farthest (an overlap only past `rows` at one spot). Pure.
+ */
+export function laneRows(times: readonly number[], minGapMs: number, rows = 2): number[] {
+  const out = new Array<number>(times.length).fill(0);
+  const last = new Array<number>(rows).fill(-Infinity);
+  const order = times.map((_, i) => i).sort((a, b) => times[a]! - times[b]!);
+  for (const i of order) {
+    const at = times[i]!;
+    let row = last.findIndex((l) => at - l >= minGapMs);
+    if (row < 0) row = last.indexOf(Math.min(...last));
+    out[i] = row;
+    last[row] = at;
+  }
+  return out;
+}
+
+/** The narrowest plot the memory chart is drawn at (px): the dashboard at the window's 860 px minimum, less the sidebar and insets. */
+const MIN_PLOT_PX = 400;
+/** The lane marker's size (px), and the clear space kept between two in one row. */
+const LANE_SYMBOL = 9;
+const LANE_CLEAR = 2;
+/** The lane rows' centres on its 0 to 1 axis: one row centred, two rows 2 px apart in the 24 px lane. */
+const LANE_ROW_Y = [0.27, 0.73] as const;
+
 export function memoryChart(input: MemoryChartInput, t: ThemeTokens): EChartsCoreOption {
   const { points, events, range, stepMs } = input;
   const [cRam, cVram, cOwn] = t.history;
@@ -176,11 +203,14 @@ export function memoryChart(input: MemoryChartInput, t: ThemeTokens): EChartsCor
   const total = points[points.length - 1]?.ramTotal ?? null;
   const from = points[0]?.at ?? 0;
   const to = points[points.length - 1]?.at ?? 0;
-  const marks = events
+  const shown = events
     .filter((e) => e.at >= from)
     .map((e) => ({ e, m: eventMark(e, t) }))
-    .filter((x): x is { e: PitwallEvent; m: EventMark } => x.m !== null)
-    .map(({ e, m }) => ({ name: `${m.label}: ${e.message}`, value: [e.at, 0.5], symbol: m.shape, itemStyle: { color: m.color } }));
+    .filter((x): x is { e: PitwallEvent; m: EventMark } => x.m !== null);
+  // Markers closer than their own width at the narrowest plot go in a second row (zooming in only spreads them further).
+  const rows = laneRows(shown.map(({ e }) => e.at), ((to - from) * (LANE_SYMBOL + LANE_CLEAR)) / MIN_PLOT_PX);
+  const twoRows = rows.some((r) => r > 0);
+  const marks = shown.map(({ e, m }, i) => ({ name: `${m.label}: ${e.message}`, value: [e.at, twoRows ? LANE_ROW_Y[rows[i]!]! : 0.5], symbol: m.shape, itemStyle: { color: m.color } }));
   const tf = timeLabel(range);
   const sliderRoom = input.zoom ? 34 : 0;
   const laneBottom = 6 + sliderRoom;
@@ -223,7 +253,7 @@ export function memoryChart(input: MemoryChartInput, t: ThemeTokens): EChartsCor
         xAxisIndex: 1,
         yAxisIndex: 1,
         data: marks,
-        symbolSize: 9,
+        symbolSize: LANE_SYMBOL,
         // A 1 px edge in the card surface keeps touching markers apart (the paddock theme used to supply it).
         itemStyle: { borderColor: t.surface, borderWidth: 1 },
         animation: false,

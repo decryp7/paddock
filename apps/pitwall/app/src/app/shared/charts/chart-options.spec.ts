@@ -2,7 +2,7 @@ import { BUCKET_BAR_PX } from '@decryp7/paddock-ui/chart';
 import type { HistoryPoint, PitwallEvent } from '../../core/api.types';
 import { demoHistory, demoUsageSeries } from '../../core/mock-data';
 import { THEME_TOKENS } from '../theme-tokens';
-import { MAX_BARS, bucketKeyed, bucketRange, bucketSpan, requestBars, requestBucketMs, eventMark, foldKeyed, latencyChart, latencyUnit, memoryChart, stackedLegend, stackedRequestsChart, throughputChart, timeLabel, usageChart } from './chart-options';
+import { MAX_BARS, bucketKeyed, bucketRange, bucketSpan, requestBars, requestBucketMs, eventMark, foldKeyed, laneRows, latencyChart, latencyUnit, memoryChart, stackedLegend, stackedRequestsChart, throughputChart, timeLabel, usageChart } from './chart-options';
 
 const t = THEME_TOKENS.dark;
 const NOW = new Date(2026, 9, 22, 14, 30).getTime();
@@ -45,6 +45,22 @@ describe('chart options', () => {
     expect(eventMark(ev('modelUnloaded', 'evicted'), t)!.label).toBe('Released (made room)');
     expect(eventMark(ev('engineRestarted', null), t)).toMatchObject({ glyph: '■', shape: 'rect' });
     expect(eventMark(ev('download', null), t)).toBeNull();
+  });
+
+  it('puts lane markers that would touch in a second row, never one over another (round 10 P2-12)', () => {
+    // Greedy in time: a marker goes in the first row whose last marker is at least the gap away.
+    expect(laneRows([0, 100, 105, 200, 203, 204], 10)).toEqual([0, 0, 1, 0, 1, 0]);
+    // Two rows taken: the third goes where the last marker is farthest (overlap only past two at one spot).
+    expect(laneRows([0, 1, 2], 10)).toEqual([0, 1, 0]);
+    expect(laneRows([], 10)).toEqual([]);
+    // In the chart: 13:47's two loads (the review's picture) sit in two rows, and one alone stays centred.
+    const near = [ev('modelLoaded', null, NOW - 60_000), ev('modelLoaded', null, NOW - 59_000), ev('modelUnloaded', 'manual', NOW - 30 * 60_000)];
+    const o = memoryChart({ points: h.points, events: near, range: '1h', stepMs: h.stepMs }, t) as unknown as Opt;
+    const ys = (o.series.at(-1)!['data'] as { value: [number, number] }[]).map((m) => m.value[1]);
+    expect(new Set(ys.slice(0, 2)).size).toBe(2);
+    expect(ys[2]).toBe(ys[0]);
+    const lone = memoryChart({ points: h.points, events: [near[2]!], range: '1h', stepMs: h.stepMs }, t) as unknown as Opt;
+    expect((lone.series.at(-1)!['data'] as { value: [number, number] }[])[0]!.value[1]).toBe(0.5);
   });
 
   it('draws memory with one axis, event marks and an escaping tooltip', () => {
