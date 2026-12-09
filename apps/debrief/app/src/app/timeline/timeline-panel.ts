@@ -88,7 +88,7 @@ function timelineSource(): TimelineSource {
               }
             </div>
             <div class="plot">
-              <svg class="hist" [attr.viewBox]="histViewBox()" preserveAspectRatio="none" aria-hidden="true">
+              <svg class="hist" [attr.viewBox]="histViewBox()" preserveAspectRatio="none" aria-hidden="true" data-drawn-layout="Timeline histogram">
                 @for (p of hist().paths; track p.level) {
                   <path [attr.d]="p.d" [style.fill]="p.color" [attr.data-level]="p.level" />
                 }

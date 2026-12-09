@@ -2,13 +2,14 @@ import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { openApp, openView } from './app';
 import { flame, openProfiles, runCommand } from './profiling-support';
-import { defineChartChecks, waitChartsSettled } from '../../../../ui/projects/paddock-e2e/src/chart-checks.ts';
+import { defineChartChecks, LAYOUT_CONTROLS, waitChartsSettled } from '../../../../ui/projects/paddock-e2e/src/chart-checks.ts';
 
 /**
  * Debrief's charts (user decision 318), in its four themes, light and dark, at device pixel ratios 1 and 2: the layout of the level
  * chart, Home's history and the stacks of named series and Other (every bar at least MIN_BAR_PX wide, every join separated, every top
  * at its value, straight sides, edges on whole device pixels), with the layout controls red; and every chart against its reviewed
- * golden. The flame graph is not an ECharts bar chart: goldens only.
+ * golden. The flame graph and the timeline histogram are not ECharts charts: goldens only (the histogram with decision 319). Unchecked
+ * (round 9, P1-2, said plainly): the monitor charts and the field-stats charts have no view yet.
  */
 test.use({ viewport: { width: 1500, height: 1000 } });
 
@@ -42,12 +43,16 @@ async function openMetrics(page: Page, theme: string | undefined, scheme: 'light
 defineChartChecks({
   test,
   expect,
+  // The macOS set only: the app's browser jobs do not run in CI while it is inactive, so no Linux set was made (decision 327).
+  goldens: ['darwin'],
   themes: ['calm', 'console', 'precision', 'contrast'],
   views: [
     {
       name: 'levels',
       selector: 'debrief-chart-card:has-text("by level") pd-chart',
       charts: [/by level/],
+      // The level chart carries the lifecycle markers: the marks control too (decision 329).
+      controls: [...LAYOUT_CONTROLS, 'marks above'],
       open: (page, scheme, theme) => openMetrics(page, theme, scheme, false),
     },
     {
@@ -68,7 +73,7 @@ defineChartChecks({
       charts: [/ThreadId wide/, /ThreadId thin/],
       // Exemption approved by the user (decisions 269 and 276): the thin chart is too thin for the gap and the wide chart's thread
       // segments are below the stack minimum, so neither has a gap for the no-gap control to take out.
-      controls: ['3 px bars', 'inflated tops'],
+      controls: ['3 px bars', 'inflated tops', 'sides off the grid', 'one segment narrower', 'one bar hidden'],
       open: (page, scheme, theme) => openMetrics(page, theme, scheme, true),
     },
     {
@@ -82,6 +87,21 @@ defineChartChecks({
         await runCommand(page, 'Profiling: flame graph');
         await expect(flame(page).locator('canvas')).toBeVisible();
         await waitChartsSettled(page, 'debrief-flame-view');
+      },
+    },
+    {
+      name: 'histogram',
+      selector: 'debrief-timeline-panel',
+      charts: [],
+      // Exemption approved by the user (decision 319): the timeline histogram is an SVG of its own, not an ECharts chart; its golden
+      // checks it (round 9, P1-5: the pixel-share test that stood in for it is gone).
+      exempt: 319,
+      goldensOnly: 'the timeline histogram is an SVG drawn without ECharts (user decision 319: its golden checks it)',
+      async open(page, scheme, theme) {
+        await themed(page, theme, scheme);
+        await openApp(page);
+        await expect(page.locator('debrief-timeline-panel svg.hist path[data-level]').first()).toBeVisible();
+        await waitChartsSettled(page, 'debrief-timeline-panel');
       },
     },
   ],

@@ -76,6 +76,14 @@ function preset(options) {
       rules: { 'paddock/no-navigator-platform': bulkFromEnv() },
     },
     {
+      // User decision 326: every chart canvas draws after `chartFontReady` (one wait for its fonts). Report-only (ER-41): the severity
+      // comes from PADDOCK_BULK_LINT; rule file: src/rules/canvas-after-fonts.cjs. Specs and the e2e helpers draw no chart.
+      files: ['**/*.ts'],
+      ignores: ['**/*.spec.ts', '**/e2e/**', '**/paddock-e2e/**', '**/testing/**'],
+      plugins: { paddock: plugin },
+      rules: { 'paddock/canvas-after-fonts': bulkFromEnv() },
+    },
+    {
       // Rule 31: a store is changed only through its own methods, so `patchState` is imported in `*.store.ts` files, the
       // shared store features and tests, and nowhere else.
       files: ['src/**/*.ts'],

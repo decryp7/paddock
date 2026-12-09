@@ -293,13 +293,16 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
     grid: { top: legend ? 36 : 12, left: 12, right: 12, bottom: spec.zoom ? 28 : 8, containLabel: true },
     // No min or max on the time axis: ECharts nices its extent to whole ticks, so it never labels a not-nice end beside the nearest
     // tick (scale/Time.js adds such an end only to a fixed extent; Debrief's charts, which fix it, drop their end labels).
-    xAxis: spec.time ? { type: 'time', axisLabel: { hideOverlap: true } } : { type: 'category', data: spec.x.map(String), boundaryGap: bars, axisLabel: { hideOverlap: true, formatter: (v: string) => formatX(v) } },
+    xAxis: spec.time ? { type: 'time', axisLabel: { hideOverlap: true } } : { type: 'category', data: spec.x.map(String), boundaryGap: bars, axisLabel: { hideOverlap: true, formatter: (v: string) => formatX(v), ...(bars ? {} : ENDS_INWARD) } },
     yAxis: { type: 'value', min: bars || spec.kind === 'area' ? 0 : undefined, max: spec.max, axisLabel: { formatter: (v: number) => format(v) } },
     // A stack's segments never touch: a 1 px border in the chart surface on each (withStackGap, user decisions 267 and 269).
     series: spec.kind === 'stackedBar' ? withStackGap(series, t.surface1) : series,
     ...(spec.zoom ? { dataZoom: [{ type: 'inside' }] } : {}),
   };
 }
+
+/** A line's first and last category labels, at the plot's ends, aligned inwards so they never reach the card's edge (round 9, P2-13). */
+const ENDS_INWARD = { alignMinLabel: 'left', alignMaxLabel: 'right' } as const;
 
 /** Whether an ECharts option draws any data: a series or a dataset with at least one point (a skeleton or an empty first draw does not count). */
 export function optionHasData(option: Record<string, unknown>): boolean {

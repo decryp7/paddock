@@ -1618,6 +1618,14 @@ status = "built"
   delete_by = "v0.5.0"
   note = "The layout check judges a join by the same rule pd-chart drops the gap by; the published e2e package cannot import paddock-ui's sources. chart-checks.test.ts checks the copies against stackGapFits, stackMinSegmentPx, MIN_BAR_PX and STACK_GAP_PX on every run. It leaves when they move into a small framework-free package both can depend on."
 
+  [[mechanism.copy]]
+  paths = ["ui/projects/paddock-e2e/src/chart-checks.ts"]
+  symbols = ["item:drawnCue", "item:STATUS_CUES", "item:DrawnCue"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The layout check reads which cue a status segment is drawn with (user decision 328) by the shapes outcomeItemStyle and shortCueStyle draw; the published e2e package cannot import paddock-ui's sources. chart-checks.test.ts classifies every outcome's tall look and every short shape built by shortCueStyle on every run. It leaves with the copies above."
+
 [[mechanism]]
 id = "debrief-nice-bucket"
 title = "A round automatic time bucket that splits a range into at most n buckets (Debrief's charts)"

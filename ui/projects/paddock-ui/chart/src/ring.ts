@@ -87,7 +87,15 @@ export function ringMinDeltaE(colours: readonly Rgb[]): number {
 export const RING_MAX_SLICES = 5;
 
 /**
- * Which palette slots colour `n` slices, in order. The palette's own order when it already keeps every neighbour (the wrap-around
+ * The family's slice order for `n` slices, the same in every scheme, accent and contrast mode (round 9, P2-13: chosen per palette,
+ * Open was slot 4 in light and slot 2 in dark). Each keeps every neighbour, the wrap-around pair included, ΔE ≥ 20 in every vision in
+ * every family palette; the token test (`ring.spec.ts`) holds that.
+ */
+export const RING_ORDERS: Readonly<Record<number, readonly number[]>> = { 2: [0, 1], 3: [3, 4, 5], 4: [0, 1, 5, 4], 5: [0, 1, 2, 3, 4] };
+
+/**
+ * Which palette slots colour `n` slices, in order: the family's {@link RING_ORDERS} where it keeps the neighbours of this palette
+ * apart (every family palette does). The palette's own order when it already keeps every neighbour (the wrap-around
  * pair included) apart; otherwise the order of the first seven slots with the largest smallest ΔE (ties: the lowest slots first).
  * Palette values that are not `#rrggbb` give the plain order.
  */
@@ -97,6 +105,8 @@ export function ringOrder(palette: readonly string[], n: number): readonly numbe
   if (n < 2 || rgb.length < n || rgb.some((c) => c === null)) return plain;
   const colours = rgb as Rgb[];
   const score = (order: readonly number[]): number => ringMinDeltaE(order.map((i) => colours[i] as Rgb));
+  const fixed = RING_ORDERS[n];
+  if (fixed && score(fixed) >= RING_MIN_DELTA_E) return fixed;
   if (score(plain) >= RING_MIN_DELTA_E) return plain;
   let best = plain;
   let bestScore = score(plain);

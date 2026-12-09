@@ -35,11 +35,15 @@ export interface ChartPointMenu {
   value: number | null;
 }
 
-/** `[x, y]` of a series item's value (line and bar data are `[ts, value]` pairs); null when it is not one. */
+/**
+ * `[x, y]` of a series item's value (line data are `[ts, value]` pairs; bar data `[middle, value, bucket start]`, placed across their
+ * bucket); null when it is not one. `at` is the bucket's start where the item carries one.
+ */
 export function pointOf(value: unknown): { at: number; value: number | null } | null {
   if (!Array.isArray(value) || typeof value[0] !== 'number' || !Number.isFinite(value[0])) return null;
   const y: unknown = value[1];
-  return { at: value[0], value: typeof y === 'number' && Number.isFinite(y) ? y : null };
+  const start: unknown = value[2];
+  return { at: typeof start === 'number' && Number.isFinite(start) ? start : value[0], value: typeof y === 'number' && Number.isFinite(y) ? y : null };
 }
 
 /**

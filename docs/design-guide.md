@@ -304,12 +304,22 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
 - **Outcomes** (`outcomeItemStyle`): Succeeded the neutral bar; Failed the danger colour hatched with surface-coloured diagonal stripes
   and edged in the danger colour (without the edge the stripes broke its top edge to 1.1 to 2.8:1 at a device pixel ratio of 2);
   Cancelled a second neutral (1.3:1 from Succeeded) with surface-coloured dots 2 px square, 2 in 6 (`CANCELLED_DECAL`), so grey shade is never the
-  only cue (decision 269); a Cancelled segment too short for its dots is a hollow 1 px outline in that neutral (a shape, not a grey
-  shade beside Succeeded's grey), and Cancelled's legend key is that outline (`pdShortHollow`, `pdLegend`; user decision 320);
-  Unknown hollow inside a 2 px outline. The legend and the tooltip name each one.
+  only cue (decision 269); Unknown hollow inside a 2 px outline. The legend and the tooltip name each one, and each legend key is its
+  status's tall look. **At any size** (user decision 328, rule NEW-status-cue-any-size): a segment too short or narrow for its pattern
+  (its edge and one period) is its status's short shape, its tall look collapsed to one row, never a plain fill: Failed a row of
+  dashes (3 px on, 2 off), Cancelled a row of dots (2 on, 4 off), Unknown a 1 px outline, or ticks (1 on, 1 off) where even that does not
+  fit; Succeeded stays solid (`OUTCOME_SHORT_CUE`, `shortCueStyle`). This replaces decision 320's hollow short Cancelled, which matched
+  Unknown's key in all but shade. A short Unknown had been drawn solid in exactly Succeeded's grey.
 - **Reference lines**: a target or threshold a reader judges a series against is a dashed 1 px line with its label at the right end
   ("90", "limit 90%"), in a colour at 3:1 on the card, drawn under the bars (a z below the series), as Highcharts' plot lines and
-  Grafana's thresholds are: a bar is never covered by it (user decision 277). Dyno's stability score has one at 90.
+  Grafana's thresholds are: a bar is never covered by it (user decision 277). Dyno's stability score has one at 90. **Every mark line
+  and mark area is beneath the data, with no halo** (user decision 329, rule NEW-marks-beneath-data): pd-chart sets them to `MARK_Z`
+  and strips any shadow (`marksBeneath`); a mark is told from a bar of its own hue by its dash and its tooltip. Debrief's lifecycle
+  lines had a surface-coloured halo that washed out the bars they crossed.
+- **Fonts** (user decisions 326 and 330, rule NEW-canvas-after-fonts): every chart canvas waits for the fonts it draws with through
+  `chartFontReady` before its first draw; ECharts keeps the layout of its first measure. A font a chart names by family is bundled
+  (Debrief's JetBrains Mono, Geist Mono and IBM Plex Mono, `@fontsource`, OFL-1.1), never fetched; the system UI font is the OS's, and
+  that is why the goldens keep one set per OS.
 - **How charts are checked** (user decision 318, rules NEW-check-tests-promises and NEW-pixel-promise-from-pixels), the common practice
   of charting libraries: **what the layout says exactly is asserted from it**, and **what a chart looks like is a reviewed golden**.
   `chartLayoutProblems` in `@decryp7/paddock-e2e` reads every bar from ECharts' layout and the elements it drew (through the instance
@@ -317,12 +327,14 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   every join separated (a gapped segment's surface ring, or 1 px between two edged segments); every stack's top within a device pixel
   of its value (`convertToPixel` of the stack's sum); every segment of a stack showing the same sides; every stack edge on a whole
   device pixel. It fails closed: what it cannot read fails, unless it carries a typed exemption naming the decision that approved it
-  (267, 269, 276, 280, 319), listed in the test's annotations. Three live controls (no gap, 3 px bars, inflated tops) must turn it red.
+  (267, 269, 276, 280, 319), listed in the test's annotations. It also reads each status segment's drawn cue and each chart's marks.
+  One live control per check must turn it red (no gap, 3 px bars, inflated tops, sides off the grid, one segment narrower, one bar
+  hidden; marks above and status cues lost where a view draws them).
   Everything else a chart shows (contrast, the gap's colour, patterns, edges, legends, labels) is its golden: Playwright's
   `toHaveScreenshot` of each chart's drawing surface at device pixel ratios 1 and 2, light and dark (and each theme of an app), with
   no tolerance, beside the spec. A changed picture fails until a reviewer accepts it (ER-23). Goldens hold no machine values (mock
-  data, the pinned clock and zone, bundled fonts, animation off) and are macOS pictures, compared on the development Mac; CI's Linux
-  skips them and says so. Colours are the token tests' (contrast pairs and colour-vision separation). `defineChartChecks` writes an
+  data, the pinned clock and zone, bundled fonts, animation off). One reviewed set per OS (user decision 327): the gallery's Linux set is
+  compared in CI's `ui` job, the macOS sets on the development Mac; elsewhere the golden test is skipped with its reason. Colours are the token tests' (contrast pairs and colour-vision separation). `defineChartChecks` writes an
   app's chart tests from its views. A canvas measures and draws text in the font loaded at that moment: pd-chart loads its chart font
   before ECharts first measures (`chartFontReady`), and a chart drawn on its own canvas redraws when the fonts finish loading.
 - **Grids**: the theme sets no layout. A one-grid chart may use `containLabel: true`. A chart with **several grids** states

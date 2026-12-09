@@ -7,7 +7,8 @@ import { BUILT_IN_THEMES } from '../../../apps/debrief/app/src/app/theme/themes'
 import { resolveTokens } from '../../../apps/debrief/app/src/app/theme/theme-tokens';
 import { inkFor as glyphInk } from '../../../apps/debrief/app/src/app/markers/glyph-model';
 import { CHART_SURFACE_TOKEN, HIST_VARS, LEVEL_STACK, OTHER_HATCH, otherDecal, OUTLINED_LEVELS } from '../../../apps/debrief/app/src/app/shared/colors';
-import { outcomeItemStyle, PD_OUTCOMES, type PdOutcomeColors } from '../../projects/paddock-ui/chart/src/outcome';
+import { outcomeItemStyle, OUTCOME_SHORT_CUE, PD_OUTCOMES, type PdOutcomeColors } from '../../projects/paddock-ui/chart/src/outcome';
+import { SHORT_RHYTHM, shortCueStyle } from '../../projects/paddock-ui/chart/src/stack';
 import { DARK as DYNO_DARK, LIGHT as DYNO_LIGHT } from '../../../apps/dyno/app/src/app/shared/tokens';
 import { THEME_TOKENS as PITWALL_TOKENS } from '../../../apps/pitwall/app/src/app/shared/theme-tokens';
 import { describe, expect, it } from 'vitest';
@@ -322,6 +323,42 @@ describe.each(SCHEMES)('high contrast, %s', (scheme) => {
   it('applies by the OS preference too, unless the app turned it off', () => {
     const os = rules.get('@media (prefers-contrast: more) | :root:not([data-contrast=off])');
     expect(os?.['--pd-hairline']).toBe(rules.get(':root[data-contrast=more]')?.['--pd-hairline']);
+  });
+});
+
+describe.each(MODES)('short status shapes (user decision 328), %s, %s contrast', (scheme, mode) => {
+  const v = resolve(rules, scheme, 'debrief', mode);
+  const tokens: PdOutcomeColors = { neutralBar: v['--pd-chart-neutral-bar']!, neutralBarAlt: v['--pd-chart-neutral-bar-alt']!, danger: v['--pd-danger']!, surface1: v['--pd-surface-1']! };
+  /** Each status's short shape as pd-chart draws it at 1 and 3 CSS px tall, ratio 2: its fill, its cuts and their rhythm. */
+  const drawn = (o: (typeof PD_OUTCOMES)[number], h: number) => {
+    const shape = outcomeItemStyle(o, tokens).pdShort;
+    if (!shape) return { cue: 'solid', fill: outcomeItemStyle(o, tokens).color, cut: undefined, rhythm: '' };
+    const st = shortCueStyle(shape, h, 2) as { color: string; borderColor?: string; borderWidth: number; decal: { color: string; dashArrayX: number[] } };
+    const hollow = st.borderWidth > 0;
+    return { cue: hollow ? 'hollow' : shape.cue, fill: hollow ? st.borderColor! : st.color, cut: hollow ? st.color : st.decal.color, rhythm: hollow ? 'outline' : st.decal.dashArrayX.join('/') };
+  };
+
+  it.each([1, 3])('no two statuses share a short shape, at %i px: the shape differs, never only the shade', (h) => {
+    const shapes = PD_OUTCOMES.map((o) => `${drawn(o, h).cue}:${drawn(o, h).rhythm}`);
+    expect(new Set(shapes).size, shapes.join(' | ')).toBe(PD_OUTCOMES.length);
+    expect(new Set(PD_OUTCOMES.map((o) => OUTCOME_SHORT_CUE[o])).size).toBe(PD_OUTCOMES.length);
+  });
+
+  it.each([1, 3])('every short status shape but Succeeded is cut by the surface, and the cuts read at 3:1 against its fill, at %i px', (h) => {
+    for (const o of PD_OUTCOMES.filter((x) => x !== 'succeeded')) {
+      const d = drawn(o, h);
+      expect(d.cut, `${o} has cuts`).toBeDefined();
+      expect(contrast(parseColor(d.fill), parseColor(d.cut!)), `${o}: ${d.fill} against ${d.cut}`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('round 9, P1-1: no short status is drawn solid in Succeeded\'s fill', () => {
+    const succeeded = outcomeItemStyle('succeeded', tokens).color;
+    for (const o of PD_OUTCOMES.filter((x) => x !== 'succeeded')) for (const h of [0.5, 1, 2, 3, 4]) expect(drawn(o, h).cue, `${o} at ${h}`).not.toBe('solid');
+    // A row of cuts at its rhythm: Failed's dashes are longer than Cancelled's dots, and Unknown's ticks finer than both.
+    expect(SHORT_RHYTHM.dashes.fill).toBeGreaterThan(SHORT_RHYTHM.dots.fill);
+    expect(SHORT_RHYTHM.ticks.fill).toBeLessThan(SHORT_RHYTHM.dots.fill);
+    expect(succeeded).toBe(tokens.neutralBar);
   });
 });
 

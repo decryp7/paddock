@@ -3,6 +3,7 @@ import { PD_ECHARTS, type PdChartInstance, type PdEchartsLib } from '@decryp7/pa
 /** Whether `doc` can give a canvas a 2D context, which ECharts' canvas renderer needs. */
 function hasCanvas2d(doc: Document): boolean {
   try {
+    // canvas-font: only asks whether the webview can draw on a canvas; draws nothing
     return doc.createElement('canvas').getContext('2d') !== null;
   } catch {
     return false;

@@ -5,16 +5,18 @@ import { defineChartChecks, waitChartsSettled, type ChartView } from '../../../.
 /**
  * Dyno's charts (user decision 318): the layout of its bar charts (the stability score, the boot times: every bar at least MIN_BAR_PX
  * wide, every top at its value, every bar the data holds laid out) and every chart against its reviewed golden, at device pixel ratios
- * 1 and 2, light and dark. The history, counters and recorder are lines, areas and a heatmap, and the dashboard's top apps are
- * horizontal bars (decision 280): goldens only.
+ * 1 and 2, light and dark. The dashboard (its history lines and areas, and its top apps, horizontal bars: decision 280) and the counters
+ * page are goldens only. Unchecked (round 9, P1-2, said plainly): the flight recorder's timeline, which needs a recording the mock
+ * does not make.
  */
 test.use({ viewport: { width: 1440, height: 1400 } });
 
-const view = (name: string, route: string, charts: RegExp[]): ChartView => ({
+const view = (name: string, route: string, charts: RegExp[], goldensOnly?: string): ChartView => ({
   name,
   charts,
-  // Dyno draws no stacks: it has no gap for the no-gap control to take out.
-  controls: ['3 px bars', 'inflated tops'],
+  goldensOnly,
+  // Dyno draws no stacks: it has no gap to take out and no stack's sides to move.
+  controls: ['3 px bars', 'inflated tops', 'one bar hidden'],
   async open(page: Page, scheme) {
     await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
     await page.goto(`/?latency=0#${route}`);
@@ -23,4 +25,15 @@ const view = (name: string, route: string, charts: RegExp[]): ChartView => ({
   },
 });
 
-defineChartChecks({ test, expect, views: [view('issues', '/issues', [/stability|score/i]), view('boot', '/extras?tab=boot', [/boot/i])] });
+defineChartChecks({
+  test,
+  expect,
+  // The macOS set only: the app's browser jobs do not run in CI while it is inactive, so no Linux set was made (decision 327).
+  goldens: ['darwin'],
+  views: [
+    view('issues', '/issues', [/stability|score/i]),
+    view('boot', '/extras?tab=boot', [/boot/i]),
+    view('dashboard', '/', [], 'lines, areas and horizontal bars (decision 280): no vertical bar to lay out (decision 318: its goldens check it)'),
+    view('counters', '/counters', [], 'lines only: no bar to lay out (decision 318: its goldens check it)'),
+  ],
+});

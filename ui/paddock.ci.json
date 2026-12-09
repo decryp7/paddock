@@ -41,6 +41,10 @@
     "cd ui",
     "../dev packages publish --skip-build"
   ],
+  "chart-goldens": [
+    "cd ui",
+    "PW_PORT=4320 SHELL_DEMO_PORT=4321 WORKBENCH_DEMO_PORT=4322 npx playwright test e2e/chart-marks.spec.ts --project=gallery --grep 'matches its reviewed golden'"
+  ],
   "e2e": [
     "cd ui",
     "npx playwright test --shard=$E2E_SHARD",

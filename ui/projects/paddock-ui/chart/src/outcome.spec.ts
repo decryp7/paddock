@@ -1,6 +1,7 @@
 import { legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
 import { describe, expect, it } from 'vitest';
-import { CANCELLED_DECAL, FAILED_DECAL, failedDecal, outcomeCount, outcomeItemStyle, type PdOutcomeColors } from './outcome';
+import { CANCELLED_DECAL, FAILED_DECAL, failedDecal, outcomeCount, outcomeItemStyle, OUTCOME_SHORT_CUE, PD_OUTCOMES, type PdOutcomeColors } from './outcome';
+import { shortCueStyle } from './stack';
 
 const lum = (hex: string): number => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)) as [number, number, number];
@@ -58,6 +59,32 @@ describe('outcomeItemStyle', () => {
     // 2 px: a 1.5 px outline lands across two pixel rows at a device pixel ratio of 1 and drew 2.6:1 there (a 3.9:1 colour).
     expect(unknown.borderWidth).toBe(2);
     expect(ratio(unknown.borderColor!, unknown.color)).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('the short shape of each outcome (user decision 328)', () => {
+  it('differs for every pair of outcomes, and only Succeeded is plain', () => {
+    const cues = PD_OUTCOMES.map((o) => OUTCOME_SHORT_CUE[o]);
+    expect(new Set(cues).size).toBe(PD_OUTCOMES.length);
+    expect(PD_OUTCOMES.filter((o) => OUTCOME_SHORT_CUE[o] === 'solid')).toEqual(['succeeded']);
+  });
+
+  it('is carried by each patterned or hollow outcome with the size its look needs: its 2 px edge on both sides and one period', () => {
+    expect(outcomeItemStyle('succeeded', colours).pdShort).toBeUndefined();
+    expect(outcomeItemStyle('failed', colours).pdShort).toEqual({ cue: 'dashes', fill: colours.danger, surface: colours.surface1, fits: 9 });
+    expect(outcomeItemStyle('cancelled', colours).pdShort).toEqual({ cue: 'dots', fill: colours.neutralBarAlt, surface: colours.surface1, fits: 10 });
+    expect(outcomeItemStyle('unknown', colours).pdShort).toEqual({ cue: 'hollow', fill: colours.neutralBar, surface: colours.surface1, fits: 5 });
+    for (const o of PD_OUTCOMES) expect(outcomeItemStyle(o, colours).pdOutcome).toBe(o);
+  });
+
+  it('never draws a short Unknown as Succeeded: at every height it is hollow or ticked, never a plain neutral fill (round 9, P1-1)', () => {
+    const shape = outcomeItemStyle('unknown', colours).pdShort!;
+    for (const dpr of [1, 2])
+      for (const h of [0.5, 1, 2, 2.5, 3, 4.9]) {
+        const st = shortCueStyle(shape, h, dpr);
+        const plain = st['color'] === colours.neutralBar && !(st['decal'] as { dashArrayX?: unknown } | undefined)?.dashArrayX;
+        expect(plain, `${h} px at ${dpr}`).toBe(false);
+      }
   });
 });
 

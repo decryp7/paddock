@@ -133,6 +133,12 @@ export function downloadsSummary(d: Dashboard): string {
 }
 
 /**
+ * A legend key drawn as a line across the middle of the key's box. ECharts stretches a path to the key's width and height by its
+ * bounding box; the two bare moves hold that box at 14 by 12, so the bar stays a sixth of the key's height.
+ */
+export const LEGEND_LINE_ICON = 'path://M0,0M14,12M0,5H14V7H0Z';
+
+/**
  * The downloads chart, two panels that share the time axis: the count per day as stacked bars (completed in the neutral
  * bar colour, failed hatched in the danger colour) above, and the data downloaded in MiB as one line below.
  */
@@ -148,7 +154,8 @@ export function downloadsOption(d: Dashboard, c: OutcomeColors): Record<string, 
       { left: 48, right: 8, top: 56, height: 96, containLabel: false },
       { left: 48, right: 8, top: 204, height: 80, containLabel: false },
     ],
-    legend: { ...PD_LEGEND_LAYOUT, top: 0, left: 0, data: ['Completed', 'Failed', 'Downloaded'] },
+    // Downloaded is a line: its key is a line too (LEGEND_LINE_ICON), never a grey square beside Completed's (round 9, P2-13).
+    legend: { ...PD_LEGEND_LAYOUT, top: 0, left: 0, data: ['Completed', 'Failed', { name: 'Downloaded', icon: LEGEND_LINE_ICON }] },
     tooltip: { ...PD_AXIS_TOOLTIP, trigger: 'axis', axisPointer: { type: 'line', link: [{ xAxisIndex: 'all' }] } },
     xAxis: [
       { type: 'category', gridIndex: 0, data: labels, axisTick: { show: false }, axisLabel: { show: false } },

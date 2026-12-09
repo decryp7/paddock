@@ -33,6 +33,7 @@ import {
   PD_LEGEND_LAYOUT,
 } from '@decryp7/paddock-ui';
 import { PdPathText } from '@decryp7/paddock-ui';
+import { chartFontReady } from '@decryp7/paddock-ui/chart';
 import { PD_ICON_PATHS, PdGlyph, pdIconSvg, type PdIconName, PdStatusGlyph } from '@decryp7/paddock-ui/icons';
 import { PdSelect } from '@decryp7/paddock-ui/select';
 import { GalData } from './data-sections';
@@ -403,10 +404,20 @@ export class Gallery {
       // Appearance changed: draw the chart again with re-read tokens.
       queueMicrotask(() => this.draw());
     });
-    afterNextRender(() => this.draw());
+    // The first draw after the chart's fonts (decision 326): ECharts keeps the label widths it measured.
+    afterNextRender(() =>
+      void chartFontReady(this.chartEl().nativeElement).then(() => {
+        this.fontsReady = true;
+        this.draw();
+      }),
+    );
   }
 
+  /** Whether the chart's fonts are loaded: no draw before (decision 326). */
+  private fontsReady = false;
+
   private draw(): void {
+    if (!this.fontsReady) return;
     const el = this.chartEl().nativeElement;
     const tokens = readPaddockTokens();
     // Created once; an appearance change re-themes the same instance (ECharts 6 setTheme, after the new option goes in without

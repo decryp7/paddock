@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { crispStacks, BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX, PATTERN_EDGE_PX, PD_BAR_RADIUS, plotArea, stackLayoutPatch, stackMinSegmentPx, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackTops, withStackGap, type StackLayoutChart } from './stack';
+import { crispStacks, shortCueStyle, SHORT_RHYTHM, type PdShortShape, BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX, PATTERN_EDGE_PX, PD_BAR_RADIUS, plotArea, stackLayoutPatch, stackMinSegmentPx, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackTops, withStackGap, type StackLayoutChart } from './stack';
 
 describe('stack corners', () => {
   it('finds the top segment of each stack, skipping empty series', () => {
@@ -59,7 +59,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
   });
 
   /** A laid-out chart as stackLayoutPatch reads it: one series per entry, bars at `xs` (left edges) `w` wide, `hs` tall. */
-  type Fake = { stack?: string; gap?: boolean; border?: number; barWidth?: number; maxWidth?: number; xs: number[]; w: number; hs: number[]; data?: unknown[] };
+  type Fake = { stack?: string; gap?: boolean; border?: number; barWidth?: number; maxWidth?: number; xs: number[]; w: number; hs: number[]; data?: unknown[]; short?: PdShortShape };
   const laid = (series: Fake[], area = { x: 40, y: 10, width: 600, height: 200 }): StackLayoutChart => ({
     getModel: () => ({
       eachSeries: (cb) =>
@@ -69,7 +69,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
               subType: 'bar',
               coordinateSystem: { getArea: () => area },
               get: (path) =>
-                path === 'stack' ? (s.stack ?? 's') : path === 'pdStackGap' ? (s.gap ?? true) : path === 'barWidth' ? s.barWidth : path === 'barMaxWidth' ? s.maxWidth : path === 'data' ? (s.data ?? s.hs) : Array.isArray(path) ? (path[1] === 'borderColor' ? '#c00' : (s.border ?? 1)) : undefined,
+                path === 'stack' ? (s.stack ?? 's') : path === 'pdStackGap' ? (s.gap ?? true) : path === 'barWidth' ? s.barWidth : path === 'barMaxWidth' ? s.maxWidth : path === 'data' ? (s.data ?? s.hs) : Array.isArray(path) ? (path[1] === 'borderColor' ? '#c00' : path[1] === 'pdShort' ? s.short : (s.border ?? 1)) : undefined,
               getData: () => ({ count: () => s.xs.length, getItemLayout: (k) => ({ x: s.xs[k], y: 200, width: s.w, height: -(s.hs[k] ?? 0) }) }),
             },
             i,
@@ -103,8 +103,9 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect(stackMinSegmentPx(1, 1)).toBe(5);
     expect((p.series![0] as { data: unknown[] }).data).toEqual([
       40,
-      { value: 2, pdItemStyle: { borderRadius: [4, 4, 0, 0] }, itemStyle: { borderRadius: [4, 4, 0, 0], borderWidth: 0 } },
-      { value: 0, pdItemStyle: {}, itemStyle: { borderWidth: 0 } },
+      // Square corners: a radius on a 2 px segment drew off-colour corner pixels (round 9, Debrief's Home).
+      { value: 2, pdItemStyle: { borderRadius: [4, 4, 0, 0] }, itemStyle: { borderRadius: 0, borderWidth: 0 } },
+      { value: 0, pdItemStyle: {}, itemStyle: { borderWidth: 0, borderRadius: 0 } },
       null,
     ]);
     // Patched: settled. Grown tall enough: its own style back.
@@ -116,14 +117,14 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     // colour, its pattern off; a zero has no edge.
     const edged = stackLayoutPatch(laid([{ gap: false, border: 2, xs: [100, 110], w: 8, hs: [3, 0], barWidth: 8, data: [3, 0] }]), 1)!;
     const solid = { color: '#c00', decal: { symbol: 'rect', color: '#c00' } };
-    expect((edged.series![0] as { data: unknown[] }).data).toEqual([{ value: 3, pdItemStyle: {}, itemStyle: { borderWidth: 1, ...solid } }, { value: 0, pdItemStyle: {}, itemStyle: { borderWidth: 0, ...solid } }]);
+    expect((edged.series![0] as { data: unknown[] }).data).toEqual([{ value: 3, pdItemStyle: {}, itemStyle: { borderWidth: 1, borderRadius: 0, ...solid } }, { value: 0, pdItemStyle: {}, itemStyle: { borderWidth: 0, borderRadius: 0, ...solid } }]);
   });
 
   it('stackLayoutPatch keeps an all-small stack at its true height: the patch never moves a bar, it only changes styles', () => {
     const p = stackLayoutPatch(laid([0, 1, 2].map(() => ({ xs: [100], w: 480, hs: [1.2], barWidth: 480 }))), 1)!;
     for (const s of p.series as { barWidth?: number; data?: { value: number; itemStyle: { borderWidth: number } }[] }[]) {
       expect(s.barWidth).toBeUndefined();
-      expect(s.data).toEqual([{ value: 1.2, pdItemStyle: {}, itemStyle: { borderWidth: 0 } }]);
+      expect(s.data).toEqual([{ value: 1.2, pdItemStyle: {}, itemStyle: { borderWidth: 0, borderRadius: 0 } }]);
     }
   });
 
@@ -153,10 +154,11 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     ];
     expect(crispStacks(...chart(1))).toBe(2);
     // Bottom 100, shared boundary 80, top 70: shapes 0.5 px inside them; the top's surface border goes above its value (outer top 69),
-    // so its fill starts at the value, 70 (it started 1 px below, 2 device pixels at a ratio of 2).
+    // so its fill starts at the value, 70 (it started 1 px below, 2 device pixels at a ratio of 2). Its sides go outside the laid
+    // width the same way (round 9, P2-11): the fill spans the laid 10 to 18, the ring 9 to 19.
     expect(els.map((e) => e.shape)).toEqual([
-      { x: 10.5, y: 80.5, width: 7, height: 19 },
-      { x: 10.5, y: 69.5, width: 7, height: 10 },
+      { x: 9.5, y: 80.5, width: 9, height: 19 },
+      { x: 9.5, y: 69.5, width: 9, height: 10 },
     ]);
     expect(crispStacks(...chart(1)), 'settled').toBe(0);
     // At a device pixel ratio of 2 the edges land on half CSS pixels: 100.5, 80, 69.5.
@@ -172,13 +174,14 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       [80.5, 99.5],
       [70.5, 78.5],
     ]);
-    // A gapped segment under an edged one (Succeeded under Failed): the edged one is drawn 1 px in on each side, as wide as the
-    // gapped one's fill, so the stack has no cap wider than the bar.
+    // A gapped segment under an edged one (Succeeded under Failed): both show their colour from the laid 10 to 18, the gapped one's
+    // ring outside it and the edged one's edge inside it, so the stack is as wide as an all-gapped neighbour (round 9, P2-11: the
+    // edged one was drawn 1 px in on each side and the busiest bar read thinner).
     gapped = [true, false];
     crispStacks(...chart(1));
     expect(els.map((e) => [e.shape.x, e.shape.width])).toEqual([
+      [9.5, 9],
       [10.5, 7],
-      [11.5, 5],
     ]);
     // A sliver on top (another series' tiny value, under a device pixel once snapped) does not take the lift: the segment under it
     // is the visible top, and its border goes above its value.
@@ -189,26 +192,27 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect(els[1]!.shape.y).toBe(69.5);
     layouts.pop();
     els.pop();
-    // A short segment of a gapped series has its border dropped (no stroke): drawn 1 px in on each side too, never a full-width cap.
+    // A short segment of a gapped series has its border dropped (no stroke): it spans the laid width too, as the fill under it.
     gapped = [true, true];
     els[1]!.style.lineWidth = 0;
     els[1]!.shape = { x: 10, y: 79.9, width: 8, height: -10.2 };
     crispStacks(...chart(1));
     expect(els.map((e) => [e.shape.x, e.shape.width])).toEqual([
-      [10.5, 7],
-      [11, 6],
+      [9.5, 9],
+      [10, 8],
     ]);
     // A stack laid out at a fractional x (review of ea05e5867, P1-2): its sides on whole device pixels, so a 1 px outline never splits
     // across two columns. At a ratio of 1, 10.3 to 18.3 becomes 10 to 18; at 2, 10.5 to 18.5.
     els[1]!.style.lineWidth = 1;
     for (const l of layouts) l.x = 10.3;
     crispStacks(...chart(1));
-    expect(els.map((e) => [e.shape.x - 0.5, e.shape.x + e.shape.width + 0.5])).toEqual([
+    // The fill inside each 1 px ring: the shape less half the ring on each side.
+    expect(els.map((e) => [e.shape.x + 0.5, e.shape.x + e.shape.width - 0.5])).toEqual([
       [10, 18],
       [10, 18],
     ]);
     crispStacks(...chart(2));
-    expect(els.map((e) => [e.shape.x - 0.5, e.shape.x + e.shape.width + 0.5])).toEqual([
+    expect(els.map((e) => [e.shape.x + 0.5, e.shape.x + e.shape.width - 0.5])).toEqual([
       [10.5, 18.5],
       [10.5, 18.5],
     ]);
@@ -260,27 +264,61 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     chart.dispose();
   });
 
-  it('a short Cancelled segment is a hollow outline in its colour, and its legend key is that outline (user decision 320)', async () => {
+  it('a status segment too small for its look takes its short shape, in height or width, and gets its look back (decision 328)', () => {
+    const dashes: PdShortShape = { cue: 'dashes', fill: '#c00', surface: '#fff', fits: 9 };
+    const xs = [100, 120, 140];
+    const p = stackLayoutPatch(laid([{ gap: false, border: 2, short: dashes, xs, w: 16, hs: [30, 4, 8.9], barWidth: 16, data: [30, 4, 8.9] }]), 2)!;
+    const data = (p.series[0] as { data: unknown[] }).data;
+    // 30 px fits the hatch inside its edge; 4 and 8.9 px do not (a 2 px edge on both sides and one 5 px period need 9).
+    expect(data[0]).toBe(30);
+    expect(data[1]).toEqual({ value: 4, pdItemStyle: {}, itemStyle: shortCueStyle(dashes, 4, 2) });
+    expect(data[2]).toEqual({ value: 8.9, pdItemStyle: {}, itemStyle: shortCueStyle(dashes, 8.9, 2) });
+    expect(stackLayoutPatch(laid([{ gap: false, border: 2, short: dashes, xs, w: 16, hs: [30, 4, 8.9], barWidth: 16, data }]), 2), 'settled').toBeNull();
+    // Bars too narrow for the look (a sparkline's 7 px): every segment is short, however tall.
+    const narrow = stackLayoutPatch(laid([{ gap: false, border: 2, short: dashes, xs: [100, 109], w: 7, hs: [30, 4], barWidth: 7, data: [30, 4] }]), 1)!;
+    expect((narrow.series[0] as { data: { itemStyle: unknown }[] }).data.map((d) => d.itemStyle)).toEqual([shortCueStyle(dashes, 30, 1), shortCueStyle(dashes, 4, 1)]);
+    // Grown tall enough: its own style back.
+    const grown = stackLayoutPatch(laid([{ gap: false, border: 2, short: dashes, xs, w: 16, hs: [30, 20, 20], barWidth: 16, data }]), 2)!;
+    expect((grown.series[0] as { data: unknown[] }).data.slice(1)).toEqual([{ value: 4, itemStyle: {} }, { value: 8.9, itemStyle: {} }]);
+  });
+
+  it('shortCueStyle draws a row cut by the surface at any height, or a 1 px hollow where one fits, always with square corners', () => {
+    const shape = (cue: PdShortShape['cue']): PdShortShape => ({ cue, fill: '#5a6270', surface: '#fff', fits: 10 });
+    // The cut rows: fill then cut (ECharts draws the decal's dash in the surface colour), every row, no edge.
+    expect(shortCueStyle(shape('dashes'), 1, 1)).toEqual({ color: '#5a6270', borderWidth: 0, borderRadius: 0, decal: { symbol: 'rect', symbolSize: 1, dashArrayX: [2, 3], dashArrayY: [1, 0], rotation: 0, color: '#fff' } });
+    expect((shortCueStyle(shape('dots'), 6, 2)['decal'] as { dashArrayX: number[] }).dashArrayX).toEqual([SHORT_RHYTHM.dots.cut, SHORT_RHYTHM.dots.fill]);
+    // A hollow needs its two 1 px outline rows and a device pixel of surface between them: 3 px at a ratio of 1, 2.5 at 2.
+    expect(shortCueStyle(shape('hollow'), 3, 1)).toEqual({ color: '#fff', borderColor: '#5a6270', borderWidth: 1, borderRadius: 0, decal: { symbol: 'rect', color: '#fff' } });
+    expect(shortCueStyle(shape('hollow'), 2.5, 2)['borderWidth']).toBe(1);
+    expect((shortCueStyle(shape('hollow'), 2.9, 1)['decal'] as { dashArrayX: number[] }).dashArrayX).toEqual([SHORT_RHYTHM.ticks.cut, SHORT_RHYTHM.ticks.fill]);
+    expect((shortCueStyle(shape('hollow'), 2.4, 2)['decal'] as { dashArrayX: number[] }).dashArrayX).toEqual([1, 1]);
+    // Every rhythm differs from every other (decision 328: a shape, not a shade).
+    const rhythms = Object.values(SHORT_RHYTHM).map((r) => `${r.fill}/${r.cut}`);
+    expect(new Set(rhythms).size).toBe(rhythms.length);
+  });
+
+  it('the short shapes draw in real ECharts and settle: Failed dashes, Cancelled dots, Unknown hollow (decision 328)', async () => {
     const [core, charts, components, renderers, outcome] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers'), import('./outcome')]);
     core.use([charts.BarChart, components.GridComponent, components.LegendComponent, components.AriaComponent, renderers.SVGRenderer]);
     const c = { neutralBar: '#868f9d', neutralBarAlt: '#5a6270', danger: '#c00', surface1: '#ffffff' };
     const chart = core.init(null, undefined, { renderer: 'svg', ssr: true, width: 300, height: 200 });
-    // A 160 px plot: 3 of 100 is 4.8 px, short for a 2 px edge (under 7 px at a ratio of 1) yet tall enough for a hollow (2 px or more).
-    chart.setOption({ animation: false, legend: {}, grid: { top: 20, bottom: 20, left: 20, right: 20 }, xAxis: { type: 'category', data: ['a', 'b'] }, yAxis: { type: 'value', max: 100 }, series: [
+    // A 160 px plot: 3 of 100 is 4.8 px, short for every look; 30 of 100 is 48 px, tall.
+    chart.setOption({ animation: false, legend: {}, grid: { top: 20, bottom: 20, left: 20, right: 20 }, xAxis: { type: 'category', data: ['a', 'b'] }, yAxis: { type: 'value', max: 200 }, series: withStackGap([
       { name: 'Succeeded', type: 'bar', stack: 's', itemStyle: outcome.outcomeItemStyle('succeeded', c), data: [60, 60] },
-      { name: 'Cancelled', type: 'bar', stack: 's', itemStyle: outcome.outcomeItemStyle('cancelled', c), data: [3, 30] },
-    ] });
-    const patch = stackLayoutPatch(chart as unknown as StackLayoutChart, 1);
-    expect(patch).not.toBeNull();
-    chart.setOption(patch!);
-    const short = (patch!.series![1] as { data: { itemStyle?: { color: string; borderColor: string; borderWidth: number } }[] }).data[0]!.itemStyle!;
-    expect([short.color, short.borderColor, short.borderWidth]).toEqual(['#ffffff', '#5a6270', 1]);
-    // The tall one keeps its dots (no item override); the legend names Cancelled with its outline key, Succeeded as itself.
-    expect((patch!.series![1] as { data: unknown[] }).data[1]).toBe(30);
-    expect(patch!.legend!.data).toEqual(['Succeeded', { name: 'Cancelled', itemStyle: { color: '#ffffff', borderColor: '#5a6270', borderWidth: 2, decal: { symbol: 'rect', color: '#ffffff' } } }]);
+      { name: 'Failed', type: 'bar', stack: 's', itemStyle: outcome.outcomeItemStyle('failed', c), data: [6, 60] },
+      { name: 'Cancelled', type: 'bar', stack: 's', itemStyle: outcome.outcomeItemStyle('cancelled', c), data: [6, 30] },
+      { name: 'Unknown', type: 'bar', stack: 's', itemStyle: outcome.outcomeItemStyle('unknown', c), data: [6, 30] },
+    ], c.surface1) });
+    const patch = stackLayoutPatch(chart as unknown as StackLayoutChart, 1)!;
+    chart.setOption(patch);
+    const short = (i: number) => (patch.series[i] as { data: { itemStyle?: Record<string, unknown> }[] }).data[0]!.itemStyle!;
+    expect((short(1)['decal'] as { dashArrayX: number[] }).dashArrayX).toEqual([2, 3]);
+    expect((short(2)['decal'] as { dashArrayX: number[] }).dashArrayX).toEqual([4, 2]);
+    expect([short(3)['color'], short(3)['borderColor'], short(3)['borderWidth']]).toEqual(['#ffffff', '#868f9d', 1]);
+    // The tall ones keep their look (no item override), and the legend keys are the series' own (the tall look): no legend patch.
+    expect((patch.series[2] as { data: unknown[] }).data[1]).toBe(30);
     expect(() => chart.renderToSVGString()).not.toThrow();
-    // Settled: a second pass changes nothing.
-    expect(stackLayoutPatch(chart as unknown as StackLayoutChart, 1)).toBeNull();
+    expect(stackLayoutPatch(chart as unknown as StackLayoutChart, 1), 'settled').toBeNull();
     chart.dispose();
   });
 

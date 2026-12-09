@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { FakeECharts } from '@decryp7/paddock-ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PD_ECHARTS, PdChart, fakeEchartsLoader, reducedMotion, type PdChartInstance } from './chart';
+import { PD_ECHARTS, PdChart, chartFontReady, chartFonts, chartFontsLoaded, fakeEchartsLoader, reducedMotion, type PdChartInstance } from './chart';
 import { withStackGap } from './stack';
 import { donutNarrowHeight } from './options';
 import type { PdChartSpec } from './options';
@@ -305,5 +305,60 @@ describe('pd-chart', () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true }));
     expect(reducedMotion()).toBe(true);
     vi.unstubAllGlobals();
+  });
+});
+
+describe('chartFontReady: every chart canvas draws after its fonts (user decisions 326 and 330)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('names the theme sans at 400 and 600 and every family an option or a drawing names, bounded, never a var()', () => {
+    const el = document.createElement('div');
+    el.style.setProperty('--pd-font-sans', 'Inter, sans-serif');
+    document.body.append(el);
+    const option = {
+      textStyle: { fontFamily: "'JetBrains Mono', monospace" },
+      series: [{ endLabel: { fontFamily: "'Geist Mono', monospace", fontWeight: 600 } }],
+      yAxis: { axisLabel: { fontFamily: 'var(--pd-font-sans)' } },
+      graphic: { style: { font: '11px "IBM Plex Mono", monospace' } },
+    };
+    expect(chartFonts(el, option).sort()).toEqual(['11px "IBM Plex Mono", monospace', "400 12px 'JetBrains Mono', monospace", '400 12px Inter, sans-serif', "600 12px 'Geist Mono', monospace", '600 12px Inter, sans-serif'].sort());
+    const many = { series: Array.from({ length: 40 }, (_, i) => ({ label: { fontFamily: `Face ${i}` } })) };
+    expect(chartFonts(null, many).length).toBeLessThanOrEqual(16);
+    el.remove();
+  });
+
+  it('waits for the pending loads, then loads each named font once; a font that fails is not waited for again', async () => {
+    const order: string[] = [];
+    let resolveReady!: () => void;
+    const ready = new Promise<void>((r) => (resolveReady = r));
+    const load = vi.fn(async (f: string) => {
+      order.push(`load ${f}`);
+      if (f.includes('Broken')) throw new Error('404');
+      return [];
+    });
+    const check = vi.fn(() => false);
+    vi.stubGlobal('document', Object.assign(Object.create(document), { fonts: { ready, load, check } }));
+    const waiting = chartFontReady(null, { textStyle: { fontFamily: 'Broken Face' } }).then(() => order.push('drawn'));
+    await Promise.resolve();
+    expect(order, 'nothing loads before the pending loads settle').toEqual([]);
+    resolveReady();
+    await waiting;
+    expect(order).toEqual(['load 400 12px Broken Face', 'drawn']);
+    // Waited for once: the draw is no longer held for it, and a second wait loads nothing.
+    expect(chartFontsLoaded(null, { textStyle: { fontFamily: 'Broken Face' } })).toBe(true);
+    await chartFontReady(null, { textStyle: { fontFamily: 'Broken Face' } });
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds pd-chart\'s draw until the fonts its option names are loaded, then draws (no draw measured in a fallback face)', async () => {
+    let loaded = false;
+    const load = vi.fn(async () => {
+      loaded = true;
+      return [];
+    });
+    vi.stubGlobal('document', Object.assign(Object.create(document), { fonts: { ready: Promise.resolve(), load, check: () => loaded } }));
+    expect(chartFontsLoaded(null, { textStyle: { fontFamily: 'Late Face' } })).toBe(false);
+    await chartFontReady(null, { textStyle: { fontFamily: 'Late Face' } });
+    expect(chartFontsLoaded(null, { textStyle: { fontFamily: 'Late Face' } })).toBe(true);
   });
 });

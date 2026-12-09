@@ -1,6 +1,6 @@
 import { inject, Injectable, InjectionToken } from '@angular/core';
 import type { ECharts, EChartsCoreOption } from 'echarts/core';
-import { layOutAndCrisp } from '@decryp7/paddock-ui/chart';
+import { chartFontReady, layOutAndCrisp, marksBeneath } from '@decryp7/paddock-ui/chart';
 import { WorkspaceStore } from '../../core/workspace.store';
 import { ThemeService } from '../../core/workspace/theme.service';
 import { Platform } from '../../core/platform';
@@ -46,6 +46,7 @@ function rasterize(svg: string, width: number, height: number, scale: number): P
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(width * scale);
       canvas.height = Math.round(height * scale);
+      // canvas-font: draws the finished SVG image (its text laid out after chartFontReady), no text of its own
       const ctx = canvas.getContext('2d');
       if (!ctx) return reject(new Error($localize`:@@share.visualExport.noCanvas:This browser cannot draw images.`));
       ctx.scale(scale, scale);
@@ -97,12 +98,12 @@ export class VisualExportService {
     return this.themes.scheme();
   }
 
-  /** The option without animation or interaction (brushing, toolbox): a still image. */
+  /** The option without animation or interaction (brushing, toolbox): a still image, its marks beneath the data as on screen (decision 329). */
   static staticOption(option: EChartsCoreOption): EChartsCoreOption {
     const rest: Record<string, unknown> = { ...option, animation: false };
     delete rest['brush'];
     delete rest['toolbox'];
-    return rest as EChartsCoreOption;
+    return marksBeneath(rest) as EChartsCoreOption;
   }
 
   /**
@@ -119,7 +120,9 @@ export class VisualExportService {
 
   /** The chart as SVG markup (server-side rendering, nothing attached to the page). */
   async chartSvg(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE, dpr = 1): Promise<string> {
-    const chart = (await this.loadECharts())(null, undefined, { renderer: 'svg', ssr: true, ...size });
+    // ECharts measures every label as it lays the chart out, the SVG renderer too: the fonts first (decision 326).
+    const [init] = await Promise.all([this.loadECharts(), chartFontReady(document.documentElement, option)]);
+    const chart = init(null, undefined, { renderer: 'svg', ssr: true, ...size });
     try {
       chart.setOption(VisualExportService.staticOption(option));
       VisualExportService.layOut(chart, dpr);
@@ -134,7 +137,7 @@ export class VisualExportService {
    * ea05e5867, P2-4: a PNG at ratio 1 was blurry when scaled in a document); its stacks are laid out for the ratio it is drawn at.
    */
   async chartPng(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE, dpr = 2): Promise<string> {
-    const init = await this.loadECharts();
+    const [init] = await Promise.all([this.loadECharts(), chartFontReady(document.documentElement, option)]);
     const host = document.createElement('div');
     host.style.cssText = `position:fixed;left:-10000px;top:0;width:${size.width}px;height:${size.height}px;`;
     document.body.appendChild(host);

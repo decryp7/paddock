@@ -17,6 +17,7 @@ import {
 import { createEchartsTheme, readPaddockTokens, registerPaddockTheme, type PaddockChartTokens } from '@decryp7/paddock-ui';
 import { PdStatusGlyph } from '@decryp7/paddock-ui/icons';
 import { chartOption, chartSummary, donutNarrowHeight, optionHasData, type PdChartSpec } from './options';
+import { marksBeneath } from './marks';
 import { crispStacks, layOutAndCrisp, plotArea, type StackLayoutChart } from './stack';
 
 /** Whether an option has a stacked bar series (pd-chart lays those out with options after the draw, stackLayoutPatch). */
@@ -68,18 +69,81 @@ export function fakeEchartsLoader(init: () => PdChartInstance): () => Promise<Pd
   return async () => ({ init: () => init(), registerTheme: () => undefined });
 }
 
+/** The most fonts one chart's wait loads: a chart names a few families; an option that names more is cut here (bounded input). */
+const MAX_CHART_FONTS = 16;
+
 /**
- * Loads the chart font (`--pd-font-sans`, regular and semibold) before ECharts measures its first label. ECharts measures text on its
- * canvas and keeps the widths it measured: measured in the fallback font, a plot is laid out a hair differently and stays so (two
- * goldens of Pitwall's request chart differed by one bar's column, a .5 px tie flipped). A font that cannot load resolves to nothing:
- * the chart never waits on it. The common practice for web fonts in ECharts and Highcharts: load them before the first draw.
+ * The fonts a chart draws with, as CSS `font` strings `fonts.load` takes: the element's `--pd-font-sans` (the paddock theme's font) at
+ * 400 and 600, and every `fontFamily` (with its `fontWeight`) and `font` an ECharts option or a canvas drawing names (`extra`). Walks
+ * plain objects and arrays only, bounded in depth and count. Pure but for the one style read.
  */
-export async function chartFontReady(el: Element): Promise<void> {
+export function chartFonts(el: Element | null, extra?: unknown): string[] {
+  const out = new Set<string>();
+  const add = (family: unknown, weight: unknown = 400): void => {
+    if (typeof family !== 'string' || !family.trim() || family.includes('var(')) return;
+    const w = typeof weight === 'number' || /^(normal|bold|\d{3})$/.test(String(weight)) ? String(weight) : '400';
+    out.add(`${w} 12px ${family.trim()}`);
+  };
+  if (el && typeof getComputedStyle !== 'undefined') {
+    const sans = getComputedStyle(el).getPropertyValue('--pd-font-sans').trim();
+    add(sans, 400);
+    add(sans, 600);
+  }
+  let seen = 0;
+  const walk = (v: unknown, depth: number): void => {
+    if (depth > 8 || seen > 5000 || out.size >= MAX_CHART_FONTS || !v || typeof v !== 'object') return;
+    seen += 1;
+    if (Array.isArray(v)) {
+      for (const x of v.slice(0, 200)) walk(x, depth + 1);
+      return;
+    }
+    const o = v as Record<string, unknown>;
+    if (typeof o['fontFamily'] === 'string') add(o['fontFamily'], o['fontWeight']);
+    // A canvas `font` shorthand ("11px \"JetBrains Mono\", monospace"): loaded as it is.
+    if (typeof o['font'] === 'string' && /\d(px|pt|em|rem)\s/.test(o['font'])) out.add(o['font']);
+    for (const [k, x] of Object.entries(o)) if (k !== 'data' && typeof x === 'object') walk(x, depth + 1);
+  };
+  walk(extra, 0);
+  return [...out].slice(0, MAX_CHART_FONTS);
+}
+
+/** Fonts already waited for, once per page: a font that cannot load is not waited for again (the chart never hangs on it). */
+const waited = new Set<string>();
+
+/**
+ * Whether every font a chart draws with is ready to draw with now (`document.fonts.check`), or was waited for once already: pd-chart
+ * draws only then, and waits with {@link chartFontReady} otherwise (user decision 326).
+ */
+export function chartFontsLoaded(el: Element | null, extra?: unknown): boolean {
   const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
-  if (!fonts?.load || typeof getComputedStyle === 'undefined') return;
-  const family = getComputedStyle(el).getPropertyValue('--pd-font-sans').trim();
-  if (!family) return;
-  await Promise.all([`400 12px ${family}`, `600 12px ${family}`].map((f) => fonts.load(f).catch(() => [])));
+  if (!fonts?.check) return true;
+  return chartFonts(el, extra).every((f) => waited.has(f) || safeCheck(fonts, f));
+}
+
+function safeCheck(fonts: FontFaceSet, font: string): boolean {
+  try {
+    return fonts.check(font);
+  } catch {
+    return true; // a string the browser cannot parse names no font it would load
+  }
+}
+
+/**
+ * The one wait every chart canvas draws after (user decision 326; ER-21, the second time canvas text was measured before its font):
+ * the page's pending font loads (`document.fonts.ready`), then every font the chart draws with ({@link chartFonts}: the theme's sans and
+ * every family its option or drawing names, Debrief's mono faces included, decision 330). ECharts and a hand-drawn canvas measure text
+ * once and keep the widths: measured in the fallback font, a plot is laid out a hair differently and stays so. A font that cannot load
+ * resolves to nothing: the chart never waits on it twice. A lint rule (`paddock/canvas-after-fonts`) flags a canvas drawn in a file that
+ * does not call this. The common practice for web fonts in ECharts and Highcharts: load them before the first draw.
+ */
+export async function chartFontReady(el: Element | null, extra?: unknown): Promise<void> {
+  const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+  if (!fonts) return;
+  await Promise.resolve(fonts.ready).catch(() => undefined);
+  if (!fonts.load) return;
+  const wanted = chartFonts(el, extra).filter((f) => !waited.has(f));
+  await Promise.all(wanted.map((f) => fonts.load(f).catch(() => [])));
+  for (const f of wanted) waited.add(f);
 }
 
 /** Whether the user (or the app) asked for less motion. */
@@ -224,6 +288,8 @@ export class PdChart {
   private themed: PaddockChartTokens | null = null;
   /** Counts the times the instance was created, so the option is applied to each. */
   private readonly generation = signal(0);
+  /** Counts the font waits that finished, so a draw held for its fonts runs once they are loaded. */
+  private readonly fontEpoch = signal(0);
   /** Counts appearance changes, so a spec is turned into an option again with the new motion setting. */
   private readonly appearance = signal(0);
 
@@ -276,9 +342,18 @@ export class PdChart {
       const ready = this.shown() === 'ready';
       this.generation();
       const instance = this.instance;
+      this.fontEpoch();
       if (!instance) return;
+      // Every font the option names loaded before ECharts measures a label (decision 326): a theme switch that names another face
+      // (Debrief's Console: Geist Mono) waits for it, then draws.
+      if (option && !chartFontsLoaded(this.host, option)) {
+        void chartFontReady(this.host, option).then(() => this.fontEpoch.update((n) => n + 1));
+        return;
+      }
       try {
-        const drawn = option && this.option() ? this.motion(option) : option;
+        const own = option && this.option() ? this.motion(option) : option;
+        // Reference lines and bands beneath the data, with no halo (decision 329): the family default for every option drawn.
+        const drawn = own ? marksBeneath(own) : own;
         if (tokens && tokens !== this.themed) {
           // An appearance change: the option goes in without drawing (lazyUpdate), then setTheme rebuilds the model over it with the
           // new theme and draws once. Disposing and creating the chart again (as before) made a new canvas and context, replayed
@@ -317,7 +392,7 @@ export class PdChart {
 
   private async start(): Promise<void> {
     try {
-      const [lib] = await Promise.all([this.loader(), chartFontReady(this.host)]);
+      const [lib] = await Promise.all([this.loader(), chartFontReady(this.host, untracked(this.resolved))]);
       if (this.destroyed) return;
       this.lib = lib;
       this.create();

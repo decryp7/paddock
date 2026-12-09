@@ -738,8 +738,8 @@ with a fixture just inside the old blind spot that must stay red** (user decisio
 each mark is from the chart library's own layout (ECharts' `getItemLayout` and the drawn elements, through the instance on pd-chart's
 `.pd-surface`); it judges every laid-out mark alone (never a median across marks), per series and per grid, counts the marks it read against the
 data and fails on a difference or on none. Since user decision 318 it asserts the layout only, and how a chart looks is its reviewed golden (rule
-NEW-pixel-promise-from-pixels). Each app's chart spec runs at device pixel ratios 1 and 2 and keeps the layout controls that must fail (no gap,
-3 px bars, inflated tops: `LAYOUT_CONTROLS` in `@decryp7/paddock-e2e`). *Why:* the pixel-guessing
+NEW-pixel-promise-from-pixels). Each app's chart spec runs at device pixel ratios 1 and 2 and keeps the layout controls that must fail
+(`LAYOUT_CONTROLS` in `@decryp7/paddock-e2e`, one per check: rule NEW-check-tests-promises). *Why:* the pixel-guessing
 check (a guessed baseline, backdrop, band and edge rows) passed a 1.25:1 bar beside a good one, a chart of only pale bars as "0 bars", a 2.3:1 top
 segment of 2 px, a missing gap beside a drawn one and Spotter's whole upper grid, each patched by another guess (docs/lessons.md, "The drawn check
 guessed geometry from pixels").
@@ -776,7 +776,10 @@ approval, recorded next to it** (user decision 277, 2026-12-05, in chat; ER-33).
 two ways. **By layout** (`chartLayoutProblems` in `@decryp7/paddock-e2e`, unit-tested on fixtures): every bar's laid-out width ≥
 `MIN_BAR_PX`, every join separated (a gapped segment's surface ring, or 1 px between two edged segments), every stack's top true to its
 value, every segment of a stack showing the same sides, every stack edge on a whole device pixel; each has a fixture and a live control
-that goes red (`LAYOUT_CONTROLS`: no gap, 3 px bars, inflated tops). **By golden**: everything a chart looks like (each mark's contrast,
+that goes red (`LAYOUT_CONTROLS`: no gap, 3 px bars, inflated tops, sides off the grid, one segment narrower, one bar hidden; and, on the
+views that draw them, `marks above` and `status cues lost`, round 9 of user decision 318), every status segment drawn with its status's
+cue at any size (rule NEW-status-cue-any-size) and every mark beneath the bars with no halo (rule NEW-marks-beneath-data); a bar
+outside the plot is counted against the data unless its x lies outside the axis range the app set. **By golden**: everything a chart looks like (each mark's contrast,
 the gap's colour, patterns and edges, legends) is its reviewed screenshot, and colours are the token tests' (contrast and colour-vision
 separation). Whatever the layout check cannot read fails, unless it carries a typed exemption naming the approving decision
 (`EXEMPTIONS`: 267, 269, 276, 280, 319), listed in the test's annotations and never counted as a pass. A skip written into a check (a row,
@@ -790,15 +793,49 @@ NEW-pixel-promise-from-pixels. **What a chart draws is checked against reviewed 
 changed picture fails until a reviewer accepts the new golden; any "A matches B" test builds both sides through the real component**
 (user decisions 294 and 318, in chat; extends rule NEW-check-tests-promises; ER-23). Each app's chart spec compares every shown chart
 with Playwright's `toHaveScreenshot` at device pixel ratios 1 and 2, light and dark (and in each of an app's themes), with no tolerance
-(`maxDiffPixels: 0`), the goldens stored beside the spec (`<spec>-snapshots/<view>-<look>-dpr<n>-<chart>-<project>-darwin.png`). They
-hold no machine values (ER-46): mock data, the pinned clock and zone, bundled fonts, animation off, the pointer off the chart. They are
-macOS pictures compared on the development Mac; elsewhere (CI's Linux) the golden step is skipped and the test says why. Where the
+(`maxDiffPixels: 0`), the goldens stored beside the spec (`<spec>-snapshots/<view>-<look>-dpr<n>-<chart>-<project>-<platform>.png`), and the
+charts shown are exactly the goldens kept for the view (a chart that stops rendering fails). They hold no machine values (ER-46): mock
+data, the pinned clock and zone, the fonts the charts name bundled as local `@font-face` assets and awaited through `chartFontReady`
+(user decisions 326 and 330; system-ui text is the OS's and is why each OS has its own set), animation off, the pointer off the chart.
+One reviewed set per OS, as Playwright keeps them (user decision 327): the `-linux` set is compared in CI's pinned image on the Linux
+runner (the gallery's in the `ui` job on every ui change; an app's, once its browser jobs run in CI, until then `goldens: ['darwin']`
+in its spec), the `-darwin` set on the development Mac outside CI; in Chromium only. Elsewhere the golden test is skipped with its reason,
+shown as skipped and never as a pass (ER-33). Charts with no golden yet are named in their app's chart spec (Dyno's flight recorder,
+Pitwall's benchmark, Debrief's monitor and field-stats charts: round 9 of decision 318, P1-2). Where the
 layout says it exactly (the top, the joins, the sides, the width), the layout check asserts it instead (rule NEW-check-tests-promises); the
 pixel heuristics that read those from a picture (lines told from bars, halos, coverage of side columns) are gone. An export is compared
 with a chart drawn through the real `PdChart`. *Why:* a top read from the shape passed while the fill started 2 device pixels below the
 value (gallery Tue at ratio 2), and an export test compared two off-screen charts built the same way; then the pixel reads that replaced
 them grew a heuristic per chart (a dashed line, a split line, a halo, a ground at the image's edge) and still read wrong ones (review of
 ea05e5867), where a reviewed picture and an exact layout check are what charting libraries use.
+Status: in force.
+
+NEW-status-cue-any-size. **A status segment keeps a cue that is not colour at any size** (user decision 328, 2026-12-08, in chat; WCAG
+1.4.1; rule NEW-pattern-has-edge). A status that is not the plain one (Failed, Cancelled, Unknown) is drawn with its pattern (hatch,
+dots, a hollow outline) where the pattern fits (its edge and one period of it, in height and width); a segment too short or narrow for
+it becomes the status's short shape, its tall look collapsed to one row, and no two statuses share one: Failed a row of dashes (3 on,
+2 off), Cancelled a row of dots (2 on, 4 off), Unknown a 1 px outline or, thinner, ticks (1 on, 1 off), Succeeded solid
+(`OUTCOME_SHORT_CUE`, `shortCueStyle` in `@decryp7/paddock-ui/chart`). A legend key is the status's tall look. The token test holds every
+short shape distinct and its cuts at 3:1 against its fill in every scheme and contrast mode; the layout check reads each segment's
+drawn style and fails one whose cue is not its status's, and the `status cues lost` control goes red. *Why:* a short Unknown was drawn
+solid in exactly Succeeded's grey, a short Cancelled solid in a grey 1.6:1 from it, and every Pitcrew sparkline drew Failed plain red
+(review of be2b6616c, P1-1).
+Status: in force.
+
+NEW-marks-beneath-data. **Reference lines and areas are drawn beneath the data, with no halo over it** (user decision 329, 2026-12-08,
+in chat). pd-chart sets every series' `markLine` and `markArea` to z 1 (`MARK_Z`, under ECharts' bars at 2) and strips a shadow from them
+(`marksBeneath` in `@decryp7/paddock-ui/chart`, also applied to an export); a mark is told from a bar of its own hue by its dash and its
+tooltip, never by a halo. The layout check reads each chart's marks and fails one above the bars or with a shadow, and the `marks above`
+control goes red. *Why:* a surface-coloured halo on Debrief's lifecycle lines washed the Error and Warning bars it crossed out across
+3 CSS px (review of be2b6616c, P2-10), and earlier a halo on Dyno's reference line hid the tops of healthy bars.
+Status: in force.
+
+NEW-canvas-after-fonts. **A canvas is drawn only after the fonts it draws with have loaded** (user decision 326, 2026-12-08, in chat).
+Every chart canvas waits through the one helper `chartFontReady` in `@decryp7/paddock-ui/chart` (over `document.fonts.ready`, then each
+font the chart's option names, once); pd-chart draws again when a font arrives. The ESLint rule `paddock/canvas-after-fonts` flags a
+`getContext('2d')` or an ECharts `init` in a file that never calls it; a canvas that measures no text of its own carries
+`// canvas-font: <reason>`. Report-only until its first green run on the tree (ER-41), review 2027-02-28. *Why:* the first draw
+measured its labels in the fallback font and kept that layout, so pictures differed by machine (review of be2b6616c, P2-8).
 Status: in force.
 
 ## A tool path is tested through the real check (user decision 309, 2026-12-07)

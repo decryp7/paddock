@@ -1,4 +1,6 @@
 import type { Expect, Locator, Page, TestType } from '@playwright/test';
+import { readdirSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
 import { pinnedInstant, type PinnedClockSetting } from './pinned-clock.ts';
 
 /**
@@ -49,6 +51,24 @@ export interface LaidBar {
   layoutWidth: number;
   /** The plot cut it: its outer side is the plot's, not a whole device pixel. */
   clipped?: boolean;
+  /** The status it draws (`pdOutcome` of an outcome series, decision 328), or undefined for a series that is not a status. */
+  outcome?: string;
+  /** The style it is drawn with (a status segment's only), read in the page. */
+  style?: DrawnStyle;
+  /** The cue that style draws ({@link drawnCue}): what a status segment must keep at any size. */
+  cue?: DrawnCue;
+}
+
+/** A mark (reference line, event marker, band) as the chart draws it: decision 329 puts it beneath the data with no halo. */
+export interface LaidMark {
+  /** `markLine` or `markArea`, and the series it belongs to. */
+  kind: string;
+  series: string;
+  /** Its z, against the lowest z of the chart's bar series. */
+  z: number;
+  barZ: number;
+  /** The widest shadow blur on it or any of its items (a halo), 0 for none. */
+  halo: number;
 }
 
 /** A chart's laid-out bars and how many bars its data holds. */
@@ -63,6 +83,8 @@ export interface ChartLayout {
   barSeries: number;
   /** Bar series laid out horizontally: not read (user decision 280), listed with that decision. */
   horizontal: number;
+  /** The chart's reference lines and bands (decision 329). */
+  marks?: LaidMark[];
 }
 
 /**
@@ -98,7 +120,52 @@ export interface LayoutReport {
   exempt: Exempt[];
   /** Joins wide and tall enough for the gap, so checked for it. */
   gapJoins: number;
+  /** Stacks of two segments or more a device pixel tall: where the sides control must turn it red. */
+  sideStacks: number;
+  /** Marks read (decision 329): where the marks control must turn it red. */
+  marks: number;
 }
+
+/**
+ * A cue a segment is drawn with, read from its drawn style: `solid` (a plain fill), `hatch` (diagonal stripes), `dotted` (a field of
+ * dots), `hollow` (the surface inside an outline), or a row cut by the surface: `dashes` (fill 3, cut 2), `dots` (fill 2, cut 4),
+ * `ticks` (fill 1, cut 1). A registered copy of the shapes of `outcomeItemStyle` and `shortCueStyle` (@decryp7/paddock-ui/chart).
+ */
+export type DrawnCue = 'solid' | 'hatch' | 'dotted' | 'hollow' | 'dashes' | 'dots' | 'ticks' | 'unknown pattern';
+
+/** The cues each status may be drawn with, tall and short (decision 328): no two statuses share one. */
+export const STATUS_CUES: Readonly<Record<string, readonly DrawnCue[]>> = {
+  succeeded: ['solid'],
+  failed: ['hatch', 'dashes'],
+  cancelled: ['dotted', 'dots'],
+  unknown: ['hollow', 'ticks'],
+};
+
+/** A drawn style as the check reads it: its fill, its outline, the chart surface and its decal, if any. */
+export interface DrawnStyle {
+  fill?: string;
+  stroke?: string;
+  lineWidth?: number;
+  surface?: string;
+  decal?: { color?: string; dashArrayX?: unknown; dashArrayY?: unknown; rotation?: number; symbol?: string } | null;
+}
+
+const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+const pair = (v: unknown): string => (Array.isArray(v) ? v.map(Number).join('/') : typeof v === 'number' ? `${v}` : '');
+
+/** The cue a segment is drawn with ({@link DrawnCue}). Pure. */
+export function drawnCue(st: DrawnStyle): DrawnCue {
+  const d = st.decal;
+  if (st.surface && same(st.fill, st.surface) && (st.lineWidth ?? 0) > 0) return 'hollow';
+  // A decal in the fill's own colour draws nothing (stackLayoutPatch's way to switch a series' pattern off).
+  if (!d || same(d.color, st.fill) || d.symbol === 'none') return 'solid';
+  if (d.rotation && Math.abs(d.rotation) > 1e-6) return 'hatch';
+  const [x, y] = [pair(d.dashArrayX), pair(d.dashArrayY)];
+  if (y === '1/0') return x === '2/3' ? 'dashes' : x === '4/2' ? 'dots' : x === '1/1' ? 'ticks' : 'unknown pattern';
+  if (x === '2/4' && y === '2/4') return 'dotted';
+  return 'unknown pattern';
+}
+
 
 /**
  * Whether a bar `widthPx` wide at `dpr` keeps the stack gap: 3 device pixels of fill inside a 1 px border on both sides. A registered
@@ -133,7 +200,20 @@ const onGrid = (v: number, dpr: number) => Math.abs(v * dpr - Math.round(v * dpr
  */
 export function layoutProblems(layout: ChartLayout): LayoutReport {
   const { dpr, name } = layout;
-  const out: LayoutReport = { measured: layout.bars.length, expected: layout.expected, problems: [], exempt: [], gapJoins: 0 };
+  const out: LayoutReport = { measured: layout.bars.length, expected: layout.expected, problems: [], exempt: [], gapJoins: 0, sideStacks: 0, marks: 0 };
+  // Status cues (decision 328): every segment of a status series shows one of its status's cues, at any size.
+  for (const b of layout.bars) {
+    if (!b.outcome) continue;
+    const allowed = STATUS_CUES[b.outcome];
+    if (!allowed) out.problems.push(`${name}: ${label(b)}: its status "${b.outcome}" has no cues declared (not measured)`);
+    else if (!b.cue || !allowed.includes(b.cue)) out.problems.push(`${name}: ${label(b)}: a ${b.outcome} segment is drawn ${b.cue ?? 'with no style read'}, not as ${allowed.join(' or ')} (decision 328: a status keeps its cue at any size)`);
+  }
+  // Marks (decision 329): beneath the bars, and no halo.
+  for (const m of layout.marks ?? []) {
+    out.marks += 1;
+    if (m.z >= m.barZ) out.problems.push(`${name}: a ${m.kind} of ${m.series} draws over the bars (z ${m.z}, bars ${m.barZ}; decision 329: beneath the data)`);
+    if (m.halo > 0) out.problems.push(`${name}: a ${m.kind} of ${m.series} casts a halo (shadow blur ${m.halo}; decision 329: no halo over the data)`);
+  }
   if (layout.horizontal > 0) out.exempt.push({ what: `${name}: ${layout.horizontal} horizontal bar series`, decision: 280 });
   if (layout.barSeries > 0 && layout.bars.length === 0) out.problems.push(`${name}: no bar could be read (not measured)`);
   if (layout.bars.length < layout.expected) out.problems.push(`${name}: ${layout.expected - layout.bars.length} of the ${layout.expected} bars the data holds were not laid out (not measured)`);
@@ -179,6 +259,7 @@ export function layoutProblems(layout: ChartLayout): LayoutReport {
     }
     // Sides (decision 294): every segment shows the same columns, a gapped one inside its ring, an edged or short one at its edge.
     const shown = tall.map((b) => [b.x + (ring(b) ? b.drawnBorder : 0), b.x + b.width - (ring(b) ? b.drawnBorder : 0)] as const);
+    if (shown.length > 1) out.sideStacks += 1;
     const [ls, rs] = [shown.map((v) => v[0]), shown.map((v) => v[1])];
     if (shown.length > 1 && (Math.max(...ls) - Math.min(...ls) > EPS || Math.max(...rs) - Math.min(...rs) > EPS))
       out.problems.push(`${name}: ${label(top)}: its segments' sides differ (${tall.map((b, n) => `${b.seriesName || b.series} ${shown[n]![0].toFixed(2)}-${shown[n]![1].toFixed(2)}`).join(', ')})`);
@@ -196,7 +277,7 @@ export function layoutProblems(layout: ChartLayout): LayoutReport {
  * drawing surface: every vertical bar series' laid-out and drawn bars, per series and per grid, and how many bars the data holds.
  */
 export async function chartLayout(host: Locator): Promise<ChartLayout> {
-  return host.locator('.pd-surface').first().evaluate((surface) => {
+  const layout = await host.locator('.pd-surface').first().evaluate((surface) => {
     // The ECharts model is walked untyped here: it is ECharts' own API, read in the page.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const inst = (surface as any).pdEcharts;
@@ -220,6 +301,8 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
       // ECharts clips a bar to its grid's plot: a bar at either end of a time axis is drawn in part, or not at all.
       const area = s.coordinateSystem?.getArea?.() as { x: number; y: number; width: number; height: number } | undefined;
       const gapBorder = s.get('pdStackGap') && s.get(['itemStyle', 'borderColor']) ? Number(s.get(['itemStyle', 'borderWidth'])) || 0 : 0;
+      const outcome = s.get(['itemStyle', 'pdOutcome']) as string | undefined;
+      const shortShape = s.get(['itemStyle', 'pdShort']) as { surface?: string } | undefined;
       for (let k = 0; k < data.count(); k += 1) {
         const v = Number(data.get(valueDim, k));
         if (Number.isFinite(v) && v > 0) expected += 1;
@@ -234,12 +317,22 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         // The rectangle drawn: the element's shape and the half of its border ECharts insets it by (BarView: min(border, |w|, |h|) / 2).
         const sh = el?.shape;
         if (!sh || ![sh.x, sh.width, sh.y, sh.height].every(Number.isFinite)) continue; // not drawn: counted against `expected`
+        // The drawn style and decal of this item (decision 328): what its status cue is read from.
+        const vis = data.getItemVisual(k, 'style') ?? {};
+        // The item's decal as its option sets it (the item's own over the series'), ECharts' own merge of the two.
+        const decal = data.getItemVisual(k, 'decal') ?? data.getItemModel(k)?.get(['itemStyle', 'decal']) ?? null;
         const inset = Math.min(drawnBorder, Math.abs(l.width), Math.abs(l.height)) / 2;
         const x0 = Math.min(sh.x, sh.x + sh.width) - inset;
         const w0 = Math.abs(sh.width) + 2 * inset;
         const [x, right] = area ? [Math.max(x0, area.x), Math.min(x0 + w0, area.x + area.width)] : [x0, x0 + w0];
         if (right - x <= 0) {
-          if (Number.isFinite(v) && v > 0) expected -= 1; // outside the plot: not drawn, so not a bar to read
+          // Outside the plot: not a bar to read only when its x is outside the axis range the app set (round 9, P2-6: a time-axis bug
+          // that moved bars out of the plot was read as "not drawn" and passed). A bar whose x is inside the range and is not drawn is
+          // counted against `expected`.
+          const xv = Number(data.get(data.mapDimension('x'), k));
+          const ext = base?.scale?.getExtent?.() as [number, number] | undefined;
+          const outside = !ext || !Number.isFinite(xv) || xv < ext[0] || xv > ext[1];
+          if (outside && Number.isFinite(v) && v > 0) expected -= 1;
           continue;
         }
         bars.push({
@@ -258,11 +351,35 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
           valueY: Number.isFinite(valueY) ? valueY : undefined,
           layoutWidth: Math.abs(l.width),
           clipped: x !== x0 || right !== x0 + w0,
+          outcome: outcome ?? undefined,
+          style: outcome
+            ? { fill: String(vis.fill ?? ''), stroke: String(vis.stroke ?? ''), lineWidth: Number(vis.lineWidth) || 0, surface: shortShape?.surface, decal: decal ? { color: decal.color, dashArrayX: decal.dashArrayX, dashArrayY: decal.dashArrayY, rotation: decal.rotation, symbol: decal.symbol } : null }
+            : undefined,
         });
       }
     });
-    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal };
+    // Marks (decision 329): every series' markLine and markArea as the chart holds them (its option, ECharts' defaults filled in).
+    const marks: LaidMark[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const opt = inst.getOption() as { series?: any[] };
+    const barZ = Math.min(...(opt.series ?? []).filter((x) => x?.type === 'bar').map((x) => (typeof x.z === 'number' ? x.z : 2)), Number.POSITIVE_INFINITY);
+    for (const sr of opt.series ?? [])
+      for (const kind of ['markLine', 'markArea']) {
+        const m = sr?.[kind];
+        if (!m || !Array.isArray(m.data) || m.data.length === 0 || !Number.isFinite(barZ)) continue;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const blur = (st: any) => Number(st?.shadowBlur) || 0;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const items = (m.data as any[]).flat();
+        const halo = Math.max(blur(m.lineStyle), blur(m.itemStyle), ...items.map((d) => Math.max(blur(d?.lineStyle), blur(d?.itemStyle))));
+        // ECharts' default z of a mark line and a mark area (MarkLineModel, MarkAreaModel): above the series.
+        marks.push({ kind, series: String(sr.name ?? ''), z: typeof m.z === 'number' ? m.z : 5, barZ, halo });
+      }
+    return { name: surface.getAttribute('aria-label') ?? '', dpr: window.devicePixelRatio, bars, expected, barSeries, horizontal, marks };
   });
+  // The drawn style read in the page is classified here, by the one definition ({@link drawnCue}).
+  for (const b of layout.bars) if (b.style) b.cue = drawnCue(b.style);
+  return layout;
 }
 
 /**
@@ -315,6 +432,12 @@ export interface ChartsReport extends LayoutReport {
   charts: string[];
   /** Per chart, the joins checked for the gap: where the gap control must turn it red (a chart with none has no gap to take out). */
   gapJoinsByChart: Record<string, number>;
+  /** Per chart, its stacks of two segments or more: where the sides controls must turn it red. */
+  sideStacksByChart: Record<string, number>;
+  /** Per chart, its marks: where the marks control must turn it red. */
+  marksByChart: Record<string, number>;
+  /** Per chart, its status segments: where the status cue control must turn it red. */
+  statusBarsByChart: Record<string, number>;
   /** The charts with no vertical bar series (lines, areas, donuts): checked by their goldens only. */
   skipped: string[];
 }
@@ -347,7 +470,7 @@ async function shownSurfaces(page: Page, selector: string, o: ChartFilter): Prom
 
 /** The layout problems of every shown bar chart under `selector` (pd-chart hosts), each prefixed with the chart's name. */
 export async function chartLayoutProblems(page: Page, selector = 'pd-chart', o: ChartFilter = {}): Promise<ChartsReport> {
-  const out: ChartsReport = { measured: 0, expected: 0, problems: [], exempt: [], gapJoins: 0, charts: [], gapJoinsByChart: {}, skipped: [] };
+  const out: ChartsReport = { measured: 0, expected: 0, problems: [], exempt: [], gapJoins: 0, sideStacks: 0, marks: 0, charts: [], gapJoinsByChart: {}, sideStacksByChart: {}, marksByChart: {}, statusBarsByChart: {}, skipped: [] };
   for (const { host, surface, name } of await shownSurfaces(page, selector, o)) {
     await surface.scrollIntoViewIfNeeded();
     const layout = await chartLayout(host);
@@ -364,13 +487,23 @@ export async function chartLayoutProblems(page: Page, selector = 'pd-chart', o: 
     out.exempt.push(...r.exempt);
     out.gapJoins += r.gapJoins;
     out.gapJoinsByChart[name] = r.gapJoins;
+    out.sideStacks += r.sideStacks;
+    out.sideStacksByChart[name] = r.sideStacks;
+    out.marks += r.marks;
+    out.marksByChart[name] = r.marks;
+    out.statusBarsByChart[name] = layout.bars.filter((b) => b.outcome && b.outcome !== 'succeeded').length;
   }
   return out;
 }
 
-/** The layout controls every app's chart spec keeps (decision 318): each must turn the layout checks red. */
-export const LAYOUT_CONTROLS = ['no gap', '3 px bars', 'inflated tops'] as const;
-export type LayoutControl = (typeof LAYOUT_CONTROLS)[number];
+/**
+ * The layout controls (decision 318; round 9, P1-4: one per check): each changes the live charts so one check must turn red. The first
+ * six every view with stacks keeps; `marks above` and `status cues lost` a view keeps where it draws marks or status series.
+ */
+export const LAYOUT_CONTROLS = ['no gap', '3 px bars', 'inflated tops', 'sides off the grid', 'one segment narrower', 'one bar hidden'] as const;
+/** The controls a view keeps only where it has what they change (decisions 328 and 329). */
+export const OPT_IN_CONTROLS = ['marks above', 'status cues lost'] as const;
+export type LayoutControl = (typeof LAYOUT_CONTROLS)[number] | (typeof OPT_IN_CONTROLS)[number];
 
 /** The problem each control must raise on every chart it touches: what a control spec asserts per chart (never `some` chart). */
 export function controlCue(control: LayoutControl): RegExp {
@@ -381,21 +514,105 @@ export function controlCue(control: LayoutControl): RegExp {
       return /px wide \(at least/;
     case 'inflated tops':
       return /drawn top is/;
+    case 'sides off the grid':
+      return /off the device pixel grid/;
+    case 'one segment narrower':
+      return /sides differ/;
+    case 'one bar hidden':
+      return /were not laid out/;
+    case 'marks above':
+      return /draws over the bars|casts a halo/;
+    case 'status cues lost':
+      return /keeps its cue at any size/;
+  }
+}
+
+/** The charts a control can change, by what the layout read of each (a control with nothing to change would pass vacuously). */
+export function controlReaches(control: LayoutControl, r: ChartsReport): string[] {
+  const by = (m: Record<string, number>) => r.charts.filter((n) => (m[n] ?? 0) > 0);
+  switch (control) {
+    case 'no gap':
+      return by(r.gapJoinsByChart);
+    case 'sides off the grid':
+    case 'one segment narrower':
+      return by(r.sideStacksByChart);
+    case 'marks above':
+      return by(r.marksByChart);
+    case 'status cues lost':
+      return by(r.statusBarsByChart);
+    default:
+      return r.charts;
   }
 }
 
 /**
- * A control: changes the bar series of every chart under `selector` through its live ECharts instance (no gap, every bar 3 px wide, or
- * every bar raised by `barMinHeight`), re-applied after the app sets its option again, so a late refresh cannot turn it green.
+ * A control: changes the bar series of every chart under `selector` through its live ECharts instance. The option controls (no gap,
+ * every bar 3 px wide, every bar raised by `barMinHeight`, marks above the bars with a halo, the status cues taken off) are re-applied
+ * after the app sets its option again, so a late refresh cannot turn them green. The shape controls (every stacked segment half a
+ * device pixel to the right, the top segment of each stack a device pixel narrower, the first bar drawn 0 wide) move the drawn
+ * elements as `crispStacks` does and stop pd-chart's crisping (its `finished` handler), so nothing puts them back.
  */
 export async function applyControl(page: Page, selector: string, control: LayoutControl): Promise<number> {
   return page.locator(`${selector} .pd-surface`).evaluateAll((surfaces, c: LayoutControl) => {
     let n = 0;
+    const dpr = window.devicePixelRatio || 1;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const shapes = (inst: any): void => {
+      inst.off('finished');
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const stacks = new Map<string, any[]>();
+      let hidden = false;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      inst.getModel().eachSeries((s: any) => {
+        if (s.subType !== 'bar') return;
+        const data = s.getData();
+        for (let k = 0; k < data.count(); k += 1) {
+          const el = data.getItemGraphicEl(k);
+          if (!el?.shape || !el.setShape || !(Math.abs(el.shape.height) * dpr >= 1)) continue;
+          if (c === 'one bar hidden' && !hidden) {
+            el.setShape({ width: 0 });
+            hidden = true;
+            n += 1;
+          }
+          if (!s.get('stack')) continue;
+          if (c === 'sides off the grid') {
+            el.setShape({ x: el.shape.x + 0.5 / dpr });
+            n += 1;
+          }
+          const key = `${s.get('stack')}|${Math.round(data.getItemLayout(k)?.x ?? 0)}`;
+          stacks.set(key, [...(stacks.get(key) ?? []), el]);
+        }
+      });
+      if (c === 'one segment narrower')
+        for (const els of stacks.values()) {
+          if (els.length < 2) continue;
+          // The topmost segment (the smallest y), a device pixel narrower on its right.
+          const top = els.reduce((a, b) => (Math.min(b.shape.y, b.shape.y + b.shape.height) < Math.min(a.shape.y, a.shape.y + a.shape.height) ? b : a));
+          top.setShape({ width: top.shape.width - 1 / dpr });
+          n += 1;
+        }
+      inst.getZr().refresh();
+    };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const apply = (inst: any): void => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const series = (inst.getOption().series as any[]).map((s) => {
         if (s.type !== 'bar') return {};
+        if (c === 'marks above') {
+          if (!s.markLine && !s.markArea) return {};
+          n += 1;
+          const halo = { shadowBlur: 4, shadowColor: '#ffffff' };
+          return { ...(s.markLine ? { markLine: { z: 10, lineStyle: halo } } : {}), ...(s.markArea ? { markArea: { z: 10, itemStyle: halo } } : {}) };
+        }
+        if (c === 'status cues lost') {
+          const short = s.itemStyle?.pdShort;
+          if (!s.itemStyle?.pdOutcome || s.itemStyle.pdOutcome === 'succeeded' || !short?.fill) return {};
+          n += 1;
+          const plain = { color: short.fill, borderWidth: 0, decal: { symbol: 'rect', color: short.fill } };
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const data = (s.data as any[]).map((d) => (d !== null && typeof d === 'object' && !Array.isArray(d) ? { ...d, itemStyle: { ...d.itemStyle, ...plain } } : d));
+          return { itemStyle: plain, data };
+        }
         n += 1;
         if (c === 'no gap') {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -406,10 +623,15 @@ export async function applyControl(page: Page, selector: string, control: Layout
       });
       inst.__pdControlSet.call(inst, { series });
     };
+    const shaped = c === 'sides off the grid' || c === 'one segment narrower' || c === 'one bar hidden';
     for (const surface of surfaces) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const inst = (surface as any).pdEcharts;
       if (!inst) continue;
+      if (shaped) {
+        shapes(inst);
+        continue;
+      }
       if (!inst.__pdControlSet) {
         inst.__pdControlSet = inst.setOption;
         inst.setOption = function (option: unknown, opts?: unknown): void {
@@ -444,16 +666,43 @@ export async function controlProblems(page: Page, selector: string, control: Lay
 }
 
 /**
- * Where goldens are compared: the machine they were taken on, a Mac outside CI (the platform is in their file names). Elsewhere the
- * golden step is skipped with this reason, named in the test's annotations; `PADDOCK_CHART_GOLDENS=1` forces it on, `=0` off.
+ * Where goldens are compared (user decision 327: one reviewed set per OS, as Playwright keeps them): the Linux set in CI's pinned image
+ * (the CI Linux runner), the macOS set on the development Mac outside CI; Chromium only (round 9, P2-9: the specs' WebKit projects have
+ * no set). Elsewhere the golden test is skipped with this reason, reported as skipped, never as a pass (round 9, P1-3; ER-33).
+ * `PADDOCK_CHART_GOLDENS=1` forces it on, `=0` off.
  */
-export function goldensSkipReason(): string | null {
-  const forced = process.env['PADDOCK_CHART_GOLDENS'];
+export function goldensSkipReason(
+  browserName: string,
+  platform: string = process.platform,
+  env: Record<string, string | undefined> = process.env,
+  kept: readonly GoldenPlatform[] = GOLDEN_PLATFORMS,
+): string | null {
+  const forced = env['PADDOCK_CHART_GOLDENS'];
   if (forced === '1') return null;
   if (forced === '0') return 'PADDOCK_CHART_GOLDENS=0';
-  if (process.platform !== 'darwin') return `the chart goldens are macOS pictures; this is ${process.platform} (decision 318)`;
-  if (process.env['CI']) return 'the chart goldens are compared on the development Mac, not in CI (decision 318)';
-  return null;
+  if (browserName !== 'chromium') return `the chart goldens are Chromium pictures; this is ${browserName} (round 9, P2-9)`;
+  if ((platform === 'linux' || platform === 'darwin') && !kept.includes(platform)) return `no reviewed ${platform} set is kept for these charts yet (decision 327; the suite's \`goldens\`)`;
+  if (platform === 'linux') return env['CI'] ? null : 'the Linux chart goldens are the CI image\'s pictures, compared in CI (decision 327)';
+  if (platform === 'darwin') return env['CI'] ? 'the macOS chart goldens are compared on the development Mac; CI compares the Linux set (decision 327)' : null;
+  return `no chart goldens are kept for ${platform} (decision 327: Linux in CI, macOS on the development Mac)`;
+}
+
+/** The OSes a reviewed golden set is kept for (user decision 327). */
+export type GoldenPlatform = 'darwin' | 'linux';
+export const GOLDEN_PLATFORMS: readonly GoldenPlatform[] = ['darwin', 'linux'];
+
+/**
+ * The goldens kept on disk for `prefix`, by file name, beside the spec: what a golden test compares against the charts it showed
+ * (round 9, P2-7: a chart that stopped rendering left its golden unread, and a count floor passed).
+ */
+export function keptGoldens(dir: string, prefix: string, suffix: string): string[] {
+  try {
+    return readdirSync(dir)
+      .filter((f) => f.startsWith(`${prefix}-`) && f.endsWith(suffix))
+      .sort();
+  } catch {
+    return [];
+  }
 }
 
 /** A golden's file-name part from a chart's accessible name: lower case, words joined by `-`, at most 60 characters. */
@@ -469,17 +718,24 @@ export async function expectChartGoldens(page: Page, expect: Expect, prefix: str
   // No hover state in a golden: the pointer off every chart.
   await page.mouse.move(0, 0);
   const names: string[] = [];
+  const files: string[] = [];
   const seen = new Map<string, number>();
   for (const { surface, name } of await shownSurfaces(page, selector, o)) {
     await surface.scrollIntoViewIfNeeded();
     const slug = goldenSlug(name);
     const n = (seen.get(slug) ?? 0) + 1;
     seen.set(slug, n);
-    await expect.soft(surface).toHaveScreenshot(`${prefix}-${slug}${n > 1 ? `-${n}` : ''}.png`, { animations: 'disabled', caret: 'hide', scale: 'device', maxDiffPixels: 0 });
+    const file = `${prefix}-${slug}${n > 1 ? `-${n}` : ''}.png`;
+    await expect.soft(surface).toHaveScreenshot(file, { animations: 'disabled', caret: 'hide', scale: 'device', maxDiffPixels: 0 });
     names.push(name);
+    files.push(file);
   }
+  lastGoldenFiles = files;
   return names;
 }
+
+/** The golden file names the last {@link expectChartGoldens} compared (for the set check of {@link defineChartChecks}). */
+let lastGoldenFiles: string[] = [];
 
 /** A view of an app: how to open it and the bar charts its layout checks must read, by accessible name in page order. */
 export interface ChartView {
@@ -492,7 +748,9 @@ export interface ChartView {
   selector?: string;
   /** Leave the layout checks out (a chart that is not an ECharts bar chart: Debrief's flame graph): goldens only, with the reason. */
   goldensOnly?: string;
-  /** The layout controls this view keeps (default all): a view with no stacks has no gap to take out (say so beside it). */
+  /** The user decision that approved leaving this view's layout out, listed as such (Debrief's timeline histogram: 319). */
+  exempt?: Exemption;
+  /** The layout controls this view keeps (default {@link LAYOUT_CONTROLS}): say beside it why one is left out or opted in. */
   controls?: readonly LayoutControl[];
 }
 
@@ -504,11 +762,14 @@ export interface ChartSuite {
   views: readonly ChartView[];
   /** The app's themes (Debrief's four), each light and dark; default one theme. */
   themes?: readonly string[];
+  /** The OSes this suite keeps a reviewed golden set for (default both, {@link GOLDEN_PLATFORMS}); say beside it why one is missing. */
+  goldens?: readonly GoldenPlatform[];
 }
 
 /**
- * Defines an app's chart tests: at device pixel ratios 1 and 2, in each theme, light and dark, every view's layout checks and its
- * goldens; and, light at each ratio, every layout control on every view that keeps them.
+ * Defines an app's chart tests: at device pixel ratios 1 and 2, in each theme, light and dark, every view's layout checks, and its
+ * goldens as a test of their own (skipped, with the reason, where no set is compared: {@link goldensSkipReason}); and, light at each
+ * ratio, every layout control on every view that keeps them.
  */
 export function defineChartChecks(s: ChartSuite): void {
   const { test, expect } = s;
@@ -520,26 +781,42 @@ export function defineChartChecks(s: ChartSuite): void {
         for (const scheme of ['light', 'dark'] as const)
           for (const view of s.views) {
             const look = `${theme ? `${theme} ` : ''}${scheme}`;
-            test(`${view.name} (${look}): the layout holds and every chart matches its golden`, async ({ page, pinnedClock }: { page: Page; pinnedClock?: PinnedClockSetting }) => {
+            const open = async (page: Page, pinnedClock?: PinnedClockSetting) => {
               // The pinned clock runs on from its instant, so a time axis drawn from "now" moved by a fraction between runs and a bar
               // on a .5 px tie took the other column (two goldens of Pitwall's request chart). Date.now stays at the pin; timers run.
               if (pinnedClock) await page.clock.setFixedTime(pinnedInstant(pinnedClock));
               await view.open(page, scheme, theme);
-              if (view.goldensOnly) test.info().annotations.push({ type: 'layout checks left out', description: view.goldensOnly });
-              else {
+            };
+            if (view.goldensOnly)
+              test(`${view.name} (${look}): the layout checks are left out`, async () => {
+                test.info().annotations.push({ type: view.exempt ? `left out (user decision ${view.exempt})` : 'layout checks left out', description: view.goldensOnly! });
+                test.skip(true, view.goldensOnly);
+              });
+            else
+              test(`${view.name} (${look}): the layout holds`, async ({ page, pinnedClock }: { page: Page; pinnedClock?: PinnedClockSetting }) => {
+                await open(page, pinnedClock);
                 const r = await chartLayoutProblems(page, view.selector);
                 expect.soft(r.charts.length, `read ${r.charts.join(' | ')}; left out ${r.skipped.join(' | ')}`).toBe(view.charts.length);
                 view.charts.forEach((name, k) => expect.soft(r.charts[k]).toMatch(name));
                 expect.soft(r.measured).toBeGreaterThan(0);
                 for (const e of r.exempt) test.info().annotations.push({ type: `left out (user decision ${e.decision})`, description: e.what });
                 expect.soft(r.problems).toEqual([]);
-              }
-              const skip = goldensSkipReason();
-              if (skip) test.info().annotations.push({ type: 'goldens not compared', description: skip });
-              else {
-                const shown = await expectChartGoldens(page, expect, `${view.name}-${theme ? `${theme}-` : ''}${scheme}-dpr${dpr}`, view.selector);
-                expect(shown.length, `goldens of ${shown.join(' | ')}`).toBeGreaterThanOrEqual(Math.max(1, view.charts.length));
-              }
+              });
+            test(`${view.name} (${look}): every chart matches its reviewed golden`, async ({ page, pinnedClock, browserName }: { page: Page; pinnedClock?: PinnedClockSetting; browserName: string }) => {
+              const skip = goldensSkipReason(browserName, process.platform, process.env, s.goldens);
+              test.skip(skip !== null, skip ?? '');
+              await open(page, pinnedClock);
+              const prefix = `${view.name}-${theme ? `${theme}-` : ''}${scheme}-dpr${dpr}`;
+              await expectChartGoldens(page, expect, prefix, view.selector);
+              // The charts shown are exactly the goldens kept for this view (round 9, P2-7): one that stopped rendering leaves its golden
+              // unread and fails here; a new one fails until its golden is reviewed.
+              const probe = test.info().snapshotPath(`${prefix}-x.png`);
+              const suffix = basename(probe).slice(`${prefix}-x`.length);
+              const kept = keptGoldens(dirname(probe), prefix, suffix);
+              const shown = lastGoldenFiles.map((f) => f.replace(/\.png$/, suffix)).sort();
+              // While goldens are being written (`--update-snapshots`), a renamed chart's old file is still on disk: compared otherwise.
+              if (['none', 'missing'].includes(test.info().config.updateSnapshots)) expect(shown, `goldens kept in ${dirname(probe)}`).toEqual(kept);
+              expect(shown.length, 'goldens compared').toBeGreaterThanOrEqual(Math.max(1, view.charts.length));
             });
           }
       for (const view of s.views.filter((v) => !v.goldensOnly))
@@ -552,9 +829,10 @@ export function defineChartChecks(s: ChartSuite): void {
             expect(r.measured).toBeGreaterThan(0);
             const cue = controlCue(control);
             // Exemption approved by the user (user decisions 267 and 269: the gap is between touching stacked segments; decision 276: a
-            // segment below the stack minimum has no gap): the gap control applies to the charts with a join wide and tall enough for it.
-            const touched = r.charts.filter((n) => control !== 'no gap' || (r.gapJoinsByChart[n] ?? 0) > 0);
-            if (control === 'no gap') expect(touched.length, 'no chart has a gap to take out').toBeGreaterThan(0);
+            // segment below the stack minimum has no gap): the gap control applies to the charts with a join wide and tall enough for it;
+            // each other control to the charts that have what it changes (stacks of two, marks, status series).
+            const touched = controlReaches(control, r);
+            expect(touched.length, `no chart of ${view.name} has what "${control}" changes: leave it out of the view's controls`).toBeGreaterThan(0);
             for (const name of touched) expect(r.problems.some((p) => p.startsWith(name) && cue.test(p)), `${name}: ${r.problems.join('\n')}`).toBe(true);
           });
     });

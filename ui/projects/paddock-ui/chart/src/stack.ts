@@ -70,6 +70,17 @@ export function withStackGap<T extends object>(series: readonly T[], surface: st
   });
 }
 
+/**
+ * Whether the stored item style `have` already draws `want` ({@link stackLayoutPatch}'s settle test): every key `want` sets, a decal's
+ * key by key. ECharts fills a decal's defaults into the option it stores, so a style compared whole would be set again on every pass.
+ */
+function drawsAs(have: Record<string, unknown> | undefined, want: Record<string, unknown>): boolean {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  return Object.entries(want).every(([k, v]) =>
+    k === 'decal' && v && typeof v === 'object' ? Object.entries(v).every(([dk, dv]) => same((have?.['decal'] as Record<string, unknown> | undefined)?.[dk], dv)) : same(have?.[k], v),
+  );
+}
+
 /** A data item of a bar series as its option holds it: a value, or an object with a value and its own item style. */
 type BarItem = number | string | null | undefined | readonly unknown[] | { value?: unknown; itemStyle?: Record<string, unknown>; pdItemStyle?: Record<string, unknown>; [k: string]: unknown };
 
@@ -92,8 +103,6 @@ export interface StackLayoutChart {
         i: number,
       ) => void,
     ): void;
-    /** The chart's legend, when it has one: {@link stackLayoutPatch} gives a series its own legend key (`pdLegend`). */
-    getComponent?(type: string): { get(path: string | string[]): unknown } | undefined;
   };
 }
 
@@ -118,7 +127,7 @@ export interface CrispElement {
 export function crispStacks(chart: StackLayoutChart, dpr: number): number {
   let moved = 0;
   const snap = (v: number) => Math.round(v * dpr) / dpr;
-  type Seg = { el: CrispElement; top: number; bottom: number; left: number; width: number; inset: number; edged: boolean; gapped: boolean };
+  type Seg = { el: CrispElement; top: number; bottom: number; left: number; width: number; inset: number; gapped: boolean };
   const stacks = new Map<string, Seg[]>();
   chart.getModel()?.eachSeries((s) => {
     if (s.subType !== 'bar' || !s.get('stack')) return;
@@ -134,35 +143,33 @@ export function crispStacks(chart: StackLayoutChart, dpr: number): number {
       const inset = Math.min(stroke, Math.abs(l.width ?? 0), Math.abs(l.height)) / 2;
       const key = `${String(s.get('stack'))}|${Math.round((l.x ?? 0) * 2)}`;
       const [left, width] = (l.width ?? 0) < 0 ? [(l.x ?? 0) + (l.width ?? 0), -(l.width ?? 0)] : [l.x ?? 0, l.width ?? 0];
-      stacks.set(key, [...(stacks.get(key) ?? []), { el, top, bottom, left, width, inset, edged: !gapped && stroke > 0, gapped: gapped && stroke > 0 }]);
+      stacks.set(key, [...(stacks.get(key) ?? []), { el, top, bottom, left, width, inset, gapped: gapped && stroke > 0 }]);
     }
   });
   for (const segs of stacks.values()) {
     segs.sort((a, b) => b.bottom - a.bottom); // bottom first
-    // A segment with the surface border shows its fill 1 px in from its sides; one without it (edged, or short with its border
-    // dropped) shows its colour at its sides. In a stack of both, the ones without are drawn 1 px in on each side, so the stack's sides
-    // are straight (no cap wider than the bar: Pitcrew's Failed, Pitwall's short Prompt).
-    const mixed = segs.some((g) => g.gapped) && segs.some((g) => !g.gapped);
     // The stack's visible top: the highest segment still at least a device pixel tall once snapped (a sliver above it, a tiny value of
     // another series, draws nothing and must not take the lift: Debrief's Error under such a sliver kept its border inside its top).
     let topIndex = segs.length - 1;
     while (topIndex > 0 && snap(segs[topIndex]!.bottom) - snap(segs[topIndex]!.top) < 1 / dpr - 1e-9) topIndex -= 1;
     segs.forEach((g, i) => {
-      // A boundary shared by two segments rounds the same for both, so they stay flush; where two segments that each draw their own
-      // edge meet, the upper one starts 1 px higher, so its edge and the lower one's never touch (the gap a surface border gives).
+      // A boundary shared by two segments rounds the same for both, so they stay flush; where two segments with no surface ring meet
+      // (each edged, or short), the upper one starts 1 px higher where it has room, so they never touch (the gap a surface border gives).
       const below = segs[i - 1];
       const [t, b0] = [snap(g.top), snap(g.bottom)];
       // Not from a segment of 1 px: it would vanish (it touches, and is read from the tooltip as a short segment, decision 276).
-      const b = below && below.edged && g.edged && b0 - t >= 2 * STACK_GAP_PX ? b0 - STACK_GAP_PX : b0;
+      const b = below && !below.gapped && !g.gapped && b0 - t >= 2 * STACK_GAP_PX ? b0 - STACK_GAP_PX : b0;
       const inset = Math.min(g.inset, (b - t) / 2);
       // The top of a gapped stack: its surface-coloured border goes above the value, so the fill starts at the value (it started a
       // border's width below it: 2 device pixels at a ratio of 2, the drawn check's gallery Tue).
       const lift = g.gapped && i === topIndex ? 2 * inset : 0;
-      const side = mixed && !g.gapped ? STACK_GAP_PX : 0;
       // The sides on whole device pixels too (review of ea05e5867, P1-2): a 1 px outline at a fractional x split across two columns at
-      // a device pixel ratio of 1 (Debrief's quiet levels on Home's history, calm light). Every segment of a stack snaps the same edges.
+      // a device pixel ratio of 1 (Debrief's quiet levels on Home's history, calm light). Every segment shows its colour from the laid
+      // left to the laid right (round 9, P2-11): a gapped one's surface ring goes outside them, as its top's does, so a stack of gapped,
+      // edged and short segments is as wide as its neighbours and its sides are straight.
       const [left, right] = [snap(g.left), snap(g.left + g.width)];
-      const next = { y: t - lift + inset, height: Math.max(0, b - t + lift - 2 * inset), x: left + inset + side, width: Math.max(0, right - left - 2 * inset - 2 * side) };
+      const out = g.gapped ? inset : -inset;
+      const next = { y: t - lift + inset, height: Math.max(0, b - t + lift - 2 * inset), x: left - out, width: Math.max(0, right - left + 2 * out) };
       const sh = g.el.shape!;
       const [nowTop, nowH] = sh.height < 0 ? [sh.y + sh.height, -sh.height] : [sh.y, sh.height];
       const [nowX, nowW] = sh.width < 0 ? [sh.x + sh.width, -sh.width] : [sh.x, sh.width];
@@ -218,12 +225,15 @@ function barShare(gap: unknown): number {
  * - a gap-marked series ({@link withStackGap}) keeps its 1 px border in the surface colour where that width fits it
  *   ({@link stackGapFits}), and drops it where the bars are too thin, as Highcharts does;
  * - an item laid out shorter than {@link stackMinSegmentPx} (a zero too) is drawn at its true height without its gap border (an own
- *   edge kept, no wider than half the segment; rule NEW-stack-top-true), and gets its own style back once it is tall enough.
+ *   edge kept, no wider than half the segment; rule NEW-stack-top-true), with square corners, and gets its own style back once it is
+ *   tall enough;
+ * - an item of a status series (`pdShort`, decision 328) too small for its look in height or width takes its short shape
+ *   ({@link shortCueStyle}): a row cut by the surface or a 1 px outline, never a plain fill.
  * Merged by series index. It reads only ECharts' layout, which `setOption` computes at once, so pd-chart applies it straight after: no
  * post-draw pass, no pixel snapping (the edges of a bar centred on a fractional x stay soft at a device pixel ratio of 2). Pure over
  * the chart it reads.
  */
-export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series?: object[]; legend?: { data: unknown[] } } | null {
+export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series: object[] } | null {
   const patch: object[] = [];
   let changed = false;
   // An instance with no option yet (a theme set first) has no model: nothing to lay out.
@@ -254,38 +264,34 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
     if (s.get('barWidth') !== width) out.barWidth = width;
     if (gapped && s.get(['itemStyle', 'borderWidth']) !== border) out.itemStyle = { borderWidth: border };
     // Items below the minimum: their own style overridden (their original kept in `pdItemStyle`), restored once they are tall enough.
+    // A status series (`pdShort`, decision 328) is short where its look does not fit, in height or in width, and takes its short shape.
+    const shape = s.get(['itemStyle', 'pdShort']) as PdShortShape | undefined;
     const items = (s.get('data') as BarItem[] | undefined) ?? [];
     let itemsChanged = false;
     const next = items.map((item, k) => {
       if (item === null || item === undefined) return item;
       const obj = typeof item === 'object' && !Array.isArray(item) ? (item as Exclude<BarItem, readonly unknown[] | number | string | null | undefined>) : null;
       const own = obj ? (obj.pdItemStyle ?? obj.itemStyle) : undefined;
-      const short = border > 0 && heights[k]! < stackMinSegmentPx(border, dpr);
+      const h = heights[k]!;
+      const short = shape?.cue ? !(h >= shape.fits && width >= shape.fits) : border > 0 && h < stackMinSegmentPx(border, dpr);
       if (!short) {
         if (!obj?.pdItemStyle) return item;
         itemsChanged = true;
         const { pdItemStyle, ...rest } = obj;
         return { ...rest, itemStyle: pdItemStyle };
       }
-      // The gap is dropped. A segment with its own edge (Failed, Cancelled, Unknown) is drawn solid in that edge's colour, its pattern
-      // off: too short for the pattern inside its edge, the stripes broke its top (Pitcrew's sparklines, 1.1 to 2.0:1) and a hollow
-      // Unknown showed nothing. Corners stay: ECharts fits a radius into a short bar itself.
-      const edgeColour = gapped ? undefined : s.get(['itemStyle', 'borderColor']);
-      // A series that asks for it (`pdShortHollow`, Cancelled: user decision 320) is drawn as a hollow 1 px outline in its edge colour
-      // instead: a shape, not a grey shade beside Succeeded's grey. Too short for a hollow (under 2 px) it is solid like the others.
-      const hollow = s.get(['itemStyle', 'pdShortHollow']);
-      const hollowFill = typeof hollow === 'string' && heights[k]! >= 2 * STACK_GAP_PX ? hollow : undefined;
-      const edge = gapped ? 0 : Math.min(hollowFill ? STACK_GAP_PX : border, Math.floor(heights[k]! / 2));
-      const fill = hollowFill ?? edgeColour;
-      // ECharts has no "no decal" for an item (a null inherits the series' one): a decal in the fill's own colour draws nothing.
-      const want = {
-        ...own,
-        borderWidth: edge,
-        ...(typeof fill === 'string' ? { color: fill, decal: { symbol: 'rect', color: fill } } : {}),
-        // The hollow's outline is stated, never inherited from the series.
-        ...(hollowFill && typeof edgeColour === 'string' ? { borderColor: edgeColour } : {}),
-      };
-      if (obj?.pdItemStyle && obj.itemStyle?.['borderWidth'] === edge) return item;
+      let want: Record<string, unknown>;
+      if (shape?.cue) want = { ...own, ...shortCueStyle(shape, Number.isFinite(h) ? h : 0, dpr) };
+      else {
+        // The gap is dropped. A segment with its own edge is drawn solid in that edge's colour, its pattern off: too short for the
+        // pattern inside its edge, the stripes broke its top (1.1 to 2.0:1). Square corners: a radius on a segment of a few pixels drew
+        // off-colour corner pixels (Debrief's Home, round 9).
+        const edgeColour = gapped ? undefined : s.get(['itemStyle', 'borderColor']);
+        const edge = gapped ? 0 : Math.min(border, Math.floor(h / 2));
+        // ECharts has no "no decal" for an item (a null inherits the series' one): a decal in the fill's own colour draws nothing.
+        want = { ...own, borderWidth: edge, borderRadius: 0, ...(typeof edgeColour === 'string' ? { color: edgeColour, decal: { symbol: 'rect', color: edgeColour } } : {}) };
+      }
+      if (obj?.pdItemStyle && drawsAs(obj.itemStyle, want)) return item;
       itemsChanged = true;
       return obj ? { ...obj, pdItemStyle: own ?? {}, itemStyle: want } : { value: item, pdItemStyle: {}, itemStyle: want };
     });
@@ -295,28 +301,8 @@ export function stackLayoutPatch(chart: StackLayoutChart, dpr: number): { series
       changed = true;
     }
   });
-  // A series' own legend key (`pdLegend` in its item style, Cancelled's hollow outline: user decision 320), set once.
-  const legend = model.getComponent?.('legend');
-  let legendPatch: { data: unknown[] } | undefined;
-  if (legend) {
-    const keys: { name: string; style: unknown }[] = [];
-    model.eachSeries((s) => keys.push({ name: String(s.get('name') ?? ''), style: s.get(['itemStyle', 'pdLegend']) }));
-    if (keys.some((k) => k.style && typeof k.style === 'object')) {
-      const data = keys.map((k) => (k.style && typeof k.style === 'object' ? { name: k.name, itemStyle: k.style } : k.name));
-      // Compared by name and the key's colour, border colour and width: ECharts fills a decal's defaults into the stored key, so a
-      // settled legend compared whole would be set again on every pass.
-      const norm = (items: unknown): string =>
-        JSON.stringify(
-          (Array.isArray(items) ? items : []).map((d) => {
-            const o = (typeof d === 'string' ? { name: d } : d) as { name?: unknown; itemStyle?: { color?: unknown; borderColor?: unknown; borderWidth?: unknown } };
-            return [o.name, o.itemStyle?.color, o.itemStyle?.borderColor, o.itemStyle?.borderWidth];
-          }),
-        );
-      if (norm(legend.get('data')) !== norm(data)) legendPatch = { data };
-    }
-  }
-  if (!changed && !legendPatch) return null;
-  return { ...(changed ? { series: patch.map((p) => p ?? {}) } : {}), ...(legendPatch ? { legend: legendPatch } : {}) };
+  if (!changed) return null;
+  return { series: patch.map((p) => p ?? {}) };
 }
 
 /**
@@ -368,3 +354,37 @@ export function withPatternEdge<T extends { color?: unknown; decal?: unknown; bo
  * Other tops at 1.7 to 2.9:1).
  */
 export const PATTERN_EDGE_PX = 2;
+
+/** The fill and cut lengths of a cut row, in CSS pixels: what each short cue draws (`ticks` is a hollow too short for its outline). */
+export const SHORT_RHYTHM = { dashes: { fill: 3, cut: 2 }, dots: { fill: 2, cut: 4 }, ticks: { fill: 1, cut: 1 } } as const;
+
+/** What a series carries for its short segments (`pdShort` in its item style): read by `stackLayoutPatch`. */
+export interface PdShortShape {
+  /** A row cut by the surface (`dashes`, `dots`) or a 1 px outline (`hollow`; `ticks` below that). */
+  cue: 'dashes' | 'dots' | 'hollow';
+  /** The segment's colour: the fill of a cut row, the outline of a hollow. */
+  fill: string;
+  /** The chart surface: the cuts of a row, the inside of a hollow. */
+  surface: string;
+  /** The least height and width, in CSS pixels, the tall look needs: its edge on both sides and one period of its pattern. */
+  fits: number;
+}
+
+/** A row cut by the surface: `fill` px of colour then `cut` px of surface, across the segment, at any height (no edge). */
+function cutRow(shape: PdShortShape, rhythm: { fill: number; cut: number }): Record<string, unknown> {
+  return { color: shape.fill, borderWidth: 0, borderRadius: 0, decal: { symbol: 'rect', symbolSize: 1, dashArrayX: [rhythm.cut, rhythm.fill], dashArrayY: [1, 0], rotation: 0, color: shape.surface } };
+}
+
+/**
+ * The item style of a segment `heightPx` tall drawn at `dpr` in its short shape (decision 328). Square corners: a radius on a segment of
+ * a few pixels drew off-colour corner pixels. Pure.
+ */
+export function shortCueStyle(shape: PdShortShape, heightPx: number, dpr: number): Record<string, unknown> {
+  if (shape.cue === 'hollow') {
+    // A 1 px outline at its top and bottom and at least a device pixel of surface between them.
+    if (heightPx * dpr >= 2 * dpr + 1 - 1e-9) return { color: shape.surface, borderColor: shape.fill, borderWidth: 1, borderRadius: 0, decal: { symbol: 'rect', color: shape.surface } };
+    return cutRow(shape, SHORT_RHYTHM.ticks);
+  }
+  return cutRow(shape, SHORT_RHYTHM[shape.cue]);
+}
+

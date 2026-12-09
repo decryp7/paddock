@@ -12,6 +12,8 @@ test.use({ viewport: { width: 1440, height: 1400 } });
 defineChartChecks({
   test,
   expect,
+  // The macOS set only: the app's browser jobs do not run in CI while it is inactive, so no Linux set was made (decision 327).
+  goldens: ['darwin'],
   views: [
     {
       name: 'dashboard',

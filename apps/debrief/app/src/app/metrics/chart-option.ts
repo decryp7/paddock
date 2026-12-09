@@ -80,6 +80,8 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
   const isLine = def.type === 'line';
   const directLabels = isLine && prepared.filter((p) => !p.other).length <= MAX_NAMED;
   const unit = def.unit ? ` ${def.unit}` : '';
+  // Half a bucket: where a bar is placed after its bucket's start (a line's point stays at the start).
+  const barShift = isLine ? 0 : data.bucketMs / 2;
 
   const markLine = {
     silent: true,
@@ -87,8 +89,9 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     animation: false,
     data: data.lifecycle.slice(0, 200).map((e) => ({
       xAxis: e.ts,
-      // A halo in the surface colour, as the named lines over Other have: the line crosses bars of its own hue (fatal over Fatal).
-      lineStyle: { color: t.markers[e.kind] ?? t.muted, type: 'dashed', width: 1, opacity: 0.8, shadowColor: t.surface, shadowBlur: HALO_BLUR_PX },
+      // Beneath the data and without a halo (user decision 329, pd-chart's marksBeneath): a surface-coloured halo washed out the
+      // Error and Warning bars it crossed (round 9, P2-10). Its dash and its tooltip name tell it from a bar of its own hue.
+      lineStyle: { color: t.markers[e.kind] ?? t.muted, type: 'dashed', width: 1, opacity: 0.8 },
       label: { show: false },
       name: `${kindLabels.get(e.kind) ?? e.kind} · ${e.group}`,
     })),
@@ -103,7 +106,10 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
     type: isLine ? 'line' : 'bar',
     stack: stacked ? 'total' : undefined,
     // A zero bar is empty data, not a bar of height 0: its border would draw a line across its neighbour (outcomeCount's rule).
-    data: isLine ? p.points : p.points.map(([x, v]): [number, number | null] => [x, v === 0 ? null : v]),
+    // A bar spans its bucket: it is placed at the bucket's middle (round 9, P2-12: placed at its start, the 09:00 bucket spanned 08:35
+    // to 09:25 and the chart looked empty for its last half bucket).
+    // Its third value keeps the bucket's start, which a note anchored on the bar names (pointOf).
+    data: isLine ? p.points : p.points.map(([x, v]): [number, number | null, number] => [x + barShift, v === 0 ? null : v, x]),
     showSymbol: false,
     // The hover symbol and emphasis the paddock theme used to supply (it carries look only now, user decision 254).
     ...(isLine ? { symbol: 'circle', symbolSize: 4, smooth: false } : {}),
@@ -175,7 +181,8 @@ export function buildOption(data: ChartData, t: ChartTokens, tz: 'utc' | 'local'
         showMaxLabel: false,
         formatter: (v: number) => formatDateTime(v, tz).split(' ').slice(2).join(' ').slice(0, 5),
       },
-      axisPointer: { label: { formatter: (p: { value: number }) => formatDateTime(p.value, tz, true) } },
+      // The pointer names a bucket by its start (a bar is placed at its middle).
+      axisPointer: { label: { formatter: (p: { value: number }) => formatDateTime(p.value - barShift, tz, true) } },
     },
     yAxis: {
       type: 'value',

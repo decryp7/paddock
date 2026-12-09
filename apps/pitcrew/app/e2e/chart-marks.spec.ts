@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
-import { defineChartChecks, waitChartsSettled, type ChartView } from '../../../../ui/projects/paddock-e2e/src/chart-checks.ts';
+import { defineChartChecks, LAYOUT_CONTROLS, waitChartsSettled, type ChartView } from '../../../../ui/projects/paddock-e2e/src/chart-checks.ts';
 
 /**
  * Pitcrew's charts (user decision 318): the layout of the jobs-per-day stacks and the Insights sparklines (every bar at least
@@ -13,6 +13,8 @@ test.use({ viewport: { width: 1440, height: 1400 } });
 const view = (name: string, route: string, charts: RegExp[]): ChartView => ({
   name,
   charts,
+  // Every view draws status series (Failed, Cancelled, Unknown): the status cue control too (decision 328).
+  controls: [...LAYOUT_CONTROLS, 'status cues lost'],
   async open(page: Page, scheme) {
     await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
     await page.goto(route);
@@ -24,6 +26,8 @@ const view = (name: string, route: string, charts: RegExp[]): ChartView => ({
 defineChartChecks({
   test,
   expect,
+  // The macOS set only: the app's browser jobs do not run in CI while it is inactive, so no Linux set was made (decision 327).
+  goldens: ['darwin'],
   views: [
     view('home', '/', [/^Jobs per day by outcome/]),
     view('activity', '/#/activity', [/^Jobs per day by outcome/]),

@@ -9,16 +9,32 @@ Conventional Commits; one semver tag for the whole repo.
   drawn elements and asserts the bar count, `MIN_BAR_PX`, separated joins, tops true to their value (`convertToPixel`), equal sides
   and stack edges on whole device pixels; what it cannot read fails unless a typed `Exemption` (267, 269, 276, 280, 319) names the
   approving decision. `expectChartGoldens` compares each chart with its reviewed `toHaveScreenshot` golden (ratios 1 and 2, light and
-  dark, no tolerance; macOS pictures compared on the development Mac, skipped with a reason elsewhere). `defineChartChecks` writes an
-  app's chart tests from its views; `LAYOUT_CONTROLS` (no gap, 3 px bars, inflated tops) must turn the layout checks red.
+  dark, no tolerance; one reviewed set per OS, user decision 327: the gallery's Linux set compared in the `ui` CI job, the macOS sets on
+  the development Mac; Chromium only; elsewhere the golden test is skipped with its reason, never passed). `defineChartChecks` writes
+  an app's chart tests from its views, the goldens a test of their own (`ChartSuite.goldens`, `goldensSkipReason`), and the charts
+  shown must be exactly the goldens kept for the view. `LAYOUT_CONTROLS` (no gap, 3 px bars, inflated tops, sides off the grid, one
+  segment narrower, one bar hidden) and `OPT_IN_CONTROLS` (marks above, status cues lost) must turn the layout checks red. The layout
+  check also reads each status segment's drawn cue (`drawnCue`, `STATUS_CUES`, user decision 328) and each chart's marks (decision
+  329), and a bar outside the plot is counted unless its x lies outside the axis range. A `ChartView` may carry the `exempt` decision
+  of a goldens-only view (Debrief's timeline histogram, 319).
   `drawnChartProblems`, `chartPixels`, `chartGround`, `repaintBars`, `greyAt`, `drawnContrast`, `seenBy`, `drawnDeltaE`, `VISIONS`
   and `DRAWN_CONTROLS` are removed (no shims before v1); colours are the token tests'.
-- `chartFontReady`: pd-chart loads the chart font (`--pd-font-sans`) before ECharts measures its first label, which ECharts keeps;
-  measured in the fallback font a plot was laid out a hair differently (a golden caught one bar a column off).
+- `chartFontReady`, `chartFonts`, `chartFontsLoaded` (user decision 326): pd-chart loads every font its option names (fontFamily and
+  canvas `font` values, and `--pd-font-sans` at 400 and 600) before ECharts measures its first label, which ECharts keeps, and draws
+  again when one arrives; Debrief's export and flame graph and the gallery's canvas wait through the same helper. Debrief's bundled
+  JetBrains Mono, Geist Mono and IBM Plex Mono (`@fontsource`, OFL-1.1) are now loaded before its charts measure (decision 330); before,
+  only the sans font was awaited and its labels were laid out in the fallback. The ESLint rule `paddock/canvas-after-fonts`
+  (report-only) flags a canvas or ECharts `init` in a file that never calls it.
+- `marksBeneath` and `MARK_Z` (user decision 329): pd-chart draws every `markLine` and `markArea` beneath the bars, without a shadow;
+  Debrief's lifecycle lines lose their surface-coloured halo, which washed out the bars they crossed.
+- Short status shapes (user decision 328): `OUTCOME_SHORT_CUE`, `shortCueStyle`, `SHORT_RHYTHM`. A status segment too short or narrow
+  for its pattern is drawn as its tall look collapsed to one row: Failed a row of dashes, Cancelled a row of dots, Unknown a 1 px
+  outline or ticks; a short Unknown was drawn solid in exactly Succeeded's grey. "Short" is now where the pattern fits (its edge and
+  one period), not the stack minimum. `outcomeItemStyle` carries `pdShort` (and `pdOutcome`); `pdShortHollow` and `pdLegend` are
+  removed: every legend key is its status's tall look. Pitcrew's sparklines no longer draw Failed plain red in narrow bars.
 - `crispStacks` puts a stack's sides on whole device pixels too (review of ea05e5867: a 1 px outline split across two columns at ratio 1).
-- A Cancelled segment too short for its dots is a hollow 1 px outline in its neutral, and Cancelled's legend key is that outline (user
-  decision 320): `outcomeItemStyle('cancelled')` carries `pdShortHollow` and `pdLegend`, and `stackLayoutPatch` applies them (its
-  result may now carry `legend`).
+- `crispStacks` spans every segment of a stack over the same laid width, a gapped segment's ring outside it (round 9, P2-11: a mixed
+  stack was 4 device pixels narrower than its neighbours).
 
 ### Breaking: the ECharts theme carries look only
 - `createEchartsTheme` (and so `registerPaddockTheme` and `pd-chart`) no longer sets a palette (`color`), a layout (`grid`, whose
@@ -59,20 +75,14 @@ Conventional Commits; one semver tag for the whole repo.
   series). After each draw `pd-chart` drops it on a stack whose narrowest bar would keep less than 3 device pixels of fill, and puts it
   back when the bars widen. `pd-chart`'s stacked bars use it. `pd-chart` puts its ECharts instance on its `.pd-surface` (`pdEcharts`)
   and exposes it as `echartsInstance`, so a drawn check reads the layout.
-- Cancelled is drawn with sparse surface-coloured dots (`CANCELLED_DECAL`) as well as its second neutral, so grey shade is never its
-  only cue. A stacked series with its own edge (Failed, Unknown) keeps it; its neighbours' gap borders, drawn inside their bars as
+- Cancelled is drawn with sparse surface-coloured dots (`CANCELLED_DECAL`) as well as its second neutral, and in a segment too short
+  for them as a row of dots (decision 328). A stacked series with its own edge (Failed, Unknown) keeps it; its neighbours' gap borders, drawn inside their bars as
   ECharts draws every bar border, keep 1 px of surface at its joins.
 - A `pd-chart` series may name its outcome (`outcome: 'failed'`): it is drawn with `outcomeItemStyle` (the failure hatch on the bars
-  and the legend key, zeros as empty data), and its `color` is ignored. The gallery's "Outcome per day" uses it; Failed was told by
-  colour alone there.
+  and the legend key, zeros as empty data), and its `color` is ignored. The gallery's "Outcome per day" uses it.
 - `gridLayoutProblems` and `plotBoxes` in `@decryp7/paddock-ui/testing` lay an option out with the real ECharts and check the family's
   grid rule (design guide, section 7): every plot wider and taller than zero, no `containLabel` in a chart of several grids, and equal
   left and right edges for grids whose x axes are drawn as one. Each app's specs run it on its multi-grid options.
-- `drawnChartProblems`, `chartLayout`, `layoutProblems`, `chartPixels` and `waitChartsSettled` in `@decryp7/paddock-e2e`: what a bar
-  chart draws, measured where ECharts laid each bar out (`getItemLayout` per series and grid, times the device pixel ratio; rule
-  NEW-drawn-check-uses-layout). Each bar's top edge reaches 3:1 against what it is drawn on, each join shows the gap (a gap-less thin
-  stack keeps its segments apart in every vision), every bar is judged alone and the bars measured equal the bars the data holds. Its
-  colour maths are a registered copy of paddock-ui's (`colour-maths` in docs/known-copies.toml), checked against it by its unit test.
 
 ### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `PD_OUTCOMES`, `FAILED_DECAL`, `failedDecal`)
 - `@decryp7/paddock-ui/chart` exports `outcomeItemStyle('succeeded' | 'failed' | 'cancelled' | 'unknown', colours)` and `FAILED_DECAL`

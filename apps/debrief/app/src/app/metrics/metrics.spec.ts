@@ -73,6 +73,18 @@ describe('buildOption', () => {
     expect(many['grid'].top).toBeGreaterThan(few['grid'].top);
   });
 
+  it('draws a bar across its bucket, from its start to its end, as Grafana and Kibana do (round 9, P2-12)', () => {
+    const o = buildOption(data(['a'], { type: 'bar' }), TOKENS, 'utc', new Map()) as Opt;
+    // The bucket [0, 60 s) is centred on 30 s, so the bar spans the bucket, never [-30 s, 30 s).
+    expect(o['series'][0]['data'][0]).toEqual([30_000, 1, 0]);
+    // A note on the bar names its bucket's start.
+    expect(pointOf(o['series'][0]['data'][0])).toEqual({ at: 0, value: 1 });
+    const line = buildOption(data(['a']), TOKENS, 'utc', new Map()) as Opt;
+    expect(line['series'][0]['data'][0]).toEqual([0, 1]);
+    // The pointer names the bucket by its start.
+    expect(o['xAxis'].axisPointer.label.formatter({ value: 30_000 })).toBe(line['xAxis'].axisPointer.label.formatter({ value: 0 }));
+  });
+
   it('colours up to four series and labels line ends', () => {
     const o = buildOption(data(['a', 'b']), TOKENS, 'utc', new Map([['fatal', 'Fatal']])) as Opt;
     expect(o['series'].map((s: Opt) => s['color'])).toEqual(['#1', '#2']);
@@ -80,9 +92,12 @@ describe('buildOption', () => {
     expect(o['series'][0]['markLine'].data).toHaveLength(2);
     expect(o['series'][0]['markLine'].data[0]).toMatchObject({ xAxis: 30_000, name: 'Fatal · A', lineStyle: { color: '#f' } });
     expect(o['series'][0]['markLine'].data[1].lineStyle.color).toBe('#aaa');
-    // A lifecycle line crosses bars of its own hue (the fatal marker over the Fatal level, delta-E 0.7): a halo in the surface colour
-    // keeps it apart, as the named lines over Other have.
-    for (const m of o['series'][0]['markLine'].data) expect(m.lineStyle).toMatchObject({ shadowColor: TOKENS.surface, shadowBlur: HALO_BLUR_PX });
+    // A lifecycle line casts no halo (user decision 329): one in the surface colour washed out the bars it crossed (round 9, P2-10);
+    // pd-chart draws it beneath the data.
+    for (const m of o['series'][0]['markLine'].data) {
+      expect(m.lineStyle.shadowBlur).toBeUndefined();
+      expect(m.lineStyle.shadowColor).toBeUndefined();
+    }
     expect(o['series'][1]['markLine']).toBeUndefined();
     expect(o['xAxis']).toMatchObject({ type: 'time', min: 0, max: 120_000 });
     expect(o['grid'].right).toBe(130);
@@ -125,9 +140,10 @@ describe('buildOption', () => {
     const o = buildOption(data(['a', 'b', 'c', 'd', 'e', 'f'], { type: 'stacked', unit: '' }), TOKENS, 'utc', new Map()) as Opt;
     const s = o['series'] as Opt[];
     expect(s.map((x) => x['name'])).toEqual(['a', 'b', 'c', 'd', 'Other (2)']);
+    // Each bar at its bucket's middle (P2-12), the bucket's start kept as the third value.
     expect(at(s, 4)['data']).toEqual([
-      [0, 11],
-      [60_000, null],
+      [30_000, 11, 0],
+      [90_000, null, 60_000],
     ]);
     // The folded Other carries the surface-coloured hatch (its cue that is not colour), and an edge in its own fill so the hatch never
     // breaks its outline; the named series carry neither.

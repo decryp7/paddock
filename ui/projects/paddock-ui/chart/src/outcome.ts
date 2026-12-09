@@ -1,5 +1,5 @@
 import type { PaddockChartTokens } from '@decryp7/paddock-ui';
-import { withPatternEdge } from './stack';
+import { withPatternEdge, type PdShortShape } from './stack';
 
 /** Every outcome of a job, check or download a chart series can show (the token test measures each pair of them). */
 export const PD_OUTCOMES = ['succeeded', 'failed', 'cancelled', 'unknown'] as const;
@@ -30,47 +30,64 @@ export function failedDecal(surface: string): typeof FAILED_DECAL & { color: str
   return { ...FAILED_DECAL, color: surface };
 }
 
+/**
+ * The shape a status segment takes when it is too small for its own look (user decision 328): every status keeps a cue that is not
+ * colour at any size, and no two statuses share one. Each short shape is its tall look collapsed to a row, so the legend key (the tall
+ * look) still names it:
+ * - `solid`: Succeeded, plain at every size;
+ * - `dashes`: Failed's hatch as one row: fill 3 px, cut 2 px in the surface colour (the hatch's 5 px period);
+ * - `dots`: Cancelled's dots as one row: fill 2 px, cut 4 px (the dots' 6 px period);
+ * - `hollow`: Unknown's outline, 1 px; too short for a hollow (under 1 px of surface between two outline rows) it is `ticks`, fill
+ *   1 px, cut 1 px, its own rhythm.
+ */
+export type PdShortCue = 'solid' | PdShortShape['cue'];
+
+/** The short shape of each outcome (decision 328): pairwise different, and none but Succeeded's is solid. */
+export const OUTCOME_SHORT_CUE: Readonly<Record<PdOutcome, PdShortCue>> = { succeeded: 'solid', failed: 'dashes', cancelled: 'dots', unknown: 'hollow' };
+
 /** The item style of an outcome series: what a bar and the legend swatch of that series are drawn with. */
 export interface PdOutcomeStyle {
   color: string;
   decal?: object;
   borderColor?: string;
   borderWidth?: number;
-  /** The fill of a segment too short for its pattern: drawn as a hollow outline in its edge colour (`stackLayoutPatch`). */
-  pdShortHollow?: string;
-  /** The series' legend key, when it differs from its bars (`stackLayoutPatch` sets it on the legend). */
-  pdLegend?: { color: string; borderColor: string; borderWidth: number; decal: object };
+  /** The outcome it draws: the chart check reads which cue each segment must show (decision 328). */
+  pdOutcome: PdOutcome;
+  /** How a segment too small for the tall look is drawn (`stackLayoutPatch`, decision 328). */
+  pdShort?: PdShortShape;
 }
+
+/** The hatch's period across its stripes, in CSS pixels: 2 px of stripe in every 5 ({@link FAILED_DECAL}'s `dashArrayY`). */
+const HATCH_PERIOD_PX = 5;
+/** The dots' period, in CSS pixels: 2 px in every 6 ({@link CANCELLED_DECAL}). */
+const DOTS_PERIOD_PX = 6;
+/** The edge every pattern has (rule NEW-pattern-has-edge) and the outline of Unknown, in CSS pixels. */
+const OUTCOME_EDGE_PX = 2;
 
 /**
  * The item style of an outcome series (review of Pitcrew's charts). A status never takes a palette slot and is never a green next
- * to a red (that pair fails colour-vision deficiency). Every key is a mark the legend swatch shows too, and holds on a 3 px segment:
+ * to a red (that pair fails colour-vision deficiency). Every key is a mark the legend swatch shows too:
  * - succeeded: the neutral bar colour, plain;
  * - failed: the danger colour with a hatch of surface-coloured stripes, edged in the danger colour so the hatch never breaks its silhouette;
- * - cancelled: a second neutral tone (`neutralBarAlt`, 1.3:1 or more from the bar and 3:1 on the surfaces) with sparse dots; a
- *   segment too short for the dots is a hollow outline in that tone, and the legend key is that outline (user decision 320: a shape,
- *   not a shade);
+ * - cancelled: a second neutral tone (`neutralBarAlt`, 1.3:1 or more from the bar and 3:1 on the surfaces) with sparse dots, edged;
  * - unknown: hollow, the surface colour inside a neutral outline.
- * The words in the legend and the tooltip name them as well: a status is never colour alone.
+ * A segment too small for its look takes its short shape ({@link OUTCOME_SHORT_CUE}, decision 328), never a plain fill: the words in the
+ * legend and the tooltip name it as well, so a status is never colour alone.
  */
 export function outcomeItemStyle(outcome: PdOutcome, c: PdOutcomeColors): PdOutcomeStyle {
+  const short = (cue: PdShortShape['cue'], fill: string, period: number): PdShortShape => ({ cue, fill, surface: c.surface1, fits: 2 * OUTCOME_EDGE_PX + period });
   switch (outcome) {
     case 'succeeded':
-      return { color: c.neutralBar };
+      return { color: c.neutralBar, pdOutcome: outcome };
     case 'failed':
       // An edge in its own colour: the stripes reach the bar's sides and top, and would break its silhouette there (at a device pixel
       // ratio of 2 its top edge measured 1.1 to 2.8:1 without it).
-      return withPatternEdge({ color: c.danger, decal: failedDecal(c.surface1) });
+      return { ...withPatternEdge({ color: c.danger, decal: failedDecal(c.surface1) }), pdOutcome: outcome, pdShort: short('dashes', c.danger, HATCH_PERIOD_PX) };
     case 'cancelled':
-      return {
-        ...withPatternEdge({ color: c.neutralBarAlt, decal: { ...CANCELLED_DECAL, color: c.surface1 } }),
-        pdShortHollow: c.surface1,
-        // A decal in the key's own fill colour draws nothing (an item decal of 'none' throws in ECharts).
-        pdLegend: { color: c.surface1, borderColor: c.neutralBarAlt, borderWidth: 2, decal: { symbol: 'rect', color: c.surface1 } },
-      };
+      return { ...withPatternEdge({ color: c.neutralBarAlt, decal: { ...CANCELLED_DECAL, color: c.surface1 } }), pdOutcome: outcome, pdShort: short('dots', c.neutralBarAlt, DOTS_PERIOD_PX) };
     case 'unknown':
       // 2 px: a 1.5 px outline lands across two pixel rows at a device pixel ratio of 1 and drew 2.6:1 there.
-      return { color: c.surface1, borderColor: c.neutralBar, borderWidth: 2 };
+      return { color: c.surface1, borderColor: c.neutralBar, borderWidth: OUTCOME_EDGE_PX, pdOutcome: outcome, pdShort: short('hollow', c.neutralBar, 1) };
   }
 }
 

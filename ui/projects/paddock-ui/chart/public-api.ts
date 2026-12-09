@@ -5,7 +5,8 @@
  * `PD_ECHARTS` (a tree-shaken default; specs provide the test kit's fake). The default registers the Grid, Legend, Tooltip and DataZoom components, the
  * Line, Bar and Pie charts, the **Graphic** component (the donut's total in its middle) and a renderer.
  */
-export { PD_ECHARTS, PdChart, chartFontReady, fakeEchartsLoader, reducedMotion, type PdChartInstance, type PdEchartsLib } from './src/chart';
+export { MARK_Z, marksBeneath } from './src/marks';
+export { PD_ECHARTS, PdChart, chartFontReady, chartFonts, chartFontsLoaded, fakeEchartsLoader, reducedMotion, type PdChartInstance, type PdEchartsLib } from './src/chart';
 export {
   chartOption,
   durationAxisInterval,
@@ -22,7 +23,7 @@ export {
   type PdChartSpec,
   type PdSeriesColor,
 } from './src/options';
-export { CANCELLED_DECAL, FAILED_DECAL, failedDecal, outcomeCount, PD_OUTCOMES, outcomeItemStyle, type PdOutcome, type PdOutcomeColors, type PdOutcomeStyle } from './src/outcome';
+export { CANCELLED_DECAL, FAILED_DECAL, failedDecal, outcomeCount, OUTCOME_SHORT_CUE, PD_OUTCOMES, outcomeItemStyle, type PdOutcome, type PdOutcomeColors, type PdOutcomeStyle, type PdShortCue } from './src/outcome';
 export {
   PD_BAR_RADIUS,
   BAR_ROUNDING_PX,
@@ -35,6 +36,9 @@ export {
   layOutAndCrisp,
   type CrispElement,
   plotArea,
+  SHORT_RHYTHM,
+  shortCueStyle,
+  type PdShortShape,
   stackMinSegmentPx,
   withPatternEdge,
   STACK_GAP_MIN_FILL_DEVICE_PX,

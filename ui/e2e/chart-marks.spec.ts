@@ -1,5 +1,5 @@
 import { expect, test } from './test';
-import { defineChartChecks, waitChartsSettled } from '../projects/paddock-e2e/src/chart-checks.ts';
+import { defineChartChecks, LAYOUT_CONTROLS, waitChartsSettled } from '../projects/paddock-e2e/src/chart-checks.ts';
 
 /**
  * The gallery's charts (user decision 318): the layout of its bar charts (every bar at least MIN_BAR_PX wide, every join separated,
@@ -14,6 +14,8 @@ defineChartChecks({
     {
       name: 'gallery',
       charts: [/^Outcome per day, last 7 days/, /^Failures by area/],
+      // The outcome chart draws status series: the status cue control too (decision 328).
+      controls: [...LAYOUT_CONTROLS, 'status cues lost'],
       async open(page, scheme) {
         await page.setViewportSize({ width: 1280, height: 900 });
         await page.emulateMedia({ reducedMotion: 'reduce' });

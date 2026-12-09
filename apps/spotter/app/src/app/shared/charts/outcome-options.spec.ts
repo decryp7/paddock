@@ -48,7 +48,7 @@ describe('reliability chart', () => {
 
   it('stacks neutral successes under hatched failures, from zero, with a legend and the unit', () => {
     const o = reliabilityOption(d, colors) as {
-      legend: { data: string[] };
+      legend: { data: (string | { name: string })[] };
       yAxis: { min: number; name: string };
       series: { name: string; type: string; stack: string; data: number[]; itemStyle: { color: string; decal?: { dashArrayY: number[] } } }[];
     };
@@ -112,6 +112,12 @@ describe('the stack gap (user decisions 267 and 269)', () => {
 });
 
 describe('downloads chart', () => {
+  it('keys Downloaded as a line, not a square beside Completed\'s grey one (round 9, P2-13: told apart by shade alone)', () => {
+    const o = downloadsOption(d, colors) as { legend: { data: (string | { name: string; icon?: string })[] } };
+    const key = o.legend.data.find((e): e is { name: string; icon?: string } => typeof e === 'object' && e.name === 'Downloaded');
+    expect(key?.icon).toMatch(/^path:\/\//);
+    expect(o.legend.data.filter((e) => typeof e === 'string')).toEqual(['Completed', 'Failed']);
+  });
   it('counts completed and failed downloads and converts bytes to MiB', () => {
     expect(downloadTotals(d)).toEqual({ completed: [0, 2, 1], failed: [0, 1, 0], mebibytes: [0, 3.1, 10] });
     expect(downloadCounts(d)).toEqual({ total: 4, failed: 1 });
@@ -124,7 +130,7 @@ describe('downloads chart', () => {
       xAxis: { gridIndex: number; axisLabel?: { show: boolean } }[];
       yAxis: { gridIndex: number; name: string; min: number }[];
       series: { name: string; type: string; stack?: string; xAxisIndex: number; itemStyle: { color: string; decal?: unknown } }[];
-      legend: { data: string[] };
+      legend: { data: (string | { name: string })[] };
       tooltip: { axisPointer: { link: unknown[] } };
     };
     expect(o.grid).toHaveLength(2);
@@ -142,7 +148,7 @@ describe('downloads chart', () => {
     expect(o.series[0]!.itemStyle.decal).toBeUndefined();
     expect(o.series[1]!.itemStyle.color).toBe(colors.danger);
     expect(o.series[1]!.itemStyle.decal).toBeDefined();
-    expect(o.legend.data).toEqual(['Completed', 'Failed', 'Downloaded']);
+    expect(o.legend.data.map((e) => (typeof e === 'string' ? e : e.name))).toEqual(['Completed', 'Failed', 'Downloaded']);
     expect(o.tooltip.axisPointer.link).toHaveLength(1);
     expect((downloadsOption({ ...d, range: '1y' }, colors) as { yAxis: { name: string }[] }).yAxis[0]!.name).toBe('Downloads per week');
   });

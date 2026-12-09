@@ -594,6 +594,24 @@ jobs:
         if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui scripts
 
+      # The gallery's chart goldens, the Linux set, compared in this pinned image on every ui change (user decision 327: one reviewed set
+      # per OS; the macOS set is compared on the development Mac). Chromium only, its own ports.
+      - env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        name: Chart goldens (Linux)
+        if: needs.plan.outputs.ui == 'true'
+        run: ./dev ci run ui chart-goldens
+
+      # The pictures of a failed golden (expected, actual, diff) and a missing one written for review.
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: failure()
+        with:
+          name: chart-goldens-linux
+          path: |
+            ui/.angular/playwright-results
+            ui/e2e/chart-marks.spec.ts-snapshots
+          if-no-files-found: ignore
+
       # Every entry point (root, /shell/*, /workbench/*) is built by ng-packagr; the dry run below checks each is exported.
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}

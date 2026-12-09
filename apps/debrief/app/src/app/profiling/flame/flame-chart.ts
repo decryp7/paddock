@@ -6,6 +6,10 @@ import { ColorBy, diffColor, FALLBACK_PALETTE, FlamePalette, frameColor, hatched
 import { depthAt, drawFlame, FLAME_ROW_H, FlameCtx, flameLayout, rowY } from './flame-draw';
 import { MeasurementTag, nextTagId } from '../profiling-shared';
 import { PdOwnedScroll } from '@decryp7/paddock-ui/scroll';
+import { chartFontReady } from '@decryp7/paddock-ui/chart';
+
+/** The face the flame graph draws its frame names in (a canvas `font`): waited for before the first draw (decision 326). */
+const FLAME_FONT = '11px "JetBrains Mono", monospace';
 
 /** How many frames the accessible list shows. */
 const LIST_LIMIT = 100;
@@ -220,14 +224,14 @@ export class FlameChart {
     const destroy = inject(DestroyRef);
     afterNextRender(() => {
       this.readPalette();
-      // Canvas text is drawn once, in whatever font is loaded then: a theme's font that arrives later (the precision theme's
-      // monospace) would leave the fallback's glyphs until the next redraw (two goldens of one view differed by that). Redraw when
-      // the fonts finish loading.
+      // Canvas text is drawn once, in whatever font is loaded then: the graph is first drawn after its fonts (the shared wait,
+      // decision 326), and drawn again when a later face arrives (a theme switch to one that names another face).
+      const canvas = this.canvas()?.nativeElement ?? null;
+      void chartFontReady(canvas, { font: FLAME_FONT }).then(() => this.fontsLoaded.update((n) => n + 1));
       const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
       if (fonts) {
         const redraw = () => this.fontsLoaded.update((n) => n + 1);
         fonts.addEventListener?.('loadingdone', redraw);
-        void fonts.ready?.then(redraw, () => undefined);
         destroy.onDestroy(() => fonts.removeEventListener?.('loadingdone', redraw));
       }
       const el = this.surface()?.nativeElement;
@@ -271,7 +275,8 @@ export class FlameChart {
   }
 
   private draw(): void {
-    this.fontsLoaded();
+    // Not before the fonts are ready (chartFontReady, decision 326): text measured in a fallback face stays so.
+    if (this.fontsLoaded() === 0) return;
     const model = this.model();
     const width = this.width();
     const height = this.height();
@@ -290,7 +295,7 @@ export class FlameChart {
     if (!ctx) return;
     ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
     untracked(() =>
-      drawFlame(ctx, model, { width, height, orientation: this.orientation(), color: (i) => this.colorOf(i), isOther: (i) => this.isOther(i), palette, dimUnmatched: search, current, hovered, font: '11px "JetBrains Mono", monospace' }),
+      drawFlame(ctx, model, { width, height, orientation: this.orientation(), color: (i) => this.colorOf(i), isOther: (i) => this.isOther(i), palette, dimUnmatched: search, current, hovered, font: FLAME_FONT }),
     );
     // The frames as drawn, for the drawn check (rule NEW-drawn-check-uses-layout): it samples where they are, never guesses.
     const bars = flameLayout(model, width, this.orientation());

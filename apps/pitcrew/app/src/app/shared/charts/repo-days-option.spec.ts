@@ -1,6 +1,6 @@
 import type { ChartTokens } from '../../core/theme.service';
 import { PATTERN_BAR_PX } from '@decryp7/paddock-ui/chart';
-import { daysPerBar, groupDaysToFit, repoDaysOption, SPARK_MIN_PX, SPARK_RADIUS_PX, sparkFailedSolid, sparkLabel } from './repo-days-option';
+import { daysPerBar, groupDaysToFit, repoDaysOption, SPARK_MIN_PX, SPARK_RADIUS_PX, sparkLabel } from './repo-days-option';
 
 describe('repoDaysOption', () => {
   it('stacks succeeded under failed jobs per day without axes', () => {
@@ -43,14 +43,15 @@ describe('repoDaysOption', () => {
     expect(sparkLabel('acme/web', 9, 1, 7)).toBe('acme/web: 9 succeeded and 1 failed job in 7 days, one bar per day');
   });
 
-  it('draws Failed solid where its bars are too narrow for the hatch to show whole (PATTERN_BAR_PX and a margin)', () => {
-    // 120 px: 7 bars of 12 px keep the hatch; 10 bars of 9 px (30 days, 3 a bar) are under 9 + 2 and draw Failed solid.
-    expect([sparkFailedSolid(7), sparkFailedSolid(10)]).toEqual([false, true]);
+  it('draws Failed with its hatch and its short shape at every bar width, never a plain red (decision 328; round 9, P1-1)', () => {
     const t = { muted: '#888', neutralBar: '#868f9d', neutralBarAlt: '#5a6270', surface: '#fff', danger: '#a00', series: [] as string[] } as unknown as ChartTokens;
     const days = (n: number) => Array.from({ length: n }, (_, i) => ({ start: i, success: 3, failure: 1 }));
-    const failed = (n: number) => (repoDaysOption(days(n), t) as { series: { itemStyle: { decal?: unknown } }[] }).series[1]!.itemStyle;
-    expect(failed(30).decal).toBeUndefined();
-    expect(failed(7).decal).toBeDefined();
+    const failed = (n: number) => (repoDaysOption(days(n), t) as { series: { itemStyle: { decal?: unknown; pdShort?: { cue: string } } }[] }).series[1]!.itemStyle;
+    // 30 days (10 bars of 9 px) and 7 days (12 px): the same Failed style; pd-chart draws the narrow ones in its short shape.
+    for (const n of [7, 30]) {
+      expect(failed(n).decal).toBeDefined();
+      expect(failed(n).pdShort?.cue).toBe('dashes');
+    }
   });
 
   it('names the days one bar sums: per day, per 2 days, per 3 days (decision 277 review)', () => {
