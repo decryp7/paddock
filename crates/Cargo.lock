@@ -4733,6 +4733,7 @@ dependencies = [
  "paddock-testkit",
  "paddock-updater",
  "paddock-workspace-hack",
+ "ring",
  "semver",
  "tempfile",
  "thiserror 2.0.21",
