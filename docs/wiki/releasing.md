@@ -19,7 +19,7 @@ citations are `merge-steward.md:<line>`.
   release-path change lands is [rule 54](../rules.md#release-path-user-2026-10-30). Source: src: `git log origin/main` (commit `5262ceb03`).
 - VM runs are recorded as result files in the hand-off folder (Dyno round 3: 12 smoke steps passed; login findings B3 and B4 blocked the
   tag and were then root-caused). Source: src: `dyno-1.0-vm-results-3.md`; src: `merge-steward.md:399` (results) and `merge-steward.md:415` (root causes).
-- The steward also runs the copies check before a tag; the register and its trailers are [rule 55](../rules.md#copies-user-2026-10-31-adr-0034-rule-40) and [ADR 0034](../adr/0034-one-implementation-per-mechanism.md); the copies check command is a follow-up of that ADR that was never built. Source: [ADR 0034](../adr/0034-one-implementation-per-mechanism.md).
+- The steward also runs the copies check before a tag; the register and its trailers are [rule 55](../rules.md#copies-user-2026-10-31-adr-0034-rule-40) and [ADR 0034](../adr/0034-one-implementation-per-mechanism.md); the C58 command is a follow-up of that ADR. Source: [ADR 0034](../adr/0034-one-implementation-per-mechanism.md).
 - Order of the apps in the log: shared batch s26b, then the shared widgets with the Dyno widgets batch, then the Dyno release, then the
   Spotter batch (`merge-steward.md:665`). Pitwall 1.1 (batch s23b) is off the Dyno critical path (`merge-steward.md:683`); the Debrief
   bench fix waits for the Dyno, Spotter and Pitwall tags (`merge-steward.md:666`); the Spotter batch is not dispatched before the Dyno tag (`merge-steward.md:276`). Source: src: `merge-steward.md:276, 665, 666, 683`.

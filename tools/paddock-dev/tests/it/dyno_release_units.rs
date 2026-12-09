@@ -1,6 +1,6 @@
-//! Dyno's `linux-units` job of `dyno-release.yml` is NOT MEASURED BY DESIGN (user decision 159, 2026-11-29): no CI container has a
-//! systemd user manager, so the job says `not measured` as a notice and never goes red, and neither the installers verdict nor the
-//! release counts it. The by-hand Linux check is step 2c of apps/dyno/docs/releasing.md. This is the contract of the job in the
+//! Dyno's `linux-units` job of `dyno-release.yml` skips itself where there is no systemd user manager (user decisions 159, 2026-11-29, and
+//! 293, 2026-12-07: no CI container has one), by reading the plan job's probe output in its `if:`, so it shows as skipped, never green or
+//! red, and neither the installers verdict nor the release counts it. The by-hand Linux check is step 2c of apps/dyno/docs/releasing.md. This is the contract of the job in the
 //! workflow, read through the YAML parser (ER-42), with a positive control that a workflow breaking it is seen (ER-33).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -52,11 +52,24 @@ fn nothing_needs_the_units_job_so_it_cannot_fail_the_verdict_or_the_release() {
     );
     assert!(!wf.contains(&format!("needs.{JOB}.")), "no job reads the result of {JOB}");
     let doc = &YamlLoader::load_from_str(&wf).unwrap()[0];
-    assert_eq!(
-        doc["jobs"][JOB]["continue-on-error"].as_bool(),
-        Some(true),
-        "its own failure does not fail the run"
+    assert!(
+        doc["jobs"][JOB]["continue-on-error"].is_badvalue(),
+        "no `continue-on-error` (rule 113, user decision 288): the tool ends 0 for a finding and red (7) when it \
+         could not run, so a broken check is not hidden"
     );
+    // User decision 293: the job skips itself where there is no systemd manager: its `if:` reads the probe job's output.
+    let cond = doc["jobs"][JOB]["if"].as_str().unwrap_or("");
+    assert!(
+        cond.contains("needs.plan.outputs.manager == 'true'"),
+        "the job's own `if:` reads the probe: {cond}"
+    );
+    assert!(
+        !doc["jobs"]["plan"]["outputs"]["manager"].is_badvalue(),
+        "the plan job exposes `manager`, set by its probe step"
+    );
+    let steps = doc["jobs"]["plan"]["steps"].as_vec().unwrap();
+    let probe = steps.iter().find(|s| s["id"].as_str() == Some("units")).expect("the probe step");
+    assert!(probe["run"].as_str().unwrap_or("").contains("ci dyno-linux-units --probe"));
 }
 
 /// Positive control (ER-33): a workflow whose verdict waits for the job is seen.

@@ -11,8 +11,8 @@ import { ownPaddock } from './sync/paddock-root.mjs';
 import { syncMain } from './sync/main.mjs';
 import { windowWeightMain } from './window-weight/cli.mjs';
 
-const USAGE = `usage: paddock-conformance --app <name> [--root <dir>] [--only C06,C15] [--json] [--out file] [--summary file]
-                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--artifacts <dir>] [--paddock <dir>] [--version vX.Y.Z] [--rules-md <file>]
+const USAGE = `usage: paddock-conformance --app <name> [--root <dir>] [--only C04,C06] [--json] [--out file] [--summary file]
+                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--bundle <dir>] [--artifacts <dir>] [--paddock <dir>] [--version vX.Y.Z] [--rules-md <file>]
                            [--preflight vX.Y.Z]
        paddock-conformance commit-lint --subject <text> | --file <path> | --range <rev-range>
        paddock-conformance sync --app <name> [--root <dir>] [--paddock <dir>] [--write] [--blocks-only]   # C28 baseline files and C23 doc blocks
@@ -39,7 +39,7 @@ export function listChecks(registry = checks, dir = CHECKS_DIR) {
   }));
 }
 
-const VALUE = new Set(['stats', 'max', 'app', 'root', 'only', 'out', 'summary', 'artifacts', 'paddock', 'version', 'preflight', 'api', 'repo', 'strict', 'scope', 'rules-md']);
+const VALUE = new Set(['stats', 'max', 'app', 'root', 'only', 'out', 'summary', 'bundle', 'artifacts', 'paddock', 'version', 'preflight', 'api', 'repo', 'strict', 'scope', 'rules-md']);
 
 /** Parses `--key value` / `--flag` into an object; throws on anything unknown. */
 export function parseArgs(argv) {
@@ -117,6 +117,7 @@ export async function main(argv, { log = console.log, err = console.error, env =
       app: o.app,
       only: o.only ? o.only.split(',').map((s) => s.trim().toUpperCase()) : null,
       options: {
+        bundle: o.bundle && resolve(o.bundle),
         artifacts: o.artifacts && resolve(o.artifacts),
         paddock: o.paddock ? resolve(o.paddock) : ownPaddock(),
         version: o.version,

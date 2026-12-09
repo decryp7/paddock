@@ -407,11 +407,10 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     (d) A copy whose delete-by tag is reached is reported as a warning; it no longer blocks a tag (user, 2026-11-11: the
     register is a to-do list). A delete-by date moves to a later release line (a higher major or minor version) only
     with the user's approval, with the reason in the commit body.
-    (e) No check enforces it (the copies check of ADR 0034 WP-1 was never built and left the gate register on 2026-12-07, user
-    decision 299). What reads the register: the shape test `conformance/test/known-copies-register.test.mjs` (no repeated
-    mechanism id) and the `reland-rule` mechanism, whose two copies, `merge_check::reland` and `conformance/src/commit-lint.mjs`,
-    are tested against one case file. A register-only change is docs-only and gets no CI run (rule 50), so the reviewer and the
-    steward check the register by hand before it lands and before a tag.
+    (e) Enforced by conformance check C58 (planned, ADR 0034 WP-1; not built yet). A register-only change is docs-only
+    and gets no CI run (rule 50), so the steward checks the register by hand before it lands. Once C58 exists, batches
+    run `copies --range <base>..HEAD` before pushing, and the steward runs `copies --tag <tag>` before creating a tag.
+    Until C58 exists, the reviewer and the steward check the register by hand.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser
     driver sat in the one copy no app used, and the EBADF fix had to be made in two IPC endpoints.
@@ -729,7 +728,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
   passing tests alone is not enough.
 - One implementation per mechanism (rule 55): a mechanism listed in `docs/known-copies.toml` is fixed in its canonical
   implementation and every copy in the same change, each with a failing test first, or names the copy it skipped, and why, in the commit body; a freeze does not stop such a fix; a new copy needs its entry and a delete-by tag, an entry leaves
-  with its files, and a date moves to a later release line only with the user's approval; a reached delete-by tag is a warning, not a tag block (user, 2026-11-11); no check enforces it, the reviewer and the steward check the register by hand (the `reland-rule` pair, merge_check::reland and commit-lint, and the register's shape are the only things tests read from it).
+  with its files, and a date moves to a later release line only with the user's approval; a reached delete-by tag is a warning, not a tag block (user, 2026-11-11); register check C58 (planned, ADR 0034 WP-1; not built yet, the steward checks the register by hand).
 - Slow means two questions (rule 13, merged with 14, 15 and 51): can more threads or workers run it (bounded by the kind of work), and can it be made
   cheaper (less work per item, no repeats, a cheaper algorithm or format, caching, batching, skipping)? Measure both;
   thread counts are Settings with an "Auto" default; a long or bulk operation's design has a "Parallelism and cost" section.

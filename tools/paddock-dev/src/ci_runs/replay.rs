@@ -223,6 +223,19 @@ const SHAPES: &[Shape] = &[
         why: "a full green train run with a v3 line and a clean shadow: the newest full run decides, green",
     },
     Shape {
+        name: "green-test-cache-not-held",
+        workflow: "ci.yml",
+        run: 9180,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Green(9180),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Green(9180),
+        reuse: None,
+        trial: None,
+        why: "SYNTHETIC (user decision 287): run 9180 with a `Test cache not held (record)` step added to `crate (macos-latest)` (no recorded run has one yet; the step runs only when a test-cache step wrote `held=false`): still green and landable, because the tests ran; the verdict shows one notice naming the job",
+    },
+    Shape {
         name: "push-reused-v3",
         workflow: "ci.yml",
         run: 9180,
@@ -403,6 +416,32 @@ const SHAPES: &[Shape] = &[
         reuse: None,
         trial: None,
         why: "the daily scheduled debrief.yml while Debrief was inactive: schedule-skip ended it, only the plan job ran and Gitea showed success (the run the weekly schedule replaces); no reader counts it, as for the push run",
+    },
+    Shape {
+        name: "teardown-stall",
+        workflow: "ci.yml",
+        run: 9795,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, ""),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Red(None, ""),
+        reuse: None,
+        trial: Some(T::Red("a job of the run failed")),
+        why: "a member's trial whose `paddock-dev (ubuntu-latest, 2/3)` job passed every step it ran and has a log that ends at the container clean-up, closed as failed four minutes later: the Linux runner's teardown stall (user decision 289), which rule54 and triage call infra (ci_runs::infra). Beside it `paddock-dev (windows-latest)` failed a test for real, so the trial is red and no rerun can make it green",
+    },
+    Shape {
+        name: "teardown-stall",
+        workflow: "ci.yml",
+        run: 9837,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, ""),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Red(None, ""),
+        reuse: None,
+        trial: Some(T::Green),
+        why: "the same stall in the `ui` job of fix/no-exec-via-shared-hard-link's trial (all 19 steps success, the log ends at the container clean-up, closed as failed 5.5 minutes later); its job record proves a lost report, so the trial is green",
     },
 ];
 
@@ -1068,4 +1107,28 @@ fn the_job_records_a_real_run_uploaded_are_read_back_by_job_name_and_attempt() {
         Found::Missing(_)
     ));
     assert!(matches!(fetch(&mut client(&mut f), 9516, 1, "no such job"), Found::Missing(_)));
+}
+
+/// User decision 287: a run whose job ran the `Test cache not held` step stays green and landable, and the verdict says which job did not
+/// hold the cache; the same run without the step prints no such notice (the positive control, ER-33).
+#[test]
+fn a_green_run_whose_test_cache_was_not_held_stays_green_and_the_verdict_shows_the_job() {
+    let shape = SHAPES.iter().find(|s| s.name == "green-test-cache-not-held").unwrap();
+    let _ = super::green::take_notices();
+    let v = landing_of(shape);
+    assert!(matches!(&v, verdict::Verdict::Green { run: 9180 }), "{v:?}");
+    let notices = super::green::take_notices();
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.contains("test cache not held on job \"crate (macos-latest)\"") && n.contains("decision 287")),
+        "{notices:?}"
+    );
+    let control = SHAPES.iter().find(|s| s.name == "green-full-v3").unwrap();
+    let _ = super::green::take_notices();
+    assert!(matches!(landing_of(control), verdict::Verdict::Green { run: 9180 }));
+    assert!(
+        super::green::take_notices().iter().all(|n| !n.contains("test cache not held")),
+        "no step, no notice"
+    );
 }

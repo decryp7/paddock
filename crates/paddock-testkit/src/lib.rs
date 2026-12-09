@@ -44,8 +44,8 @@
 //! - [`exe`]: `write_program`, `spawn`, `output` and `status`, the way a test writes a program and starts one (the Linux `ETXTBSY`
 //!   refusal of a file that was written or ended a moment ago is retried for a bounded time; plain `fs::write` plus `Command` is
 //!   not).
-//! - [`lock`]: `await_free` and `await_held`, the one way a test reads a lock's state (a just-released lock can read held for a
-//!   moment; a direct read is a review finding).
+//! - [`lock`]: `await_free` and `await_held`, the one way a test reads a lock's state (a just-released lock can read held for a moment; conformance
+//!   C181 flags a direct read).
 //! - [`file_time`]: `set_folder_time`, a folder's or file's modification time set the same way on every OS (a plain `File::open` cannot
 //!   on Windows).
 //! - [`cargo_layout`]: `profile_dir()`, `sibling_bin` and `example_bin`, the programs cargo built for this test, found in both

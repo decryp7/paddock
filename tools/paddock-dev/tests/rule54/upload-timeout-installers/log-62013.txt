@@ -1,0 +1,8 @@
+2026-12-07T03:06:46.8153835Z Job: plan
+2026-12-07T03:08:22.7665539Z plan verdict: complete=true
+2026-12-07T03:08:22.8575292Z plan scope: {"v":3,"workflow":"dyno-release.yml","rerun":false,"ran":{"jobs":["gates"],"engines":["chromium"],"apps":["dyno"],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need":{"jobs":["gates"],"engines":["chromium"],"apps":["dyno"],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need_whole":true,"expected":{"benchmark units (Linux, systemd user manager)":{"job":"linux-units","leg":{},"projects":[]},"gates":{"job":"gates","leg":{},"projects":[]},"installers":{"job":"installers","leg":{},"projects":[]},"installers + release":{"job":"release","leg":{},"projects":[]},"installers verdict":{"job":"verdict","leg":{},"projects":[]},"plan":{"job":"plan","leg":{},"projects":[]}}}
+2026-12-07T03:08:22.9130518Z Success - Post ./dev tool cache
+2026-12-07T03:08:22.9299697Z Success - Post ./.gitea/actions/plan
+2026-12-07T03:08:22.9492732Z Success - Post ./dev tool cache
+2026-12-07T03:08:22.9668450Z Success - Post ./.gitea/actions/runner-wait
+2026-12-07T03:08:23.1334884Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262

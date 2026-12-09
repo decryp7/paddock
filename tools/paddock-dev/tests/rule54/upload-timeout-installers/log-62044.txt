@@ -1,0 +1,24 @@
+2026-12-07T03:16:56.8802686Z Job: app
+2026-12-07T03:23:21.1846474Z [32;1m    Starting[0m [1m10[0m tests across [1m1[0m binary
+2026-12-07T03:23:24.6813464Z [32;1m     Summary[0m [   3.497s] [1m10[0m tests run: [1m10[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-07T03:26:07.8027244Z [32;1m    Starting[0m [1m13[0m tests across [1m1[0m binary
+2026-12-07T03:26:08.4227434Z [32;1m     Summary[0m [   0.620s] [1m13[0m tests run: [1m13[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-07T03:29:50.5555695Z [32;1m    Starting[0m [1m3040[0m tests across [1m70[0m binaries ([1m16[0m tests [33;1mskipped[0m)
+2026-12-07T03:31:11.5839835Z [32;1m     Summary[0m [  81.029s] [1m3040[0m tests run: [1m3040[0m [32;1mpassed[0m, [1m16[0m [33;1mskipped[0m
+2026-12-07T03:32:56.3610659Z Success - Post ./.gitea/actions/job-record
+2026-12-07T03:32:56.3850479Z Success - Post ./.gitea/actions/job-isolation
+2026-12-07T03:32:56.4107891Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-07T03:32:56.5018012Z Success - Post Install cargo-about (dyno)
+2026-12-07T03:32:56.5241773Z Success - Post ./.gitea/actions/app-gates
+2026-12-07T03:32:56.9279858Z Success - Post Angular build cache
+2026-12-07T03:32:57.1222164Z Success - Post npm download cache
+2026-12-07T03:32:57.1424647Z Success - Post ./dev tool cache
+2026-12-07T03:32:57.1724275Z Success - Post ./.gitea/actions/node-caches
+2026-12-07T03:32:57.2017908Z Success - Post ./dev tool cache
+2026-12-07T03:32:57.2277248Z Success - Post ./.gitea/actions/setup-rust
+2026-12-07T03:32:57.2534001Z Success - Post ./.gitea/actions/job-isolation
+2026-12-07T03:32:57.2782772Z Success - Post ./dev tool cache
+2026-12-07T03:32:57.3055018Z Success - Post ./.gitea/actions/build-jobs
+2026-12-07T03:32:57.5083402Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-07T03:33:01.7100619Z Cleaning up container for job app dyno (ubuntu-latest)
+2026-12-07T03:33:03.2882453Z Job succeeded

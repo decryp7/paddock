@@ -12,7 +12,7 @@
 #            the literal). Without symbols, any counted change to a matching file touches the member. Only non-test source
 #            files count (no tests, fixtures, manifests, lockfiles, docs or generated files).
 #
-# The copies check (ADR 0034 §3, follow-up WP-1; never built, its gate-register entry was deleted 2026-12-07, user decision 299). It would:
+# Check C58 (ADR 0034 §3, follow-up WP-1):
 #   - a change that touches one member of a mechanism touches every other copy and a built canonical, or waives a member
 #     in a commit that touches the mechanism:  Copies-waived: <mechanism-id> <member-path>: <reason>
 #     (`*` for the member path only when the mechanism has at most two members besides wiring)

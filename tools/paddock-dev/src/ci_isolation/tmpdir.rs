@@ -70,7 +70,7 @@ fn ours(ctx: &Ctx, b: &str) -> bool {
 
 /// On macOS: does `diskutil` say the volume holding the folder is not internal? The one rule is `ci_host::boot_volume` (ER-22): the
 /// folder's nearest existing parent, links resolved, its mount from `df`, `Internal=false` in `diskutil info -plist`.
-fn volume_is_external(folder: &str) -> bool {
+fn volume_is_external(folder: &str) -> (bool, Vec<String>) {
     let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
     crate::ci_host::boot_volume::external_on_this_machine(&env, folder)
 }
@@ -192,7 +192,12 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     }
     let mut t = t;
     if os == "macOS" {
-        if volume_is_external(&t) {
+        let (external, notes) = volume_is_external(&t);
+        // What the rule could not judge, or a probe that failed, as job-tmpdir.sh's sourced rule prints it (ER-27).
+        for n in notes {
+            io.say(n);
+        }
+        if external {
             let ext = t.clone();
             t = internal_job_temp(ctx, &ext)?;
             io.say(format!("job-tmpdir: temp folder {t} on the internal disk, not {ext}: that volume is external and macOS (TCC, Removable Volumes) denies disclaimed processes and launchctl jobs there"));

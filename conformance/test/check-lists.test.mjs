@@ -43,7 +43,7 @@ test('a new module with no other edit is imported, listed, run on Paddock and in
   const [index, ci, readme] = generate([...files(), 'C99999-fake.mjs'], read(CONTRACT_PATH), read(README_PATH), [...metas, fake]);
   assert.equal(index.path, INDEX_PATH);
   assert.match(index.text, /^import C99999 from '\.\/C99999-fake\.mjs';$/m);
-  assert.match(index.text, /^export const checks = \[C06, .*, C99999\];$/m);
+  assert.match(index.text, /^export const checks = \[C03, .*, C99999\];$/m);
   assert.equal(JSON.parse(ci.text).conformance.only.at(-1), 'C99999');
   assert.match(readme.text, /^\| C99999 \| A fake check \| root \| report-only \| all \|$/m);
 });

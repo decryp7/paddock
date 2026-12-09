@@ -56,6 +56,8 @@ pub enum Untouched {
     DynoCore,
     /// No manifest, lock or hakari file changed.
     Manifests,
+    /// The push renames and deletes no file.
+    Renames,
     /// No golden's declared inputs changed.
     Goldens,
     /// No commit of the branch's own since the base.
@@ -81,6 +83,10 @@ pub enum NotHere {
     CiCoversDependents(Vec<String>),
     /// A push to a scratch ref leaves the slow rows to the train.
     ScratchPush,
+    /// A developer's push leaves the slow rows to the detached run it starts on the pushed commit (user decision 323, 2026-12-08).
+    DeveloperPush,
+    /// The member's own slow-row record (a finished green run of the host tests on its head, `--slow-held-by`) already holds this row.
+    SlowHeld(String),
     /// `--only` names a known row kind this change plans no row for.
     NoRowPlanned(String),
     /// `--warm-linux` has no Cargo workspace to warm.
@@ -124,6 +130,7 @@ impl SkipReason {
                 Untouched::Conformance => "the change does not reach the conformance project (the member gate runs them whatever changed)".into(),
                 Untouched::DynoCore => "no file under apps/dyno/crates/dyno-core/src changed".into(),
                 Untouched::Manifests => "no Cargo.toml, Cargo.lock, hakari.toml or docs/shared-crate-features.toml changed".into(),
+                Untouched::Renames => "the push renames and deletes no file (git rename detection against the base)".into(),
                 Untouched::Goldens => "no generator's declared inputs changed (the entries of docs/generators.toml: lockfiles, notices, catalogues and goldens, and their paths)".into(),
                 Untouched::OwnCommits => "no commit of its own since the base".into(),
                 Untouched::NoMergeToRead => "no commit of its own since the base, so no merge to read".into(),
@@ -140,6 +147,8 @@ impl SkipReason {
                     names.join(", ")
                 ),
                 NotHere::ScratchPush => "a push to a scratch ref (sync/*, trial/sync/*) leaves the slow rows to the train's member gate, which runs them on the merged tree, and to the full green run landing needs (user decision 171, 2026-11-29; ER-49)".into(),
+                NotHere::DeveloperPush => "a developer's push runs only the fast rows; the slow rows (the host tests) run detached on the pushed commit and record their result for it, which the member gate and landing read (user decision 323, 2026-12-08; ER-33)".into(),
+                NotHere::SlowHeld(sha) => format!("a finished green slow-row run is recorded for the member's head {}: the host tests of its own change already passed (decision 323); `overlap-tests` still runs on the combined tree", sha.get(..9).unwrap_or(sha)),
                 NotHere::NoRowPlanned(w) => format!("this change plans no `{w}` row: nothing it touches reaches one"),
                 NotHere::NothingToWarm => "no Cargo workspace to warm".into(),
                 NotHere::NoWindowsLint(ws) => gates::windows_skip_reason(ws),

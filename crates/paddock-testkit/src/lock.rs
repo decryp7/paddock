@@ -9,8 +9,8 @@
 //!
 //! The probe is the caller's own read (`slotfile::is_held`, `InstanceLock::claim`, `try_lock().is_err()`): it returns whether the
 //! lock reads held. The wait is [`crate::wait`]'s, bounded by the hang detector ([`HANG_GUARD`]), and never a judgement of speed; a lock
-//! that stays in the wrong state is a failure that names what was waited for. A test that asserts on a lock-state read outside
-//! these waits is a review finding.
+//! that stays in the wrong state is a failure that names what was waited for. Conformance C181 (report-only) flags a test that
+//! asserts on a lock-state read outside these waits.
 
 use crate::wait::{HANG_GUARD, poll_until_within};
 use std::time::Duration;

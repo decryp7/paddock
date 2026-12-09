@@ -11,8 +11,8 @@
 //!
 //! The tag refusal: [`blocked_by`] answers which ratchet entries block a tag (`dyno-v1.2.0` against `dyno-v*`). The release
 //! path calls `./dev check ipc-endpoints --tag <tag>` on the tag path of `dyno-release.yml` and `pitcrew-release.yml` (ADR 0072,
-//! "M0 plan" item 2 and D8). The copies check (ADR 0034's, never built) does not exist, so the call is declared in those
-//! workflows directly; it would move into that check's tag run if it were built.
+//! "M0 plan" item 2 and D8). C58 (ADR 0034's copies check) does not exist on this branch, so the call is declared in those
+//! workflows directly; it moves into C58's tag check when that lands.
 //!
 //! The scan walks the files git knows (`git ls-files`, tracked and not ignored), not the file system, and fails closed: a
 //! macro whose tokens do not parse as expressions but name a listen identifier is reported as a site of its own kind.

@@ -39,7 +39,9 @@ pub mod watchdog;
 /// How many earlier runs' log folders are kept beside the current one.
 const KEEP_RUN_LOGS: usize = 20;
 pub mod deny;
+pub mod detached_slow;
 pub mod exec;
+pub mod flaky;
 pub mod gates;
 pub mod kept;
 pub mod known;
@@ -132,6 +134,11 @@ pub struct PrePushArgs {
     /// tests of the packages that both the member's change (`--base`..HEAD) and main's (this commit..`--base`) reach ([`overlap`]).
     #[arg(long)]
     pub overlap_since: Option<String>,
+    /// Set by `./dev merge check --gates` (user decision 323): the member's head, whose finished GREEN slow-row record (a developer's push
+    /// runs the host tests detached and records them) already holds the member's own `tests <ws>` and `text-audits <ws>` rows. This run
+    /// reads that record itself and leaves out exactly the rows it says passed; with no such record every row runs.
+    #[arg(long)]
+    pub slow_held_by: Option<String>,
 }
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -324,6 +331,11 @@ impl known::Lookups for RealLookups {
 
 /// The command.
 pub fn command(args: &PrePushArgs) -> Result<Report, CliError> {
+    // A detached slow run (decision 323) holds nothing of the hook that started it: the descriptors git handed the hook are closed
+    // before anything is opened, so the push never waits for them (the contract of paddock_proc::spawn_detached).
+    if paddock_env::vars().any(|(k, _)| k == detached_slow::ENTRY_VAR) {
+        paddock_proc::close_inherited();
+    }
     let root = crate::repo_root::repo_root(args.root.as_deref())?;
     let stdin = if args.refs_from_stdin { read_stdin()? } else { String::new() };
     // Prepared on first use by a cargo gate, never here and never in `command_in`: a push that runs no cargo gate, and the tests of
@@ -369,6 +381,10 @@ fn command_in(
     wrapper: crate::local_sccache::Lazy,
     given: Option<&dyn exec::Exec>,
 ) -> Result<Report, CliError> {
+    // A detached slow run (decision 323) removes its own registry entry however it ends (ER-51); any other run has none.
+    let _entry_guard = paddock_env::vars()
+        .find(|(k, _)| k == detached_slow::ENTRY_VAR)
+        .map(|(_, v)| detached_slow::EntryGuard::new(PathBuf::from(v)));
     // What the push is decides what runs (push_shape.rs: one table). A person's run, with no stdin, is the full gate.
     let shape = if args.refs_from_stdin {
         push_shape::classify(stdin, &|sha| {
@@ -590,6 +606,13 @@ fn command_in(
         .filter(|(_, f)| !f.trim().is_empty())
         .map(|(ws, _)| (ws.clone(), reach.narrowed_names(ws).unwrap_or_default()))
         .collect();
+    // A FLAKY test of a host-test row is graded against the same plan (user decision 292, ER-12): a plan with no per-workspace package
+    // list says nothing of the reach, which is not measured, never a pass (ER-33).
+    facts.flaky_reach = if reach.listed {
+        Ok(crate::ci_runs::green::Touched::from_plan(&plan).with_graph(&graph))
+    } else {
+        Err("the planner gave no per-workspace package list".into())
+    };
     facts.goldens = crate::generators::row_due_in(&work, &history, &graph, &change.files);
     facts.overlap = match (&args.overlap_since, &change.base) {
         (None, _) => overlap::Overlap::NotAsked,
@@ -611,13 +634,31 @@ fn command_in(
     let mut planned = gates::plan_gates(&plan, &change, &facts);
     planned = select_rows(planned, &args.only)?;
     planned = train_split::select(planned, args.set);
-    // A scratch push leaves the slow rows to the train's member gate (push_shape.rs, user decision 171); the table says so.
-    if rule.skip_slow {
+    if let Some(sha) = &args.slow_held_by {
+        let (rest, held) = train_split::hold(std::mem::take(&mut planned), &train_split::held_rows(&state, sha), sha);
+        planned = rest;
+        if held > 0 {
+            notes.push(format!(
+                "{held} slow row(s) held by the green slow-row record of {} (decision 323); `overlap-tests` runs on this tree",
+                sha.get(..9).unwrap_or(sha)
+            ));
+        }
+    }
+    // A scratch push leaves the slow rows to the train's member gate (push_shape.rs, user decision 171); a developer's push leaves the host
+    // tests to the detached run it starts (decision 323); the table says so. The detached run itself (`--set slow`) runs them.
+    if rule.skip_slow && args.set != train_split::RowSet::Slow {
         let left_out;
-        (planned, left_out) = push_shape::skip_for_scratch(planned);
-        notes.push(format!(
-            "scratch ref push: {left_out} slow row(s) (member-audits, the host tests) are left to the train's member gate (user decision 171, 2026-11-29); this run leaves no pass record"
-        ));
+        if rule.detach_slow {
+            (planned, left_out) = push_shape::skip_for_developer(planned);
+            notes.push(format!(
+                "developer push: {left_out} slow row(s) (the host tests) run detached on the pushed commit once these rows are green (user decision 323, 2026-12-08); this run leaves no pass record"
+            ));
+        } else {
+            (planned, left_out) = push_shape::skip_for_scratch(planned);
+            notes.push(format!(
+                "scratch ref push: {left_out} slow row(s) (member-audits, the host tests) are left to the train's member gate (user decision 171, 2026-11-29); this run leaves no pass record"
+            ));
+        }
     }
     notes.extend(
         planned
@@ -714,6 +755,7 @@ fn command_in(
             eprintln!("{line}");
         }
     }
+    file_flaky_outside(&root, checked.as_deref().or(head_sha.as_deref()), &rows);
     log_queue_times(&state, checked.as_deref(), &base, &timings);
     // The kept build folders of the throw-away worktrees stay bounded (kept.rs): stale incremental state goes, a folder a build
     // holds is skipped.
@@ -737,6 +779,12 @@ fn command_in(
     );
     report.data["outcome"] = run_outcome.json();
     report.data["outcomes"] = shared.json();
+    // A developer's push whose fast rows are green starts the slow rows detached on the exact pushed commit (decision 323).
+    let starter = given.map_or(Some(&detached_slow::Real as &dyn detached_slow::Starter), |g| g.slow_starter());
+    if let Some(started) = slow_after_fast(rule, args, report.exit, pushes.first(), starter, &root, stdin, &state) {
+        report.text.push_str(&format!("\n{}", started.line));
+        report.data["slow_run"] = json!({"outcome": started.outcome});
+    }
     if let Some(sha) = checked.filter(|_| {
         known::recordable(args, accept.len(), extra.len(), report.exit) && rule.leaves_record() && outcome::leaves_record(&run_outcome)
     }) {
@@ -753,6 +801,81 @@ fn command_in(
         }
     }
     Ok(report)
+}
+
+/// Decision 323: after the fast rows of a developer's push, starts (or declines to start) the slow rows detached on the pushed commit.
+/// Only a whole, green push has a commit whose slow rows mean something: the fast rows passed (`exit` is `Ok`, nothing not measured),
+/// no `--only` or `--files` narrowed the run, it is not a dry run, and it is not itself the slow run (`--set slow` runs the rows it
+/// was started for and starts nothing). `None`: nothing to say.
+#[allow(clippy::too_many_arguments)]
+fn slow_after_fast(
+    rule: push_shape::Rule,
+    args: &PrePushArgs,
+    exit: Exit,
+    push: Option<&Pushed>,
+    starter: Option<&dyn detached_slow::Starter>,
+    root: &Path,
+    stdin: &str,
+    state: &Path,
+) -> Option<detached_slow::Started> {
+    if !rule.detach_slow
+        || args.set != train_split::RowSet::All
+        || !args.only.is_empty()
+        || !args.files.is_empty()
+        || args.dry_run
+        || exit != Exit::Ok
+    {
+        return None;
+    }
+    let (push, starter) = (push?, starter?);
+    Some(detached_slow::start_for_push(
+        starter,
+        &detached_slow::Request {
+            root: root.to_path_buf(),
+            remote_ref: push.remote_ref.clone(),
+            sha: push.sha.clone(),
+            stdin: stdin.to_string(),
+            remote: args.remote.clone(),
+            base: args.base.clone(),
+            all_apps: args.all_apps,
+            state: state.to_path_buf(),
+        },
+    ))
+}
+
+/// Files the FLAKY tests outside the change's reach that the host-test rows passed with as fix items in the lessons file of `root`
+/// ([`crate::ci_runs::fix_items`], ER-12, user decision 292). The file is changed in the working tree, never committed here. A failure to
+/// file is a warning that names the tests: the lines of the table are the record then.
+fn file_flaky_outside(root: &Path, sha: Option<&str>, rows: &[(String, exec::Row)]) {
+    let items: Vec<crate::ci_runs::fix_items::LocalItem> = rows
+        .iter()
+        .flat_map(|(id, r)| {
+            r.flaky_outside.iter().map(|o| crate::ci_runs::fix_items::LocalItem {
+                row: id.clone(),
+                test: o.test.clone(),
+                log: r.log.clone(),
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    let tests = items.iter().map(|i| i.test.as_str()).collect::<Vec<_>>().join(", ");
+    let Some(sha) = sha else {
+        eprintln!(
+            "::warning::pre-push: FLAKY tests outside this change were not filed as fix items: the commit is unknown. Tests: {tests}"
+        );
+        return;
+    };
+    match crate::ci_runs::fix_items::record_local(root, sha, &items) {
+        Ok(crate::ci_runs::fix_items::Recorded::Added) => {
+            eprintln!(
+                "pre-push: fix item filed in docs/lessons.md for {tests}; it is an uncommitted change: commit it with your next change"
+            );
+        }
+        Ok(crate::ci_runs::fix_items::Recorded::Already) => eprintln!("pre-push: fix item already filed for {tests}"),
+        Err(e) => eprintln!("::warning::pre-push: FLAKY tests outside this change were not filed as fix items: {e}. Tests: {tests}"),
+    }
 }
 
 /// Reuse of green results for the checkout `work`, records in `state` beside the step history ([`reuse::DIR`]); `None` when it is
@@ -1413,6 +1536,10 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         };
         text.push_str(&line);
         text.push('\n');
+        // A host-test row that passed although FLAKY tests outside the change's reach failed once: one loud line each (ER-12, decision 292).
+        for o in &v.flaky_outside {
+            text.push_str(&format!("  {}\n", flaky::line(o)));
+        }
         let mut row = json!({"id": id, "verdict": kind});
         if let Some(s) = &v.skip {
             row["skip_reason"] = json!(s.code());
@@ -1435,6 +1562,14 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         }
         if let Some(p) = &v.first_panic {
             row["first_panic"] = json!(p);
+        }
+        if !v.flaky_outside.is_empty() {
+            row["flaky_outside"] = json!(
+                v.flaky_outside
+                    .iter()
+                    .map(|o| json!({"test": o.test, "why": o.why}))
+                    .collect::<Vec<_>>()
+            );
         }
         if let Some(green) = &v.reused {
             row["reused"] = json!({"green_at": green.time(), "run": green.run});
@@ -1552,6 +1687,9 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
     let mut changed: Vec<String> = Vec::new();
     let mut ranges = Vec::new();
     let mut extra = Vec::new();
+    // Whether the push renames or deletes a file (git's `-M`, the shared reader's one `--name-status` parse): the `moved-paths` row
+    // runs only then. A read that fails answers "yes": the row runs and says what it cannot measure (ER-33), never a silent skip.
+    let mut moved = false;
     if let Some((tip, rest)) = pushed.split_first() {
         extra.extend(rest.iter().cloned());
         let mb = merge_base(tip)?;
@@ -1560,6 +1698,7 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
         ));
         changed.extend(names(&["diff", "--name-only", "--no-renames", "-z", &mb, tip])?);
         changed.extend(commit_files(&mb, tip)?);
+        moved = reader.moves(&[&mb, tip]).map_or(true, |m| !m.is_empty());
         if count(&mb, tip) > 0 {
             ranges.push(format!("{mb}..{tip}"));
         }
@@ -1576,6 +1715,7 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
             changed.extend(names(&["diff", "--name-only", "--no-renames", "-z", &mb])?);
             changed.extend(commit_files(&mb, "HEAD")?);
             changed.extend(names(&["ls-files", "-z", "--others", "--exclude-standard"])?);
+            moved = reader.moves(&[&mb]).map_or(true, |m| !m.is_empty());
             let dirty = lines(git_text(root, &["status", "--porcelain"]));
             if !dirty.is_empty() {
                 notes.push(format!(
@@ -1598,6 +1738,7 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
             files: changed,
             ranges,
             base: base_known.then(|| base.to_string()),
+            moved,
         },
         notes,
         extra,
@@ -1675,6 +1816,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         target_dir: env.get("CARGO_TARGET_DIR").cloned(),
         inactive: Ok(Default::default()),
         test_filters: Default::default(),
+        flaky_reach: Err("the change's reach was not read".into()),
         nextest_config,
         reached: Default::default(),
         goldens: Ok(Vec::new()),

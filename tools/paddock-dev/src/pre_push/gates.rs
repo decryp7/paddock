@@ -61,6 +61,9 @@ pub struct Gate {
     /// ([`paddock_env::not_measured`]) and reads it after the run. A test that recorded itself there could not look: the row is
     /// reported `not measured`, never passed (ER-33; nextest has no such state).
     pub reads_not_measured: bool,
+    /// The row runs the host tests and grades a FLAKY test against the change's reach ([`super::flaky`], user decision 292): the
+    /// workspace and the reach. `None` for every other row.
+    pub flaky: Option<Box<super::flaky::Grading>>,
 }
 
 impl Gate {
@@ -157,6 +160,9 @@ pub struct Facts {
     /// The ids of the generator entries of `docs/generators.toml` the change reaches ([`crate::generators::row_due_in`]), or why they
     /// cannot be told (the `goldens` row is then not measured, never a pass).
     pub goldens: Result<Vec<String>, String>,
+    /// What a FLAKY test of a host-test row is graded against ([`super::flaky`]): the change's reach from the plan the row's narrowing
+    /// also comes from, or why it cannot be told.
+    pub flaky_reach: Result<crate::ci_runs::green::Touched, String>,
     /// The packages both the member and main changed, when `merge sync-member` asked (`--overlap-since`; [`super::overlap`]).
     pub overlap: super::overlap::Overlap,
     /// Who this run's steps are for: a train run's rows pass it on to every `./dev` child that takes a `throttle` slot of its own
@@ -205,6 +211,9 @@ pub struct Change {
     pub ranges: Vec<String>,
     /// The commit the files were measured from. `None`: unknown, and the checks that judge only what the push adds run in full.
     pub base: Option<String>,
+    /// The change renames or deletes at least one file (git's `-M` against the base): the `moved-paths` row runs only then. `false` for a
+    /// list of files the caller gave (`--files`), which has no base to measure from.
+    pub moved: bool,
 }
 
 /// Workspaces whose lints are not a push gate: they have a CI job of their own that is not part of a branch run.
@@ -242,7 +251,7 @@ fn dev_run(facts: &Facts, g: Gate) -> Planned {
     }
 }
 
-fn gate(id: String, cwd: &str, program: &str, args: &[&str], rank: u8, next: String) -> Gate {
+pub(crate) fn gate(id: String, cwd: &str, program: &str, args: &[&str], rank: u8, next: String) -> Gate {
     Gate {
         id,
         cwd: cwd.to_string(),
@@ -260,6 +269,7 @@ fn gate(id: String, cwd: &str, program: &str, args: &[&str], rank: u8, next: Str
         ci_env: false,
         children_queue: false,
         reads_not_measured: false,
+        flaky: None,
     }
 }
 
@@ -462,6 +472,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         });
     }
     out.push(locks_guard(change, facts));
+    out.push(moved_paths(change, facts));
     out.push(merged_revert_intake(change, facts));
     // C100 (ADR 0060) on every push, like the conformance row (ER-41; ER-42: a hand list of its inputs missed apps/*/paddock.ci.json,
     // so that is not kept). Checks landed unwired on 2026-11-12 (four) and 2026-11-17 (C138). `./dev gates check` is CI's own command;
@@ -870,6 +881,10 @@ fn tests_gate(id: String, ws: &str, facts: &Facts, filter: &str, next: String) -
     g.build_dir = Some(build_dir(facts, ws, None));
     // The row's tests may record that they could not look (`paddock_testkit::not_measured`); the executor reads the file after the run.
     g.reads_not_measured = true;
+    g.flaky = Some(Box::new(super::flaky::Grading {
+        workspace: ws.to_string(),
+        reach: facts.flaky_reach.clone(),
+    }));
     g
 }
 
@@ -1051,6 +1066,34 @@ fn locks_guard(change: &Change, facts: &Facts) -> Planned {
                 &[],
                 1,
                 "read the warning it printed: a dependency added to a shared crate changed the workspace hack, a watched crate's features or a lockfile; regenerate with `./dev locks sync` and `./dev locks guard --write` and commit them with the change".into(),
+            )
+        },
+    )
+}
+
+/// The moved-path row (C183, user decision 2026-11-28): a push that renames or deletes a file runs the one check that finds the path
+/// registers still naming it, in seconds, before the full conformance run would (ER-9, ER-53: only a full conformance run caught it,
+/// twice in the paddock-dev split, one gate round each). Report-only until its first green run (ER-41): the check prints warnings and
+/// the row passes. The row is `./dev check run --only C183`; the same check also runs in the conformance row on every push.
+fn moved_paths(change: &Change, facts: &Facts) -> Planned {
+    if !change.moved {
+        return Planned::Skip {
+            id: "moved-paths".into(),
+            reason: SkipReason::Untouched(Untouched::Renames),
+        };
+    }
+    dev_run(
+        facts,
+        Gate {
+            args: strs(&["check", "run", "--only", "C183"]),
+            env: approval_stage_env(facts),
+            ..gate(
+                "moved-paths".into(),
+                "",
+                "",
+                &[],
+                0,
+                "a path register still names a file this push renamed or deleted: the warning names the register line and `moved to <new path>` or `deleted`; edit that line (C183, docs/gates.toml)".into(),
             )
         },
     )

@@ -137,7 +137,7 @@ impl Walk<'_> {
     }
 
     fn enter(&mut self, name: &syn::Ident, attrs: &[syn::Attribute], run: impl FnOnce(&mut Self)) {
-        let marked = super::util::test_attr::is_test_attr(attrs);
+        let marked = super::c181::is_test_attr(attrs);
         if marked {
             self.test_depth += 1;
         }
@@ -188,7 +188,7 @@ impl Walk<'_> {
 
 impl<'ast> Visit<'ast> for Walk<'_> {
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        let marked = super::util::test_attr::is_test_attr(&m.attrs);
+        let marked = super::c181::is_test_attr(&m.attrs);
         if marked {
             self.test_depth += 1;
         }

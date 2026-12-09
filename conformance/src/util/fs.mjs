@@ -107,9 +107,3 @@ export function pathMatches(pattern, path) {
   if (pattern === '*') return true;
   return pattern.endsWith('*') ? path.startsWith(pattern.slice(0, -1)) : pattern === path;
 }
-
-/** `.sh` / `.mjs` paths mentioned in a workflow that exist in the tree. */
-export function referencedScripts(ctx, text) {
-  const paths = new Set(text.match(/[\w./-]+\.(?:sh|mjs)\b/g) ?? []);
-  return [...paths].map((p) => p.replace(/^\.\//, '')).filter((p) => ctx.exists(p));
-}

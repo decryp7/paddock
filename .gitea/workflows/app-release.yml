@@ -298,6 +298,17 @@ jobs:
           CONF: ${{ inputs.app-dir }}/src-tauri/tauri.conf.json
         run: echo "tag=${PREFIX}v$(node -p "require('./$CONF').version")" >> "$GITHUB_OUTPUT"
 
+      # A tag names the version the installers carry: fail before three OS build the wrong one.
+      - name: The tag names the app's version
+        if: startsWith(github.ref, format('refs/tags/{0}v', inputs.tag-prefix)) || inputs.rehearsal == true
+        shell: bash
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          TAG: ${{ inputs.rehearsal == true && steps.rtag.outputs.tag || github.ref_name }}
+          PREFIX: ${{ inputs.tag-prefix }}
+          CONF: ${{ inputs.app-dir }}/src-tauri/tauri.conf.json
+        run: node conformance/ci/check-tag.mjs --tag "$TAG" --prefix "$PREFIX" --conf "$CONF"
+
       # The first release's notes come from the CHANGELOG: fail here, not after the three builds, when its section is missing,
       # still "Unreleased" or empty.  The earlier tags are listed on the server (ls-remote), so the shallow checkout fetches nothing.
       # Linux only: it lists the server's tags with the checkout's credentials, which the kept clone never keeps (the release job
