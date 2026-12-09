@@ -1,7 +1,7 @@
 //! C186 (code, workflows and checks name no development machine, ER-62): the Rust host over fixture trees, the positive control, a
 //! tree with nothing to read and this working tree. Rust only: there is no JavaScript twin.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{LIVE_STALL, repo_root, split_base_findings};
+use super::check::{LIVE_STALL, live_base, repo_root, split_base_findings};
 use paddock_dev::check::outcome::Outcome;
 use paddock_dev::check::tree::Tree;
 use paddock_dev::check::{RunOptions, registry, run_checks, run_checks_in};
@@ -105,7 +105,10 @@ fn c186_is_registered_reserved_and_listed() {
         .unwrap()
         .iter()
         .any(|e| e["id"].as_str() == Some("C186"));
-    assert!(!still_report_only, "C186 is blocking since run 9910: its [[report_only]] entry in docs/gates.toml must be gone");
+    assert!(
+        !still_report_only,
+        "C186 is blocking since run 9910: its [[report_only]] entry in docs/gates.toml must be gone"
+    );
 }
 
 /// "Delete the files": a whole-tree run that reads no code file did not look at anything, which is never a pass.
@@ -137,7 +140,11 @@ fn live_c186_no_code_names_a_development_machine() {
         let root = root.clone();
         move |progress| {
             let tree = Tree::open(&root).with_progress(move || progress.tick());
-            run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
+            let opts = RunOptions {
+                base_ref: Some(live_base(&root)),
+                ..options(&root, "paddock")
+            };
+            run_checks_in(&tree, &opts, &registry()).unwrap()
         }
     });
     assert_eq!(r.errors(), 0, "blocking, no error: {:?}", r.findings);
