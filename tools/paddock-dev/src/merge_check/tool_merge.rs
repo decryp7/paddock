@@ -372,4 +372,97 @@ Reverted: a.txt: known\nPaddock-Trial-Activate: dyno\n"
         .unwrap_err();
         assert_eq!(e, "the trial's merge could not be read for answers: no");
     }
+
+    /// The lines (1-based) of the Rust source `text` that make a merge or write a merge message anywhere but the entry: a committing
+    /// `git merge --no-ff` (`--no-commit` writes no message), a `commit-tree`, or a message built with `trailers::with_block` or
+    /// `trailers::member_lines`. Test items and comment lines are not read; `// tool-merge: <why>` on the line or the line above
+    /// declares one that is not a merge (a one-parent commit).
+    fn merge_writer_lines(text: &str) -> Vec<usize> {
+        let production = crate::check::lex::rust::production_lines(text);
+        let declared = |i: usize| {
+            [Some(i), i.checked_sub(1)]
+                .into_iter()
+                .flatten()
+                .filter_map(|j| production.get(j))
+                .any(|l| l.split_once("// tool-merge:").is_some_and(|(_, why)| why.trim().len() > 3))
+        };
+        production
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| !l.trim_start().starts_with("//"))
+            .filter(|(_, l)| {
+                l.contains("with_block(")
+                    || l.contains("member_lines(")
+                    || l.contains("\"commit-tree\"")
+                    || (l.contains("\"--no-ff\"") && !l.contains("\"--no-commit\""))
+            })
+            .filter(|(i, _)| !declared(*i))
+            .map(|(i, _)| i + 1)
+            .collect()
+    }
+
+    /// Positive control: the scan sees each way of writing a merge in a sample, and nothing in a comment, a test item, a `--no-commit`
+    /// merge or a declared one-parent commit.
+    #[test]
+    fn the_scan_finds_every_way_of_writing_a_merge_and_nothing_else() {
+        let sample = r#"fn a(g: &G) {
+    g.git(&["merge", "--no-ff", "-m", &msg, sha]);
+    let m = trailers::with_block("s", &lines);
+    let l = trailers::member_lines(&who, sha, &[]);
+    g.git(&["commit-tree", tree, "-p", a, "-p", b, "-m", m]);
+    // g.git(&["merge", "--no-ff", "-m", m, sha]);
+    g.git(&["merge", "--no-commit", "--no-ff", sha]);
+    // tool-merge: one parent, not a merge (the throwaway)
+    g.git(&["commit-tree", tree, "-p", tip, "-m", m]);
+}
+#[cfg(test)]
+mod tests {
+    fn t() { git(&["merge", "--no-ff", "-m", "x", "y"]); }
+}
+"#;
+        assert_eq!(merge_writer_lines(sample), [2, 3, 4, 5]);
+    }
+
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                rust_files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// Every tool-made merge goes through [`merge`] (user decision 337): no source file of this tool makes a merge or writes a merge
+    /// message another way. The entry and the trailer writers it calls are the two files that may.
+    #[test]
+    fn no_source_file_writes_a_merge_message_outside_the_entry() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        assert!(files.len() > 50, "the scan read {} files: wrong folder?", files.len());
+        let own = [Path::new("merge_check/tool_merge.rs"), Path::new("trailers.rs")];
+        let mut bad = Vec::new();
+        for f in &files {
+            let rel = f.strip_prefix(&src).unwrap();
+            // A test file (`tests.rs`, `*_tests.rs`, `tests_*.rs`, a `tests/` folder) is a `#[cfg(test)] mod` of its parent: its merges are
+            // fixtures.
+            let name = rel.file_stem().and_then(|n| n.to_str()).unwrap_or("");
+            let test_file = name == "tests"
+                || name.ends_with("_tests")
+                || name.starts_with("tests_")
+                || rel.components().any(|c| c.as_os_str() == "tests");
+            if own.contains(&rel) || test_file {
+                continue;
+            }
+            for n in merge_writer_lines(&std::fs::read_to_string(f).unwrap()) {
+                bad.push(format!("{}:{n}", rel.display()));
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "make a tool's merge and its message through merge_check::tool_merge::merge (a Maker for how it is made), not by hand: {bad:?}"
+        );
+    }
 }
