@@ -24,7 +24,7 @@
 //!
 //! Blocking (errors, mode gate) since its first green run on the real tree, ci.yml run 9910 (05d4d10aa, 2026-12-08; ER-41; user decision 334),
 //! and again, after the shared base resolver ([`crate::base_ref::resolve`]: the base is the remote's tip now, never a stale local `main`; user
-//! decision 336), in the trial of feat/shared-base-resolver (run id: see the commit that records it);
+//! decision 336), in the full green trial run 9974 of feat/shared-base-resolver at 6cd8d8602 (2026-12-09);
 //! a move it could not read stays a "not measured" warning, never a pass. No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
 
 use super::finding::Finding;
