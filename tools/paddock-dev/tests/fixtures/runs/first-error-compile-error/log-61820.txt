@@ -1,0 +1,5 @@
+2026-12-06T12:24:14.6591638Z Job: verdict
+2026-12-06T12:24:24.1885194Z Success - Post ./.gitea/actions/release-verdict
+2026-12-06T12:24:24.3547266Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T12:24:30.2539453Z Cleaning up container for job installers verdict
+2026-12-06T12:24:30.8558214Z Job succeeded

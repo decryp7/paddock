@@ -1,0 +1,6 @@
+2026-12-06T12:11:59.3101101Z Job: keychain
+2026-12-06T12:12:34.9527305Z Success - Post ./.paddock/.gitea/actions/keychain
+2026-12-06T12:12:35.3639746Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T12:12:35.7059047Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T12:12:35.7060101Z Cleaning up container for job C99 (no Keychain in a macOS build)
+2026-12-06T12:12:38.4568585Z Job succeeded
