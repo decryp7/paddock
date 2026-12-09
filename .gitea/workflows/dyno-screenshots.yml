@@ -72,9 +72,10 @@ jobs:
           # The job slot's own port (conformance/ci/ports.txt); the scratch folder is the runner's temp, never the checkout.
           port=$(bash ../../../conformance/ci/kit.sh isolation port webkit)
           export PW_PORT=$port SCREENSHOT_DIR="$RUNNER_TEMP/dyno-screenshots" PLAYWRIGHT_JSON_OUTPUT_NAME="$RUNNER_TEMP/dyno-screenshots-report.json"
-          code=0
-          npm run screenshots:check -- --reporter=list,json || code=$?
-          ../../../dev ci playwright-exit --code "$code" --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" --finding-project screenshots-check --name "screenshots current"
+          # A gate since the first green run: the step's own exit code decides (a stale picture, a broken harness and a run in which no
+          # check test ran all fail it; the spec prints the command that regenerates the pictures). The `|| code=$?` shape of the report-only
+          # phase hid the check from C100 as "cannot fail the job", so it is gone.
+          npm run screenshots:check -- --reporter=list
       # What the run made and where it differs, kept 14 days so a person can look at a picture that does not match (ER-23: the pictures are
       # reviewed, never trusted). The tracked pictures are the ones in the commit. A missing folder is a warning, never a failure of the step.
       - name: Keep the regenerated pictures and the diffs
