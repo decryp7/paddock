@@ -1104,7 +1104,7 @@ id = "C169"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in C169-write-atomic.mjs, then flip the mode to gate. It flags a rename whose source is a temporary file (tmp, temp) in Rust production code outside paddock-env: write the bytes with paddock_env::write_atomic (user decision 2026-11-25). First count 2026-11-25 on fix/write-atomic-everywhere: about 60 sites before the change, 0 after (the sites left carry a waiver: the tools/throttle lock protocol, which claims a name by rename; Dyno's privileged helper, whose startup checks the fixed pending config.json.new name (ER-38); and two streaming writers)."
 owner = "ER-21 class: writers that share one temporary name lose data (Spotter avatar write_atomic, the pre-push reuse store; fix/write-atomic-everywhere)"
 since = 2026-11-24
-review_by = 2026-12-15
+review_by = 2026-12-22
 approved = "user"
 
 [[report_only]]
@@ -1112,7 +1112,7 @@ id = "C172"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in C172-no-local-vm.mjs, then flip the mode to gate. It flags a docker, podman, nerdctl, orb, orbctl, vmrun or linux-container.sh call in local gate code (tools/paddock-dev/src/pre_push, tools/githooks, lefthook.yml); CI-only scripts are out of scope. Positive control: the detector must flag its own sample, else check broken"
 owner = "rule 101: local gates never start a VM or a container on the Mac (user 2026-11-26; feat/no-local-linux-container)"
 since = 2026-11-25
-review_by = 2026-12-09
+review_by = 2026-12-23
 approved = "user"
 
 # Retired check ids (ADR 0060 section 5): an id that existed, the commit that removed it and where its job went. Docs may still name
@@ -1194,7 +1194,7 @@ id = "C174"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c174.rs, then flip the mode to Gate. A fn in test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item) with six or more git starts (Command::new(\"git\") or a git, run_git, git_ok, git_in, git_out call) that does not use paddock_testkit::git_fixture is a per-test repository builder (rule 102). No baseline file (ER-46); a baseline needs the user's approval. Positive control in the check and tests/it/check_c174.rs"
 owner = "ER-21 class: a fixture builds its git repository once per test (trial::world 17 gits, green::train_g_shape 14: 710 s of train n's Windows job; user decision 74; perf/slow-git-tests-fixture)"
 since = 2026-11-26
-review_by = 2026-12-10
+review_by = 2026-12-24
 approved = "user"
 
 [[report_only]]
@@ -1202,7 +1202,7 @@ id = "C175"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c175.rs, then flip the mode to Gate. A complete string literal PADDOCK_* in the production code of tools/paddock-dev/src (a read or a write) is a variable named outside paddock-ci-config's settings (ADR 0123 section 5, decision 82); a name the table does not declare is said so. First count 2026-11-26 on feat/ci-config-settings: 169 sites. No baseline file (ER-46): the report is the starting list, a baseline needs the user's approval. Positive control in the check and tests/it/check_c175.rs: a fixture's direct read goes red, the same read through settings stays green"
 owner = "ER-21 class: one variable named, parsed and defaulted by hand at many sites (the S3 endpoint at three; run 9135 added http:// twice); ADR 0123 WP-4"
 since = 2026-11-26
-review_by = 2026-12-10
+review_by = 2026-12-24
 approved = "user"
 
 [[report_only]]
@@ -1210,7 +1210,7 @@ id = "C176"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c176.rs, then flip the mode to Gate. In test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item), a path joined onto the shared temp folder (temp_dir().join, a name bound to temp_dir() and joined, .path().join(\"..\").join, .path().parent().unwrap().join) instead of a folder the test owns (tempfile::tempdir, paddock_testkit::private_tempdir, Repo::owned_file) is a name every test and run shares (rule 97, ER-51). First count 2026-11-27 on fix/member-trial-temp-origin: 34 sites in 30 files, plus one more train v added (merge_check.rs, found by the check); all converted to test-owned folders the same day. Real tree after conversion: 0 warnings, 2 waived with a reason (apps/dyno/crates/dyno-agent/tests/issues.rs: a traversal path built to be refused; crates/paddock-plugin-api/src/tools.rs: an absolute path only validated, never created). No baseline file (ER-46): the report is the starting list, a baseline needs the user's approval. Lexical by design: a path that reaches the temp folder through a helper is not seen. Positive control in the check and tests/it/check_c176.rs: a fixture's shared join goes red, the owned form stays green"
 owner = "ER-21 class: member_trial::pushed put its bare origin at <temp parent>/origin-<pid>.git (fetch first under overlapping runs), msg-final.txt and chain-final.txt were fixed names in the same parent"
 since = 2026-11-27
-review_by = 2026-12-11
+review_by = 2026-12-25
 approved = "user"
 
 [[report_only]]
@@ -1218,7 +1218,7 @@ id = "C177"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c177.rs, then flip the mode to Gate. A test that include_str!s or reads, under the repository root, a register or record a tool writes (c177::TOOL_WRITTEN, declared once from the writers' own constants: test-cache.toml, ci-dispatch-guards.toml, ci-scope-first-runs.toml, escape-register.toml, lessons.md, conformance/reserved, conformance/baselines) asserts what the tool last wrote and breaks when it appends; a fixture copy or a shape test through the accessor is the fix. First count 2026-11-27 on origin/main 8599b8638: 1 site (test_cache/tests.rs include_str! of docs/test-cache.toml); 0 after this branch's fix. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c177.rs: an include_str! and a live read go red, a read of a copy under a temporary folder and the accessor stay green"
 owner = "ER-21 class: tests assert the live content of a tool-written register (a_run_is_added_to_the_green_runs_once_and_the_file_still_parses broke when shadow-run --write added run 9180; commit 0e33f28f0 worked around it)"
 since = 2026-11-27
-review_by = 2026-12-11
+review_by = 2026-12-25
 approved = "user"
 
 [[report_only]]
@@ -1226,7 +1226,7 @@ id = "C179"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c179.rs, then flip the mode to Gate. A member crate of a Cargo workspace whose Rust sources hold a read the reads extractor cannot resolve (a manifest folder in a variable, .ancestors(), current_dir, git ls-files, a join with a non-literal: repo_model::code::blind_of, the model's own definition) and that has no [package.metadata.paddock] test-reads makes the test cache refuse it and every crate that depends on it (ADR 0116 section 2, user decision 122); a declared glob that matches no tracked file is a finding too. First count 2026-11-27 on feat/test-cache-declared-reads: 49 crates with 221 blind sites and no declaration; 47 declared the same day, left: tools/paddock-dev (143 sites: it reads the whole tree) and tools/throttle (2: the cargo config folders above a working folder). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c179.rs: a blind crate and a stale glob go red, a declared crate, an empty declaration, a crate with no blind site and a non-member stay green"
 owner = "ER-21 class: one blind crate (paddock-testkit, a dev-dependency of nearly every crate) kept 121 of 137 test crates Never; ADR 0116 amendment 2026-11-27"
 since = 2026-11-27
-review_by = 2026-12-11
+review_by = 2026-12-25
 approved = "user"
 
 [[report_only]]
@@ -1234,7 +1234,7 @@ id = "C183"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c183.rs, then flip the mode to Gate. A file git's own rename detection (`git diff --name-status -M` from the merge base, through the shared git reader) sees renamed or deleted that a path register still names: the registers are declared once in the check (REGISTERS: CODEOWNERS, docs/repo-graph.toml, generators.toml, known-copies.toml, gates.toml, escape-register.toml, ipc-endpoints.toml, shared-crate-features.toml, paddock.waivers.toml, paddock.conformance.json, conformance/ci/*.txt, every paddock.ci.json, inputs.txt, conformance/shared-enums.json, disk/temp-prefixes.toml; the conformance engine's allow lists and baselines follow a rename on their own and are not read). It reports the register line with moved to <new path> or deleted. User decision 2026-11-28, in chat: during the paddock-dev split, conformance mention lines, conformance/ci/checkout-profiles.txt and paddock.ci.json hostTests kept old paths after moves, twice, and only a full conformance run caught it (one gate round each). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c183.rs: a fixture git repository with a moved file and a stale register line goes red; registers that follow the move, a re-created path and longer look-alike paths stay green; a tree with no register or no git is not measured. The pre-push row moved-paths runs it only when the push renames or deletes a file"
 owner = "ER-21 class: path-keyed registers kept old paths after files moved (paddock-dev split: conformance mention lines, checkout-profiles.txt, paddock.ci.json hostTests, twice)"
 since = 2026-11-28
-review_by = 2026-12-12
+review_by = 2026-12-26
 approved = "coordinator"
 
 [[report_only]]
@@ -1242,7 +1242,7 @@ id = "C187"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c187.rs, then flip the mode to Gate. In one function, a remove_dir_all, remove_file or safe_remove beside a judgement of a bare pid or a recorded start that is not == Gone, and create_new(true) beside a name ending .lock or .take, are flagged. Lexical (syn): a judgement made in another function is a documented blind spot. Positive control in the check: a sweep with sys.process(p), a delete beside a recorded start and two lock creates must be flagged, else check broken. A delete in the then-branch of an if whose condition reads an age and no process is accepted. Approved by the user (user, 2026-12-02, in chat, decision 217): C187 lands report-only; it blocks only after its first green run on the real tree, recorded here"
 owner = "ER-21 class: state removed because its owner looked gone (rule 105; reproduced rows E1 to E3, E5 to E8, E10, E11 of ADR NEW-owned-records, branch feat/owned-records-check)"
 since = 2026-12-02
-review_by = 2026-12-16
+review_by = 2026-12-30
 approved = "user"
 
 [[report_only]]
