@@ -14,7 +14,6 @@ import { seriesColor, type ThemeTokens } from '../theme-tokens';
 const GB = 1024 ** 3;
 /** The left inset of a chart of several grids: room for the widest y label ("128 GB", "1.2k") and its 8 px gap. */
 const Y_LABELS = 52;
-const FONT = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif";
 
 /** The x-axis tick text for a range. */
 export function timeLabel(range: HistoryRange): (value: number) => string {
@@ -29,7 +28,7 @@ function base(t: ThemeTokens): EChartsCoreOption {
     animation: !reducedMotion(),
     animationDuration: 300,
     animationDurationUpdate: 250,
-    textStyle: { fontFamily: FONT, color: t.text2, fontSize: 11 },
+    textStyle: { color: t.text2, fontSize: 11 },
     // The layout the paddock theme used to set (an outer box around the axis labels, a confined tooltip) is stated in each option.
     tooltip: {
       trigger: 'axis',
@@ -37,7 +36,7 @@ function base(t: ThemeTokens): EChartsCoreOption {
       backgroundColor: t.tooltipBg,
       borderWidth: 0,
       padding: [8, 10],
-      textStyle: { color: t.tooltipText, fontSize: 12, fontFamily: FONT },
+      textStyle: { color: t.tooltipText, fontSize: 12 },
       axisPointer: { type: 'line', lineStyle: { color: t.axis, width: 1 } },
       extraCssText: 'border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);',
     },

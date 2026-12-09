@@ -47,8 +47,8 @@ Conventional Commits; one semver tag for the whole repo.
   height drawn, so a short status starts where its cue stops fitting again.
 - `chartFontStack`, `bundledFontFamilies`, `GENERIC_FONT_FAMILIES` (decision 345): `readPaddockTokens().fontFamily` keeps only the
   generic families and those the document bundles, up to the first generic one; Debrief's and Pitcrew's chart fonts go through it.
-  Pitwall imports `@fontsource/inter` 400 and 600, which its charts named but never loaded (its titles now ask for 600, not the
-  unbundled 500). The font check (`chart-fonts.ts`, decision 350) reads what the browser drew in every chart view of every app,
+  Pitwall's charts use the system font (user decision 353): the unused Inter in their options, the `@fontsource/inter` imports and the
+  dependency are removed (the paddock theme's font always won, so nothing drawn changes). The font check (`chart-fonts.ts`, decision 350) reads what the browser drew in every chart view of every app,
   Debrief's flame graph included: `ctx.font` at each canvas text call and each SVG text's font, against `document.fonts`. The static
   `chart-fonts.test.ts` and the layout check's read of option keys are removed. Debrief's spread end labels no longer carry a fallback
   family of their own.

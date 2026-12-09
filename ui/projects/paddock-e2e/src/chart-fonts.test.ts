@@ -29,7 +29,7 @@ test('decision 350: font strings are read the way the canvas writes them', () =>
 test('decision 350: the fonts each app draws today pass', () => {
   assert.deepEqual(drawnFontProblems('Debrief flame', [drawn('11px "JetBrains Mono", monospace', DEBRIEF)]), []);
   assert.deepEqual(drawnFontProblems('gallery', [drawn('12px system-ui', []), drawn('600 20px system-ui', [])]), []);
-  assert.deepEqual(drawnFontProblems('Pitwall', [drawn('11px Inter, system-ui, -apple-system, "Segoe UI", sans-serif', ['inter'])]), []);
+  assert.deepEqual(drawnFontProblems('Pitwall', [drawn('11px system-ui', []), drawn('600 11px system-ui', [])]), []);
   // A family after the first generic one is never reached.
   assert.deepEqual(drawnFontProblems('x', [drawn('12px monospace, Menlo', [])]), []);
 });
@@ -40,10 +40,11 @@ test('decision 350: the fonts each app draws today pass', () => {
  */
 const FONT_MUTANTS: { name: string; fonts: DrawnFont[]; why: RegExp }[] = [
   { name: 'F1: Debrief FLAME_FONT changed to "Menlo", monospace (a plain canvas, ctx.font)', fonts: [drawn('11px Menlo, monospace', DEBRIEF)], why: /"Menlo"/ },
-  // F4 in the browser draws nothing in Inter: Pitwall's charts draw every text in the theme's system-ui (the paddock theme sets each
-  // component's fontFamily, which wins over the option's top-level textStyle), so removing the import changes no drawn text and the
-  // real run stays green (r12-font-F4-pitwall-drawn-fonts.log). This record is what a chart that did draw in Inter would show.
-  { name: "F4: Pitwall's two @use '@fontsource/inter/...' lines removed", fonts: [drawn('11px Inter, system-ui, -apple-system, "Segoe UI", sans-serif', [])], why: /"Inter"/ },
+  // F4 (user decision 353): Pitwall's charts use the system font and Pitwall imports no Inter, so a chart that names Inter again draws
+  // it unbundled. Before the decision they already drew every text in the theme's system-ui (the paddock theme sets each component's
+  // fontFamily, which wins over an option's top-level textStyle), so the review's mutant (an import removed) drew nothing different
+  // (r12-font-F4-pitwall-drawn-fonts.log). This record is what a chart that draws in Inter shows.
+  { name: 'F4: a Pitwall chart that names Inter, which Pitwall does not bundle (decision 353)', fonts: [drawn('11px Inter, system-ui, -apple-system, "Segoe UI", sans-serif', [])], why: /"Inter"/ },
   { name: 'F6: Debrief end labels drawn in Menlo (a font shorthand of a graphic text)', fonts: [drawn('11px "JetBrains Mono", monospace', DEBRIEF), drawn('10.5px Menlo', DEBRIEF)], why: /"Menlo"/ },
   { name: "the paddock-ui donut total's shorthand changed to 600 …px Menlo", fonts: [drawn('12px system-ui', []), drawn('600 20px Menlo', [])], why: /"Menlo"/ },
   { name: 'a vendor family before the first generic one (round 10: -apple-system)', fonts: [drawn('12px -apple-system, system-ui', [])], why: /"-apple-system"/ },
