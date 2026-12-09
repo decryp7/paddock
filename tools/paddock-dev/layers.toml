@@ -13,6 +13,7 @@
 [[layer]]
 name = "core"
 modules = [
+    "base_ref",
     "cargo_target",
     "child_env",
     "ci_server",
@@ -52,6 +53,7 @@ modules = [
     "ci_build_jobs",
     "ci_dev_tool_store",
     "ci_dyno_linux_units",
+    "ci_setup_windows_tests",
     "ci_fleet",
     "ci_host",
     "ci_isolation",
