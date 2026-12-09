@@ -43,7 +43,7 @@
   ],
   "chart-goldens": [
     "cd ui",
-    "PW_PORT=4320 SHELL_DEMO_PORT=4321 WORKBENCH_DEMO_PORT=4322 npx playwright test e2e/chart-marks.spec.ts --project=gallery --grep 'matches its reviewed golden'"
+    "PADDOCK_E2E_SERVERS=gallery PW_PORT=4320 SHELL_DEMO_PORT=4321 WORKBENCH_DEMO_PORT=4322 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON projects/paddock-e2e/src/golden-run.ts e2e/chart-marks.spec.ts --project=gallery"
   ],
   "e2e": [
     "cd ui",
@@ -79,6 +79,14 @@
       "ui/projects/paddock-e2e/src/global-setup.test.ts": [
         "ui/projects/paddock-e2e/src/*.ts",
         "ui/projects/paddock-e2e/tsconfig.json"
+      ],
+      "ui/projects/paddock-e2e/src/chart-fonts.test.ts": [
+        "apps/*/app/src/**/*.ts",
+        "apps/*/app/src/**/*.scss",
+        "apps/*/app/angular.json",
+        "ui/projects/**/*.ts",
+        "ui/projects/**/*.scss",
+        "ui/angular.json"
       ]
     }
   }

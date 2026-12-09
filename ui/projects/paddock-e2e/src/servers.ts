@@ -33,5 +33,18 @@ function globalSetupFile(): string {
  * readiness check says the cause once, before any test runs.
  */
 export function paddockServers(servers: readonly ServerSpec[]): Pick<PlaywrightTestConfig, 'globalSetup' | 'metadata'> {
-  return { globalSetup: globalSetupFile(), metadata: { paddockServers: servers } };
+  return { globalSetup: globalSetupFile(), metadata: { paddockServers: selectServers(servers, process.env['PADDOCK_E2E_SERVERS']) } };
+}
+
+/**
+ * The servers a run starts: those `PADDOCK_E2E_SERVERS` names (a comma list of `name`s), or all when it is unset or empty. A step that
+ * needs one app (the chart goldens: the gallery) starts only that one (round 10 P2-14: all three servers were built for one). A name no
+ * server has fails at once with the names there are (fail fast; a run with no server would only time out).
+ */
+function selectServers(servers: readonly ServerSpec[], wanted: string | undefined): readonly ServerSpec[] {
+  const names = (wanted ?? '').split(',').map((n) => n.trim()).filter(Boolean);
+  if (names.length === 0) return servers;
+  const known = servers.map((s) => s.name ?? s.url);
+  for (const n of names) if (!known.includes(n)) throw new Error(`PADDOCK_E2E_SERVERS names "${n}", which is not one of ${known.join(', ')}`);
+  return servers.filter((s) => names.includes(s.name ?? s.url));
 }

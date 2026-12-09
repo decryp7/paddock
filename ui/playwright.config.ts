@@ -65,6 +65,7 @@ export default assertChromeForTesting(
           ['workbench-demo', WORKBENCH_DEMO_PORT],
         ] as const
       ).map(([app, port]) => ({
+        name: app,
         command: `npm run build:css && npx ng serve ${app} --port ${port}`,
         url: `http://localhost:${port}`,
         reuseExisting: reuseServer(),
