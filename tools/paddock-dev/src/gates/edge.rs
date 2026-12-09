@@ -160,13 +160,16 @@ pub fn register_at(root: &Path, rev: &str) -> Option<String> {
     Real.run("git", &["show", &format!("{rev}:docs/gates.toml")], root, None).ok()
 }
 
-/// The merge base of `base` and HEAD (or `base` itself when there is none).
-fn merge_base(root: &Path, base: &str) -> String {
-    Real.run("git", &["merge-base", base, "HEAD"], root, None)
+/// The merge base of what `base` means now ([`crate::base_ref::resolve`]: never a stale local ref, user decision 336) and HEAD, or
+/// `base`'s own commit when the two share no history; the cause when `base` cannot be resolved.
+fn merge_base(root: &Path, base: &str) -> Result<String, String> {
+    let tip = crate::base_ref::resolve(root, base)?;
+    Ok(Real
+        .run("git", &["merge-base", &tip, "HEAD"], root, None)
         .map(|s| s.trim().to_string())
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| base.to_string())
+        .unwrap_or(tip))
 }
 
 /// The `--format` that gives a commit's trailers as git's own parser reads them (ER-42: the one reader, `merge_check::trailers`).
@@ -185,7 +188,7 @@ fn head_format() -> String {
 /// commits to the register together. A branch that creates the register, or moves several dates over several commits, is judged by
 /// its net effect and the trailers anywhere in its commits; the commits already on the base are judged one by one.
 pub fn register_history(root: &Path, base: &str) -> Result<Vec<Version>, String> {
-    let mb = merge_base(root, base);
+    let mb = merge_base(root, base)?;
     let list = Real
         .run(
             "git",
@@ -330,12 +333,15 @@ pub fn planner(root: &Path) -> RustPlanner {
 /// ratchet is caught before the merge (on main itself the base is HEAD, and the nightly has nothing to compare). Falls back to the
 /// register at `base` itself when there is no merge base.
 pub fn base_register(root: &Path, base: &str) -> Option<String> {
-    let rev = Real
-        .run("git", &["merge-base", base, "HEAD"], root, None)
-        .map(|s| s.trim().to_string())
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| base.to_string());
+    let rev = match merge_base(root, base) {
+        Ok(rev) => rev,
+        Err(why) => {
+            // Not measured, said aloud: `None` alone reads as "the branch creates the register" (ER-33). `register_history` carries the
+            // same cause to the check's own report.
+            crate::log_text::eline(&format!("::warning::gates: the register at the base {base} is NOT MEASURED: {why}"));
+            return None;
+        }
+    };
     register_at(root, &rev).or_else(|| {
         // A revision that exists but has no register: the branch creates it, so there is no list that could have grown.
         Real.run("git", &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")], root, None)
@@ -362,6 +368,16 @@ mod tests {
     }
 
     use super::*;
+
+    /// User decision 336, caller class "gates" (the register history and the base register): a stale `main` still gives the remote's tip
+    /// as the merge base. Red before the resolver: it was the stale ref's commit.
+    #[test]
+    fn the_merge_base_of_the_register_reads_is_the_remotes_tip_not_a_stale_main() {
+        let s = crate::base_ref::fixture::stale();
+        for base in ["origin/main", "main"] {
+            assert_eq!(merge_base(&s.clone, base).unwrap(), s.tip, "base {base}");
+        }
+    }
 
     fn git(root: &Path, args: &[&str]) {
         Real.run("git", args, root, None)

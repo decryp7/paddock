@@ -1,7 +1,7 @@
 //! C131 (a golden file holds no value of the machine that captured it): the Rust host against the answers the JavaScript check gave (recorded in `tests/fixtures/check/recorded`; the JS module is retired, pair P3), on a fixture tree and on this
 //! working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{LIVE_STALL, js_findings, repo_root};
+use super::check::{LIVE_STALL, js_findings, live_base, repo_root};
 use paddock_dev::check::tree::Tree;
 use paddock_dev::check::{RunOptions, registry, run_checks, run_checks_in};
 use serde_json::{Value, json};
@@ -176,7 +176,11 @@ fn live_c131_tree_run_is_sound() {
         let root = root.clone();
         move |progress| {
             let tree = Tree::open(&root).with_progress(move || progress.tick());
-            run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
+            let opts = RunOptions {
+                base_ref: Some(live_base(&root)),
+                ..options(&root, "paddock")
+            };
+            run_checks_in(&tree, &opts, &registry()).unwrap()
         }
     });
     crate::recorded::assert_live_tree_sound("c131", &r.json());

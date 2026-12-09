@@ -364,8 +364,9 @@ impl GitBase {
 
 impl Base for GitBase {
     fn prepare(&self) -> Result<PathBuf, String> {
+        let tip = crate::base_ref::resolve(&self.root, &self.base)?;
         let sha = self
-            .git(&["merge-base", "HEAD", &self.base])
+            .git(&["merge-base", "HEAD", &tip])
             .map_err(|e| format!("{e}; fetch the history (fetch-depth 0) and the branch {}", self.base))?;
         let sha = sha.trim();
         self.release();
