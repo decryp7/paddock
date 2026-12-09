@@ -56,6 +56,7 @@ modules = [
     "ci_host",
     "ci_isolation",
     "ci_nextest_exit",
+    "ci_playwright_exit",
     "ci_rust_pin",
     "ci_s3_guard",
     "ci_setup_rust",
