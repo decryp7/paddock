@@ -1350,3 +1350,33 @@ mod on_a_train {
         );
     }
 }
+
+/// C169 / rule 55 (the ER-21 class "writers that share one temporary name lose data"): the record is written through
+/// `paddock_env::write_atomic`, which gives each write a temporary name of its own. Threads of one process writing the record of one tip
+/// all succeed and leave a whole record. Red before: every writer used `<file>.tmp<pid>`, so one thread renamed away the file another
+/// was about to rename (`No such file`) or truncated it under it.
+#[test]
+fn threads_writing_one_record_all_succeed_and_leave_a_whole_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = vec!["dyno".to_string(), "pitwall".to_string()];
+    let errors: Vec<String> = std::thread::scope(|s| {
+        let writers: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    // per-item: one write per iteration is the point of the test
+                    (0..60).filter_map(|_| record::start(dir.path(), TIP, &apps).err()).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        writers.into_iter().flat_map(|w| w.join().unwrap()).collect()
+    });
+    assert!(errors.is_empty(), "{} of 480 writes failed, first: {}", errors.len(), errors[0]);
+    let text = std::fs::read_to_string(record::running_path(dir.path(), TIP)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).expect("the record is whole");
+    assert_eq!(v["sha"], TIP);
+    let left: Vec<_> = std::fs::read_dir(record::running_path(dir.path(), TIP).parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");
+}
