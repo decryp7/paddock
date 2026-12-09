@@ -45,6 +45,13 @@ impl Drop for Key {
 
 /// Opens `path` under `root` with `access` (a mask from `windows_sys`).
 pub fn open(root: Root, path: &str, view: View, access: u32) -> Option<Key> {
+    // S1: a mapped HKLM has one view; the 32-bit one is empty (seams.rs `HKLM_MAPPED`).
+    #[cfg(feature = "test-seams")]
+    if matches!((root, view), (Root::Machine, View::Narrow))
+        && crate::seams::HKLM_MAPPED.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return None;
+    }
     let root = match root {
         Root::Machine => HKEY_LOCAL_MACHINE,
         Root::Users => HKEY_USERS,

@@ -70,6 +70,7 @@ pub mod ci_rust_pin;
 pub mod ci_s3_guard;
 pub mod ci_server;
 pub mod ci_setup_rust;
+pub mod ci_setup_windows_tests;
 pub mod ci_tool;
 mod cli;
 pub mod curl_config;
