@@ -234,20 +234,11 @@ mod tests;
 const POLICY_FILE: &str = "storage-policy.json";
 const POLICY_VERSION: u32 = 1;
 
-/// Whether a Debrief process with this id runs (the owner of a scratch store folder).
+/// Whether a Debrief process with this id may run (the owner of a scratch store folder): only a proven `Gone` says no, so a
+/// store folder is never removed because the process table could not be read (rule 53; the one look the sweep uses).
 fn process_alive(pid: u32) -> bool {
-    if pid == std::process::id() {
-        return true;
-    }
-    let p = sysinfo::Pid::from_u32(pid);
-    // Unknown counts as alive: a store folder is never removed because the process table could not be read.
-    let Ok(mut sys) = sysinfo::System::new()
-        .inspect_err(|why| log::warn!("the OS process table is unavailable (sysinfo): {why}; pid {pid} is assumed alive"))
-    else {
-        return true;
-    };
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[p]), true);
-    sys.process(p).is_some()
+    // conformance: pid-liveness — a scratch folder's name holds only the owner's pid (no start time to compare); Unknown and Running keep it
+    pid == std::process::id() || paddock_proc::presence(pid).may_be_alive()
 }
 
 /// Store folders the windows have open.
