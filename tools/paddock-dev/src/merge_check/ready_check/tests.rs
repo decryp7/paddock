@@ -4,6 +4,7 @@
 use super::*;
 use crate::ci_runs::rule54::member::MemberState;
 use crate::merge_check::gates::GateRun;
+use crate::merge_check::sync_member::Made;
 use paddock_testkit::git_fixture::{copy_tree, lf_only, template};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -184,6 +185,159 @@ impl Look for NoRelease {
     }
 }
 
+/// A tree with no prerequisites register: nothing to prepare (what the other fixtures are).
+struct NoRegister;
+
+impl Readiness for NoRegister {
+    fn ready(&self, _root: &Path, _needs: &[String]) -> Result<Option<Made>, String> {
+        Ok(None)
+    }
+}
+
+/// The real step's stand-in: records what each tree was asked for and makes `ui/dist` in the tree when asked for `ui-dist`, or says
+/// `answer` when that is a refusal.
+struct FakeReady {
+    asked: Mutex<Vec<Vec<String>>>,
+    exit: Exit,
+}
+
+impl Readiness for FakeReady {
+    fn ready(&self, root: &Path, needs: &[String]) -> Result<Option<Made>, String> {
+        self.asked.lock().unwrap().push(needs.to_vec());
+        if self.exit == Exit::Ok && needs.iter().any(|n| n == "ui-dist") {
+            std::fs::create_dir_all(root.join("ui/dist")).unwrap();
+        }
+        let text = if self.exit == Exit::Ok {
+            vec!["ready: ui-dist made (0.0 s)".to_string()]
+        } else {
+            vec!["::error::ready: ui-dist NOT MEASURED: the build failed. Next step: ./dev deps ui".to_string()]
+        };
+        Ok(Some(Made {
+            text,
+            exit: self.exit,
+            data: json!([]),
+        }))
+    }
+}
+
+/// `needs-ui`: a branch whose change makes the generator `ui-gen` due, and that generator needs `ui-dist` (docs/generators.toml of the
+/// branch itself, as the register is part of the tree the rows read).
+fn needs_ui_branch(r: &Fixture) {
+    git(r.path(), &["checkout", "-q", "-b", "needs-ui", "old"]);
+    std::fs::create_dir_all(r.path().join("docs")).unwrap();
+    std::fs::create_dir_all(r.path().join("ui")).unwrap();
+    commit(
+        r.path(),
+        &[
+            (
+                "docs/generators.toml",
+                "version = 1\n[[generator]]\nid = \"ui-gen\"\nwhat = \"w\"\ncheck = [\"true\"]\nregenerate = \"true\"\npaths = [\"ui/**\"]\ncost = \"fast\"\nneeds = [\"ui-dist\"]\n",
+            ),
+            (
+                "docs/prerequisites.toml",
+                "version = 1\n[[prerequisite]]\nid = \"ui-dist\"\nwhat = \"w\"\nscope = \"worktree\"\nwhen = \"on-demand\"\ncost = \"heavy\"\ncheck = \"setup\"\nsetup = \"./dev x\"\nlock = \"l\"\nowner = \"o\"\n",
+            ),
+            ("ui/x.ts", "1\n"),
+        ],
+        "feat: needs ui",
+    );
+    git(r.path(), &["checkout", "-q", "main"]);
+}
+
+/// "The generator row": it reads `ui/dist` of the merged tree and cannot look without it, as `gen check` cannot.
+fn reads_ui_dist(root: &Path) -> Result<GateRun, String> {
+    if root.join("ui/x.ts").exists() && !root.join("ui/dist").exists() {
+        let mut rows = GREEN.to_vec();
+        rows[4] = (
+            "goldens",
+            "not measured",
+            "ui/dist is missing: ./dev worktree ready --needs ui-dist",
+        );
+        return answer(6, &rows);
+    }
+    answer(0, &GREEN)
+}
+
+#[test]
+fn a_branch_whose_due_generator_needs_ui_dist_is_measured_because_ready_check_made_it_first() {
+    let r = repo();
+    needs_ui_branch(&r);
+    let ready = FakeReady {
+        asked: Mutex::new(Vec::new()),
+        exit: Exit::Ok,
+    };
+    let names = vec!["needs-ui".to_string()];
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(reads_ui_dist),
+        &NoRelease,
+        &ready,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    assert_eq!(verdicts(&report), [("needs-ui".to_string(), "ok".to_string())]);
+    // asked once for what the due generator needs, in the merged tree, and for nothing else
+    assert_eq!(ready.asked.lock().unwrap().as_slice(), [vec!["ui-dist".to_string()]]);
+}
+
+#[test]
+fn positive_control_without_the_preparation_the_same_branch_is_not_measured() {
+    let r = repo();
+    needs_ui_branch(&r);
+    let names = vec!["needs-ui".to_string()];
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(reads_ui_dist),
+        &NoRelease,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(
+        verdicts(&report),
+        [("needs-ui".to_string(), "not measured".to_string())],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_tree_that_cannot_be_made_ready_is_not_measured_with_the_cause_and_the_rows_do_not_run() {
+    let r = repo();
+    needs_ui_branch(&r);
+    let ready = FakeReady {
+        asked: Mutex::new(Vec::new()),
+        exit: Exit::NotMeasured,
+    };
+    let never = Fake(|_: &Path| -> Result<GateRun, String> { panic!("rows on a tree that is not ready are not run") });
+    let names = vec!["needs-ui".to_string()];
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &never,
+        &NoRelease,
+        &ready,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(
+        verdicts(&report),
+        [("needs-ui".to_string(), "not measured".to_string())],
+        "{}",
+        report.text
+    );
+    assert!(report.text.contains("ui-dist NOT MEASURED"), "{}", report.text);
+}
+
 fn check(r: &Fixture, names: &[&str], rows: &(dyn StaticGates + Sync), lanes: usize) -> (Report, Spawns) {
     let names: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
     run(
@@ -192,6 +346,7 @@ fn check(r: &Fixture, names: &[&str], rows: &(dyn StaticGates + Sync), lanes: us
         "origin/main",
         rows,
         &NoRelease,
+        &NoRegister,
         lanes,
         &AtomicBool::new(false),
     )
@@ -613,7 +768,17 @@ fn a_stop_request_is_interrupted_and_starts_no_new_branch() {
     let r = repo();
     let names: Vec<String> = ["clean", "broken"].iter().map(|s| (*s).to_string()).collect();
     let stop = AtomicBool::new(true);
-    let (report, spawns) = run(Some(r.path()), &names, "origin/main", &Fake(compiles), &NoRelease, 2, &stop).unwrap();
+    let (report, spawns) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(compiles),
+        &NoRelease,
+        &NoRegister,
+        2,
+        &stop,
+    )
+    .unwrap();
     assert_eq!(report.exit, Exit::Interrupted, "{}", report.text);
     assert_eq!(spawns.per_branch, [0, 0]);
     assert!(r.left_behind().1.iter().all(|f| f.starts_with("ready-check-lane-")));
@@ -637,6 +802,7 @@ fn a_clean_branch_that_reaches_a_release_app_without_its_apps_on_trial_is_not_me
         "origin/main",
         &Fake(compiles),
         &missing,
+        &NoRegister,
         1,
         &AtomicBool::new(false),
     )
@@ -668,6 +834,7 @@ fn a_clean_branch_that_reaches_a_release_app_without_its_apps_on_trial_is_not_me
         "origin/main",
         &Fake(compiles),
         &held,
+        &NoRegister,
         1,
         &AtomicBool::new(false),
     )
@@ -682,6 +849,7 @@ fn a_clean_branch_that_reaches_a_release_app_without_its_apps_on_trial_is_not_me
         "origin/main",
         &Fake(compiles),
         &missing,
+        &NoRegister,
         1,
         &AtomicBool::new(false),
     )

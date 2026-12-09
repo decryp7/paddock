@@ -130,9 +130,14 @@ fn needs_of_change(root: &Path, git: &Git, train_tip: &str) -> (Vec<String>, Opt
     (needs, None)
 }
 
-/// The readiness step on the sync tip: the lines to print (and the data), and the step that ends the command when something is not ready
+/// The readiness step on the sync tip (and, for `merge ready-check`, on the test merge of a branch against the base: the one step, ER-22): the lines to print (and the data), and the step that ends the command when something is not ready
 /// (rows on a tree that lacks what they read would only say NOT MEASURED, one by one).
-fn prepare(root: &Path, git: &Git, train_tip: &str, ready: &dyn Readiness) -> (Vec<String>, serde_json::Value, Option<static_rows::Step>) {
+pub(super) fn prepare(
+    root: &Path,
+    git: &Git,
+    train_tip: &str,
+    ready: &dyn Readiness,
+) -> (Vec<String>, serde_json::Value, Option<static_rows::Step>) {
     let (needs, why) = needs_of_change(root, git, train_tip);
     let mut text: Vec<String> = why
         .map(|w| {

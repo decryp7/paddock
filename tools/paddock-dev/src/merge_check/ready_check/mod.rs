@@ -8,7 +8,10 @@
 //! between branches and kept warm between runs):
 //!
 //! 1. `git merge --no-commit --no-ff <branch>`; a conflict is reported with its paths (`conflict: <paths>`);
-//! 2. a merge that is clean is committed in the lane (so the rows measure a commit), and the fast static rows `merge sync-member`
+//! 2. a merge that is clean is committed in the lane (so the rows measure a commit); the tree is made ready as `merge sync-member` makes
+//!    its own (the eager prerequisites and what the generators the change makes due `need`, [`super::sync_member::prepare`], user decision
+//!    341: a scratch tree with no `ui/dist` made two branches "not measured" in train bd); a tree that cannot be made ready is
+//!    `not measured: <cause>` and its rows do not run (a row never prepares anything, ER-45); then the fast static rows `merge sync-member`
 //!    runs run on it: the one row set and the one reader of their answer, [`super::static_rows`] (ER-22), in the normal lane of the queue so
 //!    a train's steps go first; a failed row is `red: <row>: <first error>`; rows that could not look are `not measured: <why>` (ER-33).
 //!
@@ -33,6 +36,7 @@ mod tests;
 use super::member_rule54::{self, Look, Reach};
 use super::short;
 use super::static_rows::{self, StaticGates, Step};
+use super::sync_member::{self, Readiness};
 use crate::git::Git;
 use crate::priority::Priority;
 use crate::worktree::git::Repo;
@@ -169,7 +173,17 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
     let stop = Arc::new(AtomicBool::new(false));
     crate::stop_signals::stop_on_signals(&stop);
     let rows = static_rows::RealIn(Priority::Normal);
-    run(root, &names, opts.base, &rows, &member_rule54::Real, MAX_LANES, &stop).map(|(report, _)| report)
+    run(
+        root,
+        &names,
+        opts.base,
+        &rows,
+        &member_rule54::Real,
+        &sync_member::RealReady,
+        MAX_LANES,
+        &stop,
+    )
+    .map(|(report, _)| report)
 }
 
 /// The commit a name stands for among the refs read once: a local branch, else the remote's copy (as `merge member` does), else a
@@ -191,6 +205,7 @@ fn run(
     base: &str,
     rows: &(dyn StaticGates + Sync),
     look: &(dyn Look + Sync),
+    ready: &(dyn Readiness + Sync),
     lanes: usize,
     stop: &AtomicBool,
 ) -> Result<(Report, Spawns), CliError> {
@@ -227,6 +242,7 @@ fn run(
         rows,
         look,
         root: &root,
+        ready,
         stop,
     };
     let work: Vec<(usize, &String, Option<&String>)> = names.iter().enumerate().map(|(i, n)| (i, n, resolve(&refs, n))).collect();
@@ -297,6 +313,7 @@ struct Cx<'a> {
     look: &'a (dyn Look + Sync),
     /// The repository (not a lane): the planner and the trial reader read branches by their commits.
     root: &'a Path,
+    ready: &'a (dyn Readiness + Sync),
     stop: &'a AtomicBool,
 }
 
@@ -439,8 +456,26 @@ fn merged_and_checked(cx: &Cx, root: &Path, git: &Git, sha: &str) -> Verdict {
                 Ok(t)
             }
         });
+    // The merged tree is made ready before its rows read it, as `merge sync-member` does (ADR NEW-worktree-ready, WP-2; ER-45: a row
+    // never prepares anything): the eager prerequisites and what the generators the branch's change makes due `need`. A tree that is not
+    // ready is not measured, with the cause, and its rows are not run.
+    let (lines, _, blocked) = sync_member::prepare(root, git, cx.base_sha, cx.ready);
+    if let Some(blocked) = blocked {
+        return not_measured(not_ready_why(&lines, &blocked));
+    }
     let step = static_rows::interpret(cx.rows.run(root, cx.base_sha, &fork), short(cx.base_sha));
     verdict_of(&step)
+}
+
+/// Why a tree could not be made ready: the `::error::` lines the readiness step printed, else what it said of the rows.
+fn not_ready_why(lines: &[String], blocked: &Step) -> String {
+    let errors: Vec<&str> = lines.iter().filter_map(|l| l.strip_prefix("::error::")).collect();
+    if errors.is_empty() {
+        let why = blocked.data["why"].as_str().unwrap_or("the prerequisites are not ready");
+        format!("the merged tree is not ready: {why}")
+    } else {
+        format!("the merged tree is not ready: {}", errors.join(" "))
+    }
 }
 
 /// What the rows said, as the branch's verdict: a failed or broken row is red, the first one named; anything else that is not a pass
