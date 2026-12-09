@@ -45,6 +45,10 @@ pub fn load_sources(root: &Path) -> Result<Sources, String> {
             s.root_contracts.insert(project.to_string(), read(&p)?);
         }
     }
+    let tools = root.join(".gitea/exit-tools.toml");
+    if tools.is_file() {
+        s.exit_tools = read(&tools)?;
+    }
     Ok(s)
 }
 
