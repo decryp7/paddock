@@ -4,6 +4,9 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### C187 blocks (rule 105)
+- C187 (a delete beside a bare-pid judgement, a lock file made by `create_new(true)`) is a gate: the four Debrief findings are fixed, its first green run is ci.yml trial run 9973, and its `[[report_only]]` entry is gone.
+
 ### paddock-setup test seam S2: a test user plays Administrators; the 26 Windows tests run unelevated (user decision 313, 2026-12-07)
 - With the `test-seams` feature (off in every shipped build) and `PADDOCK_SETUP_TEST_ACCOUNT=1`, the invoking user plays Administrators: protected objects are made for that user, the owner and ACE
   SIDs read back show it as Administrators, and the protection rule reads through `SeamedTrust`, which anchors trust at the seeded Program Files. The rule itself is unchanged; shipped output is

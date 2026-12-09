@@ -297,6 +297,13 @@ fn browser_temp(profile: &Path) -> std::io::Result<PathBuf> {
     Ok(t)
 }
 
+/// Removes the `DevToolsActivePort` an earlier browser left in `dir`, so the wait for the new one reads only the new file. It
+/// judges no process: `dir` is a throwaway folder this launch just made, or the kept profile, which the caller holds for the
+/// whole launch (`KeptHold`: one browser per profile, so no live browser owns the file).
+fn clear_port_file(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
+}
+
 impl Chromium {
     pub fn launch(exe: &Browser, opts: &LaunchOptions) -> Result<Chromium> {
         Self::launch_with(exe, opts, Sandbox::from_environment())
@@ -312,7 +319,7 @@ impl Chromium {
             Profile::Persistent(p) => (p.clone(), false),
         };
         std::fs::create_dir_all(&dir).map_err(|e| Error::Launch(format!("the profile folder could not be created: {e}")))?;
-        let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
+        clear_port_file(&dir);
         if let Some(c) = opts.accent {
             if let Err(e) = write_theme(&dir, c) {
                 log::warn!("The browser frame colour could not be written: {e}");
