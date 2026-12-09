@@ -2,9 +2,11 @@
 //! stand-in reads the MERGED tree it is handed, so a branch that merges textually and no longer builds goes red for the right reason.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
+use crate::ci_runs::rule54::member::MemberState;
 use crate::merge_check::gates::GateRun;
 use crate::merge_check::sync_member::Made;
 use paddock_testkit::git_fixture::{copy_tree, lf_only, template};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
@@ -150,6 +152,39 @@ fn compiles(root: &Path) -> Result<GateRun, String> {
     answer(0, &GREEN)
 }
 
+/// "The planner and the trial reader": what a branch reaches and what its trial says, by branch name; `NoRelease` reaches no app.
+struct FakeLook {
+    required: &'static [&'static str],
+    state: fn(&BTreeSet<String>) -> MemberState,
+    asked: Mutex<Vec<(String, String)>>,
+}
+
+impl Look for FakeLook {
+    fn required(&self, _root: &Path, _head: &str, _bases: &[String]) -> Result<BTreeSet<String>, String> {
+        Ok(self.required.iter().map(|a| (*a).to_string()).collect())
+    }
+
+    fn state(&self, _root: &Path, head: &str, synced: Option<&str>, _bases: &[String]) -> MemberState {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((synced.unwrap_or("").to_string(), head.to_string()));
+        (self.state)(&self.required.iter().map(|a| (*a).to_string()).collect())
+    }
+}
+
+struct NoRelease;
+
+impl Look for NoRelease {
+    fn required(&self, _root: &Path, _head: &str, _bases: &[String]) -> Result<BTreeSet<String>, String> {
+        Ok(BTreeSet::new())
+    }
+
+    fn state(&self, _root: &Path, _head: &str, _synced: Option<&str>, _bases: &[String]) -> MemberState {
+        panic!("a branch that reaches no release app reads no trial")
+    }
+}
+
 /// A tree with no prerequisites register: nothing to prepare (what the other fixtures are).
 struct NoRegister;
 
@@ -237,6 +272,7 @@ fn a_branch_whose_due_generator_needs_ui_dist_is_measured_because_ready_check_ma
         &names,
         "origin/main",
         &Fake(reads_ui_dist),
+        &NoRelease,
         &ready,
         1,
         &AtomicBool::new(false),
@@ -258,6 +294,7 @@ fn positive_control_without_the_preparation_the_same_branch_is_not_measured() {
         &names,
         "origin/main",
         &Fake(reads_ui_dist),
+        &NoRelease,
         &NoRegister,
         1,
         &AtomicBool::new(false),
@@ -281,7 +318,17 @@ fn a_tree_that_cannot_be_made_ready_is_not_measured_with_the_cause_and_the_rows_
     };
     let never = Fake(|_: &Path| -> Result<GateRun, String> { panic!("rows on a tree that is not ready are not run") });
     let names = vec!["needs-ui".to_string()];
-    let (report, _) = run(Some(r.path()), &names, "origin/main", &never, &ready, 1, &AtomicBool::new(false)).unwrap();
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &never,
+        &NoRelease,
+        &ready,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
     assert_eq!(
         verdicts(&report),
         [("needs-ui".to_string(), "not measured".to_string())],
@@ -298,6 +345,7 @@ fn check(r: &Fixture, names: &[&str], rows: &(dyn StaticGates + Sync), lanes: us
         &names,
         "origin/main",
         rows,
+        &NoRelease,
         &NoRegister,
         lanes,
         &AtomicBool::new(false),
@@ -720,8 +768,92 @@ fn a_stop_request_is_interrupted_and_starts_no_new_branch() {
     let r = repo();
     let names: Vec<String> = ["clean", "broken"].iter().map(|s| (*s).to_string()).collect();
     let stop = AtomicBool::new(true);
-    let (report, spawns) = run(Some(r.path()), &names, "origin/main", &Fake(compiles), &NoRegister, 2, &stop).unwrap();
+    let (report, spawns) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(compiles),
+        &NoRelease,
+        &NoRegister,
+        2,
+        &stop,
+    )
+    .unwrap();
     assert_eq!(report.exit, Exit::Interrupted, "{}", report.text);
     assert_eq!(spawns.per_branch, [0, 0]);
     assert!(r.left_behind().1.iter().all(|f| f.starts_with("ready-check-lane-")));
+}
+
+/// User decision 340 (ER-21, third instance): a queued branch that reaches a release app and has no green apps-on trial of its head is
+/// `not measured: rule54: needed (<apps>)` with the command that makes the trial, never `ok`; with the trial held it is `ok`; a branch that
+/// is red keeps its verdict and reads no trial.
+#[test]
+fn a_clean_branch_that_reaches_a_release_app_without_its_apps_on_trial_is_not_measured_with_the_trial_command() {
+    let r = repo();
+    let missing = FakeLook {
+        required: &["dyno", "pitwall"],
+        state: |req| MemberState::Missing(req.clone()),
+        asked: Mutex::new(Vec::new()),
+    };
+    let names = vec!["clean".to_string()];
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(compiles),
+        &missing,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(report.exit, Exit::NotMeasured, "{}", report.text);
+    assert_eq!(verdicts(&report), [("clean".to_string(), "not measured".to_string())]);
+    let line = flat(&report.text);
+    assert!(line.contains("rule54: needed (dyno, pitwall)"), "{line}");
+    assert!(
+        line.contains("./dev ci dispatch ci.yml --trial clean --onto origin/main --activate dyno,pitwall --max 2h"),
+        "{line}"
+    );
+    // its own trial, `trial/<branch>`, of its own head
+    let head = git(r.path(), &["rev-parse", "clean"]);
+    assert_eq!(missing.asked.lock().unwrap().as_slice(), [("clean".to_string(), head)]);
+
+    // with the green apps-on trial held, the same branch is ok
+    let held = FakeLook {
+        required: &["dyno", "pitwall"],
+        state: |req| MemberState::Held {
+            run: Some(9),
+            required: req.clone(),
+        },
+        asked: Mutex::new(Vec::new()),
+    };
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(compiles),
+        &held,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+
+    // a red branch stays red and reads no trial
+    let names = vec!["broken".to_string()];
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(compiles),
+        &missing,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(verdicts(&report), [("broken".to_string(), "red".to_string())], "{}", report.text);
+    assert_eq!(missing.asked.lock().unwrap().len(), 1, "only the clean branch read a trial");
 }
