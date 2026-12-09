@@ -34,6 +34,7 @@ pub fn resolve(root: &Path, base_ref: &str) -> Result<String, String> {
             .map(|t| t.trim().to_string())
             .map_err(|_| format!("the base {base_ref} names no commit in this clone (no remote follows it)"));
     };
+    refuse_a_service_under_test(&git, &remote);
     let key = (root.to_path_buf(), format!("{remote}/{branch}"));
     if let Some(known) = ANSWERS.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
         return known.clone();
@@ -41,6 +42,40 @@ pub fn resolve(root: &Path, base_ref: &str) -> Result<String, String> {
     let answer = ask_remote(root, &git, &remote, &branch);
     ANSWERS.lock().unwrap_or_else(|p| p.into_inner()).insert(key, answer.clone());
     answer
+}
+
+/// Whether a remote's URL is on this machine: a path or `file://`. Anything with a scheme (`https://`, `ssh://`) or an scp-like
+/// `user@host:path` is a service.
+fn is_local_url(url: &str) -> bool {
+    let url = url.trim();
+    if url.starts_with("file://") {
+        return true;
+    }
+    if url.contains("://") {
+        return false;
+    }
+    // A Windows drive (`C:\x`, `C:/x`) is a path; `host:path` is scp-like.
+    let drive =
+        url.len() > 2 && url.as_bytes()[1] == b':' && url.as_bytes()[0].is_ascii_alphabetic() && matches!(url.as_bytes()[2], b'\\' | b'/');
+    drive || !url.contains(':')
+}
+
+/// ER-14: a test never asks a real service. When this process is a test run ([`crate::ci_server::under_test`]) and `remote` is not on
+/// this machine, the test fails here, loudly: a fixture remote (a local bare repository, `paddock_testkit::git_fixture`) is what a test
+/// resolves against. Outside a test run nothing happens.
+fn refuse_a_service_under_test(git: &Git<'_>, remote: &str) {
+    if !crate::ci_server::under_test(&|k| std::env::var(k).ok().filter(|v| !v.is_empty())) {
+        return;
+    }
+    let url = git
+        .text(&["remote", "get-url", remote])
+        .map(|t| t.trim().to_string())
+        .unwrap_or_default();
+    assert!(
+        is_local_url(&url),
+        "a test resolved a base against the remote {remote} at {url}, which is not on this machine: tests never reach a real service (ER-14); \
+         resolve against a fixture remote (a local bare repository from paddock_testkit::git_fixture) or pass the base as a commit id"
+    );
 }
 
 /// The remote and branch a ref follows: `<remote>/<branch>` (or `refs/remotes/<remote>/<branch>`) for a configured remote, else a bare
@@ -145,60 +180,85 @@ pub(crate) mod fixture {
         pub tip: String,
     }
 
-    /// Builds it. The topic adds `topic.txt`; the tip commit adds `moved-by-main.toml` (what a stale base would blame the topic for).
+    /// Builds it, once per machine (`paddock_testkit::git_fixture::template`) and copies it per test; the clone's `origin` is the copy's
+    /// own local bare repository (ER-14: never a real service). The topic adds `topic.txt`; the tip commit adds `moved-by-main.toml`
+    /// (what a stale base would blame the topic for).
     pub fn stale() -> Stale {
+        let template = paddock_testkit::git_fixture::template("base-ref-stale", include_str!("base_ref.rs"), |build, _ready| {
+            let (origin, clone, other) = (build.join("origin.git"), build.join("clone"), build.join("other"));
+            // No line-ending conversion: this tool starts git without the user's configuration, so a CRLF checkout (Windows) would
+            // read as edited.
+            git(build, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+            git(
+                build,
+                &[
+                    "clone",
+                    "-q",
+                    "-c",
+                    "core.autocrlf=false",
+                    origin.to_str().unwrap(),
+                    other.to_str().unwrap(),
+                ],
+            );
+            git(&other, &["checkout", "-q", "-b", "main"]);
+            for f in ["a.toml", "Cargo.lock", "x.rs", "package.json", "package-lock.json"] {
+                std::fs::write(other.join(f), "a\n").unwrap();
+            }
+            git(&other, &["add", "."]);
+            git(&other, &["commit", "-q", "-m", "first"]);
+            git(&other, &["push", "-q", "origin", "main"]);
+            git(
+                build,
+                &[
+                    "clone",
+                    "-q",
+                    "-c",
+                    "core.autocrlf=false",
+                    origin.to_str().unwrap(),
+                    clone.to_str().unwrap(),
+                ],
+            );
+            let old = git(&clone, &["rev-parse", "origin/main"]);
+            std::fs::write(other.join("moved-by-main.toml"), "m\n").unwrap();
+            git(&other, &["add", "."]);
+            git(&other, &["commit", "-q", "-m", "main moves on"]);
+            git(&other, &["push", "-q", "origin", "main"]);
+            let tip = git(&other, &["rev-parse", "HEAD"]);
+            // The clone gets the new commit by id only (as a trial's checkout does), so its origin/main and main stay at `old`.
+            git(&clone, &["fetch", "-q", "--no-tags", "origin", &format!("+{tip}:refs/heads/fresh")]);
+            git(&clone, &["checkout", "-q", "fresh"]);
+            std::fs::write(clone.join("topic.txt"), "t\n").unwrap();
+            git(&clone, &["add", "."]);
+            git(&clone, &["commit", "-q", "-m", "topic"]);
+            assert_eq!(
+                git(&clone, &["rev-parse", "origin/main"]),
+                old,
+                "the fixture's origin/main must be stale"
+            );
+            assert_eq!(git(&clone, &["rev-parse", "main"]), old, "the fixture's main must be stale");
+            std::fs::write(build.join("old"), &old).unwrap();
+            std::fs::write(build.join("tip"), &tip).unwrap();
+        });
         let dir = tempfile::tempdir().unwrap();
-        // No line-ending conversion: this tool starts git without the user's configuration, so a CRLF checkout (Windows) would read as edited.
-        let (origin, clone, other) = (dir.path().join("origin.git"), dir.path().join("clone"), dir.path().join("other"));
-        git(dir.path(), &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+        paddock_testkit::git_fixture::copy_tree(&template, dir.path());
+        let clone = dir.path().join("clone");
+        // The copy's clone asks the copy's own bare repository, never the template's.
         git(
-            dir.path(),
-            &[
-                "clone",
-                "-q",
-                "-c",
-                "core.autocrlf=false",
-                origin.to_str().unwrap(),
-                other.to_str().unwrap(),
-            ],
+            &clone,
+            &["remote", "set-url", "origin", dir.path().join("origin.git").to_str().unwrap()],
         );
-        git(&other, &["checkout", "-q", "-b", "main"]);
-        for f in ["a.toml", "Cargo.lock", "x.rs", "package.json", "package-lock.json"] {
-            std::fs::write(other.join(f), "a\n").unwrap();
+        // `other` pushes to the copy's bare repository too, never the template's.
+        git(
+            &dir.path().join("other"),
+            &["remote", "set-url", "origin", dir.path().join("origin.git").to_str().unwrap()],
+        );
+        let read = |n: &str| std::fs::read_to_string(dir.path().join(n)).unwrap();
+        Stale {
+            clone,
+            old: read("old"),
+            tip: read("tip"),
+            dir,
         }
-        git(&other, &["add", "."]);
-        git(&other, &["commit", "-q", "-m", "first"]);
-        git(&other, &["push", "-q", "origin", "main"]);
-        git(
-            dir.path(),
-            &[
-                "clone",
-                "-q",
-                "-c",
-                "core.autocrlf=false",
-                origin.to_str().unwrap(),
-                clone.to_str().unwrap(),
-            ],
-        );
-        let old = git(&clone, &["rev-parse", "origin/main"]);
-        std::fs::write(other.join("moved-by-main.toml"), "m\n").unwrap();
-        git(&other, &["add", "."]);
-        git(&other, &["commit", "-q", "-m", "main moves on"]);
-        git(&other, &["push", "-q", "origin", "main"]);
-        let tip = git(&other, &["rev-parse", "HEAD"]);
-        // The clone gets the new commit by id only (as a trial's checkout does), so its origin/main and main stay at `old`.
-        git(&clone, &["fetch", "-q", "--no-tags", "origin", &format!("+{tip}:refs/heads/fresh")]);
-        git(&clone, &["checkout", "-q", "fresh"]);
-        std::fs::write(clone.join("topic.txt"), "t\n").unwrap();
-        git(&clone, &["add", "."]);
-        git(&clone, &["commit", "-q", "-m", "topic"]);
-        assert_eq!(
-            git(&clone, &["rev-parse", "origin/main"]),
-            old,
-            "the fixture's origin/main must be stale"
-        );
-        assert_eq!(git(&clone, &["rev-parse", "main"]), old, "the fixture's main must be stale");
-        Stale { dir, clone, old, tip }
     }
 }
 
@@ -256,5 +316,41 @@ mod tests {
         git(&s.clone, &["remote", "set-url", "origin", gone.to_str().unwrap()]);
         let why = resolve(&s.clone, "origin/main").unwrap_err();
         assert!(why.contains("cannot ask origin for main"), "{why}");
+    }
+
+    /// ER-14: a URL with a scheme or an scp-like address is a service; a path, a drive path and `file://` are on this machine.
+    #[test]
+    fn only_a_path_or_a_file_url_is_on_this_machine() {
+        for local in [
+            "/tmp/x/origin.git",
+            "file:///tmp/x",
+            "C:\\x\\origin.git",
+            "C:/x/origin.git",
+            "../origin.git",
+            "origin.git",
+        ] {
+            assert!(is_local_url(local), "{local}");
+        }
+        for service in [
+            "https://git.example.invalid/owner/repo.git",
+            "ssh://git@host/x.git",
+            "git@host:x/y.git",
+            "http://h/x",
+        ] {
+            assert!(!is_local_url(service), "{service}");
+        }
+    }
+
+    /// The guard (user decision, ER-14): a test that resolves a base against a remote that is not a local path fails at once, before
+    /// any network. This is the test that fails when any test under tools/paddock-dev resolves against a real service.
+    #[test]
+    #[should_panic(expected = "tests never reach a real service")]
+    fn a_test_that_resolves_against_a_service_fails_before_any_network() {
+        let s = stale();
+        git(
+            &s.clone,
+            &["remote", "set-url", "origin", "https://git.example.invalid/owner/repo.git"],
+        );
+        let _ = resolve(&s.clone, "origin/main");
     }
 }

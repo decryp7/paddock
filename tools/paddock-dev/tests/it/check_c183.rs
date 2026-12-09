@@ -3,7 +3,7 @@
 //! read, a tree with no register, the registry and CI wiring that make the check unskippable (ER-33), and this working tree. Rust only:
 //! there is no JavaScript twin.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{LIVE_STALL, repo_root, split_base_findings};
+use super::check::{LIVE_STALL, live_base, repo_root, split_base_findings};
 use paddock_dev::check::config::Config;
 use paddock_dev::check::finding::Severity;
 use paddock_dev::check::tree::Tree;
@@ -102,7 +102,11 @@ fn options(root: &Path) -> RunOptions {
 /// The register-line findings of `root` against `main`: `(file, line, message)`, without the check's own notes about the list.
 fn findings(root: &Path) -> Vec<(String, usize, String)> {
     let r = run_checks(&options(root), &registry()).unwrap();
-    assert!(r.findings.iter().all(|f| f.severity == Severity::Error || f.base.is_some()), "{:?}", r.findings);
+    assert!(
+        r.findings.iter().all(|f| f.severity == Severity::Error || f.base.is_some()),
+        "{:?}",
+        r.findings
+    );
     r.findings
         .iter()
         .filter(|f| f.file != SELF_FILE)
@@ -263,7 +267,11 @@ fn live_c183_the_real_tree_runs_and_blocks_nothing() {
         let root = root.clone();
         move |progress| {
             let tree = Tree::open(&root).with_progress(move || progress.tick());
-            run_checks_in(&tree, &options(&root), &registry()).unwrap()
+            let opts = RunOptions {
+                base_ref: Some(live_base(&root)),
+                ..options(&root)
+            };
+            run_checks_in(&tree, &opts, &registry()).unwrap()
         }
     });
     assert_eq!(r.errors(), 0, "blocking, no error: {:?}", r.findings);

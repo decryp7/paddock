@@ -113,7 +113,15 @@ fn the_allow_list_does_not_grow_against_the_merge_base() {
     let base_ref = std::env::var("PADDOCK_BASE_REF")
         .ok()
         .filter(|r| !r.is_empty())
-        .unwrap_or_else(|| "origin/main".into());
+        // No network (ER-14): a commit id from the clone's own refs, as every test over the live tree does.
+        .unwrap_or_else(|| {
+            paddock_dev::git::Git::new(&root)
+                .text(&["merge-base", "HEAD", "origin/main"])
+                .map(|t| t.trim().to_string())
+                .ok()
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "HEAD".into())
+        });
     let current: Vec<String> = entries(&std::fs::read_to_string(root.join(ALLOW)).unwrap()).into_iter().collect();
     let entries_of = |text: &str| Some(entries(text).into_iter().collect::<Vec<String>>());
     match growth(&root, &base_ref, ALLOW, &current, &entries_of, &|k: &String| k.clone(), None) {
