@@ -137,7 +137,9 @@ describe('pd-chart', () => {
     // One load for both weights: the chart waits for all of them.
     const loaded = new Promise<unknown[]>((r) => (release = () => r([])));
     const load = vi.fn(() => loaded);
-    Object.defineProperty(document, 'fonts', { value: { load }, configurable: true });
+    // The app bundles Inter (an @font-face it imports): a chart names only generic or bundled families (decision 345).
+    const forEach = (cb: (f: { family: string }) => void) => cb({ family: '"Inter"' });
+    Object.defineProperty(document, 'fonts', { value: { load, forEach }, configurable: true });
     // The theme's font token as the page would compute it (jsdom does not cascade custom properties).
     const style = vi.spyOn(window, 'getComputedStyle').mockImplementation(() => ({ getPropertyValue: (n: string) => (n === '--pd-font-sans' ? 'Inter, sans-serif' : '') }) as unknown as CSSStyleDeclaration);
     try {

@@ -264,6 +264,14 @@ describe('ChartTheme', () => {
     expect(chartTokensOf({}).text).toBe('');
     TestBed.resetTestingModule();
   });
+
+  it('keeps only the chart fonts the app bundles, up to the first generic family (decision 345)', () => {
+    const t = { 'font-sans': "Inter, 'Segoe UI', system-ui, sans-serif", 'font-mono': "'JetBrains Mono', Menlo, ui-monospace, monospace" };
+    // The "OS font" preference names fonts no build bundles: the chart draws in the generic family, the same on every machine.
+    expect([chartTokensOf(t).fontSans, chartTokensOf(t).fontMono]).toEqual(['system-ui', 'ui-monospace']);
+    const bundled = new Set(['inter', 'jetbrains mono']);
+    expect([chartTokensOf(t, bundled).fontSans, chartTokensOf(t, bundled).fontMono]).toEqual(['Inter, system-ui', "'JetBrains Mono', ui-monospace"]);
+  });
 });
 
 describe('ChartCard', () => {

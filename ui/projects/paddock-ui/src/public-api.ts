@@ -24,6 +24,8 @@ export {
 export { SuSegmentedControl, type SuSegment } from './lib/segmented-control';
 export { SuTrayPopover, type SuTrayMenuEntry, type SuTrayMenuItem, type SuTrayMenuSeparator, type SuTrayPlatform } from './lib/tray-popover';
 export {
+  bundledFontFamilies,
+  chartFontStack,
   parseCssColor,
   mixColors,
   readPaddockTokens,

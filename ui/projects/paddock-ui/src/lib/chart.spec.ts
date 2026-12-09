@@ -82,7 +82,7 @@ describe('readPaddockTokens', () => {
     expect(t.text).toBe('#111111');
     expect(t.palette).toHaveLength(8);
     expect(t.palette[2]).toBe('#00ff00');
-    expect(t.fontFamily).toBe('system-ui, sans-serif');
+    expect(t.fontFamily).toBe('system-ui');
   });
   it('defaults to dark and recognises light', () => {
     const el = document.createElement('div');
