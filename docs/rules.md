@@ -797,7 +797,7 @@ with Playwright's `toHaveScreenshot` at device pixel ratios 1 and 2, light and d
 charts shown are exactly the goldens kept for the view (a chart that stops rendering fails). They hold no machine values (ER-46): mock
 data, the pinned clock and zone, animation off, the pointer off the chart, and fonts that are the same on every machine of an OS (user
 decisions 326, 330 and 345): a chart draws only in CSS generic families (system-ui, monospace, ...) or in families with an `@font-face`
-its app imports (Debrief's `@fontsource` faces), up to the stack's first generic one, and waits for them through
+its app imports (Debrief's and Pitwall's `@fontsource` faces), up to the stack's first generic one, and waits for them through
 `chartFontReady`. A stack read from the theme goes through `chartFontStack` in @decryp7/paddock-ui, which keeps only those families;
 the font check of each chart view (`chart-fonts.ts` in @decryp7/paddock-e2e, user decision 350) reads what the browser drew, never
 option keys: `ctx.font` at every canvas `fillText` and `strokeText` and the computed font of every SVG text, against `document.fonts`,

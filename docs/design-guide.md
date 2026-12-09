@@ -325,9 +325,8 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
 - **Fonts** (user decisions 326 and 330, rule NEW-canvas-after-fonts): every chart canvas waits for the fonts it draws with through
   `chartFontReady` before its first draw; ECharts keeps the layout of its first measure. A chart draws only in a CSS generic family
   or one its app bundles, up to the stack's first generic family (user decision 345): Debrief's Inter, JetBrains Mono, Geist and IBM
-  Plex are `@fontsource` faces (OFL-1.1) the app imports, never fetched; a stack read from the theme
-  goes through `chartFontStack`, so Pitcrew's Segoe UI stack draws in system-ui, and Pitwall's charts use the system font (user
-  decision 353). The system UI font is the OS's, and that is why the
+  Plex and Pitwall's Inter (400 and 600) are `@fontsource` faces (OFL-1.1) the app imports, never fetched; a stack read from the theme
+  goes through `chartFontStack`, so Pitcrew's Segoe UI stack draws in system-ui. The system UI font is the OS's, and that is why the
   goldens keep one set per OS. The font check of every chart view (user decision 350) reads what the browser drew: `ctx.font` at each
   canvas text call and the font of each SVG text, against `document.fonts`, in every app's chart views, the flame graph included.
 - **How charts are checked** (user decision 318, rules NEW-check-tests-promises and NEW-pixel-promise-from-pixels), the common practice
