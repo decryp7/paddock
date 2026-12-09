@@ -175,18 +175,31 @@ fn a_real_red_names_the_job_and_its_first_error_and_costs_one_log() {
 /// error read was that script line. Only an annotation that starts a line, or a rustc `error[E....]` line, is an error of the job.
 #[test]
 fn a_script_line_that_mentions_an_error_annotation_is_not_the_first_error() {
+    let step = span("Run app-gates", "2026-12-06T12:00:00Z", "2026-12-06T12:00:03Z");
     let log = "Job: app\n\
                2026-12-06T12:00:00.0Z command -v rustup >/dev/null || { echo \"::error::rustup is not installed on this runner\"; exit 1; }\n\
                2026-12-06T12:00:01.0Z error[E0433]: failed to resolve: use of undeclared type `CacheReason`\n\
                2026-12-06T12:00:02.0Z ::error::failed (exit 101): cargo nextest run\n";
     assert_eq!(
-        first_error(Some(log), &["Run app-gates".to_string()]),
+        first_error(Some(log), Some(&step)),
         "error[E0433]: failed to resolve: use of undeclared type `CacheReason`"
     );
-    // An annotation that starts its line still counts, and a log with only the script line falls to the failed step.
-    assert_eq!(first_error(Some("::error::cannot find module\n"), &[]), "cannot find module");
-    let only_script = "x \"::error::rustup is not installed\"; exit 1; }\n";
-    assert!(first_error(Some(only_script), &["Install".to_string()]).contains("step \"Install\" failed"));
+    // An annotation that starts its line still counts, and a log with only the script line finds nothing (ER-33).
+    let own = "2026-12-06T12:00:01.0Z ::error::cannot find module\n";
+    assert_eq!(first_error(Some(own), Some(&step)), "cannot find module");
+    let only_script = "2026-12-06T12:00:01.0Z x \"::error::rustup is not installed\"; exit 1; }\n";
+    assert_eq!(
+        first_error(Some(only_script), Some(&step)),
+        "first error not found (step \"Run app-gates\")"
+    );
+}
+
+fn span(name: &str, from: &str, to: &str) -> crate::ci_runs::step_log::StepSpan {
+    crate::ci_runs::step_log::StepSpan {
+        name: name.to_string(),
+        started: Some(from.to_string()),
+        completed: Some(to.to_string()),
+    }
 }
 
 /// Run 9846 (recorded): a Windows compile error. Its first error is the compiler's, not a script line.

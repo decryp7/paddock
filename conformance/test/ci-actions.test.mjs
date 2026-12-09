@@ -1213,7 +1213,10 @@ test('a kit app lists the OS legs its old workflow had, keeps its build folder o
     const wf = read(join(WORKFLOWS, `${app}-release.yml`));
     // A release never publishes past red or skipped gates on a tag; the installers of a push or a dispatch wait on nothing that can be skipped
     // (Gitea 28.2 skips a job whose need was skipped, whatever its `if`).
-    assert.match(wf, new RegExp(`\\n  release:\\n(?:.*\\n)*?    needs: \\[plan, gates\\]\\n    if: \\$\\{\\{ needs\\.plan\\.outputs\\.run == 'true' && startsWith\\(github\\.ref, 'refs/tags/${app}-v'\\) && needs\\.gates\\.result == 'success' \\}\\}`), `${app}: the release job needs green gates on a tag`);
+    // A per-machine app (its installer embeds paddock-setup.exe) also waits for paddock-setup's Windows tests (user decision 301): the only tests of the
+    // elevated updater's refusals, run by setup-windows-tests.yml; a tag is not released past them, and a runner that cannot run them stops it (ER-33).
+    const perMachine = wf.includes('stage-paddock-setup.mjs');
+    assert.match(wf, new RegExp(`\\n  release:\\n(?:.*\\n)*?    needs: \\[plan, gates${perMachine ? ', setup-windows-tests' : ''}\\]\\n    if: \\$\\{\\{ needs\\.plan\\.outputs\\.run == 'true' && startsWith\\(github\\.ref, 'refs/tags/${app}-v'\\) && needs\\.gates\\.result == 'success'${perMachine ? " && needs\\.setup-windows-tests\\.result == 'success'" : ''} \\}\\}`), `${app}: the release job needs green gates on a tag`);
     assert.match(wf, /\n  installers:\n(?:.*\n)*?    needs: \[plan\]\n    if: \$\{\{ needs\.plan\.outputs\.run == 'true' && !startsWith\(github\.ref, 'refs\/tags\/'\) \}\}/, `${app}: the installers wait only on the plan`);
     assert.match(wf, new RegExp(`gates:\\n(?:.*\\n)*?\\s+if: .*startsWith\\(github\\.ref, 'refs/tags/${app}-v'\\)`), `${app}: a tag always runs the gates`);
     assert.match(wf, /cancel-in-progress: true/, `${app}: a newer push supersedes (a tag has its own ref)`);
