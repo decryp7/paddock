@@ -1,5 +1,6 @@
 'use strict';
-// `paddock/canvas-after-fonts` (user decision 326; ER-21, second instance of canvas text measured before its font). Report-only (ER-41).
+// `paddock/canvas-after-fonts` (user decision 326; ER-21, second instance of canvas text measured before its font). Blocking since its
+// first green run (ER-41). HAND_MUTANTS are the round-11 review's seven unreported shapes (P2-4, user decision 350): each must be red.
 const assert = require('node:assert/strict');
 const { mkdtempSync, rmSync, writeFileSync, mkdirSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -10,6 +11,20 @@ const { defineConfig } = require('eslint/config');
 const { ts } = require('./helpers.cjs');
 const rules = require('../src/rules/index.cjs');
 const { preset } = require('../src/index.cjs');
+
+/** The round-11 review's probes (P2-4): seven draws the rule did not report. Every one must be red (user decision 350). */
+const HAND_MUTANTS = [
+  "import * as e from 'echarts/core';\nconst chart = e.init(el);",
+  "import E from 'echarts';\nconst chart = E.init(el);",
+  'async function draw(el) { const charts = await loadEcharts(); charts.init(el); }',
+  "const ec2 = require('echarts');\nconst chart = ec2.init(el);",
+  // The wait is skipped when `c` is false.
+  'async function draw(el, c) { if (c) await chartFontReady(el); echarts.init(el); }',
+  // The wait is for another element.
+  'async function draw(a, b) { await chartFontReady(a); echarts.init(b); }',
+  // A context kind not written as a literal may be '2d'.
+  "function draw(c) { const k = '2d'; return c.getContext(k); }",
+];
 
 ts().run('canvas-after-fonts', rules['canvas-after-fonts'], {
   valid: [
@@ -29,6 +44,13 @@ ts().run('canvas-after-fonts', rules['canvas-after-fonts'], {
     "async function draw(el) { await chartFontReady(el); requestAnimationFrame(() => el.getContext('2d')); }",
     // An `init` that is not ECharts'.
     "import { init } from './store';\ninit(state);",
+    // The waited element and the drawn one share their root (pd-chart waits on its host and draws in its surface), or the wait is for
+    // the whole document (Debrief's export).
+    'async function start() { const [lib] = await Promise.all([this.loader(), chartFontReady(this.host, o)]); lib.init(this.surface().nativeElement, theme); }',
+    'async function png(el) { const [init] = await Promise.all([this.loadECharts(), chartFontReady(document.documentElement, option)]); init(el, undefined, {}); }',
+    // A wait in a block that holds the draw, behind an `if` that returns: the draw is not reached without it.
+    'async function draw(el) { if (!el) return; await chartFontReady(el); echarts.init(el); }',
+    "import * as e from 'echarts/core';\nasync function draw(el) { await chartFontReady(el); e.init(el); }",
   ],
   invalid: [
     { code: "const ctx = canvas.getContext('2d');", errors: [{ messageId: 'draw' }] },
@@ -45,6 +67,7 @@ ts().run('canvas-after-fonts', rules['canvas-after-fonts'], {
     { code: 'async function draw(el) { const c = echarts.init(el); await chartFontReady(el); }', errors: [{ messageId: 'draw' }] },
     { code: "function draw(el) { chartFontReady(el); return el.getContext('2d'); }", errors: [{ messageId: 'draw' }] },
     { code: 'async function png(el) { const [init] = await this.loadECharts(); init(el, undefined, {}); }', errors: [{ messageId: 'draw' }] },
+    ...HAND_MUTANTS.map((code) => ({ code, errors: [{ messageId: 'draw' }] })),
   ],
 });
 
