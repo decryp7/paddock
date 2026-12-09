@@ -5,7 +5,6 @@ import { seriesColor, type ThemeTokens } from '../theme-tokens';
 
 /** Room for the row labels (model · build) left of the first plot. */
 const LABEL_W = 200;
-const FONT = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif";
 
 export interface BenchRow {
   label: string;
@@ -66,14 +65,14 @@ export function benchmarkChart(rows: BenchRow[], t: ThemeTokens): EChartsCoreOpt
   });
   return {
     animationDuration: 300,
-    textStyle: { fontFamily: FONT, color: t.text2 },
+    textStyle: { color: t.text2 },
     tooltip: {
       trigger: 'axis',
       confine: true,
       axisPointer: { type: 'shadow', shadowStyle: { color: `${t.text3}14` } },
       backgroundColor: t.tooltipBg,
       borderWidth: 0,
-      textStyle: { color: t.tooltipText, fontSize: 12, fontFamily: FONT },
+      textStyle: { color: t.tooltipText, fontSize: 12 },
       extraCssText: 'border-radius:8px;',
       formatter: (params: unknown) => {
         const list = (Array.isArray(params) ? params : [params]) as { name: string; marker: string; seriesName: string; value: number }[];

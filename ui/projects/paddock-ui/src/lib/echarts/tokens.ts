@@ -1,7 +1,10 @@
 /** The resolved token values the chart theme is built from (plain colour strings ECharts can parse). */
 export interface PaddockChartTokens {
   scheme: 'dark' | 'light';
+  /** The family's bundled sans (`--pd-font-sans`, user decision 354) as a chart font stack ({@link chartFontStack}). */
   fontFamily: string;
+  /** The family's bundled mono (`--pd-font-mono`): code, ids and tabular numbers. */
+  fontMono: string;
   text: string;
   textMuted: string;
   textSubtle: string;
@@ -78,6 +81,7 @@ export function readPaddockTokens(el: Element = document.documentElement): Paddo
   return {
     scheme,
     fontFamily: chartFontStack(read(style, '--pd-font-sans', 'system-ui, sans-serif'), bundledFontFamilies(el.ownerDocument)),
+    fontMono: chartFontStack(read(style, '--pd-font-mono', 'monospace'), bundledFontFamilies(el.ownerDocument)),
     text: read(style, '--pd-text'),
     textMuted: read(style, '--pd-text-muted'),
     textSubtle: read(style, '--pd-text-subtle'),

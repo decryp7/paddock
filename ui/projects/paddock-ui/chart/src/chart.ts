@@ -171,6 +171,12 @@ let nextId = 0;
  * <pd-chart label="Requests per hour" [spec]="requests()" [height]="220" (chartClick)="open($event)" />
  * ```
  */
+/** Frames a chart waits for its host's styles after reading none (about two seconds at 60 Hz); see `PdChart.untilStyled`. */
+const STYLE_WAIT_FRAMES = 120;
+
+/** Tokens read from a host whose styles did not apply: no text colour at all. */
+const unstyled = (t: PaddockChartTokens): boolean => !t.text && !t.textMuted;
+
 @Component({
   selector: 'pd-chart',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -450,6 +456,7 @@ export class PdChart {
     // the bars' layout through it (`.pd-surface`'s `pdEcharts`).
     Object.defineProperty(this.surface().nativeElement, 'pdEcharts', { value: instance, configurable: true });
     this.themed = tokens;
+    if (unstyled(tokens)) this.untilStyled(0);
     const width = Math.round(this.host.getBoundingClientRect().width);
     if (width > 0) this.measured(width);
     this.tokens.set(tokens);
@@ -497,6 +504,24 @@ export class PdChart {
   private measured(width: number): void {
     this.boxWidth.set(width);
     this.narrow.set(width < 400);
+  }
+
+  /**
+   * A host whose styles were not applied yet when the chart was created read empty tokens (no colours, the font fallen back to the
+   * generic family): read them again on each frame until they are there, then re-theme once. Bounded: a host that is never styled
+   * (a test page) stops after {@link STYLE_WAIT_FRAMES} frames.
+   */
+  private untilStyled(frame: number): void {
+    if (frame >= STYLE_WAIT_FRAMES || typeof requestAnimationFrame !== 'function') return;
+    requestAnimationFrame(() => {
+      if (this.destroyed || !this.instance) return;
+      const now = readPaddockTokens(this.host);
+      if (unstyled(now)) this.untilStyled(frame + 1);
+      else {
+        this.appearance.update((n) => n + 1);
+        this.tokens.set(now);
+      }
+    });
   }
 
   /** Follows the box (resize) and the appearance (colours). */

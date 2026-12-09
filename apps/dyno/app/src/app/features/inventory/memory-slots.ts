@@ -154,7 +154,7 @@ interface RowArt {
 
     .group { position: relative; display: grid; gap: 2px; }
     .group + .group { margin-top: 8px; }
-    .channel { margin: 0 0 2px; display: flex; align-items: center; gap: 8px; font: 500 11px / 16px var(--hw-font, system-ui, sans-serif); color: var(--hw-text-subtle); }
+    .channel { margin: 0 0 2px; display: flex; align-items: center; gap: 8px; font: 500 11px / 16px var(--hw-font, var(--pd-font-sans)); color: var(--hw-text-subtle); }
     .channel::after { content: ''; flex: 1; height: 1px; background: var(--hw-board-edge); }
 
     .slot { position: relative; display: grid; grid-template-columns: minmax(0, var(--art-w)) minmax(0, 1fr); gap: 16px; align-items: center; padding: 6px 8px 6px 0; border-radius: 7px; outline: none; }
@@ -186,16 +186,16 @@ interface RowArt {
     }
 
     .info { display: grid; gap: 2px; justify-items: start; min-width: 0; }
-    .slotname { font: 500 11px / 16px var(--hw-font-mono, ui-monospace, monospace); color: var(--hw-text-subtle); letter-spacing: 0.02em; }
+    .slotname { font: 500 11px / 16px var(--hw-font-mono, var(--pd-font-mono)); color: var(--hw-text-subtle); letter-spacing: 0.02em; }
     .cap { display: flex; align-items: baseline; gap: 8px; }
-    .size { font: 600 20px / 26px var(--hw-font, system-ui, sans-serif); font-variant-numeric: tabular-nums; color: var(--hw-text); }
+    .size { font: 600 20px / 26px var(--hw-font, var(--pd-font-sans)); font-variant-numeric: tabular-nums; color: var(--hw-text); }
     .size.free { font-size: 14px; font-weight: 500; color: var(--hw-text-muted); line-height: 22px; }
-    .type { font: 600 12px / 16px var(--hw-font, system-ui, sans-serif); color: var(--hw-text-muted); }
-    .speed { font: 400 13px / 20px var(--hw-font, system-ui, sans-serif); font-variant-numeric: tabular-nums; color: var(--hw-text); }
+    .type { font: 600 12px / 16px var(--hw-font, var(--pd-font-sans)); color: var(--hw-text-muted); }
+    .speed { font: 400 13px / 20px var(--hw-font, var(--pd-font-sans)); font-variant-numeric: tabular-nums; color: var(--hw-text); }
     .maker { font-size: 12px; line-height: 16px; color: var(--hw-text-subtle); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
     .tags:empty { display: none; }
-    .tag { font: 500 11px / 16px var(--hw-font, system-ui, sans-serif); padding: 0 8px; border-radius: 999px; background: var(--hw-tag-bg); color: var(--hw-text-muted); }
+    .tag { font: 500 11px / 16px var(--hw-font, var(--pd-font-sans)); padding: 0 8px; border-radius: 999px; background: var(--hw-tag-bg); color: var(--hw-text-muted); }
     .tag[data-tone='warn'] { background: var(--hw-tone-warn-bg); color: var(--hw-tone-warn); }
     .tag[data-tone='ok'] { background: var(--hw-tone-ok-bg); color: var(--hw-tone-ok); }
     .tag[data-tone='info'] { background: var(--hw-tone-info-bg); color: var(--hw-tone-info); }

@@ -72,7 +72,7 @@ function base(t: ChartTokens): EChartsCoreOption {
   return {
     animationDuration: 300,
     animationDurationUpdate: 200,
-    textStyle: { fontFamily: t.font, color: t.text2, fontSize: 11 },
+    textStyle: { color: t.text2, fontSize: 11 },
     grid: { left: 8, right: 12, top: 36, bottom: 8, containLabel: true },
     tooltip: {
       trigger: 'axis',
@@ -81,7 +81,7 @@ function base(t: ChartTokens): EChartsCoreOption {
       borderColor: t.axis,
       borderWidth: 1,
       padding: [8, 10],
-      textStyle: { color: t.text, fontFamily: t.font, fontSize: 12 },
+      textStyle: { color: t.text, fontSize: 12 },
       extraCssText: 'border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.18);',
       axisPointer: { type: 'line', lineStyle: { color: t.axis, width: 1 } },
     },
@@ -96,7 +96,7 @@ function base(t: ChartTokens): EChartsCoreOption {
       itemWidth: 10,
       itemHeight: 10,
       itemGap: 14,
-      textStyle: { color: t.text2, fontSize: 12, fontFamily: t.font },
+      textStyle: { color: t.text2, fontSize: 12 },
       inactiveColor: t.faint,
     },
   };
@@ -129,10 +129,17 @@ function valueAxis(t: ChartTokens, format: (v: number) => string, interval?: num
   };
 }
 
+/**
+ * The least gap in px between two time labels. Inter's digits are proportional, so labels a day apart differ by a pixel or two; with no gap
+ * the overlap pass hid one label where two just touched (Oct 16, 17, 18, 19, 21). With a gap the near-ties are clear overlaps and whole
+ * steps drop evenly. ECharts 6 `axisLabel.minMargin`.
+ */
+export const TIME_LABEL_GAP = 8;
+
 function timeAxis(t: ChartTokens, hours: number): EChartsCoreOption {
   return {
     type: 'time',
-    axisLabel: { color: t.text3, hideOverlap: true, formatter: (v: number) => (hours <= 24 ? formatTime(v) : formatShortDate(v)) },
+    axisLabel: { color: t.text3, hideOverlap: true, minMargin: TIME_LABEL_GAP, formatter: (v: number) => (hours <= 24 ? formatTime(v) : formatShortDate(v)) },
     axisLine: { lineStyle: { color: t.axis } },
     axisTick: { show: false },
     splitLine: { show: false },

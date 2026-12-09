@@ -141,16 +141,27 @@ export interface EchartsRegistry {
   registerTheme(name: string, theme: object): void;
 }
 
-/** Theme names registered by {@link registerPaddockTheme}. */
+/** The prefixes of the theme names registered by {@link registerPaddockTheme}, one per scheme. */
 export const PADDOCK_THEME_LIGHT = 'paddock-light';
 export const PADDOCK_THEME_DARK = 'paddock-dark';
 
 /**
- * Registers the paddock theme for the tokens' scheme and returns the name to pass to `echarts.init(el, name)`.
- * Call again on a scheme or accent change (tokens re-read) and `setTheme`/re-init the chart; data need not reload.
+ * Registers the paddock theme for the tokens and returns the name to pass to `echarts.init(el, name)`: the scheme's prefix and a hash
+ * of the theme. ECharts' registry is global, so one fixed name per scheme let a chart that read other tokens (a host not laid out yet:
+ * no colours, the font fallen back to system-ui) replace the theme a chart created after it drew with; the same tokens give the same
+ * name. Call again on a scheme or accent change (tokens re-read) and `setTheme`/re-init the chart; data need not reload.
  */
 export function registerPaddockTheme(echarts: EchartsRegistry, tokens: PaddockChartTokens): string {
-  const name = tokens.scheme === 'light' ? PADDOCK_THEME_LIGHT : PADDOCK_THEME_DARK;
-  echarts.registerTheme(name, createEchartsTheme(tokens));
+  const theme = createEchartsTheme(tokens);
+  const name = `${tokens.scheme === 'light' ? PADDOCK_THEME_LIGHT : PADDOCK_THEME_DARK}-${contentHash(JSON.stringify(theme))}`;
+  echarts.registerTheme(name, theme);
   return name;
+}
+
+/** FNV-1a, 32 bits, as 8 hex digits: a short, stable name for a theme's content. Pure. */
+function contentHash(text: string): string {
+  let h = 0x811c9dc5;
+  // per-item: one multiply per character of one theme's JSON (a few kilobytes), no I/O.
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(16).padStart(8, '0');
 }

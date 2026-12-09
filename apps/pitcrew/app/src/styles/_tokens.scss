@@ -9,10 +9,11 @@
 
 :root {
 
-  /* Type */
-  --font-sans: 'Segoe UI Variable Text', 'Segoe UI Variable', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-display: 'Segoe UI Variable Display', 'Segoe UI Variable', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-mono: 'Cascadia Mono', 'Cascadia Code', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+  /* Type: the family's one bundled sans and mono (Inter, JetBrains Mono; user decision 354), from @decryp7/paddock-ui's fonts.css and
+     tokens.css (angular.json). Pitcrew's names alias them. */
+  --font-sans: var(--pd-font-sans);
+  --font-display: var(--pd-font-sans);
+  --font-mono: var(--pd-font-mono);
   --text-xs: 11px;
   --text-sm: 12px;
   --text-md: 13px;
@@ -197,7 +198,6 @@
    shared file sets the same names on :root[data-theme] and :root:not([data-theme=dark]) (more specific than a plain :root), so
    the aliases use :root:root:root to win over it for everything Pitcrew keeps its own. */
 :root:root:root {
-  --pd-font-sans: var(--font-sans);
   --pd-text: var(--text);
   --pd-text-muted: var(--text-2);
   --pd-text-subtle: var(--text-3);

@@ -1,5 +1,6 @@
 @use 'sass:list';
 @use 'sass:map';
+@use 'font-tokens';
 // paddock-ui design tokens. The only place that names a raw colour, size or duration.
 // Guide: the Paddock design guide (sections 2-9). Every text/background pair and the chart palette are measured by
 // test/tokens (WCAG contrast, colour-vision-deficiency separation); change a value here, run `npm run test:tokens`.
@@ -13,9 +14,8 @@
 
 // ---------- Scheme-independent ----------
 :root {
-  --pd-font-sans: -apple-system, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', 'Cantarell', 'Noto Sans', system-ui,
-    sans-serif;
-  --pd-font-mono: ui-monospace, 'SF Mono', Menlo, 'Cascadia Mono', Consolas, 'JetBrains Mono', 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+  // One bundled family on every OS (user decision 354): --pd-font-sans and --pd-font-mono, defined in _font-tokens.scss.
+  @include font-tokens.declarations;
 
   // Type scale: size / line-height. Weights used: 400, 500, 600.
   --pd-text-caption: 11px;

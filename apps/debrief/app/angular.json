@@ -54,6 +54,7 @@
               }
             ],
             "styles": [
+              "../../../ui/dist/paddock-ui/css/fonts.css",
               "dockview/dist/styles/dockview.css",
               "src/styles.scss"
             ],

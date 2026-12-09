@@ -11,8 +11,6 @@ export const CONSOLE: ThemeDef = {
   id: 'console',
   name: 'Console',
   common: {
-    'font-sans': "'Geist Sans', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif",
-    'font-mono': "'Geist Mono', 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace",
     'fs-2xs': '10px',
     'fs-xs': '11px',
     'fs-sm': '12px',

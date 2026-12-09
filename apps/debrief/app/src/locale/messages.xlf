@@ -23881,7 +23881,7 @@
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">293</context>
+          <context context-type="linenumber">312</context>
         </context-group>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-model.ts</context>
@@ -24778,224 +24778,224 @@
         <source>Colour legend</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">29</context>
+          <context context-type="linenumber">33</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.legend.less" datatype="html">
         <source><x id="START_TAG_SPAN" ctype="x-span" equiv-text="&lt;span class=&quot;sw&quot; [style.background]=&quot;palette().less&quot;&gt;"/><x id="CLOSE_TAG_SPAN" ctype="x-span" equiv-text="&lt;/span&gt;"/>− less than the baseline (<x id="INTERPOLATION" equiv-text="{{ pp(-scale()) // i18n(ph: &quot;delta&quot;) }}"/>)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">31,32</context>
+          <context context-type="linenumber">35,36</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.legend.more" datatype="html">
         <source><x id="START_TAG_SPAN" ctype="x-span" equiv-text="&lt;span class=&quot;sw&quot; [style.background]=&quot;palette().more&quot;&gt;"/><x id="CLOSE_TAG_SPAN" ctype="x-span" equiv-text="&lt;/span&gt;"/>+ more than the baseline (<x id="INTERPOLATION" equiv-text="{{ pp(scale()) // i18n(ph: &quot;delta&quot;) }}"/>)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">33,34</context>
+          <context context-type="linenumber">37,38</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.legend.same" datatype="html">
         <source><x id="START_TAG_SPAN" ctype="x-span" equiv-text="&lt;span class=&quot;sw&quot; [style.background]=&quot;palette().neutral&quot;&gt;"/><x id="CLOSE_TAG_SPAN" ctype="x-span" equiv-text="&lt;/span&gt;"/>no change</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">34,35</context>
+          <context context-type="linenumber">38,39</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.roleDescription" datatype="html">
         <source>flame graph</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">51,52</context>
+          <context context-type="linenumber">55,56</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.tip.self" datatype="html">
         <source>Self <x id="INTERPOLATION" equiv-text="{{ value(t.rect.selfValue) // i18n(ph: &quot;value&quot;) }}"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">71,72</context>
+          <context context-type="linenumber">75,76</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.tip.baseline" datatype="html">
         <source>Baseline <x id="INTERPOLATION" equiv-text="{{ value(t.rect.baselineValue ?? 0) // i18n(ph: &quot;baseline&quot;) }}"/> · change <x id="INTERPOLATION_1" equiv-text="{{ pp(t.rect.delta * 100) // i18n(ph: &quot;delta&quot;) }}"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">73,75</context>
+          <context context-type="linenumber">77,79</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.tip.hint" datatype="html">
         <source><x id="INTERPOLATION" equiv-text="{{ measurement() // i18n(ph: &quot;measurement&quot;) }}"/> · click to zoom</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">75,76</context>
+          <context context-type="linenumber">79,80</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.col.frame" datatype="html">
         <source>Frame</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">81</context>
+          <context context-type="linenumber">85</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.col.depth" datatype="html">
         <source>Depth</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">81</context>
+          <context context-type="linenumber">85</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.col.total" datatype="html">
         <source>Total</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">81</context>
+          <context context-type="linenumber">85</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.col.share" datatype="html">
         <source>Share</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">81</context>
+          <context context-type="linenumber">85</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.col.change" datatype="html">
         <source>Change</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">81,83</context>
+          <context context-type="linenumber">85,87</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.match" datatype="html">
         <source>match</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">86,87</context>
+          <context context-type="linenumber">90,91</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.defaultLabel" datatype="html">
         <source>Flame graph</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">131</context>
+          <context context-type="linenumber">135</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.noModule" datatype="html">
         <source>no module</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">151</context>
+          <context context-type="linenumber">157</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.otherModules" datatype="html">
         <source>Other modules</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">169</context>
+          <context context-type="linenumber">175</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.noData" datatype="html">
         <source>No data.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">173</context>
+          <context context-type="linenumber">179</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.summary" datatype="html">
         <source><x id="frames" equiv-text="frames"/> frames, <x id="levels" equiv-text="levels"/> levels</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">176</context>
+          <context context-type="linenumber">182</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.truncated" datatype="html">
         <source>truncated: more frames than the limit, zoom in for detail</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">177</context>
+          <context context-type="linenumber">183</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.ariaLabel" datatype="html">
         <source><x id="label" equiv-text="label"/>. <x id="summary" equiv-text="summary"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">183</context>
+          <context context-type="linenumber">189</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.help.flame" datatype="html">
         <source>Arrow keys move between frames (Up to a callee, Down to the caller, Left and Right to neighbours); Enter zooms in, Escape zooms out, Home goes to the top frame.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">187</context>
+          <context context-type="linenumber">193</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.help.icicle" datatype="html">
         <source>Arrow keys move between frames (Down to a callee, Up to the caller, Left and Right to neighbours); Enter zooms in, Escape zooms out, Home goes to the top frame.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">188</context>
+          <context context-type="linenumber">194</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.framesLimited" datatype="html">
         <source>Frames in view (<x id="count" equiv-text="count"/>, largest <x id="limit" equiv-text="limit"/> listed)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">194</context>
+          <context context-type="linenumber">200</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.frames" datatype="html">
         <source>Frames in view (<x id="count" equiv-text="count"/>)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">195</context>
+          <context context-type="linenumber">201</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.announce.change" datatype="html">
         <source>, change <x id="change" equiv-text="change"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">202</context>
+          <context context-type="linenumber">208</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.announce.matched" datatype="html">
         <source>, matches the search</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">203</context>
+          <context context-type="linenumber">209</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.announce" datatype="html">
         <source><x id="name" equiv-text="name"/>, depth <x id="depth" equiv-text="depth"/>, total <x id="total" equiv-text="total"/>, <x id="share" equiv-text="share"/>, self <x id="self" equiv-text="self"/><x id="delta" equiv-text="delta"/><x id="matched" equiv-text="matched"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">209</context>
+          <context context-type="linenumber">215</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.zoomTo" datatype="html">
         <source>Zoom to <x id="name" equiv-text="name"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">298</context>
+          <context context-type="linenumber">317</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.tip.totalAll" datatype="html">
         <source>Total <x id="value" equiv-text="value"/> (<x id="share" equiv-text="share"/> of all)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">305</context>
+          <context context-type="linenumber">324</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.tip.totalZoomed" datatype="html">
         <source>Total <x id="value" equiv-text="value"/> (<x id="share" equiv-text="share"/> of the zoomed frame)</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">306</context>
+          <context context-type="linenumber">325</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.measurementValues" datatype="html">
         <source><x id="kind" equiv-text="kind"/> values</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/profiling/flame/flame-chart.ts</context>
-          <context context-type="linenumber">331</context>
+          <context context-type="linenumber">350</context>
         </context-group>
       </trans-unit>
       <trans-unit id="profiling.flame.kind.managed" datatype="html">
@@ -29079,74 +29079,53 @@
           <context context-type="linenumber">61,62</context>
         </context-group>
       </trans-unit>
-      <trans-unit id="settings.appearance.uiFont" datatype="html">
-        <source>Interface font <x id="START_TAG_DEBRIEF_HELP" ctype="x-debrief_help" equiv-text="&lt;debrief-help label=&quot;Interface font&quot; text=&quot;The font of menus, panels and dialogs. System uses your operating system&apos;s font, like other desktop apps; theme uses the theme&apos;s own. Log text is always monospaced.&quot; i18n-label=&quot;@@settings.appearance.uiFont.helpLabel&quot; i18n-text=&quot;@@settings.appearance.uiFont.help&quot; /&gt;"/><x id="CLOSE_TAG_DEBRIEF_HELP" ctype="x-debrief_help" equiv-text="&lt;debrief-help label=&quot;Interface font&quot; text=&quot;The font of menus, panels and dialogs. System uses your operating system&apos;s font, like other desktop apps; theme uses the theme&apos;s own. Log text is always monospaced.&quot; i18n-label=&quot;@@settings.appearance.uiFont.helpLabel&quot; i18n-text=&quot;@@settings.appearance.uiFont.help&quot; /&gt;"/></source>
-        <context-group purpose="location">
-          <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">69,70</context>
-        </context-group>
-      </trans-unit>
-      <trans-unit id="settings.appearance.uiFont.helpLabel" datatype="html">
-        <source>Interface font</source>
-        <context-group purpose="location">
-          <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">69</context>
-        </context-group>
-      </trans-unit>
-      <trans-unit id="settings.appearance.uiFont.help" datatype="html">
-        <source>The font of menus, panels and dialogs. System uses your operating system&apos;s font, like other desktop apps; theme uses the theme&apos;s own. Log text is always monospaced.</source>
-        <context-group purpose="location">
-          <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">69</context>
-        </context-group>
-      </trans-unit>
       <trans-unit id="settings.appearance.density" datatype="html">
         <source>Density <x id="START_TAG_DEBRIEF_HELP" ctype="x-debrief_help" equiv-text="&lt;debrief-help label=&quot;Density&quot; text=&quot;Row and lane heights. Compact fits more events and lanes on the screen; comfortable is easier to read and to click.&quot; i18n-label=&quot;@@settings.appearance.density.helpLabel&quot; i18n-text=&quot;@@settings.appearance.density.help&quot; /&gt;"/><x id="CLOSE_TAG_DEBRIEF_HELP" ctype="x-debrief_help" equiv-text="&lt;debrief-help label=&quot;Density&quot; text=&quot;Row and lane heights. Compact fits more events and lanes on the screen; comfortable is easier to read and to click.&quot; i18n-label=&quot;@@settings.appearance.density.helpLabel&quot; i18n-text=&quot;@@settings.appearance.density.help&quot; /&gt;"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">77,78</context>
+          <context context-type="linenumber">69,70</context>
         </context-group>
       </trans-unit>
       <trans-unit id="settings.appearance.density.helpLabel" datatype="html">
         <source>Density</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">77</context>
+          <context context-type="linenumber">69</context>
         </context-group>
       </trans-unit>
       <trans-unit id="settings.appearance.density.help" datatype="html">
         <source>Row and lane heights. Compact fits more events and lanes on the screen; comfortable is easier to read and to click.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">77</context>
+          <context context-type="linenumber">69</context>
         </context-group>
       </trans-unit>
       <trans-unit id="settings.general.sourceColors" datatype="html">
         <source>Source colours <x id="START_TAG_DEBRIEF_HELP" ctype="x-debrief_help" equiv-text="&lt;debrief-help label=&quot;Source colours&quot; text=&quot;A coloured stripe at the start of each log line, with matching dots in the Explorer, the inspector and the timeline lanes, tells which file or instance the line came from. Off also draws the timeline lanes in neutral grey. Hover a stripe or dot for its name.&quot; i18n-label=&quot;@@settings.general.sourceColors.helpLabel&quot; i18n-text=&quot;@@settings.general.sourceColors.help&quot; /&gt;"/><x id="CLOSE_TAG_DEBRIEF_HELP" ctype="x-debrief_help" equiv-text="&lt;debrief-help label=&quot;Source colours&quot; text=&quot;A coloured stripe at the start of each log line, with matching dots in the Explorer, the inspector and the timeline lanes, tells which file or instance the line came from. Off also draws the timeline lanes in neutral grey. Hover a stripe or dot for its name.&quot; i18n-label=&quot;@@settings.general.sourceColors.helpLabel&quot; i18n-text=&quot;@@settings.general.sourceColors.help&quot; /&gt;"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">85,86</context>
+          <context context-type="linenumber">77,78</context>
         </context-group>
       </trans-unit>
       <trans-unit id="settings.general.sourceColors.helpLabel" datatype="html">
         <source>Source colours</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">85</context>
+          <context context-type="linenumber">77</context>
         </context-group>
       </trans-unit>
       <trans-unit id="settings.general.sourceColors.help" datatype="html">
         <source>A coloured stripe at the start of each log line, with matching dots in the Explorer, the inspector and the timeline lanes, tells which file or instance the line came from. Off also draws the timeline lanes in neutral grey. Hover a stripe or dot for its name.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">85</context>
+          <context context-type="linenumber">77</context>
         </context-group>
       </trans-unit>
       <trans-unit id="settings.appearance.scheme.system" datatype="html">
         <source>system</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">137</context>
+          <context context-type="linenumber">129</context>
         </context-group>
         <note priority="1" from="description">Colour scheme option (capitalised by CSS)</note>
       </trans-unit>
@@ -29154,7 +29133,7 @@
         <source>light</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">138</context>
+          <context context-type="linenumber">130</context>
         </context-group>
         <note priority="1" from="description">Colour scheme option (capitalised by CSS)</note>
       </trans-unit>
@@ -29162,31 +29141,15 @@
         <source>dark</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">139</context>
+          <context context-type="linenumber">131</context>
         </context-group>
         <note priority="1" from="description">Colour scheme option (capitalised by CSS)</note>
-      </trans-unit>
-      <trans-unit id="settings.appearance.uiFont.system" datatype="html">
-        <source>system</source>
-        <context-group purpose="location">
-          <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">143</context>
-        </context-group>
-        <note priority="1" from="description">Interface font option (capitalised by CSS)</note>
-      </trans-unit>
-      <trans-unit id="settings.appearance.uiFont.theme" datatype="html">
-        <source>theme</source>
-        <context-group purpose="location">
-          <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">144</context>
-        </context-group>
-        <note priority="1" from="description">Interface font option (capitalised by CSS)</note>
       </trans-unit>
       <trans-unit id="settings.general.density.comfortable" datatype="html">
         <source>comfortable</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">148</context>
+          <context context-type="linenumber">135</context>
         </context-group>
         <note priority="1" from="description">Density option (capitalised by CSS)</note>
       </trans-unit>
@@ -29194,7 +29157,7 @@
         <source>compact</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">149</context>
+          <context context-type="linenumber">136</context>
         </context-group>
         <note priority="1" from="description">Density option (capitalised by CSS)</note>
       </trans-unit>
@@ -29202,7 +29165,7 @@
         <source>Calm</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">157</context>
+          <context context-type="linenumber">144</context>
         </context-group>
         <note priority="1" from="description">Theme name</note>
       </trans-unit>
@@ -29210,7 +29173,7 @@
         <source>Console</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">158</context>
+          <context context-type="linenumber">145</context>
         </context-group>
         <note priority="1" from="description">Theme name</note>
       </trans-unit>
@@ -29218,7 +29181,7 @@
         <source>Precision</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">159</context>
+          <context context-type="linenumber">146</context>
         </context-group>
         <note priority="1" from="description">Theme name</note>
       </trans-unit>
@@ -29226,7 +29189,7 @@
         <source>High contrast</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">160</context>
+          <context context-type="linenumber">147</context>
         </context-group>
         <note priority="1" from="description">Theme name</note>
       </trans-unit>
@@ -29234,7 +29197,7 @@
         <source>Quiet and neutral; only the data has colour.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">164</context>
+          <context context-type="linenumber">151</context>
         </context-group>
         <note priority="1" from="description">Theme description</note>
       </trans-unit>
@@ -29242,7 +29205,7 @@
         <source>Soft cards and richer colour; problems stand out.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">165</context>
+          <context context-type="linenumber">152</context>
         </context-group>
         <note priority="1" from="description">Theme description</note>
       </trans-unit>
@@ -29250,7 +29213,7 @@
         <source>Paper and ink, hairlines and mono figures; the densest view.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">166</context>
+          <context context-type="linenumber">153</context>
         </context-group>
         <note priority="1" from="description">Theme description</note>
       </trans-unit>
@@ -29258,7 +29221,7 @@
         <source>Black or white, AAA text contrast, strong outlines and focus rings.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/settings/appearance-settings.ts</context>
-          <context context-type="linenumber">167</context>
+          <context context-type="linenumber">154</context>
         </context-group>
         <note priority="1" from="description">Theme description</note>
       </trans-unit>
@@ -34181,70 +34144,70 @@
         <source>This browser cannot draw images.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/share/visuals/visual-export.service.ts</context>
-          <context context-type="linenumber">50</context>
+          <context context-type="linenumber">51</context>
         </context-group>
       </trans-unit>
       <trans-unit id="share.visualExport.drawFailed" datatype="html">
         <source>The image could not be drawn.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/share/visuals/visual-export.service.ts</context>
-          <context context-type="linenumber">55</context>
+          <context context-type="linenumber">56</context>
         </context-group>
       </trans-unit>
       <trans-unit id="share.visualExport.timelineTitle" datatype="html">
         <source>Timeline — <x id="profile" equiv-text="profile"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/share/visuals/visual-export.service.ts</context>
-          <context context-type="linenumber">160</context>
+          <context context-type="linenumber">167</context>
         </context-group>
       </trans-unit>
       <trans-unit id="share.visualExport.pickPng" datatype="html">
         <source>Export PNG image</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/share/visuals/visual-export.service.ts</context>
-          <context context-type="linenumber">168</context>
+          <context context-type="linenumber">175</context>
         </context-group>
       </trans-unit>
       <trans-unit id="share.visualExport.pickSvg" datatype="html">
         <source>Export SVG image</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/share/visuals/visual-export.service.ts</context>
-          <context context-type="linenumber">168</context>
+          <context context-type="linenumber">175</context>
         </context-group>
       </trans-unit>
       <trans-unit id="share.visualExport.filterPng" datatype="html">
         <source>PNG image</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/share/visuals/visual-export.service.ts</context>
-          <context context-type="linenumber">170</context>
+          <context context-type="linenumber">177</context>
         </context-group>
       </trans-unit>
       <trans-unit id="share.visualExport.filterSvg" datatype="html">
         <source>SVG image</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/share/visuals/visual-export.service.ts</context>
-          <context context-type="linenumber">170</context>
+          <context context-type="linenumber">177</context>
         </context-group>
       </trans-unit>
       <trans-unit id="share.visualExport.saved" datatype="html">
         <source>Saved <x id="file" equiv-text="saved.path.split(/[\\/]/).pop()"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/share/visuals/visual-export.service.ts</context>
-          <context context-type="linenumber">176</context>
+          <context context-type="linenumber">183</context>
         </context-group>
       </trans-unit>
       <trans-unit id="share.visualExport.exportFailed" datatype="html">
         <source>Could not export the image: <x id="error" equiv-text="errorMessage(e)"/></source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/share/visuals/visual-export.service.ts</context>
-          <context context-type="linenumber">179</context>
+          <context context-type="linenumber">186</context>
         </context-group>
       </trans-unit>
       <trans-unit id="share.visualExport.noTimeline" datatype="html">
         <source>There is no timeline to export.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">src/app/share/visuals/visual-export.service.ts</context>
-          <context context-type="linenumber">195</context>
+          <context context-type="linenumber">202</context>
         </context-group>
       </trans-unit>
       <trans-unit id="core.format.unit.ms" datatype="html">
@@ -43595,21 +43558,21 @@
         <source>Loading chart</source>
         <context-group purpose="location">
           <context context-type="sourcefile">../../../ui/projects/paddock-ui/chart/src/chart.ts</context>
-          <context context-type="linenumber">216</context>
+          <context context-type="linenumber">298</context>
         </context-group>
       </trans-unit>
       <trans-unit id="pd.chart.error" datatype="html">
         <source>The chart could not be loaded.</source>
         <context-group purpose="location">
           <context context-type="sourcefile">../../../ui/projects/paddock-ui/chart/src/chart.ts</context>
-          <context context-type="linenumber">217</context>
+          <context context-type="linenumber">299</context>
         </context-group>
       </trans-unit>
       <trans-unit id="pd.chart.retry" datatype="html">
         <source>Retry</source>
         <context-group purpose="location">
           <context context-type="sourcefile">../../../ui/projects/paddock-ui/chart/src/chart.ts</context>
-          <context context-type="linenumber">218</context>
+          <context context-type="linenumber">300</context>
         </context-group>
       </trans-unit>
       <trans-unit id="pd.chart.other" datatype="html">
@@ -43973,14 +43936,14 @@
         <source>Copy the full path</source>
         <context-group purpose="location">
           <context context-type="sourcefile">../../../ui/projects/paddock-ui/src/lib/path-text.ts</context>
-          <context context-type="linenumber">105</context>
+          <context context-type="linenumber">106</context>
         </context-group>
       </trans-unit>
       <trans-unit id="pd.pathText.copied" datatype="html">
         <source>Copied</source>
         <context-group purpose="location">
           <context context-type="sourcefile">../../../ui/projects/paddock-ui/src/lib/path-text.ts</context>
-          <context context-type="linenumber">106</context>
+          <context context-type="linenumber">107</context>
         </context-group>
       </trans-unit>
       <trans-unit id="pd.ui.sparkline" datatype="html">

@@ -4,7 +4,6 @@ import { formatBytes } from '../../shared/format';
 import type { ThemeTokens } from '../../shared/tokens';
 import { LINE } from '../../shared/chart-marks';
 
-const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 
@@ -143,7 +142,7 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
   const grids = [0, 1, 2, 3].map((k) => ({ left: PLOT_LEFT, right: 16, top: top(k) + TITLE_H, height: PLOT_H, containLabel: false }));
   grids.push({ left: PLOT_LEFT, right: 16, top: top(4) + TITLE_H, height: HEAT_H, containLabel: false });
 
-  const axisText = { color: t.text3, fontFamily: FONT, fontSize: 11 };
+  const axisText = { color: t.text3, fontSize: 11 };
   const xAxis = grids.map((_, g) => ({
     type: 'category' as const,
     gridIndex: g,
@@ -209,7 +208,6 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
 
   return {
     animationDuration: 250,
-    textStyle: { fontFamily: FONT },
     grid: grids,
     xAxis,
     yAxis,
@@ -222,7 +220,7 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
       confine: true,
       backgroundColor: t.overlay,
       borderColor: t.border,
-      textStyle: { color: t.text1, fontFamily: FONT, fontSize: 12 },
+      textStyle: { color: t.text1, fontSize: 12 },
       axisPointer: { type: 'line', lineStyle: { color: t.borderStrong } },
       formatter: (raw: unknown) => {
         const first = (raw as { dataIndex: number }[])[0];

@@ -1,9 +1,7 @@
-import { Density, Scheme, ThemeDef, ThemeTraits, TokenSet, TRAIT_VALUES, TraitName, UiFont } from './theme.types';
+import { Density, Scheme, ThemeDef, ThemeTraits, TokenSet, TRAIT_VALUES, TraitName } from './theme.types';
 
 /** Tokens every theme defines once for both schemes. */
 export const COMMON_TOKENS = [
-  'font-sans',
-  'font-mono',
   'fs-2xs',
   'fs-xs',
   'fs-sm',
@@ -146,9 +144,14 @@ export const COLOR_TOKENS = [
 /** Every token a complete theme sets for one scheme and density. */
 export const ALL_TOKENS: readonly string[] = [...COMMON_TOKENS, ...DENSITY_TOKENS, ...COLOR_TOKENS];
 
-/** The tokens in effect for a scheme and density: common, then colours, then sizes (later sets win). */
+/**
+ * The tokens in effect for a scheme and density: common, then colours, then sizes (later sets win). A theme sets no font: every
+ * Paddock app draws in the family's one bundled sans and mono (user decision 354; --font-sans and --font-mono alias --pd-font-sans and
+ * --pd-font-mono in styles.scss), so a font token a theme pack carries is dropped.
+ */
 export function resolveTokens(theme: ThemeDef, scheme: Scheme, density: Density): TokenSet {
-  return { ...theme.common, ...theme.schemes[scheme], ...theme.densities[density] };
+  const { 'font-sans': _sans, 'font-mono': _mono, ...tokens } = { ...theme.common, ...theme.schemes[scheme], ...theme.densities[density] };
+  return tokens;
 }
 
 /** The names `theme` is missing for any scheme or density (empty for a complete theme). */
@@ -161,19 +164,6 @@ export function missingTokens(theme: ThemeDef): string[] {
   for (const [scheme, set] of Object.entries(theme.schemes)) check(set, COLOR_TOKENS, scheme);
   for (const [density, set] of Object.entries(theme.densities)) check(set, DENSITY_TOKENS, density);
   return out;
-}
-
-/**
- * The operating system's UI font (ADR 0028): Segoe UI Variable / Segoe UI on Windows, San Francisco on macOS, and the
- * desktop's font on Linux (`system-ui`, then GNOME's Cantarell, Ubuntu, Noto Sans). Only installed faces match, so the
- * order picks the right one on each system.
- */
-export const SYSTEM_FONT_SANS =
-  "'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, system-ui, Cantarell, Ubuntu, 'Noto Sans', 'Liberation Sans', sans-serif";
-
-/** The tokens with the interface font applied: `system` swaps the theme's sans face for the system one. */
-export function withUiFont(tokens: TokenSet, font: UiFont): TokenSet {
-  return font === 'system' ? { ...tokens, 'font-sans': SYSTEM_FONT_SANS } : tokens;
 }
 
 /** User choices that override a theme's traits (null keeps the theme's own). */

@@ -10,8 +10,6 @@ export const CALM: ThemeDef = {
   id: 'calm',
   name: 'Calm',
   common: {
-    'font-sans': "'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif",
-    'font-mono': "'JetBrains Mono', ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace",
     'fs-2xs': '10px',
     'fs-xs': '11px',
     'fs-sm': '12px',

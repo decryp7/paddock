@@ -9,6 +9,7 @@ type LooseOption = any;
 const tokens: PaddockChartTokens = {
   scheme: 'dark',
   fontFamily: 'system-ui',
+  fontMono: 'monospace',
   text: '#eceef1',
   textMuted: '#a0a7b2',
   textSubtle: '#8b93a0',

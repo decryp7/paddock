@@ -795,14 +795,15 @@ changed picture fails until a reviewer accepts the new golden; any "A matches B"
 with Playwright's `toHaveScreenshot` at device pixel ratios 1 and 2, light and dark (and in each of an app's themes), with no tolerance
 (`maxDiffPixels: 0`), the goldens stored beside the spec (`<spec>-snapshots/<view>-<look>-dpr<n>-<chart>-<project>-<platform>.png`), and the
 charts shown are exactly the goldens kept for the view (a chart that stops rendering fails). They hold no machine values (ER-46): mock
-data, the pinned clock and zone, animation off, the pointer off the chart, and fonts that are the same on every machine of an OS (user
-decisions 326, 330 and 345): a chart draws only in CSS generic families (system-ui, monospace, ...) or in families with an `@font-face`
-its app imports (Debrief's and Pitwall's `@fontsource` faces), up to the stack's first generic one, and waits for them through
-`chartFontReady`. A stack read from the theme goes through `chartFontStack` in @decryp7/paddock-ui, which keeps only those families;
+data, the pinned clock and zone, animation off, the pointer off the chart, and fonts that are the same on every machine (user
+decisions 326, 330, 345 and 354): every app draws in the family's bundled Inter and JetBrains Mono (`--pd-font-sans`,
+`--pd-font-mono`, @decryp7/paddock-ui's `css/fonts.css`), a chart only in those or a CSS generic fallback after them, and waits for
+them through `chartFontReady`. A stack read from the theme goes through `chartFontStack` in @decryp7/paddock-ui, which keeps only those families;
 the font check of each chart view (`chart-fonts.ts` in @decryp7/paddock-e2e, user decision 350) reads what the browser drew, never
 option keys: `ctx.font` at every canvas `fillText` and `strokeText` and the computed font of every SVG text, against `document.fonts`,
-in every view of every app's chart spec (Debrief's flame graph included), and fails a family that is neither generic nor bundled, text
-drawn before its face loaded, and a view that drew no text (system-ui text is the OS's and is why each OS has its own set).
+in every view of every app's chart spec (Debrief's flame graph included), and fails a family that is neither generic nor bundled, a
+drawn font that does not start with the family font (decision 354), text drawn before its face loaded, and a view that drew no text;
+in Chromium it also reads the fonts the page's own text was rendered with and fails Latin text in any other font (decision 354).
 One reviewed set per OS, as Playwright keeps them (user decision 327): the `-linux` set is compared in CI's pinned image on the Linux
 runner (the gallery's in the `ui` job on every ui change; an app's, once its browser jobs run in CI, until then `goldens: ['darwin']`
 in its spec), the `-darwin` set on the development Mac outside CI; in Chromium only. Elsewhere the golden test is skipped with its reason,

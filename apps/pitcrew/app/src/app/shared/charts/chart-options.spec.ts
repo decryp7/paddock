@@ -1,11 +1,10 @@
 import { legendKeyStyle, seriesMarkStyle } from '@decryp7/paddock-ui/testing';
 import type { JobDay } from '../../core/api.types';
 import type { ChartTokens } from '../../core/theme.service';
-import { diskOption, durationOption, escapeHtml, jobsPerDayOption, loadOption, queueOption, sumJobDays, tooltipHtml } from './chart-options';
+import { diskOption, durationOption, escapeHtml, jobsPerDayOption, loadOption, queueOption, sumJobDays, TIME_LABEL_GAP, tooltipHtml } from './chart-options';
 
 const t: ChartTokens = {
   theme: 'light',
-  font: 'sans',
   text: '#111',
   text2: '#222',
   text3: '#333',
@@ -220,6 +219,10 @@ describe('loadOption', () => {
     expect(o['series'][1].areaStyle.color).toBe(t.muted);
     expect(o['yAxis'].max).toBe(1000);
     expect(o['legend'].show).toBe(true);
+  });
+  it('keeps a gap between time labels, so the overlap pass drops whole steps and not one uneven label (decision 354 review)', () => {
+    // Inter's digits are proportional: "Oct 20" is wider than "Oct 19", and with labels just touching the overlap pass hid Oct 20 alone.
+    expect((loadOption(pts, (v) => `${v}u`, undefined, t, 24 * 7) as Opt)['xAxis'].axisLabel.minMargin).toBe(TIME_LABEL_GAP);
   });
   it('has a free axis without a maximum and a tooltip with all three numbers', () => {
     const o = loadOption(pts, (v) => `${v}u`, undefined, t, 24 * 7) as Opt;

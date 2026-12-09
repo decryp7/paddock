@@ -11,8 +11,6 @@ export const CONTRAST: ThemeDef = {
   id: 'contrast',
   name: 'High contrast',
   common: {
-    'font-sans': "'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif",
-    'font-mono': "'JetBrains Mono', ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace",
     'fs-2xs': '11px',
     'fs-xs': '12px',
     'fs-sm': '13px',

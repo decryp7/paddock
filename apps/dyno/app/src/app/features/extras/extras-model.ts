@@ -104,8 +104,7 @@ export const bootSecs = (secs: number | null): string => formatSeconds(secs);
  * colour and every other bar neutral.
  */
 export function bootOption(boots: readonly BootRow[], t: ThemeTokens): EChartsCoreOption {
-  const font = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-  const text = { color: t.text3, fontFamily: font, fontSize: 11 };
+  const text = { color: t.text3, fontSize: 11 };
   const rows = boots.filter((b) => b.bootSecs !== null).slice(0, 12).reverse();
   const last = rows.length - 1;
   return {
@@ -118,7 +117,7 @@ export function bootOption(boots: readonly BootRow[], t: ThemeTokens): EChartsCo
       axisPointer: { type: 'shadow' },
       backgroundColor: t.overlay,
       borderColor: t.border,
-      textStyle: { color: t.text1, fontFamily: font, fontSize: 12 },
+      textStyle: { color: t.text1, fontSize: 12 },
       formatter: (params: unknown) => {
         const p = (params as { dataIndex: number }[])[0];
         const b = p ? rows[p.dataIndex] : undefined;
@@ -146,7 +145,7 @@ export function bootOption(boots: readonly BootRow[], t: ThemeTokens): EChartsCo
         ...BAR,
         type: 'bar',
         barMaxWidth: 24,
-        label: { show: true, position: 'top', color: t.text2, fontFamily: font, fontSize: 11, formatter: (p: { value: number }) => `${Math.round(p.value)}` },
+        label: { show: true, position: 'top', color: t.text2, fontSize: 11, formatter: (p: { value: number }) => `${Math.round(p.value)}` },
         data: rows.map((b, i) => ({ value: b.bootSecs ?? 0, itemStyle: { color: i === last ? t.accent : t.chartNeutral, borderRadius: [2, 2, 0, 0] } })),
       },
     ],

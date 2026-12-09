@@ -91,8 +91,8 @@ let nextId = 0;
     pd-select { width: 15rem; max-width: 100%; }
     .pd-input.pd-num { width: 9rem; }
     .pd-input.pd-wide { width: min(32rem, 100%); }
-    textarea.pd-input { padding: var(--pd-space-1) var(--pd-space-2); font-family: var(--pd-font-mono, ui-monospace, monospace); }
-    .pd-mono { font-family: var(--pd-font-mono, ui-monospace, monospace); }
+    textarea.pd-input { padding: var(--pd-space-1) var(--pd-space-2); font-family: var(--pd-font-mono); }
+    .pd-mono { font-family: var(--pd-font-mono); }
     .pd-unit { color: var(--pd-text-muted); }
     .pd-hint { color: var(--pd-text-muted); font-size: var(--pd-text-caption); }
     .pd-help { margin: 0; color: var(--pd-text-muted); font-size: var(--pd-text-caption); line-height: 1.45; }

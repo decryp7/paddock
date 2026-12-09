@@ -70,13 +70,8 @@ describe('ThemeService', () => {
     document.documentElement.style.removeProperty('--accent');
   });
 
-  it('draws charts only in generic or bundled fonts: Pitcrew bundles none, so the Segoe UI stack draws in system-ui (decision 345)', () => {
+  it('names no chart font: charts draw in the family font of the shared theme (user decision 354)', () => {
     mockMedia(false);
-    document.documentElement.style.setProperty('--font-sans', "'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif");
-    try {
-      expect(TestBed.inject(ThemeService).chartTokens().font).toBe('system-ui');
-    } finally {
-      document.documentElement.style.removeProperty('--font-sans');
-    }
+    expect(Object.keys(TestBed.inject(ThemeService).chartTokens())).not.toContain('font');
   });
 });

@@ -53,10 +53,13 @@ product-reference points come from established knowledge (marked "[k]" in Source
 
 ## 3. Typography
 
-- **System fonts** (native feel, zero bytes): `-apple-system, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI",
-  "Cantarell", "Noto Sans", system-ui, sans-serif`; mono `ui-monospace, "SF Mono", "Cascadia Mono", Consolas,
-  "JetBrains Mono", monospace`. (Debrief's bundled Inter/Geist/Plex per ADR 0018 stays as its opt-in "theme font"
-  but the default should be the system font; see the Debrief review.)
+- **One bundled family on every OS** (user decision 354): **Inter** for the interface and charts, **JetBrains Mono** for code, ids
+  and numbers in columns, both `@fontsource` Latin faces (OFL-1.1) that @decryp7/paddock-ui ships as local `@font-face` assets
+  (`css/fonts.css` and `css/fonts/`, written by `ui/scripts/build-css.mjs`; Inter 400, 500, 600, 700 and JetBrains Mono 400, 500,
+  about 140 KB of woff2 per app). Every app loads `fonts.css` first in its `angular.json` styles and reads `--pd-font-sans`
+  (`Inter, system-ui`) and `--pd-font-mono` (`'JetBrains Mono', monospace`); an app's own names (`--font-sans`, `--font-mono`,
+  `--font-display`) only alias them, and no app or theme sets a font of its own. `system-ui` and `monospace` are fallbacks, for a
+  glyph the Latin faces lack. Nothing is fetched (the CSP allows no remote font).
 - `font-variant-numeric: tabular-nums` on every number that changes or aligns (tiles, tables, axes, status bar).
 - Scale (px / line-height / weight): Caption 11/16/500 (min, uppercase labels only with +0.04em tracking);
   Label 12/16/500 muted; Body 13/20/400 (dense apps) or 14/20 (Pitcrew/Pitwall/Spotter comfortable); Body strong 13/20/600;
@@ -246,7 +249,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
 
 ## 7. Charts (ECharts)
 
-- Theme object generated from tokens (one function, shared in `paddock-ui`): font = system, 11 px axis labels
+- Theme object generated from tokens (one function, shared in `paddock-ui`): font = `--pd-font-sans` (Inter), 11 px axis labels
   tabular, axis text text-subtle, **no axis lines** except baseline, grid lines hairline dashed 2-4, only horizontal.
 - **Sparkline**: 24-32 px high, no axes, 1.5 px line, accent or series colour, end-point dot 4 px with value
   label, area optional at 10-14% alpha. Same y-scale across sparklines in one row when comparing, otherwise state
@@ -323,12 +326,14 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   and strips any shadow (`marksBeneath`); a mark is told from a bar of its own hue by its dash and its tooltip. Debrief's lifecycle
   lines had a surface-coloured halo that washed out the bars they crossed.
 - **Fonts** (user decisions 326 and 330, rule NEW-canvas-after-fonts): every chart canvas waits for the fonts it draws with through
-  `chartFontReady` before its first draw; ECharts keeps the layout of its first measure. A chart draws only in a CSS generic family
-  or one its app bundles, up to the stack's first generic family (user decision 345): Debrief's Inter, JetBrains Mono, Geist and IBM
-  Plex and Pitwall's Inter (400 and 600) are `@fontsource` faces (OFL-1.1) the app imports, never fetched; a stack read from the theme
-  goes through `chartFontStack`, so Pitcrew's Segoe UI stack draws in system-ui. The system UI font is the OS's, and that is why the
-  goldens keep one set per OS. The font check of every chart view (user decision 350) reads what the browser drew: `ctx.font` at each
-  canvas text call and the font of each SVG text, against `document.fonts`, in every app's chart views, the flame graph included.
+  `chartFontReady` before its first draw; ECharts keeps the layout of its first measure. Charts draw in the family's bundled fonts
+  (user decision 354): the shared theme reads `--pd-font-sans` and `--pd-font-mono` through `readPaddockTokens` (`fontFamily`,
+  `fontMono`), and an app's chart options name no font of their own. A stack goes through `chartFontStack` (user decision 345), which
+  keeps only bundled families up to the first generic one. The font check of every chart view (user decision 350) reads what the
+  browser drew: `ctx.font` at each canvas text call and the font of each SVG text, against `document.fonts`, in every app's chart
+  views, the flame graph included; since decision 354 every drawn font must start with Inter or JetBrains Mono, both bundled, and the
+  page's own text is read too, by the fonts Chromium rendered it with (`CSS.getPlatformFontsForNode`): another font only for glyphs
+  the Latin faces lack. Text renders the same face on every OS; the goldens still keep one set per OS for the rasteriser.
 - **How charts are checked** (user decision 318, rules NEW-check-tests-promises and NEW-pixel-promise-from-pixels), the common practice
   of charting libraries: **what the layout says exactly is asserted from it**, and **what a chart looks like is a reviewed golden**.
   `chartLayoutProblems` in `@decryp7/paddock-e2e` reads every bar from ECharts' layout and the elements it drew (through the instance

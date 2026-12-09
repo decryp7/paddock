@@ -252,7 +252,7 @@ describe('ChartTheme', () => {
     prefs.setScheme('dark');
     expect(theme.tokens().series).toHaveLength(4);
     expect(theme.tokens().text).toBe('#e7e8eb');
-    // The interface font defaults to the operating system's (native feel, ADR 0028).
+    // The family font (user decision 354): the test page bundles no face, so the chart keeps the generic fallback of --pd-font-sans.
     expect(theme.tokens().fontSans).toContain('system-ui');
     prefs.setScheme('light');
     expect(theme.tokens().text).toBe('#1a1c20');
@@ -265,12 +265,11 @@ describe('ChartTheme', () => {
     TestBed.resetTestingModule();
   });
 
-  it('keeps only the chart fonts the app bundles, up to the first generic family (decision 345)', () => {
-    const t = { 'font-sans': "Inter, 'Segoe UI', system-ui, sans-serif", 'font-mono': "'JetBrains Mono', Menlo, ui-monospace, monospace" };
-    // The "OS font" preference names fonts no build bundles: the chart draws in the generic family, the same on every machine.
-    expect([chartTokensOf(t).fontSans, chartTokensOf(t).fontMono]).toEqual(['system-ui', 'ui-monospace']);
-    const bundled = new Set(['inter', 'jetbrains mono']);
-    expect([chartTokensOf(t, bundled).fontSans, chartTokensOf(t, bundled).fontMono]).toEqual(['Inter, system-ui', "'JetBrains Mono', ui-monospace"]);
+  it('draws in the family fonts it is given, never a theme font (user decision 354)', () => {
+    // A theme token named font-sans is not a chart font: themes set none, and the family's come from --pd-font-sans and --pd-font-mono.
+    const t = { 'font-sans': "'Geist Sans', system-ui", 'font-mono': "'IBM Plex Mono', monospace" };
+    expect([chartTokensOf(t).fontSans, chartTokensOf(t).fontMono]).toEqual(['system-ui', 'monospace']);
+    expect(chartTokensOf(t, { sans: 'Inter, system-ui', mono: "'JetBrains Mono', monospace" })).toMatchObject({ fontSans: 'Inter, system-ui', fontMono: "'JetBrains Mono', monospace" });
   });
 });
 

@@ -36,6 +36,23 @@ Conventional Commits; one semver tag for the whole repo.
 - `crispStacks` spans every segment of a stack over the same laid width, a gapped segment's ring outside it (round 9, P2-11: a mixed
   stack was 4 device pixels narrower than its neighbours).
 
+### One bundled font family in every app (user decision 354)
+- Breaking: `@decryp7/paddock-ui` ships Inter (400, 500, 600, 700) and JetBrains Mono (400, 500) as local `@font-face` assets,
+  `css/fonts.css` and `css/fonts/` (Latin `@fontsource` faces, OFL-1.1, with their licence texts; 139,744 bytes of woff2), written by
+  `build-css.mjs`. `--pd-font-sans` is `Inter, system-ui` and `--pd-font-mono` is `'JetBrains Mono', monospace`; every app and demo
+  loads `fonts.css` first and only aliases the tokens. `readPaddockTokens` adds `fontMono`.
+- Debrief: the themes set no font (Geist and IBM Plex removed, with their packages) and the "Interface font" setting is gone; a
+  stored `uiFont` preference is ignored. Its charts and flame graph read the family fonts. Pitcrew and Spotter drop their own stacks,
+  Dyno and Pitwall their chart `FONT` constants; Pitwall keeps Inter through the shared import (decision 353 withdrawn).
+- `@decryp7/paddock-e2e`: the font check requires every drawn chart font to start with the bundled family font
+  (`drawnFontProblems(view, fonts, family)`, `readFamilyFonts`) and reads the fonts Chromium rendered the page's own text with
+  (`readUsedFonts`, `usedFontProblems`, `familyCoverage`): another font only for glyphs outside the family's Latin range and a space
+  beside one.
+- Breaking: `registerPaddockTheme` registers under the scheme's prefix (`PADDOCK_THEME_LIGHT`, `PADDOCK_THEME_DARK`) and a hash of
+  the theme, and returns that name. ECharts' theme registry is global: a chart whose host was not styled yet registered empty tokens
+  (no colours, `system-ui`) under the scheme's one name, and a chart created after it drew with them (Pitcrew's outcome chart).
+  `pd-chart` reads its tokens again on the next frames when its first read found no styles (at most 120 frames), then re-themes once.
+
 ### Charts round 11: cues checked in pixels, fonts bundled or generic, no golden run on nothing (user decisions 344 to 346)
 - `@decryp7/paddock-e2e`: the layout check reads each status segment's own pixels from the canvas, or the SVG rasterised (`pixelCue`,
   decision 344): a hatch, dots or hollow inside an unbroken edge, a cut row that starts and ends in ink with its rhythm. Between two

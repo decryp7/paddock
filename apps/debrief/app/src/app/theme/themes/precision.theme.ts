@@ -11,8 +11,6 @@ export const PRECISION: ThemeDef = {
   id: 'precision',
   name: 'Precision',
   common: {
-    'font-sans': "'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif",
-    'font-mono': "'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace",
     'fs-2xs': '10px',
     'fs-xs': '11px',
     'fs-sm': '12px',

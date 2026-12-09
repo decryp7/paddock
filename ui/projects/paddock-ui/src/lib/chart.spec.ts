@@ -19,6 +19,7 @@ type LooseOption = any;
 const tokens = (scheme: 'dark' | 'light' = 'dark'): PaddockChartTokens => ({
   scheme,
   fontFamily: 'system-ui',
+  fontMono: 'monospace',
   text: '#eceef1',
   textMuted: '#a0a7b2',
   textSubtle: '#8b93a0',
@@ -243,12 +244,26 @@ describe('eventLaneFragment', () => {
 });
 
 describe('registerPaddockTheme', () => {
-  it('registers under the scheme name and returns it', () => {
+  it('registers under a name of the scheme and the theme itself, and returns it', () => {
     const calls: [string, object][] = [];
     const registry = { registerTheme: (n: string, t: object) => void calls.push([n, t]) };
-    expect(registerPaddockTheme(registry, tokens('dark'))).toBe(PADDOCK_THEME_DARK);
-    expect(registerPaddockTheme(registry, tokens('light'))).toBe(PADDOCK_THEME_LIGHT);
-    expect(calls.map((c) => c[0])).toEqual(['paddock-dark', 'paddock-light']);
+    const dark = registerPaddockTheme(registry, tokens('dark'));
+    const light = registerPaddockTheme(registry, tokens('light'));
+    expect(dark.startsWith(`${PADDOCK_THEME_DARK}-`)).toBe(true);
+    expect(light.startsWith(`${PADDOCK_THEME_LIGHT}-`)).toBe(true);
+    expect(calls.map((c) => c[0])).toEqual([dark, light]);
+    // The same tokens give the same name (registering again replaces it with the same theme).
+    expect(registerPaddockTheme(registry, tokens('dark'))).toBe(dark);
+  });
+
+  it('never lets one chart take the theme another registered (user decision 354)', () => {
+    // ECharts' theme registry is global. A chart whose host was not laid out yet read empty tokens (no colour, the font fallen back to
+    // system-ui) and registered them under the scheme's one name; a chart created after it drew with them (Pitcrew's outcome chart
+    // drew every label in system-ui). Different tokens now register under different names.
+    const registry = { registerTheme: () => undefined };
+    const good = registerPaddockTheme(registry, { ...tokens('light'), fontFamily: 'Inter, system-ui' });
+    const empty = registerPaddockTheme(registry, { ...tokens('light'), fontFamily: 'system-ui', textMuted: '' });
+    expect(empty).not.toBe(good);
   });
 });
 

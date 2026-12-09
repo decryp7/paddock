@@ -111,8 +111,6 @@ export function widgetCounterPaths(widgets: readonly DashboardWidget[]): string[
   return out;
 }
 
-const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-
 /** What a chart of counters shows: the option, and the counters it left out because it draws two units at most. */
 export interface CounterChart {
   option: EChartsCoreOption;
@@ -153,23 +151,22 @@ export function counterChartOption(history: CounterHistory, t: ThemeTokens, hidd
     const style = EVENT_STYLE[e.kind];
     return { name: e.label, value: [e.at, 0.5, e.kind], symbol: style.symbol, symbolSize: 11, itemStyle: { color: style.color(t) } };
   });
-  const text = { color: t.text3, fontFamily: FONT, fontSize: 11 };
+  const text = { color: t.text3, fontSize: 11 };
   const option: EChartsCoreOption = {
     animationDuration: 250,
-    textStyle: { fontFamily: FONT },
     grid: [
       // Stated insets, the y labels inside them and room for half the last time label on the right: the events lane lines up with the
       // plot (the family grid rule; ECharts 6 would otherwise pull the plot in to keep that label inside the chart).
       { left: 56, right: units.length > 1 ? 56 : 32, top: 34, bottom: 58, containLabel: false },
       { left: 56, right: units.length > 1 ? 56 : 32, height: 14, bottom: 14, containLabel: false },
     ],
-    legend: { top: 0, left: 0, itemWidth: 14, itemHeight: 3, itemGap: 18, textStyle: { color: t.text2, fontFamily: FONT, fontSize: 12 }, icon: 'roundRect', selectedMode: false, data: drawn.map((s) => counterTitle(s.path)) },
+    legend: { top: 0, left: 0, itemWidth: 14, itemHeight: 3, itemGap: 18, textStyle: { color: t.text2, fontSize: 12 }, icon: 'roundRect', selectedMode: false, data: drawn.map((s) => counterTitle(s.path)) },
     tooltip: {
       trigger: 'axis',
       confine: true,
       backgroundColor: t.overlay,
       borderColor: t.border,
-      textStyle: { color: t.text1, fontFamily: FONT, fontSize: 12 },
+      textStyle: { color: t.text1, fontSize: 12 },
       axisPointer: { type: 'line', lineStyle: { color: t.borderStrong } },
       formatter: (raw: unknown) => {
         const list = (raw as { axisValue: number; marker: string; seriesName: string; seriesType: string; value: [number, number]; data: { unit: CounterUnit } }[]).filter((p) => p.seriesType === 'line');
@@ -220,7 +217,7 @@ export function counterChartOption(history: CounterHistory, t: ThemeTokens, hidd
         yAxisIndex: units.length,
         data: lane,
         itemStyle: markerEdge(t),
-        tooltip: { trigger: 'item', confine: true, backgroundColor: t.overlay, borderColor: t.border, textStyle: { color: t.text1, fontFamily: FONT, fontSize: 12 }, formatter: (p: { name: string; value: [number] }) => `${formatClock(p.value[0])} · ${p.name}` },
+        tooltip: { trigger: 'item', confine: true, backgroundColor: t.overlay, borderColor: t.border, textStyle: { color: t.text1, fontSize: 12 }, formatter: (p: { name: string; value: [number] }) => `${formatClock(p.value[0])} · ${p.name}` },
         z: 4,
       },
     ],

@@ -97,8 +97,7 @@ export function readSources(sources: readonly SourceStatus[]): number {
 
 /** The daily score chart: one bar per local day, 0 to 100, today in the accent colour and days that were not stable marked. */
 export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): EChartsCoreOption {
-  const font = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-  const text = { color: t.text3, fontFamily: font, fontSize: 11 };
+  const text = { color: t.text3, fontSize: 11 };
   const last = daily.length - 1;
   return {
     animation: false,
@@ -110,7 +109,7 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
       axisPointer: { type: 'shadow' },
       backgroundColor: t.overlay,
       borderColor: t.border,
-      textStyle: { color: t.text1, fontFamily: font, fontSize: 12 },
+      textStyle: { color: t.text1, fontSize: 12 },
       formatter: (params: unknown) => {
         const p = (params as { dataIndex: number }[])[0];
         const d = p ? daily[p.dataIndex] : undefined;
@@ -151,7 +150,7 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
           z: 1,
           data: [{ yAxis: 90 }],
           lineStyle: { type: 'dashed', width: 1, color: t.text3 },
-          label: { formatter: '90', position: 'end', distance: 4, color: t.text3, fontFamily: font, fontSize: 11 },
+          label: { formatter: '90', position: 'end', distance: 4, color: t.text3, fontSize: 11 },
         },
       },
     ],

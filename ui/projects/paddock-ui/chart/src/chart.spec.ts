@@ -213,6 +213,31 @@ describe('pd-chart', () => {
     vi.unstubAllGlobals();
   });
 
+  it('reads its tokens again once its styles apply, when the first read found none (user decision 354)', async () => {
+    // A host whose styles were not applied yet when the chart was created (Pitcrew and Pitwall, now and then) read empty tokens: no
+    // colours and the font fallen back to system-ui. The chart reads them again on the next frames until its styles are there.
+    const real = window.getComputedStyle.bind(window);
+    let styled = false;
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
+      const s = real(el, pseudo);
+      return { colorScheme: s.colorScheme, getPropertyValue: (n: string) => (!styled ? '' : n === '--pd-text' ? '#111111' : n === '--pd-font-sans' ? 'Inter, system-ui' : s.getPropertyValue(n)) } as unknown as CSSStyleDeclaration;
+    });
+    try {
+      const { f, fake } = await setup();
+      const chart = fake.instances[0]!;
+      expect(chart.themes).toHaveLength(0);
+      styled = true;
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      await settle(f);
+      expect(chart.themes, 'one re-theme once the styles are there').toHaveLength(1);
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      await settle(f);
+      expect(chart.themes, 'and no more').toHaveLength(1);
+    } finally {
+      style.mockRestore();
+    }
+  });
+
   it('never creates a chart when destroyed before ECharts arrived', async () => {
     const fake = new FakeECharts();
     let release!: () => void;

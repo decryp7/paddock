@@ -1,6 +1,5 @@
 import { DOCUMENT } from '@angular/common';
 import { Injectable, computed, inject, signal } from '@angular/core';
-import { bundledFontFamilies, chartFontStack } from '@decryp7/paddock-ui';
 import { readLocal, writeLocal } from './storage';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
@@ -11,7 +10,6 @@ const KEY = 'pitcrew.theme';
 /** The colours charts need, read from the CSS tokens of the current theme. */
 export interface ChartTokens {
   theme: Theme;
-  font: string;
   text: string;
   text2: string;
   text3: string;
@@ -79,8 +77,6 @@ export class ThemeService {
     const dark = theme === 'dark';
     return {
       theme,
-      // Only generic or bundled families, up to the first generic (user decision 345): Pitcrew bundles none, so its charts draw in system-ui.
-      font: chartFontStack(v('--font-sans', 'system-ui, sans-serif'), bundledFontFamilies(this.doc)),
       text: v('--text', dark ? '#ececf0' : '#17181c'),
       text2: v('--text-2', dark ? '#a3a7b1' : '#555a65'),
       text3: v('--text-3', dark ? '#868a96' : '#6b707c'),

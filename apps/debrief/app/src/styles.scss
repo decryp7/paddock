@@ -1,26 +1,7 @@
 /* Debrief global theme. Colours are tokens; components only use var(--…). */
 
-/* Fonts are bundled (offline desktop app; CSP allows no remote resources). */
-/* Calm: Inter + JetBrains Mono. Console: Geist + Geist Mono. Precision: IBM Plex Sans + Plex Mono. A face is only
-   loaded when a theme uses it; the default interface font is the operating system's (ADR 0028). */
-@use '@fontsource/inter/latin-400' as inter-400;
-@use '@fontsource/inter/latin-500' as inter-500;
-@use '@fontsource/inter/latin-600' as inter-600;
-@use '@fontsource/inter/latin-700' as inter-700;
-@use '@fontsource/jetbrains-mono/latin-400' as jetbrains-mono-400;
-@use '@fontsource/jetbrains-mono/latin-500' as jetbrains-mono-500;
-@use '@fontsource/geist-sans/latin-400' as geist-400;
-@use '@fontsource/geist-sans/latin-500' as geist-500;
-@use '@fontsource/geist-sans/latin-600' as geist-600;
-@use '@fontsource/geist-sans/latin-700' as geist-700;
-@use '@fontsource/geist-mono/latin-400' as geist-mono-400;
-@use '@fontsource/geist-mono/latin-500' as geist-mono-500;
-@use '@fontsource/ibm-plex-sans/latin-400' as plex-400;
-@use '@fontsource/ibm-plex-sans/latin-500' as plex-500;
-@use '@fontsource/ibm-plex-sans/latin-600' as plex-600;
-@use '@fontsource/ibm-plex-sans/latin-700' as plex-700;
-@use '@fontsource/ibm-plex-mono/latin-400' as plex-mono-400;
-@use '@fontsource/ibm-plex-mono/latin-500' as plex-mono-500;
+/* Fonts: the family's one bundled sans and mono (Inter, JetBrains Mono; user decision 354) come from @decryp7/paddock-ui's
+   css/fonts.css (angular.json) and its --pd-font-sans and --pd-font-mono tokens; --font-sans and --font-mono below name them. */
 @use '@angular/material' as mat;
 
 /* The tokens (colours, type, spacing, radii, motion, sizes) are not defined here: a theme is data
@@ -30,7 +11,8 @@
   /* The shared chart `pd-chart` (@decryp7/paddock-ui/chart) reads --pd-* tokens. Debrief's themes set their own; these aliases name
      them for the chart (a var() here resolves on :root, where the theme sets its tokens, so every theme and scheme follows).
      Colours 5 to 8 repeat 1 to 4: Debrief's options colour every series themselves (at most four plus Other). */
-  --pd-font-sans: var(--font-sans);
+  --font-sans: var(--pd-font-sans);
+  --font-mono: var(--pd-font-mono);
   --pd-text: var(--text);
   --pd-text-muted: var(--muted);
   --pd-text-subtle: var(--faint);
@@ -89,7 +71,7 @@
   gap: 12px;
   background: var(--bg-1, Canvas);
   color: var(--text-2, GrayText);
-  font-family: var(--font-sans, system-ui, sans-serif);
+  font-family: var(--pd-font-sans, system-ui);
   font-size: var(--fs-sm, 13px);
   opacity: 0;
   animation: debrief-splash-in 200ms ease 400ms forwards;

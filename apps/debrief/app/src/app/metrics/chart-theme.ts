@@ -1,6 +1,6 @@
 import { DOCUMENT } from '@angular/common';
 import { inject, Injectable, linkedSignal } from '@angular/core';
-import { bundledFontFamilies, chartFontStack } from '@decryp7/paddock-ui';
+import { readPaddockTokens } from '@decryp7/paddock-ui';
 import { ThemeService } from '../core/workspace/theme.service';
 import { TokenSet } from '../theme/theme.types';
 import { CHART_SURFACE_TOKEN } from '../shared/colors';
@@ -29,11 +29,11 @@ export interface ChartTokens {
 }
 
 /**
- * The chart tokens of a theme's token set (ECharts draws on a canvas and cannot read CSS variables). The fonts keep only the families
- * the app bundles (`bundled`, lower case) up to the first generic one, so a chart never draws in a font one machine has and another
- * lacks (user decision 345; the "OS font" preference names Segoe UI and SF Pro before system-ui). Pure.
+ * The chart tokens of a theme's token set (ECharts draws on a canvas and cannot read CSS variables), with the family's fonts: the
+ * bundled sans and mono every Paddock app uses (user decision 354), read from `--pd-font-sans` and `--pd-font-mono` by
+ * `readPaddockTokens` (themes set no font). Pure.
  */
-export function chartTokensOf(t: TokenSet, bundled: ReadonlySet<string> = new Set()): ChartTokens {
+export function chartTokensOf(t: TokenSet, fonts: { sans: string; mono: string } = { sans: 'system-ui', mono: 'monospace' }): ChartTokens {
   const v = (name: string) => t[name] ?? '';
   return {
     text: v('text'),
@@ -64,8 +64,8 @@ export function chartTokensOf(t: TokenSet, bundled: ReadonlySet<string> = new Se
       error: v('mk-error'),
       warning: v('mk-warning'),
     },
-    fontSans: chartFontStack(v('font-sans'), bundled),
-    fontMono: chartFontStack(v('font-mono'), bundled),
+    fontSans: fonts.sans,
+    fontMono: fonts.mono,
   };
 }
 
@@ -74,5 +74,8 @@ export function chartTokensOf(t: TokenSet, bundled: ReadonlySet<string> = new Se
 export class ChartTheme {
   private readonly theme = inject(ThemeService);
   private readonly doc = inject(DOCUMENT);
-  readonly tokens = linkedSignal<ChartTokens>(() => chartTokensOf(this.theme.tokens(), bundledFontFamilies(this.doc)));
+  readonly tokens = linkedSignal<ChartTokens>(() => {
+    const family = readPaddockTokens(this.doc.documentElement);
+    return chartTokensOf(this.theme.tokens(), { sans: family.fontFamily, mono: family.fontMono });
+  });
 }
