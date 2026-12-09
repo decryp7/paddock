@@ -148,9 +148,20 @@ pub(crate) mod fixture {
     /// Builds it. The topic adds `topic.txt`; the tip commit adds `moved-by-main.toml` (what a stale base would blame the topic for).
     pub fn stale() -> Stale {
         let dir = tempfile::tempdir().unwrap();
+        // No line-ending conversion: this tool starts git without the user's configuration, so a CRLF checkout (Windows) would read as edited.
         let (origin, clone, other) = (dir.path().join("origin.git"), dir.path().join("clone"), dir.path().join("other"));
         git(dir.path(), &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-        git(dir.path(), &["clone", "-q", origin.to_str().unwrap(), other.to_str().unwrap()]);
+        git(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                "-c",
+                "core.autocrlf=false",
+                origin.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
         git(&other, &["checkout", "-q", "-b", "main"]);
         for f in ["a.toml", "Cargo.lock", "x.rs", "package.json", "package-lock.json"] {
             std::fs::write(other.join(f), "a\n").unwrap();
@@ -158,7 +169,17 @@ pub(crate) mod fixture {
         git(&other, &["add", "."]);
         git(&other, &["commit", "-q", "-m", "first"]);
         git(&other, &["push", "-q", "origin", "main"]);
-        git(dir.path(), &["clone", "-q", origin.to_str().unwrap(), clone.to_str().unwrap()]);
+        git(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                "-c",
+                "core.autocrlf=false",
+                origin.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        );
         let old = git(&clone, &["rev-parse", "origin/main"]);
         std::fs::write(other.join("moved-by-main.toml"), "m\n").unwrap();
         git(&other, &["add", "."]);
