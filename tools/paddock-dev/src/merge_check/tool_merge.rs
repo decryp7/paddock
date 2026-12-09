@@ -318,7 +318,10 @@ Reverted: a.txt: known\nPaddock-Trial-Activate: dyno\n"
             Ok(vec!["Reverted: a.txt: known".into(), "Reverted: b.txt: own".into()])
         };
         let mut seen = Vec::new();
-        let out = merge(&mut m, Path::new("repo"), &spec(&[]), &answers, &mut |_, c| seen.push(c.to_string())).unwrap();
+        let out = merge(&mut m, Path::new("repo"), &spec(&[]), &answers, &mut |_, c| {
+            seen.push(c.to_string())
+        })
+        .unwrap();
         let Merged::Made {
             head, message, answered, ..
         } = out
