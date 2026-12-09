@@ -10,7 +10,7 @@
 // segment written in pieces), directory moves and rotations name their source `part`, `staging`, `aside` and so on and are not
 // flagged; a site that is fine anyway (a rename used as a lock claim) carries `// conformance: write-atomic — <why>` on its line or
 // the line above.
-// ER-41: blocking since fix/rule54-record-write-atomic fixed the last four sites (0 findings on the real tree); first green run: TRIAL_ID.
+// ER-41: blocking since fix/rule54-record-write-atomic fixed the last four sites (0 findings on the real tree); first green run: CI trial 9999 (head 8b4cc0e1b, onto origin/main).
 import { error } from '../finding.mjs';
 import { withoutTestItems } from '../util/rust-test-items.mjs';
 import { maskRust } from '../util/mask-rust.mjs';
