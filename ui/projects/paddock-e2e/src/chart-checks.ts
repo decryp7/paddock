@@ -246,7 +246,7 @@ export function pixelCue(drawn: readonly string[], dpr: number, corners: readonl
 }
 
 export { GENERIC_FONT_FAMILIES } from './chart-fonts.ts';
-import { drawnFontProblems, installFontRecorder, readDrawnFonts } from './chart-fonts.ts';
+import { drawnFontProblems, familyCoverage, installFontRecorder, readDrawnFonts, readFamilyFonts, readUsedFonts, usedFontProblems } from './chart-fonts.ts';
 
 /** The contrast of two relative luminances (WCAG's formula). */
 const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
@@ -1050,10 +1050,16 @@ export function defineChartChecks(s: ChartSuite): void {
                 await installFontRecorder(page);
                 await open(page, pinnedClock);
                 const drawn = await readDrawnFonts(page, view.selector ?? 'pd-chart');
+                // User decision 354: one bundled family in every app, and every font drawn starts with it.
+                const family = await readFamilyFonts(page);
                 if (view.drawsNoText) {
                   test.info().annotations.push({ type: 'draws no text', description: view.drawsNoText });
                   expect(drawn.filter((f) => f.draws > 0).map((f) => f.font), `${view.name} declares it draws no text`).toEqual([]);
-                } else expect(drawnFontProblems(view.name, drawn)).toEqual([]);
+                } else expect(drawnFontProblems(view.name, drawn, family)).toEqual([]);
+                // The page's own text, by the fonts Chromium rendered it with (WebKit has no such probe: not measured there, ER-33).
+                const used = await readUsedFonts(page);
+                if (used === null) test.info().annotations.push({ type: 'not measured', description: `${view.name}: the page text fonts (CSS.getPlatformFontsForNode is Chromium only)` });
+                else expect(usedFontProblems(view.name, used, family, familyCoverage())).toEqual([]);
               });
             test(`${view.name} (${look}): every chart matches its reviewed golden`, async ({ page, pinnedClock, browserName }: { page: Page; pinnedClock?: PinnedClockSetting; browserName: string }) => {
               const skip = goldensSkipReason(browserName, process.platform, process.env, s.goldens);
