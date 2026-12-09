@@ -2973,7 +2973,8 @@ mod tests {
             "stopped, then started with the current list"
         );
         let recorded = std::fs::read_to_string(stamp_file(&run)).unwrap();
-        assert!(!recorded.contains("/old"), "the new list is recorded: {recorded}");
+        // The current list is the host real worktrees, one may be named old-...: judge the line that was written, never a substring (ER-14).
+        assert!(!recorded.lines().any(|l| l == "bases=/old"), "the new list is recorded: {recorded}");
         assert!(matches!(prepare(&e, Install::OnDemand), Outcome::Ready(_)));
         assert_eq!(calls(&bin), ["--stop-server", "--start-server"], "unchanged: no second restart");
         // The positive control: a recorded list that equals the current one is what stops the restarts.
