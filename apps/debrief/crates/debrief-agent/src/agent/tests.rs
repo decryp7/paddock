@@ -1,7 +1,7 @@
 use super::*;
 use crate::config::{AgentConfigFile, LogLevel};
 use crate::log::AgentLog;
-use crate::testing::{AliveProbe, FakeClock, FakeExecutor, FixedDisk, MemorySink};
+use crate::testing::{FakeClock, FakeExecutor, FixedDisk, MemorySink};
 use debrief_monitor::config::Targets;
 use debrief_monitor::source::ProcSample;
 use std::path::Path;
@@ -36,7 +36,6 @@ fn env() -> Env {
     let deps = Deps {
         job: JobDeps {
             executor: exec.clone(),
-            probe: Arc::new(AliveProbe),
             disk: Arc::new(FixedDisk(None)),
             clock: clock.clone(),
             log: Arc::new(AgentLog::with_sink(Box::new(sink.clone()), LogLevel::Debug, false)),

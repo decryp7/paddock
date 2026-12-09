@@ -37,8 +37,7 @@
 //! (PRINCIPLES, one in, one out): it replaces no check; it is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 (a delete
 //! beside a pid judgement, or a lock by existence), which no other check sees.
 //!
-//! **Report-only (warnings, mode report-only; ER-41), review 2026-12-16**, recorded in docs/gates.toml (`[[report_only]]` C187): blocking only
-//! after its first green run on the real tree. Lists only shrink (ER-46): no baseline, no waiver; the report is the list. Rust host only.
+//! **Errors, blocking (mode gate) since its first green run on the real tree, ci.yml trial run 9973 on trial/fix/debrief-owned-records (36c9eb84c, 2026-12-09; ER-41).** Lists only shrink (ER-46): no baseline, no waiver; the report is the list. Rust host only.
 
 use super::finding::Finding;
 use super::record::Precondition;
@@ -415,7 +414,7 @@ impl Check for C187 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -470,7 +469,7 @@ impl Check for C187 {
                         FIX_LOCK,
                     ),
                 };
-                findings.push(Finding::warn("C187", RULE, f, s.line, message, fix));
+                findings.push(Finding::error("C187", RULE, f, s.line, message, fix));
             }
         }
         CheckOutput {
