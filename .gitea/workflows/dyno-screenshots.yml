@@ -74,6 +74,18 @@ jobs:
           code=0
           npm run screenshots:check -- --reporter=list,json || code=$?
           ../../../dev ci playwright-exit --code "$code" --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" --finding-project screenshots-check --name "screenshots current"
+      # What the run made and where it differs, kept 14 days so a person can look at a picture that does not match (ER-23: the pictures are
+      # reviewed, never trusted). The tracked pictures are the ones in the commit. A missing folder is a warning, never a failure of the step.
+      - name: Keep the regenerated pictures and the diffs
+        if: always()
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: dyno-screenshots
+          path: |
+            ${{ runner.temp }}/dyno-screenshots
+            apps/dyno/app/.angular/playwright-results/**/*-diff.png
+          retention-days: 14
+          if-no-files-found: warn
       - uses: ./.gitea/actions/job-isolation
         if: always()
         with:
