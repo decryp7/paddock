@@ -49,12 +49,18 @@ pub struct Plan {
     pub leftovers: Vec<String>,
 }
 
+/// A regular expression from a pattern this module builds itself (a constant, or a constant with an escaped slug): always valid.
+#[allow(clippy::expect_used)]
+fn rx(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("a pattern this module builds is valid")
+}
+
 fn placeholder() -> Regex {
-    Regex::new(r"(?m)^NEW-([a-z0-9]+(?:-[a-z0-9]+)*)\. \*\*").expect("a valid pattern")
+    rx(r"(?m)^NEW-([a-z0-9]+(?:-[a-z0-9]+)*)\. \*\*")
 }
 
 fn numbered_rule() -> Regex {
-    Regex::new(r"(?m)^(\d+)\. \*\*").expect("a valid pattern")
+    rx(r"(?m)^(\d+)\. \*\*")
 }
 
 fn is_rust_check(path: &str) -> bool {
@@ -97,38 +103,36 @@ pub fn plan(files: &BTreeMap<String, String>) -> Result<Plan, String> {
         return Ok(Plan::default());
     }
     let number_of: BTreeMap<&str, u32> = numbered.iter().map(|n| (n.slug.as_str(), n.number)).collect();
+    // Compiled once per slug, never per file (the tree has thousands of files).
+    let per_slug: Vec<(Regex, Regex, String)> = numbered
+        .iter()
+        .map(|n| {
+            let slug = regex::escape(&n.slug);
+            (
+                rx(&format!(r"(?m)^NEW-{slug}\. \*\*")),
+                rx(&format!(r"(?i)\b(rules?\s+)NEW-{slug}([^a-z0-9-]|$)")),
+                n.number.to_string(),
+            )
+        })
+        .collect();
+    let rust_field = rx(r"(?m)^((?:[ \t]*//[^\n]*\n){0,6})([ \t]*(?:pub )?const RULE: u32 = )0;([^\n]*)");
+    let js_field = rx(r"(?m)^((?:[ \t]*//[^\n]*\n){0,6})([ \t]*rule: )0,([^\n]*)");
     let mut edits = BTreeMap::new();
     for (path, text) in files {
         let mut new = text.clone();
         if path == RULES_FILE {
-            for n in &numbered {
-                let line = Regex::new(&format!(r"(?m)^NEW-{}\. \*\*", regex::escape(&n.slug))).expect("a valid pattern");
-                new = line.replace_all(&new, format!("{}. **", n.number).as_str()).into_owned();
+            for (line, _, number) in &per_slug {
+                new = line.replace_all(&new, format!("{number}. **").as_str()).into_owned();
             }
         }
         if is_rust_check(path) {
-            new = set_rule_fields(
-                &new,
-                path,
-                &number_of,
-                r"(?m)^((?:[ \t]*//[^\n]*\n){0,6})([ \t]*(?:pub )?const RULE: u32 = )0;([^\n]*)",
-                ";",
-            )?;
+            new = set_rule_fields(&new, path, &number_of, &rust_field, ";")?;
         } else if is_js_check(path) {
-            new = set_rule_fields(
-                &new,
-                path,
-                &number_of,
-                r"(?m)^((?:[ \t]*//[^\n]*\n){0,6})([ \t]*rule: )0,([^\n]*)",
-                ",",
-            )?;
+            new = set_rule_fields(&new, path, &number_of, &js_field, ",")?;
         }
-        for n in &numbered {
-            let cite = Regex::new(&format!(r"(?i)\b(rules?\s+)NEW-{}(?:[^a-z0-9-]|$)", regex::escape(&n.slug))).expect("a valid pattern");
-            if cite.is_match(&new) {
-                let exact =
-                    Regex::new(&format!(r"(?i)\b(rules?\s+)NEW-{}([^a-z0-9-]|$)", regex::escape(&n.slug))).expect("a valid pattern");
-                new = exact.replace_all(&new, format!("${{1}}{}${{2}}", n.number).as_str()).into_owned();
+        if new.contains("NEW-") {
+            for (_, cite, number) in &per_slug {
+                new = cite.replace_all(&new, format!("${{1}}{number}${{2}}").as_str()).into_owned();
             }
         }
         if new != *text {
@@ -163,9 +167,8 @@ pub fn plan(files: &BTreeMap<String, String>) -> Result<Plan, String> {
 }
 
 /// Sets `RULE`/`rule` from 0 to the number of the assigned slug named in the comment lines above or on the same line.
-fn set_rule_fields(text: &str, path: &str, number_of: &BTreeMap<&str, u32>, pattern: &str, end: &str) -> Result<String, String> {
-    let re = Regex::new(pattern).expect("a valid pattern");
-    let marker = Regex::new(r"(?i)\brule\s+NEW-([a-z0-9]+(?:-[a-z0-9]+)*)").expect("a valid pattern");
+fn set_rule_fields(text: &str, path: &str, number_of: &BTreeMap<&str, u32>, re: &Regex, end: &str) -> Result<String, String> {
+    let marker = rx(r"(?i)\brule\s+NEW-([a-z0-9]+(?:-[a-z0-9]+)*)");
     let mut error = None;
     let out = re.replace_all(text, |c: &regex::Captures| {
         let window = format!("{}{}", &c[1], &c[3]);
@@ -294,10 +297,10 @@ pub fn command(root: Option<PathBuf>, dry_run: bool, follow_up: bool) -> Result<
     if dry_run {
         return Ok(Report::new(data, format!("{text}\n(dry run: nothing written)")));
     }
-    apply(&root, &files, &plan).map_err(|e| fail(e))?;
+    apply(&root, &files, &plan).map_err(fail)?;
     format_rust(&root, &plan).map_err(|e| fail(e).with_hint("The numbers are written; format the changed files by hand."))?;
     if follow_up {
-        let exe = std::env::current_exe().map_err(|e| fail(format!("the tool's own path cannot be read: {e}")))?;
+        let exe = crate::tool_cache::self_exe().map_err(|e| fail(format!("the tool's own path cannot be read: {e}")))?;
         for args in [["check", "lists"], ["gen", "check"]] {
             let status = paddock_proc::command(&exe)
                 .current_dir(&root)
