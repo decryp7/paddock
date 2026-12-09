@@ -333,9 +333,11 @@ describe.each(MODES)('short status shapes (user decision 328), %s, %s contrast',
   const drawn = (o: (typeof PD_OUTCOMES)[number], h: number) => {
     const shape = outcomeItemStyle(o, tokens).pdShort;
     if (!shape) return { cue: 'solid', fill: outcomeItemStyle(o, tokens).color, cut: undefined, rhythm: '' };
-    const st = shortCueStyle(shape, h, 2) as { color: string; borderColor?: string; borderWidth: number; decal: { color: string; dashArrayX: number[] } };
+    // A short row is drawn by crispStacks from `pdShortDraw.row` (decision 344): its ink, its cuts in the surface and their rhythm.
+    const st = shortCueStyle(shape, h, 2) as { color: string; borderColor?: string; borderWidth: number; pdShortDraw: { row?: { fill: number; cut: number; ink: string; surface: string } } };
     const hollow = st.borderWidth > 0;
-    return { cue: hollow ? 'hollow' : shape.cue, fill: hollow ? st.borderColor! : st.color, cut: hollow ? st.color : st.decal.color, rhythm: hollow ? 'outline' : st.decal.dashArrayX.join('/') };
+    const row = st.pdShortDraw.row;
+    return { cue: hollow ? 'hollow' : shape.cue, fill: hollow ? st.borderColor! : row!.ink, cut: hollow ? st.color : row!.surface, rhythm: hollow ? 'outline' : `${row!.fill}/${row!.cut}` };
   };
 
   it.each([1, 3])('no two statuses share a short shape, at %i px: the shape differs, never only the shade', (h) => {
