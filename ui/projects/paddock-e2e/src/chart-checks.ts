@@ -207,6 +207,9 @@ export function layoutProblems(layout: ChartLayout): LayoutReport {
     const allowed = STATUS_CUES[b.outcome];
     if (!allowed) out.problems.push(`${name}: ${label(b)}: its status "${b.outcome}" has no cues declared (not measured)`);
     else if (!b.cue || !allowed.includes(b.cue)) out.problems.push(`${name}: ${label(b)}: a ${b.outcome} segment is drawn ${b.cue ?? 'with no style read'}, not as ${allowed.join(' or ')} (decision 328: a status keeps its cue at any size)`);
+    // A tall look (hatch, dots, hollow) shows only inside its edge: with no device pixel left there it is drawn solid in its edge colour.
+    else if ((b.cue === 'hatch' || b.cue === 'dotted' || b.cue === 'hollow') && b.drawnBorder > 0 && Math.min(b.height, b.width) - 2 * b.drawnBorder < 1 / layout.dpr - EPS)
+      out.problems.push(`${name}: ${label(b)}: its ${b.cue} has no room inside its ${b.drawnBorder} px edge (${b.height.toFixed(2)} px tall), so it is drawn solid (decision 328: a status keeps its cue at any size)`);
   }
   // Marks (decision 329): beneath the bars, and no halo.
   for (const m of layout.marks ?? []) {
@@ -316,7 +319,8 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
         const valueY = Number(inst.convertToPixel({ seriesIndex: i }, [data.get(data.mapDimension('x'), k), sum])?.[1]);
         // The rectangle drawn: the element's shape and the half of its border ECharts insets it by (BarView: min(border, |w|, |h|) / 2).
         const sh = el?.shape;
-        if (!sh || ![sh.x, sh.width, sh.y, sh.height].every(Number.isFinite)) continue; // not drawn: counted against `expected`
+        // Not drawn (no shape, or an element zrender skips): counted against `expected`.
+        if (!sh || el.ignore || el.invisible || ![sh.x, sh.width, sh.y, sh.height].every(Number.isFinite)) continue;
         // The drawn style and decal of this item (decision 328): what its status cue is read from.
         const vis = data.getItemVisual(k, 'style') ?? {};
         // The item's decal as its option sets it (the item's own over the series'), ECharts' own merge of the two.
@@ -549,7 +553,7 @@ export function controlReaches(control: LayoutControl, r: ChartsReport): string[
  * A control: changes the bar series of every chart under `selector` through its live ECharts instance. The option controls (no gap,
  * every bar 3 px wide, every bar raised by `barMinHeight`, marks above the bars with a halo, the status cues taken off) are re-applied
  * after the app sets its option again, so a late refresh cannot turn them green. The shape controls (every stacked segment half a
- * device pixel to the right, the top segment of each stack a device pixel narrower, the first bar drawn 0 wide) move the drawn
+ * device pixel to the right, the top segment of each stack a device pixel narrower, the first bar not drawn) move the drawn
  * elements as `crispStacks` does and stop pd-chart's crisping (its `finished` handler), so nothing puts them back.
  */
 export async function applyControl(page: Page, selector: string, control: LayoutControl): Promise<number> {
@@ -570,7 +574,7 @@ export async function applyControl(page: Page, selector: string, control: Layout
           const el = data.getItemGraphicEl(k);
           if (!el?.shape || !el.setShape || !(Math.abs(el.shape.height) * dpr >= 1)) continue;
           if (c === 'one bar hidden' && !hidden) {
-            el.setShape({ width: 0 });
+            el.ignore = true;
             hidden = true;
             n += 1;
           }
@@ -615,6 +619,8 @@ export async function applyControl(page: Page, selector: string, control: Layout
         }
         n += 1;
         if (c === 'no gap') {
+          // No gap mechanism at all: the rings and crispStacks' 1 px between edged segments (pd-chart's `finished` handler) both go.
+          inst.off('finished');
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const data = (s.data as any[]).map((d) => (d !== null && typeof d === 'object' && !Array.isArray(d) ? { ...d, itemStyle: { ...d.itemStyle, borderWidth: 0 } } : d));
           return { pdStackGap: false, itemStyle: { borderWidth: 0 }, data };

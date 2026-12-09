@@ -68,6 +68,7 @@ describe('chart options', () => {
     // The first and last labels of a line's category axis sit at the plot's ends: aligned inwards, never flush with the card's edge
     // (round 9, P2-13). A bar's labels are centred under their bars.
     expect(o['xAxis'].axisLabel).toMatchObject({ alignMinLabel: 'left', alignMaxLabel: 'right' });
+    expect([o['grid'].left, o['grid'].right]).toEqual([16, 16]);
     expect(opt({ ...base, kind: 'bar' })['xAxis'].axisLabel.alignMaxLabel).toBeUndefined();
     expect(o['legend'].show).toBe(false);
     expect(o['animation']).toBe(true);

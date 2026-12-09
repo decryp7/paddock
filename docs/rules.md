@@ -800,7 +800,7 @@ data, the pinned clock and zone, the fonts the charts name bundled as local `@fo
 One reviewed set per OS, as Playwright keeps them (user decision 327): the `-linux` set is compared in CI's pinned image on the Linux
 runner (the gallery's in the `ui` job on every ui change; an app's, once its browser jobs run in CI, until then `goldens: ['darwin']`
 in its spec), the `-darwin` set on the development Mac outside CI; in Chromium only. Elsewhere the golden test is skipped with its reason,
-shown as skipped and never as a pass (ER-33). Charts with no golden yet are named in their app's chart spec (Dyno's flight recorder,
+shown as skipped and never as a pass (ER-33). Charts with no golden yet are named in their app's chart spec (Dyno's counters and flight recorder,
 Pitwall's benchmark, Debrief's monitor and field-stats charts: round 9 of decision 318, P1-2). Where the
 layout says it exactly (the top, the joins, the sides, the width), the layout check asserts it instead (rule NEW-check-tests-promises); the
 pixel heuristics that read those from a picture (lines told from bars, halos, coverage of side columns) are gone. An export is compared

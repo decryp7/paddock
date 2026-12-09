@@ -69,11 +69,11 @@ describe('the short shape of each outcome (user decision 328)', () => {
     expect(PD_OUTCOMES.filter((o) => OUTCOME_SHORT_CUE[o] === 'solid')).toEqual(['succeeded']);
   });
 
-  it('is carried by each patterned or hollow outcome with the size its look needs: its 2 px edge on both sides and one period', () => {
+  it('is carried by each patterned or hollow outcome with the size its look needs: its 2 px edge on both sides, one period and the 1 px between edged segments', () => {
     expect(outcomeItemStyle('succeeded', colours).pdShort).toBeUndefined();
-    expect(outcomeItemStyle('failed', colours).pdShort).toEqual({ cue: 'dashes', fill: colours.danger, surface: colours.surface1, fits: 9 });
-    expect(outcomeItemStyle('cancelled', colours).pdShort).toEqual({ cue: 'dots', fill: colours.neutralBarAlt, surface: colours.surface1, fits: 10 });
-    expect(outcomeItemStyle('unknown', colours).pdShort).toEqual({ cue: 'hollow', fill: colours.neutralBar, surface: colours.surface1, fits: 5 });
+    expect(outcomeItemStyle('failed', colours).pdShort).toEqual({ cue: 'dashes', fill: colours.danger, surface: colours.surface1, fits: 10 });
+    expect(outcomeItemStyle('cancelled', colours).pdShort).toEqual({ cue: 'dots', fill: colours.neutralBarAlt, surface: colours.surface1, fits: 11 });
+    expect(outcomeItemStyle('unknown', colours).pdShort).toEqual({ cue: 'hollow', fill: colours.neutralBar, surface: colours.surface1, fits: 6 });
     for (const o of PD_OUTCOMES) expect(outcomeItemStyle(o, colours).pdOutcome).toBe(o);
   });
 

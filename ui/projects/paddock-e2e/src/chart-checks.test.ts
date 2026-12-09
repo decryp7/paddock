@@ -144,13 +144,13 @@ const OUTCOMES: Record<string, { tall: Parameters<typeof drawnCue>[0]; short?: P
   succeeded: { tall: { fill: COLOURS.neutralBar, surface: COLOURS.surface1 } },
   failed: {
     tall: { fill: COLOURS.danger, stroke: COLOURS.danger, lineWidth: PATTERN_EDGE_PX, surface: COLOURS.surface1, decal: { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [2, 3], rotation: Math.PI / 4, color: COLOURS.surface1 } },
-    short: { cue: 'dashes', fill: COLOURS.danger, surface: COLOURS.surface1, fits: 9 },
+    short: { cue: 'dashes', fill: COLOURS.danger, surface: COLOURS.surface1, fits: 10 },
   },
   cancelled: {
     tall: { fill: COLOURS.neutralBarAlt, stroke: COLOURS.neutralBarAlt, lineWidth: PATTERN_EDGE_PX, surface: COLOURS.surface1, decal: { symbol: 'rect', dashArrayX: [2, 4], dashArrayY: [2, 4], rotation: 0, color: COLOURS.surface1 } },
-    short: { cue: 'dots', fill: COLOURS.neutralBarAlt, surface: COLOURS.surface1, fits: 10 },
+    short: { cue: 'dots', fill: COLOURS.neutralBarAlt, surface: COLOURS.surface1, fits: 11 },
   },
-  unknown: { tall: { fill: COLOURS.surface1, stroke: COLOURS.neutralBar, lineWidth: 2, surface: COLOURS.surface1 }, short: { cue: 'hollow', fill: COLOURS.neutralBar, surface: COLOURS.surface1, fits: 5 } },
+  unknown: { tall: { fill: COLOURS.surface1, stroke: COLOURS.neutralBar, lineWidth: 2, surface: COLOURS.surface1 }, short: { cue: 'hollow', fill: COLOURS.neutralBar, surface: COLOURS.surface1, fits: 6 } },
 };
 
 test('decision 328: every status segment keeps its cue at any size; a plain Unknown, Failed or Cancelled fails', () => {
@@ -169,6 +169,12 @@ test('decision 328: every status segment keeps its cue at any size; a plain Unkn
   assert.match(problems(chart([at('unknown', plain(COLOURS.neutralBar))])).join('\n'), /a unknown segment is drawn solid, not as hollow or ticks/);
   assert.match(problems(chart([at('failed', plain(COLOURS.danger))])).join('\n'), /keeps its cue at any size/);
   assert.match(problems(chart([at('cancelled', plain(COLOURS.neutralBarAlt))])).join('\n'), /keeps its cue at any size/);
+  // Round 10 (seen in the regenerated Pitcrew golden): a hollow 4 px tall inside a 2 px edge has no surface left and is drawn solid; a
+  // hatch with no room inside its edge likewise. 5 px keeps a pixel of surface.
+  const tallSeg = (h: number, outcome: string, style: Parameters<typeof drawnCue>[0]) => bar({ stack: null, x: 5, y: 20, w: 10, h, valueY: 20, valueHeight: h, edge: 2, outcome, cue: drawnCue(style) });
+  assert.match(problems(chart([tallSeg(4, 'unknown', OUTCOMES['unknown']!.tall)], 2)).join('\n'), /no room inside its 2 px edge/);
+  assert.match(problems(chart([tallSeg(4, 'failed', OUTCOMES['failed']!.tall)], 2)).join('\n'), /no room inside its 2 px edge/);
+  assert.deepEqual(problems(chart([tallSeg(5, 'unknown', OUTCOMES['unknown']!.tall)], 2)), []);
   // A status with no cues declared is not measured, never a pass.
   assert.match(problems(chart([at('skipped', plain('#000'))])).join('\n'), /has no cues declared \(not measured\)/);
   // No two statuses share a cue (a shape, not a shade).

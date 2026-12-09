@@ -1,5 +1,5 @@
 import type { PaddockChartTokens } from '@decryp7/paddock-ui';
-import { withPatternEdge, type PdShortShape } from './stack';
+import { STACK_GAP_PX, withPatternEdge, type PdShortShape } from './stack';
 
 /** Every outcome of a job, check or download a chart series can show (the token test measures each pair of them). */
 export const PD_OUTCOMES = ['succeeded', 'failed', 'cancelled', 'unknown'] as const;
@@ -75,7 +75,9 @@ const OUTCOME_EDGE_PX = 2;
  * legend and the tooltip name it as well, so a status is never colour alone.
  */
 export function outcomeItemStyle(outcome: PdOutcome, c: PdOutcomeColors): PdOutcomeStyle {
-  const short = (cue: PdShortShape['cue'], fill: string, period: number): PdShortShape => ({ cue, fill, surface: c.surface1, fits: 2 * OUTCOME_EDGE_PX + period });
+  // The look fits where its edge on both sides, one period of its pattern and the 1 px crispStacks leaves between edged segments do
+  // (round 10: a 5 px Unknown drawn 4 px tall was all edge, solid in Succeeded's grey).
+  const short = (cue: PdShortShape['cue'], fill: string, period: number): PdShortShape => ({ cue, fill, surface: c.surface1, fits: 2 * OUTCOME_EDGE_PX + period + STACK_GAP_PX });
   switch (outcome) {
     case 'succeeded':
       return { color: c.neutralBar, pdOutcome: outcome };

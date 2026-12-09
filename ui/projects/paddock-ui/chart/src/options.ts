@@ -170,7 +170,7 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
   const formatX = spec.formatX ?? ((x: string | number) => defaultFormatX(x, spec.time));
   const legend = spec.legend ?? (spec.kind === 'donut' || spec.series.length > 1);
   const animation = { animation: drawing.animate, ...(drawing.animate ? {} : { animationDuration: 0, animationDurationUpdate: 0 }) };
-  const legendOption = { legend: { ...PD_LEGEND_LAYOUT, show: legend, left: 12, data: spec.kind === 'donut' ? spec.x.map(String) : spec.series.map((s) => s.name) } };
+  const legendOption = { legend: { ...PD_LEGEND_LAYOUT, show: legend, left: PLOT_INSET_PX, data: spec.kind === 'donut' ? spec.x.map(String) : spec.series.map((s) => s.name) } };
 
   if (spec.kind === 'donut') {
     const parts = ringParts(spec);
@@ -290,7 +290,8 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
         );
       },
     },
-    grid: { top: legend ? 36 : 12, left: 12, right: 12, bottom: spec.zoom ? 28 : 8, containLabel: true },
+    // 16 px in from the card's sides: a line's end, and its last label aligned to it, keep clear of the card's edge (round 9, P2-13).
+    grid: { top: legend ? 36 : 12, left: PLOT_INSET_PX, right: PLOT_INSET_PX, bottom: spec.zoom ? 28 : 8, containLabel: true },
     // No min or max on the time axis: ECharts nices its extent to whole ticks, so it never labels a not-nice end beside the nearest
     // tick (scale/Time.js adds such an end only to a fixed extent; Debrief's charts, which fix it, drop their end labels).
     xAxis: spec.time ? { type: 'time', axisLabel: { hideOverlap: true } } : { type: 'category', data: spec.x.map(String), boundaryGap: bars, axisLabel: { hideOverlap: true, formatter: (v: string) => formatX(v), ...(bars ? {} : ENDS_INWARD) } },
@@ -300,6 +301,9 @@ export function chartOption(spec: PdChartSpec, t: PaddockChartTokens, drawing: P
     ...(spec.zoom ? { dataZoom: [{ type: 'inside' }] } : {}),
   };
 }
+
+/** The plot's inset from the card's left and right sides, px. */
+const PLOT_INSET_PX = 16;
 
 /** A line's first and last category labels, at the plot's ends, aligned inwards so they never reach the card's edge (round 9, P2-13). */
 const ENDS_INWARD = { alignMinLabel: 'left', alignMaxLabel: 'right' } as const;
