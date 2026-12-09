@@ -614,6 +614,7 @@ fn command_in(
         Err("the planner gave no per-workspace package list".into())
     };
     facts.goldens = crate::generators::row_due_in(&work, &history, &graph, &change.files);
+    facts.rule54 = rule54_fact(args, &shape, &pushes, &work, &plan);
     facts.overlap = match (&args.overlap_since, &change.base) {
         (None, _) => overlap::Overlap::NotAsked,
         (Some(_), None) => overlap::Overlap::Unknown("the change has no base to measure main's side from".into()),
@@ -745,6 +746,7 @@ fn command_in(
         }
     }
     rows.extend(extra_ref_rows(&extra));
+    excuse_advisory(&mut rows);
     accept_not_measured(&mut rows, &accept, &state);
     if let Some(sha) = &slow_sha {
         if let Err(e) = train_split::finish(&state, sha, &rows) {
@@ -1351,6 +1353,48 @@ pub fn parse_refs(input: &str) -> Vec<String> {
     shas
 }
 
+/// Who excuses an advisory row ([`crate::gate_rows::RowKind::advisory_at_push`]): the table, not a person.
+pub const ADVISORY: &str = "the push gate (advisory at push)";
+
+/// What rule 54 says of the pushed branch (user decision 340), for a developer's push or a person's run; `NotAsked` for every other shape,
+/// the member gate and `sync-member`, which read it for a train member themselves (decision 306). A dry run reads no server.
+fn rule54_fact(args: &PrePushArgs, shape: &push_shape::Shape, pushes: &[Pushed], work: &Path, plan: &Value) -> gates::Rule54Fact {
+    if args.member_gate || !matches!(shape, push_shape::Shape::Developer | push_shape::Shape::Branch) {
+        return gates::Rule54Fact::NotAsked;
+    }
+    if args.dry_run {
+        return gates::Rule54Fact::Read(Err("a dry run reads no trial".into()));
+    }
+    let head = match pushes.first() {
+        Some(p) => Some(p.sha.clone()),
+        None => git_text(work, &["rev-parse", "HEAD"]).map(|t| t.trim().to_string()),
+    };
+    let Some(head) = head.filter(|h| !h.is_empty()) else {
+        return gates::Rule54Fact::Read(Err("the head commit cannot be read".into()));
+    };
+    let branch = match pushes.first() {
+        Some(p) => p.remote_ref.strip_prefix("refs/heads/").map(str::to_string),
+        None => git_text(work, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map(|t| t.trim().to_string()),
+    }
+    .filter(|b| !b.is_empty());
+    gates::Rule54Fact::Read(Ok(crate::merge_check::member_rule54::reach_in_plan(
+        work,
+        &head,
+        branch.as_deref(),
+        plan,
+    )))
+}
+
+/// Excuses the not-measured rows whose table entry says a developer's push goes on without them ([`ADVISORY`]): still not proven and never
+/// a pass, shown with their next step, but not a reason to stop the push (a push cannot hold the trial of its own pushed head).
+pub fn excuse_advisory(rows: &mut [(String, Row)]) {
+    for (id, v) in rows.iter_mut() {
+        if v.kind() == Kind::NotMeasured && crate::gate_rows::advisory_at_push(id) {
+            v.excused_by = Some(ADVISORY.to_string());
+        }
+    }
+}
+
 /// Turns the not-measured rows a person named (by full row id) into accepted ones and logs each use: when, who, which row and why.
 pub fn accept_not_measured(rows: &mut [(String, Row)], accept: &[String], state: &Path) {
     for (id, v) in rows.iter_mut() {
@@ -1507,10 +1551,15 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
             }
             Kind::Accepted => {
                 accepted += 1;
-                (
-                    format!("ACCEPTED      {id:<34} not measured ({reason}); named by its full id in PADDOCK_ACCEPT_NOT_MEASURED, logged"),
-                    "accepted",
-                )
+                let by = if v.excused_by.as_deref() == Some(ADVISORY) {
+                    format!(
+                        "advisory at a push, which cannot hold the trial of its own pushed head, so it does not stop the push (decision 340). Next: {}",
+                        v.next
+                    )
+                } else {
+                    "named by its full id in PADDOCK_ACCEPT_NOT_MEASURED, logged".to_string()
+                };
+                (format!("ACCEPTED      {id:<34} not measured ({reason}); {by}"), "accepted")
             }
             Kind::Failed => {
                 fail += 1;
@@ -1822,6 +1871,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         goldens: Ok(Vec::new()),
         overlap: Default::default(),
         priority: Default::default(),
+        rule54: Default::default(),
     }
 }
 

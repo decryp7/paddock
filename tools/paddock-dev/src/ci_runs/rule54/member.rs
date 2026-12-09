@@ -131,15 +131,29 @@ pub fn required_at_with(
     plan: &dyn Fn(&str, &str) -> Result<Value, String>,
 ) -> Result<BTreeSet<String>, String> {
     let git = Git::new(root);
+    let (full, release, active) = tree_facts(&git, head)?;
+    let chain = chain(&git, &full, bases).map_err(|e| format!("the member's history could not be read ({e})"))?;
+    required_for(&git, &chain, bases, &release, &active, plan)
+}
+
+/// The full sha of `head`, and the release workflows and active apps of its tree.
+fn tree_facts(git: &Git, head: &str) -> Result<(String, BTreeMap<String, Target>, BTreeSet<String>), String> {
     let full = git
         .text(&["rev-parse", "--verify", &format!("{head}^{{commit}}")])
         .map(|t| t.trim().to_string())
         .map_err(|e| format!("the member's head could not be read ({e})"))?;
-    let chain = chain(&git, &full, bases).map_err(|e| format!("the member's history could not be read ({e})"))?;
-    let src = AtRev { git: &git, rev: full };
+    let src = AtRev { git, rev: full.clone() };
     let release = release_workflows(&src).map_err(|e| format!("the release workflows could not be read ({e})"))?;
     let active = active_apps(&src)?;
-    required_for(&git, &chain, bases, &release, &active, plan)
+    Ok((full, release, active))
+}
+
+/// The apps rule 54 asks of the branch at `head` when the planner's answer `plan` for it is already in hand (the push gate plans its
+/// own change once; `merge ready-check` and the member read call [`required_at`], which plans): [`required_apps`] over the release
+/// workflows and active apps of `head`'s tree.
+pub fn required_in_plan(root: &Path, head: &str, plan: &Value) -> Result<BTreeSet<String>, String> {
+    let (_, release, active) = tree_facts(&Git::new(root), head)?;
+    Ok(required_apps(plan, &release, &active))
 }
 
 /// The apps rule 54 asks of the member whose first-parent `chain` ends at its own tip: the plan of `<plan base>..<own tip>`
