@@ -227,6 +227,7 @@ pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Lim
         // A reader that opened a file of the old entry keeps reading it: the folder is renamed away, deleted after the new one is in.
         fs::rename(&entry, &gone).map_err(|e| format!("cannot move the old entry {} away: {e}", entry.display()))?;
     }
+    // conformance: write-atomic — a whole folder is published by renaming its staging copy into place, not a file written in one piece
     fs::rename(&tmp, &entry).map_err(|e| {
         rm(store, &tmp);
         format!("cannot put the entry {} in place: {e}", entry.display())
