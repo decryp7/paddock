@@ -919,3 +919,13 @@ regenerate = "node icons/tools/install.mjs"
 paths = ["icons/**"]
 cost = "fast"
 "#;
+
+/// User decision 336, caller class "generators" (`gen check`'s changed paths): a clone whose `main` and `origin/main` are stale lists
+/// only what the topic changed, not what main took since. Red before the resolver: it listed `moved-by-main.toml` too.
+#[test]
+fn the_paths_changed_since_the_base_ignore_a_stale_main() {
+    let s = crate::base_ref::fixture::stale();
+    for base in ["origin/main", "main"] {
+        assert_eq!(changed_since(&s.clone, base).unwrap(), ["topic.txt"], "base {base}");
+    }
+}
