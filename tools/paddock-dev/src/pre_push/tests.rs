@@ -2,7 +2,7 @@
 
 use super::budget::Timing;
 use super::exec::{Done, Exec, Kind, Limits, Row, RunOpts, run_all_timed, run_all_with, test_subject};
-use super::gates::{AUDIT_PROFILE, Change, Facts, Gate, Need, Planned, audit_dev_filter, plan_gates, windows_skip_reason};
+use super::gates::{AUDIT_PROFILE, Change, Facts, Gate, Need, Planned, Rule54Fact, audit_dev_filter, plan_gates, windows_skip_reason};
 use super::{accept_not_measured, parse_refs, render, render_timed};
 use crate::throttle::QUEUE_STALL;
 use paddock_cli::Exit;
@@ -46,6 +46,7 @@ fn facts() -> Facts {
         goldens: Ok(Vec::new()),
         overlap: Default::default(),
         priority: Default::default(),
+        rule54: Default::default(),
     }
 }
 
@@ -332,7 +333,12 @@ fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
         .filter(|id| !crate::gate_rows::kind_of(id).is_some_and(|k| k.per_workspace))
         .collect();
     fixed.sort();
-    let mut want: Vec<String> = crate::gate_rows::row_set().iter().map(|s| s.to_string()).collect();
+    // `rule54` is never a run gate: it plans a skip, or a not-measured row with the trial command (its own test, above).
+    let mut want: Vec<String> = crate::gate_rows::row_set()
+        .iter()
+        .filter(|s| **s != "rule54")
+        .map(|s| s.to_string())
+        .collect();
     want.sort();
     assert_eq!(fixed, want, "add the new row to the table in gate_rows.rs");
 }
@@ -1092,9 +1098,42 @@ struct Fake {
     dev_program: Option<String>,
     /// The limits every gate was started with.
     limits: Mutex<Vec<(String, Limits)>>,
+    /// What starts the detached slow run of a developer's push (None: this executor starts none).
+    slow: Option<SpyStarter>,
+}
+
+/// A stand-in for the starter of the detached slow rows: it starts no process (ER-14) and keeps what it was asked.
+#[derive(Default)]
+struct SpyStarter {
+    started: Mutex<Vec<(String, String, String)>>,
+}
+
+impl super::detached_slow::Starter for SpyStarter {
+    fn start(&self, req: &super::detached_slow::Request) -> Result<super::detached_slow::Entry, String> {
+        self.started
+            .lock()
+            .unwrap()
+            .push((req.sha.clone(), req.remote_ref.clone(), req.stdin.clone()));
+        Ok(super::detached_slow::Entry {
+            remote_ref: req.remote_ref.clone(),
+            sha: req.sha.clone(),
+            pid: 4242,
+            start_micros: 77,
+            log: req.state.join("slow-runs/spy.log"),
+        })
+    }
+    fn cancel(&self, e: &super::detached_slow::Entry) -> String {
+        format!("cancel {}", e.pid)
+    }
+    fn presence(&self, _: &super::detached_slow::Entry) -> paddock_proc::Presence {
+        paddock_proc::Presence::Running
+    }
 }
 
 impl Exec for Fake {
+    fn slow_starter(&self) -> Option<&dyn super::detached_slow::Starter> {
+        self.slow.as_ref().map(|s| s as &dyn super::detached_slow::Starter)
+    }
     fn dev_program(&self) -> Result<String, String> {
         self.dev_program.clone().map_or_else(
             || {
@@ -1854,6 +1893,7 @@ mod known_commit {
             accept_not_measured: vec![],
             no_reuse: false,
             overlap_since: None,
+            slow_held_by: None,
             set: Default::default(),
             cancel_ci_run: None,
             priority: Default::default(),
@@ -2268,15 +2308,16 @@ mod known_commit {
         (ran, rep)
     }
 
-    /// User decision 171 (2026-11-29): a push to a scratch ref (`sync/*`, `trial/sync/*`) runs the fast rows only; a normal branch
-    /// still runs the slow ones. Both pushes are of the same commit, so the rows differ by the shape alone.
+    /// User decision 171 (2026-11-29): a push to a scratch ref (`sync/*`, `trial/sync/*`) runs the fast rows only; a full-gate push (a
+    /// tag here; a developer's branch has run only the fast rows since decision 323) still runs the slow ones. Both pushes are of the
+    /// same commit, so the rows differ by the shape alone.
     #[test]
     fn a_scratch_push_runs_only_the_fast_rows_and_a_branch_push_the_slow_ones_too() {
         use super::super::push_shape::skipped_row;
         let (_d, r, _one, two) = repo();
         let zero = "0".repeat(40);
         let to = |remote_ref: &str| format!("refs/heads/x {two} {remote_ref} {zero}\n");
-        let (branch_ran, _) = rows_run(&to("refs/heads/feat/x"), &r);
+        let (branch_ran, _) = rows_run(&to("refs/tags/x-v1.0.0"), &r);
         let slow_in_branch: Vec<&String> = branch_ran.iter().filter(|id| skipped_row(id)).collect();
         assert!(
             !slow_in_branch.is_empty(),
@@ -2295,6 +2336,126 @@ mod known_commit {
                 assert_eq!(row["verdict"], "skipped", "{id} is skipped, never a pass: {row}");
             }
         }
+    }
+
+    /// Decision 323 (2026-12-08): a developer's push runs no slow row in the push itself and says so; the control is the same commit pushed
+    /// as a tag (the full gate), which says nothing of a detached run. This fixture's push is never green (it has no node_modules), so
+    /// no run starts here: the start after a green push is pinned on `slow_after_fast` below.
+    #[test]
+    fn a_developer_push_says_its_slow_rows_run_detached_and_a_red_push_starts_none() {
+        use super::super::push_shape::detached_row;
+        let (_d, r, _one, two) = repo();
+        let zero = "0".repeat(40);
+        let gates = super::Fake {
+            dev_program: Some("/x/dev".into()),
+            slow: Some(Default::default()),
+            ..Default::default()
+        };
+        let push = |remote_ref: &str, g: &super::Fake| {
+            command_in(
+                &PrePushArgs {
+                    root: Some(r.clone()),
+                    ..args()
+                },
+                &r,
+                &format!("refs/heads/x {two} {remote_ref} {zero}\n"),
+                &fake(None, Err("x")),
+                crate::local_sccache::Lazy::off(),
+                Some(g),
+            )
+            .unwrap()
+        };
+        let dev = push("refs/heads/feat/x", &gates);
+        assert!(
+            gates.ran.lock().unwrap().iter().all(|id| !detached_row(id)),
+            "no slow row runs in the push"
+        );
+        assert!(
+            dev.text.contains("developer push:") && dev.text.contains("run detached on the pushed commit"),
+            "{}",
+            dev.text
+        );
+        assert_ne!(dev.exit, Exit::Ok, "this fixture is not green");
+        assert!(
+            gates.slow.as_ref().unwrap().started.lock().unwrap().is_empty(),
+            "a push that is not green starts no run"
+        );
+        let tag_gates = super::Fake {
+            dev_program: Some("/x/dev".into()),
+            slow: Some(Default::default()),
+            ..Default::default()
+        };
+        let tag = push("refs/tags/x-v1.0.0", &tag_gates);
+        assert!(!tag.text.contains("developer push:"), "{}", tag.text);
+    }
+
+    /// The start itself, on a green push: one run of the exact pushed commit, fed the push's own lines, named in one line (pid plus start
+    /// time, log). Not for a red or not-measured push, a partial run, a dry run, a push of another shape, and never from the slow run itself.
+    #[test]
+    fn the_slow_run_starts_once_after_a_green_developer_push_and_in_no_other_case() {
+        use super::super::push_shape::{self, Shape};
+        use super::super::{parse_push, slow_after_fast};
+        use super::SpyStarter;
+        let d = tempfile::tempdir().unwrap();
+        let line = format!("refs/heads/x {} refs/heads/feat/x {}\n", "a".repeat(40), "0".repeat(40));
+        let pushed = parse_push(&line).unwrap().remove(0);
+        let spy = SpyStarter::default();
+        let ask = |a: &PrePushArgs, rule: push_shape::Rule, exit: Exit, st: Option<&dyn super::super::detached_slow::Starter>| {
+            slow_after_fast(rule, a, exit, Some(&pushed), st, d.path(), &line, d.path())
+        };
+        let dev = Shape::Developer.rule();
+        let started = ask(&args(), dev, Exit::Ok, Some(&spy)).expect("a green developer push starts the run");
+        assert_eq!(started.outcome, "started");
+        assert!(
+            started.line.contains("pid 4242 (started at 77") && started.line.contains("log "),
+            "{}",
+            started.line
+        );
+        assert_eq!(
+            *spy.started.lock().unwrap(),
+            [("a".repeat(40), "refs/heads/feat/x".to_string(), line.clone())]
+        );
+        // Every other case starts nothing: positive control above, one change each below.
+        let none = |a: &PrePushArgs, rule, exit| ask(a, rule, exit, Some(&spy)).is_none();
+        assert!(none(&args(), dev, Exit::Findings) && none(&args(), dev, Exit::NotMeasured) && none(&args(), dev, Exit::CheckBroken));
+        assert!(
+            none(&args(), Shape::Branch.rule(), Exit::Ok)
+                && none(&args(), Shape::Scratch.rule(), Exit::Ok)
+                && none(&args(), Shape::Main.rule(), Exit::Ok)
+        );
+        assert!(none(
+            &PrePushArgs {
+                only: vec!["fmt".into()],
+                ..args()
+            },
+            dev,
+            Exit::Ok
+        ));
+        assert!(none(
+            &PrePushArgs {
+                files: vec!["a".into()],
+                ..args()
+            },
+            dev,
+            Exit::Ok
+        ));
+        assert!(none(&PrePushArgs { dry_run: true, ..args() }, dev, Exit::Ok));
+        assert!(
+            none(
+                &PrePushArgs {
+                    set: super::super::train_split::RowSet::Slow,
+                    ..args()
+                },
+                dev,
+                Exit::Ok
+            ),
+            "the slow run starts no run"
+        );
+        assert!(
+            ask(&args(), dev, Exit::Ok, None).is_none(),
+            "an executor with no starter starts none"
+        );
+        assert_eq!(spy.started.lock().unwrap().len(), 1, "exactly the one start");
     }
 
     /// A scratch run skipped rows, so it is not a complete pass and leaves no pass record (the table's `leaves_record` is tested
@@ -2334,7 +2495,7 @@ mod known_commit {
             "the guard asked: {:?}",
             l.asked.borrow()
         );
-        let (branch_ran, _) = rows_run(&format!("refs/heads/x {two} refs/heads/feat/x {}\n", "0".repeat(40)), &r);
+        let (branch_ran, _) = rows_run(&format!("refs/heads/x {two} refs/tags/x-v1.0.0 {}\n", "0".repeat(40)), &r);
         let ran = gates.ran.lock().unwrap().clone();
         assert!(rep.data["verdict"] != "known_commit", "{rep:?}");
         assert!(
@@ -2680,6 +2841,7 @@ mod base_choice {
             accept_not_measured: vec![],
             no_reuse: false,
             overlap_since: None,
+            slow_held_by: None,
             set: Default::default(),
             cancel_ci_run: None,
             priority: Default::default(),
@@ -4664,15 +4826,18 @@ mod member_tests {
     #[test]
     fn the_fast_and_slow_sets_split_the_member_gate_at_the_host_tests() {
         use crate::pre_push::train_split::{RowSet, select};
+        // The host tests: `tests <ws>` and, since decision 323, `text-audits <ws>` (an inactive app's tests that read files as text).
+        let is_host_tests = |i: &str| {
+            ["tests", "text-audits"]
+                .iter()
+                .any(|k| i == *k || i.strip_prefix(*k).is_some_and(|r| r.starts_with(' ')))
+        };
         let planned = plan_gates(&plan2(), &change(FILES), &member());
         let all = ids_of_all(&planned);
         let fast = ids_of_all(&select(planned.clone(), RowSet::Fast));
         let slow = ids_of_all(&select(planned, RowSet::Slow));
-        assert!(
-            !slow.is_empty() && slow.iter().all(|i| i == "tests" || i.starts_with("tests ")),
-            "{slow:?}"
-        );
-        assert!(fast.iter().all(|i| i != "tests" && !i.starts_with("tests ")), "{fast:?}");
+        assert!(!slow.is_empty() && slow.iter().all(|i| is_host_tests(i)), "{slow:?}");
+        assert!(fast.iter().all(|i| !is_host_tests(i)), "{fast:?}");
         for want in [
             "fmt ",
             "lockfile ",
@@ -5138,4 +5303,86 @@ mod no_reach_is_never_safe {
         );
         assert!(text.contains("Safe to push") && exit == Exit::Ok, "{text}");
     }
+}
+
+/// The rule54 row (user decision 340, 2026-12-09; ER-21, third instance): a branch that reaches a release app through a shared crate or an
+/// inactive app and holds no green apps-on trial of its head says `rule54: needed (<apps>)` NOT MEASURED, with the command that makes the
+/// trial. Every state of what was read plans exactly one `rule54` entry, so deleting the row fails here (ER-33).
+#[test]
+fn the_rule54_row_says_needed_not_measured_for_a_branch_without_its_apps_on_trial_and_is_never_dropped() {
+    use crate::merge_check::member_rule54::Reach;
+    let plan_row = |r: Rule54Fact| -> Vec<Planned> {
+        let f = Facts { rule54: r, ..facts() };
+        plan_gates(&plan(), &change(&["crates/paddock-proc/src/lib.rs"]), &f)
+            .into_iter()
+            .filter(|p| match p {
+                Planned::Run(g) => g.id == "rule54",
+                Planned::Skip { id, .. } | Planned::NotMeasured { id, .. } | Planned::Broken { id, .. } => id == "rule54",
+            })
+            .collect()
+    };
+    let needed = Reach::Needed {
+        apps: vec!["dyno".into(), "pitwall".into()],
+        why: "no trial of this head ran with them switched on".into(),
+        next: crate::merge_check::member_rule54::trial_command("feat/x", &["dyno".into(), "pitwall".into()]),
+    };
+    for fact in [
+        Rule54Fact::NotAsked,
+        Rule54Fact::Read(Err("planner down".into())),
+        Rule54Fact::Read(Ok(Reach::NotApplicable)),
+        Rule54Fact::Read(Ok(Reach::Held(Some(7)))),
+        Rule54Fact::Read(Ok(needed.clone())),
+    ] {
+        assert_eq!(plan_row(fact.clone()).len(), 1, "exactly one rule54 entry for {fact:?}");
+    }
+    match plan_row(Rule54Fact::Read(Ok(needed))).as_slice() {
+        [Planned::NotMeasured { reason, next, .. }] => {
+            assert!(reason.starts_with("rule54: needed (dyno, pitwall)"), "{reason}");
+            assert!(next.contains("--trial feat/x --onto origin/main --activate dyno,pitwall"), "{next}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Everything else is a skip with a closed reason that is not a pass, except what could not be read: not measured.
+    let code = |r: Rule54Fact| match plan_row(r).as_slice() {
+        [Planned::Skip { reason, .. }] => reason.code().to_string(),
+        [Planned::NotMeasured { .. }] => "not measured".to_string(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(code(Rule54Fact::NotAsked), "not-here");
+    assert_eq!(code(Rule54Fact::Read(Ok(Reach::NotApplicable))), "untouched");
+    assert_eq!(code(Rule54Fact::Read(Ok(Reach::Held(None)))), "held");
+    assert_eq!(code(Rule54Fact::Read(Err("planner down".into()))), "not measured");
+    assert!(crate::gate_rows::row_set().contains(&"rule54") && crate::gate_rows::advisory_at_push("rule54"));
+    assert!(!crate::gate_rows::advisory_at_push("goldens"), "only the rule54 row is advisory");
+}
+
+/// A developer's push reports the rule54 row and goes on (a push cannot hold the trial of its own pushed head): the row is still not
+/// proven, shown with its next step, and never a pass; every other not-measured row still stops the push.
+#[test]
+fn an_unmet_rule54_row_is_reported_but_does_not_stop_a_push_while_any_other_not_measured_row_does() {
+    let rule54 = || Row::not_measured("rule54: needed (dyno)", "run ./dev ci dispatch ci.yml --trial b --activate dyno");
+    let other = || Row::not_measured("which generators the change reaches could not be told", "run gen check");
+    let mut rows = vec![("rule54".to_string(), rule54())];
+    super::excuse_advisory(&mut rows);
+    assert_eq!(rows[0].1.kind(), Kind::Accepted, "excused by the table, never passed");
+    assert_ne!(rows[0].1.kind(), Kind::Passed);
+    let report = render("h", &rows);
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    assert!(
+        report.text.contains("rule54: needed (dyno)") && report.text.contains("does not stop the push"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report.text.contains("run ./dev ci dispatch"),
+        "the next step is shown: {}",
+        report.text
+    );
+    // positive control: the same not-measured outcome in any other row (or beside it) stops the push
+    let mut rows = vec![("rule54".to_string(), rule54()), ("goldens".to_string(), other())];
+    super::excuse_advisory(&mut rows);
+    assert_eq!(rows[1].1.kind(), Kind::NotMeasured);
+    assert_eq!(render("h", &rows).exit, Exit::NotMeasured);
+    // and the person's override is not what excused it: nothing is logged for the table's own rule
+    assert_eq!(rows[0].1.excused_by.as_deref(), Some(super::ADVISORY));
 }

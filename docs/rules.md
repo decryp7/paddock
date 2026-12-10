@@ -31,6 +31,8 @@ unique (C31).
    2026-11-24 carries an expiry date (`review_by` of its `[[report_only]]` entry in docs/gates.toml) at most 14 days
    later, and by then it is flipped to blocking, switched over (the old side deleted) or removed. C100 warns a week
    before; after the date it blocks release tags and the entry's own changes, and warns on any other push (user, 2026-11-24).
+   The user may extend an entry once, to 28 days after its `since` at most, in a commit whose `Gates-date:` trailer for that move is approved
+   by the user; no trailer, another approver, a date past 28 days and a second extension are C100 errors (user decision 335, 2026-12-08).
    Every report-only check, register and hook carries a review date; if it caught nothing real by then it is deleted, not extended, and extending needs the user (ER-41, 2026-11-24).
    A report-only gate reports in the job summary, a `::warning::` per finding and the terminal, with a test
    that a planted finding appears there (ER-41, user, 2026-11-24).
@@ -259,7 +261,10 @@ unique (C31).
     agents has its own allowance of 30 min per push and is reported apart (ADR 0102 and its 2026-11-15 amendment). Lint and type-check of the touched
     TS files stay by hand until WP-3. Then dispatch with `./dev`
     and, at the same time, run the slower local checks in parallel: the affected host tests (`tests <ws>`, macOS; the Linux tests are
-    CI's Linux jobs, user 2026-11-26) and timing-sensitive tests under load. In the train this is the ER-53 split: `./dev check
+    CI's Linux jobs, user 2026-11-26) and timing-sensitive tests under load. A developer's push no longer waits for the host tests
+    (user decision 323, 2026-12-08): it runs the fast rows, then starts them detached on the exact pushed commit and prints the run's
+    handle and log; the member gate reuses a green record of the member's head, refuses a red one, and runs the rows itself when
+    the record is missing or unfinished (AGENTS.md, "A developer's push runs the fast rows"). In the train this is the ER-53 split: `./dev check
     --pre-push --member-gate --set fast` first, then `./dev ci dispatch` (prints `run <id>`), then `--set slow --cancel-ci-run <id>`
     beside it: a slow-row failure cancels that run at once through `./dev ci cancel <id>` (the run's own cancel URL, never the newest
     run; a cancelled run reads "cancelled: not measured"), and the landing (ER-49) needs both the complete green CI run and the green
@@ -633,7 +638,7 @@ question belongs to whoever knows what else wants the state (user decision 194, 
 So: (1) one process class sweeps, with a keep set that covers every instance; (2) mutual exclusion is a kernel lock on a file outside
 anything swept; (3) when a pid is alive, a sweep keeps, whatever the start time says; (4) a lock is taken settled (five checks, as
 `InstanceLock::claim`), a sweep takes one look or none, and a lock file is private to its account or not used; (5) an identity that crosses
-machines names the boot and the pid namespace, or it is judged by age only. C187 (report-only, review 2026-12-16) flags, in one function, a
+machines names the boot and the pid namespace, or it is judged by age only. C187 (blocking since its first green run, ci.yml trial run 9973 on trial/fix/debrief-owned-records (36c9eb84c, 2026-12-09; ER-41)) flags, in one function, a
 `remove_dir_all`, `remove_file` or `safe_remove` beside a judgement of a bare pid or a recorded start that is not `== Gone`, and
 `create_new(true)` on a name ending `.lock` or `.take`; a removal in the branch of an `if` that tests an age and no process is accepted (user, 2026-12-02, in chat, decision 217); a judgement made in another function is its documented blind spot. *Why:* eleven
 reproduced losses with one shape (docs/lessons.md, "State that only its owner's clean exit removes"): a sweep or a takeover removed what a
@@ -727,6 +732,20 @@ change that removes it. (3) A conformance check already follows (1) on both host
 every landing from at least run 9521 (2026-11-30) to 9826 while every shard printed `CHECK BROKEN` (sccache refused its incremental
 baseline), and nobody read the warning for a week; C186 went red on nightlies 9578 and 9661 only because the conformance host already
 did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-green-runs-2026-12-06-decision-285)). Status: in force.
+
+## Tests run without admin rights (user decision 314, 2026-12-07)
+117. **Tests run without administrator rights wherever possible** (user decisions 313 and 314, 2026-12-07, in chat; ER-14, ER-33, ER-37, ER-44).
+(1) A test never needs an elevated token when the property it proves can be shown without one. (2) Code whose decisions depend on elevation
+(Program Files, HKLM, the owner SYSTEM or Administrators) gets a test-only seam: a cargo feature, off in every shipped build, that substitutes the root
+(a private registry key through `RegOverridePredefKey`, a scratch folder) and the trusted accounts (the invoking user) without changing any decision. The
+program reports it (`self-test` prints `seams=present|absent`), a release-gate check requires `absent` on every shipped artifact, and that check has a positive
+control. (3) A property that truly needs an administrator is listed by name as "elevated, not measured" in the plan and in the job's output, is never claimed
+as covered, and is listed until a run on an elevated machine covers it (none yet: plan §5). (4) A test that cannot run is registered as not run (`[[ignored]]` in docs/gates.toml) with its stage,
+never left silently gated. *Why:* the 27 tests of `crates/paddock-setup/tests/vm/windows.rs`, the only tests of the elevated updater's refusals, ran nowhere
+from 2026-11-24, because the Windows runner's token is a filtered administrator (run 9884) and the tests wanted Program Files and HKLM
+([lessons.md](lessons.md#tests-that-need-admin-rights-ran-nowhere-2026-12-07-decisions-301-312-313-314)). First instance: [the plan](plans/setup-vm-tests-unelevated.md)
+(decision 313: seams S1 and S2, stage 1 runs the five tests that need none). Status: in force for new tests and for the paddock-setup port; older tests
+move when they are next touched.
 
 ## A tool path is tested through the real check (user decision 309, 2026-12-07)
 114. **A new tool path whose output another check judges is tested end to end through that real check, never a

@@ -1,0 +1,20 @@
+2026-12-06T12:15:03.4784930Z Job: app
+2026-12-06T12:15:40.9840920Z [32;1m    Starting[0m [1m465[0m tests across [1m10[0m binaries
+2026-12-06T12:15:56.2239100Z [32;1m     Summary[0m [  15.241s] [1m465[0m tests run: [1m465[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-06T12:16:07.4450110Z Success - Post ./.gitea/actions/job-record
+2026-12-06T12:16:07.4452920Z Success - Post ./.gitea/actions/job-isolation
+2026-12-06T12:16:07.4455690Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-06T12:16:07.4458240Z Success - Post ./.gitea/actions/prune-build-folder
+2026-12-06T12:16:07.4461180Z Success - Post ./.gitea/actions/host-cleanup
+2026-12-06T12:16:07.4465900Z Success - Post ./.gitea/actions/app-gates
+2026-12-06T12:16:07.4468540Z Success - Post ./.gitea/actions/host-tools
+2026-12-06T12:16:07.4472790Z Success - Post ./dev tool cache
+2026-12-06T12:16:07.4474300Z Success - Post ./.gitea/actions/setup-rust
+2026-12-06T12:16:07.4476930Z Success - Post ./.gitea/actions/build-folder
+2026-12-06T12:16:07.4479450Z Success - Post ./.gitea/actions/kept-clone
+2026-12-06T12:16:07.4481810Z Success - Post ./.gitea/actions/job-isolation
+2026-12-06T12:16:07.4487970Z Success - Post ./dev tool cache
+2026-12-06T12:16:07.4491020Z Success - Post ./.gitea/actions/build-jobs
+2026-12-06T12:16:07.9740310Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T12:16:07.9750770Z Cleaning up container for job app pitcrew (macos-latest)
+2026-12-06T12:16:07.9921240Z Job succeeded

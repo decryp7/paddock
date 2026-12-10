@@ -158,10 +158,13 @@ pub type Renames = HashMap<String, String>;
 /// Gives an entry the path its file has now ([`growth_following`]).
 pub type Rekey<'a, T> = dyn Fn(T, &Renames) -> T + 'a;
 
-/// The merge base of HEAD and `base_ref`; on the target branch itself (HEAD is its own merge base) the commit's first parent.
+/// The merge base of HEAD and `base_ref`, read against the commit the ref means NOW ([`crate::base_ref::resolve`]: a remote's branch is
+/// asked for, never a stale local ref; user decision 336); on the target branch itself (HEAD is its own merge base) the commit's first
+/// parent. A base that cannot be resolved is the error, so a growth check reports "not measured" with the cause.
 pub(super) fn merge_base(root: &Path, base_ref: &str) -> Result<String, (String, String)> {
     let head = git(root, &["rev-parse", "HEAD"])?.trim_matches(is_js_space).to_string();
-    let base = git(root, &["merge-base", "HEAD", base_ref])?.trim_matches(is_js_space).to_string();
+    let tip = crate::base_ref::resolve(root, base_ref).map_err(|why| (format!("Command failed: git merge-base HEAD {base_ref}"), why))?;
+    let base = git(root, &["merge-base", "HEAD", &tip])?.trim_matches(is_js_space).to_string();
     if base == head {
         return Ok(git(root, &["rev-parse", "HEAD^1"])?.trim_matches(is_js_space).to_string());
     }
@@ -591,5 +594,26 @@ mod tests {
             growth(d.path(), "main", "l.txt", &current, &of, &exact, None),
             Growth::Added { added: 3, .. }
         ));
+    }
+
+    /// User decision 336, caller class "checks" (growth, renames, moves): a clone whose `origin/main` and `main` are stale still gets
+    /// the merge base of the remote's real tip, so the topic is not blamed for what main took since. Red before the resolver: the
+    /// merge base was the stale tracking ref's commit.
+    #[test]
+    fn the_merge_base_is_the_remotes_tip_not_a_stale_main_or_tracking_ref() {
+        let s = crate::base_ref::fixture::stale();
+        for base_ref in ["origin/main", "main"] {
+            assert_eq!(merge_base(&s.clone, base_ref).unwrap(), s.tip, "base {base_ref}");
+        }
+    }
+
+    /// Positive control, not measured: a remote that cannot be asked is an error with the cause, not the stale ref's merge base.
+    #[test]
+    fn a_remote_that_cannot_be_asked_gives_no_merge_base() {
+        let s = crate::base_ref::fixture::stale();
+        let gone = s.dir.path().join("gone.git");
+        crate::base_ref::fixture::git(&s.clone, &["remote", "set-url", "origin", gone.to_str().unwrap()]);
+        let (msg, why) = merge_base(&s.clone, "origin/main").unwrap_err();
+        assert!(format!("{msg} {why}").contains("cannot ask origin"), "{msg} {why}");
     }
 }

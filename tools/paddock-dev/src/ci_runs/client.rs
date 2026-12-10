@@ -2,6 +2,7 @@
 //! The run listing of the flake history and `ci verdict`: Gitea's run list, a run's jobs with their times (every attempt), and job
 //! logs (through the planner's [`GiteaRuns`]); the run list is the part `plan_since` does not have.
 
+use super::step_log::StepSpan;
 use super::time::ts;
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
@@ -99,6 +100,9 @@ pub struct TimedJob {
     pub html_url: String,
     /// The names of its steps whose conclusion is `failure` (the jobs API lists each step with `name`, `number` and `conclusion`).
     pub failed_steps: Vec<String>,
+    /// The same failed steps with the seconds they started and completed: what their own part of the log is cut by
+    /// ([`super::step_log`]).
+    pub failed_spans: Vec<StepSpan>,
     /// The names of its steps whose conclusion is anything but `success` (failure, skipped, cancelled, or no conclusion at all).
     pub unpassed_steps: Vec<String>,
     /// The names of its steps whose conclusion is `skipped` (a step whose `if:` did not hold).
@@ -158,6 +162,20 @@ impl TimedJob {
                         .iter()
                         .filter(|s| s["conclusion"] == "failure")
                         .filter_map(|s| s["name"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            failed_spans: j["steps"]
+                .as_array()
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .filter(|s| s["conclusion"] == "failure")
+                        .map(|s| StepSpan {
+                            name: s["name"].as_str().unwrap_or("").to_string(),
+                            started: s["started_at"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
+                            completed: s["completed_at"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
+                        })
                         .collect()
                 })
                 .unwrap_or_default(),
