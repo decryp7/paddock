@@ -79,13 +79,7 @@ fn c184_control_sees_its_planted_contexts() {
 fn c184_is_registered_reserved_and_listed() {
     assert!(registry().iter().any(|c| c.id() == "C184"), "C184 is not in the registry");
     let root = repo_root();
-    assert!(
-        std::fs::read_dir(root.join("conformance/reserved")).unwrap().any(|e| e
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with("C184-"))
-    );
+    assert!(paddock_dev::check_ids::is_reserved(&root, 184), "C184 has no reservation file");
     let ci = std::fs::read_to_string(root.join("conformance/paddock.ci.json")).unwrap();
     let v: serde_json::Value = serde_json::from_str(&ci).unwrap();
     assert!(
