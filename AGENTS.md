@@ -58,8 +58,10 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   worktree after hand-back: its branch is a member, so the landing step does it (one mechanism, ER-22). `./dev worktree clean` without
   `--landed` is unchanged: unlocked, merged, clean, unused ones only. `--dry-run` shows the plan.
 - **New rules take their number at landing (user, 2026-11-25).** A branch writes a new rule in docs/rules.md as `NEW-<slug>.` and
-  cites it as `rule NEW-<slug>`; the train integrator assigns the next free number when the train lands and replaces every citation
-  (a step of the land-train skill, which lives on `chore/playbook-skills` until train f lands). C31 refuses a repeated number and
+  cites it as `rule NEW-<slug>`; the train integrator assigns the next free number when the train lands with `./dev rules number` (user decision 332:
+  it numbers the placeholders, replaces every `rule NEW-<slug>` citation, sets the rule field of each check that names one, runs rustfmt on
+  the Rust files it changed, then `check lists` and `gen check`; a step of the land-train skill, which lives on `chore/playbook-skills` until
+  train f lands). C31 refuses a repeated number and a `rule NEW-<slug>` citation whose placeholder is gone (a hand-numbered rule), and
   warns on a `NEW-` placeholder.
 - **Build folders.** One build folder per app per worktree, kept between tasks for the same app (reusing it is what makes
   rebuilds fast). **Get the folder from `./dev worktree build-dir <workspace>`** (it prints `<dev-targets>/<worktree>-<hash>-<workspace>`

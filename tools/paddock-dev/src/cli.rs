@@ -1,9 +1,9 @@
 use crate::{
     append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
-    ci_isolation, ci_job_model, ci_nextest_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, ci_setup_windows_tests,
-    debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints,
-    lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr, pre_push, queue,
-    release_isolation, slots, test_cache, test_features, wait, worktree,
+    ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
+    ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
+    input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr,
+    pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -106,6 +106,11 @@ enum Command {
     Deps {
         #[command(subcommand)]
         command: deps_cache::DepsCommand,
+    },
+    /// The rules file: `number` gives every `NEW-<slug>` rule the next free number and rewrites its citations and checks' rule fields.
+    Rules {
+        #[command(subcommand)]
+        command: RulesCommand,
     },
     /// Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and
     /// the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`).
@@ -513,6 +518,10 @@ enum CiCommand {
     /// runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the
     /// build or the set-up broke) is exit 7, so the step needs no `continue-on-error`.
     NextestExit(ci_nextest_exit::NextestExitArgs),
+    /// What a report-only `playwright test` step ended with, as an exit code (rule 113, user decision 288): the step runs
+    /// Playwright with the json reporter and hands its exit code and report here; a failed test of the finding project is a warning and exit 0,
+    /// no test run is exit 6, and a broken harness (another project failed, a global error, no report) is exit 7.
+    PlaywrightExit(ci_playwright_exit::PlaywrightExitArgs),
     /// CARGO_BUILD_JOBS and NEXTEST_TEST_THREADS for the job: the runner's share of the host (the port of
     /// conformance/ci/build-jobs.sh). Assignments to $GITHUB_ENV (or standard output without it), the reason on standard error.
     BuildJobs(ci_build_jobs::BuildJobsArgs),
@@ -714,6 +723,23 @@ struct LocksArgs {
     /// The repository root (default: the folder containing .git, found from the current folder).
     #[arg(long)]
     root: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum RulesCommand {
+    /// Number the `NEW-<slug>` rules of docs/rules.md, rewrite every `rule NEW-<slug>` citation and each check's rule field, run
+    /// rustfmt on the Rust files it changed, then `check lists` and `gen check` (see `rules_number`).
+    Number {
+        /// The repository root (default: the current repository).
+        #[arg(long)]
+        root: Option<std::path::PathBuf>,
+        /// Print the plan; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip `check lists` and `gen check` after the rewrite (the rewrite and rustfmt still run).
+        #[arg(long)]
+        no_follow_up: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1083,6 +1109,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             command: CiCommand::NextestExit(a),
         } => ci_nextest_exit::command(&a),
         Command::Ci {
+            command: CiCommand::PlaywrightExit(a),
+        } => ci_playwright_exit::command(&a),
+        Command::Ci {
             command: CiCommand::TrialVerdict(a),
         } => ci_runs::trial_verdict(&a),
         Command::Ci {
@@ -1209,6 +1238,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         } => test_features::command(root, app),
         Command::Worktree { command } => worktree::command(command),
         Command::Deps { command } => deps_cache::command(command),
+        Command::Rules {
+            command: RulesCommand::Number { root, dry_run, no_follow_up },
+        } => rules_number::command(root, dry_run, !no_follow_up),
         Command::Debrief {
             command: DebriefCommand::TestSetup(a),
         } => debrief_test_setup::command(&a),
