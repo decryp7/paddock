@@ -91,8 +91,19 @@ test('7z is found on PATH, then in Program Files, else the error says how to ins
   assert.match(none.error, /install 7-Zip on the runner|winget install 7zip\.7zip/);
 });
 
+// The test seams of paddock-setup (cargo feature `test-seams`, user decision 313) swap the registry root and the trusted accounts for the tests; a shipped program
+// must be built without them. Fail closed: a self-test that says nothing about seams (an older program) is refused too (ER-33).
+test('self-test must say seams=absent: a program with the test seams, or one that does not say, is refused', () => {
+  const base = 'identifier=net.decryptology.dyno\nstop_all=present\n';
+  const args = { status: 0, identifier: 'net.decryptology.dyno', name: 'a-setup.exe' };
+  assert.deepEqual(checkSelfTest({ ...args, stdout: `${base}seams=absent\n` }), []);
+  assert.match(checkSelfTest({ ...args, stdout: `${base}seams=present\n` }).join(), /seams=absent.*test seams/);
+  assert.match(checkSelfTest({ ...args, stdout: base }).join(), /seams=absent/, 'no seams line: not proven absent');
+  assert.match(checkSelfTest({ ...args, stdout: `${base}seams=absentee\n` }).join(), /seams=absent/, 'a prefix is not the line');
+});
+
 test('self-test names the identifier and says stop-all is present', () => {
-  const out = 'identifier=net.decryptology.dyno\nproduct=Dyno\nstop_all=present\n';
+  const out = 'identifier=net.decryptology.dyno\nproduct=Dyno\nstop_all=present\nseams=absent\n';
   assert.deepEqual(checkSelfTest({ stdout: out, status: 0, identifier: 'net.decryptology.dyno', name: 'a-setup.exe' }), []);
   assert.match(checkSelfTest({ stdout: out.replace('present', 'absent'), status: 0, identifier: 'net.decryptology.dyno', name: 'a-setup.exe' }).join(), /stop_all=present/);
   assert.match(checkSelfTest({ stdout: out, status: 0, identifier: 'other', name: 'a-setup.exe' }).join(), /does not name other/);

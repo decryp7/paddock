@@ -24,6 +24,7 @@ use debrief_core::ports::{Store, StoreError, StoreResult};
 use debrief_core::profile::CompiledProfile;
 use debrief_core::redact::Redactor;
 use debrief_core::{PluginRegistry, Profile};
+use paddock_proc::Presence;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -426,16 +427,17 @@ fn retire(c: Current) {
 /// Removes scratch store folders that no window uses (left by a crash or a busy folder), except `keep` (the
 /// stores autosaved sessions reopen) and those of Debrief processes still running (another instance).
 pub(crate) fn sweep_scratch(root: &Path, keep: &[PathBuf]) {
+    sweep_scratch_by(root, keep, &paddock_proc::presence);
+}
+
+/// [`sweep_scratch`] over a look at a pid (tests give one that cannot read the process table). A folder goes only when
+/// its owner is **proven gone**: `Running` and `Unknown` keep it (rule 53, rule 105 (3)).
+fn sweep_scratch_by(root: &Path, keep: &[PathBuf], look: &dyn Fn(u32) -> Presence) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     let keep: Vec<PathBuf> = keep
         .iter()
         .map(|k| std::fs::canonicalize(k).unwrap_or_else(|_| k.clone()))
         .collect();
-    let Ok(mut sys) = sysinfo::System::new()
-        .inspect_err(|why| log::warn!("the OS process table is unavailable (sysinfo): {why}; scratch stores are kept"))
-    else {
-        return;
-    };
     for e in entries.flatten() {
         let path = e.path();
         let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
@@ -443,9 +445,7 @@ pub(crate) fn sweep_scratch(root: &Path, keep: &[PathBuf]) {
             continue;
         }
         if let Some(pid) = scratch_pid(&path) {
-            let p = sysinfo::Pid::from_u32(pid);
-            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[p]), true);
-            if pid == std::process::id() || sys.process(p).is_some() {
+            if pid == std::process::id() || look(pid) != Presence::Gone {
                 continue;
             }
         }
@@ -748,5 +748,20 @@ mod tests {
         assert!(kept.exists() && mine.exists());
         assert_eq!(scratch_pid(Path::new("main-123-4")), Some(123));
         assert_eq!(scratch_pid(Path::new("stale")), None);
+    }
+
+    /// Rule 105 (3), rule 53: a scratch folder whose owner cannot be looked at (`Unknown`) stays; only a proven `Gone` removes it.
+    #[test]
+    fn a_scratch_folder_is_removed_only_when_its_owner_is_proven_gone() {
+        let t = crate::test_support::TempDir::new("engine-sweep-look");
+        let root = t.0.join("stores");
+        let owner = root.join("w-7-4294967290-1");
+        std::fs::create_dir_all(&owner).unwrap();
+        sweep_scratch_by(&root, &[], &|_| Presence::Unknown);
+        assert!(owner.exists(), "an owner that could not be looked at keeps its folder");
+        sweep_scratch_by(&root, &[], &|_| Presence::Running);
+        assert!(owner.exists(), "a running owner keeps its folder");
+        sweep_scratch_by(&root, &[], &|_| Presence::Gone);
+        assert!(!owner.exists(), "a proven-gone owner's folder goes");
     }
 }

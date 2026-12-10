@@ -66,6 +66,8 @@ pub enum Untouched {
     NoMergeToRead,
     /// No file that a declared text audit of an inactive app reads changed (the `text-audits` row).
     TextAudits,
+    /// The change reaches no app with a release workflow through a shared crate or an inactive app (the `rule54` row).
+    ReleaseReach,
 }
 
 /// A row this gate does not run in this shape of run.
@@ -95,6 +97,8 @@ pub enum NotHere {
     NoWindowsLint(String),
     /// Only Tauri crates are left in the workspace for the container.
     TauriOnly,
+    /// The `rule54` row is asked only of a developer's push and of `merge ready-check`.
+    Rule54Elsewhere,
 }
 
 /// Why a row was skipped. Closed: a new cause is a new variant, mapped here once.
@@ -112,6 +116,8 @@ pub enum SkipReason {
     Untouched(Untouched),
     /// The gate does not run the row in this shape of run.
     NotHere(NotHere),
+    /// What the row checks is already held by a measured result, named in the text (not a pass of this run).
+    Held(String),
 }
 
 impl SkipReason {
@@ -134,6 +140,7 @@ impl SkipReason {
                 Untouched::Goldens => "no generator's declared inputs changed (the entries of docs/generators.toml: lockfiles, notices, catalogues and goldens, and their paths)".into(),
                 Untouched::OwnCommits => "no commit of its own since the base".into(),
                 Untouched::NoMergeToRead => "no commit of its own since the base, so no merge to read".into(),
+                Untouched::ReleaseReach => "the change reaches no app with a release workflow through a shared crate or an inactive app's build inputs (rule 54, decision 306): no apps-on trial is asked".into(),
                 Untouched::TextAudits => "no file changed that a declared text audit of an inactive app reads (`textAudits` in apps/<app>/paddock.ci.json)".into(),
             },
             SkipReason::NotHere(n) => match n {
@@ -153,7 +160,9 @@ impl SkipReason {
                 NotHere::NothingToWarm => "no Cargo workspace to warm".into(),
                 NotHere::NoWindowsLint(ws) => gates::windows_skip_reason(ws),
                 NotHere::TauriOnly => "only Tauri crates are left in this workspace: the container cannot lint them and CI's Linux legs do".into(),
+                NotHere::Rule54Elsewhere => "only a developer's push and `merge ready-check` ask whether a branch that reaches a release app holds its apps-on trial; the member gate and `merge sync-member` read it for a train member (decision 306), and a landing or scratch push has no branch trial to read".into(),
             },
+            SkipReason::Held(what) => what.clone(),
         }
     }
 
@@ -166,6 +175,7 @@ impl SkipReason {
             SkipReason::NotReached(_) => "not-reached",
             SkipReason::Untouched(_) => "untouched",
             SkipReason::NotHere(_) => "not-here",
+            SkipReason::Held(_) => "held",
         }
     }
 

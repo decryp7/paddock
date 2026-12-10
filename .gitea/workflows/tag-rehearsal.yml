@@ -11,6 +11,8 @@
 #                "tag" for every release-path decision (the pre-sign step, the signing of the bundle, check-bundle.sh's release=1, fresh
 #                caches, the tag-name and CHANGELOG checks, C99, the installers' verdict), signed with a THROW-AWAY key made in the job
 #                (tauri signer generate); then `rehearse-release`: release notes and latest.json made as a release makes them, and read back.
+#   Windows tests setup-windows-tests.yml (the paddock-setup tests of the elevated updater, unelevated with the test seams), once, before the
+#                first rehearsal: a real Dyno or Pitwall tag waits for a green run of them (dyno-release.yml, pitwall-release.yml).
 # What it never does: push a tag, create a release, publish an asset, read RELEASE_BOT_TOKEN or RELEASE_TOKEN, or see the real updater
 # key. The protection is the ref gate: the guard job runs on main only, app-release.yml's guard step refuses refs/tags/* and a missing
 # PADDOCK_TAG_REHEARSAL=1, and updater-key.sh fails the build when any private key reaches a rehearsal. The callers below also name no
@@ -133,11 +135,25 @@ jobs:
             exit 1
           fi
 
+  # The Windows tests of paddock-setup, as the `setup-windows-tests` job of dyno-release.yml and pitwall-release.yml runs them before a tag's
+  # installers (a real Dyno or Pitwall tag waits for a green run). They run once here, before the first rehearsal, on the one Windows runner.
+  # The secrets are the dev tool's read token (BUILD_INPUTS_TOKEN) and the compile cache's key (C141, rule 79), never a release credential; the tests make no release and publish nothing.
+  # The G1 to G7 properties and the tests that record `not measured` (G4, G5, G8) are named in that job's output, as in a tag run.
+  rehearse-setup-windows-tests:
+    name: rehearse paddock-setup Windows tests
+    needs: [guard, tag-checks]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.guard.outputs.skip != 'true' }}
+    uses: ./.gitea/workflows/setup-windows-tests.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+
   # Dyno's release path as a tag runs it, with a throw-away key and nothing published. The `with:` block is the `release` job's of
   # dyno-release.yml (a test compares them); NO secrets are passed, so the real updater key and RELEASE_TOKEN do not reach the run.
   rehearse-dyno:
     name: rehearse Dyno release
-    needs: [guard, tag-checks]
+    needs: [guard, tag-checks, rehearse-setup-windows-tests]
     if: ${{ !cancelled() && needs.guard.result == 'success' && needs.guard.outputs.skip != 'true' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
@@ -275,7 +291,7 @@ jobs:
   # Red with the failed step named when any rehearsal step failed; a skipped (train) run is reported as skipped, never green.
   verdict:
     name: rehearsal verdict
-    needs: [guard, tag-checks, rehearse-dyno, rehearse-pitcrew, rehearse-pitwall, rehearse-spotter]
+    needs: [guard, tag-checks, rehearse-setup-windows-tests, rehearse-dyno, rehearse-pitcrew, rehearse-pitwall, rehearse-spotter]
     # A skipped night (a train in CI) skips this job: neutral, never green (ER-33); the run is not a measurement.
     if: ${{ always() && needs.guard.outputs.skip != 'true' }}
     runs-on: ubuntu-latest

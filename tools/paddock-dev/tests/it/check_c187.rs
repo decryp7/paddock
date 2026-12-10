@@ -127,13 +127,13 @@ fn line_of(text: &str, needle: &str) -> usize {
     text.lines().position(|l| l.contains(needle)).expect("the fixture holds the needle") + 1
 }
 
-/// Positive control, pattern 1 (ER-33): E1's unfixed `sweep_scratch` is flagged at its `remove_dir_all`, as a warning (report-only).
+/// Positive control, pattern 1 (ER-33): E1's unfixed `sweep_scratch` is flagged at its `remove_dir_all`, as an error (mode gate).
 #[test]
 fn c187_flags_the_unfixed_sweep_scratch_at_its_delete() {
     let (got, errors, warnings) = found(&[("apps/debrief/app/src-tauri/src/engine/mod.rs", UNFIXED_SWEEP_SCRATCH)]);
     let line = line_of(UNFIXED_SWEEP_SCRATCH, "remove_dir_all");
     assert_eq!(got, vec![("apps/debrief/app/src-tauri/src/engine/mod.rs".to_string(), line)]);
-    assert_eq!((errors, warnings), (0, 1));
+    assert_eq!((errors, warnings), (1, 0));
 }
 
 /// Positive control, pattern 2 (ER-33): E8's unfixed `acquire` is flagged at its `create_new(true)` on the `.lock` name, and also at its
@@ -149,7 +149,7 @@ fn c187_flags_the_unfixed_lock_acquire_at_its_create_and_its_delete() {
             (f, line_of(UNFIXED_ACQUIRE, "remove_file"))
         ]
     );
-    assert_eq!((errors, warnings), (0, 2));
+    assert_eq!((errors, warnings), (2, 0));
 }
 
 /// The fixed shape stays green: the same sweep after `== Look::Gone` and a lock taken through a kernel lock helper.
@@ -216,10 +216,10 @@ fn c187_without_a_rust_file_is_not_measured() {
     );
 }
 
-/// This working tree: the check runs over every Rust file and never fails the run (report-only). Its findings are the list the
-/// owned-records work reads; the test prints them (`--nocapture`) and records no baseline (ER-46).
+/// This working tree: the check runs over every Rust file and the tree holds no finding (mode gate; no baseline, ER-46). A finding
+/// is printed (`--nocapture`) before the assertion fails.
 #[test]
-fn live_c187_the_real_tree_runs_and_blocks_nothing() {
+fn live_c187_the_real_tree_has_no_finding() {
     let root = repo_root();
     let r = paddock_testkit::guarded("the Rust C187 over the live tree", LIVE_STALL, {
         let root = root.clone();
@@ -231,7 +231,7 @@ fn live_c187_the_real_tree_runs_and_blocks_nothing() {
     for f in &r.findings {
         println!("C187 {}:{}: {}", f.file, f.line, f.message);
     }
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert_eq!(r.errors(), 0, "{:?}", r.findings);
 }
 
 /// The scanner on single functions: each shape the doc of C187 names (they live here, not in the check's own file, because

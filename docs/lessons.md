@@ -5394,6 +5394,24 @@ text before its font has loaded; seen twice (flame graph, pd-chart), so every ca
   (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
   prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).
 
+## Tests that need admin rights ran nowhere (2026-12-07, decisions 301 312 313 314)
+- **What happened.** `crates/paddock-setup/tests/vm/windows.rs` held 27 tests, the only tests of the elevated updater's refusals (hard link, junction,
+  wrong key, downgrade, hostile folders). They made folders under `%ProgramFiles%` and values under HKLM and were written for a Windows VM that was removed on
+  2026-11-24 (6c03e7eb5); `docs/gates.toml` carried them as "VM-only; no harness line runs them yet" for a month. Wiring them to the Windows runner (decision 301)
+  failed four times on the real cause, found only by printing evidence: Git for Windows' `whoami` shadowed the Windows one on the job's PATH, then run 9884 showed the
+  runner's token is `BUILTIN\Administrators ... deny only` at Medium integrity, a filtered administrator. An elevated second runner (decision 310) was proposed and
+  replaced (decision 312) by moving the tests off administrator rights.
+- **Cause.** The program reads Program Files from HKLM, trusts a fixed set of accounts (SYSTEM, Administrators, TrustedInstaller) and creates its protected folders with
+  `O:BA` descriptors, so nothing of it can run for a standard token; the tests had no seam.
+- **Fix, staged (rule 117, docs/plans/setup-vm-tests-unelevated.md).** Stage 1: the 5 tests that need nothing run now; the other 21 are registered as
+  not run, and every job prints `elevated properties not measured: G1 to G7`. Next: S1 (a registry root) and S2 (trusted accounts as a value) behind a cargo feature
+  that is off in shipped builds and checked absent by the release gate, then the 21 tests ported.
+- **Rule of thumb.** A check that needs a privilege the runner does not have is a design question about the code under test, not a runner question: give the code a
+  seam first. And a test list that says "runs somewhere else" with no harness is a test that does not run.
+- **Class (ER-21).** "A test or check exists, is registered not-gated, and runs nowhere" (the VM-only entries of docs/gates.toml; decision 301). Also: a bare Windows
+  program name resolved through the PATH of a Git-for-Windows job (`whoami`); `./dev` now names `whoami`, `reg` and `cmd` by their System32 path, the other spawns were
+  not checked.
+
 ## The trial's synthetic merge could not carry the member's own answer (2026-12-08, fix/trial-carries-member-answers, ER-21, ER-22, ER-33, decision 322)
 
 - **What happened.** `./dev ci dispatch ci.yml --trial <member> --onto origin/main` writes its own merge of the member and judges it with

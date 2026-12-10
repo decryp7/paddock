@@ -30,6 +30,7 @@ Decisions: <what the user or an accepted ADR already decided, and what was ruled
 
 Check ids: <a brief that adds a conformance check says: take the id with `./dev check new-id --reserve <branch>` and commit the reservation file; otherwise write "none">
 Gates: <the exact commands, in order: fmt, clippy on the host and through xwin, the touched tests, `./dev gates check`, commit-lint, and the conformance line if conformance is touched>
+Release reach: <run `./dev plan origin/main <head>`; when it reaches an app with a release workflow through a shared crate or an inactive app, the brief says so and asks for the apps-on trial after the push (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main --activate <apps> --max 2h`), because `./dev check --pre-push` and `./dev merge ready-check` report `rule54: needed (<apps>)` until it is green (user decision 340); otherwise write "none: tools only">
 Heavy steps: through the Rust `throttle` (`throttle run <agent> -- <command>`, or `./dev throttle -- <command>`, which finds or builds it; the slot count follows the machine's load), with CARGO_BUILD_JOBS=2, NEXTEST_TEST_THREADS=4 and a private CARGO_TARGET_DIR under <dev-targets>/build/.
 
 ## Rules every brief repeats
