@@ -51,7 +51,7 @@ Conventional Commits; one semver tag for the whole repo.
 - Breaking: `registerPaddockTheme` registers under the scheme's prefix (`PADDOCK_THEME_LIGHT`, `PADDOCK_THEME_DARK`) and a hash of
   the theme, and returns that name. ECharts' theme registry is global: a chart whose host was not styled yet registered empty tokens
   (no colours, `system-ui`) under the scheme's one name, and a chart created after it drew with them (Pitcrew's outcome chart).
-  `pd-chart` reads its tokens again at its host's first layout (the ResizeObserver's report) when its first read found no styles, then re-themes once. Measured on Pitcrew: every such chart was created on a host not yet in the document and had its styles 1 to 4 frames later; no frame polling.
+  `pd-chart` reads its tokens again when the ResizeObserver reports its host's layout (the first one, or a later resize) while its read found no styles, then re-themes once. Measured on Pitcrew: every such chart was created on a host not yet in the document and had its styles 1 to 4 frames later; no frame polling.
 
 ### Charts round 12 fixes: exact goldens, stated check options (user decision 355)
 - Every chart check states its tool options in full, never an inherited default, and carries a negative control for the smallest change
@@ -66,7 +66,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `shortRowBands`, `SHORT_ROW_CUT_PX`: a short status taller than one row of its cue draws as rows of its legend sample, cut by 1 px of
   surface, so a 4 to 9 px segment no longer draws as a comb; the drawn-cue check reads the rows (`SHORT_ROWS`). The gallery's outcome
   chart has a day with 6 to 9 px segments.
-- `pd-chart` re-reads its tokens at the host's first layout (the ResizeObserver) instead of polling frames.
+- `pd-chart` re-reads its tokens when the ResizeObserver reports the host's layout (its first layout, or a later resize of a host first laid out unstyled) instead of polling frames.
 - The drag ghosts of Debrief and the workbench demo draw in `--pd-font-sans` from the app's `paddock-fonts.css` bundle;
   `static-page-fonts.spec.ts` checks every static page. The canvas-after-fonts lint rule reports a waiver shared by two draws.
 

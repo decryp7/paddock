@@ -506,8 +506,9 @@ export class PdChart {
    * A chart created on a host not yet in the document read empty tokens (no colours, the font fallen back to the generic family): a
    * detached element has no computed style. Measured on Pitcrew (round 12 P3-1): every chart that read none had `isConnected` false at
    * creation and had its styles 1 to 4 frames (230 to 270 ms) later. The event is the host's first layout, which the ResizeObserver
-   * reports: there the tokens are read again and, once there, the chart re-themes once. No polling, and no limit to run out (a host
-   * styled late is still re-themed).
+   * reports: there the tokens are read again and, once there, the chart re-themes once. No polling. A host first laid out unstyled is
+   * read again at its next resize; one that is laid out before its styles apply and never resized again keeps the empty read (not seen:
+   * every unstyled read measured came from a detached host).
    */
   private restyleIfUnstyled(): void {
     const was = untracked(this.tokens);
