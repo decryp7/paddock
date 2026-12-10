@@ -57,7 +57,7 @@ pub mod train_split;
 
 use crate::git::{git_text, state_dir};
 use crate::plan::{Request, planned_with_graph};
-use crate::throttle::{QUEUE_STALL, ROW_CAP};
+use crate::throttle::ROW_CAP;
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, heavy_limit, run_all_limited, workers};
 use gates::{Change, Facts};
@@ -563,7 +563,7 @@ fn command_in(
             None
         }),
     };
-    let queue_stall = queue_stall(&env);
+    let queue_stall = crate::throttle::queue_stall(&env);
     let history = GitHistory::new(&work, GIT_TIMEOUT);
     // `explain`: the conformance-tests row reads why the change reaches conformance (plan::reaches_conformance).
     let req = plan_request(&root, &base, &args.files, &pushed, &change);
@@ -900,7 +900,7 @@ fn reuse_for(
 }
 
 /// One line per run in `queue-times.log` beside the gate logs: the whole push's heavy queue and run time, the measurement the
-/// stall limit ([`QUEUE_STALL`]) can be checked against (the gaps between queue events are in docs/benchmarks.md, ADR 0102 amendment 2026-11-21).
+/// stall limit ([`QUEUE_STALL`](crate::throttle::QUEUE_STALL)) can be checked against (the gaps between queue events are in docs/benchmarks.md, ADR 0102 amendment 2026-11-21).
 fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::collections::BTreeMap<String, budget::Timing>) {
     use std::io::Write;
     let queued: f64 = timings.values().map(|t| t.queued).sum();
@@ -920,15 +920,6 @@ fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::c
         .append(true)
         .open(state.join("queue-times.log"))
         .and_then(|mut f| f.write_all(line.as_bytes()));
-}
-
-/// How long a step's wait for the heavy slot may go without the queue making progress: `PADDOCK_QUEUE_STALL` (seconds, at least 1) or
-/// [`QUEUE_STALL`].
-fn queue_stall(env: &HashMap<String, String>) -> Duration {
-    env.get("PADDOCK_QUEUE_STALL")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|s| *s >= 1)
-        .map_or(QUEUE_STALL, Duration::from_secs)
 }
 
 /// One not-measured row per pushed commit beyond the first: a run checks a single commit, so the others are never passed.
