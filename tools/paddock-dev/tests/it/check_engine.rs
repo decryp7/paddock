@@ -23,6 +23,11 @@ struct Ran {
 }
 
 fn run_host(args: &[&str], scratch: &Path) -> Ran {
+    run_host_with_base(args, scratch, None)
+}
+
+/// [`run_host`] with `PADDOCK_BASE_REF` set to `base` (a commit id: a test over the live tree asks no network, ER-14).
+fn run_host_with_base(args: &[&str], scratch: &Path, base: Option<&str>) -> Ran {
     let (out, summary) = (scratch.join("out.json"), scratch.join("summary.md"));
     let mut c = crate::dev_bin::command();
     c.arg("conformance");
@@ -34,6 +39,9 @@ fn run_host(args: &[&str], scratch: &Path) -> Ran {
         .current_dir(repo())
         .env_remove("PADDOCK_BASE_REF")
         .env_remove("GITHUB_STEP_SUMMARY");
+    if let Some(base) = base {
+        c.env("PADDOCK_BASE_REF", base);
+    }
     let o = c.output().expect("the host must run: the oracle cannot be skipped");
     let read = |p: &Path| std::fs::read_to_string(p).ok();
     let ran = Ran {
@@ -107,7 +115,8 @@ fn tree_this_working_tree_gives_a_sound_report() {
     // files and exit code are compared with the JS host's on fixture trees above.
     let scratch = tempfile::tempdir().unwrap();
     let args = ["--app", "paddock", "--root", root.to_str().unwrap(), "--only", PORTED];
-    let r = run_host(&args, scratch.path());
+    let live = super::check::live_base(&root);
+    let r = run_host_with_base(&args, scratch.path(), Some(&live));
     // The CLI's report has the JS host's shape (no run records): soundness is asked of the same checks run in process.
     let opts = RunOptions {
         root: root.clone(),
@@ -116,7 +125,7 @@ fn tree_this_working_tree_gives_a_sound_report() {
         only: Some(PORTED.split(',').map(String::from).collect()),
         files: None,
         today: check::today_utc(),
-        base_ref: None,
+        base_ref: Some(live),
         ci: Some(false),
     };
     crate::recorded::assert_live_tree_sound("engine", &run_checks(&opts, &check::registry()).unwrap().json());

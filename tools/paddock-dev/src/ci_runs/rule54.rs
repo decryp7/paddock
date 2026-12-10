@@ -39,9 +39,8 @@ pub use proof::Proof;
 pub use real::active_tree;
 
 use super::client::{Client, TimedJob};
-use super::job_record::{LogShows, log_shows};
+pub use super::step_log::first_error;
 use crate::job_outcome::JobOutcome;
-use crate::log_text::plain;
 use crate::queue::ports::Sent;
 use clap::Args;
 use paddock_ci_config::jobs::triggers;
@@ -376,39 +375,6 @@ pub fn select(reached: &BTreeSet<String>, release: &BTreeMap<String, Target>, re
 
 pub use super::infra::Fault;
 
-/// What a log line that starts with an error says: an annotation (`::error::`, `##[error]`) or a rustc error (`error[E0433]: ...`).
-/// A line that only mentions an annotation, such as a script's `echo "::error::rustup is not installed"` that the runner prints as
-/// the step's source, is not an error of the job (run 9846).
-fn error_text(line: &str) -> Option<&str> {
-    let l = line.trim_start();
-    if let Some(rest) = l.strip_prefix("::error::").or_else(|| l.strip_prefix("##[error]")) {
-        return Some(rest);
-    }
-    let code = l.strip_prefix("error[E")?;
-    let digits = code.bytes().take_while(u8::is_ascii_digit).count();
-    (digits > 0 && code[digits..].starts_with("]:")).then_some(l)
-}
-
-/// The first error of a failed job: the first line that is an error ([`error_text`]), else the runner's own failure line, else the
-/// failed step.
-pub fn first_error(log: Option<&str>, failed_steps: &[String]) -> String {
-    let clip = |s: &str| -> String { s.trim().chars().take(160).collect() };
-    if let Some(log) = log {
-        for l in log.lines() {
-            if let Some(rest) = error_text(&plain(l)) {
-                return clip(rest);
-            }
-        }
-        if let LogShows::Failure(m) = log_shows(Some(log)) {
-            return clip(&m);
-        }
-    }
-    match failed_steps.first() {
-        Some(s) => format!("step {s:?} failed (no error line in its log)"),
-        None => "no error line and no failed step found".to_string(),
-    }
-}
-
 /// A failed job, read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedJob {
@@ -507,7 +473,7 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
             flaky,
             sole_nextest: sole_nextest(&j.failed_steps, log.as_deref()),
             fault,
-            error: note.unwrap_or_else(|| first_error(log.as_deref(), &j.failed_steps)),
+            error: note.unwrap_or_else(|| first_error(log.as_deref(), j.failed_spans.first())),
         });
     }
     let unsettled = jobs

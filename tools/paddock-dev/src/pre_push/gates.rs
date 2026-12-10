@@ -168,6 +168,19 @@ pub struct Facts {
     /// Who this run's steps are for: a train run's rows pass it on to every `./dev` child that takes a `throttle` slot of its own
     /// ([`SLOT_TAKING_DEV_COMMANDS`]), so the child queues in the lane of its row and not behind it.
     pub priority: crate::priority::Priority,
+    /// What rule 54 says of the pushed branch (user decision 340): read only for a developer's push.
+    pub rule54: Rule54Fact,
+}
+
+/// The `rule54` row's input: the apps the pushed branch reaches through a shared crate or an inactive app and whether a green apps-on trial
+/// of its head is held ([`crate::merge_check::member_rule54::reach_in_plan`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Rule54Fact {
+    /// Not a developer's push (a landing, a scratch ref, the member gate): the row is skipped with the reason.
+    #[default]
+    NotAsked,
+    /// What was read, or why it could not be.
+    Read(Result<crate::merge_check::member_rule54::Reach, String>),
 }
 
 /// The reason of every row an inactive app's set leaves out: a skip with this reason is never a pass ([`super::render_timed`]
@@ -416,6 +429,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             reason: SkipReason::NotHere(NotHere::CiCoversDependents(dependents.clone())),
         });
     }
+    out.push(rule54(facts));
     out.extend(inactive_windows_unreached(plan, facts));
     out.extend(active_apps_row(facts));
     out.push(conformance(facts));
@@ -1037,6 +1051,44 @@ fn text_audits(plan: &Value, facts: &Facts) -> Vec<Planned> {
             )
         })
         .collect()
+}
+
+/// The rule54 row (user decision 340, 2026-12-09; ER-21, third instance): a branch that reaches a release app through a shared crate or an
+/// inactive app's build inputs and holds no green apps-on trial of its head says `rule54: needed (<apps>)` with the command that makes
+/// it, NOT MEASURED and never a pass (ER-33). The member gate (`merge check --gates`) is what refuses the member; this is the early
+/// notice, in a developer's push and in `merge ready-check`, so the trial is made before the train and not after it (the paddock-proc fix,
+/// `fix/ci-nextest-not-measured` and `feat/setup-tests-seam-accounts` arrived without one). A push cannot hold the trial of its own
+/// pushed head, so the push gate does not stop on it ([`crate::gate_rows::RowKind::advisory_at_push`]).
+fn rule54(facts: &Facts) -> Planned {
+    use crate::merge_check::member_rule54::Reach;
+    let id = "rule54".to_string();
+    match &facts.rule54 {
+        Rule54Fact::NotAsked => Planned::Skip {
+            id,
+            reason: SkipReason::NotHere(NotHere::Rule54Elsewhere),
+        },
+        Rule54Fact::Read(Err(why)) => Planned::NotMeasured {
+            id,
+            reason: format!("rule54: not measured ({why})"),
+            next: "run `./dev plan origin/main --explain` and `./dev ci trial-verdict --help`; this is not a finding in your change".into(),
+        },
+        Rule54Fact::Read(Ok(Reach::NotApplicable)) => Planned::Skip {
+            id,
+            reason: SkipReason::Untouched(Untouched::ReleaseReach),
+        },
+        Rule54Fact::Read(Ok(Reach::Held(run))) => Planned::Skip {
+            id,
+            reason: SkipReason::Held(format!(
+                "a green trial of this head with the apps it reaches switched on is held{} (decision 306)",
+                run.map_or(String::new(), |r| format!(", run {r}"))
+            )),
+        },
+        Rule54Fact::Read(Ok(Reach::Needed { apps, why, next })) => Planned::NotMeasured {
+            id,
+            reason: Reach::needed_line(apps, why),
+            next: next.clone(),
+        },
+    }
 }
 
 /// The shared-crate dependency guard (`./dev locks guard`): the workspace hack, the resolved features of the watched crates and every

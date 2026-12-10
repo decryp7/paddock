@@ -1,4 +1,4 @@
-Run the build
-::error::cannot find module 'paddock-ui'
-Failure - Build the bundle
-Job failed
+2026-12-01T10:00:01.0Z Run the build
+2026-12-01T10:00:02.0Z ::error::cannot find module 'paddock-ui'
+2026-12-01T10:00:03.0Z Failure - Build the bundle
+2026-12-01T10:00:04.0Z Job failed

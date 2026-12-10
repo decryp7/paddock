@@ -53,7 +53,7 @@ test('updater-key-check: the folder check finds every .sig, fails a changed inst
 });
 
 test('per-machine installer gate: on a tag paddock-setup.exe must verify with the app\'s updater key', () => {
-  const out = 'identifier=net.decryptology.dyno\nstop_all=present\nkey_fingerprint=29DBCCA3854ABCBC\n';
+  const out = 'identifier=net.decryptology.dyno\nstop_all=present\nseams=absent\nkey_fingerprint=29DBCCA3854ABCBC\n';
   const args = { stdout: out, status: 0, identifier: 'net.decryptology.dyno', name: 'a-setup.exe' };
   assert.deepEqual(checkSelfTest({ ...args, keyId: parsePublicKey(PUB).id }), []);
   assert.match(checkSelfTest({ ...args, keyId: '0707070707070707' }).join(), /verifies updates with key 29DBCCA3854ABCBC, but the app's updater key is 0707070707070707/);
