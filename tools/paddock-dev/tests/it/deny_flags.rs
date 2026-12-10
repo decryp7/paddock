@@ -139,21 +139,33 @@ fn the_expression_expands_to_the_flags_of_the_runs_kind_and_nothing_without_a_wo
         ("GITHUB_REF", "refs/heads/trial/x"),
     ];
     let with_tool: Vec<(&str, &str)> = branch.iter().copied().chain([("PADDOCK_DEV", crate::dev_bin::PATH)]).collect();
-    assert_eq!(expand(&with_tool), CHECKS, "a branch leg leaves the advisories to the nightly audit");
+    assert_eq!(
+        expand(&with_tool),
+        CHECKS,
+        "a branch leg leaves the advisories to the nightly audit"
+    );
     let tag = [
         ("GITHUB_WORKSPACE", root),
         ("GITHUB_EVENT_NAME", "push"),
         ("GITHUB_REF", "refs/tags/dyno-v1.0.0"),
         ("PADDOCK_DEV", crate::dev_bin::PATH),
     ];
-    assert_eq!(expand(&tag), CHECKS, "a tag run too: a release gate does not fail on an advisory (user decision 361)");
+    assert_eq!(
+        expand(&tag),
+        CHECKS,
+        "a tag run too: a release gate does not fail on an advisory (user decision 361)"
+    );
     let nightly = [
         ("GITHUB_WORKSPACE", root),
         ("GITHUB_EVENT_NAME", "schedule"),
         ("GITHUB_REF", "refs/heads/main"),
         ("PADDOCK_DEV", crate::dev_bin::PATH),
     ];
-    assert_eq!(expand(&nightly), CHECKS, "the nightly workspace legs too: the nightly `audit` job is the one place for advisories");
+    assert_eq!(
+        expand(&nightly),
+        CHECKS,
+        "the nightly workspace legs too: the nightly `audit` job is the one place for advisories"
+    );
     // Positive control: no workspace, no tool (a plain `cargo deny check`: every check, advisories too), and the tool is not asked.
     assert_eq!(expand(&[("PADDOCK_DEV", crate::dev_bin::PATH), ("GITHUB_REF", "refs/heads/x")]), "");
 }
@@ -183,7 +195,10 @@ fn no_deny_step_runs_the_advisories_check() {
         let text = std::fs::read_to_string(&f).unwrap().replace("\\\"", "\"");
         offending.extend(advisory_deny_lines(&text).into_iter().map(|l| format!("{rel}: {l}")));
     }
-    assert!(offending.is_empty(), "a deny step still runs every check, advisories included: {offending:#?}");
+    assert!(
+        offending.is_empty(),
+        "a deny step still runs every check, advisories included: {offending:#?}"
+    );
 }
 
 #[test]
