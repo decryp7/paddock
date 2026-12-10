@@ -230,5 +230,8 @@ fn every_upload_of_ci_yml_is_declared_and_keeps_the_convention_of_its_kind() {
     assert!(uploads.is_empty(), "{uploads:#?}");
     // Positive control: the check sees the uploads of the real file at all (five of ci.yml's are declared).
     let text = ci_text();
-    assert!(text.matches("gitea-upload-artifact@").count() >= 5, "ci.yml no longer has its uploads, or the scan cannot see them");
+    assert!(
+        text.matches("gitea-upload-artifact@").count() >= 5,
+        "ci.yml no longer has its uploads, or the scan cannot see them"
+    );
 }

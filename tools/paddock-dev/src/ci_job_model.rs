@@ -405,9 +405,9 @@ pub enum UploadKind {
 pub fn upload_kind(name: &str) -> Option<UploadKind> {
     let diagnostic = ["plan-record", "crates-lcov", "chrome-logs-"];
     let result = ["e2e-webkit-results"];
-    if diagnostic.iter().any(|d| name == *d || name.starts_with(d)) {
+    if diagnostic.iter().any(|d| name.starts_with(d)) {
         Some(UploadKind::Diagnostic)
-    } else if result.iter().any(|r| name == *r) || name.contains("-results-") {
+    } else if result.contains(&name) || name.contains("-results-") {
         Some(UploadKind::Result)
     } else {
         None
@@ -416,7 +416,9 @@ pub fn upload_kind(name: &str) -> Option<UploadKind> {
 
 /// Every upload step of `workflow` is declared ([`upload_kind`]) and keeps its kind's conventions (ER-42: read through the YAML reader).
 fn uploads(workflow: &str, out: &mut Vec<Finding>) {
-    let Ok(doc) = paddock_ci_config::yaml::parse(workflow) else { return };
+    let Ok(doc) = paddock_ci_config::yaml::parse(workflow) else {
+        return;
+    };
     let Some(jobs) = doc.get("jobs") else { return };
     for (job, node) in jobs.entries() {
         let steps = node.get("steps").map(|s| s.items()).unwrap_or_default();
@@ -625,7 +627,10 @@ mod tests {
             (GOOD_RECORD.replace("        continue-on-error: true\n", ""), "continue-on-error"),
             (GOOD_RECORD.replace("        timeout-minutes: 2\n", ""), "timeout-minutes"),
             (GOOD_RECORD.replace("record not uploaded", "done"), "record not uploaded"),
-            (GOOD_RECORD.replace("steps.save.outcome", "steps.other.outcome"), "record not uploaded"),
+            (
+                GOOD_RECORD.replace("steps.save.outcome", "steps.other.outcome"),
+                "record not uploaded",
+            ),
         ] {
             let found = upload_findings(&one_job(&broken));
             assert!(
