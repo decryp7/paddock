@@ -5360,3 +5360,12 @@ only Ubuntu legs by their contract: the activation was right, and `ci trial-verd
   `[[ignored]] apps/spotter/crates/spotter-render/tests/install.rs` review_by 2026-12-13.
   `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
   Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.
+
+## A red nightly did not hold the next train (2026-12-10, feat/red-nightly-holds-trains, ER-33, ER-41, decision 359)
+
+Nightly run 10023 was red in five jobs. The green-main guard reads the nightly only when a train is dispatched (and is still
+report-only), and nothing at the landing asked about it, so a red night could stay red with no fix branch named for it. **Rule (decision 359):**
+`./dev ci landing-held` holds a train's landing while the newest finished scheduled nightly on main is red and a red job has no fix branch
+(`./dev ci nightly-ack "<job>" --fix-branch <branch>`), until a later nightly is green; `./dev ci fix-items --nightly` files one fix item
+per red job with its failing step's first error. A nightly that cannot be read, or none whose commit carries the rule, is not held. The hold
+starts report-only (one `::warning::` line) and blocks once its first green use is recorded (`./dev ci guard-record --guard red-nightly`).

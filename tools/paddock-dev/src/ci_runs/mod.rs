@@ -26,6 +26,7 @@ pub mod job_record;
 pub mod landing;
 pub mod logfind;
 pub mod members;
+pub mod nightly_hold;
 pub mod record;
 #[cfg(test)]
 mod replay;
@@ -403,7 +404,7 @@ pub fn rerun_check(a: &RerunCheckArgs) -> Result<Report, CliError> {
 /// Arguments of `ci guard-record`: ER-41 for the dispatch guards.
 #[derive(Args)]
 pub struct GuardRecordArgs {
-    /// The guard: `failed-first` or `green-main`.
+    /// The guard: `failed-first`, `green-main` or `red-nightly`.
     #[arg(long)]
     guard: String,
     /// The run of its first green use: a finished, green run of a train dispatched through `./dev ci dispatch` (its title carries the
@@ -423,7 +424,7 @@ pub struct GuardRecordArgs {
 /// dispatched through `./dev ci dispatch`, and a guard already recorded.
 pub fn guard_record(a: &GuardRecordArgs) -> Result<Report, CliError> {
     let guard = dispatch_guards::Guard::parse(&a.guard)
-        .ok_or_else(|| CliError::usage(format!("unknown guard {:?}", a.guard)).with_hint("Use failed-first or green-main."))?;
+        .ok_or_else(|| CliError::usage(format!("unknown guard {:?}", a.guard)).with_hint("Use failed-first, green-main or red-nightly."))?;
     let root = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
     let file = root.join(crate::registers::DISPATCH_GUARDS);
     let text = std::fs::read_to_string(&file)
@@ -597,11 +598,17 @@ pub fn trial_report(t: &verdict::Trial, branch: &str) -> Report {
 #[derive(Args)]
 pub struct FixItemsArgs {
     /// The workflow file whose runs are read (`ci.yml`).
-    #[arg(long)]
-    workflow: String,
+    #[arg(long, required_unless_present = "nightly", conflicts_with = "nightly")]
+    workflow: Option<String>,
     /// The full 40-hex commit id that landed.
+    #[arg(long, required_unless_present = "nightly", conflicts_with = "nightly")]
+    sha: Option<String>,
+    /// File the red jobs of the newest finished scheduled nightly on main instead (user decision 359): one fix item per red job.
     #[arg(long)]
-    sha: String,
+    nightly: bool,
+    /// With `--nightly`: this nightly run instead of the newest.
+    #[arg(long, requires = "nightly")]
+    run: Option<u64>,
     /// The checkout whose docs/lessons.md is written (default: the current folder).
     #[arg(long)]
     root: Option<std::path::PathBuf>,
@@ -1017,6 +1024,23 @@ pub fn landing_verdict(server: &str, repo: &str, workflow: &str, sha: &str, root
     }
 }
 
+/// The nightly hold of a landing ([`nightly_hold`], user decision 359) from `server`'s `repo`, with the fix branches recorded in `root`'s
+/// state folder and the rule's presence read from `root`'s history; without `GITEA_TOKEN` it is not measured, never clear.
+pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) -> nightly_hold::Hold {
+    let latest = match token() {
+        Err(_) => Err("GITEA_TOKEN is not set, so the runs cannot be read".to_string()),
+        Ok(token) => {
+            let mut http = CurlHttp;
+            let mut client = Client::new(&mut http, server, repo, &token);
+            nightly_hold::latest(&mut client)
+        }
+    };
+    let state = crate::git::state_dir(root);
+    nightly_hold::judge(latest, &mut |sha| nightly_hold::has_rule(root, sha), &mut |run| {
+        nightly_hold::read_acks(&state, run)
+    })
+}
+
 /// Cancels run `id` of the family's server (the pre-push slow set calls this when a slow row fails): the line to print, or why not.
 pub fn cancel_by_id(id: u64) -> Result<String, String> {
     let token = token().map_err(|e| e.to_string())?;
@@ -1097,8 +1121,14 @@ pub fn verdict(a: &VerdictArgs) -> Result<Report, CliError> {
 /// queue use: a landed commit is decided by a landing run, never a complete one) on `--sha` in `docs/lessons.md` ([`fix_items::record`]). A plain green has none; a
 /// red or partial verdict or one that is not measured is reported with its exit code and writes nothing.
 pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
-    if a.sha.len() != 40 || !a.sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-        return Err(CliError::usage(format!("--sha {:?} is not a full 40-hex commit id.", a.sha))
+    if a.nightly {
+        return nightly_fix_items(a);
+    }
+    let (Some(workflow), Some(sha)) = (a.workflow.as_deref(), a.sha.as_deref()) else {
+        return Err(CliError::usage("--workflow and --sha are needed (or --nightly)."));
+    };
+    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(CliError::usage(format!("--sha {sha:?} is not a full 40-hex commit id."))
             .with_hint("Pass the whole sha (`git rev-parse HEAD`)."));
     }
     let root = a
@@ -1122,12 +1152,12 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
-            verdict::verdict_landing_at(&mut client, &a.workflow, &a.sha, &root)
+            verdict::verdict_landing_at(&mut client, workflow, sha, &root)
         }
     };
     match v {
         verdict::Verdict::GreenWithFixItems { run, items } => {
-            let done = fix_items::record(&root, &a.workflow, run, &a.sha, &items).map_err(|e| {
+            let done = fix_items::record(&root, workflow, run, sha, &items).map_err(|e| {
                 CliError::failure(format!("the fix items of run {run} could not be recorded: {e}"))
                     .with_hint("Run it in a checkout of the repository (--root).")
             })?;
@@ -1155,6 +1185,119 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
         }
         verdict::Verdict::NotMeasured(why) => {
             Ok(Report::new(serde_json::json!({"verdict": "not_measured"}), format!("not recorded: {why}")).with_exit(Exit::NotMeasured))
+        }
+    }
+}
+
+/// The nightly that `--run` names, or the newest finished scheduled one on main: `Err` with the exit for "cannot be read" or "none".
+fn nightly_of(run: Option<u64>, server: &str, repo: &str) -> Result<nightly_hold::Nightly, Report> {
+    let not = |why: String| Report::new(serde_json::json!({"verdict": "not_measured"}), why).with_exit(Exit::NotMeasured);
+    let token = token().map_err(|_| not("GITEA_TOKEN is not set, so the runs cannot be read".into()))?;
+    let mut http = CurlHttp;
+    let mut client = Client::new(&mut http, server, repo, &token);
+    match run {
+        Some(id) => nightly_hold::read(&mut client, id).map_err(|e| not(format!("nightly run {id} cannot be read: {e}"))),
+        None => match nightly_hold::latest(&mut client) {
+            Ok(Some(n)) => Ok(n),
+            Ok(None) => Err(not("no finished scheduled nightly on main among the newest runs".into())),
+            Err(e) => Err(not(format!("the nightly runs on main cannot be read: {e}"))),
+        },
+    }
+}
+
+/// `ci fix-items --nightly`: one fix item per red job of the nightly, with its first error, in the lessons file, once per run and job.
+fn nightly_fix_items(a: &FixItemsArgs) -> Result<Report, CliError> {
+    let root = a
+        .root
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+    let n = match nightly_of(a.run, &a.server, &a.repo) {
+        Ok(n) => n,
+        Err(r) => return Ok(r),
+    };
+    if n.red.is_empty() {
+        return Ok(Report::new(
+            serde_json::json!({"run": n.run, "items": 0}),
+            format!("nightly run {} is green: no fix items", n.run),
+        ));
+    }
+    let file = root.join(crate::registers::LESSONS);
+    let text = std::fs::read_to_string(&file).map_err(|e| {
+        CliError::failure(format!("{} cannot be read: {e}", file.display())).with_hint("Run it in a checkout of the repository (--root).")
+    })?;
+    let added = match nightly_hold::add_to_lessons(&text, &n) {
+        Some(updated) => {
+            std::fs::write(&file, updated).map_err(|e| CliError::failure(format!("{} cannot be written: {e}", file.display())))?;
+            true
+        }
+        None => false,
+    };
+    let lines: Vec<String> = n.red.iter().map(|j| format!("  {}: {}", j.job, j.error)).collect();
+    Ok(Report::new(
+        serde_json::json!({"run": n.run, "items": n.red.len(), "recorded": added}),
+        format!(
+            "{} fix item(s) of nightly run {} {} {}:\n{}",
+            n.red.len(),
+            n.run,
+            if added { "added to" } else { "are in" },
+            crate::registers::LESSONS,
+            lines.join("\n")
+        ),
+    ))
+}
+
+/// Arguments of `ci nightly-ack`.
+#[derive(Args)]
+pub struct NightlyAckArgs {
+    /// The red job, as the nightly run names it (quote it: `"crate (windows-latest)"`).
+    job: String,
+    /// The pushed branch that fixes it (`refs/remotes/origin/<branch>` must exist: run `git fetch origin` after pushing).
+    #[arg(long)]
+    fix_branch: String,
+    /// The nightly run (default: the newest finished scheduled nightly on main).
+    #[arg(long)]
+    run: Option<u64>,
+    /// The repository.
+    #[arg(long, default_value = crate::ci_server::REPO)]
+    repo: String,
+    /// The Gitea server.
+    #[arg(long, default_value = SERVER)]
+    server: String,
+}
+
+/// `ci nightly-ack`: records the fix branch of a red nightly job in the repository's state folder (user decision 359), so the nightly no
+/// longer holds a landing for that job.
+pub fn nightly_ack(a: &NightlyAckArgs) -> Result<Report, CliError> {
+    let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
+    let root = find_root(&cwd).unwrap_or(cwd);
+    let remote = format!("refs/remotes/origin/{}", a.fix_branch);
+    if crate::git::Git::new(&root)
+        .text(&["rev-parse", "--verify", "--quiet", &remote])
+        .is_err()
+    {
+        return Err(
+            CliError::failure(format!("the fix branch {} has no pushed copy ({remote} is missing).", a.fix_branch))
+                .with_hint("Push the branch, run `git fetch origin`, then record it again."),
+        );
+    }
+    let n = match nightly_of(a.run, &a.server, &a.repo) {
+        Ok(n) => n,
+        Err(r) => return Ok(r),
+    };
+    let state = crate::git::state_dir(&root);
+    match nightly_hold::record_ack(&state, &n, &a.job, &a.fix_branch) {
+        Ok(()) => Ok(Report::new(
+            serde_json::json!({"run": n.run, "job": a.job, "fix_branch": a.fix_branch}),
+            format!(
+                "recorded {} as the fix branch of {:?} of nightly run {} ({})",
+                a.fix_branch,
+                a.job,
+                n.run,
+                nightly_hold::ack_path(&state, n.run).display()
+            ),
+        )),
+        Err(why) => {
+            Ok(Report::new(serde_json::json!({"run": n.run, "recorded": false}), format!("not recorded: {why}")).with_exit(Exit::Findings))
         }
     }
 }
