@@ -187,13 +187,18 @@ pub struct HttpPorts<'a> {
     /// How many minutes the run being dispatched is expected to take (its app's `releaseProof`): the quiet window is asked with it right
     /// before every POST, the dispatch's and a rerun's.
     pub expected: u32,
+    /// Where the time comes from ([`window::now_utc`] in the command, a fixed minute in a test, ER-12).
+    pub now: window::NowUtc,
 }
 
 impl Ports for HttpPorts<'_> {
     fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Sent {
         self.expected = t.proof.expected();
         let d = HeldDispatch {
-            quiet_expected: Some(self.expected),
+            quiet: Some(window::Quiet {
+                expected: self.expected,
+                now: self.now,
+            }),
             target: dispatch::Target {
                 server: self.server,
                 repo: self.repo,
@@ -244,12 +249,12 @@ impl Ports for HttpPorts<'_> {
     }
 
     fn window(&mut self, expected: u32) -> Result<Option<String>, String> {
-        Ok(window::refusal_now(expected))
+        Ok(window::refusal((self.now)(), expected))
     }
 
     fn rerun_failed(&mut self, run: u64, after_attempt: u64) -> Result<(), String> {
         // Right before the POST, as a dispatch asks: a rerun after a long run may land in the nightly's window.
-        if let Some(why) = window::refusal_now(self.expected) {
+        if let Some(why) = window::refusal((self.now)(), self.expected) {
             return Err(format!("not rerun: {why}"));
         }
         // Only this run's own rerun URL on the configured server is posted to (ER-51: the handle, never "the newest run").
@@ -356,6 +361,7 @@ pub fn run(
         root,
         max,
         expected: window::DEFAULT_EXPECTED_MINUTES,
+        now: window::now_utc,
     };
     let mut rows = execute(targets, git_ref, gates, &mut ports, register, &today(), &mut std::io::stderr());
     rows.extend(skipped);
