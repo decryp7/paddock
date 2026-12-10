@@ -11,6 +11,7 @@
 //!   folder, which is per user and verified, never a shared fixed path.
 //! - [`write_atomic`]: the atomic replace under it, for files that are not JSON state; [`write_atomic_created`] where
 //!   the caller creates the temporary file (an owner-only, unshared file for a secret on Windows).
+//! - [`clock`]: the clock port (`Clock`, the real `SystemClock`, a test's `ManualClock`): the one place production code reads the time (C193).
 //! - [`command`]: the canonical no-console `Command` constructor, [`command::RESTRICTING`] (the variables no policy strips from a child,
 //!   ER-47) and [`command::clear_env`], the one function that clears a child's environment.
 //! - [`vars`]: this process's environment as text, skipping (and naming) a variable that is not valid Unicode instead of panicking
@@ -33,6 +34,7 @@ mod app;
 mod atomic;
 pub mod cachedir;
 pub mod cargo_layout;
+pub mod clock;
 pub mod command;
 pub mod dev_override;
 mod dirs;

@@ -769,3 +769,12 @@ directly above the site, and a waiver with no reason is a finding. C191 (report-
 tree-sitter-bash and Rust with syn; a status read in another function and a `set -e` script are its documented blind spots. *Why:* a failed `df` read
 as "disk full", an `id -u` that could not run as "not root", the nextest version probe and the boot-volume probes (fix/probe-exit-status-logged) each
 answered a question wrongly and left no line in the log to show it. Status: in force.
+
+## Production code reads the time through the clock port (user decision 358, 2026-12-10)
+NEW-clock-port. **Production code in `crates/` and `tools/` reads the time only through `paddock_env::clock::Clock`; the real clock is read in
+one file, `crates/paddock-env/src/clock.rs`, and a test passes `ManualClock`** (user decision 358, 2026-12-10; ER-21, ER-12, ER-22). A true use
+that no test needs to set (a hang detector, a log's elapsed time, a unique name) says why at its line with `// conformance: clock — <why>`.
+C193 (report-only, review 2026-12-24; `./dev conformance --only C193`) lists every production `Timestamp::now`, `Zoned::now`,
+`SystemTime::now` and `Instant::now` outside the adapter, and (user decision 363, 2026-12-10) a test that compares `elapsed()` or a time difference with a `Duration` unless its line says `// conformance: clock — <why>` (a hang detector with a wide measured limit); its list is the migration's work list and only shrinks (ER-46). A Clippy
+`disallowed-methods` ban follows the first run that finds none (Clippy has no report-only mode, ER-41). *Why:* nightly 10023 ran a rule 54 test at
+21:08 UTC, inside the 20:30 to 22:30 quiet window the code under test refuses, and both tries failed ([lessons.md](lessons.md)). Status: in force.

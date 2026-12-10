@@ -1,7 +1,5 @@
 //! Timestamps of the Gitea API (`2026-11-10T17:49:12+08:00`) and the calendar, without a date crate.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 /// Days from 1970-01-01 to the civil date (proleptic Gregorian; Howard Hinnant's algorithm).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -84,7 +82,7 @@ pub fn date_of(secs: i64) -> String {
 
 /// The clock: seconds since the epoch.
 pub fn now_secs() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    i64::try_from(paddock_env::clock::Clock::unix_secs(&paddock_env::clock::SystemClock)).unwrap_or(0)
 }
 
 #[cfg(test)]
