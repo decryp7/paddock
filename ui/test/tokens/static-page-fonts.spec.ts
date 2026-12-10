@@ -16,12 +16,16 @@ const sheets = tracked(PUBLIC).filter((f) => f.endsWith('.css'));
 const pages = tracked(PUBLIC).filter((f) => f.endsWith('.html'));
 
 /** A `font` or `font-family` value that names a family other than through the family tokens, or null. */
+const GENERIC = /^(?:sans-serif|serif|monospace)$/; // not system-ui: it is the platform font the token replaces (round 12 P2-4)
+const TOKEN = /var\(--pd-font-(?:sans|mono)(?:,\s*([^)]*))?\)/g;
 const named = (prop: string, value: string): string | null => {
   if (prop !== 'font' && prop !== 'font-family') return null;
-  if (!/var\(--pd-font-(?:sans|mono)\)/.test(value)) return value;
+  if (!/var\(--pd-font-(?:sans|mono)[,)]/.test(value)) return value;
+  // A fallback inside the token may only be a CSS generic family.
+  for (const m of value.matchAll(TOKEN)) if (m[1] !== undefined && !GENERIC.test(m[1].trim())) return value;
   // Less the tokens, sizes and line heights (13px/1.2), weights (600) and styles: any word left is a family of its own.
   const rest = value
-    .replace(/var\(--pd-font-(?:sans|mono)\)/g, '')
+    .replace(TOKEN, '')
     .replace(/\b\d+(?:\.\d+)?(?:px|rem|em|%)?(?:\/\d+(?:\.\d+)?(?:px|rem|em|%)?)?/g, '')
     .replace(/\b(?:normal|bold|bolder|lighter|italic|oblique)\b/g, '');
   return /[a-z'"]/i.test(rest) ? value : null;
@@ -74,5 +78,9 @@ describe('static pages draw in the family font (user decision 354, round 12 P2-4
     expect(named('font-family', 'var(--pd-font-mono)')).toBeNull();
     expect(named('font', '600 13px/1.2 var(--pd-font-sans), Menlo')).not.toBeNull();
     expect(named('color', 'red')).toBeNull();
+    // A generic fallback inside the token (round 13 P3-2: a page served without the fonts sheet still draws sans-serif) passes; a family does not.
+    expect(named('font', '13px/1.2 var(--pd-font-sans, sans-serif)')).toBeNull();
+    expect(named('font', '13px/1.2 var(--pd-font-sans, Menlo)')).not.toBeNull();
+    expect(named('font', '13px/1.2 var(--pd-font-sans, system-ui)')).not.toBeNull();
   });
 });
