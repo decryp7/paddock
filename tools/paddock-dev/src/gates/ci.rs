@@ -116,6 +116,8 @@ pub struct Sources {
     pub root_contracts: BTreeMap<String, String>,
     /// The register's `[vars]` (repository variables as CI sets them).
     pub vars: BTreeMap<String, String>,
+    /// `.gitea/exit-tools.toml`: the tools that turn an exit code into a step's verdict (see [`shell::ExitTools`]).
+    pub exit_tools: String,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -708,6 +710,7 @@ struct Walker<'a> {
     contracts: &'a BTreeMap<String, Json>,
     root_contracts: &'a BTreeMap<String, Json>,
     vars: &'a BTreeMap<String, String>,
+    exit_tools: &'a shell::ExitTools,
     root: String,
     lines: BTreeMap<LineKey, RunLine>,
     workflows: Reach,
@@ -1060,13 +1063,14 @@ impl Walker<'_> {
                 .as_deref()
                 .or(self.default_shell.as_deref())
                 .is_some_and(|sh| sh.starts_with("bash"));
-            let cmds = shell::commands_with(
+            let cmds = shell::commands_with_tools(
                 &text,
                 wd,
                 shell::Opts {
                     pipefail,
                     lines_checked: false,
                 },
+                self.exit_tools,
             );
             for c in cmds {
                 self.emit(
@@ -1380,6 +1384,13 @@ pub fn build(src: &Sources) -> CiModel {
                 .push((format!("{project}/paddock.ci.json"), format!("not valid JSON: {e}"))),
         }
     }
+    let exit_tools = match shell::ExitTools::parse(&src.exit_tools) {
+        Ok(t) => t,
+        Err(e) => {
+            model.problems.push((".gitea/exit-tools.toml".to_string(), e));
+            shell::ExitTools::default()
+        }
+    };
     let mut lines: BTreeMap<LineKey, RunLine> = BTreeMap::new();
     let mut workflows = Reach::new();
     let mut action_reach = Reach::new();
@@ -1397,6 +1408,7 @@ pub fn build(src: &Sources) -> CiModel {
                 contracts: &contracts,
                 root_contracts: &root_contracts,
                 vars: &src.vars,
+                exit_tools: &exit_tools,
                 root: path.clone(),
                 lines: BTreeMap::new(),
                 workflows: Reach::new(),
@@ -1630,6 +1642,56 @@ jobs:
         assert_eq!(only(&m, "cargo test").cwd.as_deref(), Some("tools/paddock-dev"));
         assert_eq!(only(&m, "cargo fmt").cwd.as_deref(), Some("tools/paddock-dev"));
         assert_eq!(only(&m, "cargo test").line, 14);
+    }
+
+    #[test]
+    fn a_step_that_hands_its_code_to_a_declared_exit_tool_is_gated_and_an_undeclared_one_is_not() {
+        let step = |tool: &str| {
+            format!(
+                "on:\n  pull_request:\njobs:\n  c:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          code=0\n          node a.mjs || code=$?\n          ./dev ci {tool} --code \"$code\" --name x\n"
+            )
+        };
+        let register = "[[tool]]\ncommand = \"ci nextest-exit\"\ncode_flag = \"--code\"\n";
+        let with = |tool: &str, reg: &str| {
+            let mut s = sources(&[(".gitea/workflows/ci.yml", &step(tool))]);
+            s.exit_tools = reg.to_string();
+            let m = build(&s);
+            only(&m, "a.mjs").levels[&Level::Branch]
+        };
+        assert_eq!(with("nextest-exit", register), Status::Gated);
+        // The controls: no register, an undeclared tool in the same shape, a register that is not valid.
+        assert_eq!(with("nextest-exit", ""), Status::ReportOnly);
+        assert_eq!(with("other-exit", register), Status::ReportOnly);
+        let broken = build(&{
+            let mut s = sources(&[(".gitea/workflows/ci.yml", &step("nextest-exit"))]);
+            s.exit_tools = "[[tool]]\ncommand = 1\n".to_string();
+            s
+        });
+        assert!(broken.problems.iter().any(|(p, _)| p == ".gitea/exit-tools.toml"));
+    }
+
+    /// On the real tree: Debrief's "Memory budget" step (`cmd || code=$?` then `./dev ci nextest-exit --code "$code"`) is read as a gate
+    /// through `.gitea/exit-tools.toml`, and the same tree without the register reads it as report-only.
+    #[test]
+    fn tree_debrief_memory_budget_is_gated_by_its_exit_tool() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut src = crate::gates::edge::load_sources(&root).expect("the checkout reads");
+        assert!(!src.exit_tools.is_empty(), "the register file is missing");
+        let status = |src: &Sources| {
+            let m = build(src);
+            let line = m
+                .lines
+                .iter()
+                .find(|l| {
+                    l.text
+                        .contains("--profile bench --release -p debrief-store-duck --test analysis_memory")
+                })
+                .expect("the step is in debrief.yml");
+            line.levels.values().copied().max().unwrap()
+        };
+        assert_ne!(status(&src), Status::ReportOnly);
+        src.exit_tools.clear();
+        assert_eq!(status(&src), Status::ReportOnly);
     }
 
     #[test]

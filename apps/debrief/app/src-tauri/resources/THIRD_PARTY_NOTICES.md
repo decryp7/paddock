@@ -543,11 +543,11 @@ Licence expressions (packages):
 - selectors 0.38.0 — MPL-2.0 [MPL-2.0-2]
 - semver 1.0.28 — MIT OR Apache-2.0 [MIT-63]
 - seq-macro 0.3.6 — MIT OR Apache-2.0 [MIT-63]
-- serde 1.0.229 — MIT OR Apache-2.0 [MIT-63]
+- serde 1.0.230 — MIT OR Apache-2.0 [MIT-63]
 - serde-tuple-vec-map 1.0.1 — MIT [MIT-31]
 - serde-untagged 0.1.9 — MIT OR Apache-2.0 [MIT-63]
-- serde_core 1.0.229 — MIT OR Apache-2.0 [MIT-63]
-- serde_derive 1.0.229 — MIT OR Apache-2.0 [MIT-63]
+- serde_core 1.0.230 — MIT OR Apache-2.0 [MIT-63]
+- serde_derive 1.0.230 — MIT OR Apache-2.0 [MIT-63]
 - serde_derive_internals 0.29.1 — MIT OR Apache-2.0 [MIT-63]
 - serde_json 1.0.157 — MIT OR Apache-2.0 [MIT-63]
 - serde_repr 0.1.21 — MIT OR Apache-2.0 [MIT-63]
@@ -7317,8 +7317,8 @@ Used by (95):
   portable-atomic 1.15.0, portable-atomic-util 0.2.8, prettyplease 0.3.0, proc-macro-crate 1.3.1,
   proc-macro-crate 2.0.2, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47,
   ref-cast 1.0.27, ref-cast-impl 1.0.27, rhai 1.26.1, rustc-hash 2.1.3, rustix 1.1.6,
-  rustversion 1.0.23, semver 1.0.28, seq-macro 0.3.6, serde 1.0.229, serde-untagged 0.1.9,
-  serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1, serde_json 1.0.157,
+  rustversion 1.0.23, semver 1.0.28, seq-macro 0.3.6, serde 1.0.230, serde-untagged 0.1.9,
+  serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.29.1, serde_json 1.0.157,
   serde_repr 0.1.21, servo_arc 0.4.3, simd_cesu8 1.2.0, syn 1.0.109, syn 2.0.119, syn 3.0.9,
   thin-vec 0.2.21, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69,
   thiserror-impl 2.0.21, typed-path 0.12.3, typeid 1.0.3, typetag 0.2.23, typetag-impl 0.2.23,

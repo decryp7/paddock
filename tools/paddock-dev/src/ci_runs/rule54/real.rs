@@ -113,6 +113,7 @@ pub fn active_tree(g: &GitTrain, treeish: &str, apps: &[String]) -> Result<Strin
 /// The clone's lock is held by the caller's `g`.
 pub fn make_throwaway(g: &GitTrain, train: &str, tip: &str, git_ref: &str, apps: &[String]) -> Result<String, String> {
     let root = active_tree(g, tip, apps)?;
+    // tool-merge: one parent, not a merge (the train tip plus the active-apps switch).
     let message = crate::trailers::with_block(
         &format!(
             "chore: rule 54 throwaway of {} ({}): {} active",
@@ -124,6 +125,7 @@ pub fn make_throwaway(g: &GitTrain, train: &str, tip: &str, git_ref: &str, apps:
     );
     let when = format!("{} +0000", git(g, Child::Local, &["show", "-s", "--format=%ct", tip])?);
     let mut cmd = g.command(None, Child::Local);
+    // tool-merge: one parent, not a merge.
     cmd.args(["commit-tree", &root, "-p", tip, "-m", &message]);
     cmd.env("GIT_AUTHOR_DATE", &when).env("GIT_COMMITTER_DATE", &when);
     let out = paddock_proc::run_bounded_with_input(cmd, Vec::new(), paddock_proc::Limits::new(g.timeout))
