@@ -104,7 +104,8 @@ jobs:
         working-directory: crates
         env:
           PADDOCK_NOT_MEASURED_FILE: ${{ runner.temp }}/setup-windows-tests-not-measured.txt
-        run: cargo nextest run --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
+        # Through `./dev ci not-measured` (rule 109, 113): `--file` keeps the file for the next step's report.
+        run: ../dev ci not-measured --file "$PADDOCK_NOT_MEASURED_FILE" -- cargo nextest run --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
 
       # What was not measured: `not measured: <n> tests (<names>)` as a warning (rule 111, 113); a test that is not one of the three by design, or a file nobody can read, fails the job.
       - name: Say what was not measured
