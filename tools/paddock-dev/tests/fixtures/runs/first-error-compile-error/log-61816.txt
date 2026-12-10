@@ -1,0 +1,10 @@
+2026-12-06T12:10:16.5423696Z Job: plan
+2026-12-06T12:11:52.5449777Z plan verdict: complete=true
+2026-12-06T12:11:52.6374086Z plan scope: {"v":3,"workflow":"pitcrew-release.yml","rerun":false,"ran":{"jobs":["gates"],"engines":["chromium"],"apps":["pitcrew"],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need":{"jobs":["gates"],"engines":["chromium"],"apps":["pitcrew"],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need_whole":true,"expected":{"gates":{"job":"gates","leg":{},"projects":[]},"installers":{"job":"installers","leg":{},"projects":[]},"installers + release":{"job":"release","leg":{},"projects":[]},"installers verdict":{"job":"verdict","leg":{},"projects":[]},"plan":{"job":"plan","leg":{},"projects":[]}}}
+2026-12-06T12:11:52.6970383Z Success - Post ./dev tool cache
+2026-12-06T12:11:52.7139026Z Success - Post ./.gitea/actions/plan
+2026-12-06T12:11:52.7357700Z Success - Post ./dev tool cache
+2026-12-06T12:11:52.7541810Z Success - Post ./.gitea/actions/runner-wait
+2026-12-06T12:11:52.9193000Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T12:11:52.9194598Z Cleaning up container for job plan
+2026-12-06T12:11:53.5224749Z Job succeeded
