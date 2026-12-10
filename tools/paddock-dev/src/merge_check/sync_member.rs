@@ -379,6 +379,17 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         look.required(&root, &head, &bases)
     };
     let activate: Vec<String> = required.iter().flatten().cloned().collect();
+    // A leftover flat `sync/<member>` in this clone is named even when no trial is pushed (decision 357); the trial path below refuses it.
+    if no_trial.is_some() || !after || step.exit != paddock_cli::Exit::Ok {
+        match trial_dispatch::local_flat_refs(&git, trial_dispatch::member_key(&name)) {
+            Ok(old) if !old.is_empty() => text.push(trial_dispatch::local_flat_ref_warning(&old)),
+            Ok(_) => {}
+            Err(why) => text.push(format!(
+                "::warning::merge sync-member: the flat sync refs of this clone could not be listed: {}",
+                why.trim()
+            )),
+        }
+    }
     // The trial follows the static rows: only a sync tip they passed (or that `--no-static` let through, logged) is worth a CI run.
     let trial = match (no_trial, after, step.exit) {
         (Some(reason), _, _) => trial_dispatch::skipped(reason.trim()),
