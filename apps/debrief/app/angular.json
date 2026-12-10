@@ -55,6 +55,11 @@
             ],
             "styles": [
               "../../../ui/dist/paddock-ui/css/fonts.css",
+              {
+                "input": "../../../ui/dist/paddock-ui/css/fonts.css",
+                "bundleName": "paddock-fonts",
+                "inject": false
+              },
               "dockview/dist/styles/dockview.css",
               "src/styles.scss"
             ],
