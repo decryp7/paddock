@@ -320,8 +320,26 @@ test('chart: switching the theme draws the charts again with the new colours', a
       return same;
     }, { message: 'the chart has drawn (inked pixels) and stopped drawing (two reads agree)' })
     .toBe(true);
+  const chart = page.locator('section[data-testid="chart"] pd-chart').first();
+  // A marker on the canvas that is drawn now: a chart that is created again has a new canvas element, without it.
+  await canvas.evaluate((c) => ((c as HTMLCanvasElement & { pdBefore?: boolean }).pdBefore = true));
+  const surface = () => chart.evaluate((el) => getComputedStyle(el).getPropertyValue('--pd-surface-1').trim());
+  const surfaceBefore = await surface();
   await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
-  await expect.poll(async () => page.locator('section[data-testid="chart"] pd-chart').first().locator('canvas').evaluate((c) => (c as HTMLCanvasElement).toDataURL())).not.toBe(before);
+  // 1. The click switched the theme (the radio and the app's attribute), 2. the host's tokens are the light ones, 3. the chart was created
+  // again (a new canvas), 4. and what it drew differs from before: each step says which of them failed (ER-27, ER-28).
+  await expect(page.locator('html'), 'step 1: the click set data-theme=light on <html>').toHaveAttribute('data-theme', 'light');
+  await expect.poll(surface, { message: `step 2: the pd-chart host reads the light tokens (--pd-surface-1 was ${surfaceBefore})` }).not.toBe(surfaceBefore);
+  await expect
+    .poll(() => chart.locator('canvas').evaluate((c) => !(c as HTMLCanvasElement & { pdBefore?: boolean }).pdBefore), {
+      message: 'step 3: the chart was created again (its canvas is a new element, the marked one is gone)',
+    })
+    .toBe(true);
+  await expect
+    .poll(async () => chart.locator('canvas').evaluate((c) => (c as HTMLCanvasElement).toDataURL()), {
+      message: `step 4: the new canvas shows other pixels than before (host --pd-surface-1 now ${await surface()})`,
+    })
+    .not.toBe(before);
 });
 
 test('forms: the error shows after the field was left, with the 14 px alert icon, and on submit', async ({ page }) => {
