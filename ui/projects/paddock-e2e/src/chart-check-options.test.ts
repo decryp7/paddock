@@ -157,6 +157,31 @@ for (const scheme of ['light', 'dark'] as const)
     }
   });
 
+for (const scheme of ['light', 'dark'] as const)
+  test(`decision 355 smallest-change control, goldens: one status moved by one RGB level fails only at threshold 0 (${scheme}, round 13 P2-1)`, () => {
+    // The smallest change a threshold-0 comparison must see: every Cancelled pixel one level redder. Any tolerance above 0 lets it
+    // through, so this control fails the moment the stated threshold is loosened, register and code together.
+    assert.equal(checks.GOLDEN_SCREENSHOT_OPTIONS.threshold, 0, 'decision 355 and rule NEW-check-options-stated: goldens compare at threshold 0');
+    const { cancelled } = greys(scheme);
+    for (const f of goldens(scheme)) {
+      const buf = readFileSync(f);
+      const img = PNG.sync.read(buf);
+      let n = 0;
+      for (let i = 0; i < img.data.length; i += 4)
+        if (hex(img.data, i) === cancelled) {
+          img.data[i] = img.data[i]! < 255 ? img.data[i]! + 1 : 254;
+          n += 1;
+        }
+      assert.ok(n >= 100, `${f}: only ${n} Cancelled pixels (${cancelled}) (ER-33)`);
+      const nudged = PNG.sync.write(img);
+      assert.ok(compare(buf, nudged, goldenOptions), `${f}: ${n} Cancelled pixels one level off passed`);
+      // pixelmatch passes a pixel whose YIQ delta is under 35215 * threshold^2; one red level is a delta of about 0.16, so it passes
+      // from a threshold of about 0.0022 up (measured: 0.001 still sees it).
+      for (const loose of [0.01, 0.1])
+        assert.equal(compare(buf, nudged, { ...goldenOptions, threshold: loose }), null, `${f}: threshold ${loose} now sees one level; the control no longer shows why 0 is stated`);
+    }
+  });
+
 test('decision 355 negative control, goldens: one axis label moved by one device pixel fails', () => {
   for (const f of goldens('light')) {
     const buf = readFileSync(f);
