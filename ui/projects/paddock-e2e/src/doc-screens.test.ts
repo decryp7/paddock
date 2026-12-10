@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { planShots, recordHashes, sha256 } from './doc-screens.ts';
+import { DOC_SHOT_OPTIONS, planShots, recordHashes, sha256 } from './doc-screens.ts';
 
 const screens = [{ name: 'home', url: '/#/' }, { name: 'tray', url: '/#/tray', themes: ['dark'] as const }];
 
@@ -46,4 +46,10 @@ test('planShots puts a folder in the file path, by theme or flat', () => {
   const sub = [{ name: 'debrief/card', url: '/' }];
   assert.deepEqual(planShots(sub).map((s) => s.file), ['dark/debrief/card.png', 'light/debrief/card.png']);
   assert.deepEqual(planShots(sub, 'flat').map((s) => s.file), ['debrief/card-dark.png', 'debrief/card-light.png']);
+});
+
+test('a documentation picture is taken without a scrollbar, so its layout does not follow the machine setting', () => {
+  assert.match(DOC_SHOT_OPTIONS.style, /scrollbar-width:\s*none\s*!important/);
+  assert.equal(DOC_SHOT_OPTIONS.animations, 'disabled');
+  assert.equal(DOC_SHOT_OPTIONS.caret, 'hide');
 });

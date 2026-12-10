@@ -7,3 +7,7 @@
 [[tool]]
 command = "ci nextest-exit"
 code_flag = "--code"
+
+[[tool]]
+command = "ci playwright-exit"
+code_flag = "--code"
