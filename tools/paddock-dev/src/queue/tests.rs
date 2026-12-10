@@ -3015,7 +3015,7 @@ fn adapter_dispatch(server: &mut Server, root: &Path) -> (Result<Sent, String>, 
         max_wait: std::time::Duration::from_secs(60),
         find_max: std::time::Duration::from_secs(30),
         find_interval: std::time::Duration::from_secs(5),
-        quiet_expected: None,
+        quiet: None,
     };
     let mut log = Vec::new();
     let mut clock = StepClock(std::time::Duration::ZERO);
