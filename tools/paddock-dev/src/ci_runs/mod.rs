@@ -34,6 +34,7 @@ pub mod reuse;
 pub mod rule54;
 pub mod schedule_skip;
 pub mod slow_record;
+pub mod step_log;
 #[cfg(test)]
 mod testutil;
 pub mod time;
@@ -1532,12 +1533,13 @@ fn trial_merge(
     let check = crate::merge_check::check_synthetic;
     let prepared = trial::prepare_with(
         &g,
-        branch,
-        a.onto.as_deref(),
-        &a.reland,
-        &a.activate,
-        &crate::merge_check::answer_lines,
-        &check,
+        &trial::Trial {
+            onto: a.onto.as_deref(),
+            relands: &a.reland,
+            activate: &a.activate,
+            answers: &crate::merge_check::answer_lines,
+            ..trial::Trial::new(branch, &check)
+        },
     );
     // The merge, the check and the push are done with the clone: the dispatch that follows waits for a runner, and another agent's trial
     // must not wait behind that (ER-43: a waiter never holds what the work it waits for needs).

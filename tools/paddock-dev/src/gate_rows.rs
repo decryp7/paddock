@@ -61,6 +61,9 @@ pub struct RowKind {
     pub lint: bool,
     /// How an inactive app's workspace is treated (per-workspace rows only; a fixed row has no workspace).
     pub inactive: Inactive,
+    /// A developer's push reports this row's not-measured and goes on (it never stops the push, though the row is still not proven, never a
+    /// pass, ER-33): the `rule54` row asks for a trial of the pushed head, which cannot exist before the push, so a blocking row would deadlock (the trial needs the pushed branch, the push would need the trial; user decision 340). `merge ready-check` and the member gate stay strict.
+    pub advisory_at_push: bool,
 }
 
 const fn fixed(name: &'static str) -> RowKind {
@@ -74,6 +77,7 @@ const fn fixed(name: &'static str) -> RowKind {
         join: false,
         lint: false,
         inactive: Inactive::Runs,
+        advisory_at_push: false,
     }
 }
 
@@ -154,6 +158,11 @@ pub const ROWS: &[RowKind] = &[
         ..fixed("member-audits")
     },
     fixed("merged-revert-intake"),
+    // Decision 340 (2026-12-09; ER-21, third instance): a branch that reaches a release app must hold its apps-on trial before the train.
+    RowKind {
+        advisory_at_push: true,
+        ..fixed("rule54")
+    },
     fixed("moved-paths"),
     fixed("pitwall-deny"),
     RowKind {
@@ -194,6 +203,11 @@ pub fn is_slow(id: &str) -> bool {
 /// Whether a push to a scratch ref leaves the row `id` to the train's member gate: the slow rows and the rows marked `scratch_skipped`.
 pub fn scratch_leaves(id: &str) -> bool {
     kind_of(id).is_some_and(|k| k.slow || k.scratch_skipped)
+}
+
+/// Whether a developer's push goes on when the row `id` is not measured ([`RowKind::advisory_at_push`]).
+pub fn advisory_at_push(id: &str) -> bool {
+    kind_of(id).is_some_and(|k| k.advisory_at_push)
 }
 
 /// What the reuse key of the repository-wide row named `first` (an id's first word) reads.

@@ -17,6 +17,7 @@
 
 use super::Request;
 use super::reverted_base::resolve;
+use super::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran, Spec};
 use crate::git::{Git, short};
 use crate::trailers;
 use paddock_cli::{CliError, Report};
@@ -159,63 +160,89 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
         }
     }
     let before = at("HEAD")?.unwrap_or_default();
-    let mut lines = trailers::member_lines(&who, &sha, &relands);
-    lines.extend(reverted.iter().cloned());
-    let text = trailers::with_block(&format!("Merge {} into {train}", who.branch), &lines);
     let file = message_file(&git, &root).map_err(|e| step(e, "check that the repository's git folder is writable"))?;
-    std::fs::write(&file, &text).map_err(|e| {
-        step(
-            format!("cannot write {}: {e}", file.display()),
-            "check that the git folder is writable",
-        )
-    })?;
-    let mut cmd = crate::git_env::git();
-    cmd.arg("-C").arg(&root).args(["merge", "--no-ff", "-F"]).arg(&file).arg(&sha);
-    let ran = run_bounded(cmd, Limits::new(TIMEOUT));
-    let _ = std::fs::remove_file(&file);
-    let out = ran.map_err(|e| step(format!("git merge could not run: {e}"), "run `git status`"))?;
-    if !out.success() {
-        if at("MERGE_HEAD")?.is_some() {
-            return Err(CliError::new(
-                paddock_cli::Exit::Findings,
-                format!(
-                    "::error::merge member: {} conflicts with {train}; the merge is in progress and its message is prepared (subject and trailers, in .git/MERGE_MSG). \
+    let spec = Spec {
+        what: "merge member",
+        subject: format!("Merge {} into {train}", who.branch),
+        member,
+        member_sha: &sha,
+        relands: &relands,
+        known: reverted.clone(),
+        extra: Vec::new(),
+    };
+    let mut maker = MergeMaker {
+        git: |args: &[&str]| {
+            let mut cmd = crate::git_env::git();
+            cmd.arg("-C").arg(&root).args(args);
+            run_bounded(cmd, Limits::new(TIMEOUT))
+                .map(|o| Ran {
+                    ok: o.success(),
+                    out: o.stdout_text().to_string(),
+                    err: o.stderr_text().to_string(),
+                })
+                .map_err(|e| format!("git {} could not run: {e}", args.first().unwrap_or(&"")))
+        },
+        member_sha: sha.clone(),
+        how: MessageArg::File(file),
+        quiet: false,
+    };
+    let check = |head: &str| {
+        super::command(&Request {
+            root: Some(root.clone()),
+            commit: Some(head.to_string()),
+            branch: None,
+            target: None,
+            generators: true,
+            heavy_generators: false,
+            gates: false,
+            write_reverted: None,
+            old_base_anyway: opts.old_base_anyway.map(str::to_string),
+            no_trial: None,
+            no_rule54: None,
+            gates_base: None,
+        })
+    };
+    let merged = tool_merge::merge(&mut maker, &root, &spec, &crate::merge_check::answer_lines, &mut |_, head| {
+        check(head)
+    })
+    .map_err(|e| step(e, "run `git status`; nothing was checked"))?;
+    let (head, answered, checked) = match merged {
+        Merged::Made {
+            head, answered, checked, ..
+        } => (head, answered.len(), checked),
+        // An already contained member: git made no commit; the check says so of HEAD, as before the entry.
+        Merged::Unchanged(head) => {
+            let checked = check(&head);
+            (head, 0, checked)
+        }
+        Merged::Refused(ran) => {
+            if at("MERGE_HEAD")?.is_some() {
+                return Err(CliError::new(
+                    paddock_cli::Exit::Findings,
+                    format!(
+                        "::error::merge member: {} conflicts with {train}; the merge is in progress and its message is prepared (subject and trailers, in .git/MERGE_MSG). \
 Next step: resolve the conflicts yourself, `git add` the files, `git commit` (the prepared message is used; add `Reverted:` lines to the trailer block if the check asks for them), \
 then run `./dev merge check HEAD`; or `git merge --abort`.\n{}",
-                    who.branch,
-                    out.stdout_text().trim_end()
-                ),
+                        who.branch,
+                        ran.out.trim_end()
+                    ),
+                ));
+            }
+            return Err(step(
+                format!("git merge failed: {}", ran.err.trim()),
+                "fix what git names (a hook's message is above), then run this again; nothing was merged",
             ));
         }
-        return Err(step(
-            format!("git merge failed: {}", out.stderr_text().trim()),
-            "fix what git names (a hook's message is above), then run this again; nothing was merged",
-        ));
-    }
-    let head = at("HEAD")?.unwrap_or_default();
+    };
     let said = format!(
         "merge member: merged {} ({}) into {train} as {} ({} Reverted line(s), {} Paddock-Reland); undo with `git reset --hard {}` if the check refuses it.",
         who.branch,
         short(&sha),
         short(&head),
-        reverted.len(),
+        reverted.len() + answered,
         relands.len(),
         short(&before)
     );
-    let checked = super::command(&Request {
-        root: Some(root.clone()),
-        commit: Some(head.clone()),
-        branch: None,
-        target: None,
-        generators: true,
-        heavy_generators: false,
-        gates: false,
-        write_reverted: None,
-        old_base_anyway: opts.old_base_anyway.map(str::to_string),
-        no_trial: None,
-        no_rule54: None,
-        gates_base: None,
-    });
     let data =
         json!({"member": who.branch, "sync_ref": who.sync_ref, "sync_sha": sha, "merge": head, "before": before, "relands": relands});
     match checked {
