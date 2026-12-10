@@ -171,9 +171,6 @@ let nextId = 0;
  * <pd-chart label="Requests per hour" [spec]="requests()" [height]="220" (chartClick)="open($event)" />
  * ```
  */
-/** Frames a chart waits for its host's styles after reading none (about two seconds at 60 Hz); see `PdChart.untilStyled`. */
-const STYLE_WAIT_FRAMES = 120;
-
 /** Tokens read from a host whose styles did not apply: no text colour at all. */
 const unstyled = (t: PaddockChartTokens): boolean => !t.text && !t.textMuted;
 
@@ -353,7 +350,7 @@ export class PdChart {
       this.fontEpoch();
       if (!instance) return;
       // Every font the option names loaded before ECharts measures a label (decision 326): a theme switch that names another face
-      // (Debrief's Console: Geist Mono) waits for it, then draws.
+      // (a token changed to a face not loaded yet) waits for it, then draws.
       if (option && !chartFontsLoaded(this.host, option)) {
         void chartFontReady(this.host, option).then(() => this.fontEpoch.update((n) => n + 1));
         return;
@@ -456,7 +453,6 @@ export class PdChart {
     // the bars' layout through it (`.pd-surface`'s `pdEcharts`).
     Object.defineProperty(this.surface().nativeElement, 'pdEcharts', { value: instance, configurable: true });
     this.themed = tokens;
-    if (unstyled(tokens)) this.untilStyled(0);
     const width = Math.round(this.host.getBoundingClientRect().width);
     if (width > 0) this.measured(width);
     this.tokens.set(tokens);
@@ -507,27 +503,26 @@ export class PdChart {
   }
 
   /**
-   * A host whose styles were not applied yet when the chart was created read empty tokens (no colours, the font fallen back to the
-   * generic family): read them again on each frame until they are there, then re-theme once. Bounded: a host that is never styled
-   * (a test page) stops after {@link STYLE_WAIT_FRAMES} frames.
+   * A chart created on a host not yet in the document read empty tokens (no colours, the font fallen back to the generic family): a
+   * detached element has no computed style. Measured on Pitcrew (round 12 P3-1): every chart that read none had `isConnected` false at
+   * creation and had its styles 1 to 4 frames (230 to 270 ms) later. The event is the host's first layout, which the ResizeObserver
+   * reports: there the tokens are read again and, once there, the chart re-themes once. No polling, and no limit to run out (a host
+   * styled late is still re-themed).
    */
-  private untilStyled(frame: number): void {
-    if (frame >= STYLE_WAIT_FRAMES || typeof requestAnimationFrame !== 'function') return;
-    requestAnimationFrame(() => {
-      if (this.destroyed || !this.instance) return;
-      const now = readPaddockTokens(this.host);
-      if (unstyled(now)) this.untilStyled(frame + 1);
-      else {
-        this.appearance.update((n) => n + 1);
-        this.tokens.set(now);
-      }
-    });
+  private restyleIfUnstyled(): void {
+    const was = untracked(this.tokens);
+    if (this.destroyed || !this.instance || !was || !unstyled(was)) return;
+    const now = readPaddockTokens(this.host);
+    if (unstyled(now)) return;
+    this.appearance.update((n) => n + 1);
+    this.tokens.set(now);
   }
 
   /** Follows the box (resize) and the appearance (colours). */
   private observe(): void {
     if (typeof ResizeObserver !== 'undefined') {
       const resize = new ResizeObserver((entries) => {
+        this.restyleIfUnstyled();
         const width = Math.round(entries[0]?.contentRect.width ?? 0);
         if (width > 0) this.measured(width);
         const box = entries[0]?.contentRect;

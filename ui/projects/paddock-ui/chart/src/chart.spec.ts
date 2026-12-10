@@ -175,28 +175,21 @@ describe('pd-chart', () => {
   });
 
   it('takes the new colours on the same instance when the theme changes, and the option follows', async () => {
-    // The host here has no token styles, so the chart re-reads them on each frame until they come (decision 354). Frames are fake and
-    // never step: only the switch's own read is counted, whatever the timing of real frames.
-    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
-    try {
-      const { f, fake } = await setup();
-      const reads = vi.spyOn(window, 'getComputedStyle');
-      document.documentElement.setAttribute('data-motion', 'reduce');
-      await new Promise((r) => setTimeout(r, 0));
-      await settle(f);
-      // One instance for the chart's life: a switch re-themes it (ECharts' setTheme), never disposes and creates it again (the
-      // gallery's WebKit run spent seconds re-creating every chart on a theme switch).
-      expect(fake.instances).toHaveLength(1);
-      const chart = fake.instances[0]!;
-      expect(chart.disposed).toBe(false);
-      expect(chart.themes).toHaveLength(1);
-      expect((chart.lastOption as LooseOption)['animation']).toBe(false);
-      // The tokens are read once per switch (one computed style), not once per series or element.
-      expect(reads).toHaveBeenCalledTimes(1);
-      reads.mockRestore();
-    } finally {
-      vi.useRealTimers();
-    }
+    const { f, fake } = await setup();
+    const reads = vi.spyOn(window, 'getComputedStyle');
+    document.documentElement.setAttribute('data-motion', 'reduce');
+    await new Promise((r) => setTimeout(r, 0));
+    await settle(f);
+    // One instance for the chart's life: a switch re-themes it (ECharts' setTheme), never disposes and creates it again (the
+    // gallery's WebKit run spent seconds re-creating every chart on a theme switch).
+    expect(fake.instances).toHaveLength(1);
+    const chart = fake.instances[0]!;
+    expect(chart.disposed).toBe(false);
+    expect(chart.themes).toHaveLength(1);
+    expect((chart.lastOption as LooseOption)['animation']).toBe(false);
+    // The tokens are read once per switch (one computed style), not once per series or element.
+    expect(reads).toHaveBeenCalledTimes(1);
+    reads.mockRestore();
   });
 
   it('resizes with its box and disposes with the component', async () => {
@@ -220,33 +213,45 @@ describe('pd-chart', () => {
     vi.unstubAllGlobals();
   });
 
-  it('reads its tokens again once its styles apply, when the first read found none (user decision 354)', async () => {
-    // A host whose styles were not applied yet when the chart was created (Pitcrew and Pitwall, now and then) read empty tokens: no
-    // colours and the font fallen back to system-ui. The chart reads them again on the next frames until its styles are there.
+  it('reads its tokens again at its first layout, when the first read found none (user decision 354, round 12 P3-1)', async () => {
+    // A chart created on a host not yet in the document read empty tokens: no colours and the font fallen back to system-ui (measured
+    // on Pitcrew: isConnected false, styled 1 to 4 frames later). The host's first layout, which the ResizeObserver reports, reads them
+    // again; nothing polls.
     const real = window.getComputedStyle.bind(window);
     let styled = false;
     const style = vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
       const s = real(el, pseudo);
       return { colorScheme: s.colorScheme, getPropertyValue: (n: string) => (!styled ? '' : n === '--pd-text' ? '#111111' : n === '--pd-font-sans' ? 'Inter, system-ui' : s.getPropertyValue(n)) } as unknown as CSSStyleDeclaration;
     });
-    // Only the frames are fake: each step is one frame, so the spec counts re-reads without waiting on real ones (rule 49).
-    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+    const resizes: ((e: unknown[]) => void)[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: (e: unknown[]) => void) {
+          resizes.push(cb);
+        }
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    const layout = () => resizes.forEach((r) => r([{ contentRect: { width: 400, height: 200 } }]));
     try {
       const { f, fake } = await setup();
       const chart = fake.instances[0]!;
-      vi.advanceTimersToNextFrame();
+      layout();
       await settle(f);
       expect(chart.themes, 'no theme while the styles are missing').toHaveLength(0);
       styled = true;
-      vi.advanceTimersToNextFrame();
+      layout();
       await settle(f);
-      expect(chart.themes, 'one re-theme once the styles are there').toHaveLength(1);
-      vi.advanceTimersToNextFrame();
-      vi.advanceTimersToNextFrame();
+      expect(chart.themes, 'one re-theme at the layout once the styles are there').toHaveLength(1);
+      layout();
+      layout();
       await settle(f);
       expect(chart.themes, 'and no more').toHaveLength(1);
     } finally {
-      vi.useRealTimers();
+      vi.unstubAllGlobals();
       style.mockRestore();
     }
   });
