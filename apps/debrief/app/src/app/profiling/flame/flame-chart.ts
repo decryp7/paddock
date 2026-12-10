@@ -3,13 +3,10 @@ import { FlameGraph, FlameRect, FrameDto, MetricDto } from '../../core/api.types
 import { formatMetric, formatPct, formatPp, measurementLabel } from '../profiling-format';
 import { buildFlameModel, chainTo, FlameModel, FlameOrientation, flameKey, hitTest, topRects } from './flame-model';
 import { ColorBy, diffColor, FALLBACK_PALETTE, FlamePalette, frameColor, hatchedKey, isOtherFrame, KIND_LABEL, KIND_SLOT, maxAbsDelta, modulesByValue, resolvePalette, stickySlots } from './flame-colors';
-import { depthAt, drawFlame, FLAME_ROW_H, FlameCtx, flameLayout, rowY } from './flame-draw';
+import { depthAt, drawFlame, flameFont, FLAME_ROW_H, FlameCtx, flameLayout, rowY } from './flame-draw';
 import { MeasurementTag, nextTagId } from '../profiling-shared';
 import { PdOwnedScroll } from '@decryp7/paddock-ui/scroll';
 import { chartFontReady } from '@decryp7/paddock-ui/chart';
-
-/** The face the flame graph draws its frame names in (a canvas `font`): waited for before the first draw (decision 326). */
-const FLAME_FONT = '11px "JetBrains Mono", monospace';
 
 /** How many frames the accessible list shows. */
 const LIST_LIMIT = 100;
@@ -153,6 +150,8 @@ export class FlameChart {
   });
   protected readonly tip = signal<Tip | null>(null);
   protected readonly palette = signal<FlamePalette>(FALLBACK_PALETTE);
+  /** The canvas font of the frame names, read with the palette (`--pd-font-mono`); waited for before the first draw (decision 326). */
+  private readonly font = signal(flameFont(''));
   protected readonly listLimit = LIST_LIMIT;
   protected readonly noModule = $localize`:@@profiling.flame.noModule:no module`;
   protected readonly helpId = nextTagId('flame-help');
@@ -227,7 +226,7 @@ export class FlameChart {
       // Canvas text is drawn once, in whatever font is loaded then: the graph is first drawn after its fonts (the shared wait,
       // decision 326), and drawn again when a later face arrives (a theme switch to one that names another face).
       const canvas = this.canvas()?.nativeElement ?? null;
-      void chartFontReady(canvas, { font: FLAME_FONT }).then(() => this.fontsLoaded.update((n) => n + 1));
+      void chartFontReady(canvas, { font: this.font() }).then(() => this.fontsLoaded.update((n) => n + 1));
       const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
       if (fonts) {
         const redraw = () => this.fontsLoaded.update((n) => n + 1);
@@ -258,6 +257,7 @@ export class FlameChart {
   private readPalette(): void {
     const style = getComputedStyle(this.host.nativeElement);
     this.palette.set(resolvePalette((t) => style.getPropertyValue(t)));
+    this.font.set(flameFont(style.getPropertyValue('--pd-font-mono')));
   }
 
   private colorOf(i: number): string {
@@ -296,7 +296,7 @@ export class FlameChart {
     if (!ctx) return;
     ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
     untracked(() =>
-      drawFlame(ctx, model, { width, height, orientation: this.orientation(), color: (i) => this.colorOf(i), isOther: (i) => this.isOther(i), palette, dimUnmatched: search, current, hovered, font: FLAME_FONT }),
+      drawFlame(ctx, model, { width, height, orientation: this.orientation(), color: (i) => this.colorOf(i), isOther: (i) => this.isOther(i), palette, dimUnmatched: search, current, hovered, font: this.font() }),
     );
     // The frames as drawn, for the drawn check (rule NEW-drawn-check-uses-layout): it samples where they are, never guesses.
     const bars = flameLayout(model, width, this.orientation());

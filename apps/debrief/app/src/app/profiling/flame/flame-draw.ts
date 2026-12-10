@@ -18,6 +18,14 @@ export type FlameCtx = Pick<
 };
 
 export const FLAME_ROW_H = 18;
+
+/**
+ * The canvas `font` the flame graph draws its frame names in: 11 px of the family mono font the app resolves (`--pd-font-mono`, user
+ * decision 354; round 12 P3-3: a face named here drifted from the token), the generic monospace when there is none. Pure.
+ */
+export function flameFont(mono: string): string {
+  return `11px ${mono.trim() || 'monospace'}`;
+}
 /** Gap between neighbouring rectangles (the surface shows through). */
 const GAP = 1;
 /** Horizontal distance between two stripes of Other's hatch (px): the hatch's period across the stripes, along a row. */

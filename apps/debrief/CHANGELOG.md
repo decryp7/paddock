@@ -13,6 +13,8 @@ panel reads it at build time); `git cliff` lists every commit if you need the fu
 ### Fixed
 
 - **Profiling:** The flame graph draws its labels again once the theme's font has loaded; it could keep the fallback font's letters until the next redraw.
+- **Panels:** The preview shown while you drag a panel out of its window uses the app's font (Inter); it used the system font.
+- **Timeline markers:** A marker's glyph uses a weight of the bundled monospace font; the bold weight it asked for was not bundled and fell back to a synthesized bold.
 - **Home:** The events-over-time chart's value axis shows 2 or 3 steps on its short plot instead of 4 or 5 crowded lines.
 - **Charts:** A chart exported as PNG is drawn at twice its size or more, so it stays sharp when scaled in a document.
 - **Charts:** A bar now spans its whole time bucket (the 09:00 bucket from 09:00 to 10:00), as in Grafana and Kibana; it was centred on the bucket's start, so the chart looked empty for the last half bucket. The pointer and a note on a bar still name the bucket's start.

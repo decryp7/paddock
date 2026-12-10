@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { FlameGraph, FlameRect, FrameDto } from '../../core/api.types';
 import { contrastRatio } from '../../markers/glyph-model';
 import { diffColor, FALLBACK_PALETTE, frameColor, hatchedKey, inkFor, isOtherFrame, KIND_LABEL, KIND_SLOT, maxAbsDelta, mix, modulesByValue, PALETTE_TOKENS, resolvePalette, stickySlots } from './flame-colors';
-import { depthAt, DrawOptions, drawFlame, fitLabel, FLAME_ROW_H, FlameCtx, HATCH_STEP_PX, rowY } from './flame-draw';
+import { depthAt, DrawOptions, drawFlame, fitLabel, flameFont, FLAME_ROW_H, FlameCtx, HATCH_STEP_PX, rowY } from './flame-draw';
 import { OTHER_HATCH } from '../../shared/colors';
 import { breadcrumbs, buildFlameModel, chainTo, extendFocus, FlameModel, flameKey, frameNamer, hitTest, topRects } from './flame-model';
 
@@ -519,5 +519,14 @@ describe('flame drawing', () => {
     drawFlame(ctx, buildFlameModel(graph([rc(0, 0, 0, 1), rc(1, 1, 0, 1)])), opts({ color }));
     expect(color).toHaveBeenCalledTimes(2);
     expect(raw.fillStyle).toBeDefined();
+  });
+});
+
+describe('flameFont (round 12 P3-3)', () => {
+  it('draws frame names in the family mono font the app resolves (--pd-font-mono, user decision 354), never a name of its own', () => {
+    expect(flameFont("'JetBrains Mono', monospace")).toBe("11px 'JetBrains Mono', monospace");
+    expect(flameFont('  Menlo, monospace ')).toBe('11px Menlo, monospace');
+    // No token (a test DOM, or the stylesheet not applied): the generic face, not a family the app may not bundle.
+    expect(flameFont('')).toBe('11px monospace');
   });
 });
