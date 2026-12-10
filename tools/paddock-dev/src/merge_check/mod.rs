@@ -42,6 +42,7 @@ mod generated;
 pub mod generator_step;
 mod hakari;
 mod hunks;
+pub mod join_rows;
 mod lost_tests;
 pub mod member;
 pub mod member_rule54;

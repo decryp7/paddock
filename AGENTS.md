@@ -144,7 +144,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - **Train merges are made by `./dev merge member` (user decision 100, 2026-11-27).** In the train's worktree: `./dev merge member <member-branch-or-sync-ref> [--reland <revert>]...`
   does the `git merge --no-ff` itself with the fixed subject `Merge <member> into <train>` and the trailers `Paddock-Member`, `Paddock-Sync-Ref` (a
   `sync/<member>/<sha>` ref was given), `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write and `Paddock-Reland`
-  per `--reland`, then runs `./dev merge check` on the new commit. A conflict stops it with the merge in progress and the message prepared; it never
+  per `--reland`, then runs `./dev merge check` on the new commit and, when that passes, the join rows of `gate_rows.rs` (conformance; user decision 333: two members synced against the same train tip meet first here), which stop with the merge in place on a finding. A conflict stops it with the merge in progress and the message prepared; it never
   resolves. Every reader of a train merge (sync-member's own-revert logic, the trial reader, stale-base, `--write-reverted`) reads the trailers
   through the one function `trailers::merge_member` (git's own trailer parser, `%(trailers:only,unfold)`); the old reading of the subject is only its
   fallback for merges made by hand (ER-22, ER-42). Do not write a train merge by hand.

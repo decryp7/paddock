@@ -272,7 +272,7 @@ enum MergeCommand {
     /// Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject
     /// `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`,
     /// the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with
-    /// the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit.
+    /// the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit, then the join rows (conformance, decision 333) on it; a finding stops with the merge in place.
     /// Take a train merge by this command, never by hand (user decision 100, 2026-11-27).
     Member(MemberArgs),
     /// Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged
