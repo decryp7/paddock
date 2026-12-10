@@ -674,7 +674,10 @@ fn command_in(
     // The entry makes the tree ready before any row reads it (decision 356, ER-45: a row never prepares anything): the eager prerequisites
     // and what the generators the change makes due `need`. A tree that is not ready runs no row: each is NOT MEASURED, naming the ids and
     // the command that makes them.
-    if let Some(ready) = ex.readiness() {
+    if let Err(why) = ex.readiness() {
+        eprintln!("pre-push: the tree is not made ready here ({why}): the rows read it as it is");
+    }
+    if let Ok(ready) = ex.readiness() {
         let p = crate::prerequisites::before_rows::prepare(
             "pre-push",
             &work,

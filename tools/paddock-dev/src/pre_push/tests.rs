@@ -1143,10 +1143,11 @@ impl super::detached_slow::Starter for SpyStarter {
 }
 
 impl Exec for Fake {
-    fn readiness(&self) -> Option<&dyn crate::prerequisites::before_rows::Readiness> {
+    fn readiness(&self) -> Result<&dyn crate::prerequisites::before_rows::Readiness, &'static str> {
         self.not_ready
             .as_ref()
             .map(|_| self as &dyn crate::prerequisites::before_rows::Readiness)
+            .ok_or("the test gives none")
     }
     fn slow_starter(&self) -> Option<&dyn super::detached_slow::Starter> {
         self.slow.as_ref().map(|s| s as &dyn super::detached_slow::Starter)
@@ -2323,6 +2324,24 @@ mod known_commit {
         .unwrap();
         let ran = gates.ran.lock().unwrap().clone();
         (ran, rep)
+    }
+
+    /// Decision 356 with ER-14 and ER-45: the real executor makes nothing ready in a CI job or a test run (run 10047: the tree_ tests ran
+    /// `./dev deps install` from inside the push entry on the runner and every row became NOT MEASURED). Each variable is its own control.
+    #[test]
+    fn the_real_readiness_step_is_off_in_ci_and_in_a_test_run() {
+        use crate::pre_push::exec::readiness_skipped;
+        // A unit test is a `cfg(test)` build, so `under_test` holds here whatever the environment says.
+        assert!(readiness_skipped(&|_: &str| None::<String>).is_some_and(|w| w.contains("test run")));
+        for k in ["CI", "GITHUB_ACTIONS", "GITEA_ACTIONS"] {
+            let on = |v: &str| (v == k).then(|| "true".to_string());
+            assert!(readiness_skipped(&on).is_some_and(|w| w.contains("CI job")), "{k}");
+            let off = |v: &str| (v == k).then(|| "false".to_string());
+            assert!(
+                !readiness_skipped(&off).is_some_and(|w| w.contains("CI job")),
+                "{k}=false is not a CI job"
+            );
+        }
     }
 
     /// Decision 356: the push entry makes the tree ready before any row, and a tree that lacks a prerequisite runs no row: each is NOT
