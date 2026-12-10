@@ -1,7 +1,7 @@
 //! C139 (the exceptions to `paddock/e2e-ready-reads`, an `eslint-suppressions.json`, only shrink): the Rust host against its JavaScript port, on
 //! fixture trees (with and without git history) and on this working tree. The check's own test file: nothing in it is read as a spec.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{has_node, js_findings, node, repo_root, skip};
+use super::check::{has_node, js_findings, live_base, node, repo_root, skip};
 use paddock_dev::check::finding::BaseFinding;
 use paddock_dev::check::{RunOptions, registry, run_checks};
 use serde_json::{Value, json};
@@ -225,7 +225,9 @@ fn live_c139_findings_equal_the_js_port_on_fixture_trees_and_on_this_tree() {
             env.push(("RT5_BASE", b.to_string()));
         }
         let js: Value = serde_json::from_str(&node(JS_RUN_C139, &env)).unwrap();
-        let r = run_checks(&c139_options(&root, app, base), &registry()).unwrap();
+        // The live tree's base is a commit id from the clone's own refs (no network, ER-14); the JS host reads the same `origin/main`.
+        let rust_base = base.map(str::to_string).or_else(|| (app == "paddock").then(|| live_base(&root)));
+        let r = run_checks(&c139_options(&root, app, rust_base.as_deref()), &registry()).unwrap();
         let (got, want) = (shared_part(&r.json()), shared_part(&js));
         assert_eq!(got["findings"], want["findings"], "C139 on {app} {base:?}");
         assert_eq!(got, want, "C139 on {app} {base:?}");

@@ -69,10 +69,10 @@ The Rust checks (generated from each check's `impl Check`):
 | C180 | under pipefail, no `\| grep -q`, `\| grep -m` or `\| head`: match a here-string or the captured output | root | gate | all | born in Rust |
 | C181 | a test reads a lock's state through paddock_testkit::lock::await_free or await_held, never once in an assertion | root | gate | all | born in Rust |
 | C182 | a remote `uses:` in a workflow or action is pinned to a full commit SHA (local paths are exempt) | root | gate | all | born in Rust |
-| C183 | a file git sees renamed or deleted is not still named by a path register | root | report-only | all | born in Rust |
+| C183 | a file git sees renamed or deleted is not still named by a path register | root | gate | all | born in Rust |
 | C184 | a composite action reads only the expression contexts an action gets (no vars, secrets or needs) | root | gate | all | born in Rust |
 | C186 | code, workflows and checks name no development machine (ER-62); the project's server only where listed | root | gate | all | born in Rust |
-| C187 | a function does not delete state beside a bare-pid judgement that is not `Gone`, nor make a lock file with create_new(true) (rule 105) | root | report-only | all | born in Rust |
+| C187 | a function does not delete state beside a bare-pid judgement that is not `Gone`, nor make a lock file with create_new(true) (rule 105) | root | gate | all | born in Rust |
 | C188 | a test that prints NOT MEASURED goes through paddock_testkit::not_measured, so its gate never counts it as a pass | root | report-only | all | born in Rust |
 | C189 | an app test that reads a file outside its app declares it in textAudits (decision 270) | root | report-only | all | born in Rust |
 | C190 | a second name for a program is made by paddock_env::program_file::place, never by a bare hard_link | root | report-only | all | born in Rust |
@@ -138,7 +138,7 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C143 | A spawned program is never a join with a relative first part | root | gate | all |
 | C156 | An axe scan in an e2e spec runs with the page held still (withPageStill or axeViolations) | root | gate | all |
 | C167 | A workflow job that runs the merge-base growth tests checks out the history and names the base ref | root | gate | all |
-| C169 | A file is written whole through paddock_env::write_atomic, never a hand-written temporary file and rename | root | report-only | all |
+| C169 | A file is written whole through paddock_env::write_atomic, never a hand-written temporary file and rename | root | gate | all |
 | C171 | Rust tests build absolute paths with paddock_testkit::path, never from a Unix-style literal | root | gate | all |
 | C172 | Local gate code never starts a VM or a container (docker, orb, orbctl, vmrun, linux-container.sh) | root | report-only | all |
 <!-- checks:end -->

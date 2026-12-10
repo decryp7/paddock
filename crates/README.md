@@ -1745,12 +1745,18 @@ version, in `FileVersion`; 1.2.0 because Dyno 1.1.0 installed a 1.1.0 copy and `
   `UpdatePort`, `Refusal` with exit codes and sentences, `Layout`), `handoff` (the mutex name, its descriptor, the owner rule against squatting
   and `still_installing`), `localpath` (the only kind of path the elevated process opens), `log` (`setup.log`, 1 MiB, one rotation, openable only with a
   `CheckedDir`), `stop`, `selftest`, `versionres` (a `.res` writer, no resource compiler needed).
-- **Native glue:** `src/native/` (Windows only, left out of the coverage job), tested on the Windows test VM by
+- **Native glue:** `src/native/` (Windows only, left out of the coverage job), tested on the Windows CI runner by
   `tests/vm/windows.rs`.
-- **No features.** `stop-all` calls `paddock_proc::installed` when that module is in the tree (build.rs sets the cfg
+- **One feature, `test-seams`, off in every shipped build** (user decision 313, `docs/plans/setup-vm-tests-unelevated.md`): S1 maps the program's own
+  `HKEY_LOCAL_MACHINE` to a key below `HKCU\Software\PaddockSetupTest\` named by `PADDOCK_SETUP_TEST_HKLM` (`RegOverridePredefKey`), so the Windows tests need no administrator.
+  `self-test` prints `seams=present` with it and `seams=absent` without; the release gate (`conformance/release/check-per-machine-installer.mjs`) requires `seams=absent`
+  on every shipped program, and refuses a program that says nothing. `stop-all` calls `paddock_proc::installed` when that module is in the tree (build.rs sets the cfg
   `has_proc_installed`), so `--workspace --all-features` builds before and after plan S1 merges.
 - **Windows tests** (`tests/vm`): every test is `#[ignore]` and refuses to run without `PADDOCK_SETUP_VM=1`; they create folders
-  under Program Files and HKLM values and run only on the Windows test VM (ER-14), never in CI.
+  under Program Files and HKLM values (names `PaddockSetupTest...`), so they run only in the Windows CI job
+  `.gitea/workflows/setup-windows-tests.yml` (the nightly and a Dyno or Pitwall release tag), as an administrator, never on a developer's
+  machine (ER-14). `./dev ci setup-windows-tests` checks the machine (`not measured` when it is not an elevated CI runner), builds the
+  programs, signs a fake installer with a throw-away key and, in an `if: always()` step, removes what a killed test left (ER-51).
 - **App side:** `paddock_setup::installer_probe` / `wait_for_installer` (Windows), `handoff::still_installing`, `checkdir::check`
   with `native::RealDirs` for the app's own install folder, and `versioncheck::compare` with `native::fileversion::file_version`
   for the start-up check of `paddock-setup.exe`'s `FileVersion` (`check-version` is the installer's).
