@@ -23,6 +23,15 @@ pub trait Look {
     fn required(&self, root: &Path, head: &str, bases: &[String]) -> Result<BTreeSet<String>, String>;
     /// The state of `head`, whose trial is the ref `synced` (`None`: no source names it).
     fn state(&self, root: &Path, head: &str, synced: Option<&str>, bases: &[String]) -> MemberState;
+
+    /// What `branch` at `head` owes rule 54, its own trial being `trial/<branch>` (user decision 340): `merge ready-check`'s read. The
+    /// apps first (no trial is read for a branch that reaches none), then the trial of the head.
+    fn reach(&self, root: &Path, branch: &str, head: &str, bases: &[String]) -> Result<Reach, String> {
+        let required = self.required(root, head, bases)?;
+        Ok(reach_with(Ok(required), Some(branch), &|b, _| {
+            self.state(root, head, Some(b), bases)
+        }))
+    }
 }
 
 /// The real reader: the planner, git and the trial reader.
@@ -118,18 +127,120 @@ impl Look for Real {
             Ok(r) => r,
             Err(e) => return MemberState::NotHeld(format!("rule 54: {e}")),
         };
-        if required.is_empty() {
-            return MemberState::NotApplicable;
+        state_of_required(root, head, synced, &required)
+    }
+}
+
+/// The state of `head`'s apps-on trial (the ref `synced`) for a member that must run `required`, read through the one trial reader. The
+/// part of [`Real`]'s read that follows the plan, shared with the push gate (`check --pre-push`, which has the plan already) and
+/// `merge ready-check` (user decision 340; ER-22).
+pub fn state_of_required(root: &Path, head: &str, synced: Option<&str>, required: &BTreeSet<String>) -> MemberState {
+    if required.is_empty() {
+        return MemberState::NotApplicable;
+    }
+    let Some(synced) = synced else {
+        return MemberState::NotHeld("no sync ref names the member's trial, so it cannot be read".into());
+    };
+    // Only apps with legs in ci.yml can be asked of the trial (Debrief's CI is debrief.yml).
+    let needs: Vec<String> = match crate::ci_runs::rule54::member::ci_leg_apps(root, head, required) {
+        Ok(n) => n.into_iter().collect(),
+        Err(e) => return MemberState::NotHeld(format!("rule 54: {e}")),
+    };
+    state_from_trial(member_trial::Real.read(root, synced, head, &needs), required)
+}
+
+/// What a developer's push or `merge ready-check` says about rule 54 for a branch (user decision 340, 2026-12-09; ER-21, third instance:
+/// the paddock-proc fix, `fix/ci-nextest-not-measured` and `feat/setup-tests-seam-accounts` reached the train with no apps-on trial).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// The branch reaches no release app through a shared crate or an inactive app.
+    NotApplicable,
+    /// A green apps-on trial of the head is held (its run, when the reader named one).
+    Held(Option<u64>),
+    /// The branch reaches these apps and no green apps-on trial of its head is held: NOT MEASURED, never a pass (ER-33).
+    Needed {
+        /// The apps the branch reaches (what `--activate` must name).
+        apps: Vec<String>,
+        /// What the trial reader said, or why it could not be read.
+        why: String,
+        /// The next step: the command that makes the trial.
+        next: String,
+    },
+}
+
+/// The command that makes the apps-on trial of a pushed branch (the one `sync-member` dispatches for a member, on the branch itself).
+pub fn trial_command(branch: &str, apps: &[String]) -> String {
+    format!(
+        "./dev ci dispatch ci.yml --trial {branch} --onto origin/main --activate {} --max 2h",
+        apps.join(",")
+    )
+}
+
+/// [`Reach`] from the state of `head`'s trial for a branch that must run `required`.
+pub fn reach_of(state: MemberState, required: &BTreeSet<String>, branch: &str) -> Reach {
+    let apps: Vec<String> = required.iter().cloned().collect();
+    let needed = |why: String| Reach::Needed {
+        next: format!(
+            "push the branch, then run `{}` and wait for it (`./dev wait --ci-run <id> --max <duration>`); the member gate refuses the member without it (decision 306)",
+            trial_command(branch, &apps)
+        ),
+        apps: apps.clone(),
+        why,
+    };
+    match state {
+        MemberState::NotApplicable => Reach::NotApplicable,
+        MemberState::Held { run, .. } => Reach::Held(run),
+        MemberState::Missing(_) => needed("no trial of this head ran with them switched on".into()),
+        MemberState::Red(_) => needed("the trial of this head with them switched on is red".into()),
+        MemberState::NotHeld(why) => needed(why),
+    }
+}
+
+/// [`Reach`] for a branch whose required apps are `required`: nothing is read for none, a branch with no name (a detached HEAD) cannot
+/// name its trial, and otherwise `read(branch, required)` says what the trial of its head is (the part that talks to the server, so a
+/// test gives its own).
+pub fn reach_with(
+    required: Result<BTreeSet<String>, String>,
+    branch: Option<&str>,
+    read: &dyn Fn(&str, &BTreeSet<String>) -> MemberState,
+) -> Reach {
+    let required = match required {
+        Ok(r) => r,
+        Err(why) => {
+            return Reach::Needed {
+                apps: Vec::new(),
+                next: "run `./dev plan origin/main --explain` to see why the planner failed, then this again".into(),
+                why: format!("the apps the branch reaches could not be told ({why})"),
+            };
         }
-        let Some(synced) = synced else {
-            return MemberState::NotHeld("no sync ref names the member's trial, so it cannot be read".into());
+    };
+    if required.is_empty() {
+        return Reach::NotApplicable;
+    }
+    let Some(branch) = branch else {
+        return Reach::Needed {
+            apps: required.iter().cloned().collect(),
+            why: "the branch has no name (a detached HEAD), so its trial cannot be named".into(),
+            next: "check out the branch, then run this again".into(),
         };
-        // Only apps with legs in ci.yml can be asked of the trial (Debrief's CI is debrief.yml).
-        let needs: Vec<String> = match crate::ci_runs::rule54::member::ci_leg_apps(root, head, &required) {
-            Ok(n) => n.into_iter().collect(),
-            Err(e) => return MemberState::NotHeld(format!("rule 54: {e}")),
-        };
-        state_from_trial(member_trial::Real.read(root, synced, head, &needs), &required)
+    };
+    reach_of(read(branch, &required), &required, branch)
+}
+
+/// [`reach_with`] for the push gate: the planner's answer for the push (`plan`) is in hand, so the apps come from it
+/// ([`crate::ci_runs::rule54::member::required_in_plan`]) and the trial of `head` is read through the one trial reader.
+pub fn reach_in_plan(root: &Path, head: &str, branch: Option<&str>, plan: &serde_json::Value) -> Reach {
+    let required = crate::ci_runs::rule54::member::required_in_plan(root, head, plan);
+    reach_with(required, branch, &|b, req| state_of_required(root, head, Some(b), req))
+}
+
+impl Reach {
+    /// The row's text for [`Reach::Needed`]: `rule54: needed (<apps>)`, then why.
+    pub fn needed_line(apps: &[String], why: &str) -> String {
+        if apps.is_empty() {
+            return format!("rule54: {why}");
+        }
+        format!("rule54: needed ({}): {why}", apps.join(", "))
     }
 }
 
@@ -315,5 +426,54 @@ mod tests {
         assert_eq!(s.exit, Exit::Ok);
         assert!(s.text.join("\n").contains("pitcrew, pitwall switched on"), "{:?}", s.text);
         assert!(dispatched_with(&need(&[])).text.join("\n").contains("needs none switched on"));
+    }
+
+    /// User decision 340: what a branch owes rule 54 at a push and in `merge ready-check`, one reader for both.
+    #[test]
+    fn a_branch_that_reaches_no_app_reads_no_trial_and_one_that_does_is_needed_until_a_green_apps_on_trial_is_held() {
+        let never = |_: &str, _: &BTreeSet<String>| -> MemberState { panic!("a branch that reaches no app reads no trial") };
+        assert_eq!(reach_with(Ok(need(&[])), Some("b"), &never), Reach::NotApplicable);
+        let req = need(&["pitwall", "dyno"]);
+        let held = reach_with(Ok(req.clone()), Some("b"), &|_, r| MemberState::Held {
+            run: Some(7),
+            required: r.clone(),
+        });
+        assert_eq!(held, Reach::Held(Some(7)));
+        for (state, why) in [
+            (MemberState::Missing(req.clone()), "no trial of this head ran with them switched on"),
+            (MemberState::Red(vec!["dyno".into()]), "is red"),
+            (MemberState::NotHeld("the trial (run 9) is still running".into()), "still running"),
+        ] {
+            match reach_with(Ok(req.clone()), Some("feat/x"), &|_, _| state.clone()) {
+                Reach::Needed { apps, why: got, next } => {
+                    assert_eq!(apps, ["dyno", "pitwall"]);
+                    assert!(got.contains(why), "{got}");
+                    // the next step is the apps-on trial of the branch itself, never a bare trial
+                    assert!(
+                        next.contains("./dev ci dispatch ci.yml --trial feat/x --onto origin/main --activate dyno,pitwall --max 2h"),
+                        "{next}"
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(
+            Reach::needed_line(&["dyno".into(), "pitwall".into()], "x"),
+            "rule54: needed (dyno, pitwall): x"
+        );
+    }
+
+    #[test]
+    fn a_branch_with_no_name_or_an_unreadable_plan_is_needed_never_not_applicable() {
+        let req = need(&["dyno"]);
+        let read = |_: &str, _: &BTreeSet<String>| MemberState::Missing(BTreeSet::new());
+        assert!(matches!(reach_with(Ok(req), None, &read), Reach::Needed { why, .. } if why.contains("no name")));
+        match reach_with(Err("planner down".into()), Some("b"), &read) {
+            Reach::Needed { apps, why, .. } => {
+                assert!(apps.is_empty() && why.contains("planner down"), "{why}");
+                assert!(Reach::needed_line(&apps, &why).starts_with("rule54: the apps"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

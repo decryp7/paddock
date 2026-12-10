@@ -84,7 +84,7 @@ fn identity(key: &str, value: &str, runners: &mut BTreeMap<String, usize>) -> Op
     })
 }
 
-/// The lines of a job log that the nextest reader needs (`Job:` key, `Starting`, a test's end, `Summary`, errors), scrubbed as the
+/// The lines of a job log that the nextest reader needs (`Job:` key, `Starting`, a test's end, `Summary`, errors, the line before a runner exit line), scrubbed as the
 /// API answers are: the server and owner names ([`rename`]), runner and disk names, and the user folder of a home path.
 pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
     let keep = regex::Regex::new(
@@ -116,8 +116,14 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
         return String::new();
     }
     let mut out = String::new();
-    for l in log.lines() {
-        if keep.is_match(&plain(l)) {
+    let lines: Vec<&str> = log.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        // The line before the runner's exit line is what the failed command printed last (`advisories FAILED, ...`): the step's error
+        // when it prints no annotation (ci_runs::step_log, run 9969).
+        let before_exit = lines
+            .get(i + 1)
+            .is_some_and(|n| plain(n).starts_with("##[error]Process completed with exit code "));
+        if before_exit || keep.is_match(&plain(l)) {
             let mut l = rename(l, real_host, real_owner);
             for (re, with) in &rules {
                 l = re.replace_all(&l, *with).into_owned();
