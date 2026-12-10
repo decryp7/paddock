@@ -237,7 +237,7 @@ fn graph_rust_checks_windows_clippy_and_last_packages_follow_the_apps_contract()
         .collect()
     };
     assert!(win("pitwall").iter().all(|v| v == "true") && !win("pitwall").is_empty());
-    assert!(win("pitcrew").iter().all(|v| v == "false") && !win("pitcrew").is_empty());
+    assert!(win("pitcrew").iter().all(|v| v == "true") && !win("pitcrew").is_empty());
     let last: std::collections::BTreeSet<&str> = pw.iter().map(|l| l["last_packages"].as_str().unwrap()).collect();
     assert_eq!(last, ["pitwall-app"].into());
     assert!(
