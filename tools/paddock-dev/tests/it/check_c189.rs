@@ -97,13 +97,7 @@ fn c189_control_sees_a_builder() {
 fn c189_is_registered_reserved_and_listed() {
     assert!(registry().iter().any(|c| c.id() == "C189"), "C189 is not in the registry");
     let root = repo_root();
-    assert!(
-        std::fs::read_dir(root.join("conformance/reserved")).unwrap().any(|e| e
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with("C189-"))
-    );
+    assert!(paddock_dev::check_ids::is_reserved(&root, 189), "C189 has no reservation file");
     let ci = std::fs::read_to_string(root.join("conformance/paddock.ci.json")).unwrap();
     let v: serde_json::Value = serde_json::from_str(&ci).unwrap();
     assert!(

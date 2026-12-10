@@ -8,7 +8,9 @@ test('C172: a container or VM tool in local gate code is flagged (positive contr
   assert.deepEqual(rs('fn a() {\n    Command::new("docker");\n}\n'), [2]);
   assert.deepEqual(rs('let g = gate(id, "", "bash", &["tools/linux-container.sh", "--id"]);\n'), [1]);
   assert.deepEqual(rs('let p = "/usr/local/bin/orbctl start";\n'), [1]);
-  assert.deepEqual(rs('let p = "vmrun";\n'), [1]);
+  assert.deepEqual(rs('let p = "vmrun";\n'), [], 'a bare name is data, not a start');
+  assert.deepEqual(rs('let c = paddock_proc::command("vmrun");\n'), [1]);
+  assert.deepEqual(rs('let c = Command::new("/usr/bin/podman");\n'), [1]);
   assert.deepEqual(localVmSites('set -e\ndocker run --rm x\n', 'tools/githooks/pre-push'), [2]);
   assert.deepEqual(localVmSites('x; sudo docker ps\n', 'tools/githooks/pre-push'), [1]);
 });
@@ -20,12 +22,14 @@ test('C172: comments, tests, waivers, CI-only code and look-alike words are not 
   assert.deepEqual(rs('// conformance: no-local-vm — a CI-only helper\nf("docker");\n'), []);
   assert.deepEqual(rs('f("docker");\n', 'tools/paddock-dev/src/gates/ci.rs'), [], 'CI-only code is out of scope');
   assert.deepEqual(rs('f("dockerfile");\nf("orbit");\n'), []);
+  assert.deepEqual(rs('matches!(base, "docker" | "podman") || base == "linux-container.sh"\n'), [], 'a name compared or matched is not a start');
+  assert.deepEqual(rs('"docker" if tool.is_empty() => tool = "docker",\nconst P: &[&str] = &["vm", "docker", "orbstack"];\n'), []);
   assert.deepEqual(localVmSites('echo docker\n# docker\n', 'tools/githooks/pre-push'), [], 'an argument and a comment are not a command');
 });
 
 test('C172: the check passes its own positive control and reports warnings only', () => {
   const files = ['tools/paddock-dev/src/pre_push/gates.rs'];
-  const ctx = { files: () => files, read: () => 'f("docker");\n' };
+  const ctx = { files: () => files, read: () => 'Command::new("docker");\n' };
   const out = check.run(ctx);
   assert.equal(out.length, 1);
   assert.equal(out[0].severity, 'warn');

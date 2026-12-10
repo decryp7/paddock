@@ -552,19 +552,16 @@ impl Sim {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1_800_000_000, |d| d.as_secs());
         let clock = Arc::new(FakeClock::at_secs(now));
-        let (inner, mem, dir, root): (Arc<dyn Store>, _, _, _) = if real {
-            let d = tempfile::tempdir().expect("tempdir");
-            let root = d.path().to_path_buf();
-            (Arc::new(RealStore), None, Some(d), root)
+        // Both forms own their folder: the in-memory model never touches it, but its path is no name every run shares (rule 97).
+        let d = tempfile::tempdir().expect("tempdir");
+        let root = d.path().to_path_buf();
+        let (inner, mem): (Arc<dyn Store>, _) = if real {
+            (Arc::new(RealStore), None)
         } else {
             let m = Arc::new(MemStore::new(clock.clone()));
-            (
-                m.clone(),
-                Some(m),
-                None,
-                std::env::temp_dir().join("model-lock-folder"),
-            )
+            (m.clone(), Some(m))
         };
+        let dir = Some(d);
         Sim {
             clock,
             procs: Arc::new(FakeProcs::new()),
