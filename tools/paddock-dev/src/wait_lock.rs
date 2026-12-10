@@ -250,11 +250,8 @@ pub fn acquire_worktree(l: &WorktreeLocks<'_>, target: &str, max_secs: u64) -> R
         began_unix: l.now_unix,
     }
     .render();
-    // Written whole and renamed in, so a reader sees the old holder's text or this one's, never half of it.
-    let tmp = info.with_extension(format!("tmp{}", std::process::id()));
-    let written = std::fs::write(&tmp, &mine).and_then(|_| std::fs::rename(&tmp, &info));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
+    // Written whole and renamed in (`paddock_env::write_atomic`, C169), so a reader sees the old holder's text or this one's, never half of it.
+    if let Err(e) = paddock_env::write_atomic(&info, mine.as_bytes(), false) {
         return Err(WorktreeError::Io(format!("{}: {e}", info.display())));
     }
     Ok(WorktreeLock { _held: held, info, mine })

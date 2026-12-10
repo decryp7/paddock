@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { writeAtomicSites } from '../src/checks/C169-write-atomic.mjs';
+import check, { writeAtomicSites } from '../src/checks/C169-write-atomic.mjs';
 
 const lines = (text, file = 'crates/a/src/x.rs') => writeAtomicSites(text, file).map((s) => s.line);
 
@@ -20,4 +20,12 @@ test('C169: streaming writers, moves, rotations, tests, paddock-env, comments, s
   assert.deepEqual(lines('fn w() {\n    std::fs::rename(&tmp, p)?;\n}\n', 'crates/paddock-env/src/atomic.rs'), [], 'the shared implementation');
   assert.deepEqual(lines('fn w() {\n    std::fs::rename(&tmp, p)?;\n}\n', 'crates/a/tests/it/x.rs'), [], 'an integration test');
   assert.deepEqual(lines('fn w() {\n    std::fs::rename(&attempt, p)?;\n    std::fs::rename(&timeline, p)?;\n}\n'), [], 'a name that only contains the letters');
+});
+
+test('C169: a hand-written rename is an error, not a warning (blocking, ER-41)', () => {
+  const ctx = { files: () => ['crates/a/src/x.rs'], read: () => 'fn w() {\n    std::fs::rename(&tmp, p)?;\n}\n' };
+  const found = check.run(ctx);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].severity, 'error');
+  assert.equal(check.mode, 'gate');
 });

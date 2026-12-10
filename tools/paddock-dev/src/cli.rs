@@ -1,9 +1,9 @@
 use crate::{
     append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
-    ci_isolation, ci_job_model, ci_nextest_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, debrief_test_setup, deny_policy,
-    deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache,
-    locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr, pre_push, queue, release_isolation, rules_number, slots,
-    test_cache, test_features, wait, worktree,
+    ci_isolation, ci_job_model, ci_nextest_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, ci_setup_windows_tests,
+    debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints,
+    lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr, pre_push, queue,
+    release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -510,6 +510,10 @@ enum CiCommand {
     /// Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p
     /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7.
     DynoLinuxUnits(ci_dyno_linux_units::DynoLinuxUnitsArgs),
+    /// The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions
+    /// (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`;
+    /// `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names).
+    SetupWindowsTests(ci_setup_windows_tests::SetupWindowsTestsArgs),
     /// What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step
     /// runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the
     /// build or the set-up broke) is exit 7, so the step needs no `continue-on-error`.
@@ -1094,6 +1098,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::DynoLinuxUnits(a),
         } => ci_dyno_linux_units::command(&a),
+        Command::Ci {
+            command: CiCommand::SetupWindowsTests(a),
+        } => ci_setup_windows_tests::command(&a),
         Command::Ci {
             command: CiCommand::NextestExit(a),
         } => ci_nextest_exit::command(&a),

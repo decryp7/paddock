@@ -175,18 +175,31 @@ fn a_real_red_names_the_job_and_its_first_error_and_costs_one_log() {
 /// error read was that script line. Only an annotation that starts a line, or a rustc `error[E....]` line, is an error of the job.
 #[test]
 fn a_script_line_that_mentions_an_error_annotation_is_not_the_first_error() {
+    let step = span("Run app-gates", "2026-12-06T12:00:00Z", "2026-12-06T12:00:03Z");
     let log = "Job: app\n\
                2026-12-06T12:00:00.0Z command -v rustup >/dev/null || { echo \"::error::rustup is not installed on this runner\"; exit 1; }\n\
                2026-12-06T12:00:01.0Z error[E0433]: failed to resolve: use of undeclared type `CacheReason`\n\
                2026-12-06T12:00:02.0Z ::error::failed (exit 101): cargo nextest run\n";
     assert_eq!(
-        first_error(Some(log), &["Run app-gates".to_string()]),
+        first_error(Some(log), Some(&step)),
         "error[E0433]: failed to resolve: use of undeclared type `CacheReason`"
     );
-    // An annotation that starts its line still counts, and a log with only the script line falls to the failed step.
-    assert_eq!(first_error(Some("::error::cannot find module\n"), &[]), "cannot find module");
-    let only_script = "x \"::error::rustup is not installed\"; exit 1; }\n";
-    assert!(first_error(Some(only_script), &["Install".to_string()]).contains("step \"Install\" failed"));
+    // An annotation that starts its line still counts, and a log with only the script line finds nothing (ER-33).
+    let own = "2026-12-06T12:00:01.0Z ::error::cannot find module\n";
+    assert_eq!(first_error(Some(own), Some(&step)), "cannot find module");
+    let only_script = "2026-12-06T12:00:01.0Z x \"::error::rustup is not installed\"; exit 1; }\n";
+    assert_eq!(
+        first_error(Some(only_script), Some(&step)),
+        "first error not found (step \"Run app-gates\")"
+    );
+}
+
+fn span(name: &str, from: &str, to: &str) -> crate::ci_runs::step_log::StepSpan {
+    crate::ci_runs::step_log::StepSpan {
+        name: name.to_string(),
+        started: Some(from.to_string()),
+        completed: Some(to.to_string()),
+    }
 }
 
 /// Run 9846 (recorded): a Windows compile error. Its first error is the compiler's, not a script line.
@@ -1349,4 +1362,36 @@ mod on_a_train {
             "its own shared-crate change is still required"
         );
     }
+}
+
+/// C169 / rule 55 (the ER-21 class "writers that share one temporary name lose data"): the record is written through
+/// `paddock_env::write_atomic`, which gives each write a temporary name of its own. Threads of one process writing the record of one tip
+/// all succeed and leave a whole record. Red before: every writer used `<file>.tmp<pid>`, so one thread renamed away the file another
+/// was about to rename (`No such file`) or truncated it under it.
+#[test]
+fn threads_writing_one_record_all_succeed_and_leave_a_whole_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = vec!["dyno".to_string(), "pitwall".to_string()];
+    let errors: Vec<String> = std::thread::scope(|s| {
+        let writers: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    // per-item: one write per iteration is the point of the test
+                    (0..60)
+                        .filter_map(|_| record::start(dir.path(), TIP, &apps).err())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        writers.into_iter().flat_map(|w| w.join().unwrap()).collect()
+    });
+    assert!(errors.is_empty(), "{} of 480 writes failed, first: {}", errors.len(), errors[0]);
+    let text = std::fs::read_to_string(record::running_path(dir.path(), TIP)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).expect("the record is whole");
+    assert_eq!(v["sha"], TIP);
+    let left: Vec<_> = std::fs::read_dir(record::running_path(dir.path(), TIP).parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");
 }

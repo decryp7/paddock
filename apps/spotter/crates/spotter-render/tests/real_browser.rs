@@ -4,6 +4,7 @@
 
 mod support;
 
+use paddock_proc::Terminated;
 use spotter_render::discover::{find_for_tests, test_browser_flags, Browser};
 use spotter_render::launch::{Chromium, EndedBy, LaunchOptions, Mode};
 use spotter_render::process::processes_mentioning;
@@ -21,6 +22,10 @@ for(let i=1;i<=3;i++){const l=document.createElement('li');l.className='rel';l.t
 /// host a starved browser gets its first CPU late (run 7918 and 7929: over 20 s), and only a start that is still silent
 /// after this long is a failure. nextest's waiver for these tests (apps/spotter/.config/nextest.toml) allows for it.
 const START_GUARD: Duration = Duration::from_secs(120);
+
+/// The guard for a browser that never quits after `Browser.close`: a hang detector, never a speed limit (ER-12). A browser that quits
+/// takes the time the host gives it (5.6 s on a loaded macOS runner, trial 9952); only one still running after this long is hung.
+const QUIT_HANG_LIMIT: Duration = Duration::from_secs(120);
 
 /// Real browsers are heavy: started side by side on a small CI runner they starve each other (a DevTools call then
 /// times out and the render is reported as a slow page), so the tests in this file take turns.
@@ -403,14 +408,16 @@ fn closing_quits_the_browser_by_itself_before_any_kill() {
     opts.start_limit = START_GUARD;
     let mut c = Chromium::launch(&b, &opts).unwrap();
     let marker = c.profile_dir().to_string_lossy().to_string();
-    let t = Instant::now();
-    c.close();
-    assert!(!c.is_running());
-    assert!(
-        t.elapsed() < spotter_render::launch::CLOSE_GRACE,
-        "needed a kill: {:?}",
-        t.elapsed()
+    // What the product promises is that `Browser.close` makes the browser exit on its own, so the end path (the polite request, then
+    // the kill) is never taken: `Terminated::Gone` is the process handle's own answer that nothing was left to end. How long the exit
+    // took is not asserted (ER-12: trial 9952 failed twice at 5.6 s on a loaded runner); the grace is only a hang detector here.
+    let ended = c.close_within(QUIT_HANG_LIMIT);
+    assert_eq!(
+        ended,
+        Terminated::Gone,
+        "the browser did not quit by itself and was ended by the end path"
     );
+    assert!(!c.is_running());
     assert_eq!(c.ended_by(), EndedBy::Nothing);
     assert_no_leftovers(&marker);
 }
