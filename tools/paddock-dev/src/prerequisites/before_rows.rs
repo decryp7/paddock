@@ -51,34 +51,6 @@ impl Readiness for RealReady {
     }
 }
 
-/// The prerequisites the generators that `changed` (the change's paths, or why they could not be listed) makes due `need`
-/// (`docs/generators.toml`, `needs`), in order. A registry or a change that cannot be read gives none, and says why; the rows then name
-/// what is missing (ER-33).
-pub fn needs_of(root: &Path, changed: &dyn Fn() -> Result<Vec<String>, String>) -> (Vec<String>, Option<String>) {
-    // A tree with no generator registry has no generator to need anything.
-    if !root.join(crate::generators::registry::PATH).exists() {
-        return (Vec::new(), None);
-    }
-    let Ok(reg) = crate::generators::load(root) else {
-        return (
-            Vec::new(),
-            Some("the generator registry cannot be read (run `./dev gen check` for the cause)".to_string()),
-        );
-    };
-    // Read only now: a tree with no registry costs no git start (ready-check's spawn budget counts them).
-    let changed = match changed() {
-        Ok(c) => c,
-        Err(e) => return (Vec::new(), Some(format!("the paths the change touches cannot be listed ({e})"))),
-    };
-    let mut needs: Vec<String> = Vec::new();
-    for n in reg.due(&changed).iter().flat_map(|g| g.needs.iter()) {
-        if !needs.contains(n) {
-            needs.push(n.clone());
-        }
-    }
-    (needs, None)
-}
-
 /// Why the rows must not run on the tree: the exit they then have, why, and the ids to make ready (empty: the step could not try).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocked {
@@ -114,9 +86,10 @@ pub struct Prepared {
     pub blocked: Option<Blocked>,
 }
 
-/// The step: makes `root` ready for the rows of a change that touches `changed`, through `ready`. `who` names the entry in its lines.
-pub fn prepare(who: &str, root: &Path, changed: &dyn Fn() -> Result<Vec<String>, String>, ready: &dyn Readiness) -> Prepared {
-    let (needs, why) = needs_of(root, changed);
+/// The step: makes `root` ready for the rows, through `ready`: the eager prerequisites and `needs` (the caller's
+/// [`crate::generators::needs_of`]: what the generators the change makes due need, and why they could not be read). `who` names the
+/// entry in its lines.
+pub fn prepare(who: &str, root: &Path, (needs, why): (Vec<String>, Option<String>), ready: &dyn Readiness) -> Prepared {
     let mut text: Vec<String> = why
         .map(|w| {
             vec![format!(
@@ -195,7 +168,7 @@ mod tests {
         let p = prepare(
             "pre-push",
             d.path(),
-            &|| Ok(Vec::new()),
+            (Vec::new(), None),
             &Answer(|| {
                 Ok(Some(Made {
                     text: vec!["::error::ready libduckdb: FAILED: no network".into()],
@@ -228,9 +201,9 @@ mod tests {
                 not_ready: Vec::new(),
             }))
         };
-        assert!(prepare("x", d.path(), &|| Ok(Vec::new()), &Answer(ready)).blocked.is_none());
-        assert!(prepare("x", d.path(), &|| Ok(Vec::new()), &Answer(|| Ok(None))).blocked.is_none());
-        let p = prepare("x", d.path(), &|| Ok(Vec::new()), &Answer(|| Err("the lock is held".into())));
+        assert!(prepare("x", d.path(), (Vec::new(), None), &Answer(ready)).blocked.is_none());
+        assert!(prepare("x", d.path(), (Vec::new(), None), &Answer(|| Ok(None))).blocked.is_none());
+        let p = prepare("x", d.path(), (Vec::new(), None), &Answer(|| Err("the lock is held".into())));
         assert_eq!(p.blocked.unwrap().exit, paddock_cli::Exit::NotMeasured);
         assert!(p.text.last().unwrap().contains("the lock is held"), "{:?}", p.text);
     }

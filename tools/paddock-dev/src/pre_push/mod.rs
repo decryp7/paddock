@@ -675,7 +675,12 @@ fn command_in(
     // and what the generators the change makes due `need`. A tree that is not ready runs no row: each is NOT MEASURED, naming the ids and
     // the command that makes them.
     if let Some(ready) = ex.readiness() {
-        let p = crate::prerequisites::before_rows::prepare("pre-push", &work, &|| Ok(change.files.clone()), ready);
+        let p = crate::prerequisites::before_rows::prepare(
+            "pre-push",
+            &work,
+            crate::generators::needs_of(&work, &|| Ok(change.files.clone())),
+            ready,
+        );
         for l in &p.text {
             eprintln!("{l}");
         }

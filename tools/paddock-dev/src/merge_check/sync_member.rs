@@ -77,7 +77,7 @@ pub(super) fn prepare(
     ready: &dyn Readiness,
 ) -> (Vec<String>, serde_json::Value, Option<static_rows::Step>) {
     let changed = || git.changed_paths(train_tip, "HEAD").map_err(|e| e.to_string());
-    let p = crate::prerequisites::before_rows::prepare("merge sync-member", root, &changed, ready);
+    let p = crate::prerequisites::before_rows::prepare("merge sync-member", root, crate::generators::needs_of(root, &changed), ready);
     let blocked = p.blocked.map(|b| static_rows::Step {
         text: vec![format!(
             "static rows not run: the sync tip's worktree is not ready ({}); {}",
