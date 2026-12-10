@@ -34,6 +34,7 @@ pub mod reuse;
 pub mod rule54;
 pub mod schedule_skip;
 pub mod slow_record;
+pub mod step_log;
 #[cfg(test)]
 mod testutil;
 pub mod time;

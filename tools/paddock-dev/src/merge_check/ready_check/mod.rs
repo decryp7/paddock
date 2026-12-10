@@ -8,9 +8,15 @@
 //! between branches and kept warm between runs):
 //!
 //! 1. `git merge --no-commit --no-ff <branch>`; a conflict is reported with its paths (`conflict: <paths>`);
-//! 2. a merge that is clean is committed in the lane (so the rows measure a commit), and the fast static rows `merge sync-member`
+//! 2. a merge that is clean is committed in the lane (so the rows measure a commit); the tree is made ready as `merge sync-member` makes
+//!    its own (the eager prerequisites and what the generators the change makes due `need`, [`super::sync_member::prepare`], user decision
+//!    341: a scratch tree with no `ui/dist` made two branches "not measured" in train bd); a tree that cannot be made ready is
+//!    `not measured: <cause>` and its rows do not run (a row never prepares anything, ER-45); then the fast static rows `merge sync-member`
 //!    runs run on it: the one row set and the one reader of their answer, [`super::static_rows`] (ER-22), in the normal lane of the queue so
 //!    a train's steps go first; a failed row is `red: <row>: <first error>`; rows that could not look are `not measured: <why>` (ER-33).
+//!
+//! A branch that passes its rows is then asked rule 54 (user decision 340): reaching a release app through a shared crate or an inactive
+//! app with no green apps-on trial of its head is `not measured: rule54: needed (<apps>)` and the command that makes the trial.
 //!
 //! It pushes nothing and writes no ref: the lane is a detached checkout, its merge commit is on no branch, and the base is read as
 //! it is here (`git fetch origin` first for a current answer; a fetch would write remote-tracking refs, so this command never does).
@@ -27,8 +33,10 @@ mod scratch;
 #[cfg(test)]
 mod tests;
 
+use super::member_rule54::{self, Look, Reach};
 use super::short;
 use super::static_rows::{self, StaticGates, Step};
+use super::sync_member::{self, Readiness};
 use crate::git::Git;
 use crate::priority::Priority;
 use crate::worktree::git::Repo;
@@ -165,7 +173,17 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
     let stop = Arc::new(AtomicBool::new(false));
     crate::stop_signals::stop_on_signals(&stop);
     let rows = static_rows::RealIn(Priority::Normal);
-    run(root, &names, opts.base, &rows, MAX_LANES, &stop).map(|(report, _)| report)
+    run(
+        root,
+        &names,
+        opts.base,
+        &rows,
+        &member_rule54::Real,
+        &sync_member::RealReady,
+        MAX_LANES,
+        &stop,
+    )
+    .map(|(report, _)| report)
 }
 
 /// The commit a name stands for among the refs read once: a local branch, else the remote's copy (as `merge member` does), else a
@@ -181,11 +199,15 @@ fn resolve<'a>(refs: &'a HashMap<String, String>, name: &str) -> Option<&'a Stri
 }
 
 /// The refs and the base are read once; the branches run in `lanes` threads; the answer is in the order of `names`.
+// `rows`, `look` and `ready` are the three seams the tests replace (the static rows, the rule 54 reader, the readiness step).
+#[allow(clippy::too_many_arguments)]
 fn run(
     root: Option<&Path>,
     names: &[String],
     base: &str,
     rows: &(dyn StaticGates + Sync),
+    look: &(dyn Look + Sync),
+    ready: &(dyn Readiness + Sync),
     lanes: usize,
     stop: &AtomicBool,
 ) -> Result<(Report, Spawns), CliError> {
@@ -220,6 +242,9 @@ fn run(
         worktrees: &worktrees,
         base_sha: &base_sha,
         rows,
+        look,
+        root: &root,
+        ready,
         stop,
     };
     let work: Vec<(usize, &String, Option<&String>)> = names.iter().enumerate().map(|(i, n)| (i, n, resolve(&refs, n))).collect();
@@ -287,6 +312,10 @@ struct Cx<'a> {
     worktrees: &'a Path,
     base_sha: &'a str,
     rows: &'a (dyn StaticGates + Sync),
+    look: &'a (dyn Look + Sync),
+    /// The repository (not a lane): the planner and the trial reader read branches by their commits.
+    root: &'a Path,
+    ready: &'a (dyn Readiness + Sync),
     stop: &'a AtomicBool,
 }
 
@@ -324,7 +353,7 @@ fn branch(cx: &Cx, lane: &Lane, _n: usize, name: &str, sha: Option<&String>) -> 
         );
     }
     let starts = AtomicUsize::new(0);
-    let ran = catch_unwind(AssertUnwindSafe(|| check_branch(cx, lane, sha, &starts)));
+    let ran = catch_unwind(AssertUnwindSafe(|| rule54_of(cx, name, sha, check_branch(cx, lane, sha, &starts))));
     let starts = starts.load(Ordering::SeqCst);
     match ran {
         Ok(verdict) => (item(verdict), starts),
@@ -363,6 +392,21 @@ fn check_branch(cx: &Cx, lane: &Lane, sha: &str, starts: &AtomicUsize) -> Verdic
     };
     starts.fetch_add(git.starts(), Ordering::SeqCst);
     verdict
+}
+
+/// A branch that passed its rows, then rule 54 (user decision 340, 2026-12-09; ER-21, third instance: members reached the train with no
+/// apps-on trial): when it reaches a release app through a shared crate or an inactive app and holds no green apps-on trial of its head
+/// (`trial/<branch>`, read through the one trial reader), it is `not measured: rule54: needed (<apps>)` with the command that makes the trial,
+/// never `ok`. A branch that conflicts or is red keeps that verdict.
+fn rule54_of(cx: &Cx, name: &str, sha: &str, verdict: Verdict) -> Verdict {
+    if !matches!(verdict, Verdict::Ok { already_in_base: false }) {
+        return verdict;
+    }
+    match cx.look.reach(cx.root, name, sha, &[cx.base_sha.to_string()]) {
+        Ok(Reach::Needed { apps, why, next }) => not_measured(format!("{}. Next: {next}", Reach::needed_line(&apps, &why))),
+        Ok(Reach::NotApplicable | Reach::Held(_)) => verdict,
+        Err(why) => not_measured(format!("rule54: the apps the branch reaches could not be read: {why}")),
+    }
 }
 
 fn not_measured(why: impl std::fmt::Display) -> Verdict {
@@ -414,8 +458,26 @@ fn merged_and_checked(cx: &Cx, root: &Path, git: &Git, sha: &str) -> Verdict {
                 Ok(t)
             }
         });
+    // The merged tree is made ready before its rows read it, as `merge sync-member` does (ADR NEW-worktree-ready, WP-2; ER-45: a row
+    // never prepares anything): the eager prerequisites and what the generators the branch's change makes due `need`. A tree that is not
+    // ready is not measured, with the cause, and its rows are not run.
+    let (lines, _, blocked) = sync_member::prepare(root, git, cx.base_sha, cx.ready);
+    if let Some(blocked) = blocked {
+        return not_measured(not_ready_why(&lines, &blocked));
+    }
     let step = static_rows::interpret(cx.rows.run(root, cx.base_sha, &fork), short(cx.base_sha));
     verdict_of(&step)
+}
+
+/// Why a tree could not be made ready: the `::error::` lines the readiness step printed, else what it said of the rows.
+fn not_ready_why(lines: &[String], blocked: &Step) -> String {
+    let errors: Vec<&str> = lines.iter().filter_map(|l| l.strip_prefix("::error::")).collect();
+    if errors.is_empty() {
+        let why = blocked.data["why"].as_str().unwrap_or("the prerequisites are not ready");
+        format!("the merged tree is not ready: {why}")
+    } else {
+        format!("the merged tree is not ready: {}", errors.join(" "))
+    }
 }
 
 /// What the rows said, as the branch's verdict: a failed or broken row is red, the first one named; anything else that is not a pass

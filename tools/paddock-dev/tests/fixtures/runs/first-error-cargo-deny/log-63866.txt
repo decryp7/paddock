@@ -1,0 +1,9 @@
+2026-12-09T03:33:32.7535047Z Job: gates
+2026-12-09T03:38:11.7641741Z ::error::ci-image/Dockerfile: svg-drift: draw.io '/tmp/svg-drift-test-pjRr2p/no-such-drawio' is not runnable (ENOENT), the pin is 1.2.3. Fix: use the CI image built with DRAWIO_VERSION=1.2.3 (ci-image/README.md), or set DRAWIO to that version of draw.io desktop.
+2026-12-09T03:46:20.1169734Z [32;1m    Starting[0m [1m27[0m tests across [1m6[0m binaries
+2026-12-09T03:46:20.2632682Z [32;1m     Summary[0m [   0.146s] [1m27[0m tests run: [1m27[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-09T03:46:21.9774860Z advisories [31mFAILED[0m, bans [32mok[0m, licenses [32mok[0m, sources [32mok[0m
+2026-12-09T03:46:22.0105115Z ##[error]Process completed with exit code 1.
+2026-12-09T03:46:22.1800879Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T03:46:22.1801600Z Cleaning up container for job gates (version, icons, ui, app)
+2026-12-09T03:46:23.8499258Z Job failed
