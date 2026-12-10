@@ -1046,7 +1046,7 @@ jobs:
           name: crates-lcov
           path: crates/lcov.info
           if-no-files-found: ignore
-      - if: ${{ !cancelled() && steps.save-crates-lcov.outcome == 'failure' }}
+      - if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.save-crates-lcov.outcome == 'failure' }}
         shell: bash
         run: echo "::warning::crates-lcov record not uploaded (the artifact service failed or timed out); the coverage file is lost for this run."
       # The container runs as root and the orphan guardian is off for root: run its acting tests as an unprivileged user
@@ -1302,7 +1302,7 @@ jobs:
           name: chrome-logs-${{ runner.os }}
           path: ${{ runner.temp }}/chrome-logs
           if-no-files-found: ignore
-      - if: ${{ !cancelled() && steps.save-chrome-logs.outcome == 'failure' }}
+      - if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.save-chrome-logs.outcome == 'failure' }}
         shell: bash
         run: echo "::warning::chrome-logs record not uploaded (the artifact service failed or timed out); the browser logs are lost for this run."
 
