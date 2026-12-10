@@ -22,8 +22,8 @@ const INTERVAL: Duration = Duration::from_secs(30);
 const RERUN_START_MAX: Duration = Duration::from_secs(120);
 
 /// Today as `YYYY-MM-DD` (UTC), what a register's review date is compared with.
-pub fn today() -> String {
-    jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date().to_string()
+pub fn today(clock: &dyn paddock_env::clock::Clock) -> String {
+    crate::ci_runs::time::date_of(i64::try_from(clock.unix_secs()).unwrap_or(0))
 }
 
 /// The text of `docs/ci-active-apps.toml` with `apps` active, everything else as `original` has it. Written whole from the parsed
@@ -357,7 +357,15 @@ pub fn run(
         max,
         expected: window::DEFAULT_EXPECTED_MINUTES,
     };
-    let mut rows = execute(targets, git_ref, gates, &mut ports, register, &today(), &mut std::io::stderr());
+    let mut rows = execute(
+        targets,
+        git_ref,
+        gates,
+        &mut ports,
+        register,
+        &today(&paddock_env::clock::SystemClock),
+        &mut std::io::stderr(),
+    );
     rows.extend(skipped);
     if let Err(e) = super::record::finish(&state, tip, &rows) {
         eprintln!("::warning::rule54: the result could not be recorded for ci landing-held ({e}); landing reads it as not held");

@@ -55,8 +55,8 @@ pub fn refusal(now: u32, expected: u32) -> Option<String> {
 
 /// UTC minute-of-day now.
 pub fn now_utc() -> u32 {
-    let t = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC);
-    u32::try_from(t.hour()).unwrap_or(0) * 60 + u32::try_from(t.minute()).unwrap_or(0)
+    use paddock_env::clock::Clock;
+    paddock_env::clock::SystemClock.utc_minute_of_day()
 }
 
 /// [`refusal`] for now.
