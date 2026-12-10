@@ -18,7 +18,8 @@
 //! tree-sitter for YAML, shell and TOML-like `#` files); JavaScript and TypeScript have no lexer here, so only whole-line `//` and `*`
 //! comments are dropped. Comments are descriptions, not dependencies, and are not read.
 //!
-//! Report-only (ER-41; docs/gates.toml `[[report_only]]` C186) until its first green run on the real tree, recorded there. Born in Rust.
+//! Blocking (errors, mode gate) since its first green run on the real tree, ci.yml run 9910 (05d4d10aa, 2026-12-08; ER-41; user decision 334).
+//! Born in Rust.
 
 use super::allow_list::{self, Admit};
 use super::finding::Finding;
@@ -210,7 +211,7 @@ impl Check for C186 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -276,9 +277,9 @@ impl Check for C186 {
                         Admit::Beyond => format!("the project's server `{site}` beyond the count of its allow entry"),
                         Admit::Unlisted => format!("the project's server `{site}` is not in conformance/c186-allow.json"),
                     };
-                    findings.push(Finding::warn("C186", RULE, f, s.line, message, SERVER_FIX));
+                    findings.push(Finding::error("C186", RULE, f, s.line, message, SERVER_FIX));
                 } else {
-                    findings.push(Finding::warn(
+                    findings.push(Finding::error(
                         "C186",
                         RULE,
                         f,

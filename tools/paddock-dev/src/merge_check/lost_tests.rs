@@ -191,6 +191,7 @@ pub fn check(cx: &Ctx, index: usize, base: &str, to_result: &[FileDiff]) -> Resu
             continue;
         }
         out.push(Finding {
+            commit: None,
             kind: Kind::LostTest,
             subject: name.clone(),
             detail: format!(

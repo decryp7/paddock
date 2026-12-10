@@ -39,6 +39,7 @@ pub mod watchdog;
 /// How many earlier runs' log folders are kept beside the current one.
 const KEEP_RUN_LOGS: usize = 20;
 pub mod deny;
+pub mod detached_slow;
 pub mod exec;
 pub mod flaky;
 pub mod gates;
@@ -133,6 +134,11 @@ pub struct PrePushArgs {
     /// tests of the packages that both the member's change (`--base`..HEAD) and main's (this commit..`--base`) reach ([`overlap`]).
     #[arg(long)]
     pub overlap_since: Option<String>,
+    /// Set by `./dev merge check --gates` (user decision 323): the member's head, whose finished GREEN slow-row record (a developer's push
+    /// runs the host tests detached and records them) already holds the member's own `tests <ws>` and `text-audits <ws>` rows. This run
+    /// reads that record itself and leaves out exactly the rows it says passed; with no such record every row runs.
+    #[arg(long)]
+    pub slow_held_by: Option<String>,
 }
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -325,6 +331,11 @@ impl known::Lookups for RealLookups {
 
 /// The command.
 pub fn command(args: &PrePushArgs) -> Result<Report, CliError> {
+    // A detached slow run (decision 323) holds nothing of the hook that started it: the descriptors git handed the hook are closed
+    // before anything is opened, so the push never waits for them (the contract of paddock_proc::spawn_detached).
+    if paddock_env::vars().any(|(k, _)| k == detached_slow::ENTRY_VAR) {
+        paddock_proc::close_inherited();
+    }
     let root = crate::repo_root::repo_root(args.root.as_deref())?;
     let stdin = if args.refs_from_stdin { read_stdin()? } else { String::new() };
     // Prepared on first use by a cargo gate, never here and never in `command_in`: a push that runs no cargo gate, and the tests of
@@ -370,6 +381,10 @@ fn command_in(
     wrapper: crate::local_sccache::Lazy,
     given: Option<&dyn exec::Exec>,
 ) -> Result<Report, CliError> {
+    // A detached slow run (decision 323) removes its own registry entry however it ends (ER-51); any other run has none.
+    let _entry_guard = paddock_env::vars()
+        .find(|(k, _)| k == detached_slow::ENTRY_VAR)
+        .map(|(_, v)| detached_slow::EntryGuard::new(PathBuf::from(v)));
     // What the push is decides what runs (push_shape.rs: one table). A person's run, with no stdin, is the full gate.
     let shape = if args.refs_from_stdin {
         push_shape::classify(stdin, &|sha| {
@@ -599,6 +614,7 @@ fn command_in(
         Err("the planner gave no per-workspace package list".into())
     };
     facts.goldens = crate::generators::row_due_in(&work, &history, &graph, &change.files);
+    facts.rule54 = rule54_fact(args, &shape, &pushes, &work, &plan);
     facts.overlap = match (&args.overlap_since, &change.base) {
         (None, _) => overlap::Overlap::NotAsked,
         (Some(_), None) => overlap::Overlap::Unknown("the change has no base to measure main's side from".into()),
@@ -619,13 +635,31 @@ fn command_in(
     let mut planned = gates::plan_gates(&plan, &change, &facts);
     planned = select_rows(planned, &args.only)?;
     planned = train_split::select(planned, args.set);
-    // A scratch push leaves the slow rows to the train's member gate (push_shape.rs, user decision 171); the table says so.
-    if rule.skip_slow {
+    if let Some(sha) = &args.slow_held_by {
+        let (rest, held) = train_split::hold(std::mem::take(&mut planned), &train_split::held_rows(&state, sha), sha);
+        planned = rest;
+        if held > 0 {
+            notes.push(format!(
+                "{held} slow row(s) held by the green slow-row record of {} (decision 323); `overlap-tests` runs on this tree",
+                sha.get(..9).unwrap_or(sha)
+            ));
+        }
+    }
+    // A scratch push leaves the slow rows to the train's member gate (push_shape.rs, user decision 171); a developer's push leaves the host
+    // tests to the detached run it starts (decision 323); the table says so. The detached run itself (`--set slow`) runs them.
+    if rule.skip_slow && args.set != train_split::RowSet::Slow {
         let left_out;
-        (planned, left_out) = push_shape::skip_for_scratch(planned);
-        notes.push(format!(
-            "scratch ref push: {left_out} slow row(s) (member-audits, the host tests) are left to the train's member gate (user decision 171, 2026-11-29); this run leaves no pass record"
-        ));
+        if rule.detach_slow {
+            (planned, left_out) = push_shape::skip_for_developer(planned);
+            notes.push(format!(
+                "developer push: {left_out} slow row(s) (the host tests) run detached on the pushed commit once these rows are green (user decision 323, 2026-12-08); this run leaves no pass record"
+            ));
+        } else {
+            (planned, left_out) = push_shape::skip_for_scratch(planned);
+            notes.push(format!(
+                "scratch ref push: {left_out} slow row(s) (member-audits, the host tests) are left to the train's member gate (user decision 171, 2026-11-29); this run leaves no pass record"
+            ));
+        }
     }
     notes.extend(
         planned
@@ -712,6 +746,7 @@ fn command_in(
         }
     }
     rows.extend(extra_ref_rows(&extra));
+    excuse_advisory(&mut rows);
     accept_not_measured(&mut rows, &accept, &state);
     if let Some(sha) = &slow_sha {
         if let Err(e) = train_split::finish(&state, sha, &rows) {
@@ -746,6 +781,12 @@ fn command_in(
     );
     report.data["outcome"] = run_outcome.json();
     report.data["outcomes"] = shared.json();
+    // A developer's push whose fast rows are green starts the slow rows detached on the exact pushed commit (decision 323).
+    let starter = given.map_or(Some(&detached_slow::Real as &dyn detached_slow::Starter), |g| g.slow_starter());
+    if let Some(started) = slow_after_fast(rule, args, report.exit, pushes.first(), starter, &root, stdin, &state) {
+        report.text.push_str(&format!("\n{}", started.line));
+        report.data["slow_run"] = json!({"outcome": started.outcome});
+    }
     if let Some(sha) = checked.filter(|_| {
         known::recordable(args, accept.len(), extra.len(), report.exit) && rule.leaves_record() && outcome::leaves_record(&run_outcome)
     }) {
@@ -762,6 +803,46 @@ fn command_in(
         }
     }
     Ok(report)
+}
+
+/// Decision 323: after the fast rows of a developer's push, starts (or declines to start) the slow rows detached on the pushed commit.
+/// Only a whole, green push has a commit whose slow rows mean something: the fast rows passed (`exit` is `Ok`, nothing not measured),
+/// no `--only` or `--files` narrowed the run, it is not a dry run, and it is not itself the slow run (`--set slow` runs the rows it
+/// was started for and starts nothing). `None`: nothing to say.
+#[allow(clippy::too_many_arguments)]
+fn slow_after_fast(
+    rule: push_shape::Rule,
+    args: &PrePushArgs,
+    exit: Exit,
+    push: Option<&Pushed>,
+    starter: Option<&dyn detached_slow::Starter>,
+    root: &Path,
+    stdin: &str,
+    state: &Path,
+) -> Option<detached_slow::Started> {
+    if !rule.detach_slow
+        || args.set != train_split::RowSet::All
+        || !args.only.is_empty()
+        || !args.files.is_empty()
+        || args.dry_run
+        || exit != Exit::Ok
+    {
+        return None;
+    }
+    let (push, starter) = (push?, starter?);
+    Some(detached_slow::start_for_push(
+        starter,
+        &detached_slow::Request {
+            root: root.to_path_buf(),
+            remote_ref: push.remote_ref.clone(),
+            sha: push.sha.clone(),
+            stdin: stdin.to_string(),
+            remote: args.remote.clone(),
+            base: args.base.clone(),
+            all_apps: args.all_apps,
+            state: state.to_path_buf(),
+        },
+    ))
 }
 
 /// Files the FLAKY tests outside the change's reach that the host-test rows passed with as fix items in the lessons file of `root`
@@ -1272,6 +1353,48 @@ pub fn parse_refs(input: &str) -> Vec<String> {
     shas
 }
 
+/// Who excuses an advisory row ([`crate::gate_rows::RowKind::advisory_at_push`]): the table, not a person.
+pub const ADVISORY: &str = "the push gate (advisory at push)";
+
+/// What rule 54 says of the pushed branch (user decision 340), for a developer's push or a person's run; `NotAsked` for every other shape,
+/// the member gate and `sync-member`, which read it for a train member themselves (decision 306). A dry run reads no server.
+fn rule54_fact(args: &PrePushArgs, shape: &push_shape::Shape, pushes: &[Pushed], work: &Path, plan: &Value) -> gates::Rule54Fact {
+    if args.member_gate || !matches!(shape, push_shape::Shape::Developer | push_shape::Shape::Branch) {
+        return gates::Rule54Fact::NotAsked;
+    }
+    if args.dry_run {
+        return gates::Rule54Fact::Read(Err("a dry run does not read the trial".into()));
+    }
+    let head = match pushes.first() {
+        Some(p) => Some(p.sha.clone()),
+        None => git_text(work, &["rev-parse", "HEAD"]).map(|t| t.trim().to_string()),
+    };
+    let Some(head) = head.filter(|h| !h.is_empty()) else {
+        return gates::Rule54Fact::Read(Err("the head commit cannot be read".into()));
+    };
+    let branch = match pushes.first() {
+        Some(p) => p.remote_ref.strip_prefix("refs/heads/").map(str::to_string),
+        None => git_text(work, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map(|t| t.trim().to_string()),
+    }
+    .filter(|b| !b.is_empty());
+    gates::Rule54Fact::Read(Ok(crate::merge_check::member_rule54::reach_in_plan(
+        work,
+        &head,
+        branch.as_deref(),
+        plan,
+    )))
+}
+
+/// Excuses the not-measured rows whose table entry says a developer's push goes on without them ([`ADVISORY`]): still not proven and never
+/// a pass, shown with their next step, but not a reason to stop the push (a push cannot hold the trial of its own pushed head).
+pub fn excuse_advisory(rows: &mut [(String, Row)]) {
+    for (id, v) in rows.iter_mut() {
+        if v.kind() == Kind::NotMeasured && crate::gate_rows::advisory_at_push(id) {
+            v.excused_by = Some(ADVISORY.to_string());
+        }
+    }
+}
+
 /// Turns the not-measured rows a person named (by full row id) into accepted ones and logs each use: when, who, which row and why.
 pub fn accept_not_measured(rows: &mut [(String, Row)], accept: &[String], state: &Path) {
     for (id, v) in rows.iter_mut() {
@@ -1428,10 +1551,15 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
             }
             Kind::Accepted => {
                 accepted += 1;
-                (
-                    format!("ACCEPTED      {id:<34} not measured ({reason}); named by its full id in PADDOCK_ACCEPT_NOT_MEASURED, logged"),
-                    "accepted",
-                )
+                let by = if v.excused_by.as_deref() == Some(ADVISORY) {
+                    format!(
+                        "advisory at a push, which cannot hold the trial of its own pushed head, so it does not stop the push (decision 340). Next: {}",
+                        v.next
+                    )
+                } else {
+                    "named by its full id in PADDOCK_ACCEPT_NOT_MEASURED, logged".to_string()
+                };
+                (format!("ACCEPTED      {id:<34} not measured ({reason}); {by}"), "accepted")
             }
             Kind::Failed => {
                 fail += 1;
@@ -1743,6 +1871,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         goldens: Ok(Vec::new()),
         overlap: Default::default(),
         priority: Default::default(),
+        rule54: Default::default(),
     }
 }
 
