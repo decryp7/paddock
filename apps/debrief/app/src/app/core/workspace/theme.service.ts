@@ -1,6 +1,6 @@
 import { computed, DestroyRef, DOCUMENT, effect, inject, Injectable, Injector, signal } from '@angular/core';
 import { SettingsStore } from '../../settings/settings.store';
-import { effectiveTraits, resolveTokens, traitAttributes, withUiFont } from '../../theme/theme-tokens';
+import { effectiveTraits, resolveTokens, traitAttributes } from '../../theme/theme-tokens';
 import { BUILT_IN_THEMES, resolveThemeId, themeById } from '../../theme/themes';
 import { contributedItems, DEBRIEF_KIND } from '../../extensions/contributions';
 import { Density, Scheme, ThemeDef, ThemeTraits, TokenSet } from '../../theme/theme.types';
@@ -42,8 +42,8 @@ export class ThemeService {
   readonly density = computed<Density>(() => this.settings.density());
   /** The theme's traits; "Source colours: Off" also draws the timeline lanes neutral. */
   readonly traits = computed<ThemeTraits>(() => effectiveTraits(this.theme(), { lanesBySource: this.settings.sourceColors() === 'off' ? false : null }));
-  /** The token values in effect, with the interface font the user chose. */
-  readonly tokens = computed<TokenSet>(() => withUiFont(resolveTokens(this.theme(), this.scheme(), this.density()), this.prefs.uiFont()));
+  /** The token values in effect. */
+  readonly tokens = computed<TokenSet>(() => resolveTokens(this.theme(), this.scheme(), this.density()));
 
   constructor() {
     const media = this.media;

@@ -86,8 +86,8 @@
       @if (series().length) {
         <section class="section" aria-labelledby="chart-h">
           <div class="section-head"><h2 id="chart-h">Releases per {{ store.range() === '1y' ? 'week' : 'day' }}</h2></div>
-          <div class="surface chart">
-            <sp-chart [option]="chartOption()" [label]="chartLabel()" />
+          <div class="surface">
+            <pd-chart [option]="chartOption()" [label]="chartTitle()" [summary]="chartLabel()" [showTitle]="false" [height]="240" />
           </div>
         </section>
       }
@@ -96,8 +96,8 @@
         <section class="section" aria-labelledby="rel-h">
           <div class="section-head"><h2 id="rel-h">Check reliability</h2></div>
           @if (reliability().failed > 0) {
-            <div class="surface chart" data-testid="reliability-chart">
-              <sp-chart [option]="reliabilityOption()" [label]="reliabilityLabel()" />
+            <div class="surface" data-testid="reliability-chart">
+              <pd-chart [option]="reliabilityOption()" label="Check reliability" [summary]="reliabilityLabel()" [showTitle]="false" [height]="240" />
             </div>
           } @else {
             <p class="quiet" data-testid="reliability-quiet">All {{ reliability().total }} checks in this range succeeded.</p>
@@ -108,8 +108,8 @@
       @if (downloads().total > 0) {
         <section class="section" aria-labelledby="dl-h">
           <div class="section-head"><h2 id="dl-h">Downloads</h2></div>
-          <div class="surface chart tall" data-testid="downloads-chart">
-            <sp-chart [option]="downloadsOption()" [label]="downloadsLabel()" />
+          <div class="surface" data-testid="downloads-chart">
+            <pd-chart [option]="downloadsOption()" label="Downloads" [summary]="downloadsLabel()" [showTitle]="false" [height]="340" />
           </div>
         </section>
       }

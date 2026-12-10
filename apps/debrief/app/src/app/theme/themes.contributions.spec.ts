@@ -41,6 +41,6 @@ describe('theme packs as contributions (M1)', () => {
   it('reports a pack that lacks tokens', () => {
     const broken = { ...CONSOLE, id: 'precision' as const, common: {} };
     TestBed.configureTestingModule({ providers: [provideThemes([broken])] });
-    expect(contributionProblems(TestBed.inject(Injector)).some((p) => p.startsWith('theme precision') && p.includes('font-sans'))).toBe(true);
+    expect(contributionProblems(TestBed.inject(Injector)).some((p) => p.startsWith('theme precision') && p.includes('fs-sm'))).toBe(true);
   });
 });

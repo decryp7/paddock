@@ -53,10 +53,13 @@ product-reference points come from established knowledge (marked "[k]" in Source
 
 ## 3. Typography
 
-- **System fonts** (native feel, zero bytes): `-apple-system, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI",
-  "Cantarell", "Noto Sans", system-ui, sans-serif`; mono `ui-monospace, "SF Mono", "Cascadia Mono", Consolas,
-  "JetBrains Mono", monospace`. (Debrief's bundled Inter/Geist/Plex per ADR 0018 stays as its opt-in "theme font"
-  but the default should be the system font; see the Debrief review.)
+- **One bundled family on every OS** (user decision 354): **Inter** for the interface and charts, **JetBrains Mono** for code, ids
+  and numbers in columns, both `@fontsource` Latin faces (OFL-1.1) that @decryp7/paddock-ui ships as local `@font-face` assets
+  (`css/fonts.css` and `css/fonts/`, written by `ui/scripts/build-css.mjs`; Inter 400, 500, 600, 700 and JetBrains Mono 400, 500,
+  about 140 KB of woff2 per app). Every app loads `fonts.css` first in its `angular.json` styles and reads `--pd-font-sans`
+  (`Inter, system-ui`) and `--pd-font-mono` (`'JetBrains Mono', monospace`); an app's own names (`--font-sans`, `--font-mono`,
+  `--font-display`) only alias them, and no app or theme sets a font of its own. `system-ui` and `monospace` are fallbacks, for a
+  glyph the Latin faces lack. Nothing is fetched (the CSP allows no remote font).
 - `font-variant-numeric: tabular-nums` on every number that changes or aligns (tiles, tables, axes, status bar).
 - Scale (px / line-height / weight): Caption 11/16/500 (min, uppercase labels only with +0.04em tracking);
   Label 12/16/500 muted; Body 13/20/400 (dense apps) or 14/20 (Pitcrew/Pitwall/Spotter comfortable); Body strong 13/20/600;
@@ -246,7 +249,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
 
 ## 7. Charts (ECharts)
 
-- Theme object generated from tokens (one function, shared in `paddock-ui`): font = system, 11 px axis labels
+- Theme object generated from tokens (one function, shared in `paddock-ui`): font = `--pd-font-sans` (Inter), 11 px axis labels
   tabular, axis text text-subtle, **no axis lines** except baseline, grid lines hairline dashed 2-4, only horizontal.
 - **Sparkline**: 24-32 px high, no axes, 1.5 px line, accent or series colour, end-point dot 4 px with value
   label, area optional at 10-14% alpha. Same y-scale across sparklines in one row when comparing, otherwise state
@@ -259,7 +262,115 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   dedicated 14 px lane under the plot, shape-coded (circle, triangle, diamond, square) + legend that is also a toggle;
   tooltips are crosshair-synced, show time first, then series with colour chip, tabular values, max 8 rows.
 - **Bars** start at zero, 4 px top radius, gap 25%; **heatmaps** use the sequential ramp with a legend gradient.
+  In a **stack**, only the top segment of each bar is rounded (`stackTops` and `stackCorners` in `@decryp7/paddock-ui/chart`,
+  the one rule for every app): a corner on every segment notches the joins, one on the last series alone leaves a square top
+  where that series is empty. **Touching segments never touch** (user decisions 267 and 269): every stacked segment gets a 1 px
+  border in the chart's background colour, ECharts' own `itemStyle` border, as Highcharts draws its stacks (`withStackGap` in
+  `@decryp7/paddock-ui/chart`; no custom series). Drawn at a device pixel ratio of 1, palette neighbours a colour-vision deficiency cannot
+  tell apart, and antialiased thin segments, merged where they touched. A stack too dense for the border drops it, as Highcharts does:
+  pd-chart reads ECharts' layout after each draw and sets, as ECharts options (`stackLayoutPatch`, user decision 278; no pixel
+  snapping, no post-draw pass): a whole-pixel `barWidth` from the slot ECharts laid the bars in (the grid's plot, never the host's
+  width), at least 1 px under the slot so two categories never touch; the border only where that width keeps 3 device pixels of fill
+  inside it (`STACK_GAP_MIN_FILL_DEVICE_PX`), those thin bars keeping their segments apart by colour, measured in every vision. A bar
+  centred on a fractional x keeps soft edges at a device pixel ratio of 2 (accepted, decision 278). **Vertical crisping** (user
+  decision 279, which partly reverses 278; the sides since the review of ea05e5867): after each draw pd-chart puts every edge of every
+  stack segment on a whole device pixel (`crispStacks`, as Highcharts' `crisp`), moving it at most half a device pixel; a 1 px outline
+  at a fractional x had split across two columns at ratio 1. With options alone two segments that
+  each draw their own edge (Failed on Cancelled, Debrief's Debug on Information) touched, since ECharts gives a segment one border,
+  and a 1 px gap or edge laid out between two rows blended into both at half its colour (Debrief's quiet edges read 2.6 to 2.8:1).
+  Widths stay ECharts options; a spec against the real library pins the two facts the pass relies on (the drawn rectangle is the
+  layout less `min(border, |width|, |height|) / 2`, and `setShape` draws it), so an ECharts upgrade that changes them goes red.
+  The drawing surface is its own pixel grid: the browser puts a canvas or an SVG on whole CSS pixels wherever it sits (measured on
+  Pitcrew's activity card at a page offset of 658.5: drawn from 659, its 1 px gap one white row at ratio 1, two at ratio 2). Of two edged segments the upper one ends 1 px above
+  their boundary. The top segment of a gapped stack draws its surface border above its value, so its fill starts at the value; in a
+  stack where some segment has the surface border, a segment without it (edged, or short with its border dropped) is drawn 1 px in on
+  each side, so it lines up with the gapped fills (no cap wider than the bar). Screen and export run the same pass (`layOutAndCrisp`). **True heights** (rule
+  NEW-stack-top-true, user decision 276): ECharts draws every segment at its true height, so a stack's top is never more than 1 device
+  pixel from its value; a segment below the minimum (3 device pixels of fill inside its border at its top and bottom) is drawn without
+  that gap border (a series' own edge kept, no wider than half the segment), and read from the tooltip, as Grafana and Kibana draw small values. A series that draws its own edge
+  (Failed, Cancelled, Unknown) keeps it; ECharts draws a bar's border inside the bar, so two plain segments are 2 px apart (1 px of
+  each), a plain and an edged one 1 px.
+- **Patterns have edges** (rule NEW-pattern-has-edge): a mark with a decal is edged in its own colour, 2 px (`withPatternEdge`,
+  applied by `outcomeItemStyle` and `withStackGap`); a pattern in the surface colour would otherwise break its outline.
+- **Time buckets** (user decision 272): a time bar chart chooses its buckets so every bar is at least 4 px wide at its actual width
+  (`maxBucketsForWidth`, `MIN_BAR_PX`), as Kibana's auto interval does: a bar's share of its slot is `BUCKET_BAR_PX` (6 px), so it is
+  drawn at least 5 px wide after a whole-pixel width, room for the gap (3 px of fill inside 1 px on each side); a chart with a
+  patterned series (Failed, Other) uses `PATTERN_BAR_PX` (9 px: a 2 px edge on each side and 4 px of pattern). The bucket count comes
+  from the plot's width (pd-chart's `plotWidth`, ECharts' grid). The title, the accessible name and the tooltip's header name the
+  bucket drawn ("per 40 min", "per 3 days"; the tooltip shows the bucket's range). A fixed bucket a user chose
+  widens to the next multiple that fits, and the title names the bucket drawn. Exception: Debrief's timeline histogram (SVG paths
+  under the timeline, not a pd-chart) keeps 2 px a bucket: it is a density strip read as a shape, with no gap and no stack to
+  read bar by bar; its quiet levels' outline is its cue. It also keeps its minimum heights for Warning, Error and Fatal
+  (`MIN_SEGMENT` in Debrief's `timeline/histogram.ts`, the one make-small-visible mechanism left outside rule NEW-stack-top-true): the strip
+  has no value axis to read a height against, and its point is to show that a single problem happened among thousands of events.
+  Approved by the user as an exception: user decision 319.
+- **Outcomes** (`outcomeItemStyle`): Succeeded the neutral bar; Failed the danger colour hatched with surface-coloured diagonal stripes
+  and edged in the danger colour (without the edge the stripes broke its top edge to 1.1 to 2.8:1 at a device pixel ratio of 2);
+  Cancelled a second neutral (1.3:1 from Succeeded) with surface-coloured dots 2 px square, 2 in 6 (`CANCELLED_DECAL`), so grey shade is never the
+  only cue (decision 269); Unknown hollow inside a 2 px outline. The legend and the tooltip name each one; each legend key is its
+  status's tall look, with its short row (16 by 2 px) between the key and the name (user decision 351), Succeeded's solid; a legend
+  that wraps onto a second line moves the plot down (`legendClearancePatch`, at least `LEGEND_CLEARANCE_PX` 4 px clear). **At any
+  size** (user decision 328, rule NEW-status-cue-any-size): a segment too short or narrow for its pattern (its edge and one period) is
+  its status's short shape, its tall look collapsed to one row at least 2 px tall (`SHORT_ROW_MIN_PX`; at 1 px a row averaged 1.4 to
+  2.0:1 at a ratio of 1), never a plain fill: Failed wide cuts (3 px on, 2 off), Cancelled sparse cuts (2 on, 4 off), Unknown a 1 px
+  outline, or fine cuts (1 on, 1 off) where even that does not fit; Succeeded stays solid (`OUTCOME_SHORT_CUE`, `shortCueStyle`). The
+  names are the rhythm along the row: the row is as tall as its segment, so the same cuts read as dashes, blocks or ticks by height. This replaces decision 320's hollow short Cancelled, which matched
+  Unknown's key in all but shade. A short Unknown had been drawn solid in exactly Succeeded's grey. **Checked in the drawing** (user
+  decision 344): a short row is one image the bar's own width, starting and ending in ink at the bar's sides (`crispStacks`), never a
+  pattern from the canvas origin; a status too short for any cue is raised to the minimum height that shows it; and the layout check
+  reads each segment's pixels (`pixelCue`), the surface row between two statuses, and their difference (a shape, or 3:1 in grey).
+- **Reference lines**: a target or threshold a reader judges a series against is a dashed 1 px line with its label at the right end
+  ("90", "limit 90%"), in a colour at 3:1 on the card, drawn under the bars (a z below the series), as Highcharts' plot lines and
+  Grafana's thresholds are: a bar is never covered by it (user decision 277). Dyno's stability score has one at 90. **Every mark line
+  and mark area is beneath the data, with no halo** (user decision 329, rule NEW-marks-beneath-data): pd-chart sets them to `MARK_Z`
+  and strips any shadow (`marksBeneath`); a mark is told from a bar of its own hue by its dash and its tooltip. Debrief's lifecycle
+  lines had a surface-coloured halo that washed out the bars they crossed.
+- **Fonts** (user decisions 326 and 330, rule NEW-canvas-after-fonts): every chart canvas waits for the fonts it draws with through
+  `chartFontReady` before its first draw; ECharts keeps the layout of its first measure. Charts draw in the family's bundled fonts
+  (user decision 354): the shared theme reads `--pd-font-sans` and `--pd-font-mono` through `readPaddockTokens` (`fontFamily`,
+  `fontMono`), and an app's chart options name no font of their own. A stack goes through `chartFontStack` (user decision 345), which
+  keeps only bundled families up to the first generic one. The font check of every chart view (user decision 350) reads what the
+  browser drew: `ctx.font` at each canvas text call and the font of each SVG text, against `document.fonts`, in every app's chart
+  views, the flame graph included; since decision 354 every drawn font must start with Inter or JetBrains Mono, both bundled, and the
+  page's own text is read too, by the fonts Chromium rendered it with (`CSS.getPlatformFontsForNode`): another font only for glyphs
+  the Latin faces lack. Text renders the same face on every OS; the goldens still keep one set per OS for the rasteriser.
+- **How charts are checked** (user decision 318, rules NEW-check-tests-promises and NEW-pixel-promise-from-pixels), the common practice
+  of charting libraries: **what the layout says exactly is asserted from it**, and **what a chart looks like is a reviewed golden**.
+  `chartLayoutProblems` in `@decryp7/paddock-e2e` reads every bar from ECharts' layout and the elements it drew (through the instance
+  on `.pd-surface`, per series and grid) and asserts: every bar the data holds is laid out; every bar at least `MIN_BAR_PX` wide;
+  every join separated (a gapped segment's surface ring, or 1 px between two edged segments); every stack's top within a device pixel
+  of its value (`convertToPixel` of the stack's sum); every segment of a stack showing the same sides; every stack edge on a whole
+  device pixel. It fails closed: what it cannot read fails, unless it carries a typed exemption naming the decision that approved it
+  (267, 269, 276, 280, 319), listed in the test's annotations. It also reads each status segment's drawn cue and each chart's marks.
+  One live control per check must turn it red (no gap, 3 px bars, inflated tops, sides off the grid, one segment narrower, one bar
+  hidden; marks above and status cues lost where a view draws them).
+  Everything else a chart shows (contrast, the gap's colour, patterns, edges, legends, labels) is its golden: Playwright's
+  `toHaveScreenshot` of each chart's drawing surface at device pixel ratios 1 and 2, light and dark (and each theme of an app), with
+  no tolerance, beside the spec. A changed picture fails until a reviewer accepts it (ER-23). Goldens hold no machine values (mock
+  data, the pinned clock and zone, bundled fonts, animation off). One reviewed set per OS (user decision 327): the gallery's Linux set is
+  compared in CI's `ui` job, the macOS sets on the development Mac; elsewhere the golden test is skipped with its reason. Every golden
+  step runs through `golden-run.ts` (user decisions 346 and 350), which forces comparison on, refuses `--update-snapshots` and
+  `--ignore-snapshots`, counts the comparisons Playwright reports, and is NOT MEASURED, never green, when it compared no picture. Colours are the token tests' (contrast pairs and colour-vision separation). `defineChartChecks` writes an
+  app's chart tests from its views. A canvas measures and draws text in the font loaded at that moment: pd-chart loads its chart font
+  before ECharts first measures (`chartFontReady`), and a chart drawn on its own canvas redraws when the fonts finish loading.
+- **Grids**: the theme sets no layout. A one-grid chart may use `containLabel: true`. A chart with **several grids** states
+  each grid's insets and sets `containLabel: false`: each grid's labels would otherwise move its own plot, so panels that
+  share a time axis stop lining up and a narrow grid can lose its plot (three times: Debrief's monitor plot, Dyno's
+  recorder panels 12 px apart, Pitwall's benchmark plot 0 px wide). The insets hold the widest label: ECharts 6 keeps a
+  label that would leave the chart inside it by moving that plot, which breaks the line-up the same way. Grids whose x axes are drawn as one (a shared
+  `dataZoom` or a linked axis pointer) have equal left and right edges. `gridLayoutProblems` in
+  `@decryp7/paddock-ui/testing` lays an option out with the real ECharts and checks both; every app's spec runs it on each
+  of its multi-grid options.
   Donuts/gauges only for a bounded single value (health score); prefer a bar.
+- **Other and the quiet levels** (Debrief, 2026-12-03). The folded remainder "Other" is the quietest mark in its chart: a neutral 3:1 on
+  the chart surfaces (4.5:1 in a high contrast theme), never louder than a named series, with a cue that is not colour. Bars and flame
+  frames carry a diagonal hatch of surface-coloured stripes (2 px in every 5 px), so the stripes differ from the fill by the fill's own
+  contrast and about two fifths of Other is the surface; the legend key repeats the hatch. Other's lines are 1 px under the named 2 px
+  lines, and where they are drawn each named line gets a halo in the surface colour (a 4 px canvas shadow), so it is never lost in the grey.
+  The quiet levels (Verbose, Debug, Information) are pale fills with a 1 px outline in their own neutral (3:1 on the surface it borders,
+  never louder than Warning), as Grafana's bars with a fill opacity and a line width; the problem levels are solid. Other and the quiet
+  outline are separate tokens. Common practice is a grey Other ordered last (Kibana Lens colours the grouped remainder grey) without a
+  pattern; the hatch costs one ECharts decal. A waiver that rests on a cue measures the cue against what it borders (`ui/test/tokens/tokens.spec.ts`, held on `test/chart-mark-surfaces` until it lands).
 - Legends: top-left, 12 px, interactive (click toggles), omitted when one series. Titles state the finding or the
   metric + unit + window ("CPU, last 24 h").
 - **Empty chart**: keep axes ghosted at 40% opacity, centred message "No data for this period" + next step ("Widen to

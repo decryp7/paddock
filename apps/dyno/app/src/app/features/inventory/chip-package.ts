@@ -85,7 +85,7 @@ let nextId = 0;
     .pkg { margin: 0; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
     svg { flex: 1 1 280px; min-width: 240px; width: 100%; height: auto; display: block; }
     figcaption { flex: 1 1 220px; min-width: 0; display: grid; gap: 12px; }
-    h3 { margin: 0; font: 600 16px / 22px var(--hw-font, system-ui, sans-serif); }
+    h3 { margin: 0; font: 600 16px / 22px var(--hw-font, var(--pd-font-sans)); }
     .legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
     .legend li { display: flex; gap: 12px; align-items: flex-start; }
     .lab { display: grid; font-size: 12px; line-height: 16px; color: var(--hw-text-subtle); }

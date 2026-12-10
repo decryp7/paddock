@@ -2,8 +2,8 @@ import type { EChartsCoreOption } from 'echarts/core';
 import type { RecorderSample } from '../../core/api.types';
 import { formatBytes } from '../../shared/format';
 import type { ThemeTokens } from '../../shared/tokens';
+import { LINE } from '../../shared/chart-marks';
 
-const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 
@@ -94,6 +94,8 @@ const TITLE_H = 26;
 const PLOT_H = 62;
 const GAP = 14;
 const HEAT_H = 96;
+/** Where every panel's plot starts: room for the widest y label ("100%", a rate, a core number) and its gap. */
+const PLOT_LEFT = 52;
 /** The height the chart needs for its five panels and the time axis. */
 export const TIMELINE_HEIGHT = PANEL_TOP + 4 * (TITLE_H + PLOT_H + GAP) + TITLE_H + HEAT_H + 30;
 
@@ -135,10 +137,12 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
   const labelEvery = Math.max(1, Math.round(n / 10));
 
   const top = (k: number) => PANEL_TOP + k * (TITLE_H + PLOT_H + GAP);
-  const grids = [0, 1, 2, 3].map((k) => ({ left: 52, right: 16, top: top(k) + TITLE_H, height: PLOT_H }));
-  grids.push({ left: 52, right: 16, top: top(4) + TITLE_H, height: HEAT_H });
+  // One left inset for all five panels, the y labels inside it, and no containLabel: with it each panel's own labels moved its plot
+  // and the panels stood up to 12 px apart under one time axis (the family grid rule, design guide section 7).
+  const grids = [0, 1, 2, 3].map((k) => ({ left: PLOT_LEFT, right: 16, top: top(k) + TITLE_H, height: PLOT_H, containLabel: false }));
+  grids.push({ left: PLOT_LEFT, right: 16, top: top(4) + TITLE_H, height: HEAT_H, containLabel: false });
 
-  const axisText = { color: t.text3, fontFamily: FONT, fontSize: 11 };
+  const axisText = { color: t.text3, fontSize: 11 };
   const xAxis = grids.map((_, g) => ({
     type: 'category' as const,
     gridIndex: g,
@@ -188,6 +192,7 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
     z: 1,
   });
   const line = (name: string, g: number, data: number[], color: string, opts: { dashed?: boolean; area?: boolean } = {}) => ({
+    ...LINE,
     type: 'line' as const,
     name,
     xAxisIndex: g,
@@ -203,7 +208,6 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
 
   return {
     animationDuration: 250,
-    textStyle: { fontFamily: FONT },
     grid: grids,
     xAxis,
     yAxis,
@@ -216,7 +220,7 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
       confine: true,
       backgroundColor: t.overlay,
       borderColor: t.border,
-      textStyle: { color: t.text1, fontFamily: FONT, fontSize: 12 },
+      textStyle: { color: t.text1, fontSize: 12 },
       axisPointer: { type: 'line', lineStyle: { color: t.borderStrong } },
       formatter: (raw: unknown) => {
         const first = (raw as { dataIndex: number }[])[0];
@@ -246,7 +250,8 @@ export function timelineOption(samples: readonly RecorderSample[], moment: numbe
         progressive: 0,
         emphasis: { disabled: true },
         itemStyle: { borderWidth: 0 },
-        markLine: { silent: true, symbol: 'none', animation: false, label: { show: false }, lineStyle: { color: t.accent, width: 1.5 }, data: [{ xAxis: Math.min(moment, n - 1) }] },
+        // The same solid moment line as the four panels above (the paddock theme used to dash this one).
+        markLine: { silent: true, symbol: 'none', animation: false, label: { show: false }, lineStyle: { color: t.accent, width: 1.5, type: 'solid' as const }, data: [{ xAxis: Math.min(moment, n - 1) }] },
       },
     ],
   };

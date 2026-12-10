@@ -36,7 +36,7 @@ describe('DashboardPage', () => {
     for (const title of ['Runner load', 'History', 'CPU', 'Memory', 'Jobs per day', 'Events', 'Uptime', 'Average job duration', 'Queue wait', 'Updates', 'Runner folders']) {
       expect(text(el)).toContain(title);
     }
-    expect(el.querySelectorAll('pc-chart').length).toBeGreaterThanOrEqual(5);
+    expect(el.querySelectorAll('pd-chart').length).toBeGreaterThanOrEqual(5);
     expect(el.querySelector('pc-timeline')).not.toBeNull();
     expect(el.querySelector('pc-machine-tiles')).not.toBeNull();
     expect(text(el.querySelector('.updates'))).toContain('Updated');

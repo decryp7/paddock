@@ -45,19 +45,10 @@ describe('AppearanceSettings', () => {
     expect(panel('calm')).toBe('rgb(23, 24, 27)');
   });
 
-  it('offers the system interface font by default and the theme font as the alternative', async () => {
-    const { fixture, prefs, theme } = await setup();
-    const buttons = all<HTMLButtonElement>(fixture, '[data-testid=ui-font-setting] button');
-    expect(buttons.map((b) => b.textContent?.trim())).toEqual(['system', 'theme']);
-    expect(prefs.uiFont()).toBe('system');
-    expect(buttons[0]?.getAttribute('aria-pressed')).toBe('true');
-    expect(theme.tokens()['font-sans']).toContain('Segoe UI');
-    prefs.setTheme('precision');
-    buttons[1]?.click();
-    await settle(fixture);
-    expect(prefs.uiFont()).toBe('theme');
-    expect(buttons[1]?.getAttribute('aria-pressed')).toBe('true');
-    expect(theme.tokens()['font-sans']).toContain('IBM Plex Sans');
+  it('offers no font choice: every Paddock app uses the family font (user decision 354)', async () => {
+    const { fixture, theme } = await setup();
+    expect(all<HTMLButtonElement>(fixture, '[data-testid=ui-font-setting] button')).toEqual([]);
+    expect(theme.tokens()['font-sans']).toBeUndefined();
   });
 
   it('sets the colour scheme, the density and the source colours', async () => {
@@ -69,7 +60,7 @@ describe('AppearanceSettings', () => {
     all<HTMLButtonElement>(fixture, '[data-testid=source-colors] button')[2]?.click();
     expect(settings.sourceColors()).toBe('off');
     await settle(fixture);
-    expect(all(fixture, '[aria-pressed=true]').map((b) => b.textContent?.trim())).toEqual(['light', 'system', 'compact', 'Off']);
+    expect(all(fixture, '[aria-pressed=true]').map((b) => b.textContent?.trim())).toEqual(['light', 'compact', 'Off']);
   });
 
   it('Source colours: Off also draws the lanes neutral; the other choices leave lane colour to the theme (I6)', async () => {

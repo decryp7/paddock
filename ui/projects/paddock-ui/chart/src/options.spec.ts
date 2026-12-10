@@ -1,6 +1,6 @@
 import type { PaddockChartTokens } from '@decryp7/paddock-ui';
 import { describe, expect, it } from 'vitest';
-import { chartOption, chartSummary, donutNarrowHeight, escapeHtml, seriesColor, shares, tooltipHtml, type PdChartSpec } from './options';
+import { chartOption, chartSummary, donutNarrowHeight, durationAxisInterval, escapeHtml, seriesColor, shares, tooltipHtml, type PdChartSpec } from './options';
 
 /** An ECharts option tree, inspected structurally by these specs. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the option tree is untyped JSON the specs walk by key
@@ -9,6 +9,7 @@ type LooseOption = any;
 const tokens: PaddockChartTokens = {
   scheme: 'dark',
   fontFamily: 'system-ui',
+  fontMono: 'monospace',
   text: '#eceef1',
   textMuted: '#a0a7b2',
   textSubtle: '#8b93a0',
@@ -23,6 +24,7 @@ const tokens: PaddockChartTokens = {
   divergingMid: '#22262c',
   divergingPos: '#f3aa25',
   neutralBar: '#5e6775',
+  neutralBarAlt: '#8a93a1',
   success: '#3dd68c',
   warning: '#f2b84b',
   danger: '#ff6b6b',
@@ -64,6 +66,11 @@ describe('chart options', () => {
     expect(o['yAxis'].name).toBeUndefined();
     expect(o['yAxis'].min).toBeUndefined();
     expect(o['xAxis']).toMatchObject({ type: 'category', data: ['Mon', 'Tue', 'Wed'] });
+    // The first and last labels of a line's category axis sit at the plot's ends: aligned inwards, never flush with the card's edge
+    // (round 9, P2-13). A bar's labels are centred under their bars.
+    expect(o['xAxis'].axisLabel).toMatchObject({ alignMinLabel: 'left', alignMaxLabel: 'right' });
+    expect([o['grid'].left, o['grid'].right]).toEqual([16, 16]);
+    expect(opt({ ...base, kind: 'bar' })['xAxis'].axisLabel.alignMaxLabel).toBeUndefined();
     expect(o['legend'].show).toBe(false);
     expect(o['animation']).toBe(true);
   });
@@ -73,7 +80,7 @@ describe('chart options', () => {
     const o = opt(two);
     expect(o['legend']).toMatchObject({ show: true, data: ['Requests', 'Errors'] });
     expect(o['yAxis'].min).toBe(0);
-    expect(o['series'].map((s: LooseOption) => [s.type, s.stack])).toEqual([['bar', 'total'], ['bar', 'total']]);
+    expect(o['series'].filter((s: LooseOption) => s.type === 'bar').map((s: LooseOption) => [s.type, s.stack])).toEqual([['bar', 'total'], ['bar', 'total']]);
     expect(o['series'][1].color).toBe('#ff6b6b');
     expect(opt({ ...base, kind: 'bar' })['series'][0].stack).toBeUndefined();
     const area = opt({ ...base, kind: 'area' });
@@ -90,6 +97,30 @@ describe('chart options', () => {
     expect(radius(2, 2)).toEqual([4, 4, 0, 0]);
   });
 
+  it('draws a series that names its outcome with the outcome style: a failure hatched, its zeros empty, its legend key too', () => {
+    const o = opt({
+      kind: 'stackedBar',
+      x: ['Mon', 'Tue'],
+      series: [
+        { name: 'Succeeded', values: [4, 2], outcome: 'succeeded', color: 'accent' },
+        { name: 'Failed', values: [1, 0], outcome: 'failed', color: 'danger' },
+      ],
+    });
+    const [ok, failed] = o['series'];
+    expect(ok.itemStyle.color, 'an outcome ignores the colour it was given').toBe(tokens.neutralBar);
+    expect(failed.itemStyle.color).toBe(tokens.danger);
+    expect(failed.itemStyle.decal, 'the legend key of a failure carries the hatch').toMatchObject({ color: tokens.surface1 });
+    expect(failed.data[0].itemStyle.decal, 'each failure bar carries the hatch').toMatchObject({ color: tokens.surface1 });
+    expect(failed.data[1].value, "a day without failures draws no zero-height bar").toBeNull();
+    expect(ok.data.map((d: LooseOption) => d.itemStyle.borderRadius)).toEqual([0, [4, 4, 0, 0]]);
+  });
+
+  it('separates the segments of a stack with a 1 px border in the chart surface (user decisions 267 and 269)', () => {
+    const o = opt({ kind: 'stackedBar', x: ['Mon', 'Tue'], series: [{ name: 'A', values: [3, 2] }, { name: 'B', values: [1, 0] }] });
+    for (const s of o['series']) expect([s.pdStackGap, s.itemStyle]).toMatchObject([true, { borderColor: tokens.surface1, borderWidth: 1 }]);
+    expect(o['series'].some((s: LooseOption) => s.type === 'custom'), 'no custom series').toBe(false);
+  });
+
   it('marks a value with no neighbour, so a lone point between gaps is not lost', () => {
     const o = opt({ kind: 'line', x: ['a', 'b', 'c', 'd', 'e'], series: [{ name: 'S', values: [null, 5, null, 3, 4] }] });
     const size = o['series'][0].symbolSize as (v: unknown, p: { dataIndex: number }) => number;
@@ -97,16 +128,40 @@ describe('chart options', () => {
     expect(o['series'][0].showSymbol).toBe(true);
   });
 
-  it('isolates a series on hover from four series on, because colour alone does not tell four lines apart', () => {
-    const many = (n: number) => opt({ kind: 'line', x: ['a', 'b'], series: Array.from({ length: n }, (_, i) => ({ name: `S${i}`, values: [1, 2] })) });
-    expect(many(3)['series'][0].emphasis).toBeUndefined();
-    expect(many(4)['series'].every((s: LooseOption) => s.emphasis?.focus === 'series')).toBe(true);
+  it('isolates a line on hover (as the theme used to, now stated by the option), and a bar from four series on', () => {
+    const many = (kind: 'line' | 'bar', n: number) => opt({ kind, x: ['a', 'b'], series: Array.from({ length: n }, (_, i) => ({ name: `S${i}`, values: [1, 2] })) });
+    expect(many('line', 1)['series'][0].emphasis).toEqual({ focus: 'series', lineStyle: { width: 2 } });
+    expect(many('bar', 3)['series'][0].emphasis).toEqual({ itemStyle: { opacity: 0.85 } });
+    expect(many('bar', 4)['series'].every((s: LooseOption) => s.emphasis?.focus === 'series')).toBe(true);
+  });
+
+  it('states every series default the theme used to supply: line sampling, gaps and symbols, bar radius and gap', () => {
+    const line = opt({ kind: 'line', x: ['a', 'b'], series: [{ name: 'A', values: [1, 2] }] })['series'][0];
+    expect(line).toMatchObject({ symbol: 'circle', sampling: 'lttb', connectNulls: false, smooth: false, lineStyle: { width: 1.5 } });
+    const bar = opt({ kind: 'bar', x: ['a', 'b'], series: [{ name: 'A', values: [1, 2] }] })['series'][0];
+    expect(bar).toMatchObject({ barCategoryGap: '25%', itemStyle: { borderRadius: [4, 4, 0, 0] } });
   });
 
   it('uses the accent for a lone series (the same blue in every chart) and the palette for several', () => {
     expect(opt(base)['series'][0].color).toBe('#5b9bff');
     const two = opt({ ...base, series: [{ name: 'A', values: [1, 2, 3] }, { name: 'B', values: [1, 2, 3] }] });
     expect(two['series'].map((s: LooseOption) => s.color)).toEqual(['#60aeeb', '#f3aa25']);
+  });
+
+  it('draws each time label once for data that starts and ends between two nice ticks (no label at a not-nice end)', async () => {
+    const [core, charts, components, renderers] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
+    core.use([charts.LineChart, components.GridComponent, renderers.SVGRenderer]);
+    const minute = 60_000;
+    const start = 30_000 * minute + 7_000;
+    const x = Array.from({ length: 31 }, (_, i) => start + i * 10_000);
+    const option = opt({ kind: 'line', x, series: [{ name: 'A', values: x.map((_, i) => i % 7) }], time: true });
+    const chart = core.init(null, undefined, { renderer: 'svg', ssr: true, width: 300, height: 160 });
+    chart.setOption({ ...option, animation: false, tooltip: undefined, legend: undefined });
+    const svg = chart.renderToSVGString();
+    chart.dispose();
+    const labels = [...svg.matchAll(/<text[^>]*>([^<]*:[^<]*)<\/text>/g)].map((m) => m[1]);
+    expect(labels.length).toBeGreaterThan(1);
+    expect(new Set(labels).size, labels.join(', ')).toBe(labels.length);
   });
 
   it('uses a time axis with value pairs for epoch x values, and zoom when asked', () => {
@@ -194,5 +249,20 @@ describe('chart options', () => {
     expect(chartSummary({ kind: 'donut', x: ['Disk'], series: [{ name: 'Use', values: [0] }] })).toBe('Disk: 0');
     expect(chartSummary({ kind: 'donut', x: ['A', 'B', 'C', 'D', 'E', 'F'], series: [{ name: 'S', values: [1, 1, 1, 1, 1, 1] }] })).toContain('Other: 2 (33%)');
     expect(chartSummary({ kind: 'donut', x: ['A'], series: [] })).toBe('A: 0');
+  });
+});
+
+describe('durationAxisInterval', () => {
+  it('steps by whole seconds, minutes (1, 2, 5, 10, 15, 30) or hours, never by 500 s', () => {
+    expect(durationAxisInterval(33 * 60_000 + 20_000)).toBe(10 * 60_000);
+    expect(durationAxisInterval(100_000)).toBe(30_000);
+    expect(durationAxisInterval(4 * 60_000)).toBe(60_000);
+    expect(durationAxisInterval(80 * 60_000)).toBe(30 * 60_000);
+    expect(durationAxisInterval(10 * 3_600_000)).toBe(3 * 3_600_000);
+    expect(durationAxisInterval(0)).toBe(5_000);
+  });
+
+  it('gives at most the asked number of intervals while it can', () => {
+    for (const max of [20_000, 95_000, 600_000, 1_500_000, 7_000_000]) expect(max / durationAxisInterval(max)).toBeLessThanOrEqual(4);
   });
 });

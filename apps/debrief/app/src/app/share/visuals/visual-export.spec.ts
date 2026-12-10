@@ -27,6 +27,76 @@ describe('VisualExportService', () => {
     expect(document.body.children.length).toBe(before);
   });
 
+  it('exports a PNG at the screen\'s pixel ratio but never under 2 (review of ea05e5867, P2-4)', async () => {
+    const { charts, service } = setupVisuals();
+    for (const dpr of [1, 2, 3]) await service.chartPng({ series: [] }, { width: 300, height: 200 }, dpr);
+    expect(charts.map((c) => c.pixelRatio)).toEqual([2, 2, 3]);
+  });
+
+  it('exports a stack as the screen draws it through the real PdChart, and keeps the gap at a Debug/Information join (rule NEW-pixel-promise-from-pixels)', async () => {
+    const [core, charts, components, renderers, pd] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers'), import('@decryp7/paddock-ui/chart')]);
+    core.use([charts.BarChart, components.GridComponent, renderers.SVGRenderer]);
+    const size = { width: 301, height: 197 };
+    // The screen: the real PdChart over real ECharts (SVG at the card's size; jsdom lays nothing out), its own lay-out pass included.
+    const screenLoader = async () => ({
+      init: (el: HTMLElement, theme?: string) => core.init(el, theme, { renderer: 'svg', ...size }) as unknown as import('@decryp7/paddock-ui/chart').PdChartInstance,
+      registerTheme: (name: string, theme: object) => core.registerTheme(name, theme),
+    });
+    const { service } = setupVisuals(undefined, [
+      { provide: VISUAL_ECHARTS, useValue: async () => core.init },
+      { provide: pd.PD_ECHARTS, useValue: screenLoader },
+    ]);
+    // Debug under Information, both quiet levels edged in their own colour (no surface gap of their own): the crisping keeps 1 px.
+    const edged = (name: string, data: number[]) => ({ name, type: 'bar', stack: 's', itemStyle: { color: '#e0e5f2', borderColor: '#8892ac', borderWidth: 1 }, data });
+    const option = {
+      animation: false,
+      grid: { left: 33.3, right: 17.7, top: 11.1, bottom: 19.9 },
+      xAxis: { type: 'category', data: ['x', 'y', 'z'] },
+      yAxis: { type: 'value', max: 113 },
+      series: pd.withStackGap([edged('Debug', [41.7, 33.3, 27.1]), edged('Information', [43.9, 51.3, 61.7])], '#ffffff'),
+    };
+    const f = TestBed.createComponent(pd.PdChart);
+    document.body.appendChild(f.nativeElement);
+    f.componentRef.setInput('option', option);
+    f.componentRef.setInput('label', 'screen');
+    await settle();
+    type Laid = { getModel(): { eachSeries(cb: (s: { getData(): { count(): number; getItemGraphicEl(k: number): { shape: { x: number; y: number; width: number; height: number } } } }, i: number) => void): void } };
+    const surface = f.nativeElement.querySelector('.pd-surface') as { pdEcharts?: Laid };
+    await vi.waitFor(() => expect(surface.pdEcharts).toBeTruthy());
+    await settle();
+    // The screen's drawn bars: each element's shape as the canvas or SVG draws it (series, item, x, y, width, height).
+    const onScreen: number[][] = [];
+    surface.pdEcharts!.getModel().eachSeries((s, i) => {
+      const d = s.getData();
+      for (let k = 0; k < d.count(); k += 1) {
+        const sh = d.getItemGraphicEl(k).shape;
+        const [y, h] = sh.height < 0 ? [sh.y + sh.height, -sh.height] : [sh.y, sh.height];
+        onScreen.push([sh.x, y, sh.width, h, i, k]);
+      }
+    });
+    const exported = await service.chartSvg(option, size, 1);
+    // ECharts writes a bar as "M<x> <y>l<width> 0l0 <height>l<-width> 0Z": the same bars, in the same places, on screen and exported.
+    const bars = (svg: string) =>
+      [...svg.matchAll(/<path d="M(-?[\d.]+) (-?[\d.]+)l(-?[\d.]+) 0l0 (-?[\d.]+)l-?[\d.]+ 0Z"[^>]*ecmeta_series_index="(\d+)" ecmeta_data_index="(\d+)"/g)].map((m) => m.slice(1).map(Number));
+    expect(bars(exported).length).toBe(6);
+    // Within 0.05 px: the SVG path rounds a fractional x (42.4667 is written 42.5); the crisped rows are whole and match exactly.
+    const same = (a: number[], b: number[]) => a.every((v, n) => Math.abs(v - b[n]!) <= 0.05);
+    for (const b of bars(exported)) {
+      const [x, y, w, h, si, k] = b as [number, number, number, number, number, number];
+      const norm = [x, h < 0 ? y + h : y, w, Math.abs(h), si, k];
+      expect(onScreen.some((o) => same(norm, o)), `${norm.join(' ')} not in ${onScreen.map((o) => o.join(' ')).join(' | ')}`).toBe(true);
+    }
+    // At each category, Debug's outer top is at least 1 px below Information's outer bottom (each shape is 0.5 px inside its rectangle).
+    for (const k of [0, 1, 2]) {
+      const [, dy, , dh] = bars(exported).find((b) => b[4] === 0 && b[5] === k)!;
+      const [, iy, , ih] = bars(exported).find((b) => b[4] === 1 && b[5] === k)!;
+      const debugTop = Math.min(dy!, dy! + dh!) - 0.5;
+      const infoBottom = Math.max(iy!, iy! + ih!) + 0.5;
+      expect(debugTop - infoBottom, `category ${k}`).toBeGreaterThanOrEqual(1 - 1e-6);
+    }
+    f.destroy();
+  });
+
   it('exports a chart through the save dialog and the engine', async () => {
     const { service, share, picks } = setupVisuals();
     const store = TestBed.inject(WorkspaceStore);

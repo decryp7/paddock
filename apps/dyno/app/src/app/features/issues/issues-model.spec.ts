@@ -71,11 +71,23 @@ describe('issues model', () => {
     expect(o.yAxis.max).toBe(100);
     expect(o.series[0]!.data.map((d) => d.value)).toEqual([100, 80]);
     expect(o.series[0]!.data[1]!.itemStyle.color).toBe(DARK.accent);
+    // A bar is a mark: the paddock neutral bar (3:1 on the card), never the strong border colour (1.49:1).
+    expect(o.series[0]!.data[0]!.itemStyle.color).toBe(DARK.chartNeutral);
     expect(o.tooltip.formatter([{ dataIndex: 1 }])).toContain('Score 80, 2 issues');
     expect(o.tooltip.formatter([{ dataIndex: 0 }])).toContain('0 issues');
     expect(o.tooltip.formatter([])).toBe('');
     const long = scoreOption(Array.from({ length: 30 }, (_, i) => ({ day: i, score: 100, issues: 0 })), DARK) as { xAxis: { axisLabel: { interval: number } } };
     expect(long.xAxis.axisLabel.interval).toBe(1);
+  });
+
+  it('draws a labelled dashed reference line at 90, the score under which a day is marked (user decision 269)', () => {
+    const o = scoreOption([{ day: NOW, score: 80, issues: 2 }], DARK) as { series: { markLine?: { silent: boolean; symbol: string; data: { yAxis: number }[]; lineStyle: { type: string; width: number; color: string }; label: { formatter: string; position: string } } }[] };
+    const line = o.series[0]!.markLine! as typeof o.series[0]['markLine'] & { z: number; data: { yAxis: number; lineStyle?: object; label?: object }[] };
+    // Under the bars (z under the series' 2), never covering a bar's top (user decision 277).
+    expect(line.z).toBeLessThan(2);
+    expect(line.data).toEqual([{ yAxis: 90 }]);
+    expect(line.lineStyle).toEqual({ type: 'dashed', width: 1, color: DARK.text3 });
+    expect([line.label.formatter, line.label.position, line.silent, line.symbol]).toEqual(['90', 'end', true, 'none']);
   });
 
   it('explains unusual programs with reasons, never verdicts', () => {

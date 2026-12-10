@@ -91,6 +91,7 @@ export class PdPathText {
     const el = this.box().nativeElement;
     if (this.canvas === undefined) {
       try {
+        // canvas-font: measures the text the DOM shows itself, again on every width change; nothing is drawn on it
         this.canvas = document.createElement('canvas').getContext('2d');
       } catch {
         this.canvas = null;

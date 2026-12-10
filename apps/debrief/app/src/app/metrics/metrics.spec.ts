@@ -6,7 +6,7 @@ import { all, buttonByText, el, FakeDock, provideFakeDock, provideTinyBackend, s
 import { ChartData, ChartDef } from '../core/api.types';
 import { WorkspaceStore } from '../core/workspace.store';
 import { ChartCard } from './chart-card';
-import { buildOption, LIVE_UPDATE_MS, liveOption } from './chart-option';
+import { buildOption, HALO_BLUR_PX, LINE_Z, LIVE_UPDATE_MS, liveOption } from './chart-option';
 import { DebriefBackend } from '../core/backend';
 import { LiveTail } from '../workspace/live-tail';
 import { chartTokensOf, ChartTheme, ChartTokens } from './chart-theme';
@@ -17,6 +17,7 @@ import { ContextMenuService } from '../ui/context-menu.service';
 import { MetricsView } from './metrics-view';
 import { TimeCursor } from '../analysis/time-cursor';
 import { at, must } from '../../testing/must';
+import { otherDecal } from '../shared/colors';
 import { RESIZE_SETTLE_MS } from '../shared/bucket-count';
 
 // Through DI, not vi.mock('echarts/core'): with shared module graphs (isolate: false) a module mock only applies
@@ -38,6 +39,8 @@ const TOKENS: ChartTokens = {
   accent: '#00f',
   series: ['#1', '#2', '#3', '#4'],
   other: '#o',
+  surface: '#bg1',
+  quietEdge: '#qe',
   levels: { Verbose: '#v', Debug: '#d', Information: '#i', Warning: '#w', Error: '#e', Fatal: '#f' },
   markers: { start: '#s', stop: '#x', fatal: '#f' },
   fontSans: 'sans',
@@ -70,6 +73,18 @@ describe('buildOption', () => {
     expect(many['grid'].top).toBeGreaterThan(few['grid'].top);
   });
 
+  it('draws a bar across its bucket, from its start to its end, as Grafana and Kibana do (round 9, P2-12)', () => {
+    const o = buildOption(data(['a'], { type: 'bar' }), TOKENS, 'utc', new Map()) as Opt;
+    // The bucket [0, 60 s) is centred on 30 s, so the bar spans the bucket, never [-30 s, 30 s).
+    expect(o['series'][0]['data'][0]).toEqual([30_000, 1, 0]);
+    // A note on the bar names its bucket's start.
+    expect(pointOf(o['series'][0]['data'][0])).toEqual({ at: 0, value: 1 });
+    const line = buildOption(data(['a']), TOKENS, 'utc', new Map()) as Opt;
+    expect(line['series'][0]['data'][0]).toEqual([0, 1]);
+    // The pointer names the bucket by its start.
+    expect(o['xAxis'].axisPointer.label.formatter({ value: 30_000 })).toBe(line['xAxis'].axisPointer.label.formatter({ value: 0 }));
+  });
+
   it('colours up to four series and labels line ends', () => {
     const o = buildOption(data(['a', 'b']), TOKENS, 'utc', new Map([['fatal', 'Fatal']])) as Opt;
     expect(o['series'].map((s: Opt) => s['color'])).toEqual(['#1', '#2']);
@@ -77,6 +92,12 @@ describe('buildOption', () => {
     expect(o['series'][0]['markLine'].data).toHaveLength(2);
     expect(o['series'][0]['markLine'].data[0]).toMatchObject({ xAxis: 30_000, name: 'Fatal · A', lineStyle: { color: '#f' } });
     expect(o['series'][0]['markLine'].data[1].lineStyle.color).toBe('#aaa');
+    // A lifecycle line casts no halo (user decision 329): one in the surface colour washed out the bars it crossed (round 9, P2-10);
+    // pd-chart draws it beneath the data.
+    for (const m of o['series'][0]['markLine'].data) {
+      expect(m.lineStyle.shadowBlur).toBeUndefined();
+      expect(m.lineStyle.shadowColor).toBeUndefined();
+    }
     expect(o['series'][1]['markLine']).toBeUndefined();
     expect(o['xAxis']).toMatchObject({ type: 'time', min: 0, max: 120_000 });
     expect(o['grid'].right).toBe(130);
@@ -87,6 +108,11 @@ describe('buildOption', () => {
     expect(o['yAxis'].axisLabel.formatter(2500)).toBe('2500');
   });
 
+  it('labels no window end on the time axis (ECharts 6 would label a mid-tick end beside the last real tick)', () => {
+    const o = buildOption(data(['a']), TOKENS, 'utc', new Map()) as Opt;
+    expect([o['xAxis'].axisLabel.showMinLabel, o['xAxis'].axisLabel.showMaxLabel]).toEqual([false, false]);
+  });
+
   it('folds extra line series into thin neutral "Other" lines', () => {
     const o = buildOption(data(['a', 'b', 'c', 'd', 'e', 'f']), TOKENS, 'utc', new Map()) as Opt;
     const s = o['series'] as Opt[];
@@ -94,16 +120,40 @@ describe('buildOption', () => {
     expect(at(s, 4)['color']).toBe('#o');
     expect(at(s, 4)['lineStyle'].width).toBe(1);
     expect(at(s, 4)['endLabel']).toBeUndefined();
+    // Under the named lines, at full opacity (a translucent line would fall under 3:1 where it is drawn), and without a halo.
+    expect(at(s, 4)['z']).toBe(LINE_Z.other);
+    expect(at(s, 4)['lineStyle'].opacity).toBeUndefined();
+    expect(at(s, 4)['lineStyle'].shadowBlur).toBeUndefined();
+    expect(at(s, 0)['z']).toBe(LINE_Z.named);
+    expect(LINE_Z.other).toBeLessThan(LINE_Z.named);
+    // A named line: 2 px, with a halo in the surface colour over Other's lines.
+    expect(at(s, 0)['lineStyle']).toEqual({ width: 2, shadowColor: TOKENS.surface, shadowBlur: HALO_BLUR_PX });
+  });
+
+  it('draws no halo when no line folds into Other', () => {
+    const s = (buildOption(data(['a', 'b']), TOKENS, 'utc', new Map()) as Opt)['series'] as Opt[];
+    expect(s.map((x) => x['name'])).toEqual(['a', 'b']);
+    expect(at(s, 0)['lineStyle']).toEqual({ width: 2 });
   });
 
   it('sums extra bar series into one "Other" series', () => {
     const o = buildOption(data(['a', 'b', 'c', 'd', 'e', 'f'], { type: 'stacked', unit: '' }), TOKENS, 'utc', new Map()) as Opt;
     const s = o['series'] as Opt[];
     expect(s.map((x) => x['name'])).toEqual(['a', 'b', 'c', 'd', 'Other (2)']);
+    // Each bar at its bucket's middle (P2-12), the bucket's start kept as the third value.
     expect(at(s, 4)['data']).toEqual([
-      [0, 11],
-      [60_000, null],
+      [30_000, 11, 0],
+      [90_000, null, 60_000],
     ]);
+    // The folded Other carries the surface-coloured hatch (its cue that is not colour), and an edge in its own fill so the hatch never
+    // breaks its outline; the named series carry neither.
+    expect(at(s, 4)['itemStyle'].decal).toEqual(otherDecal(TOKENS.surface));
+    expect(at(s, 4)['itemStyle'].decal.color).toBe(TOKENS.surface);
+    // Its edge in its own colour is a border now (rule NEW-pattern-has-edge), not a drawn outline series.
+    expect(at(s, 4)['debriefOutline']).toBeUndefined();
+    expect([at(s, 4)['itemStyle'].borderColor, at(s, 4)['itemStyle'].borderWidth]).toEqual([at(s, 4)['color'], 2]);
+    expect(at(s, 0)['itemStyle'].decal).toBeUndefined();
+    expect(at(s, 0)['itemStyle'].borderColor).toBe(TOKENS.surface);
     expect(at(s, 0)['stack']).toBe('total');
     expect(at(s, 0)['type']).toBe('bar');
     expect(o['grid'].right).toBe(20);
@@ -120,7 +170,7 @@ describe('buildOption', () => {
   });
 });
 
-@Component({ selector: 'debrief-host', imports: [EChart], template: `<debrief-echart [options]="opts()" (brushed)="got = $event" />` })
+@Component({ selector: 'debrief-host', imports: [EChart], template: `<debrief-echart label="Test chart" [options]="opts()" (brushed)="got = $event" />` })
 class Host {
   readonly opts = signal<EChartsCoreOption>({ series: [] });
   got: [number, number] | null = null;
@@ -130,6 +180,8 @@ describe('EChart', () => {
   beforeEach(() => (charts.instances.length = 0));
 
   it('initialises, updates, reports brushes and disposes', async () => {
+    // jsdom has no layout: a box with a size, so the chart follows it (pd-chart does not resize to a box with none).
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 300, height: 100 } as DOMRect);
     const fixture = TestBed.createComponent(Host);
     await settle(fixture);
     const c = at(charts.instances, 0);
@@ -186,7 +238,7 @@ describe('EChart', () => {
   });
 });
 
-@Component({ selector: 'debrief-menu-host', imports: [EChart], template: `<debrief-echart [options]="{ series: [] }" (pointMenu)="menus.push($event)" />` })
+@Component({ selector: 'debrief-menu-host', imports: [EChart], template: `<debrief-echart label="Test chart" [options]="{ series: [] }" (pointMenu)="menus.push($event)" />` })
 class MenuHost {
   readonly menus: ChartPointMenu[] = [];
 }
@@ -200,17 +252,24 @@ describe('ChartTheme', () => {
     prefs.setScheme('dark');
     expect(theme.tokens().series).toHaveLength(4);
     expect(theme.tokens().text).toBe('#e7e8eb');
-    // The interface font defaults to the operating system's (native feel, ADR 0028).
+    // The family font (user decision 354): the test page bundles no face, so the chart keeps the generic fallback of --pd-font-sans.
     expect(theme.tokens().fontSans).toContain('system-ui');
     prefs.setScheme('light');
     expect(theme.tokens().text).toBe('#1a1c20');
     prefs.setTheme('console');
     expect(theme.tokens().accent).toBe('#5b47e8');
-    expect(theme.tokens().levels['Information']).toBe('#c4cbe0');
+    expect(theme.tokens().levels['Information']).toBe('#e0e5f2');
     expect(theme.tokens().markers['fatal']).toBe('#d02a8a');
     // A missing token reads as empty rather than throwing.
     expect(chartTokensOf({}).text).toBe('');
     TestBed.resetTestingModule();
+  });
+
+  it('draws in the family fonts it is given, never a theme font (user decision 354)', () => {
+    // A theme token named font-sans is not a chart font: themes set none, and the family's come from --pd-font-sans and --pd-font-mono.
+    const t = { 'font-sans': "'Geist Sans', system-ui", 'font-mono': "'IBM Plex Mono', monospace" };
+    expect([chartTokensOf(t).fontSans, chartTokensOf(t).fontMono]).toEqual(['system-ui', 'monospace']);
+    expect(chartTokensOf(t, { sans: 'Inter, system-ui', mono: "'JetBrains Mono', monospace" })).toMatchObject({ fontSans: 'Inter, system-ui', fontMono: "'JetBrains Mono', monospace" });
   });
 });
 
@@ -231,6 +290,17 @@ describe('ChartCard', () => {
     expect(text(fixture)).toContain('avg(cpu) (%) · per 1 min · split by MachineName, ProcessId');
     expect(charts.instances).toHaveLength(1);
     expect(text(fixture)).toContain('Fatal');
+  });
+
+  it('re-themes the one chart on a theme switch: it is not disposed and no new canvas is created', async () => {
+    await render(def({ id: 'cpu', y: 'avg(cpu)' }));
+    expect(charts.instances).toHaveLength(1);
+    document.documentElement.setAttribute('data-theme', 'dark-test');
+    await settle(undefined, 3);
+    document.documentElement.removeAttribute('data-theme');
+    expect(charts.instances).toHaveLength(1);
+    expect(at(charts.instances, 0).dispose).not.toHaveBeenCalled();
+    expect(at(charts.instances, 0).setTheme).toHaveBeenCalled();
   });
 
   it('shows empty and error states', async () => {
@@ -316,12 +386,12 @@ describe('ChartCard time cursor', () => {
     try {
       const backend = tinyBackend();
       const query = vi.spyOn(backend, 'queryChart');
-      const callbacks: (() => void)[] = [];
-      const observed = () => callbacks.forEach((cb) => cb());
+      const callbacks: ((entries: unknown[]) => void)[] = [];
+      const observed = () => callbacks.forEach((cb) => cb([]));
       vi.stubGlobal(
         'ResizeObserver',
         class {
-          constructor(cb: () => void) {
+          constructor(cb: (entries: unknown[]) => void) {
             callbacks.push(cb);
           }
           observe() {}
@@ -336,7 +406,8 @@ describe('ChartCard time cursor', () => {
       fixture.componentRef.setInput('fromProfile', false);
       await fixture.whenStable();
       await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
-      expect(at(query.mock.calls, 0)[0].buckets).toBe(400);
+      // An 800 px plot asks for at most 100 buckets: every bar's share 6 px, drawn at least 5 px wide (decisions 272, 278).
+      expect(at(query.mock.calls, 0)[0].buckets).toBe(100);
       // The timeline's resolution changing does not re-query the chart.
       TestBed.inject(WorkspaceStore).setBuckets(1000);
       await fixture.whenStable();
@@ -351,7 +422,7 @@ describe('ChartCard time cursor', () => {
       await wait(RESIZE_SETTLE_MS + 20);
       await fixture.whenStable();
       await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2));
-      expect(at(query.mock.calls, 1)[0].buckets).toBe(500);
+      expect(at(query.mock.calls, 1)[0].buckets).toBe(130);
       // A resize that keeps the bucket step does not re-query.
       width = 1080;
       observed();
@@ -433,7 +504,7 @@ describe('MetricsView', () => {
   });
 });
 
-@Component({ selector: 'debrief-merge-host', imports: [EChart], template: `<debrief-echart [options]="opts()" [merge]="merge()" />` })
+@Component({ selector: 'debrief-merge-host', imports: [EChart], template: `<debrief-echart label="Test chart" [options]="opts()" [merge]="merge()" />` })
 class MergeHost {
   readonly opts = signal<EChartsCoreOption>({ series: [] });
   readonly merge = signal(false);

@@ -27,7 +27,7 @@ const PAD = 2;
   styles: `
     :host {
       display: block;
-      color: var(--chart-1);
+      color: var(--pd-chart-1);
     }
     .wrap {
       position: relative;

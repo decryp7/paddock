@@ -41,13 +41,15 @@ describe('chart options', () => {
   });
 
   it('builds one series of per-bucket totals from zero', () => {
-    const o = releasesOption(d) as { series: { name: string; data: number[]; stack?: string }[]; xAxis: { data: string[] }; yAxis: { min: number; name: string } };
+    const o = releasesOption(d, '#2cc4b0') as { series: { name: string; data: number[]; stack?: string }[]; xAxis: { data: string[] }; yAxis: { min: number; name: string } };
     expect(o.series.length).toBe(1);
     expect(o.series[0]?.data).toEqual([7, 1, 3]);
     expect(o.series[0]?.stack).toBeUndefined();
     expect(o.xAxis.data.length).toBe(3);
     expect(o.yAxis.min).toBe(0);
     expect(o.yAxis.name).toBe('Releases per day');
-    expect((releasesOption({ ...d, range: '1y' }) as { yAxis: { name: string } }).yAxis.name).toBe('Releases per week');
+    // The accent is the app's own mark colour (the shared theme sets none).
+    expect((o.series[0] as unknown as { itemStyle: { color: string } }).itemStyle.color).toBe('#2cc4b0');
+    expect((releasesOption({ ...d, range: '1y' }, '#2cc4b0') as { yAxis: { name: string } }).yAxis.name).toBe('Releases per week');
   });
 });

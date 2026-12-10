@@ -72,12 +72,33 @@ describe('extras model', () => {
     expect(o.yAxis.name).toBe('seconds');
     expect(o.series[0]!.data.map((d) => d.value)).toEqual([70, 40]);
     expect(o.series[0]!.data[1]!.itemStyle.color).toBe(LIGHT.accent);
-    expect(o.series[0]!.data[0]!.itemStyle.color).toBe(LIGHT.borderStrong);
+    // A bar is a mark: the paddock neutral bar (3:1 on the card), never the strong border colour (1.57:1).
+    expect(o.series[0]!.data[0]!.itemStyle.color).toBe(LIGHT.chartNeutral);
     expect(o.xAxis.data).toHaveLength(2);
     expect(o.tooltip.formatter([{ dataIndex: 1 }])).toContain('40 s');
     expect(o.tooltip.formatter([{ dataIndex: 9 }])).toBe('');
     expect(o.tooltip.formatter([])).toBe('');
     expect(bootOption([], LIGHT)).toBeTruthy();
+  });
+
+  it('draws the value axis name "seconds" in the chart (containLabel moved the plot and hid it, review 2026-12-05)', async () => {
+    const [core, charts, components, renderers] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
+    core.use([charts.BarChart, components.GridComponent, components.TooltipComponent, renderers.SVGRenderer]);
+    const chart = core.init(null, undefined, { renderer: 'svg', ssr: true, width: 420, height: 180 });
+    const boots: BootRow[] = [
+      { at: NOW - 24 * H, bootSecs: 42, readySecs: 60 },
+      { at: NOW, bootSecs: 61, readySecs: 80 },
+    ];
+    chart.setOption({ ...(bootOption(boots, LIGHT) as object), animation: false });
+    type El = { style?: { text?: string }; getBoundingRect(): { x: number; y: number; width: number; height: number; applyTransform(m: unknown): void; clone(): El['getBoundingRect'] extends () => infer R ? R : never }; transform?: unknown };
+    const els = (chart.getZr() as unknown as { storage: { getDisplayList(update: boolean): El[] } }).storage.getDisplayList(true);
+    const name = els.find((e) => e.style?.text === 'seconds');
+    const box = name?.getBoundingRect().clone();
+    if (box && name?.transform) box.applyTransform(name.transform);
+    chart.dispose();
+    // Drawn, and wholly inside the chart: with containLabel the name sat across the chart's left edge.
+    expect(box).toBeTruthy();
+    expect([box!.x >= 0, box!.y >= 0, box!.x + box!.width <= 420, box!.y + box!.height <= 180], JSON.stringify(box)).toEqual([true, true, true, true]);
   });
 
   it('sorts usage by any column with missing numbers last, and flips on the same column', () => {

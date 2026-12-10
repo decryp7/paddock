@@ -7,6 +7,7 @@ import { BACKEND } from '../core/backend';
 import { createBackend } from '../core/backend-factory';
 import { Toasts } from '../core/toasts';
 import { OWN_TOAST_HOST } from '../features/settings/settings-page';
+import { providePitwallEcharts } from '../shared/charts/echarts-loader';
 import { provideIcons } from '../shared/icons';
 import { providePitwallAppearance } from './appearance';
 import { DIALOGS } from './contributions';
@@ -27,6 +28,7 @@ export function bootDialogWindow(route: DialogRoute): Promise<unknown> {
       dialogs: DIALOGS,
       providers: [
         provideIcons(),
+        providePitwallEcharts(),
         providePaddockMaterial(),
         { provide: BACKEND, useFactory: createBackend },
         // A window of its own has no frame with a toast host: the Settings window's page shows its confirmations itself.
