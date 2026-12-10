@@ -672,6 +672,26 @@ fn command_in(
     // The gates run on the real machine, or on the executor a test gives: in a unit test the dev binary the gates start is the
     // test harness itself (exec.rs, `harness_as_gate`).
     let ex: &dyn exec::Exec = given.unwrap_or(&real);
+    // The entry makes the tree ready before any row reads it (decision 356, ER-45: a row never prepares anything): the eager prerequisites
+    // and what the generators the change makes due `need`. A tree that is not ready runs no row: each is NOT MEASURED, naming the ids and
+    // the command that makes them.
+    if let Err(why) = ex.readiness() {
+        eprintln!("pre-push: the tree is not made ready here ({why}): the rows read it as it is");
+    }
+    if let Ok(ready) = ex.readiness() {
+        let p = crate::prerequisites::before_rows::prepare(
+            "pre-push",
+            &work,
+            crate::generators::needs_of(&work, &|| Ok(change.files.clone())),
+            ready,
+        );
+        for l in &p.text {
+            eprintln!("{l}");
+        }
+        if let Some(b) = p.blocked {
+            planned = not_ready_rows(planned, &b);
+        }
+    }
     let load = ex.load();
     let n = workers(load, std::thread::available_parallelism().map_or(1, |n| n.get()));
     let mut overridden = String::new();
@@ -1422,6 +1442,21 @@ pub fn accept_not_measured(rows: &mut [(String, Row)], accept: &[String], state:
         }
         v.excused_by = Some(std::env::var("USER").unwrap_or_else(|_| "a person".into()));
     }
+}
+
+/// Every row that would run, as NOT MEASURED because the tree is not ready (`b`): the rows do not run on a tree that lacks what they read.
+fn not_ready_rows(planned: Vec<gates::Planned>, b: &crate::prerequisites::before_rows::Blocked) -> Vec<gates::Planned> {
+    planned
+        .into_iter()
+        .map(|p| match p {
+            gates::Planned::Run(g) => gates::Planned::NotMeasured {
+                id: g.id,
+                reason: format!("environment not ready: {}", b.why),
+                next: b.next(),
+            },
+            other => other,
+        })
+        .collect()
 }
 
 /// The row name of a planned gate.

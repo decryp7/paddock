@@ -16,6 +16,7 @@
 //! the last good setup) live beside it. Commands inherit the caller's environment (ER-47); a machine tool is checked and named, never
 //! installed (ER-14); nothing is written outside the worktree or a cache that has its own entry (ER-51).
 
+pub mod before_rows;
 pub mod registry;
 pub mod run;
 
