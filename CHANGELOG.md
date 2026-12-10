@@ -4,6 +4,9 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### CI: C100 reads the exit-translation tools from `.gitea/exit-tools.toml` (user decision 352, ER-21; rule 113)
+- `cmd || code=$?` followed by `./dev ci <tool> --code "$code"` is a gate when the tool is declared in `.gitea/exit-tools.toml` (read with the toml parser, `gates::shell::ExitTools`); an undeclared tool in the same shape, or no register, still reads as report-only ("cannot fail the job"). A test holds the register to the real command line (`the_exit_tools_register_names_real_commands`) and a real-tree test reads Debrief's "Memory budget" step as gated.
+
 ### C187 blocks (rule 105)
 - C187 (a delete beside a bare-pid judgement, a lock file made by `create_new(true)`) is a gate: the four Debrief findings are fixed, its first green run is ci.yml trial run 9973, and its `[[report_only]]` entry is gone.
 
