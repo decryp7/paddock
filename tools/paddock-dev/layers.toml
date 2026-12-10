@@ -13,6 +13,7 @@
 [[layer]]
 name = "core"
 modules = [
+    "base_ref",
     "cargo_target",
     "child_env",
     "ci_server",
@@ -52,10 +53,12 @@ modules = [
     "ci_build_jobs",
     "ci_dev_tool_store",
     "ci_dyno_linux_units",
+    "ci_setup_windows_tests",
     "ci_fleet",
     "ci_host",
     "ci_isolation",
     "ci_nextest_exit",
+    "ci_playwright_exit",
     "ci_rust_pin",
     "ci_s3_guard",
     "ci_setup_rust",
@@ -102,6 +105,7 @@ modules = [
     "plan_graph",
     "plan_repo",
     "registers",
+    "rules_number",
     "plan_since",
     "repo_model",
     "run_scope",

@@ -146,6 +146,7 @@ mod tests {
             steps: steps.iter().map(|s| (s.to_string(), None)).collect(),
             html_url: String::new(),
             failed_steps: unpassed.iter().map(|s| s.to_string()).collect(),
+            failed_spans: Vec::new(),
             unpassed_steps: unpassed.iter().chain(skipped).map(|s| s.to_string()).collect(),
             skipped_steps: skipped.iter().map(|s| s.to_string()).collect(),
             status: "completed".into(),

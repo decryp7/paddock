@@ -20,6 +20,10 @@ fn row_outcome(id: &str, row: &Row, subject: &Subject) -> (Outcome, Option<Strin
             UnixSeconds::now(),
             || Ok(vec![Finding::failing(format!("{} Next step: {}", row.reason(), row.next))]),
         ),
+        Outcome::NotMeasured(_) if row.excused_by.as_deref() == Some(super::ADVISORY) => Outcome::NotMeasured(with_next(format!(
+            "{} (advisory at a push: it does not stop the push, decision 340)",
+            row.reason()
+        ))),
         Outcome::NotMeasured(_) if row.excused_by.is_some() => Outcome::NotMeasured(Reason::new(format!(
             "{} (excused by a person's --accept-not-measured, logged)",
             row.reason()

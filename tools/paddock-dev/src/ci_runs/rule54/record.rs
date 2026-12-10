@@ -62,13 +62,9 @@ fn lock_path(state: &Path, sha: &str) -> PathBuf {
     state.join("rule54").join(format!("{sha}.lock"))
 }
 
-/// A write to `p`, whole or not at all (a temporary file in the same folder, then a rename).
+/// A write to `p`, whole or not at all: `paddock_env::write_atomic` (a temporary name of its own per write, then a rename; C169).
 fn write(p: &Path, value: &Value) -> Result<(), String> {
-    let dir = p.parent().ok_or_else(|| format!("{} has no folder", p.display()))?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let tmp = p.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, value.to_string()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, p).map_err(|e| format!("{}: {e}", p.display()))
+    paddock_env::write_atomic(p, value.to_string().as_bytes(), false).map_err(|e| format!("{}: {e}", p.display()))
 }
 
 /// The lock of tip `sha`, held while this value lives.

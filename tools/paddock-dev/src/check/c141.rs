@@ -71,7 +71,7 @@ const ACTION: &str = ".gitea/actions/setup-rust/action.yml";
 const SETUP_USES: [&str; 2] = ["./.gitea/actions/setup-rust", "./.paddock/.gitea/actions/setup-rust"];
 /// The reusable workflows whose setup-rust steps read the secrets their callers pass (app-release.yml does not: it is on the release
 /// path, [`NO_SECRET`]).
-const REUSABLE: [&str; 1] = ["app-fuzz.yml"];
+const REUSABLE: [&str; 2] = ["app-fuzz.yml", "setup-windows-tests.yml"];
 const RULE: u32 = 79;
 
 /// The workflows (`file.yml`) and jobs (`file.yml:job`) that hold no S3 key. Only ever shrinks: a new entry is a decision of the

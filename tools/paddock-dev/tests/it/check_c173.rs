@@ -2,7 +2,7 @@
 //! planted `.sh` and a planted `.mjs` going red (ER-33), baseline growth going red, an allow-listed file passing, and this working
 //! tree holding no finding but the growth warning that goes away once the list is on the target branch.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{LIVE_STALL, repo_root, split_base_findings};
+use super::check::{LIVE_STALL, live_base, repo_root, split_base_findings};
 use paddock_dev::check::allow_list::Spec;
 use paddock_dev::check::c173::{ALLOW, C173};
 use paddock_dev::check::config::Config;
@@ -273,7 +273,7 @@ fn live_c173_every_tooling_file_of_the_tree_is_named() {
         move |progress| {
             let tree = Tree::open(&root).with_progress(move || progress.tick());
             let opts = RunOptions {
-                base_ref: None,
+                base_ref: Some(live_base(&root)),
                 ..options(&root)
             };
             run_checks_in(&tree, &opts, &registry()).unwrap()

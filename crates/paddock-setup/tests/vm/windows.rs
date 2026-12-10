@@ -1,17 +1,22 @@
-//! The real program against real Win32 objects. Opt-in: every test is `#[ignore]` and also refuses to run without
-//! `PADDOCK_SETUP_VM=1`, which only the VM script sets (`cargo test -- --ignored`). ER-14: CI never creates Program Files
-//! folders or HKLM values; the tests touch only folders, values and processes they make, inside throw-away folders under
-//! `%ProgramFiles%` of the Windows test VM and its temporary folder, and remove them.
+//! The real program against real Win32 objects: the only tests of the elevated updater's refusals (a hard link, a symlink, a junction,
+//! a wrong key, a wrong product, a downgrade, hostile folders). Every test is `#[ignore]` and also refuses to run without
+//! `PADDOCK_SETUP_VM=1`. ER-14: a developer's PC never creates Program Files folders or HKLM values; these run only in the Windows CI job
+//! `.gitea/workflows/setup-windows-tests.yml`, on the runner. That runner's token is not elevated (run 9884), so the tests are being moved off
+//! Program Files and HKLM in stages (docs/plans/setup-vm-tests-unelevated.md, user decisions 312 and 313): stage 1 runs the five that need no
+//! administrator (their `#[ignore]` reason says so); the others say which stage they wait for. What only an elevated machine can prove (G1 to G7 of the plan)
+//! is not claimed by any of them.
+//! `./dev ci setup-windows-tests prepare` builds the programs below, signs the update with a throw-away key and sets the
+//! variables; `./dev ci setup-windows-tests clean` removes what a killed test left (the tests touch only folders, values and processes they make,
+//! named `PaddockSetupTest...`, and remove them).
 //!
-//! Run on a disposable Windows machine as an administrator:
-//! `PADDOCK_SETUP_EXE` is a build with `PADDOCK_SETUP_IDENTIFIER=net.decryptology.paddock-setup-test`,
+//! The variables (all set by that command): `PADDOCK_SETUP_EXE` is a build with `PADDOCK_SETUP_IDENTIFIER=net.decryptology.paddock-setup-test`,
 //! `PADDOCK_SETUP_PRODUCT=PaddockSetupTest`, `PADDOCK_SETUP_MAIN=paddock-setup.exe`, `PADDOCK_SETUP_TEST_VERSION=0.1.0` and
 //! `PADDOCK_SETUP_UPDATE_KEY` = the text of `paddock-updater/tests/fixtures/key.pub`;
-//! `PADDOCK_SETUP_EXE_STOP` is a build on a tree that has `paddock_proc::installed` (cfg `has_proc_installed`);
+//! `PADDOCK_SETUP_EXE_STOP` is the same build (`paddock_proc::installed` is in the tree, so every build has the stopper);
 //! `PADDOCK_SETUP_EXE_E2E_NEWER` is the e2e build with `PADDOCK_SETUP_TEST_VERSION=9.9.9` (for the downgrade refusal).
 //! The success path needs a program that really is signed: `PADDOCK_SETUP_EXE_E2E` is a 0.1.0 build with a throw-away
-//! test key, `PADDOCK_SETUP_E2E_INSTALLER` the `fake_installer` example signed for 9.9.9 with that key and
-//! `PADDOCK_SETUP_E2E_SIGNATURE` the file with its signature text (made by the script that runs these tests);
+//! test key, `PADDOCK_SETUP_E2E_INSTALLER` the `fake_installer` example signed for 9.9.9 with that key,
+//! `PADDOCK_SETUP_E2E_SIGNATURE` the file with its signature text (`PADDOCK_SETUP_E2E_SIGNATURE_9_9_8` the one for 9.9.8);
 //! `PADDOCK_SETUP_E2E_SIGNATURE_OTHER` is the same bytes signed under another product's file name.
 
 use std::path::{Path, PathBuf};
@@ -20,7 +25,7 @@ use std::path::{Path, PathBuf};
 const RETRY_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Why these tests do not run by default: they create folders in Program Files and values in HKLM (ER-14).
-const VM_ONLY: &str = "creates folders under Program Files and HKLM values: runs only on the Windows test VM with PADDOCK_SETUP_VM=1";
+const VM_ONLY: &str = "creates folders under Program Files and HKLM values: runs only in the Windows CI job (./dev ci setup-windows-tests) with PADDOCK_SETUP_VM=1";
 
 /// The explicit opt-in. A run without it (CI, a developer's PC) fails loudly instead of touching the machine.
 fn gate() {
@@ -44,18 +49,19 @@ fn exe(var: &str) -> PathBuf {
     }))
 }
 
+/// The program's "Program Files" in these tests: the seeded root of the ambient [`Hive`] (S1 and S2), never the real `%ProgramFiles%`.
 fn program_files() -> PathBuf {
-    PathBuf::from(std::env::var("ProgramFiles").expect("ProgramFiles"))
+    ambient().root.clone()
 }
 
-/// A folder `%ProgramFiles%\PaddockSetupTest-<pid>-<name>` removed on drop.
+/// A folder `PaddockSetupTest-<pid>-<name>` in the ambient hive's Program Files, removed on drop.
 struct Site(PathBuf);
 
 impl Site {
     fn new(name: &str) -> Site {
         gate();
         let p = program_files().join(format!("PaddockSetupTest-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&p).expect("make the test folder (run as an administrator)");
+        std::fs::create_dir_all(&p).expect("make the test folder");
         Site(p)
     }
     fn with_exe(name: &str, var: &str) -> Site {
@@ -94,6 +100,7 @@ impl Drop for Site {
 fn run(program: &Path, args: &[&str]) -> (i32, String) {
     let out = paddock_proc::command(program)
         .args(args)
+        .envs(seam_env())
         .output()
         .expect("run paddock-setup");
     (
@@ -112,6 +119,7 @@ fn run_env(program: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String)
     let out = std::fs::File::create(&file).expect("output file");
     let status = paddock_proc::command(program)
         .args(args)
+        .envs(seam_env())
         .envs(env.iter().copied())
         .stdout(out)
         .status()
@@ -124,7 +132,7 @@ fn run_env(program: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String)
 /// The one folder of this test process, made by the test kit with a random name (never a name another run shares): every
 /// scratch folder and output file of the process is below it. Each test removes what it made, so what stays when the process
 /// ends is this one empty folder: a `static` is never dropped and the plain test harness has no end-of-process hook, so a guard
-/// cannot remove it (these tests run only in the Windows test VM, which is reset between runs, ER-14).
+/// cannot remove it (these tests run only in the Windows CI job, whose `clean` step removes what is left, ER-14).
 fn scratch_root() -> &'static Path {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
@@ -155,7 +163,7 @@ fn junction(link: &Path, target: &Path) {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator"]
 fn self_test_names_the_baked_values() {
     let (code, out) = run(&exe("PADDOCK_SETUP_EXE"), &["self-test"]);
     assert_eq!(code, 0);
@@ -167,20 +175,27 @@ fn self_test_names_the_baked_values() {
         out.contains("product=PaddockSetupTest") && out.contains("main=paddock-setup.exe"),
         "{out}"
     );
+    // The test programs are the seam build: `self-test` says so, and the release gate refuses exactly that output (the workflow step after the tests feeds it to
+    // `checkSelfTest`; a shipped program says `seams=absent`).
+    assert!(
+        out.contains("seams=present"),
+        "the program under test is built with the test seams: {out}"
+    );
     assert!(
         out.contains("key_fingerprint=") && !out.contains("key_fingerprint=none"),
         "{out}"
     );
+    // `paddock_proc::installed` is in the tree, so every build carries the stopper.
     assert!(
-        out.contains("stop_all=absent"),
-        "a build without paddock_proc::installed says so: {out}"
+        out.contains("stop_all=present"),
+        "the stopper is compiled in: {out}"
     );
     let (_, stop_out) = run(&exe("PADDOCK_SETUP_EXE_STOP"), &["self-test"]);
     assert!(stop_out.contains("stop_all=present"), "{stop_out}");
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator"]
 fn the_binary_carries_the_update_description_in_its_version_resource() {
     let ps = format!(
         "(Get-Item '{}').VersionInfo | ForEach-Object {{ $_.FileDescription; $_.ProductName; $_.FileVersion }}",
@@ -200,7 +215,7 @@ fn the_binary_carries_the_update_description_in_its_version_resource() {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator"]
 fn same_folder_ignores_case_a_trailing_backslash_and_short_names_but_not_a_junction() {
     let a = scratch("same-a");
     let upper = a.to_string_lossy().to_uppercase();
@@ -308,7 +323,7 @@ fn same_folder_ignores_case_a_trailing_backslash_and_short_names_but_not_a_junct
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn check_dir_accepts_a_program_files_child_makes_updates_and_opens_the_log() {
     let site = Site::new("ok");
     let (code, out) = run(
@@ -326,7 +341,7 @@ fn check_dir_accepts_a_program_files_child_makes_updates_and_opens_the_log() {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator"]
 fn check_dir_refuses_the_temp_folder_and_writes_nothing() {
     let dir = scratch("refused");
     let (code, out) = run(
@@ -347,26 +362,51 @@ fn check_dir_refuses_the_temp_folder_and_writes_nothing() {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the HKLM seam S1)"]
 fn check_dir_refuses_a_nested_folder_and_a_junction_in_program_files() {
-    let nested = Site::new("nested");
-    let inner = nested.0.join("inner");
+    // Positive control of the seam (ER-33): a direct child of the seeded root passes the "inside Program Files" rule and is stopped only by the owner rule
+    // (the user owns it, not SYSTEM or Administrators: G1 of the plan is not claimed); without the seam the same folder is "not directly inside Program Files".
+    let control = Hive::new("control");
+    let child = control
+        .root
+        .join(format!("PaddockSetupTest-{}-child", std::process::id()));
+    std::fs::create_dir_all(&child).unwrap();
+    let (code, out) = control.run(
+        &exe("PADDOCK_SETUP_EXE"),
+        &["check-dir", "--dir", &child.to_string_lossy()],
+    );
+    assert_eq!(code, 3, "{out}");
+    assert!(
+        out.contains("owned by an account"),
+        "the seeded root was read, so only the owner rule stops it: {out}"
+    );
+    let (code, out) = run(
+        &exe("PADDOCK_SETUP_EXE"),
+        &["check-dir", "--dir", &child.to_string_lossy()],
+    );
+    assert_eq!(code, 3, "{out}");
+    assert!(
+        out.contains("not directly inside Program Files"),
+        "without the seam the real Program Files is used: {out}"
+    );
+    let hive = Hive::new("nested");
+    let program = exe("PADDOCK_SETUP_EXE");
+    let nested = hive
+        .root
+        .join(format!("PaddockSetupTest-{}-nested", std::process::id()));
+    let inner = nested.join("inner");
     std::fs::create_dir_all(&inner).unwrap();
     assert_eq!(
-        run(
-            &exe("PADDOCK_SETUP_EXE"),
-            &["check-dir", "--dir", &inner.to_string_lossy()]
-        )
-        .0,
+        hive.run(&program, &["check-dir", "--dir", &inner.to_string_lossy()])
+            .0,
         3
     );
     let target = scratch("junction-target");
-    let link = program_files().join(format!("PaddockSetupTest-{}-junction", std::process::id()));
+    let link = hive
+        .root
+        .join(format!("PaddockSetupTest-{}-junction", std::process::id()));
     junction(&link, &target);
-    let (code, _) = run(
-        &exe("PADDOCK_SETUP_EXE"),
-        &["check-dir", "--dir", &link.to_string_lossy()],
-    );
+    let (code, _) = hive.run(&program, &["check-dir", "--dir", &link.to_string_lossy()]);
     let _ = paddock_proc::command("cmd")
         .args(["/c", "rmdir"])
         .arg(&link)
@@ -381,7 +421,7 @@ fn check_dir_refuses_a_nested_folder_and_a_junction_in_program_files() {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn a_hostile_updates_folder_is_renamed_aside() {
     let site = Site::new("aside");
     let target = scratch("aside-target");
@@ -416,20 +456,161 @@ fn reg(args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+/// S1 and S2 of docs/plans/setup-vm-tests-unelevated.md (user decision 313). The program is built with the cargo feature `test-seams`:
+/// with `PADDOCK_SETUP_TEST_HKLM` it maps its own `HKEY_LOCAL_MACHINE` to a private key below `HKCU\Software\PaddockSetupTest\` (S1), and with
+/// `PADDOCK_SETUP_TEST_ACCOUNT=1` the invoking user plays Administrators (S2). A `Hive` is that key, seeded so the program's "Program Files" is a
+/// scratch folder of the test (its DACL protected: only this user and SYSTEM). The machine's real registry and Program Files are never read or
+/// written and no administrator is needed. The key and the folder are removed on drop; a killed test's key is removed by
+/// `./dev ci setup-windows-tests clean`.
+struct Hive {
+    key: String,
+    root: PathBuf,
+    account: bool,
+}
+
+/// The SID of the account running the tests (`whoami /user`, the Windows program by its System32 path: Git's `whoami` shadows it on the job's PATH).
+fn user_sid() -> String {
+    let whoami = PathBuf::from(std::env::var("SystemRoot").expect("SystemRoot"))
+        .join("System32")
+        .join("whoami.exe");
+    let out = paddock_proc::command(whoami)
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .expect("whoami");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.trim()
+        .rsplit(',')
+        .next()
+        .map(|s| s.trim_matches('"').to_string())
+        .filter(|s| s.starts_with("S-1-"))
+        .unwrap_or_else(|| panic!("no SID in: {text}"))
+}
+
+impl Hive {
+    /// A hive with the HKLM seam only (S1).
+    fn new(name: &str) -> Hive {
+        Hive::create(name, false)
+    }
+
+    fn create(name: &str, account: bool) -> Hive {
+        gate();
+        let key = format!(r"Software\PaddockSetupTest\{}-{name}", std::process::id());
+        let root = scratch(&format!("program-files-{name}"));
+        if account {
+            // Like the real Program Files: this user (playing Administrators) and SYSTEM change it, Users read and execute (what is made below inherits that; the program's
+            // own protected objects do not, and the test checks it).
+            let sid = format!("*{}:(OI)(CI)F", user_sid());
+            let ok = paddock_proc::command("icacls")
+                .arg(&root)
+                .args([
+                    "/inheritance:r",
+                    "/grant:r",
+                    &sid,
+                    "/grant:r",
+                    "*S-1-5-18:(OI)(CI)F",
+                    "/grant:r",
+                    "*S-1-5-32-545:(OI)(CI)RX",
+                ])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            assert!(ok, "the test Program Files could not be protected");
+        }
+        let current = format!(r"HKCU\{key}\SOFTWARE\Microsoft\Windows\CurrentVersion");
+        assert!(
+            reg(&[
+                "add",
+                &current,
+                "/v",
+                "ProgramFilesDir",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &root.to_string_lossy(),
+                "/f"
+            ]),
+            "the test key could not be seeded"
+        );
+        Hive { key, root, account }
+    }
+
+    /// The variables that make the program use this hive.
+    fn env(&self) -> Vec<(String, String)> {
+        let mut v = vec![("PADDOCK_SETUP_TEST_HKLM".to_string(), self.key.clone())];
+        if self.account {
+            v.push(("PADDOCK_SETUP_TEST_ACCOUNT".to_string(), "1".to_string()));
+        }
+        v
+    }
+
+    /// Runs the program with this hive.
+    fn run(&self, program: &Path, args: &[&str]) -> (i32, String) {
+        let env = self.env();
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        run_env(program, args, &env)
+    }
+}
+
+impl Drop for Hive {
+    fn drop(&mut self) {
+        reg(&["delete", &format!(r"HKCU\{}", self.key), "/f"]);
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The hive of this test process (nextest runs each test in its own process): every `Site`, `run` and `run_env` of a test uses it. Made on first use with
+/// its positive control (ER-33), so each test that goes through it has proved the seam is what makes it work: a direct child of the seeded root is accepted
+/// with the seam, and the same folder without the seam is "not directly inside Program Files". It lives until the process ends; its key is swept by
+/// `./dev ci setup-windows-tests clean`.
+fn ambient() -> &'static Hive {
+    static HIVE: std::sync::OnceLock<Hive> = std::sync::OnceLock::new();
+    HIVE.get_or_init(|| {
+        let hive = Hive::create("ambient", true);
+        let child = hive.root.join(format!("PaddockSetupTest-{}-control", std::process::id()));
+        std::fs::create_dir_all(&child).unwrap();
+        let program = exe("PADDOCK_SETUP_EXE");
+        let dir = child.to_string_lossy().into_owned();
+        let (code, out) = hive.run(&program, &["check-dir", "--dir", &dir]);
+        assert!((code, out.starts_with("ok ")) == (0, true), "with the seams the seeded Program Files accepts its child: {out}");
+        let plain = paddock_proc::command(&program).args(["check-dir", "--dir", &dir]).output().expect("run paddock-setup");
+        let plain_out = String::from_utf8_lossy(&plain.stdout).into_owned();
+        assert!(
+            plain.status.code() == Some(3) && plain_out.contains("not directly inside Program Files"),
+            "without the seams the same folder is refused as outside the real Program Files: {plain_out}"
+        );
+        let _ = std::fs::remove_dir_all(&child);
+        *AMBIENT_ENV.lock().unwrap() = hive.env();
+        hive
+    })
+}
+
+/// The seam variables of the ambient hive, or none when this test has not made one (a test that uses no `Site` runs the program as it is).
+fn seam_env() -> Vec<(String, String)> {
+    AMBIENT_ENV.lock().unwrap().clone()
+}
+
+/// Set by [`ambient`] when it has made the hive; empty before, so `run` never creates a hive by itself.
+static AMBIENT_ENV: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn clean_run_removes_machine_values_that_point_into_the_folder_only() {
-    const KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run";
     let site = Site::new("run");
+    // The program's HKLM is the ambient hive's key (S1): its Run key stands in for HKLM\...\Run.
+    let key = format!(
+        r"HKCU\{}\Software\Microsoft\Windows\CurrentVersion\Run",
+        ambient().key
+    );
+    let key = key.as_str();
     let mine = format!("PaddockSetupTestMine{}", std::process::id());
     let other = format!("PaddockSetupTestOther{}", std::process::id());
     let command = format!("\"{}\" --hidden", site.0.join("app.exe").display());
     assert!(reg(&[
-        "add", KEY, "/v", &mine, "/t", "REG_SZ", "/d", &command, "/f"
+        "add", key, "/v", &mine, "/t", "REG_SZ", "/d", &command, "/f"
     ]));
     assert!(reg(&[
         "add",
-        KEY,
+        key,
         "/v",
         &other,
         "/t",
@@ -449,11 +630,11 @@ fn clean_run_removes_machine_values_that_point_into_the_folder_only() {
         ],
     );
     let (mine_left, other_left) = (
-        reg(&["query", KEY, "/v", &mine]),
-        reg(&["query", KEY, "/v", &other]),
+        reg(&["query", key, "/v", &mine]),
+        reg(&["query", key, "/v", &other]),
     );
-    reg(&["delete", KEY, "/v", &other, "/f"]);
-    reg(&["delete", KEY, "/v", &mine, "/f"]);
+    reg(&["delete", key, "/v", &other, "/f"]);
+    reg(&["delete", key, "/v", &mine, "/f"]);
     assert_eq!((code, mine_left, other_left), (0, false, true));
     assert!(
         site.log().contains("phase=clean-run removed 1 value(s)"),
@@ -463,7 +644,7 @@ fn clean_run_removes_machine_values_that_point_into_the_folder_only() {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn clean_staging_keeps_only_the_log() {
     let site = Site::new("staging");
     assert_eq!(
@@ -488,24 +669,6 @@ fn clean_staging_keeps_only_the_log() {
         .collect();
     left.sort();
     assert_eq!(left, ["setup.log"]);
-}
-
-#[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
-fn stop_all_without_the_stopper_says_so_and_fails_cleanly() {
-    let site = Site::new("stop");
-    let (code, _) = run(
-        &exe("PADDOCK_SETUP_EXE"),
-        &[
-            "stop-all",
-            "--dir",
-            &site.0.to_string_lossy(),
-            "--images",
-            "nothing.exe",
-        ],
-    );
-    assert_eq!(code, 5);
-    assert!(site.log().contains("no process stopper"), "{}", site.log());
 }
 
 // ---- apply-update ----
@@ -612,7 +775,7 @@ fn e2e_files() -> (PathBuf, String, String) {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn a_validly_signed_update_of_another_family_app_is_refused_and_leaves_nothing() {
     // The fixture is signed with the right key but for `p-9.9.9.bin`; the e2e installer under another product's name.
     let site = Site::with_exe("otherapp", "PADDOCK_SETUP_EXE");
@@ -646,7 +809,7 @@ fn a_validly_signed_update_of_another_family_app_is_refused_and_leaves_nothing()
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn apply_update_refuses_a_wrong_key_a_wrong_signed_version_and_garbage_and_leaves_nothing() {
     let site = Site::with_exe("refuse", "PADDOCK_SETUP_EXE");
     let (dir, file) = write_download("refuse-src");
@@ -664,7 +827,7 @@ fn apply_update_refuses_a_wrong_key_a_wrong_signed_version_and_garbage_and_leave
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn apply_update_refuses_an_update_older_than_the_installed_version_and_leaves_nothing() {
     // The installed copy says 9.9.9, the update is a correctly signed 9.9.9 of this product: not newer? A release over the
     // same numbers is allowed (it may be the release of an installed prerelease), so the update announced here is older.
@@ -676,7 +839,7 @@ fn apply_update_refuses_an_update_older_than_the_installed_version_and_leaves_no
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn apply_update_refuses_hostile_file_arguments_before_opening_anything() {
     let site = Site::with_exe("hostile", "PADDOCK_SETUP_EXE");
     let sig = sig_text(UPDATE_SIG);
@@ -743,7 +906,7 @@ fn apply_update_refuses_hostile_file_arguments_before_opening_anything() {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced() {
     let site = Site::with_exe("sources", "PADDOCK_SETUP_EXE");
     let (dir, file) = write_download("sources-src");
@@ -762,20 +925,28 @@ fn apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_
     );
     assert_eq!(apply(&site, &linked, &sig, "9.9.9").0, 23, "{}", site.log());
     std::fs::remove_file(&linked).unwrap();
-    // A symbolic link to the file is a reparse point.
+    // A symbolic link to the file is a reparse point. Making one needs the symlink privilege (an elevated token or Developer Mode), which the unelevated runner
+    // lacks: G4 of docs/plans/setup-vm-tests-unelevated.md is then not measured, said loudly and never a pass (the junction and hard-link refusals above and
+    // below are the same reparse-point and link-count checks and are measured).
     let sym = dir.join("sym.exe");
-    assert!(
-        paddock_proc::command("cmd")
-            .args(["/c", "mklink"])
-            .arg(&sym)
-            .arg(&file)
-            .output()
-            .unwrap()
-            .status
-            .success(),
-        "mklink needs an elevated administrator"
-    );
-    assert_eq!(apply(&site, &sym, &sig, "9.9.9").0, 23, "{}", site.log());
+    let made = paddock_proc::command("cmd")
+        .args(["/c", "mklink"])
+        .arg(&sym)
+        .arg(&file)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    if made {
+        assert_eq!(apply(&site, &sym, &sig, "9.9.9").0, 23, "{}", site.log());
+    } else {
+        // `record`, not `not_measured!`: the rest of the test (junction, mid-path link, size) still runs and is measured.
+        paddock_testkit::not_measured::record(
+            env!("CARGO_PKG_NAME"),
+            "G4: a file symlink could not be made without the symlink privilege, so the file-symlink refusal is not proved",
+            "run it on an elevated machine (docs/plans/setup-vm-tests-unelevated.md)",
+        );
+    }
     // A junction (a folder) cannot be read as a file.
     let junc = dir.join("junction");
     junction(&junc, &scratch("sources-target"));
@@ -813,7 +984,7 @@ fn apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator"]
 fn apply_update_outside_program_files_is_refused_before_anything_is_written() {
     let dir = scratch("elsewhere");
     std::fs::copy(exe("PADDOCK_SETUP_EXE"), dir.join("paddock-setup.exe")).unwrap();
@@ -839,7 +1010,7 @@ fn apply_update_outside_program_files_is_refused_before_anything_is_written() {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn a_hostile_programdata_paddock_folder_is_never_touched() {
     let site = Site::with_exe("programdata", "PADDOCK_SETUP_EXE");
     let pd = PathBuf::from(std::env::var("ProgramData").expect("ProgramData")).join("Paddock");
@@ -866,6 +1037,64 @@ fn a_hostile_programdata_paddock_folder_is_never_touched() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The accounts a protected object may list: SYSTEM and the account playing Administrators (S2: the user running the tests). That Windows renders the shipped
+/// descriptors with `BUILTIN\Administrators` is G3 of the plan and is not measured here.
+fn trusted_identities() -> Vec<String> {
+    let whoami = PathBuf::from(std::env::var("SystemRoot").expect("SystemRoot"))
+        .join("System32")
+        .join("whoami.exe");
+    let out = paddock_proc::command(whoami).output().expect("whoami");
+    // Account names compare without case (Windows ignores it): both lists are lower-cased and sorted.
+    let mut v = vec![
+        String::from_utf8_lossy(&out.stdout).trim().to_lowercase(),
+        "nt authority\\system".to_string(),
+    ];
+    v.sort();
+    v
+}
+
+/// The owner and the DACL of `path` as `Get-Acl` writes them in SDDL (the primary group and a SACL are left out): `(owner, dacl)`, for an exact comparison with the
+/// descriptor the program was told to make.
+fn owner_and_dacl(path: &Path) -> (String, String) {
+    let ps = format!("(Get-Acl -LiteralPath '{}').Sddl", path.display());
+    let out = paddock_proc::command("powershell")
+        .args(["-NoProfile", "-Command", &ps])
+        .output()
+        .unwrap();
+    split_sddl(String::from_utf8_lossy(&out.stdout).trim())
+}
+
+fn split_sddl(sddl: &str) -> (String, String) {
+    let owner = sddl
+        .strip_prefix("O:")
+        .map(|r| r.split(['G', 'D']).next().unwrap_or(""))
+        .unwrap_or("");
+    let dacl = sddl
+        .find("D:")
+        .map(|i| sddl[i..].split("S:").next().unwrap_or(""))
+        .unwrap_or("");
+    // SE_DACL_AUTO_INHERITED (`AI`) is bookkeeping of the inheritance-aware setters: a folder created with the descriptor reads back `D:P`
+    // although the shipped text says `D:PAI` (run 9934). Protected (`P`) and every ACE still decide, so the control below still goes red.
+    let dacl = dacl.replacen("D:PAI", "D:P", 1);
+    (owner.to_string(), dacl)
+}
+
+/// Pure control (ER-33): `split_sddl` ignores the `AI` bookkeeping flag only. A descriptor that lost the protected flag (`D:AI(...)`) still differs from
+/// a protected one (`D:PAI(...)`, which reads as `D:P(...)`), so the descriptor comparisons above go red when only `P` is dropped.
+/// Not `#[ignore]`: it touches nothing and runs with the crate's ordinary tests.
+/// (Microsoft: "Automatic Propagation of Inheritable ACEs" and the remarks of `CreatePrivateObjectSecurityEx` on SE_DACL_AUTO_INHERITED.)
+#[test]
+fn split_sddl_drops_the_ai_flag_but_not_the_protected_flag() {
+    assert_ne!(
+        split_sddl("O:XD:AI(A;;FA;;;SY)").1,
+        split_sddl("O:XD:PAI(A;;FA;;;SY)").1
+    );
+    assert_eq!(
+        split_sddl("O:XD:P(A;;FA;;;SY)").1,
+        split_sddl("O:XD:PAI(A;;FA;;;SY)").1
+    );
+}
+
 fn acl_identities(path: &Path) -> Vec<String> {
     let ps = format!(
         "(Get-Acl -LiteralPath '{}').Access | ForEach-Object {{ $_.IdentityReference.Value }}",
@@ -877,7 +1106,7 @@ fn acl_identities(path: &Path) -> Vec<String> {
         .unwrap();
     let mut v: Vec<String> = String::from_utf8_lossy(&out.stdout)
         .lines()
-        .map(|l| l.trim().to_string())
+        .map(|l| l.trim().to_lowercase())
         .filter(|l| !l.is_empty())
         .collect();
     v.sort();
@@ -888,7 +1117,7 @@ fn acl_identities(path: &Path) -> Vec<String> {
 /// The success path: signed program, copied, verified on the held copy, started with the fixed arguments and the run
 /// folder's `TEMP`; the staged copy and its folder are readable by Administrators and SYSTEM only.
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn apply_update_starts_the_signed_installer_with_fixed_arguments_and_a_protected_temp() {
     let site = Site::with_exe("e2e", "PADDOCK_SETUP_EXE_E2E");
     let (installer, good, _other) = e2e_files();
@@ -941,18 +1170,37 @@ fn apply_update_starts_the_signed_installer_with_fixed_arguments_and_a_protected
     let staged = run_dir.join("update-9.9.9.exe");
     for path in [run_dir.as_path(), staged.as_path()] {
         let who = acl_identities(path);
-        assert_eq!(
-            who,
-            ["BUILTIN\\Administrators", "NT AUTHORITY\\SYSTEM"],
-            "{} {who:?}",
-            path.display()
-        );
+        assert_eq!(who, trusted_identities(), "{} {who:?}", path.display());
     }
+    // The exact descriptors (not only the account names): what the program made is the shipped descriptor with the playing account in place of Administrators, and
+    // nothing of the seeded root's own ACL (Users read and execute, inherited by what is made below it) got in. Control (ER-33): a folder made without the descriptor
+    // inherits the root's ACL and must differ, so this comparison can go red. The account mapping is the program's own (`principals`); that an ACE naming the
+    // elevated administrator's own SID would read as Administrators is G9 of the plan.
+    let account = paddock_setup::principals::Mapping::account(&user_sid()).unwrap();
+    for (path, shipped) in [
+        (run_dir.as_path(), paddock_setup::checkdir::RUN_FOLDER_SDDL),
+        (staged.as_path(), paddock_setup::checkdir::STAGED_FILE_SDDL),
+    ] {
+        let expected = split_sddl(&account.creation_sddl(shipped));
+        assert_eq!(owner_and_dacl(path), expected, "{}", path.display());
+    }
+    let plain = site.0.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let inherited = owner_and_dacl(&plain);
+    assert_ne!(
+        inherited,
+        split_sddl(&account.creation_sddl(paddock_setup::checkdir::RUN_FOLDER_SDDL)),
+        "a folder made without the descriptor inherits the root's ACL"
+    );
+    assert!(
+        inherited.1.contains(";;;BU)"),
+        "the seeded root grants Users read and execute, as the real Program Files does: {inherited:?}"
+    );
 }
 
 /// The installer's own `hold-installing` takes the lock from `apply-update`: no gap, no clock.
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn hold_installing_logs_and_releases_when_its_parent_ends() {
     let site = Site::with_exe("hold", "PADDOCK_SETUP_EXE");
     assert_eq!(
@@ -974,6 +1222,7 @@ fn hold_installing_logs_and_releases_when_its_parent_ends() {
     use std::os::windows::process::CommandExt;
     let status = paddock_proc::command("cmd")
         .raw_arg(format!("/c \"{line}\""))
+        .envs(seam_env())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -994,7 +1243,7 @@ fn hold_installing_logs_and_releases_when_its_parent_ends() {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn clean_staging_keeps_what_is_in_use_and_removes_the_rest() {
     let site = Site::with_exe("staging-busy", "PADDOCK_SETUP_EXE");
     assert_eq!(
@@ -1047,14 +1296,24 @@ fn clean_staging_keeps_what_is_in_use_and_removes_the_rest() {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn check_dir_accepts_an_8_3_short_name_and_prints_the_long_one() {
     let site = Site::new("short name");
-    let rel = site.0.file_name().unwrap().to_string_lossy().into_owned();
-    let short = format!(r"C:\PROGRA~1\{rel}");
+    // The 8.3 alias of the test folder itself (the test's Program Files is a scratch folder, not `C:\PROGRA~1`).
+    let ps = format!(
+        "(New-Object -ComObject Scripting.FileSystemObject).GetFolder('{}').ShortPath",
+        site.0.display()
+    );
+    let out = paddock_proc::command("powershell")
+        .args(["-NoProfile", "-Command", &ps])
+        .output()
+        .unwrap();
+    let short = String::from_utf8_lossy(&out.stdout).trim().to_string();
     assert!(
-        Path::new(&short).exists(),
-        "8.3 names must be on for the system volume: {short}"
+        !short.is_empty()
+            && !short.eq_ignore_ascii_case(&site.0.to_string_lossy())
+            && Path::new(&short).exists(),
+        "8.3 names must be on for the volume of the test folder: {short:?}"
     );
     let (code, out) = run(&exe("PADDOCK_SETUP_EXE"), &["check-dir", "--dir", &short]);
     assert_eq!(code, 0, "{out}");
@@ -1066,7 +1325,7 @@ fn check_dir_accepts_an_8_3_short_name_and_prints_the_long_one() {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn check_dir_refuses_a_folder_that_users_can_change() {
     let site = Site::new("users-modify");
     let grant = paddock_proc::command("icacls")
@@ -1089,7 +1348,7 @@ fn check_dir_refuses_a_folder_that_users_can_change() {
 }
 
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn same_folder_logs_its_answer() {
     let site = Site::with_exe("samelog", "PADDOCK_SETUP_EXE");
     assert_eq!(
@@ -1116,8 +1375,23 @@ fn same_folder_logs_its_answer() {
 /// `stop-all` over the real stopper (a build with `paddock_proc::installed` in the tree, `PADDOCK_SETUP_EXE_STOP`): a listed program that
 /// runs from the folder is ended; a program with the same file name from another folder is not.
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone() {
+    // `stop-all` enables SeDebugPrivilege around every program it ends (it must reach programs of other sessions) and treats a refusal as "still running". An
+    // unelevated token does not hold that privilege, so the property cannot be shown here: G5 of the plan ("stop-all (any session): not measured without SeDebugPrivilege"), not measured, never a pass: the test returns before it stops anything.
+    let whoami = PathBuf::from(std::env::var("SystemRoot").expect("SystemRoot"))
+        .join("System32")
+        .join("whoami.exe");
+    let privileges = paddock_proc::command(whoami)
+        .arg("/priv")
+        .output()
+        .expect("whoami /priv");
+    if !String::from_utf8_lossy(&privileges.stdout).contains("SeDebugPrivilege") {
+        paddock_testkit::not_measured!(
+            "G5: stop-all (any session) is not measured without SeDebugPrivilege, which this token does not hold; the whole test returns before it stops anything",
+            "run it on an elevated machine (docs/plans/setup-vm-tests-unelevated.md)"
+        );
+    }
     let site = Site::with_exe("stopall", "PADDOCK_SETUP_EXE_STOP");
     let other = Site::new("stopall-other");
     let ping = PathBuf::from(std::env::var("SystemRoot").expect("SystemRoot"))
@@ -1166,7 +1440,7 @@ fn stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone() 
 /// `guard`: a per-user uninstall key in the installer account's hive blocks a fresh install (exit 2, the message on the
 /// first stdout line); without the key, or when an HKLM key exists, it does not.
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn guard_blocks_on_the_installer_accounts_uninstall_key_only() {
     const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PaddockSetupTest";
     let site = Site::new("guard");
@@ -1218,18 +1492,25 @@ fn guard_blocks_on_the_installer_accounts_uninstall_key_only() {
         !out2.contains("RESTART:"),
         "the program is not there, so nothing is started"
     );
+    // On this runner the installer account is also the desktop user (`role=installer+desktop`); with two accounts the role is `installer`. That the guard ignores
+    // the *other* account's key needs two principals and is not measured here (G8: not in the plan's list, added to it).
     assert!(
-        site.log()
-            .contains("phase=guard hit role=installer key=yes file=no (blocks)"),
+        site.log().contains("phase=guard hit role=installer")
+            && site.log().contains("key=yes file=no (blocks)"),
         "{}",
         site.log()
+    );
+    paddock_testkit::not_measured::record(
+        env!("CARGO_PKG_NAME"),
+        "G8: the guard looking at the installer account's key only needs a second account; here the installer account is the desktop user",
+        "run it on an elevated machine with two accounts (docs/plans/setup-vm-tests-unelevated.md)",
     );
     assert_eq!(run(&p, &args).0, 0, "the key is gone again");
 }
 
 /// An installer that ends without ever running `hold-installing` is its own exit code (31): the app's Failed path relaunches.
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn an_installer_that_ends_before_it_holds_the_lock_is_exit_31_and_what_is_left_is_protected_and_cleaned()
  {
     let site = Site::with_exe("ended", "PADDOCK_SETUP_EXE_E2E");
@@ -1249,7 +1530,7 @@ fn an_installer_that_ends_before_it_holds_the_lock_is_exit_31_and_what_is_left_i
     for left in leftovers(&site) {
         assert_eq!(
             acl_identities(&site.updates().join(&left)),
-            ["BUILTIN\\Administrators", "NT AUTHORITY\\SYSTEM"],
+            trusted_identities(),
             "{left}"
         );
     }
@@ -1269,7 +1550,7 @@ fn an_installer_that_ends_before_it_holds_the_lock_is_exit_31_and_what_is_left_i
 /// While a hand-off is running a second `apply-update` is busy (21) and run 1's folder is untouched; after it ends a third
 /// one goes through. The standard-user side of the same hand-off is observed by `handoff-user.ps1`.
 #[test]
-#[ignore = "Windows test VM only: PADDOCK_SETUP_VM=1 (ER-14)"]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn a_second_update_during_a_hand_off_is_busy_and_does_not_touch_the_first_run() {
     let site = Site::with_exe("second", "PADDOCK_SETUP_EXE_E2E");
     let (installer, good, _other) = e2e_files();
