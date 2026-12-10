@@ -27,13 +27,13 @@ test('C172: comments, tests, waivers, CI-only code and look-alike words are not 
   assert.deepEqual(localVmSites('echo docker\n# docker\n', 'tools/githooks/pre-push'), [], 'an argument and a comment are not a command');
 });
 
-test('C172: the check passes its own positive control and reports warnings only', () => {
+test('C172: the check passes its own positive control and reports errors', () => {
   const files = ['tools/paddock-dev/src/pre_push/gates.rs'];
   const ctx = { files: () => files, read: () => 'Command::new("docker");\n' };
   const out = check.run(ctx);
   assert.equal(out.length, 1);
-  assert.equal(out[0].severity, 'warn');
-  assert.equal(check.mode, 'report-only');
+  assert.equal(out[0].severity, 'error');
+  assert.equal(check.mode, 'gate');
 });
 
 test('C172: developer commands and shared crates are in scope, CI-only dev code is not', () => {

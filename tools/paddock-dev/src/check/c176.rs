@@ -17,10 +17,9 @@
 //! `// conformance: shared-temp-parent — <why>` on its line or the line above; the report lists it under `waived` with the reason.
 //!
 //! The reading is lexical by design (a path that reaches the temp folder through a helper or a field is not seen, and a
-//! `.path().parent()` of a file path is a false positive): a report-only check whose count is the starting list.
+//! `.path().parent()` of a file path is a false positive): a check whose count is the list.
 //!
-//! **Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree**, recorded here and in docs/gates.toml
-//! (`[[report_only]]` C176, review by 2026-12-11). Lists only shrink (ER-46): no baseline file. Rust host only: born in Rust.
+//! **Errors, blocking (mode gate) since its first green run on the real tree, ci.yml trial run 10071 on trial/chore/c172-c179-findings (2026-12-10; ER-41).** Lists only shrink (ER-46): no baseline file. Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::inline_waiver::{CommentView, Kind};
@@ -152,7 +151,7 @@ impl Check for C176 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -214,7 +213,7 @@ impl Check for C176 {
             let sites = scan(&text, test_file(f));
             let view = (!sites.is_empty()).then(|| CommentView::of(&text, Kind::Rust));
             for s in sites {
-                let site = Finding::warn(
+                let site = Finding::error(
                     "C176",
                     RULE,
                     f,
@@ -227,7 +226,7 @@ impl Check for C176 {
                 );
                 let Some(view) = &view else { continue };
                 findings.push(view.waiver(s.line, "shared-temp-parent").apply(site, || {
-                    Finding::warn(
+                    Finding::error(
                         "C176",
                         RULE,
                         f,

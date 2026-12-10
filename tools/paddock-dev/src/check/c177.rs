@@ -17,8 +17,7 @@
 //! a root that is not named as above is not known to be live; both only ever cost a missed site. The accessor read stays the way to read
 //! the live file.
 //!
-//! Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree, recorded here and in docs/gates.toml
-//! (`[[report_only]]` C177, review by 2026-12-11). No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
+//! Errors, blocking (mode gate) since its first green run on the real tree, ci.yml trial run 10071 on trial/chore/c172-c179-findings (2026-12-10; ER-41). No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::jsre::rx;
@@ -169,7 +168,7 @@ impl Check for C177 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -226,7 +225,7 @@ impl Check for C177 {
             probes += 1;
             for s in scan(&text, test_file(f)) {
                 let writer = TOOL_WRITTEN.iter().find(|r| r.path == s.path).map_or("", |r| r.writer);
-                findings.push(Finding::warn(
+                findings.push(Finding::error(
                     "C177",
                     RULE,
                     f,

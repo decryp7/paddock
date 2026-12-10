@@ -10,9 +10,9 @@
 // tools/linux-container.sh itself) are not in scope. A site that is fine carries `// conformance: no-local-vm — <why>` on its line or
 // the line above.
 // Positive control (ER-33): the detector first runs on a built-in sample that must be flagged; if it is not, the check is broken.
-// ER-41: report-only until its first green run on the real tree, recorded in docs/gates.toml; review date 2026-12-09.
+// Blocking (mode gate) since its first green run on the real tree, ci.yml trial run 10071 on trial/chore/c172-c179-findings (2026-12-10; ER-41).
 // Narrowed 2026-12-10: a bare name in a match arm or a list is not a start (crates/paddock-throttle gate.rs, mask.rs, tools/paddock-dev disk/orphan.rs).
-import { error, unwaivable, warn } from '../finding.mjs';
+import { error, unwaivable } from '../finding.mjs';
 
 const WAIVER = /conformance:\s*no-local-vm\s*[—–-]+\s*\S.{2,}/;
 const TOOLS = 'docker|podman|nerdctl|orbctl|orb|vmrun|linux-container\\.sh';
@@ -53,7 +53,7 @@ const FIX = 'Remove it: Linux checks are CI\'s Linux jobs on the Linux runner (d
 export default {
   id: 'C172',
   scope: 'root',
-  mode: 'report-only',
+  mode: 'gate',
   title: 'Local gate code never starts a VM or a container (docker, orb, orbctl, vmrun, linux-container.sh)',
   rule: 55,
   run(ctx) {
@@ -67,7 +67,7 @@ export default {
       const text = ctx.read(f);
       if (!text) continue;
       for (const line of localVmSites(text, f)) {
-        out.push(warn('C172', 55, f, line, 'starts a container or a VM in local gate code: no VM or container runs on this Mac (user, 2026-11-26)', FIX));
+        out.push(error('C172', 55, f, line, 'starts a container or a VM in local gate code: no VM or container runs on this Mac (user, 2026-11-26)', FIX));
       }
     }
     return out;
