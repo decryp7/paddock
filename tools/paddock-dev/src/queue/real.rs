@@ -1003,7 +1003,7 @@ impl Ci for GiteaCi<'_> {
             max_wait: self.max_wait,
             find_max: dispatch::FIND_MAX,
             find_interval: dispatch::FIND_INTERVAL,
-            quiet_expected: None,
+            quiet: None,
         };
         let mut clock = dispatch::system_clock();
         let mut reach = crate::health::CurlReach;
@@ -1051,8 +1051,8 @@ pub struct HeldDispatch<'a> {
     pub find_max: Duration,
     /// How often it is looked for.
     pub find_interval: Duration,
-    /// Passed to [`dispatch::Request::quiet_expected`]: `ci rule54` asks the nightly's quiet window right before the POST; the queue does not.
-    pub quiet_expected: Option<u32>,
+    /// Passed to [`dispatch::Request::quiet`]: `ci rule54` asks the nightly's quiet window right before the POST; the queue does not.
+    pub quiet: Option<crate::ci_runs::rule54::window::Quiet>,
 }
 
 /// The dispatch of the queue, the same path as `./dev ci dispatch`: the landing base, the dispatch guards ([`dispatch_guards::check_train`],
@@ -1080,7 +1080,7 @@ pub fn dispatch_held(
             measured: !stop.not_measured,
         });
     }
-    req.quiet_expected = d.quiet_expected;
+    req.quiet = d.quiet;
     let (with_id, id) = dispatch::with_dispatch_id(&req.workflow, &read, std::mem::take(&mut req.inputs));
     req.inputs = with_id;
     let Some(id) = id else {
