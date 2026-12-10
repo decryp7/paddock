@@ -58,3 +58,11 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/main.rs` (`current_dir`, then `paddock_throttle::guard::config_target_dirs`) reads the `.cargo` configs of every folder above the
+# working folder. The tests that start the program with no folder of their own (`heavy_in` with `None`) run in this crate's folder, so
+# the repository's `.cargo/config.toml` is read. `current_exe` finds the program's own build output: no repository file.
+test-reads = [".cargo/config.toml"]

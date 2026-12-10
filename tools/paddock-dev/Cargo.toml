@@ -129,3 +129,11 @@ missing_docs = "warn"
 [lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# The developer tool reads the whole repository by design (its member audits, `build.rs`, the planner, the checks and the gates take the
+# root from `repo_root`, `CARGO_MANIFEST_DIR` ancestors, `git ls-files` or the working folder, and the tests run them over this tree), so the
+# declaration is the whole tracked tree: the crate's key moves with any file, which is the truth, never a guess. Nothing depends on it.
+test-reads = ["**"]
