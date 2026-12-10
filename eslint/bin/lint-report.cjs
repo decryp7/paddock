@@ -41,6 +41,7 @@ async function main() {
   const started = Date.now();
   let results;
   try {
+    // planner-import: the linted app's own ESLint, resolved from its folder
     const { ESLint } = require(require.resolve('eslint', { paths: [process.cwd(), __dirname] }));
     const overrideConfigFile = process.env.PADDOCK_LINT_REPORT_CONFIG || undefined;
     results = await new ESLint({ cwd: process.cwd(), overrideConfigFile }).lintFiles(patterns);

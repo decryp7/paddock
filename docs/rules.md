@@ -769,3 +769,18 @@ directly above the site, and a waiver with no reason is a finding. C191 (report-
 tree-sitter-bash and Rust with syn; a status read in another function and a `set -e` script are its documented blind spots. *Why:* a failed `df` read
 as "disk full", an `id -u` that could not run as "not root", the nextest version probe and the boot-volume probes (fix/probe-exit-status-logged) each
 answered a question wrongly and left no line in the log to show it. Status: in force.
+
+## Every attempt is its own record; imports the planner can read (user decision 365)
+NEW-check-records-per-attempt. **A check that reads a test runner's results keeps each attempt and repeat as its own record, and any red
+record makes the check red; an import the repository planner cannot read fails the file's lint** (user decision 365, in chat; ER-21, ER-33,
+ER-42). (a) Every Playwright reporter records through the one helper `AttemptRecords` of @decryp7/paddock-e2e (`attempt-records.ts`),
+keyed by project, test, `--repeat-each` copy and retry and never replacing a record; a check judges `red` over all of them, and a flaky list
+names each repeat apart. A reporter that only lists flakes keeps Playwright's exit code (ER-12 grades FLAKY). A live test fails any file of the
+repository that defines `onTestEnd` without the helper. (b) The ESLint rule `paddock/planner-resolvable-import` (in the preset, every
+TypeScript and JavaScript file, blocking from its first run over the tree, which found 11 sites: 2 made literal, 9 waived with their reason)
+fails an `import()` or `require()` whose specifier `./dev plan` cannot read, with the planner's reason; a `// planner-import: <reason>` line
+before the call waives one, as such a file is planned whole. The rule copies the planner's (docs/known-copies.toml, `computed-specifier`), and
+both run one case list. *Why:* the golden reporter kept only a test's last repeat, so a red first repeat passed the run (review of round 12),
+and a test that loaded Playwright's comparator by a computed `require(join(...))` made the planner reach ui for every change, which turned
+four of paddock-dev's graph tests red on a train (charts round 12).
+Status: in force.

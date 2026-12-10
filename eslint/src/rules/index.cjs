@@ -16,6 +16,7 @@ module.exports = {
   'e2e-ready-reads': require('./e2e-ready-reads.cjs'),
   'e2e-transient-wait': require('./e2e-transient-wait.cjs'),
   'e2e-no-control-or-meta': require('./e2e-no-control-or-meta.cjs'),
+  'planner-resolvable-import': require('./planner-resolvable-import.cjs'),
   ...templateRules,
   ...dialogRules,
 };

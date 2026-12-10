@@ -382,7 +382,7 @@ async function ciRunsReport(dir) {
   const phases = Object.keys(contract).filter((k) => Array.isArray(contract[k]));
   if (phases.some((phase) => phaseRunsReport(app, phase).listed)) return true;
   if (!contract.workflow) return false;
-  const { parseSteps } = await import(join(REPO, 'conformance', 'src', 'util', 'workflows.mjs'));
+  const { parseSteps } = await import('../../conformance/src/util/workflows.mjs');
   const workflow = join(REPO, '.gitea', 'workflows', contract.workflow.replace(/^.*\//, ''));
   return existsSync(workflow) && parseSteps(readFileSync(workflow, 'utf8')).some((st) => (st.run ?? '').trim() === 'npm run lint:report');
 }

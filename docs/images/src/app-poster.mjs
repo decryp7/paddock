@@ -30,6 +30,7 @@ const FONT = '-apple-system,"SF Pro Display","SF Pro Text","Segoe UI Variable Di
 
 // ---- data --------------------------------------------------------------------------------------------------------------
 const ids = readdirSync(join(here, 'apps')).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4));
+// planner-import: every app file of ./apps, listed at run time
 const load = async (id) => (await import(`./apps/${id}.mjs`)).default;
 const accents = {};
 for (const id of ids) accents[id] = (await load(id)).accent;
