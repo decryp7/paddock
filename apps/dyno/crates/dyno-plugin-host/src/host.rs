@@ -698,4 +698,93 @@ mod tests {
             assert!(message.contains("over the size limit"), "{message}");
         }
     }
+
+    /// A launcher whose plugin "hang" blocks its sensors call until plugin "ok" has answered its own, and whose "ok" answers at once.
+    /// Asked one after another, "hang" (first) would never see "ok" answer; asked in parallel it is released by it.
+    struct HangAndOk {
+        ok_answered: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        released_by_ok: Arc<AtomicUsize>,
+    }
+
+    struct Waiting {
+        id: String,
+        hangs: bool,
+        ok_answered: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        released_by_ok: Arc<AtomicUsize>,
+    }
+
+    impl PluginConnection for Waiting {
+        fn call(&self, req: PluginRequest, _: Duration) -> Result<PluginReply, IpcError> {
+            if matches!(req, PluginRequest::Describe) {
+                return Ok(PluginReply::Manifest(
+                    Manifest::new(&self.id, "Fake", "2.0").contributing(Contribution::Sensors),
+                ));
+            }
+            let (flag, cv) = &*self.ok_answered;
+            if !self.hangs {
+                *flag.lock().unwrap() = true;
+                cv.notify_all();
+                return Ok(PluginReply::Sensors(vec![]));
+            }
+            // conformance: clock — a hang detector: the wait ends the instant "ok" has answered; it only runs out when the host asks serially
+            let (guard, _) = cv
+                .wait_timeout_while(flag.lock().unwrap(), Duration::from_secs(5), |answered| !*answered)
+                .unwrap();
+            if *guard {
+                self.released_by_ok.fetch_add(1, Ordering::SeqCst);
+            }
+            Err(IpcError::Timeout)
+        }
+        fn stop(&self, _: Duration) {}
+        fn kill(&self) {}
+        fn exit_status(&self) -> Option<String> {
+            None
+        }
+    }
+
+    impl Launcher for HangAndOk {
+        fn launch(&self, d: &Discovered, _: &HostConfig) -> Result<Arc<dyn PluginConnection>, IpcError> {
+            Ok(Arc::new(Waiting {
+                id: d.id.clone(),
+                hangs: d.id == "hang",
+                ok_answered: self.ok_answered.clone(),
+                released_by_ok: self.released_by_ok.clone(),
+            }))
+        }
+    }
+
+    #[test]
+    fn sensors_does_not_wait_for_a_hung_plugin_before_answering_the_others() {
+        let launcher = Arc::new(HangAndOk {
+            ok_answered: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
+            released_by_ok: Arc::new(AtomicUsize::new(0)),
+        });
+        let plugin = |id: &str| Discovered {
+            id: id.into(),
+            name: id.into(),
+            version: "1".into(),
+            contributes: vec![Contribution::Sensors],
+            dir: PathBuf::from(format!("/plugins/{id}")),
+            executable: PathBuf::from(format!("/plugins/{id}/{id}")),
+        };
+        let host = PluginHost::with_plugins(
+            HostConfig::new("/plugins"),
+            vec![plugin("hang"), plugin("ok")],
+            vec![],
+            launcher.clone(),
+            Arc::new(ManualClock::new()),
+        );
+        assert!(host.start_all().is_empty());
+        let all = host.sensors();
+        assert_eq!(
+            launcher.released_by_ok.load(Ordering::SeqCst),
+            1,
+            "the hung plugin was still blocked when the good one answered: they are asked in parallel"
+        );
+        assert!(all.iter().find(|r| r.plugin == "ok").unwrap().result.is_ok());
+        assert_eq!(
+            all.iter().find(|r| r.plugin == "hang").unwrap().result.clone().unwrap_err().kind,
+            ErrorKind::Timeout
+        );
+    }
 }
