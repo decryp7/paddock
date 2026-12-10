@@ -793,7 +793,9 @@ NEW-pixel-promise-from-pixels. **What a chart draws is checked against reviewed 
 changed picture fails until a reviewer accepts the new golden; any "A matches B" test builds both sides through the real component**
 (user decisions 294 and 318, in chat; extends rule NEW-check-tests-promises; ER-23). Each app's chart spec compares every shown chart
 with Playwright's `toHaveScreenshot` at device pixel ratios 1 and 2, light and dark (and in each of an app's themes), with no tolerance
-(`maxDiffPixels: 0`), the goldens stored beside the spec (`<spec>-snapshots/<view>-<look>-dpr<n>-<chart>-<project>-<platform>.png`), and the
+(`threshold: 0`, `maxDiffPixels: 0`, `maxDiffPixelRatio: 0`: `GOLDEN_SCREENSHOT_OPTIONS`; pixelmatch's anti-aliasing detection cannot be
+switched off, rule NEW-check-options-stated), each picture drawn and compared twice in one run (`--retries=0 --repeat-each=2`),
+the goldens stored beside the spec (`<spec>-snapshots/<view>-<look>-dpr<n>-<chart>-<project>-<platform>.png`), and the
 charts shown are exactly the goldens kept for the view (a chart that stops rendering fails). They hold no machine values (ER-46): mock
 data, the pinned clock and zone, animation off, the pointer off the chart, and fonts that are the same on every machine (user
 decisions 326, 330, 345 and 354): every app draws in the family's bundled Inter and JetBrains Mono (`--pd-font-sans`,
@@ -822,6 +824,19 @@ with a chart drawn through the real `PdChart`. *Why:* a top read from the shape 
 value (gallery Tue at ratio 2), and an export test compared two off-screen charts built the same way; then the pixel reads that replaced
 them grew a heuristic per chart (a dashed line, a split line, a halo, a ground at the image's edge) and still read wrong ones (review of
 ea05e5867), where a reviewed picture and an exact layout check are what charting libraries use.
+Status: in force.
+
+NEW-check-options-stated. **Every check states the options of the tool it runs in full, never a tool's or a config's default, and
+carries a negative control for the smallest change it must catch** (user decision 355, in chat; ER-21, ER-33; extends rules
+NEW-check-tests-promises and NEW-pixel-promise-from-pixels). A check's call names every option the tool's own types offer (a comparator's
+threshold and pixel allowances, a runner's retries and repeats, a wait's polling and timeout); an option the tool does not let a caller set
+is named with what it does. The chart checks list theirs in one register, `chart-check-options.json` in @decryp7/paddock-e2e, whose test
+reads the real call sites through the TypeScript parser and the tool's option list from its types, so a call that stops naming its options
+or an option a tool upgrade adds fails; a new chart check adds its entry. Each check has a control that makes the smallest change it
+exists to catch and must turn red at the stated options and pass at a looser one (the goldens: one status one RGB level off, red only at
+`threshold: 0`; one label moved one device pixel), so a check loosened together with its register fails. *Why:* the goldens compared at Playwright's inherited threshold of 0.2,
+which passed a status recoloured to a near grey while the rule said "no tolerance (`maxDiffPixels: 0`)" (review of 305230cc1, P1-1); the
+first control recoloured by a whole grey step and still passed at a threshold of 0.1 (review of 28bdb8929, P2-1).
 Status: in force.
 
 NEW-status-cue-any-size. **A status segment keeps a cue that is not colour at any size** (user decision 328, 2026-12-08, in chat; WCAG
