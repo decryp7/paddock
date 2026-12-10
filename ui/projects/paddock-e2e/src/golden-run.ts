@@ -4,7 +4,7 @@
  *
  *     node <ui>/projects/paddock-e2e/src/golden-run.ts [--] <playwright test arguments: the spec, --project, --workers ...>
  *
- * It runs `npx playwright test <arguments> --update-snapshots=none --grep "matches its reviewed golden" --reporter=line,<golden-reporter>`
+ * It runs `npx playwright test <arguments> --update-snapshots=none --retries=0 --repeat-each=2 --grep "matches its reviewed golden" --reporter=line,<golden-reporter>`
  * in the current folder with `PADDOCK_CHART_GOLDENS=1` (comparison forced on: no skip by platform or CI). The golden reporter
  * (golden-reporter.ts) writes what Playwright resolved and ran to a file in a folder of its own: the snapshot settings and every
  * `toHaveScreenshot` step. The run counts those steps, never a number a test reports. It refuses, before Playwright starts, every
@@ -15,10 +15,10 @@
  * not be read. Never a pass on nothing. To rewrite goldens on purpose, run Playwright itself with `--update-snapshots` and review them.
  */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { GoldenRecord } from './golden-reporter.ts';
 
 /** What a golden run found: tests by outcome, pictures compared, the exit code and one line saying why. */
@@ -41,6 +41,8 @@ const REFUSED: [RegExp, string][] = [
   [/^--reporter(=.*)?$/, 'it replaces the reporter the run reads'],
   [/^(-g|--grep|--grep-invert)(=.*)?$/, 'it replaces the filter that picks the golden tests'],
   [/^--list$/, 'it lists the tests without running them'],
+  [/^--retries(=.*)?$/, 'the run states its own (none: a picture that matches only on a retry is not exact, decision 355)'],
+  [/^--repeat-each(=.*)?$/, 'the run states its own (2: each picture is drawn and compared twice, so a set that is not bit-stable on its OS fails, round 12 P1-1)'],
 ];
 
 /** Why the run refuses `args`, or null (round 11 P2-3: these passed as "compared"). Pure. */
@@ -51,9 +53,12 @@ export function refusedArgument(args: readonly string[]): string | null {
   return null;
 }
 
-/** The Playwright command line of a golden run: the caller's arguments, then comparison forced on and the run's own reporter. Pure. */
+/**
+ * The Playwright command line of a golden run: the caller's arguments, then comparison forced on, no retries, every test twice and the run's own reporter,
+ * every option that decides the verdict stated (user decision 355; register: chart-check-options.json). Pure.
+ */
 export function goldenRunArgs(args: readonly string[], reporter: string): string[] {
-  return ['playwright', 'test', ...args.filter((a) => a !== '--'), '--update-snapshots=none', '--grep', GREP, `--reporter=line,${reporter}`];
+  return ['playwright', 'test', ...args.filter((a) => a !== '--'), '--update-snapshots=none', '--retries=0', '--repeat-each=2', '--grep', GREP, `--reporter=line,${reporter}`];
 }
 
 /** Judges a golden run from what Playwright resolved and ran (decision 350): only `toHaveScreenshot` steps count. Pure. */
@@ -124,4 +129,16 @@ function main(args: readonly string[]): never {
   process.exit(exit);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main(process.argv.slice(2));
+/**
+ * Whether this file is the one node was started with (round 12 P2-1: comparing with `file://` + argv[1] missed a path with a space,
+ * which a URL encodes, and one reached through a symlink, which node resolves, and the run then did nothing and exited 0).
+ */
+function startedAsMain(): boolean {
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1] ?? '')).href;
+  } catch {
+    return false;
+  }
+}
+
+if (startedAsMain()) main(process.argv.slice(2));

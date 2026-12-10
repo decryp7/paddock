@@ -1620,11 +1620,11 @@ status = "built"
 
   [[mechanism.copy]]
   paths = ["ui/projects/paddock-e2e/src/chart-checks.ts"]
-  symbols = ["item:STATUS_CUES", "item:SHORT_RHYTHM", "item:DrawnCue"]
+  symbols = ["item:STATUS_CUES", "item:SHORT_RHYTHM", "item:SHORT_ROWS", "item:DrawnCue"]
   kind = "copy"
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The layout check reads which cue a status segment is drawn with from its pixels (user decisions 328 and 344, pixelCue); the cue each status must show and the rhythm of each short row are copies of outcome.ts and shortCueStyle, which the published e2e package cannot import. chart-checks.test.ts reads every short row cutRowRuns draws and every tall look on every run. It leaves with the copies above."
+  note = "The layout check reads which cue a status segment is drawn with from its pixels (user decisions 328 and 344, pixelCue); the cue each status must show, the rhythm of each short row and the rows a taller short status stacks (SHORT_ROWS, round 12 P2-3) are copies of outcome.ts, shortCueStyle and stack.ts, which the published e2e package cannot import. chart-checks.test.ts reads every short row cutRowRuns draws and every tall look on every run. It leaves with the copies above."
 
   [[mechanism.copy]]
   paths = ["ui/projects/paddock-e2e/src/chart-fonts.ts"]

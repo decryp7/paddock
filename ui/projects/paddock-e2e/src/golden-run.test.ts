@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import GoldenReporter, { screenshotSteps, type GoldenRecord, type RecordedTest, type StepLike } from './golden-reporter.ts';
 import { goldenRunArgs, judgeGoldenRun, refusedArgument } from './golden-run.ts';
 
@@ -40,6 +45,24 @@ test('decision 350: the reporter reads every toHaveScreenshot step Playwright ra
     tests: [{ title: 'gallery › spec.ts › v', project: 'gallery', outcome: 'flaky', comparisons: [{ title: 'Expect "soft toHaveScreenshot(a.png)"' }] }],
     errors: [],
   });
+});
+
+test('round 12 P1-1: each repeat of a golden test is its own record, so a picture that differs on one repeat fails the run', () => {
+  const r = new GoldenReporter({});
+  r.onBegin({ updateSnapshots: 'none', projects: [{ name: 'gallery', ignoreSnapshots: false }] });
+  const t = { parent: { project: () => ({ name: 'gallery' }) }, titlePath: () => ['', 'gallery', 'spec.ts', 'v'], outcome: () => 'unexpected', repeatEachIndex: 0 };
+  r.onTestEnd(t, { steps: [shot('a.png', 'differ')], error: { message: 'differ' } });
+  r.onTestEnd({ ...t, outcome: () => 'expected', repeatEachIndex: 1 }, { steps: [shot('a.png')] });
+  assert.deepEqual(
+    r.record.tests.map((x) => [x.title, x.outcome]),
+    [
+      ['gallery › spec.ts › v', 'unexpected'],
+      ['gallery › spec.ts › v [repeat 2]', 'expected'],
+    ],
+  );
+  const v = judgeGoldenRun(r.record);
+  assert.equal(v.exit, 1);
+  assert.equal(v.compared, 2);
 });
 
 test('decision 350: the golden run passes only on comparisons Playwright ran, with snapshots neither updated nor ignored', () => {
@@ -98,5 +121,35 @@ for (const args of ARG_MUTANTS)
 test('decision 350: the run forces comparison on and its own reporter, after the caller\'s arguments', () => {
   assert.equal(refusedArgument(['--', 'e2e/chart-marks.spec.ts', '--project=gallery', '--workers=2']), null);
   const pw = goldenRunArgs(['--', 'e2e/chart-marks.spec.ts', '--project=gallery'], '/r/golden-reporter.ts');
-  assert.deepEqual(pw, ['playwright', 'test', 'e2e/chart-marks.spec.ts', '--project=gallery', '--update-snapshots=none', '--grep', 'matches its reviewed golden', '--reporter=line,/r/golden-reporter.ts']);
+  assert.deepEqual(pw, ['playwright', 'test', 'e2e/chart-marks.spec.ts', '--project=gallery', '--update-snapshots=none', '--retries=0', '--repeat-each=2', '--grep', 'matches its reviewed golden', '--reporter=line,/r/golden-reporter.ts']);
+});
+
+test('decision 355: the run states its retries (none: a picture that passes only on a retry is not exact) and refuses the caller\'s', () => {
+  for (const a of ['--retries=2', '--retries'])
+    assert.match(refusedArgument(['e2e/chart-marks.spec.ts', a]) ?? '', new RegExp(`refuses "${a}"`));
+  assert.ok(goldenRunArgs([], '/r').includes('--retries=0'));
+});
+
+test('round 12 P1-1: every golden is drawn and compared twice in one run (bit-stable on its OS) and the caller cannot change that', () => {
+  for (const a of ['--repeat-each=1', '--repeat-each'])
+    assert.match(refusedArgument(['e2e/chart-marks.spec.ts', a]) ?? '', new RegExp(`refuses "${a}"`));
+  assert.ok(goldenRunArgs([], '/r').includes('--repeat-each=2'));
+});
+
+test('round 12 P2-1: the run refuses through a path with a space and through a symlink, never a silent exit 0', () => {
+  const src = fileURLToPath(new URL('./golden-run.ts', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'golden run '));
+  try {
+    const copy = join(dir, 'golden-run.ts');
+    copyFileSync(src, copy);
+    const link = join(dir, 'link');
+    symlinkSync(dirname(src), link, 'dir');
+    for (const script of [copy, join(link, 'golden-run.ts')]) {
+      const r = spawnSync(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', script, '--ignore-snapshots'], { encoding: 'utf8' });
+      assert.equal(r.status, 6, `${script}: exit ${r.status}, ${r.stderr}`);
+      assert.match(r.stderr, /golden-run refuses "--ignore-snapshots"/, script);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

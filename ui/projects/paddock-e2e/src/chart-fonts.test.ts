@@ -75,6 +75,9 @@ const FONT_MUTANTS: { name: string; fonts: DrawnFont[]; why: RegExp }[] = [
   { name: 'a vendor family before the first generic one (round 10: -apple-system)', fonts: [drawn('12px -apple-system, system-ui', [])], why: /"-apple-system"/ },
   { name: 'SVG text in an unbundled family (Pitcrew renders SVG)', fonts: [drawn('"Segoe UI", sans-serif', [], { via: 'svg' })], why: /"Segoe UI"/ },
   { name: 'text drawn before its bundled face loaded (decision 326)', fonts: [drawn('11px "JetBrains Mono", monospace', DEBRIEF, { unloadedDraws: 3 })], why: /3 of 12 canvas text calls .* before its face loaded/ },
+  // Round 12 P2-2: F2 (`unloadedDraws > 1`) and F3 (stop at the first bundled family) survived the list above.
+  { name: 'F2: one draw before its face loaded (a donut total drawn once with a cold font cache)', fonts: [drawn('600 20px Inter', DEBRIEF, { draws: 1, unloadedDraws: 1 })], why: /1 of 1 canvas text calls .* before its face loaded/ },
+  { name: 'F3: an unbundled family after a bundled one ("Inter", "Menlo", monospace)', fonts: [drawn('11px Inter, Menlo, monospace', DEBRIEF)], why: /"Menlo"/ },
   { name: 'a view that drew no text (the recorder saw nothing)', fonts: [], why: /no chart text was drawn.*not measured/ },
   { name: 'fonts noted but no call made', fonts: [drawn('12px system-ui', [], { draws: 0 })], why: /not measured/ },
 ];

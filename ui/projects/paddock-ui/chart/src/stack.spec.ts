@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { crispStacks, cutRowRuns, shortCueStyle, SHORT_RHYTHM, type PdShortDraw, type PdShortShape, BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX, PATTERN_EDGE_PX, PD_BAR_RADIUS, plotArea, stackLayoutPatch, stackMinSegmentPx, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackTops, withStackGap, type StackLayoutChart } from './stack';
+import { crispStacks, cutRowRuns, shortCueStyle, SHORT_RHYTHM, SHORT_ROW_CUT_PX, SHORT_ROW_MIN_PX, shortRowBands, type PdShortDraw, type PdShortShape, BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX, PATTERN_EDGE_PX, PD_BAR_RADIUS, plotArea, stackLayoutPatch, stackMinSegmentPx, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackTops, withStackGap, type StackLayoutChart } from './stack';
 
 describe('stack corners', () => {
   it('finds the top segment of each stack, skipping empty series', () => {
@@ -312,6 +312,54 @@ describe('the stack gap (user decisions 267 and 269)', () => {
       expect(runs.length % 2, `${w} ${f}/${c}: ends with fill`).toBe(1);
       expect(runs.filter((_, i) => i % 2 === 1).every((r) => r === c), `${w} ${f}/${c}: whole cuts`).toBe(true);
     }
+  });
+
+  it('shortRowBands stacks rows of at least the least row height, a surface row between two, ink first and last (round 12 P2-3)', () => {
+    // At a ratio of 1: one row up to 4 px (a fifth pixel makes room for two of 2 with a surface row between).
+    expect(shortRowBands(2, 1)).toEqual([2]);
+    expect(shortRowBands(4, 1)).toEqual([4]);
+    expect(shortRowBands(5, 1)).toEqual([2, 1, 2]);
+    expect(shortRowBands(9, 1)).toEqual([3, 1, 2, 1, 2]);
+    // The round-12 Thu: a 9.5 px Cancelled at a ratio of 2 (19 device px) is three rows, not one 19 px comb.
+    expect(shortRowBands(19, 2)).toEqual([5, 2, 5, 2, 5]);
+    for (const dpr of [1, 1.5, 2, 3])
+      for (let h = 1; h <= 40; h += 1) {
+        const bands = shortRowBands(h, dpr);
+        const [f, c] = [Math.round(SHORT_ROW_MIN_PX * dpr), Math.max(1, Math.round(SHORT_ROW_CUT_PX * dpr))];
+        expect(bands.reduce((a, b) => a + b, 0), `${h} at ${dpr}`).toBe(h);
+        expect(bands.length % 2, `${h} at ${dpr}: ink first and last`).toBe(1);
+        expect(bands.filter((_, i) => i % 2 === 1).every((b) => b === c), `${h} at ${dpr}: whole surface rows`).toBe(true);
+        // No ink row tall enough to hold two: the short look stays a row at any height.
+        expect(bands.filter((_, i) => i % 2 === 0).every((b) => b < 2 * f + c), `${h} at ${dpr}: rows`).toBe(true);
+        if (bands.length > 1) expect(bands.filter((_, i) => i % 2 === 0).every((b) => b >= f), `${h} at ${dpr}: least row`).toBe(true);
+      }
+  });
+
+  it('crispStacks draws a short status taller than one row as rows of its legend sample, anchored to its top (round 12 P2-3)', () => {
+    type Shape = { x: number; y: number; width: number; height: number };
+    const made: { runs: readonly number[]; bands: readonly number[]; bandOffset: number }[] = [];
+    const rowImage = (runs: readonly number[], _ink: string, _surface: string, _offset: number, bands: readonly number[] = [1], bandOffset = 0) => {
+      const img = { runs, bands, bandOffset };
+      made.push(img);
+      return img;
+    };
+    // A 9.5 px Cancelled alone, at a ratio of 2: 19 device rows from 181 (90.5 px).
+    const l = { x: 10, y: 100, width: 16, height: -9.5 };
+    const e = {
+      shape: { x: l.x, y: l.y + l.height, width: l.width, height: -l.height } as Shape,
+      style: { lineWidth: 0, stroke: 'none', fill: '#000' as unknown, decal: {} as unknown },
+      setShape: (n: Partial<Shape>) => void (e.shape = { ...e.shape, ...n }),
+      setStyle: (k: string, v: unknown) => void ((e.style as Record<string, unknown>)[k] = v),
+    };
+    const draw: PdShortDraw = { need: SHORT_ROW_MIN_PX, row: { fill: 2, cut: 4, ink: '#555', surface: '#fff' } };
+    const chart: StackLayoutChart = {
+      getModel: () => ({
+        eachSeries: (cb) => cb({ subType: 'bar', get: (p) => (p === 'stack' ? 's' : undefined), getData: () => ({ count: () => 1, getItemLayout: () => l, getItemGraphicEl: () => e, getItemModel: () => ({ get: () => draw }) }) }, 0),
+      }),
+    };
+    crispStacks(chart, 2, rowImage);
+    // Its rows (device px), turned by its top modulo its height so a pattern from the drawing's origin starts them at the top.
+    expect(made.map((m) => [m.runs, m.bands, m.bandOffset])).toEqual([[cutRowRuns(32, 4, 8), [5, 2, 5, 2, 5], 181 % 19]]);
   });
 
   it('crispStacks keeps a surface row under every short status, raises one too small to its least height and anchors its row to the bar (decision 344)', () => {

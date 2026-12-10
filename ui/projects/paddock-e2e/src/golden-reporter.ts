@@ -72,6 +72,8 @@ interface TestLike {
   readonly parent: { project(): { readonly name: string } | undefined };
   titlePath(): string[];
   outcome(): string;
+  /** Which `--repeat-each` copy this is (0 for the first). */
+  readonly repeatEachIndex?: number;
 }
 interface ResultLike {
   readonly steps: readonly StepLike[];
@@ -93,9 +95,13 @@ export default class GoldenReporter {
   }
 
   onTestEnd(test: TestLike, result: ResultLike): void {
-    const t: RecordedTest = { title: test.titlePath().filter(Boolean).join(' › '), project: test.parent.project()?.name ?? '', outcome: test.outcome(), comparisons: screenshotSteps(result.steps) };
+    // Each `--repeat-each` copy is its own record (golden-run draws every picture twice, round 12 P1-1): a later copy never hides an
+    // earlier one's failure.
+    const repeat = test.repeatEachIndex ?? 0;
+    const title = test.titlePath().filter(Boolean).join(' › ') + (repeat > 0 ? ` [repeat ${repeat + 1}]` : '');
+    const t: RecordedTest = { title, project: test.parent.project()?.name ?? '', outcome: test.outcome(), comparisons: screenshotSteps(result.steps) };
     if (result.error) t.error = firstLine(result.error.message);
-    // A retried test is reported once per try; its last try is what counts.
+    // A retried test is reported once per try (same title and repeat); its last try is what counts.
     const k = this.record.tests.findIndex((x) => x.title === t.title && x.project === t.project);
     if (k >= 0) this.record.tests[k] = t;
     else this.record.tests.push(t);

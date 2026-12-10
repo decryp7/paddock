@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cutRowRuns, MIN_BAR_PX as UI_MIN_BAR_PX, SHORT_RHYTHM as UI_SHORT_RHYTHM, STACK_GAP_PX as UI_STACK_GAP_PX, stackGapFits, stackMinSegmentPx } from '../../paddock-ui/chart/src/stack.ts';
+import { cutRowRuns, MIN_BAR_PX as UI_MIN_BAR_PX, SHORT_RHYTHM as UI_SHORT_RHYTHM, SHORT_ROW_CUT_PX as UI_SHORT_ROW_CUT_PX, SHORT_ROW_MIN_PX as UI_SHORT_ROW_MIN_PX, shortRowBands, STACK_GAP_PX as UI_STACK_GAP_PX, stackGapFits, stackMinSegmentPx } from '../../paddock-ui/chart/src/stack.ts';
 import { MARK_Z } from '../../paddock-ui/chart/src/marks.ts';
 import { GENERIC_FONT_FAMILIES as UI_GENERIC_FONT_FAMILIES } from '../../paddock-ui/src/lib/echarts/tokens.ts';
 import {
@@ -8,6 +8,7 @@ import {
   pixelCue,
   GENERIC_FONT_FAMILIES,
   SHORT_RHYTHM,
+  SHORT_ROWS,
   OPT_IN_CONTROLS,
   STATUS_CUES,
   EXEMPTIONS,
@@ -65,6 +66,7 @@ test("the registered copies agree with paddock-ui (stack-gap-fits in docs/known-
   for (const lw of [1, 2]) for (const dpr of [1, 1.25, 1.5, 2, 3]) for (let h = 0; h <= 10; h += 0.125) assert.equal(gapFitsTall(h, dpr, lw), h >= stackMinSegmentPx(lw, dpr) - 1e-9, `${h} at ${dpr}, ${lw}`);
   assert.equal(MIN_BAR_PX, UI_MIN_BAR_PX);
   assert.deepEqual(SHORT_RHYTHM, UI_SHORT_RHYTHM);
+  assert.deepEqual(SHORT_ROWS, { fill: UI_SHORT_ROW_MIN_PX, cut: UI_SHORT_ROW_CUT_PX });
   assert.equal(STACK_GAP_PX, UI_STACK_GAP_PX);
 });
 
@@ -150,6 +152,13 @@ function cutRows(w: number, dpr: number, rhythm: { fill: number; cut: number }, 
   return Array.from({ length: rows }, () => line);
 }
 
+/** A short status `rows` device px tall as pd-chart draws it (round 12 P2-3): its cut row repeated, a surface row between two. */
+function stackedRows(w: number, dpr: number, rhythm: { fill: number; cut: number }, rows: number): string[] {
+  const line = cutRows(w, dpr, rhythm, 1)[0]!;
+  const blank = '.'.repeat(line.length);
+  return shortRowBands(rows, dpr).flatMap((b, i) => Array<string>(b).fill(i % 2 === 0 ? line : blank));
+}
+
 /** A box `w` by `h` device px with an ink ring `edge` thick and `inside(r, c)` for the rest (true: ink). */
 function box(w: number, h: number, edge: number, inside: (r: number, c: number) => boolean): string[] {
   return Array.from({ length: h }, (_, r) => Array.from({ length: w }, (_, c) => (r < edge || c < edge || r >= h - edge || c >= w - edge || inside(r, c) ? '#' : '.')).join(''));
@@ -157,6 +166,24 @@ function box(w: number, h: number, edge: number, inside: (r: number, c: number) 
 
 const HATCH = (r: number, c: number) => (r + c) % 5 >= 2; // stripes 2 px in every 5, at 45 degrees
 const DOTTED = (r: number, c: number) => r % 6 >= 2 || c % 6 >= 2; // dots 2 px in every 6, both ways
+
+test('round 12 P2-3: a short status taller than one row is rows of its legend sample, and one tall comb is not a short look', () => {
+  for (const dpr of [1, 2])
+    for (const css of [2, 3, 4, 5, 6, 7, 8, 9]) {
+      const h = Math.round(css * dpr);
+      assert.equal(pixelCue(stackedRows(16, dpr, SHORT_RHYTHM.wide, h), dpr), 'wide cuts', `wide rows ${css} px at ${dpr}`);
+      assert.equal(pixelCue(stackedRows(16, dpr, SHORT_RHYTHM.sparse, h), dpr), 'sparse cuts', `sparse rows ${css} px at ${dpr}`);
+      // Round 12: one row as tall as the segment, a picket fence that matches neither legend sample.
+      if (css >= 5) assert.equal(pixelCue(cutRows(16, dpr, SHORT_RHYTHM.sparse, h), dpr), 'unknown pattern', `a sparse comb ${css} px at ${dpr}`);
+    }
+  // Rows whose surface row is too thick, or that differ, are not a short look.
+  const line = cutRows(16, 1, SHORT_RHYTHM.wide, 1)[0]!;
+  const blank = '.'.repeat(16);
+  assert.equal(pixelCue([line, line, blank, blank, line, line], 1), 'unknown pattern');
+  const mixed = pixelCue([line, line, blank, cutRows(16, 1, SHORT_RHYTHM.sparse, 1)[0]!, cutRows(16, 1, SHORT_RHYTHM.sparse, 1)[0]!], 1);
+  assert.ok(!['wide cuts', 'sparse cuts', 'fine cuts'].includes(mixed), `rows of two rhythms read as ${mixed}`);
+  assert.equal(pixelCue([blank, line, line, blank, line, line], 1), 'ragged sides');
+});
 
 test('decision 344: the cue is read from the drawn pixels: every tall and short look, and what a broken one draws', () => {
   for (const dpr of [1, 2]) {

@@ -129,30 +129,41 @@ export interface CrispElement {
  * tall, turned `offset` pixels to the right (what falls off its end comes back at its start). {@link crispStacks} fills a short status
  * with it as a pattern from the drawing's origin: turned by the bar's left modulo its own width, it starts exactly at the bar (decision
  * 344). A turn, not a translated pattern: zrender's SVG renderer writes the translation as `translate(10px,0px)`, which an SVG transform
- * attribute does not take, so the SVG drawing (Pitcrew) lost it. The default draws on a canvas; a spec passes its own.
+ * attribute does not take, so the SVG drawing (Pitcrew) lost it. A status taller than one row ({@link shortRowBands}, round 12 P2-3)
+ * passes its `bands` (device rows: ink, surface, ink, ...) and `bandOffset`, the turn by its top modulo its height, so its rows start at
+ * its top; without them the image is one row tall. The default draws on a canvas; a spec passes its own.
  */
-export type RowImage = (runs: readonly number[], ink: string, surface: string, offset: number) => unknown;
+export type RowImage = (runs: readonly number[], ink: string, surface: string, offset: number, bands?: readonly number[], bandOffset?: number) => unknown;
 
 const rowImages = new Map<string, unknown>();
 
 /** The default {@link RowImage}: a 1 px tall canvas, cached by its runs and colours; null where there is no 2D canvas (a test DOM). */
-export function canvasRowImage(runs: readonly number[], ink: string, surface: string, offset: number): unknown {
-  const key = `${runs.join(',')}|${ink}|${surface}|${offset}`;
+export function canvasRowImage(runs: readonly number[], ink: string, surface: string, offset: number, bands: readonly number[] = [1], bandOffset = 0): unknown {
+  const rows = bands.length > 1 ? bands : [1];
+  const key = `${runs.join(',')}|${ink}|${surface}|${offset}|${rows.join(',')}|${rows.length > 1 ? bandOffset : 0}`;
   if (rowImages.has(key)) return rowImages.get(key);
   const width = runs.reduce((a, b) => a + b, 0);
+  const height = rows.reduce((a, b) => a + b, 0);
   const canvas = typeof document === 'undefined' ? null : document.createElement('canvas');
-  // canvas-font: a one-pixel row of runs, no text
+  // canvas-font: rows of runs, no text
   const ctx = canvas?.getContext('2d') ?? null;
-  if (!canvas || !ctx || width <= 0) return null;
+  if (!canvas || !ctx || width <= 0 || height <= 0) return null;
   canvas.width = width;
-  canvas.height = 1;
-  let x = offset;
-  runs.forEach((r, i) => {
-    ctx.fillStyle = i % 2 === 0 ? ink : surface;
-    // Drawn twice, one width apart, so the part turned past the end shows at the start.
-    ctx.fillRect(x, 0, r, 1);
-    ctx.fillRect(x - width, 0, r, 1);
-    x += r;
+  canvas.height = height;
+  ctx.fillStyle = surface;
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = ink;
+  let y = rows.length > 1 ? bandOffset : 0;
+  rows.forEach((b, j) => {
+    if (j % 2 === 0) {
+      let x = offset;
+      runs.forEach((r, i) => {
+        // Drawn four times, one width and one height apart, so the part turned past an end shows at the start.
+        if (i % 2 === 0) for (const [dx, dy] of [[0, 0], [-width, 0], [0, -height], [-width, -height]] as const) ctx.fillRect(x + dx, y + dy, r, b);
+        x += r;
+      });
+    }
+    y += b;
   });
   // Bounded: one image per bar width, colour scheme and rhythm a chart draws.
   if (rowImages.size > 256) rowImages.clear();
@@ -257,9 +268,13 @@ export function crispStacks(chart: StackLayoutChart, dpr: number, rowImage: RowI
         // The cut row, one image the bar's own width, turned to start at its left (decision 344): a pattern from the drawing's origin
         // started and ended each bar at a different phase (round 10 P2-4). The series' decal is switched off on the element.
         const r = g.draw.row;
+        // Taller than one row: its rows, turned by its top modulo its height (round 12 P2-3).
         const width = Math.round((right - left) * dpr);
         const offset = width > 0 ? ((Math.round(left * dpr) % width) + width) % width : 0;
-        const image = rowImage(cutRowRuns(width, r.fill * dpr, r.cut * dpr), r.ink, r.surface, offset);
+        const height = Math.round(next.height * dpr);
+        const bands = shortRowBands(height, dpr);
+        const bandOffset = height > 0 ? ((Math.round(next.y * dpr) % height) + height) % height : 0;
+        const image = bands.length > 1 ? rowImage(cutRowRuns(width, r.fill * dpr, r.cut * dpr), r.ink, r.surface, offset, bands, bandOffset) : rowImage(cutRowRuns(width, r.fill * dpr, r.cut * dpr), r.ink, r.surface, offset);
         const fill = g.el.style?.fill as { image?: unknown } | undefined;
         if (image && (fill?.image !== image || g.el.style?.decal !== null)) {
           g.el.setStyle('fill', { image, repeat: 'repeat', scaleX: 1 / dpr, scaleY: 1 / dpr });
@@ -531,6 +546,32 @@ export const SHORT_RHYTHM = { wide: { fill: 3, cut: 2 }, sparse: { fill: 2, cut:
  * against the surface and a single cancelled job read as faint as a grid line). A shorter status is raised to it (decision 344).
  */
 export const SHORT_ROW_MIN_PX = 2;
+
+/**
+ * The surface row between two rows of a short status, in CSS pixels (round 12 P2-3). A status taller than one row draws as rows of its
+ * legend sample, each at least {@link SHORT_ROW_MIN_PX} tall, with this much surface between two ({@link shortRowBands}): one row as tall
+ * as its segment drew a comb that matched neither legend sample, and Failed against Cancelled in grey only by its duty cycle.
+ */
+export const SHORT_ROW_CUT_PX = 1;
+
+/**
+ * The rows of a short status `height` device pixels tall at `dpr`: as many ink rows of at least {@link SHORT_ROW_MIN_PX} as fit with
+ * {@link SHORT_ROW_CUT_PX} of surface between two, ink first and last, the ink shared out evenly (the first rows take a pixel left over).
+ * No ink row is tall enough to hold two. Pure.
+ */
+export function shortRowBands(height: number, dpr: number): number[] {
+  const h = Math.max(0, Math.round(height));
+  const f = Math.max(1, Math.round(SHORT_ROW_MIN_PX * dpr));
+  const c = Math.max(1, Math.round(SHORT_ROW_CUT_PX * dpr));
+  const k = Math.max(1, Math.floor((h + c) / (f + c)));
+  const ink = h - (k - 1) * c;
+  const out: number[] = [];
+  for (let i = 0; i < k; i += 1) {
+    if (i > 0) out.push(c);
+    out.push(Math.floor(ink / k) + (i < ink % k ? 1 : 0));
+  }
+  return out;
+}
 
 /** What a series carries for its short segments (`pdShort` in its item style): read by `stackLayoutPatch`. */
 export interface PdShortShape {

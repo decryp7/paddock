@@ -261,14 +261,15 @@ export class GalData {
     kind: 'stackedBar',
     x: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
     unit: 'jobs',
-    // Every status, tall and short (user decisions 344 and 351; round 10 P1-2, round 11 P2-1): at about 2 px a job, Failed is hatched on
-    // Wed and a row of wide cuts on Mon, Fri and Sun; Cancelled dotted on Thu and a row of sparse cuts on Fri and Sun; Unknown hollow on
+    // Every status, tall, medium and short (user decisions 344 and 351; round 10 P1-2, round 11 P2-1, round 12 P2-3): at about 1.6 px a
+    // job, Failed is hatched on Wed and a row of wide cuts on Fri and Sun; Cancelled dotted on Thu and a row of sparse cuts on Fri and Sun;
+    // Mon has a Failed and a Cancelled of about 8 px, too short for their patterns, drawn as rows of their short look; Unknown hollow on
     // Sat, a short outline on Wed and a row of fine cuts on Mon, Tue and Sun. Tue is one Unknown alone on a plain Succeeded bar (its row
     // in Succeeded's own grey, round 11 P2-1); Sun stacks three short statuses on each other. CI's Linux set shows each at both ratios.
     series: [
       { name: 'Succeeded', values: [30, 38, 22, 40, 34, 12, 8], outcome: 'succeeded' },
-      { name: 'Failed', values: [2, 0, 6, 1, 2, 0, 1], outcome: 'failed' },
-      { name: 'Cancelled', values: [0, 0, 0, 6, 2, 0, 1], outcome: 'cancelled' },
+      { name: 'Failed', values: [5, 0, 8, 1, 2, 0, 1], outcome: 'failed' },
+      { name: 'Cancelled', values: [5, 0, 0, 8, 2, 0, 1], outcome: 'cancelled' },
       { name: 'Unknown', values: [1, 1, 2, 0, 0, 4, 1], outcome: 'unknown' },
     ],
   };

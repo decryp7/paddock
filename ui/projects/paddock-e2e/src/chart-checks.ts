@@ -176,6 +176,12 @@ export const STATUS_CUES: Readonly<Record<string, readonly DrawnCue[]>> = {
  */
 export const SHORT_RHYTHM = { wide: { fill: 3, cut: 2 }, sparse: { fill: 2, cut: 4 }, fine: { fill: 1, cut: 1 } } as const;
 
+/**
+ * The rows of a short status taller than one row, in CSS pixels (round 12 P2-3): ink rows of at least `fill`, `cut` of surface between
+ * two. A registered copy of `SHORT_ROW_MIN_PX` and `SHORT_ROW_CUT_PX` in @decryp7/paddock-ui/chart (`status-cues`), checked by the unit test.
+ */
+export const SHORT_ROWS = { fill: 2, cut: 1 } as const;
+
 /** The runs of one row of `#` and `.`, as [char, length]. */
 function runsOf(row: string): [string, number][] {
   const out: [string, number][] = [];
@@ -190,7 +196,8 @@ function runsOf(row: string): [string, number][] {
 /**
  * The cue a segment drew, from its pixels: `rows` one string per device row of its rectangle, `#` ink and `.` surface (decision 344).
  * A row cut by the surface has every column all ink or all surface; it must start and end with ink, and its cuts (and the fills between
- * them) name its rhythm. Anything else is read as an edge ring (whole rows and columns of ink at each side) around an inside: all
+ * them) name its rhythm. A short status taller than one row is rows of that one row, {@link SHORT_ROWS} of surface between two, ink
+ * first and last, no ink row tall enough to hold two (round 12 P2-3: one row as tall as its segment drew a comb). Anything else is read as an edge ring (whole rows and columns of ink at each side) around an inside: all
  * surface is a hollow; two neighbouring rows with surface that differ are a hatch, that match a field of dots. Pure.
  */
 export function pixelCue(drawn: readonly string[], dpr: number, corners: readonly number[] = [0, 0, 0, 0]): DrawnCue {
@@ -206,9 +213,14 @@ export function pixelCue(drawn: readonly string[], dpr: number, corners: readonl
   if (!all.includes('#')) return 'blank';
   if (!all.includes('.')) return 'solid';
   const column = (c: number) => rows.map((r) => r[c]).join('');
-  const uniform = Array.from({ length: w }, (_, c) => column(c)).every((col) => !col.includes('#') || !col.includes('.'));
-  if (uniform) {
-    const runs = runsOf(rows[0]!);
+  const pattern = rows.find((r) => r.includes('#'))!;
+  const blankRow = (r: string) => !r.includes('#');
+  if (rows.every((r) => blankRow(r) || r === pattern)) {
+    const bands = runsOf(rows.map((r) => (blankRow(r) ? '.' : '#')).join(''));
+    if (bands[0]![0] === '.' || bands[bands.length - 1]![0] === '.') return 'ragged sides';
+    const [f, c] = [Math.max(1, Math.round(SHORT_ROWS.fill * dpr)), Math.max(1, Math.round(SHORT_ROWS.cut * dpr))];
+    if (!pattern.includes('.') || bands.some(([ch, n]) => (ch === '.' ? n !== c : n >= 2 * f + c))) return 'unknown pattern';
+    const runs = runsOf(pattern);
     if (runs[0]![0] === '.' || runs[runs.length - 1]![0] === '.') return 'ragged sides';
     const cuts = runs.filter((r) => r[0] === '.').map((r) => r[1] / dpr);
     const fills = runs.slice(1, -1).filter((r) => r[0] === '#').map((r) => r[1] / dpr);
@@ -590,10 +602,17 @@ export async function chartLayout(host: Locator): Promise<ChartLayout> {
 }
 
 /**
- * Waits until every chart under `selector` that has drawn has stopped changing (its canvas pixels or its svg markup the same for
- * twelve frames), so a check reads the settled drawing, never a frame of an animation. Ends at `timeout` with an error.
+ * The options of the settle wait's `page.waitForFunction`, stated in full (user decision 355; register: chart-check-options.json): read
+ * on every frame, and a hang detector of 15 s, not a speed limit (ER-12).
  */
-export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeout = 15_000): Promise<void> {
+export const SETTLE_WAIT_OPTIONS = { polling: 'raf' as const, timeout: 15_000 };
+
+/**
+ * Waits until every chart under `selector` that has drawn has stopped changing (its canvas pixels or its svg markup the same for
+ * twelve frames), so a check reads the settled drawing, never a frame of an animation. Ends at {@link SETTLE_WAIT_OPTIONS}' timeout
+ * with an error.
+ */
+export async function waitChartsSettled(page: Page, selector = 'pd-chart'): Promise<void> {
   await page.evaluate(() => {
     (window as unknown as { __pdSettle?: { sig: string; same: number } }).__pdSettle = { sig: '', same: 0 };
   });
@@ -654,7 +673,7 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart', timeo
       return w.__pdSettle.same >= 12;
     },
     selector,
-    { timeout, polling: 'raf' },
+    SETTLE_WAIT_OPTIONS,
   );
 }
 
@@ -947,6 +966,29 @@ export function goldenSlug(name: string): string {
 }
 
 /**
+ * The options of every golden comparison (`toHaveScreenshot`), stated in full: none is left to Playwright's default or a config's (user
+ * decision 355; register: chart-check-options.json, which its test reads against Playwright's own option list).
+ * - `threshold` 0 and no pixel allowed: each OS has its own reviewed set (decision 327), so the pictures are exact. Playwright's default
+ *   colour threshold (0.2 in YIQ) passed every Cancelled pixel repainted in Succeeded's grey and every grid line taken out (round 12
+ *   P1-1). Not settable through Playwright: pixelmatch still skips a pixel it judges anti-aliased (`includeAA` false); the negative
+ *   controls in chart-check-options.test.ts measure what it sees (one status recoloured by one grey step, one label moved a pixel).
+ * - `timeout`: Playwright's default (the configs' expect timeout, 5 s), a hang detector for its wait for two equal screenshots (ER-12).
+ */
+export const GOLDEN_SCREENSHOT_OPTIONS = {
+  animations: 'disabled' as const,
+  caret: 'hide' as const,
+  scale: 'device' as const,
+  omitBackground: false,
+  mask: [] as Locator[],
+  maskColor: '#FF00FF',
+  stylePath: [] as string[],
+  threshold: 0,
+  maxDiffPixels: 0,
+  maxDiffPixelRatio: 0,
+  timeout: 5_000,
+};
+
+/**
  * Every shown chart under `selector` against its reviewed golden (`toHaveScreenshot` of its drawing surface, at the page's device
  * pixel ratio), named `<prefix>-<chart>`. Returns the names compared, so a spec can assert it saw every chart it means to.
  */
@@ -962,7 +1004,7 @@ export async function expectChartGoldens(page: Page, expect: Expect, prefix: str
     const n = (seen.get(slug) ?? 0) + 1;
     seen.set(slug, n);
     const file = `${prefix}-${slug}${n > 1 ? `-${n}` : ''}.png`;
-    await expect.soft(surface).toHaveScreenshot(file, { animations: 'disabled', caret: 'hide', scale: 'device', maxDiffPixels: 0 });
+    await expect.soft(surface).toHaveScreenshot(file, GOLDEN_SCREENSHOT_OPTIONS);
     names.push(name);
     files.push(file);
   }

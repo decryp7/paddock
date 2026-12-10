@@ -51,7 +51,24 @@ Conventional Commits; one semver tag for the whole repo.
 - Breaking: `registerPaddockTheme` registers under the scheme's prefix (`PADDOCK_THEME_LIGHT`, `PADDOCK_THEME_DARK`) and a hash of
   the theme, and returns that name. ECharts' theme registry is global: a chart whose host was not styled yet registered empty tokens
   (no colours, `system-ui`) under the scheme's one name, and a chart created after it drew with them (Pitcrew's outcome chart).
-  `pd-chart` reads its tokens again on the next frames when its first read found no styles (at most 120 frames), then re-themes once.
+  `pd-chart` reads its tokens again at its host's first layout (the ResizeObserver's report) when its first read found no styles, then re-themes once. Measured on Pitcrew: every such chart was created on a host not yet in the document and had its styles 1 to 4 frames later; no frame polling.
+
+### Charts round 12 fixes: exact goldens, stated check options (user decision 355)
+- Every chart check states its tool options in full, never an inherited default, and carries a negative control for the smallest change
+  it must catch (decision 355). `chart-check-options.json` registers them; `chart-check-options.test.ts` reads each check's real options
+  (the call sites through the TypeScript parser, Playwright's typed option names from its `.d.ts`) against it and runs the two controls:
+  one status recoloured to Succeeded's grey and one axis label moved 1 px must each fail the golden comparison.
+- `GOLDEN_SCREENSHOT_OPTIONS`: goldens compare at pixelmatch `threshold: 0` (it was Playwright's default 0.2, which passed a status
+  recoloured to a near grey), `maxDiffPixels: 0` and `maxDiffPixelRatio: 0`; Playwright's `includeAA` is fixed and cannot be set.
+  `golden-run.ts` states `--retries=0 --repeat-each=2` and refuses a caller's: each picture is drawn and compared twice in one run, so a
+  set that is not bit-stable on its OS fails; the golden reporter keeps each repeat as its own record. Its run guard compares real
+  paths as file URLs (a path with a space or through a symlink ran nothing and exited 0). `SETTLE_WAIT_OPTIONS` states the settle wait.
+- `shortRowBands`, `SHORT_ROW_CUT_PX`: a short status taller than one row of its cue draws as rows of its legend sample, cut by 1 px of
+  surface, so a 4 to 9 px segment no longer draws as a comb; the drawn-cue check reads the rows (`SHORT_ROWS`). The gallery's outcome
+  chart has a day with 6 to 9 px segments.
+- `pd-chart` re-reads its tokens at the host's first layout (the ResizeObserver) instead of polling frames.
+- The drag ghosts of Debrief and the workbench demo draw in `--pd-font-sans` from the app's `paddock-fonts.css` bundle;
+  `static-page-fonts.spec.ts` checks every static page. The canvas-after-fonts lint rule reports a waiver shared by two draws.
 
 ### Charts round 11: cues checked in pixels, fonts bundled or generic, no golden run on nothing (user decisions 344 to 346)
 - `@decryp7/paddock-e2e`: the layout check reads each status segment's own pixels from the canvas, or the SVG rasterised (`pixelCue`,
