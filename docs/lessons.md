@@ -5342,3 +5342,13 @@ only Ubuntu legs by their contract: the activation was right, and `ci trial-verd
   `[[ignored]] apps/spotter/crates/spotter-render/tests/install.rs` review_by 2026-12-13.
   `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
   Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.
+
+## A missing prerequisite read as "the code does not compile" (2026-12-10, fix/gate-rows-prepare-needs, ER-21, ER-22, ER-45, decision 356)
+
+Only `merge sync-member` and `merge ready-check` made a tree ready before their rows; the push gate and the member gate ran rows on whatever the
+worktree held. In a worktree without libduckdb the goldens row ran `ts-debrief-wire`, cargo printed both "library 'duckdb' not found" and
+"could not compile", and the sign list matched the second first, so the row said "the code does not compile". **Rule:** every entry that runs
+rows prepares their needs first through one shared function, and a missing prerequisite is reported by its id and the command that makes it,
+before any row and in any order of the tool's output. Tests: `the_push_entry_prepares_the_rows_needs_first_and_a_missing_one_is_named_by_its_id`,
+`a_missing_prerequisite_is_named_by_its_id_and_the_command_that_makes_it`,
+`a_missing_libduckdb_is_named_as_the_prerequisite_even_when_cargo_says_it_could_not_compile`.

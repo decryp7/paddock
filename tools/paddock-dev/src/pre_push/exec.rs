@@ -158,6 +158,11 @@ pub trait Exec: Sync {
     fn slow_starter(&self) -> Option<&dyn super::detached_slow::Starter> {
         None
     }
+    /// What makes the tree ready before the rows ([`crate::prerequisites::before_rows`], decision 356). `None`: this executor prepares
+    /// nothing (a test's stand-in unless it gives one, so a test never installs or builds on the machine, ER-14, ER-45).
+    fn readiness(&self) -> Option<&dyn crate::prerequisites::before_rows::Readiness> {
+        None
+    }
 }
 
 /// One table row: a shared [`Outcome`] (ADR 0089 amendment, WP-T3) plus what the table prints around it. A pass or a failure is
@@ -1244,6 +1249,9 @@ pub fn run_token() -> String {
 }
 
 impl Exec for RealExec {
+    fn readiness(&self) -> Option<&dyn crate::prerequisites::before_rows::Readiness> {
+        Some(&crate::prerequisites::before_rows::RealReady)
+    }
     fn has_tool(&self, program: &str) -> bool {
         on_path(&self.env, program)
     }

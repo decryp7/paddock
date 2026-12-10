@@ -1094,6 +1094,24 @@ struct Fake {
     limits: Mutex<Vec<(String, Limits)>>,
     /// What starts the detached slow run of a developer's push (None: this executor starts none).
     slow: Option<SpyStarter>,
+    /// Decision 356: the entry's readiness step answers through this executor when set: the ids it reports as not ready. Each call
+    /// records how many rows had run before it.
+    not_ready: Option<Vec<String>>,
+    /// The rows that had run at each readiness call.
+    readied: Mutex<Vec<usize>>,
+}
+
+impl crate::prerequisites::before_rows::Readiness for Fake {
+    fn ready(&self, _: &std::path::Path, _: &[String]) -> Result<Option<crate::prerequisites::before_rows::Made>, String> {
+        self.readied.lock().unwrap().push(self.ran.lock().unwrap().len());
+        let ids = self.not_ready.clone().unwrap_or_default();
+        Ok(Some(crate::prerequisites::before_rows::Made {
+            text: ids.iter().map(|i| format!("::error::{i}: not ready")).collect(),
+            exit: if ids.is_empty() { Exit::Ok } else { Exit::NotMeasured },
+            data: serde_json::json!([]),
+            not_ready: ids,
+        }))
+    }
 }
 
 /// A stand-in for the starter of the detached slow rows: it starts no process (ER-14) and keeps what it was asked.
@@ -1125,6 +1143,11 @@ impl super::detached_slow::Starter for SpyStarter {
 }
 
 impl Exec for Fake {
+    fn readiness(&self) -> Option<&dyn crate::prerequisites::before_rows::Readiness> {
+        self.not_ready
+            .as_ref()
+            .map(|_| self as &dyn crate::prerequisites::before_rows::Readiness)
+    }
     fn slow_starter(&self) -> Option<&dyn super::detached_slow::Starter> {
         self.slow.as_ref().map(|s| s as &dyn super::detached_slow::Starter)
     }
@@ -2300,6 +2323,66 @@ mod known_commit {
         .unwrap();
         let ran = gates.ran.lock().unwrap().clone();
         (ran, rep)
+    }
+
+    /// Decision 356: the push entry makes the tree ready before any row, and a tree that lacks a prerequisite runs no row: each is NOT
+    /// MEASURED, naming the prerequisite's id and `./dev worktree ready --needs <ids>`, never "the code does not compile". The control is
+    /// the same push with the tree ready: the rows run, after the readiness step. Removing the step from the entry fails both halves.
+    #[test]
+    fn the_push_entry_prepares_the_rows_needs_first_and_a_missing_one_is_named_by_its_id() {
+        let (_d, r, _one, two) = repo();
+        let zero = "0".repeat(40);
+        let stdin = format!("refs/heads/x {two} refs/heads/x {zero}\n");
+        let run = |not_ready: Vec<String>| {
+            let gates = super::Fake {
+                dev_program: Some("/x/dev".into()),
+                not_ready: Some(not_ready),
+                ..Default::default()
+            };
+            let rep = command_in(
+                &PrePushArgs {
+                    root: Some(r.clone()),
+                    ..args()
+                },
+                &r,
+                &stdin,
+                &fake(None, Err("x")),
+                crate::local_sccache::Lazy::off(),
+                Some(&gates),
+            )
+            .unwrap();
+            let (ran, readied) = (gates.ran.lock().unwrap().clone(), gates.readied.lock().unwrap().clone());
+            (rep, ran, readied)
+        };
+        let (rep, ran, readied) = run(vec!["libduckdb".into()]);
+        assert_eq!(readied, vec![0], "the entry asked once, before any row: {}", rep.text);
+        assert!(ran.is_empty(), "no row runs on a tree that is not ready: {ran:?}");
+        assert_ne!(rep.exit, Exit::Ok, "never a pass: {}", rep.text);
+        let rows = rep.data["gates"].as_array().expect("the report lists the rows");
+        // The rows that would have run are NOT MEASURED for the missing prerequisite (this fixture also has rows that are not measured or
+        // broken for reasons of its own: no Cargo workspace, no active-apps file).
+        let for_it: Vec<&serde_json::Value> = rows
+            .iter()
+            .filter(|g| g["verdict"] == "not measured" && g["reason"].as_str().is_some_and(|r| r.contains("libduckdb")))
+            .collect();
+        assert!(!for_it.is_empty(), "{}", rep.data);
+        assert!(
+            for_it
+                .iter()
+                .all(|g| g["next"].as_str().unwrap().contains("./dev worktree ready --needs libduckdb")),
+            "{}",
+            rep.data
+        );
+        assert!(
+            rep.text.contains("libduckdb") && rep.text.contains("./dev worktree ready --needs libduckdb"),
+            "{}",
+            rep.text
+        );
+        assert!(!rep.text.contains("does not compile"), "{}", rep.text);
+        // Control: a ready tree runs its rows, after the step.
+        let (rep, ran, readied) = run(Vec::new());
+        assert_eq!(readied, vec![0], "{}", rep.text);
+        assert!(!ran.is_empty(), "a ready tree runs its rows: {}", rep.text);
     }
 
     /// User decision 171 (2026-11-29): a push to a scratch ref (`sync/*`, `trial/sync/*`) runs the fast rows only; a full-gate push (a
