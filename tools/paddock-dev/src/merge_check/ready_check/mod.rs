@@ -44,7 +44,6 @@ use crate::worktree::ops;
 use paddock_cli::{CliError, Exit, Report};
 use scratch::Lane;
 use serde_json::json;
-use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -120,8 +119,10 @@ impl Verdict {
 pub struct Item {
     /// The name as given.
     pub branch: String,
-    /// The commit it resolved to, when it did.
+    /// The commit it resolved to, when it did: origin's pushed head ([`super::member_commit`], decision 364).
     pub sha: Option<String>,
+    /// A local branch of the same name that differs from origin's head: the line naming both commits and the fix.
+    pub stale_local: Option<String>,
     /// What it came to.
     pub verdict: Verdict,
 }
@@ -186,18 +187,6 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
     .map(|(report, _)| report)
 }
 
-/// The commit a name stands for among the refs read once: a local branch, else the remote's copy (as `merge member` does), else a
-/// remote-tracking name as given.
-fn resolve<'a>(refs: &'a HashMap<String, String>, name: &str) -> Option<&'a String> {
-    [
-        format!("refs/heads/{name}"),
-        format!("refs/remotes/origin/{name}"),
-        format!("refs/remotes/{name}"),
-    ]
-    .iter()
-    .find_map(|r| refs.get(r))
-}
-
 /// The refs and the base are read once; the branches run in `lanes` threads; the answer is in the order of `names`.
 // `rows`, `look` and `ready` are the three seams the tests replace (the static rows, the rule 54 reader, the readiness step).
 #[allow(clippy::too_many_arguments)]
@@ -226,15 +215,9 @@ fn run(
                 "run `git fetch origin`, or name another --base",
             )
         })?;
-    // One read of every branch: the names are looked up here, not asked of git one by one (rule 85).
-    let listing = shared
-        .text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"])
-        .map_err(|e| step(e.to_string(), "run `git status` to see what is wrong with the clone"))?;
-    let refs: HashMap<String, String> = listing
-        .lines()
-        .filter_map(|l| l.split_once(' '))
-        .map(|(r, s)| (r.to_string(), s.trim().to_string()))
-        .collect();
+    // One read of every branch: the names are looked up here, not asked of git one by one (rule 85), through the one resolver of a
+    // member's commit (decision 364: origin's pushed head, never a local copy).
+    let refs = super::member_commit::read_refs(&shared).map_err(|e| step(e, "run `git status` to see what is wrong with the clone"))?;
     let spawns_shared = shared.starts();
 
     let cx = Cx {
@@ -247,7 +230,13 @@ fn run(
         ready,
         stop,
     };
-    let work: Vec<(usize, &String, Option<&String>)> = names.iter().enumerate().map(|(i, n)| (i, n, resolve(&refs, n))).collect();
+    let resolved: Vec<Result<super::member_commit::Resolved, super::member_commit::Unresolved>> =
+        names.iter().map(|n| super::member_commit::resolve_in(&refs, n)).collect();
+    let work: Vec<(
+        usize,
+        &String,
+        &Result<super::member_commit::Resolved, super::member_commit::Unresolved>,
+    )> = names.iter().zip(&resolved).enumerate().map(|(i, (n, r))| (i, n, r)).collect();
     let slots: Mutex<Vec<Option<(Item, usize)>>> = Mutex::new(vec![None; names.len()]);
     let no_lane: Mutex<Option<String>> = Mutex::new(None);
     let next = AtomicUsize::new(0);
@@ -266,8 +255,8 @@ fn run(
                 };
                 loop {
                     let at = next.fetch_add(1, Ordering::SeqCst);
-                    let Some((i, name, sha)) = work.get(at).copied() else { break };
-                    let done = branch(&cx, &lane, i, name, sha);
+                    let Some((i, name, resolved)) = work.get(at).copied() else { break };
+                    let done = branch(&cx, &lane, i, name, resolved);
                     if let Ok(mut all) = slots.lock() {
                         all[i] = Some(done);
                     }
@@ -294,6 +283,7 @@ fn run(
                     Item {
                         branch: name.clone(),
                         sha: None,
+                        stale_local: None,
                         verdict: Verdict::NotMeasured { why: unreached.clone() },
                     },
                     0,
@@ -334,15 +324,22 @@ fn claim_any(cx: &Cx) -> Result<Lane, String> {
 
 /// One branch, contained: a panic in it is that branch's `not measured`, not the command's, and the lane (reset before its next
 /// branch) is still ours.
-fn branch(cx: &Cx, lane: &Lane, _n: usize, name: &str, sha: Option<&String>) -> (Item, usize) {
+fn branch(
+    cx: &Cx,
+    lane: &Lane,
+    _n: usize,
+    name: &str,
+    resolved: &Result<super::member_commit::Resolved, super::member_commit::Unresolved>,
+) -> (Item, usize) {
     let item = |verdict: Verdict| Item {
         branch: name.to_string(),
-        sha: sha.cloned(),
+        sha: resolved.as_ref().ok().map(|r| r.sha.clone()),
+        stale_local: resolved.as_ref().ok().and_then(|r| r.stale_local.clone()),
         verdict,
     };
-    let Some(sha) = sha else {
-        let why = format!("no branch or ref named {name}; run `git fetch origin` and give the branch's name");
-        return (item(Verdict::NotMeasured { why }), 0);
+    let sha = match resolved {
+        Ok(r) => &r.sha,
+        Err(why) => return (item(Verdict::NotMeasured { why: why.0.clone() }), 0),
     };
     if cx.stop.load(Ordering::SeqCst) {
         return (
@@ -508,7 +505,9 @@ fn report(items: &[Item], base: &str, base_sha: &str, stopped: bool, spawns: &Sp
         short(base_sha)
     )];
     for i in items {
-        text.push(format!("{:<width$}  {}", i.branch, i.verdict.line(base)));
+        // The branch's one line also names a differing local copy (decision 364): both commits and the fix.
+        let stale = i.stale_local.as_ref().map_or(String::new(), |s| format!("; {s}"));
+        text.push(format!("{:<width$}  {}{stale}", i.branch, i.verdict.line(base)));
     }
     let count = |f: &dyn Fn(&Verdict) -> bool| items.iter().filter(|i| f(&i.verdict)).count();
     let (conflicts, red, unmeasured) = (
@@ -542,6 +541,9 @@ fn report(items: &[Item], base: &str, base_sha: &str, stopped: bool, spawns: &Sp
         .iter()
         .map(|i| {
             let mut o = json!({"branch": i.branch, "sha": i.sha, "verdict": i.verdict.name()});
+            if let Some(stale) = &i.stale_local {
+                o["stale_local"] = json!(stale);
+            }
             match &i.verdict {
                 Verdict::Ok { already_in_base } => o["already_in_base"] = json!(already_in_base),
                 Verdict::Conflict { paths } => o["paths"] = json!(paths),

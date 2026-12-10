@@ -73,16 +73,12 @@ pub fn command(root: Option<&Path>, member: &str, opts: &Options) -> Result<Repo
             "commit them in a branch of their own, then run this again; a train merge starts from a clean tree",
         ));
     }
-    // The member: the name as given, else the remote's.
-    let sha = match at(member)? {
-        Some(s) => s,
-        None => at(&format!("origin/{member}"))?.ok_or_else(|| {
-            step(
-                format!("no branch or ref named {member}"),
-                "run `git fetch origin` and give the member's branch or its `sync/<member>/<sha>` ref",
-            )
-        })?,
-    };
+    // The member: origin's pushed head, through the one resolver (decision 364); a `sync/<member>/<sha>` ref stays as given.
+    let resolved = super::member_commit::resolve(&git, member).map_err(|e| CliError::failure(format!("::error::merge member: {e}")))?;
+    if let Some(line) = &resolved.stale_local {
+        eprintln!("::warning::merge member: {line}");
+    }
+    let sha = resolved.sha;
     let who = trailers::named(member);
     let mut relands = Vec::new();
     let mut reland_lines = Vec::new();

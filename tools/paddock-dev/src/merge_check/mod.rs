@@ -44,6 +44,7 @@ mod hakari;
 mod hunks;
 mod lost_tests;
 pub mod member;
+pub mod member_commit;
 pub mod member_rule54;
 pub mod member_slow;
 mod member_trial;

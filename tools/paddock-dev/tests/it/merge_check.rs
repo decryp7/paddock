@@ -3694,6 +3694,10 @@ mod merge_member {
 
     /// `(exit code, output)` of `dev merge member <args>` in `r`.
     fn member(r: &Repo, args: &[&str]) -> (i32, String) {
+        // Every member is pushed: the member's commit is origin's head (decision 364). The fixture's branches stand for pushed ones.
+        for b in r.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]).lines() {
+            r.git(&["update-ref", &format!("refs/remotes/origin/{b}"), &format!("refs/heads/{b}")]);
+        }
         let out = r
             .dev_cmd()
             .args(["merge", "member", "--root"])
