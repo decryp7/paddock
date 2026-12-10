@@ -160,13 +160,16 @@ pub fn register_at(root: &Path, rev: &str) -> Option<String> {
     Real.run("git", &["show", &format!("{rev}:docs/gates.toml")], root, None).ok()
 }
 
-/// The merge base of `base` and HEAD (or `base` itself when there is none).
-fn merge_base(root: &Path, base: &str) -> String {
-    Real.run("git", &["merge-base", base, "HEAD"], root, None)
+/// The merge base of what `base` means now ([`crate::base_ref::resolve`]: never a stale local ref, user decision 336) and HEAD, or
+/// `base`'s own commit when the two share no history; the cause when `base` cannot be resolved.
+fn merge_base(root: &Path, base: &str) -> Result<String, String> {
+    let tip = crate::base_ref::resolve(root, base)?;
+    Ok(Real
+        .run("git", &["merge-base", &tip, "HEAD"], root, None)
         .map(|s| s.trim().to_string())
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| base.to_string())
+        .unwrap_or(tip))
 }
 
 /// The `--format` that gives a commit's trailers as git's own parser reads them (ER-42: the one reader, `merge_check::trailers`).
@@ -185,7 +188,7 @@ fn head_format() -> String {
 /// commits to the register together. A branch that creates the register, or moves several dates over several commits, is judged by
 /// its net effect and the trailers anywhere in its commits; the commits already on the base are judged one by one.
 pub fn register_history(root: &Path, base: &str) -> Result<Vec<Version>, String> {
-    let mb = merge_base(root, base);
+    let mb = merge_base(root, base)?;
     let list = Real
         .run(
             "git",
@@ -330,12 +333,15 @@ pub fn planner(root: &Path) -> RustPlanner {
 /// ratchet is caught before the merge (on main itself the base is HEAD, and the nightly has nothing to compare). Falls back to the
 /// register at `base` itself when there is no merge base.
 pub fn base_register(root: &Path, base: &str) -> Option<String> {
-    let rev = Real
-        .run("git", &["merge-base", base, "HEAD"], root, None)
-        .map(|s| s.trim().to_string())
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| base.to_string());
+    let rev = match merge_base(root, base) {
+        Ok(rev) => rev,
+        Err(why) => {
+            // Not measured, said aloud: `None` alone reads as "the branch creates the register" (ER-33). `register_history` carries the
+            // same cause to the check's own report.
+            crate::log_text::eline(&format!("::warning::gates: the register at the base {base} is NOT MEASURED: {why}"));
+            return None;
+        }
+    };
     register_at(root, &rev).or_else(|| {
         // A revision that exists but has no register: the branch creates it, so there is no list that could have grown.
         Real.run("git", &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")], root, None)
@@ -363,6 +369,16 @@ mod tests {
 
     use super::*;
 
+    /// User decision 336, caller class "gates" (the register history and the base register): a stale `main` still gives the remote's tip
+    /// as the merge base. Red before the resolver: it was the stale ref's commit.
+    #[test]
+    fn the_merge_base_of_the_register_reads_is_the_remotes_tip_not_a_stale_main() {
+        let s = crate::base_ref::fixture::stale();
+        for base in ["origin/main", "main"] {
+            assert_eq!(merge_base(&s.clone, base).unwrap(), s.tip, "base {base}");
+        }
+    }
+
     fn git(root: &Path, args: &[&str]) {
         Real.run("git", args, root, None)
             .unwrap_or_else(|e| panic!("git {args:?}: {}", e.message));
@@ -372,6 +388,117 @@ mod tests {
         format!(
             "version = 1\n[[not_gated]]\nid = \"X\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = {review}\napproved = \"coordinator\"\n"
         )
+    }
+
+    /// The sunset extension (user decision 335, 2026-12-08), over real git history: a report-only entry made on 2026-11-25 with
+    /// `review_by` 2026-12-09 may go past since + 14 once, to since + 28 at most, in a move carrying `approved: user`.
+    mod sunset_extension {
+        use super::*;
+        use crate::gates::register::{Date, parse, sunset_limits};
+
+        const FIRST: &str = "2026-12-09";
+
+        fn entry(review: &str) -> String {
+            format!(
+                "version = 1\n[[report_only]]\nid = \"C900\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = {review}\napproved = \"user\"\n"
+            )
+        }
+
+        const IDENT: [&str; 6] = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+
+        /// The fixture repository (a register with the entry at [`FIRST`]), built once per machine and recipe, copied per test.
+        fn repo() -> tempfile::TempDir {
+            let t = paddock_testkit::git_fixture::template("gates-sunset", include_str!("edge.rs"), |build, _ready| {
+                git(build, &["init", "-q", "-b", "main"]);
+                paddock_testkit::git_fixture::lf_only(build);
+                std::fs::create_dir_all(build.join("docs")).unwrap();
+                std::fs::write(build.join("docs/gates.toml"), entry(FIRST)).unwrap();
+                git(build, &["add", "."]);
+                git(build, &[&IDENT[..], &["commit", "-q", "-m", "feat: register"]].concat());
+            });
+            let dir = tempfile::tempdir().unwrap();
+            paddock_testkit::git_fixture::copy_tree(&t, dir.path());
+            dir
+        }
+
+        /// Moves `review_by` in a commit whose trailer block is `trailer` (none: a bare message).
+        fn move_to(root: &Path, new: &str, trailer: Option<&str>) {
+            std::fs::write(root.join("docs/gates.toml"), entry(new)).unwrap();
+            let mut args = vec!["commit", "-q", "-am", "docs: move the date"];
+            if let Some(t) = trailer {
+                args.extend(["-m", t]);
+            }
+            git(root, &[&IDENT[..], &args].concat());
+        }
+
+        fn user(old: &str, new: &str) -> String {
+            format!("Gates-date: C900 {old} -> {new}; approved: user")
+        }
+
+        /// The problems the sunset limits give for the register at HEAD with the real history of the repository.
+        fn problems(root: &Path) -> Vec<String> {
+            let h = register_history(root, "main").unwrap();
+            let reg = parse(&h.last().unwrap().text).0;
+            sunset_limits(&reg, None, Date::parse("2026-12-01").unwrap(), &h)
+                .into_iter()
+                .map(|p| p.message)
+                .collect()
+        }
+
+        #[test]
+        fn plus_28_with_a_user_trailer_passes() {
+            let dir = repo();
+            move_to(dir.path(), "2026-12-23", Some(&user(FIRST, "2026-12-23")));
+            assert_eq!(problems(dir.path()), Vec::<String>::new());
+        }
+
+        #[test]
+        fn plus_28_with_a_coordinator_trailer_fails() {
+            let dir = repo();
+            move_to(
+                dir.path(),
+                "2026-12-23",
+                Some("Gates-date: C900 2026-12-09 -> 2026-12-23; approved: coordinator"),
+            );
+            let p = problems(dir.path());
+            assert!(p.len() == 1 && p[0].contains("approved: user"), "{p:?}");
+        }
+
+        #[test]
+        fn plus_29_with_a_user_trailer_fails() {
+            let dir = repo();
+            move_to(dir.path(), "2026-12-24", Some(&user(FIRST, "2026-12-24")));
+            let p = problems(dir.path());
+            assert!(p.len() == 1 && p[0].contains("more than 28 days"), "{p:?}");
+        }
+
+        #[test]
+        fn a_second_user_extension_fails() {
+            let dir = repo();
+            move_to(dir.path(), "2026-12-16", Some(&user(FIRST, "2026-12-16")));
+            assert_eq!(problems(dir.path()), Vec::<String>::new(), "one extension is allowed");
+            move_to(dir.path(), "2026-12-23", Some(&user("2026-12-16", "2026-12-23")));
+            let p = problems(dir.path());
+            assert!(p.len() == 1 && p[0].contains("second extension"), "{p:?}");
+        }
+
+        #[test]
+        fn plus_15_without_a_trailer_fails() {
+            let dir = repo();
+            move_to(dir.path(), "2026-12-10", None);
+            let p = problems(dir.path());
+            assert!(
+                p.len() == 1 && p[0].contains("more than 14 days") && p[0].contains("approved: user"),
+                "{p:?}"
+            );
+        }
     }
 
     #[test]

@@ -26,8 +26,8 @@
 //! single `try_lock`) anywhere in the next statement, an assert or not, and not inside `await_*`. Each is one finding at the read.
 //! A product call is correct to read once; only the test that judges it right after the release is the site.
 //!
-//! **Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree**, recorded here and in
-//! docs/gates.toml (`[[report_only]]` C181). Lists only shrink (ER-46): no baseline file. Rust host only: born in Rust.
+//! **Blocking (errors, mode gate) since its first green run on the real tree**, ci.yml run 9910 (05d4d10aa, 2026-12-08; ER-41; user
+//! decision 334). Lists only shrink (ER-46): no baseline file. Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::record::Precondition;
@@ -422,7 +422,7 @@ impl Check for C181 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -477,7 +477,7 @@ impl Check for C181 {
             let Some(text) = ctx.read(f) else { continue };
             probes += 1;
             for s in scan(&text, test_file(f)) {
-                findings.push(Finding::warn(
+                findings.push(Finding::error(
                     "C181",
                     RULE,
                     f,

@@ -45,6 +45,7 @@ mod hunks;
 mod lost_tests;
 pub mod member;
 pub mod member_rule54;
+pub mod member_slow;
 mod member_trial;
 pub mod merged_intake;
 pub mod ready_check;
@@ -101,6 +102,8 @@ pub struct Finding {
     pub detail: String,
     /// Lines that show it (where a dropped hunk was, and what it said); empty when the detail says it all.
     pub excerpts: Vec<String>,
+    /// The earlier commit whose lines a backwards finding says the merge removed (full sha); `None` for every other finding.
+    pub commit: Option<String>,
 }
 
 /// A check's result: the shared [`Outcome`] (ADR 0089; a pass is made only by `measure`, with evidence about the merge) and the
@@ -306,6 +309,7 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
         // is reported with them, never as a pass (ADR 0089).
         Err(why) if out.is_empty() => return Err(why),
         Err(why) => out.push(Finding {
+            commit: None,
             kind: Kind::WorkspaceHack,
             subject: "cargo hakari generate --diff".into(),
             detail: format!("NOT MEASURED: {why}"),
@@ -358,6 +362,50 @@ pub struct Request {
     /// that member's delta; the final gate of a train with `--gates-base origin/main` plans the whole train's rows, so the rows the push
     /// hook and the train-audits guard will ask for already have a pass on this tree and are reused, not run again (user, 2026-11-26).
     pub gates_base: Option<String>,
+}
+
+/// The `Reverted:` lines the merge commit `commit` of the repository at `root` needs, found as `--write-reverted` finds them
+/// ([`reland::lines`], the one generator). Tools that write a synthetic merge (the trial's) put them in its message, so the check
+/// judges the merge as a train merge by `merge member` would be judged (rule 114, decision 322).
+pub fn answer_lines(root: &std::path::Path, commit: &str) -> Result<Vec<String>, String> {
+    let git = Git::new(root);
+    let req = Request {
+        root: Some(root.to_path_buf()),
+        commit: Some(commit.to_string()),
+        branch: None,
+        target: None,
+        generators: false,
+        heavy_generators: false,
+        gates: false,
+        write_reverted: None,
+        old_base_anyway: None,
+        no_trial: None,
+        no_rule54: None,
+        gates_base: None,
+    };
+    let merge = resolve(&git, &req).map_err(|e| e.message)?;
+    reland::lines(&git, &merge, &analyze(&git, &merge).found)
+}
+
+/// The merge check of a tool's synthetic merge (the trial's), as `./dev merge check <commit>` runs it in the repository at `root`
+/// without generators or the member gate (the trial runs no code of the branch); the findings' text is the error.
+pub fn check_synthetic(root: &std::path::Path, commit: &str) -> Result<(), String> {
+    command(&Request {
+        root: Some(root.to_path_buf()),
+        commit: Some(commit.to_string()),
+        branch: None,
+        target: None,
+        generators: false,
+        heavy_generators: false,
+        gates: false,
+        write_reverted: None,
+        old_base_anyway: None,
+        no_trial: None,
+        no_rule54: None,
+        gates_base: None,
+    })
+    .map(|_| ())
+    .map_err(|e| e.message)
 }
 
 /// The step for `--write-reverted`: the lines a re-land explains, written with the message to `file`; says plainly when it tied none.
@@ -620,7 +668,8 @@ fn check(req: &Request) -> Result<Checked, CliError> {
             };
             let gates_step = || {
                 let git = Git::new(&root);
-                gates::run(&root, &git, &merge, &gates::Real, gates::ENFORCED, req.gates_base.as_deref())
+                let slow = member_slow::for_merge(&root, &merge.parents, &member_slow::Real);
+                gates::run(&root, &git, &merge, &gates::Real, gates::ENFORCED, req.gates_base.as_deref(), &slow)
             };
             let (mut pre_gen, mut pre_gates) = (None, None);
             if req.generators && req.gates && req.commit.is_some() {

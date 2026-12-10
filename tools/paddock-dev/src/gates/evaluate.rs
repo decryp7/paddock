@@ -266,7 +266,7 @@ pub fn evaluate(input: &Input) -> Outcome {
     // and a change that touches the entry (or a run whose base register cannot be read: not measured never passes, ER-33); on any
     // other push it is a warning, as is the reminder before the date.
     let base_reg = input.base_register_text.as_deref().map(|t| register::parse(t).0);
-    problems.extend(register::sunset_limits(&reg, base_reg.as_ref(), input.today));
+    problems.extend(register::sunset_limits(&reg, base_reg.as_ref(), input.today, &input.history));
     let tag_app = input
         .release_tag
         .as_deref()
