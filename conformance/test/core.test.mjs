@@ -114,7 +114,7 @@ test('report: markdown table with the fix, and the passed form', async () => {
   const md = formatMarkdown(r);
   assert.match(md, /^## Conformance: demo/);
   assert.match(md, /\| error \| C16 \| 6 \| `app\/src\/a\.spec\.ts:1` \|/);
-  assert.match(formatMarkdown({ app: 'x', checks: ['C03'], findings: [], waived: [], errors: 0, warnings: 0 }), /All checks passed/);
+  assert.match(formatMarkdown({ app: 'x', checks: ['C06'], findings: [], waived: [], errors: 0, warnings: 0 }), /All checks passed/);
 });
 
 test('cli: exit status, json, out file, job summary file, only, list, usage', async () => {
