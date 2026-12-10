@@ -61,8 +61,12 @@ pub fn id_of_path(path: &str) -> Option<u32> {
 /// Whether `root` holds a reservation file for check `id` (`conformance/reserved/C<id>-<slug>`). The one reader of the folder for a test:
 /// a test asks whether an id is reserved through this, never by listing the folder a tool writes (rule 79, C177).
 pub fn is_reserved(root: &Path, id: u32) -> bool {
-    let Ok(entries) = std::fs::read_dir(root.join(RESERVED_DIR)) else { return false };
-    entries.flatten().any(|e| id_of_path(&format!("{RESERVED_DIR}/{}", e.file_name().to_string_lossy())) == Some(id))
+    let Ok(entries) = std::fs::read_dir(root.join(RESERVED_DIR)) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|e| id_of_path(&format!("{RESERVED_DIR}/{}", e.file_name().to_string_lossy())) == Some(id))
 }
 
 /// The branch slug of a reservation file name (`C121-feat-x` gives `feat-x`).
