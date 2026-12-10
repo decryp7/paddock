@@ -325,11 +325,8 @@ test('chart: switching the theme draws the charts again with the new colours', a
   await canvas.evaluate((c) => ((c as HTMLCanvasElement & { pdBefore?: boolean }).pdBefore = true));
   const surface = () => chart.evaluate((el) => getComputedStyle(el).getPropertyValue('--pd-surface-1').trim());
   const surfaceBefore = await surface();
-  // Diagnostic (nightly root cause 1; removed with the fix): how the page runs on this host, not asserted. Frames the page paints per
-  // second before the click, and the milliseconds from the click to each step below on the page's own clock.
-  const fps = await page.evaluate(() => new Promise<number>((done) => { let n = 0; const t0 = performance.now(); const tick = () => { n++; if (performance.now() - t0 < 1000) requestAnimationFrame(tick); else done(n); }; requestAnimationFrame(tick); }));
+  // Diagnostic (nightly root cause 1; removed with the fix): where the time goes on this host, not asserted: the milliseconds from the click to each step below on the page's own clock.
   await page.evaluate(() => { (window as unknown as { pdT0: number }).pdT0 = performance.now(); });
-  console.log(`diag: frames in the first second before the click: ${fps}`);
   const since = () => page.evaluate(() => Math.round(performance.now() - (window as unknown as { pdT0: number }).pdT0));
   await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
   console.log(`diag: click returned at ${await since()} ms`);
