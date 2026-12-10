@@ -3692,10 +3692,17 @@ fn a_fast_generator_still_runs_in_every_merge_check() {
 mod merge_member {
     use super::*;
 
-    /// `(exit code, output)` of `dev merge member <args>` in `r`.
+    /// `(exit code, output)` of `dev merge member <args>` in `r`. The join rows (decision 333) answer through a stand-in that says
+    /// conformance passed: these tests are about the merge, not about conformance.
     fn member(r: &Repo, args: &[&str]) -> (i32, String) {
+        let rows = tempfile::tempdir().unwrap();
+        StandIn::new(rows.path(), "rows")
+            .answers(Actions::new().stdout(r#"{"ok":true,"gates":[{"id":"conformance","verdict":"passed"}]}"#))
+            .install()
+            .unwrap();
         let out = r
             .dev_cmd()
+            .env("PADDOCK_MERGE_CHECK_GATES", rows.path().join("rows"))
             .args(["merge", "member", "--root"])
             .arg(r.path())
             .args(args)
