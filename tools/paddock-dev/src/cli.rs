@@ -3,7 +3,7 @@ use crate::{
     ci_isolation, ci_job_model, ci_nextest_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust, ci_setup_windows_tests,
     debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook, input_hash, ipc_endpoints,
     lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr, pre_push, queue,
-    release_isolation, slots, test_cache, test_features, wait, worktree,
+    release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -106,6 +106,11 @@ enum Command {
     Deps {
         #[command(subcommand)]
         command: deps_cache::DepsCommand,
+    },
+    /// The rules file: `number` gives every `NEW-<slug>` rule the next free number and rewrites its citations and checks' rule fields.
+    Rules {
+        #[command(subcommand)]
+        command: RulesCommand,
     },
     /// Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and
     /// the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`).
@@ -717,6 +722,23 @@ struct LocksArgs {
 }
 
 #[derive(Subcommand)]
+enum RulesCommand {
+    /// Number the `NEW-<slug>` rules of docs/rules.md, rewrite every `rule NEW-<slug>` citation and each check's rule field, run
+    /// rustfmt on the Rust files it changed, then `check lists` and `gen check` (see `rules_number`).
+    Number {
+        /// The repository root (default: the current repository).
+        #[arg(long)]
+        root: Option<std::path::PathBuf>,
+        /// Print the plan; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip `check lists` and `gen check` after the rewrite (the rewrite and rustfmt still run).
+        #[arg(long)]
+        no_follow_up: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum DebriefCommand {
     /// Make this worktree ready for Debrief's host tests; idempotent (see `debrief_test_setup`).
     TestSetup(debrief_test_setup::TestSetupArgs),
@@ -1209,6 +1231,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         } => test_features::command(root, app),
         Command::Worktree { command } => worktree::command(command),
         Command::Deps { command } => deps_cache::command(command),
+        Command::Rules {
+            command: RulesCommand::Number { root, dry_run, no_follow_up },
+        } => rules_number::command(root, dry_run, !no_follow_up),
         Command::Debrief {
             command: DebriefCommand::TestSetup(a),
         } => debrief_test_setup::command(&a),
