@@ -112,9 +112,9 @@ test('decision 355: the constants the checks measure with are the registered one
 });
 
 // The goldens' negative controls: Playwright's own comparator, with the options the goldens run with, on reviewed goldens.
-const pw = dirname(require.resolve('playwright-core/package.json'));
-const compare = (require(join(pw, 'lib/coreBundle.js')) as { utils: { getComparator(mime: string): (a: Buffer, b: Buffer, o: object) => { errorMessage?: string } | null } }).utils.getComparator('image/png');
-const { PNG } = require(join(pw, 'lib/utilsBundle.js')) as { PNG: { sync: { read(b: Buffer): { width: number; height: number; data: Buffer }; write(p: object): Buffer } } };
+// Literal specifiers (the package exports both): a computed one leaves the planner unable to resolve the import, so it marks ui for every change.
+const compare = (require('playwright-core/lib/coreBundle') as { utils: { getComparator(mime: string): (a: Buffer, b: Buffer, o: object) => { errorMessage?: string } | null } }).utils.getComparator('image/png');
+const { PNG } = require('playwright-core/lib/utilsBundle') as { PNG: { sync: { read(b: Buffer): { width: number; height: number; data: Buffer }; write(p: object): Buffer } } };
 const goldenOptions = { threshold: checks.GOLDEN_SCREENSHOT_OPTIONS.threshold, maxDiffPixels: checks.GOLDEN_SCREENSHOT_OPTIONS.maxDiffPixels, maxDiffPixelRatio: checks.GOLDEN_SCREENSHOT_OPTIONS.maxDiffPixelRatio };
 
 /** The two status greys of a scheme, from the compiled token sheet (read through its CSS parser, ER-42). */
