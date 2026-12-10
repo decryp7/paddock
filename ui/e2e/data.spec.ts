@@ -325,21 +325,32 @@ test('chart: switching the theme draws the charts again with the new colours', a
   await canvas.evaluate((c) => ((c as HTMLCanvasElement & { pdBefore?: boolean }).pdBefore = true));
   const surface = () => chart.evaluate((el) => getComputedStyle(el).getPropertyValue('--pd-surface-1').trim());
   const surfaceBefore = await surface();
+  // Diagnostic (nightly root cause 1; removed with the fix): how the page runs on this host, not asserted. Frames the page paints per
+  // second before the click, and the milliseconds from the click to each step below on the page's own clock.
+  const fps = await page.evaluate(() => new Promise<number>((done) => { let n = 0; const t0 = performance.now(); const tick = () => { n++; if (performance.now() - t0 < 1000) requestAnimationFrame(tick); else done(n); }; requestAnimationFrame(tick); }));
+  await page.evaluate(() => { (window as unknown as { pdT0: number }).pdT0 = performance.now(); });
+  console.log(`diag: frames in the first second before the click: ${fps}`);
+  const since = () => page.evaluate(() => Math.round(performance.now() - (window as unknown as { pdT0: number }).pdT0));
   await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
+  console.log(`diag: click returned at ${await since()} ms`);
   // 1. The click switched the theme (the radio and the app's attribute), 2. the host's tokens are the light ones, 3. the chart was created
   // again (a new canvas), 4. and what it drew differs from before: each step says which of them failed (ER-27, ER-28).
   await expect(page.locator('html'), 'step 1: the click set data-theme=light on <html>').toHaveAttribute('data-theme', 'light');
+  console.log(`diag: step 1 at ${await since()} ms`);
   await expect.poll(surface, { message: `step 2: the pd-chart host reads the light tokens (--pd-surface-1 was ${surfaceBefore})` }).not.toBe(surfaceBefore);
+  console.log(`diag: step 2 at ${await since()} ms`);
   await expect
     .poll(() => chart.locator('canvas').evaluate((c) => !(c as HTMLCanvasElement & { pdBefore?: boolean }).pdBefore), {
       message: 'step 3: the chart was created again (its canvas is a new element, the marked one is gone)',
     })
     .toBe(true);
+  console.log(`diag: step 3 at ${await since()} ms`);
   await expect
     .poll(async () => chart.locator('canvas').evaluate((c) => (c as HTMLCanvasElement).toDataURL()), {
       message: `step 4: the new canvas shows other pixels than before (host --pd-surface-1 now ${await surface()})`,
     })
     .not.toBe(before);
+  console.log(`diag: step 4 at ${await since()} ms`);
 });
 
 test('forms: the error shows after the field was left, with the 14 px alert icon, and on submit', async ({ page }) => {
