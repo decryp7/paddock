@@ -3688,7 +3688,9 @@ fn a_fast_generator_still_runs_in_every_merge_check() {
 }
 
 /// `./dev merge member` (user decision 100, 2026-11-27): the train merge is made by the tool, with a fixed subject and trailers, and
-/// every reader reads the trailers first and the subject only as the fallback for a merge made by hand.
+/// every reader reads the trailers first and the subject only as the fallback for a merge made by hand. Unix only: the join rows answer
+/// through a `StandIn` (decision 333), and the command is OS-independent git work (ER-52: such tests run on Linux).
+#[cfg(unix)]
 mod merge_member {
     use super::*;
 
