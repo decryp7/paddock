@@ -17,7 +17,14 @@
 //! were moved. The check starts report-only (ER-41) and its list is the work list: each site is moved through the port, or waived with its
 //! reason; the Clippy ban follows the first run that finds none. Lists only shrink (ER-46): no baseline file.
 //!
-//! Lexical by design: a call inside a macro's tokens, a renamed import (`use std::time::Instant as I`) and a clock read through another
+//! **Test code that compares elapsed time (user decision 363, 2026-12-10).** The same check flags, in test code, a comparison
+//! (`<`, `<=`, `>`, `>=`) whose one side calls `elapsed`, `duration_since` or `saturating_duration_since` and whose other side names `Duration`
+//! (also inside the arguments of `assert!`, `assert_eq!` and their `debug_` forms): a test that asserts how long something took fails on a busy
+//! machine (ER-12: `a_hanging_plugin_is_killed_after_the_timeout` asserted under 8 s on a path measured at 7.2 to 9.7 s, and failed at 18 s on Windows;
+//! the stall-guard tests needed the whole reply inside a 250 ms read window). The accepted forms are an injected clock, a counted event, or
+//! a hang detector with a wide measured limit, which says so at its line or the line above with `// conformance: clock — <why>`.
+//!
+//! Lexical by design: a call inside a macro's tokens (other than the assert forms), a renamed import (`use std::time::Instant as I`) and a clock read through another
 //! path (`chrono`, `libc`) are not seen. Rust host only: born in Rust.
 
 use super::finding::Finding;
@@ -26,6 +33,7 @@ use super::lex::rust::production_lines;
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use paddock_repo_graph::model::os::is_test_file;
+use syn::spanned::Spanned;
 use syn::visit::Visit;
 
 /// The rule field: rule 42, share first (one implementation of a mechanism); the rule this check holds is NEW-clock-port
@@ -40,6 +48,11 @@ const TAG: &str = "clock";
 
 /// The types whose `now` is the OS clock.
 const TYPES: [&str; 4] = ["Timestamp", "Zoned", "SystemTime", "Instant"];
+
+const FIX_TEST: &str = "ER-12: a test does not assert elapsed wall time. Assert the event (the kill happened, the reply arrived) and pass the time in through `paddock_env::clock::ManualClock`; a hang detector with a wide measured limit takes `// conformance: clock — <why>` on its line or the line above (user decision 363).";
+
+/// The calls that read how long ago something was.
+const ELAPSED: [&str; 3] = ["elapsed", "duration_since", "saturating_duration_since"];
 
 const FIX: &str = "Take a `&dyn paddock_env::clock::Clock` (or a `fn() -> u32` made from one) and let the caller pass `SystemClock`; a test passes `ManualClock`. A true use that no test needs to set (a hang detector, a log's elapsed time) takes `// conformance: clock — <why>` on its line or the line above (user decision 358).";
 
@@ -72,6 +85,74 @@ pub fn scan(text: &str, test_file: bool) -> Vec<usize> {
         .into_iter()
         .filter(|l| production.get(l - 1).is_some_and(|p| !p.trim().is_empty()))
         .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines
+}
+
+/// The 1-based lines of the comparisons of an elapsed time with a `Duration` in test code (`test_file`: the whole file is test code; else only
+/// its `#[cfg(test)]` items). A file that does not parse has none.
+pub fn scan_durations(text: &str, test_file: bool) -> Vec<usize> {
+    struct Names {
+        elapsed: bool,
+        duration: bool,
+    }
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+            if ELAPSED.iter().any(|e| m.method == e) {
+                self.elapsed = true;
+            }
+            syn::visit::visit_expr_method_call(self, m);
+        }
+        fn visit_path_segment(&mut self, s: &'ast syn::PathSegment) {
+            if s.ident == "Duration" {
+                self.duration = true;
+            }
+            syn::visit::visit_path_segment(self, s);
+        }
+    }
+    fn names(e: &syn::Expr) -> Names {
+        let mut n = Names {
+            elapsed: false,
+            duration: false,
+        };
+        n.visit_expr(e);
+        n
+    }
+    struct Compares(Vec<usize>);
+    impl<'ast> Visit<'ast> for Compares {
+        fn visit_expr_binary(&mut self, b: &'ast syn::ExprBinary) {
+            if matches!(b.op, syn::BinOp::Lt(_) | syn::BinOp::Le(_) | syn::BinOp::Gt(_) | syn::BinOp::Ge(_)) {
+                let (l, r) = (names(&b.left), names(&b.right));
+                if (l.elapsed && r.duration) || (r.elapsed && l.duration) {
+                    self.0.push(b.op.span().start().line);
+                }
+            }
+            syn::visit::visit_expr_binary(self, b);
+        }
+        fn visit_macro(&mut self, m: &'ast syn::Macro) {
+            let last = m.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
+            if matches!(
+                last.as_str(),
+                "assert" | "assert_eq" | "assert_ne" | "debug_assert" | "debug_assert_eq" | "debug_assert_ne"
+            ) && let Ok(args) = m.parse_body_with(syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)
+            {
+                for a in &args {
+                    self.visit_expr(a);
+                }
+            }
+            syn::visit::visit_macro(self, m);
+        }
+    }
+    if !(text.contains("elapsed") || text.contains("duration_since")) {
+        return Vec::new();
+    }
+    let Ok(file) = syn::parse_file(text) else { return Vec::new() };
+    let mut c = Compares(Vec::new());
+    c.visit_file(&file);
+    let production = production_lines(text);
+    let masked_blank = |l: usize| production.get(l - 1).is_none_or(|p| p.trim().is_empty());
+    let mut lines: Vec<usize> = c.0.into_iter().filter(|l| test_file || masked_blank(*l)).collect();
     lines.sort_unstable();
     lines.dedup();
     lines
@@ -133,11 +214,21 @@ impl Check for C193 {
                     "fn g() {\n    // conformance: clock — a hang detector, no test sets it\n    let _ = Instant::now();\n    let _ = clock.now();\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        let _ = Instant::now();\n    }\n}\n",
                 ),
                 ("crates/c/tests/it/a.rs", "fn t() {\n    let _ = Instant::now();\n}\n"),
+                // Red (decision 363): a test asserting how long a call took (2); green: the same with a reasoned waiver.
+                (
+                    "crates/d/tests/it/slow.rs",
+                    "fn t() {\n    assert!(s.elapsed() < Duration::from_secs(8));\n}\n",
+                ),
+                (
+                    "crates/e/tests/it/hang.rs",
+                    "fn t() {\n    // conformance: clock — hang detector, 10x the measured time\n    assert!(s.elapsed() < Duration::from_secs(120));\n}\n",
+                ),
             ],
             expect: vec![
                 ("tools/a/src/window.rs", 3),
                 ("tools/a/src/window.rs", 4),
                 ("tools/a/src/window.rs", 5),
+                ("crates/d/tests/it/slow.rs", 2),
             ],
         }
     }
@@ -148,11 +239,35 @@ impl Check for C193 {
         for f in ctx.files().iter().filter(|f| read(f)) {
             let Some(text) = ctx.read(f) else { continue };
             probes += 1;
-            let lines = scan(&text, test_file(f));
-            if lines.is_empty() {
+            let is_test = test_file(f);
+            let lines = scan(&text, is_test);
+            let timed = scan_durations(&text, is_test);
+            if lines.is_empty() && timed.is_empty() {
                 continue;
             }
             let view = CommentView::of(&text, Kind::Rust);
+            for line in timed {
+                let site = || {
+                    Finding::warn(
+                        "C193",
+                        RULE,
+                        f,
+                        line,
+                        "a test compares an elapsed time with a Duration: it fails on a busy machine (ER-12, user decision 363)",
+                        FIX_TEST,
+                    )
+                };
+                findings.push(view.waiver(line, TAG).apply(site(), || {
+                    Finding::warn(
+                        "C193",
+                        RULE,
+                        f,
+                        line,
+                        "`conformance: clock` without a reason after the dash",
+                        FIX_TEST,
+                    )
+                }));
+            }
             for line in lines {
                 let site = || {
                     Finding::warn(
@@ -202,6 +317,24 @@ mod tests {
         let t = "fn real() {\n    Instant::now();\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        Instant::now();\n    }\n}\n";
         assert_eq!(scan(t, false), vec![2]);
         assert!(scan(t, true).is_empty(), "a test file is not read");
+    }
+
+    #[test]
+    fn a_test_comparing_an_elapsed_time_with_a_duration_is_a_site_at_the_comparison() {
+        let t = "#[test]\nfn t() {\n    let t = Instant::now();\n    assert!(t.elapsed() < Duration::from_secs(8));\n    assert!(Duration::from_secs(1) <= start.elapsed());\n    let ok = a.duration_since(b) > Duration::ZERO;\n}\n";
+        assert_eq!(scan_durations(t, true), vec![4, 5, 6]);
+    }
+
+    #[test]
+    fn a_comparison_that_is_not_elapsed_against_a_duration_is_not_a_site() {
+        let t = "#[test]\nfn t() {\n    assert!(n < 8);\n    assert!(took < Duration::from_secs(8));\n    assert_eq!(t.elapsed().as_secs(), 0);\n    assert!(t.elapsed() < limit);\n}\n";
+        assert!(scan_durations(t, true).is_empty());
+    }
+
+    #[test]
+    fn only_the_cfg_test_items_of_a_production_file_are_read_for_durations() {
+        let t = "fn real() {\n    if t.elapsed() > Duration::from_secs(1) {}\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        assert!(s.elapsed() < Duration::from_secs(1));\n    }\n}\n";
+        assert_eq!(scan_durations(t, false), vec![7]);
     }
 
     #[test]

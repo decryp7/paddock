@@ -67,6 +67,23 @@ fn c193_passes_the_adapter_a_reasoned_waiver_tests_and_apps() {
     assert_eq!(open, vec![("crates/z/src/a.rs", 3)], "{:?}", r.findings);
 }
 
+/// Decision 363: a test asserting how long a call took is a warning at the comparison; the same line with a reasoned waiver is clean.
+#[test]
+fn c193_reports_a_test_that_asserts_elapsed_time_and_accepts_a_reasoned_hang_detector() {
+    let bare = "#[test]\nfn t() {\n    let s = Instant::now();\n    assert!(s.elapsed() < Duration::from_secs(8));\n}\n";
+    let waived = "#[test]\nfn t() {\n    // conformance: clock — hang detector, wide measured limit\n    assert!(s.elapsed() < Duration::from_secs(120));\n}\n";
+    let tree = tree_of(&[("crates/x/tests/it/a.rs", bare), ("crates/y/tests/it/b.rs", waived)]);
+    let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
+    let open: Vec<(&str, usize)> = r
+        .findings
+        .iter()
+        .filter(|f| f.inline_waiver.is_none())
+        .map(|f| (f.file.as_str(), f.line))
+        .collect();
+    assert_eq!(open, vec![("crates/x/tests/it/a.rs", 4)], "{:?}", r.findings);
+    assert_eq!((r.errors(), r.warnings() >= 1), (0, true), "report-only: {:?}", r.findings);
+}
+
 /// The positive control (ER-33): the host ran the check over its own planted tree and it saw the clock reads.
 #[test]
 fn c193_control_sees_a_bare_clock_read() {
