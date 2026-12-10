@@ -54,6 +54,9 @@ pub struct RowKind {
     pub reads: Reads,
     /// What `merge sync-member` does with it.
     pub sync: Sync,
+    /// `merge member` runs it on the new train commit right after its merge check (user decision 333): a check one member made blocking
+    /// sees the code another member synced against the same train tip added ([`crate::merge_check::join_rows`]).
+    pub join: bool,
     /// The row is planned by the per-workspace lint loop (`fmt`, `clippy`, `clippy-windows`), where an inactive app's rows are named.
     pub lint: bool,
     /// How an inactive app's workspace is treated (per-workspace rows only; a fixed row has no workspace).
@@ -68,6 +71,7 @@ const fn fixed(name: &'static str) -> RowKind {
         scratch_skipped: false,
         reads: Reads::Nothing,
         sync: Sync::No,
+        join: false,
         lint: false,
         inactive: Inactive::Runs,
     }
@@ -91,6 +95,7 @@ pub const ROWS: &[RowKind] = &[
     RowKind {
         reads: Reads::Base,
         sync: Sync::Required,
+        join: true,
         ..fixed("conformance")
     },
     RowKind {
@@ -199,6 +204,12 @@ pub fn reads_of(first: &str) -> Reads {
 /// The `--only` selectors of the fast static rows `merge sync-member` runs, in table order.
 pub fn sync_selectors() -> Vec<&'static str> {
     ROWS.iter().filter(|k| k.sync != Sync::No).map(|k| k.name).collect()
+}
+
+/// The `--only` selectors of the rows `merge member` runs on the new train commit, in table order (decision 333); a pass needs each to
+/// say `passed`.
+pub fn join_selectors() -> Vec<&'static str> {
+    ROWS.iter().filter(|k| k.join).map(|k| k.name).collect()
 }
 
 /// The sync rows whose `passed` a pass needs.
@@ -322,6 +333,11 @@ mod tests {
     }
 
     /// The pass record's row set is the fixed names, sorted (a stable text), and holds no per-workspace kind.
+    #[test]
+    fn the_join_rows_are_conformance_alone() {
+        assert_eq!(join_selectors(), ["conformance"]);
+    }
+
     #[test]
     fn the_row_set_is_the_sorted_fixed_names() {
         let set = row_set();

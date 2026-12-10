@@ -10,7 +10,8 @@
 //!   merge is found from the history; `--reland` names any other);
 //! - a conflict stops it with the merge in progress and the message prepared (git keeps it in `MERGE_MSG`); it prints the next step and
 //!   never resolves anything;
-//! - after the merge it runs `merge check` on the new commit and returns its answer.
+//! - after the merge it runs `merge check` on the new commit, and when that passes the join rows ([`super::join_rows`], decision 333:
+//!   conformance on the combined train), and returns their answer; a finding there stops with the merge in place.
 //!
 //! It refuses a dirty tree, a merge already in progress and a detached HEAD before it changes anything.
 
@@ -38,6 +39,12 @@ pub struct Options<'a> {
 
 /// Merges the member into the train in HEAD, then checks the merge.
 pub fn command(root: Option<&Path>, member: &str, opts: &Options) -> Result<Report, CliError> {
+    command_with(root, member, opts, &super::join_rows::Real)
+}
+
+/// [`command`] with the runner of the join rows ([`super::join_rows`], decision 333): after a merge check that passes, the rows the row
+/// table marks `join` run on the new train commit, and a finding there stops with the merge in place.
+pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dyn super::join_rows::JoinRows) -> Result<Report, CliError> {
     if opts.old_base_anyway.is_some_and(|r| r.trim().is_empty()) {
         return Err(CliError::usage("--old-base-anyway needs a reason.")
             .with_hint("Say why, for example --old-base-anyway \"hotfix, the newer main work is unrelated\"."));
@@ -196,7 +203,7 @@ then run `./dev merge check HEAD`; or `git merge --abort`.\n{}",
         short(&before)
     );
     let checked = super::command(&Request {
-        root: Some(root),
+        root: Some(root.clone()),
         commit: Some(head.clone()),
         branch: None,
         target: None,
@@ -213,7 +220,13 @@ then run `./dev merge check HEAD`; or `git merge --abort`.\n{}",
         json!({"member": who.branch, "sync_ref": who.sync_ref, "sync_sha": sha, "merge": head, "before": before, "relands": relands});
     match checked {
         Ok(mut report) => {
-            report.text = format!("{said}\n{}", report.text);
+            // Decision 333: the combined train is the first tree that holds this member and every member synced against the same tip.
+            let join = super::join_rows::interpret(rows.run(&root, &before), &who.branch, &head, &before);
+            let text = format!("{said}\n{}\n{}", report.text, join.text.join("\n"));
+            if join.exit != paddock_cli::Exit::Ok {
+                return Err(CliError::new(join.exit, text));
+            }
+            report.text = text;
             report.data["member"] = data;
             Ok(report)
         }
@@ -241,4 +254,119 @@ fn message_file(git: &Git, root: &Path) -> Result<PathBuf, String> {
     let p = git.text(&["rev-parse", "--git-path", "paddock-merge-member-msg"])?;
     let p = PathBuf::from(p.trim());
     Ok(if p.is_absolute() { p } else { root.join(p) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::gates::GateRun;
+    use super::super::join_rows::JoinRows;
+    use super::*;
+    use std::cell::RefCell;
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let out = crate::git_env::git().args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A train `main` at tip T and two members synced against T: `feat/flagged` adds code (`flagged.rs`) and `feat/flip` makes a check
+    /// blocking (`blocking.toml`); neither holds the other. Built once per machine; each test copies it.
+    fn two_members() -> tempfile::TempDir {
+        let t = paddock_testkit::git_fixture::template("merge-member-join", include_str!("member.rs"), |build, _ready| {
+            git_in(build, &["init", "-q", "-b", "main"]);
+            paddock_testkit::git_fixture::lf_only(build);
+            let cfg = build.join(".git").join("config");
+            let text = std::fs::read_to_string(&cfg).unwrap();
+            std::fs::write(
+                &cfg,
+                format!("{text}[user]\n\tname = t\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n"),
+            )
+            .unwrap();
+            std::fs::write(build.join("base.txt"), "base\n").unwrap();
+            git_in(build, &["add", "-A"]);
+            git_in(build, &["commit", "-q", "-m", "chore: base"]);
+            for (branch, file, body) in [
+                ("feat/flagged", "flagged.rs", "rename(tmp, path)\n"),
+                ("feat/flip", "blocking.toml", "C999 = \"gate\"\n"),
+            ] {
+                git_in(build, &["checkout", "-q", "-b", branch, "main"]);
+                std::fs::write(build.join(file), body).unwrap();
+                git_in(build, &["add", "-A"]);
+                git_in(build, &["commit", "-q", "-m", &format!("feat: {file}")]);
+            }
+            git_in(build, &["checkout", "-q", "main"]);
+        });
+        let d = tempfile::tempdir().unwrap();
+        paddock_testkit::git_fixture::copy_tree(&t, d.path());
+        d
+    }
+
+    /// The join row as conformance would answer it: the newly blocking C999 flags `flagged.rs` once both are in the tree.
+    #[derive(Default)]
+    struct Conformance {
+        bases: RefCell<Vec<String>>,
+    }
+
+    impl JoinRows for Conformance {
+        fn run(&self, root: &Path, base: &str) -> Result<GateRun, String> {
+            self.bases.borrow_mut().push(base.to_string());
+            let both = root.join("flagged.rs").exists() && root.join("blocking.toml").exists();
+            let (code, row) = if both {
+                (
+                    1,
+                    serde_json::json!({"id": "conformance", "verdict": "failed", "reason": "C999 flags flagged.rs:1", "log": "/l/conformance.log"}),
+                )
+            } else {
+                (0, serde_json::json!({"id": "conformance", "verdict": "passed"}))
+            };
+            Ok(GateRun {
+                code: Some(code),
+                text: String::new(),
+                wire: Some(serde_json::json!({ "gates": [row] })),
+            })
+        }
+    }
+
+    const OPTS: Options = Options {
+        relands: &[],
+        old_base_anyway: None,
+    };
+
+    /// Decision 333: two members synced against the same train tip each pass alone; the second to join brings the finding of the
+    /// combined tree, and `merge member` stops on it with the merge in place, naming the member and the check.
+    #[test]
+    fn the_second_member_synced_against_the_same_tip_stops_at_the_join_on_the_combined_trees_finding() {
+        let d = two_members();
+        let r = d.path();
+        let rows = Conformance::default();
+        let first = command_with(Some(r), "feat/flagged", &OPTS, &rows).unwrap();
+        assert!(first.text.contains("join rows: passed"), "{}", first.text);
+        let before = git_in(r, &["rev-parse", "HEAD"]);
+        let e = command_with(Some(r), "feat/flip", &OPTS, &rows).unwrap_err();
+        assert_eq!(e.exit, paddock_cli::Exit::Findings, "{}", e.message);
+        assert!(
+            e.message
+                .contains("::error::merge member: feat/flip joined the train with a finding")
+                && e.message.contains("conformance: C999 flags flagged.rs:1")
+                && e.message.contains(&format!("git reset --hard {}", &before[..9])),
+            "{}",
+            e.message
+        );
+        // The merge is in place, and the row ran on it against the train before it.
+        assert_eq!(git_in(r, &["rev-parse", "HEAD^1"]), before);
+        assert_eq!(git_in(r, &["rev-parse", "HEAD^2"]), git_in(r, &["rev-parse", "feat/flip"]));
+        assert_eq!(rows.bases.borrow().last().unwrap(), &before);
+    }
+
+    /// The control: each member alone joins the train tip it was synced against.
+    #[test]
+    fn either_member_alone_joins() {
+        for m in ["feat/flagged", "feat/flip"] {
+            let d = two_members();
+            let rows = Conformance::default();
+            let ok = command_with(Some(d.path()), m, &OPTS, &rows).unwrap();
+            assert!(ok.text.contains("join rows: passed"), "{m}: {}", ok.text);
+            assert_eq!(rows.bases.borrow().len(), 1, "{m}: the join rows ran once");
+        }
+    }
 }
