@@ -192,9 +192,13 @@ decides the arguments and the printed line). A push that skips them prints `advi
 them. A run with a file list the caller gave (`--files`) is not measured from the base, so it runs them (not measured never passes, ADR 0089). Reason: an outside advisory (lettre 0.11.23,
 2026-11-18) turned every push of every branch red, also those that touch no dependency.
 
-**A yanked crate (user decision 227, 2026-12-03).** The deny.toml files keep `yanked = "deny"`. A branch, a trial, a train and a push to main add
-cargo-deny's `--warn yanked` (`./dev ci deny-flags`, `tools/paddock-dev/src/deny_policy.rs`, the push hook's row too), so a yanked version is a warning there;
-the nightly (`schedule`, or `os_full`), a tag and a release run stay strict. `tests/it/deny_flags.rs` checks every deny step.
+**Advisories and yanked crates are the nightly audit's alone (user decision 361, 2026-12-10; 227 before it).** An advisory or a yanked version appears while
+main is unchanged and turned nine jobs red a night (nightlies 9661, 9901, 10023). Every `cargo deny` step of CI (the workspace legs, the nightly's too, the app
+gates and the release workflows, the demos' and `publish.yml`) now runs `licenses bans sources` only: `./dev ci deny-flags` prints them
+(`tools/paddock-dev/src/deny_policy.rs`), the release workflows name them. The `audit` job of nightly.yml (`./dev audit nightly`) is the one place that checks advisories
+for every lockfile and names each advisory, crate and lockfile; it fails the nightly only when the repository variable `PADDOCK_AUDIT_ENFORCE` is `1` (ER-41; the
+user sets it). The deny.toml files keep `yanked = "deny"` for that audit. The push hook keeps its own scope above and warns on a yanked crate there
+(`PUSH_FLAGS`). `tests/it/deny_flags.rs` checks every deny step.
 
 **Fix items of a landing (ADR 0117 WP-4, ER-12).** A commit may land on a run that is green with fix items: red only through FLAKY tests of crates and
 apps its plan did not reach (`ci_runs/green.rs`, the one definition of green that `./dev ci verdict`, `./dev ci reuse`, the queue and the planner's base

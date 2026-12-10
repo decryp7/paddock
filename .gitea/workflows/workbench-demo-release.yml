@@ -4,7 +4,7 @@
 # with them and the version's notes. The app's tags are its own: the packages and crates release from `v*` (publish.yml),
 # and ci.yml's `v*` tag filter never matches `workbench-demo-v*`.
 #
-# Before tagging (rule 25): `cargo deny check advisories` in apps/workbench-demo/src-tauri, one CI run with bundles
+# Before tagging (rule 25): `cargo deny check licenses bans sources` in apps/workbench-demo/src-tauri, one CI run with bundles
 # (workflow_dispatch below builds them without releasing), the icon check, and the First launch notes (added here).
 # The demo has no updater key yet: its builds say "Updates are not available in this build" and no latest.json is
 # published. Secrets: RELEASE_TOKEN (a Gitea token with write:repository) for the release.
@@ -88,13 +88,13 @@ jobs:
           npx playwright install --with-deps chromium
           npx playwright test --project=workbench-demo
 
-      - name: App (fmt, clippy, tests on the mock runtime, advisories)
+      - name: App (fmt, clippy, tests on the mock runtime, licences, bans, sources)
         working-directory: apps/workbench-demo/src-tauri
         run: |
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo nextest run --workspace --config-file ../../../crates/.config/nextest-demos.toml --profile ci
-          cargo deny check
+          cargo deny check licenses bans sources
 
   bundle:
     name: bundle (${{ matrix.os }})

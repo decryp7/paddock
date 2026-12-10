@@ -1,12 +1,14 @@
-//! Every `cargo deny` step that can run on a branch, a trial or a train takes its yanked-crate policy from `dev ci deny-flags`
-//! (`paddock_dev::deny_policy`, user decision 227, 2026-12-03). The deny.toml files keep `yanked = "deny"`: a step that skips the flags
-//! stays strict, so a missing flag shows as a red branch, and a loosened deny.toml shows here (ER-33).
+//! Every `cargo deny` step takes its checks from `dev ci deny-flags` (`paddock_dev::deny_policy`): licences, bans and sources; advisories,
+//! yanked crates included, are the nightly audit's alone (user decision 361, 2026-12-10; 227 before it). The deny.toml files keep
+//! `yanked = "deny"` for that audit, and a step that skips the flags runs every check, which is only stricter (ER-33).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::deny_policy::{RunKind, flags};
 use std::path::{Path, PathBuf};
 
 /// The expression every branch-capable step appends: nothing without the tool (strict), the tool's flags with it.
 const EXPRESSION: &str = "${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}\" ci deny-flags)}";
+
+/// The checks a workspace leg and a release gate run (user decision 361): advisories, yanked crates included, are the nightly `audit` job's.
+const CHECKS: &str = "licenses bans sources";
 
 /// Workflows that run only on a release or tag, where a yanked crate must stay an error, and so keep the plain command.
 const RELEASE_ONLY: &[(&str, &str)] = &[
@@ -112,7 +114,6 @@ fn every_deny_toml_keeps_yanked_denied_so_a_strict_run_needs_no_flag() {
         checked += 1;
     }
     assert!(checked >= 10, "found {checked} deny.toml files");
-    assert!(flags(RunKind::Strict).is_empty());
 }
 
 /// What the expression expands to in bash with this environment (the real binary under test; its notice goes to standard error).
@@ -138,21 +139,58 @@ fn the_expression_expands_to_the_flags_of_the_runs_kind_and_nothing_without_a_wo
         ("GITHUB_REF", "refs/heads/trial/x"),
     ];
     let with_tool: Vec<(&str, &str)> = branch.iter().copied().chain([("PADDOCK_DEV", crate::dev_bin::PATH)]).collect();
-    assert_eq!(expand(&with_tool), "--warn yanked");
+    assert_eq!(expand(&with_tool), CHECKS, "a branch leg leaves the advisories to the nightly audit");
     let tag = [
         ("GITHUB_WORKSPACE", root),
         ("GITHUB_EVENT_NAME", "push"),
         ("GITHUB_REF", "refs/tags/dyno-v1.0.0"),
         ("PADDOCK_DEV", crate::dev_bin::PATH),
     ];
-    assert_eq!(expand(&tag), "", "a tag run stays strict");
+    assert_eq!(expand(&tag), CHECKS, "a tag run too: a release gate does not fail on an advisory (user decision 361)");
     let nightly = [
         ("GITHUB_WORKSPACE", root),
         ("GITHUB_EVENT_NAME", "schedule"),
         ("GITHUB_REF", "refs/heads/main"),
         ("PADDOCK_DEV", crate::dev_bin::PATH),
     ];
-    assert_eq!(expand(&nightly), "", "the nightly stays strict");
-    // Positive control: no workspace, no flag (strict), and the tool is not asked.
+    assert_eq!(expand(&nightly), CHECKS, "the nightly workspace legs too: the nightly `audit` job is the one place for advisories");
+    // Positive control: no workspace, no tool (a plain `cargo deny check`: every check, advisories too), and the tool is not asked.
     assert_eq!(expand(&[("PADDOCK_DEV", crate::dev_bin::PATH), ("GITHUB_REF", "refs/heads/x")]), "");
+}
+
+/// The `cargo deny ... check` lines of a file's text (comments left out) that run the advisories: neither the expression nor the named checks.
+fn advisory_deny_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && l.contains("cargo deny") && l.contains("check"))
+        .filter(|l| !l.contains(EXPRESSION) && !l.contains("check licenses bans sources"))
+        .map(String::from)
+        .collect()
+}
+
+/// Decision 361: no deny step of any workflow, branch or release, runs the `advisories` check: it takes the expression (the checks
+/// above) or names them itself. The nightly `audit` job (`./dev audit nightly`) is the one place that fails on an advisory.
+#[test]
+fn no_deny_step_runs_the_advisories_check() {
+    let root = root();
+    let mut all = Vec::new();
+    files(&root.join(".gitea/workflows"), None, &mut all);
+    files(&root.join(".gitea/actions"), Some("action.yml"), &mut all);
+    all.push(root.join("crates/paddock.ci.json"));
+    let mut offending = Vec::new();
+    for f in all {
+        let rel = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        let text = std::fs::read_to_string(&f).unwrap().replace("\\\"", "\"");
+        offending.extend(advisory_deny_lines(&text).into_iter().map(|l| format!("{rel}: {l}")));
+    }
+    assert!(offending.is_empty(), "a deny step still runs every check, advisories included: {offending:#?}");
+}
+
+#[test]
+fn positive_control_the_scan_sees_a_deny_step_that_runs_the_advisories() {
+    assert_eq!(advisory_deny_lines("run: cargo deny check").len(), 1);
+    assert_eq!(advisory_deny_lines("run: cargo deny --workspace check advisories").len(), 1);
+    assert_eq!(advisory_deny_lines(&format!("run: cargo deny check {EXPRESSION}")).len(), 0);
+    assert_eq!(advisory_deny_lines("run: cargo deny check licenses bans sources").len(), 0);
+    assert_eq!(advisory_deny_lines("# cargo deny check in a comment").len(), 0);
 }
