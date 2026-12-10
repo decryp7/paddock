@@ -233,3 +233,20 @@ fn package_names_keep_the_scope() {
     assert_eq!(package_name("name/sub"), "name");
     assert_eq!(package_name("@scope"), "@scope");
 }
+
+#[test]
+fn the_shared_computed_specifier_cases_count_as_the_eslint_rule_does() {
+    // The one case list the ESLint rule paddock/planner-resolvable-import runs too (user decision 365): a change of what the planner
+    // can read changes this file, and the rule's test then fails until its copy follows.
+    let cases: serde_json::Value = serde_json::from_str(include_str!("computed-specifier-cases.json")).unwrap();
+    let cases = cases["cases"].as_array().unwrap();
+    assert!(
+        cases.len() >= 10,
+        "the case list is the positive control; it cannot be near empty (ER-33)"
+    );
+    for c in cases {
+        let code = c["code"].as_str().unwrap();
+        let want = c["computed"].as_u64().unwrap() as usize;
+        assert_eq!(specifiers("x/f.ts", code).unwrap().dynamic, want, "{code}");
+    }
+}

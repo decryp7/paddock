@@ -38,6 +38,7 @@ try {
     .map((e) => e.name);
   const metas = [];
   for (const m of modules(files)) {
+    // planner-import: each check module the folder holds, found at run time
     const mod = (await import(pathToFileURL(join(dir, m.file)).href)).default;
     if (mod?.id !== m.id) {
       throw new Error(`conformance/src/checks/${m.file} exports id ${JSON.stringify(mod?.id)}, not ${m.id}: the file name and the id must agree`);

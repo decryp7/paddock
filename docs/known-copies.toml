@@ -1602,3 +1602,17 @@ adr = "0123"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "The nightly's `installers (<App>, ...)` jobs are matched by their display name. They run only in the nightly and are never reused, so the scope line carries no name for them (ADR 0123 §3, out of scope on purpose); the match leaves when the nightly's installer jobs are written into the line or the nightly is split by app."
+
+[[mechanism]]
+id = "computed-specifier"
+title = "Which import() and require() specifiers the repository planner can read (user decision 365)"
+canonical = "paddock-dev"
+paths = ["tools/paddock-dev/src/repo_model/ts.rs"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["eslint/src/rules/planner-resolvable-import.cjs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The ESLint rule paddock/planner-resolvable-import copies the planner's fold (ts.rs, Collect and fold) because an ESLint rule runs in JavaScript and the planner in Rust. Both run the one case list tools/paddock-dev/src/repo_model/ts/computed-specifier-cases.json (the Rust test the_shared_computed_specifier_cases_count_as_the_eslint_rule_does and eslint/test/rules-planner-import.test.cjs), so a change on one side fails until the other follows; the rule's message names the planner's reason word for word, which its test reads from ts.rs. It leaves when the planner can be asked per file from the lint (a ./dev subcommand the preset calls)."

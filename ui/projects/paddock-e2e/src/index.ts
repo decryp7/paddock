@@ -75,6 +75,7 @@ export {
 export { dialogFitProblems, openEveryDialog, measureDialogWindow, FIT_SCALES, FIT_WORK_AREAS, MAX_FOOTER_GAP, type DialogFitOptions, type DialogWindowMeasure } from './dialog-fits.ts';
 export { WorkbenchApp, WorkbenchFrame, WorkbenchActivityBar, WorkbenchExplorer, WorkbenchPalette } from './workbench.ts';
 export { renderFlaky, type Flaky } from './retried-reporter.ts';
+export { AttemptRecords, attemptKey, copyKey, isRed, type AttemptRecord, type AttemptResult, type AttemptTest } from './attempt-records.ts';
 export { readVersion, RELEASE_VERSION } from './version.ts';
 export {
   appBuildGuard,

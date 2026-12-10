@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 const repo = process.argv[2];
 const out = process.argv[3];
 const H = dirname(new URL(import.meta.url).pathname);
+// planner-import: the conformance runner of the checkout named on the command line
 const { runChecks } = await import(pathToFileURL(join(repo, 'conformance/src/runner.mjs')).href);
 const rows = readFileSync(join(H, 'out.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 const ID = { 'C39-freed-port.mjs': 'C39', 'C53-pid-kills.mjs': 'C53', 'C119-dev-before-toolchain.mjs': 'C119', 'C120-layout-guess.mjs': 'C120', 'C121-declared-data.mjs': 'C121', 'C122-test-path-text.mjs': 'C122', 'C123-test-process-builder.mjs': 'C123', 'C124-gate-outcomes.mjs': 'C124', 'C125-machine-paths.mjs': 'C125', 'C130-stand-in-fixtures.mjs': 'C130', 'C131-golden-machine.mjs': 'C131' };

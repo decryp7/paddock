@@ -20,6 +20,17 @@ test('only tests that passed after a retry are listed', () => {
   assert.equal(r.printsToStdio(), false);
 });
 
+test('decision 365: a flaky test is named per repeat, through the shared attempt records', () => {
+  const r = new RetriedReporter();
+  const copy = (repeat: number) => ({ ...t('opens'), repeatEachIndex: repeat });
+  r.onTestEnd(copy(0), { status: 'passed', retry: 0 });
+  r.onTestEnd(copy(1), { status: 'failed', retry: 0 });
+  r.onTestEnd(copy(1), { status: 'passed', retry: 1 });
+  assert.deepEqual(r.flaky, [{ project: 'chromium', file: 'home.spec.ts', title: 'Home > opens [repeat 2]', retries: 1 }]);
+  // It keeps Playwright's exit code: flakes are graded by ER-12's FLAKY rule, not by this list (decision 365, agreed scope).
+  assert.equal((r.onEnd as () => unknown).call(new RetriedReporter({ file: '/dev/null/never', env: {} })), undefined);
+});
+
 test('renders a table with escaped cells, or nothing', () => {
   assert.equal(renderFlaky([]), '');
   assert.match(renderFlaky([{ project: 'p', file: 'f', title: 'a | b', retries: 1 }]), /\| p \| f \| a \\\| b \| 1 \|/);

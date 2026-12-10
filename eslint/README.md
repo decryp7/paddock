@@ -53,4 +53,6 @@ first green run on the real tree, which is recorded in src/bulk.cjs; read the fi
 (the ui: `projects`). `test/wiring.test.cjs` checks for every app and the ui that a planted loop gets the rule when it is on and not when
 it is off.
 
+`paddock/planner-resolvable-import` (in the preset, every `.ts`, `.mts`, `.cts`, `.js`, `.mjs` and `.cjs` file; blocking, user decision 365) fails an `import()` or `require()` whose specifier the repository planner (`./dev plan`) cannot read: a computed path makes the planner plan everything the file's project reaches. Write a literal (a package's exported subpath, a relative path) or put `// planner-import: <reason>` on the line before. The rule copies the planner's rule; both run `tools/paddock-dev/src/repo_model/ts/computed-specifier-cases.json`.
+
 `paddock/no-navigator-platform` (in the preset; report-only like `no-backend-call-in-loop`: `PADDOCK_BULK_LINT=warn`, the lint:report step) refuses a direct `navigator.platform` read (also `window.`/`globalThis.` and a destructured `platform`) outside `shell/platform/src/platform.ts` and `paddock-e2e/src/keyboard.ts`: "is this a Mac" has one definition, `currentPlatform` of `@decryp7/paddock-ui/shell/platform` in the app and `isMacNavigator`/`pageIsMac` in a spec (docs/lessons.md 2026-11-30).
