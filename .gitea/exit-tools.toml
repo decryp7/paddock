@@ -1,0 +1,13 @@
+# The tools that turn an exit code into a step's verdict (rule 113). C100 (tools/paddock-dev/src/gates/shell.rs `ExitTools`) reads this
+# with the toml parser. A step `cmd || code=$?` followed by `./dev <command> --code "$code"` is gated by that tool: the failure is
+# kept for it, not swallowed. Without a declared tool the same shape stays report-only ("cannot fail the job"). A test holds each
+# entry to the real command line (`the_exit_tools_register_names_real_commands` in tools/paddock-dev/src/cli.rs), so a tool that is renamed or loses its flag fails there.
+# Review: 2026-12-30 (ER-41; delete it if C100 reads the tools from their own command definitions by then).
+
+[[tool]]
+command = "ci nextest-exit"
+code_flag = "--code"
+
+[[tool]]
+command = "ci playwright-exit"
+code_flag = "--code"
