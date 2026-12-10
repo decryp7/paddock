@@ -15,7 +15,7 @@
 // (`document.documentElement`, `document.body`). Lexical limits: an element passed through another variable (`const b = a`) is another
 // root, and a wait in a function the draw's function calls is not seen; both need a `canvas-font:` waiver. A canvas that draws no text,
 // or measures text that the DOM shows anyway, says why in a `// canvas-font: <reason>` comment on or directly above the call; a waiver
-// without a reason is a finding.
+// without a reason is a finding, and so is a second draw under one waiver (round 12 P3-4: one comment covered two draws on a line).
 // Blocks (ER-41) since its first green run on the real tree, recorded 2026-12-09: CI run 9978's ui lint report (0 findings of this rule
 // in 982 files) and lint:report of every app with a chart (Debrief, Dyno, Pitcrew, Pitwall, Spotter: 0 findings) on 2076dcaa3, after
 // the per-draw judgement of the charts round 11 (review of b738c3d7d, P2-8). Review date: 2027-02-28 (delete it if nothing was caught).
@@ -135,6 +135,7 @@ module.exports = {
     messages: {
       draw: 'This canvas is drawn before its fonts are waited for. Await `chartFontReady(el, option)` from @decryp7/paddock-ui/chart before the first draw (decision 326), or say why it needs no wait in a `// canvas-font: <reason>` comment.',
       reason: 'A `canvas-font:` waiver needs its reason after the colon.',
+      shared: 'One `canvas-font:` waiver covers one draw (round 12 P3-4): give this draw its own waiver on its own line.',
     },
   },
   create(context) {
@@ -198,10 +199,13 @@ module.exports = {
       'Program:exit'() {
         // Judged at the end: a host or `init` name may be bound after the code that uses it is seen.
         const isDraw = (node) => isContext2d(node) || isEchartsInit(node, hostNames) || (node.callee.type === 'Identifier' && initNames.has(node.callee.name));
+        const used = new Set();
         for (const node of draws.filter(isDraw)) {
           const w = waiver(node);
           if (w) {
             if (!/canvas-font:\s*\S/.test(w.value)) context.report({ node, messageId: 'reason' });
+            else if (used.has(w)) context.report({ node, messageId: 'shared' });
+            used.add(w);
             continue;
           }
           if (!covered(node)) context.report({ node, messageId: 'draw' });

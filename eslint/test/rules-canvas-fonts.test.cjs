@@ -58,6 +58,8 @@ ts().run('canvas-after-fonts', rules['canvas-after-fonts'], {
     { code: 'const chart = lib.init(this.surface, theme);', errors: [{ messageId: 'draw' }] },
     { code: "const c = this.echartsLib.init(el);", errors: [{ messageId: 'draw' }] },
     { code: "// canvas-font:\nconst ctx = canvas.getContext('2d');", errors: [{ messageId: 'reason' }] },
+    // Round 12 P3-4: one waiver covers one draw; a second draw on its line needs its own (or its own line).
+    { code: "// canvas-font: a row of runs, no text\nconst a = c1.getContext('2d'), b = echarts.init(el);", errors: [{ messageId: 'shared' }] },
     // Round 10 P2-8: a bare `init` imported from echarts/core or echarts, with no wait.
     { code: "import { init } from 'echarts/core';\nconst chart = init(el);", errors: [{ messageId: 'draw' }] },
     { code: "import { init as start } from 'echarts';\nconst chart = start(el, 'paddock');", errors: [{ messageId: 'draw' }] },
