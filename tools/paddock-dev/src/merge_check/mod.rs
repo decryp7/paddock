@@ -55,6 +55,7 @@ mod stale_base;
 mod static_rows;
 pub mod sync_member;
 mod testnames;
+pub mod tool_merge;
 pub mod trial_dispatch;
 mod whole_file;
 
