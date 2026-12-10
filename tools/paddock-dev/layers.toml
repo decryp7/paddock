@@ -104,6 +104,7 @@ modules = [
     "plan_graph",
     "plan_repo",
     "registers",
+    "rules_number",
     "plan_since",
     "repo_model",
     "run_scope",
