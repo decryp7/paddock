@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { crispStacks, cutRowRuns, shortCueStyle, SHORT_RHYTHM, SHORT_ROW_CUT_PX, SHORT_ROW_MIN_PX, shortRowBands, type PdShortDraw, type PdShortShape, BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX, PATTERN_EDGE_PX, PD_BAR_RADIUS, plotArea, stackLayoutPatch, stackMinSegmentPx, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackTops, withStackGap, type StackLayoutChart } from './stack';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { canvasRowImage, crispStacks, cutRowRuns, shortCueStyle, SHORT_RHYTHM, SHORT_ROW_CUT_PX, SHORT_ROW_MIN_PX, shortRowBands, type PdShortDraw, type PdShortShape, BUCKET_BAR_PX, MIN_BAR_PX, maxBucketsForWidth, PATTERN_BAR_PX, PATTERN_EDGE_PX, PD_BAR_RADIUS, plotArea, stackLayoutPatch, stackMinSegmentPx, withPatternEdge, STACK_GAP_MIN_FILL_DEVICE_PX, stackCorners, stackGap, stackGapFits, stackTops, withStackGap, type StackLayoutChart } from './stack';
 
 describe('stack corners', () => {
   it('finds the top segment of each stack, skipping empty series', () => {
@@ -491,5 +491,42 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect(PATTERN_EDGE_PX).toBe(2);
     expect(withPatternEdge({ color: '#c00' })).toEqual({ color: '#c00' });
     expect(withPatternEdge({ color: '#fff', decal: {}, borderColor: '#888', borderWidth: 2 })).toEqual({ color: '#fff', decal: {}, borderColor: '#888', borderWidth: 2 });
+  });
+});
+
+describe('canvasRowImage paints the bands of a stacked short status (round 13 P2-2)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** A 2D context that paints into a grid of colours, clipped to the canvas like a real one. */
+  function paintingCanvas(): void {
+    const real = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string, o?: ElementCreationOptions) => {
+      if (tag !== 'canvas') return real(tag, o);
+      const c = { width: 0, height: 0, grid: [] as string[][], getContext: () => ctx } as unknown as HTMLCanvasElement & { grid: string[][] };
+      const ctx = {
+        fillStyle: '',
+        fillRect(x: number, y: number, w: number, h: number) {
+          if (c.grid.length !== c.height) c.grid = Array.from({ length: c.height }, () => Array.from({ length: c.width }, () => ''));
+          for (let yy = Math.max(0, y); yy < Math.min(c.height, y + h); yy += 1)
+            for (let xx = Math.max(0, x); xx < Math.min(c.width, x + w); xx += 1) c.grid[yy]![xx] = this.fillStyle;
+        },
+      };
+      return c;
+    });
+  }
+  const rowsOf = (img: unknown) => (img as { grid: string[][] }).grid.map((r) => r.map((p) => (p === 'I' ? '#' : '.')).join(''));
+
+  it('starts its bands at the turn and wraps the band that crosses the bottom back to the top', () => {
+    paintingCanvas();
+    // Runs ink 2, cut 1, ink 2; bands ink 2, cut 1, ink 2 (5 rows), turned down by 1: ink rows 1-2, cut row 3, ink row 4 and row 0.
+    const img = canvasRowImage([2, 1, 2], 'I', 'S', 0, [2, 1, 2], 1);
+    expect(rowsOf(img)).toEqual(['##.##', '##.##', '##.##', '.....', '##.##']);
+  });
+
+  it('turns the runs right and wraps them at the end', () => {
+    paintingCanvas();
+    // Turned right by 1: what falls off the right end comes back at column 0.
+    const img = canvasRowImage([2, 1, 2], 'I', 'T', 1, [2, 1, 2], 0);
+    expect(rowsOf(img)).toEqual(['###.#', '###.#', '.....', '###.#', '###.#']);
   });
 });
