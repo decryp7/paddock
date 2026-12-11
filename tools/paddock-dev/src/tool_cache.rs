@@ -33,10 +33,15 @@ pub fn exe(name: &str) -> String {
     if cfg!(windows) { format!("{name}.exe") } else { name.to_string() }
 }
 
-/// Marks a cache entry `dir` as used now (its modification time), so `./dev`'s prune keeps it for a day. Errors are ignored: it
-/// is only a hint (a miss costs a rebuild).
+/// Marks a cache entry `dir` as used now (its modification time), so `./dev`'s prune keeps it for a day. A failure is not fatal (a
+/// miss costs a rebuild) but is printed with its cause, since the prune then ages the entry out (ER-27).
 pub fn touch(dir: &Path) {
-    let _ = std::fs::File::open(dir).and_then(|f| f.set_modified(SystemTime::now()));
+    if let Err(e) = paddock_env::file_time::set_modified(dir, SystemTime::now()) {
+        eprintln!(
+            "::warning::tool cache: cannot mark {} as used ({e}); the prune may remove it and the tool is built again. Next step: check the folder's permissions",
+            dir.display()
+        );
+    }
 }
 
 /// A run's own hold on a cached tool (see the module docs). Removed when dropped.
@@ -686,6 +691,20 @@ mod tests {
         let pid = c.id();
         c.wait().unwrap();
         pid
+    }
+
+    /// A cache hit marks its entry folder as used now, on every OS (on Windows a plain `File::open` cannot open a folder).
+    #[test]
+    fn touch_renews_a_folders_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
+        paddock_testkit::file_time::set_folder_time(dir.path(), old);
+        touch(dir.path());
+        let renewed = std::fs::metadata(dir.path()).unwrap().modified().unwrap();
+        assert!(
+            renewed > old + Duration::from_secs(24 * 3600),
+            "the folder keeps its old time: {renewed:?}"
+        );
     }
 
     fn touch_all(dir: &Path, names: &[&String]) {
