@@ -8,7 +8,7 @@ Conventional Commits; one semver tag for the whole repo.
 - C172 (no VM or container in local gate code), C176 (a test joins onto the shared temp folder) and C177 (a test reads a tool-written register live) are gates; their findings are fixed at the cause (C172 now flags a start, not a mention, and the unwired `pre_push/warm.rs` is deleted; C177 tests ask `check_ids::is_reserved`), first green run ci.yml trial run 10071. C179 stays report-only: `tools/paddock-dev` still has 199 undeclared blind reads.
 
 ### C179 blocks
-- C179 (a crate whose tests read files the graph cannot resolve declares them) is a gate. A crate listed in `no_test_cache` (tools/paddock-dev, decisions 113 and 367) is never cached and nothing depends on it, so its blind reads need no `test-reads`; a stale glob it declares is still a finding. First green run: FIRST_GREEN_RUN.
+- C179 (a crate whose tests read files the graph cannot resolve declares them) is a gate. A crate listed in `no_test_cache` (tools/paddock-dev, decisions 113 and 367) is never cached and nothing depends on it, so its blind reads need no `test-reads`; a stale glob it declares is still a finding. First green run: ci.yml trial run 10089 on trial/chore/c179-paddock-dev-reads (2026-12-11).
 
 ### C187 blocks (rule 105)
 - C187 (a delete beside a bare-pid judgement, a lock file made by `create_new(true)`) is a gate: the four Debrief findings are fixed, its first green run is ci.yml trial run 9973, and its `[[report_only]]` entry is gone.

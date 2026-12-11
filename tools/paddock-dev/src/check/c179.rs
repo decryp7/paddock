@@ -13,7 +13,7 @@
 //! A crate listed in `no_test_cache` of docs/test-cache.toml (tools/paddock-dev, decision 113) is never offered for reuse and nothing
 //! depends on it, so its blind sites need no declaration (user decision 367); a stale glob it declares is still a finding.
 //!
-//! Errors, blocking (mode gate) since its first green run on the real tree (ER-41): FIRST_GREEN_RUN. No baseline file (ER-46): the
+//! Errors, blocking (mode gate) since its first green run on the real tree (ER-41): ci.yml trial run 10089 on trial/chore/c179-paddock-dev-reads (2026-12-11). No baseline file (ER-46): the
 //! report is the list. Rust host only: born in Rust.
 
 use super::finding::Finding;
