@@ -26,14 +26,10 @@ pub enum Scope {
 
 impl Scope {
     /// The `cargo deny` arguments of this scope. A push is a branch run: a yanked crate is a warning, as in CI's branch, trial and
-    /// train runs (`crate::deny_policy`, user decision 227); the nightly and the tag runs keep it an error.
+    /// train runs (`crate::deny_policy`, user decision 227).
     pub fn args(&self) -> Vec<String> {
         let mut a: Vec<String> = ["deny", "--workspace", "check"].iter().map(|s| s.to_string()).collect();
-        a.extend(
-            crate::deny_policy::flags(crate::deny_policy::RunKind::Branch)
-                .iter()
-                .map(|s| s.to_string()),
-        );
+        a.extend(crate::deny_policy::PUSH_FLAGS.iter().map(|s| s.to_string()));
         if matches!(self, Scope::WithoutAdvisories { .. }) {
             a.extend(["licenses", "bans", "sources"].iter().map(|s| s.to_string()));
         }
