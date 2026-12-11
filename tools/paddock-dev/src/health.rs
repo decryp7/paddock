@@ -21,6 +21,7 @@
 //! queue entry.
 
 use crate::wait::{Clock, Outcome, Poll, Probe, wait_for};
+use paddock_ci_config::settings::PADDOCK_SCCACHE_BACKEND;
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::Duration;
@@ -142,7 +143,7 @@ pub fn services(server: &str, env: &HashMap<String, String>, rustfs: bool) -> (V
         next: "Gitea runs on the NAS: check that the NAS is up and that the Gitea container answers (`curl -sI <url>`)",
     }];
     let mut note = None;
-    if rustfs && env.get("PADDOCK_SCCACHE_BACKEND").map(|v| v.trim()) == Some("s3") {
+    if rustfs && env.get(PADDOCK_SCCACHE_BACKEND.name).map(|v| v.trim()) == Some("s3") {
         match crate::local_sccache::backend(env) {
             Ok(crate::local_sccache::Backend::S3(s)) => list.push(Service {
                 name: "RustFS",

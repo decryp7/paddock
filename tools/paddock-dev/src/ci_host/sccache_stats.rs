@@ -10,6 +10,7 @@
 use super::Step;
 use crate::ci_tool::ToolCall;
 use crate::pathfind::on_path;
+use paddock_ci_config::settings::{PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -207,7 +208,7 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
             if let Some(line) = warm_label(&r.stdout) {
                 step.say(line);
             }
-            if let Some(line) = miss_warning(&r.stdout, &leg, step.var("PADDOCK_CI_SLOT").unwrap_or("none")) {
+            if let Some(line) = miss_warning(&r.stdout, &leg, step.var(PADDOCK_CI_SLOT.name).unwrap_or("none")) {
                 step.say(line);
             }
             let log = step.var("SCCACHE_ERROR_LOG").map(str::to_string);
@@ -249,7 +250,7 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
         ));
     }
     // The S3 timeout guard (setup-rust starts it when the S3 level is on): what it cut, then its stop.
-    if let Some(log) = step.var("PADDOCK_S3_GUARD_LOG").map(str::to_string)
+    if let Some(log) = step.var(PADDOCK_S3_GUARD_LOG.name).map(str::to_string)
         && let Ok(text) = std::fs::read_to_string(&log)
         && !text.trim().is_empty()
     {

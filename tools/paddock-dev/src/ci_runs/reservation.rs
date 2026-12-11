@@ -15,6 +15,7 @@
 //! that does not exist (nobody ever took it) is free.
 
 use crate::wait::{Clock, SystemClock, fmt_duration};
+use paddock_ci_config::settings::PADDOCK_TRAIN_CI_LOCK_ROOT;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -84,7 +85,7 @@ pub fn wait_free(
 /// The folder of the reservation lock: `PADDOCK_TRAIN_CI_LOCK_ROOT`, else `train-ci` beside the test machines' lock folder
 /// (`./dev places --get lock-root`'s parent). `None` when neither can be derived.
 pub fn lock_root() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("PADDOCK_TRAIN_CI_LOCK_ROOT") {
+    if let Some(p) = std::env::var_os(PADDOCK_TRAIN_CI_LOCK_ROOT.name) {
         return Some(PathBuf::from(p));
     }
     let from = std::env::current_dir().ok()?;

@@ -14,6 +14,7 @@ use super::store::{FsStore, Lookup, Record, Store};
 use super::{Candidate, Decision, decide, read_allowed, write_allowed};
 use crate::git::git_text;
 use clap::Args;
+use paddock_ci_config::settings::{PADDOCK_JOB_NAME, PADDOCK_RUN_ATTEMPT};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Limits, run_bounded};
 use paddock_repo_graph::GitHistory;
@@ -826,8 +827,8 @@ fn record(
         run: env_get("GITHUB_RUN_ID").unwrap_or_else(|| format!("local-{}", std::process::id())),
         // The job's display name and the run's attempt, which the CI step passes from its matrix (the reader finds the job by them,
         // trust.rs). Without them the record is untrusted in CI: fail closed.
-        job: env_get("PADDOCK_JOB_NAME").unwrap_or_default().trim().to_string(),
-        attempt: env_get("PADDOCK_RUN_ATTEMPT").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+        job: env_get(PADDOCK_JOB_NAME.name).unwrap_or_default().trim().to_string(),
+        attempt: env_get(PADDOCK_RUN_ATTEMPT.name).and_then(|v| v.trim().parse().ok()).unwrap_or(0),
         git_ref: env_get("GITHUB_REF").unwrap_or_default(),
         commit: git_text(root, &["rev-parse", "HEAD"]).unwrap_or_default().trim().to_string(),
         at: now(),

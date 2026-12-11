@@ -31,6 +31,11 @@ use crate::ci_isolation::home;
 use crate::ci_tool::{NETWORK_ENV, ToolCall};
 use crate::safe_remove;
 use clap::Args as ClapArgs;
+use paddock_ci_config::settings::{
+    PADDOCK_KEPT_CLONE_CLOCK_MARK, PADDOCK_KEPT_CLONE_MAX_MIB, PADDOCK_KEPT_CLONE_TIMEOUT, PADDOCK_KEPT_CLONE_TIMEOUT_CHECKOUT,
+    PADDOCK_KEPT_CLONE_TIMEOUT_CLEAN, PADDOCK_KEPT_CLONE_TIMEOUT_CREATE, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH, PADDOCK_KEPT_CLONE_TIMEOUT_LINK,
+    PADDOCK_KEPT_CLONE_TIMEOUT_RESOLVE, PADDOCK_KEPT_CLONE_TIMEOUT_VERIFY,
+};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -66,7 +71,7 @@ const NAME: &str = "kept-clone";
 const ALLOWED_KEYS: &str = r"^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|sparsecheckout|sparsecheckoutcone)|extensions\.(partialclone|objectformat)|remote\.origin\.(url|fetch|tagopt|promisor|partialclonefilter)|branch\.[^.=]+\.(remote|merge))$";
 
 /// Tests only: a file the test's hanging git writes; each phase's limit counts from it (ADR 0103, "Hang-point signal").
-const CLOCK_MARK: &str = "PADDOCK_KEPT_CLONE_CLOCK_MARK";
+const CLOCK_MARK: &str = PADDOCK_KEPT_CLONE_CLOCK_MARK.name;
 
 /// The bound of a git command outside a phase (reading the work folder, the health probe, the fallback's expansion): the default phase
 /// limit. `PADDOCK_KEPT_CLONE_TIMEOUT` is seconds per phase; the shell runs these reads unbounded, so a short phase limit must not end
@@ -95,13 +100,13 @@ impl PhaseId {
     /// The variable of the phase's own limit.
     fn var(self) -> &'static str {
         match self {
-            PhaseId::Resolve => "PADDOCK_KEPT_CLONE_TIMEOUT_RESOLVE",
-            PhaseId::Create => "PADDOCK_KEPT_CLONE_TIMEOUT_CREATE",
-            PhaseId::Clean => "PADDOCK_KEPT_CLONE_TIMEOUT_CLEAN",
-            PhaseId::Fetch => "PADDOCK_KEPT_CLONE_TIMEOUT_FETCH",
-            PhaseId::Checkout => "PADDOCK_KEPT_CLONE_TIMEOUT_CHECKOUT",
-            PhaseId::Verify => "PADDOCK_KEPT_CLONE_TIMEOUT_VERIFY",
-            PhaseId::Link => "PADDOCK_KEPT_CLONE_TIMEOUT_LINK",
+            PhaseId::Resolve => PADDOCK_KEPT_CLONE_TIMEOUT_RESOLVE.name,
+            PhaseId::Create => PADDOCK_KEPT_CLONE_TIMEOUT_CREATE.name,
+            PhaseId::Clean => PADDOCK_KEPT_CLONE_TIMEOUT_CLEAN.name,
+            PhaseId::Fetch => PADDOCK_KEPT_CLONE_TIMEOUT_FETCH.name,
+            PhaseId::Checkout => PADDOCK_KEPT_CLONE_TIMEOUT_CHECKOUT.name,
+            PhaseId::Verify => PADDOCK_KEPT_CLONE_TIMEOUT_VERIFY.name,
+            PhaseId::Link => PADDOCK_KEPT_CLONE_TIMEOUT_LINK.name,
         }
     }
 }
@@ -420,12 +425,15 @@ pub fn run(env: &HashMap<String, String>, windows: bool, args: &Args, out: &mut 
     }
     let started = Instant::now();
     let limit = Duration::from_secs(
-        env.get("PADDOCK_KEPT_CLONE_TIMEOUT")
+        env.get(PADDOCK_KEPT_CLONE_TIMEOUT.name)
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|n| *n > 0)
             .unwrap_or(900),
     );
-    let max_mib: u64 = env.get("PADDOCK_KEPT_CLONE_MAX_MIB").and_then(|v| v.parse().ok()).unwrap_or(3072);
+    let max_mib: u64 = env
+        .get(PADDOCK_KEPT_CLONE_MAX_MIB.name)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3072);
     let profile = args.profile.clone();
     let profiles: PathBuf = args
         .profiles
