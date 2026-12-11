@@ -235,6 +235,7 @@ impl Reaper {
             .unwrap_or_else(PoisonError::into_inner)
             .roots()
             .to_vec();
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         let mut pause = FIRST;
         let left = loop {
@@ -271,6 +272,7 @@ impl Owned for Reaper {
     type Ended = Vec<Ended>;
 
     fn wait(&mut self, bound: Duration) -> Waited {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         let mut pause = FIRST;
         loop {
@@ -345,6 +347,7 @@ fn sample(unit: &Mutex<Unit>) {
 /// A token no other reaper on the machine has: this process's pid, the time and a counter, as hex.
 fn token() -> String {
     static N: AtomicU64 = AtomicU64::new(0);
+    // conformance: clock — a unique name from the wall clock; its value is never compared
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -412,6 +415,7 @@ mod tests {
         let began = Instant::now();
         assert_eq!(r.wait(Duration::from_millis(100)), Waited::Bound);
         assert!(
+            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
             began.elapsed() < Duration::from_secs(5),
             "ends at the bound"
         );

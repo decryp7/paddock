@@ -216,6 +216,7 @@ struct Trace {
 impl Default for Trace {
     fn default() -> Self {
         Self {
+            // conformance: clock — start of a monotonic timer kept in this value; no test needs to set it
             start: std::time::Instant::now(),
             calls: Default::default(),
         }
@@ -514,7 +515,9 @@ pub fn run(config: Probe) -> ! {
             };
             // A run that takes screenshots names a file; the window stays up until it exists (or 30 s pass).
             if let Ok(file) = std::env::var("PADDOCK_PROBE_HOLD") {
+                // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                 let end = std::time::Instant::now() + Duration::from_secs(30);
+                // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                 while !std::path::Path::new(&file).exists() && std::time::Instant::now() < end {
                     std::thread::yield_now();
                     std::thread::sleep(Duration::from_millis(50));
@@ -690,8 +693,10 @@ fn scenario(
             };
             // The window system resizes it, not the dialogs layer: what a user dragging an edge looks like to the glue.
             let _ = win.set_size(tauri::LogicalSize::new(w + 60.0, h + 60.0));
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let end = std::time::Instant::now() + Duration::from_secs(20);
             let mut got = None;
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             while got.is_none() && std::time::Instant::now() < end {
                 got = inner_logical(app).filter(|(nw, nh)| {
                     (nw - (w + 60.0)).abs() <= 1.0 && (nh - (h + 60.0)).abs() <= 1.0
@@ -726,8 +731,10 @@ fn scenario(
         "user" => {
             // Real input (a border drag, Win+Left) is made by the script that runs this probe, which sees the line below.
             eprintln!("show_probe: awaiting user input at {w}x{h} logical (tool {tool})");
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let end = std::time::Instant::now() + Duration::from_secs(90);
             let mut now = (w, h);
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             while std::time::Instant::now() < end
                 && ((now.0 - w).abs() < 1.0 && (now.1 - h).abs() < 1.0)
             {
@@ -762,8 +769,10 @@ fn scenario(
             };
             let s0 = scale_of().unwrap_or(1.0);
             eprintln!("show_probe: awaiting a scale change from {s0} at {w}x{h} logical");
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let end = std::time::Instant::now() + Duration::from_secs(90);
             while scale_of().is_some_and(|s| (s - s0).abs() < 0.01)
+                // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                 && std::time::Instant::now() < end
             {
                 std::thread::sleep(Duration::from_millis(100));
@@ -773,9 +782,11 @@ fn scenario(
                 return vec!["the scale did not change".into()];
             }
             let measured = measured_content.lock().unwrap().unwrap_or(0.0);
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let end = std::time::Instant::now() + Duration::from_secs(30);
             let mut ok = false;
             let mut now = (w, h);
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             while !ok && std::time::Instant::now() < end {
                 now = inner_logical(app).unwrap_or(now);
                 let (lo, hi) = expected_range(app, &label, measured);

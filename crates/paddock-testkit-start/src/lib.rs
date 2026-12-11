@@ -235,6 +235,7 @@ pub fn try_wait_ready_or_exit<S: Started, T>(
     what: &str,
     probe: impl FnMut() -> Option<T>,
 ) -> Result<StartOutcome<T>, HangGuardExpired> {
+    // conformance: clock — this is the crate's own clock adapter
     let clock = RealClock(Instant::now());
     wait_on(child, what, HANG_GUARD, &clock, probe)
 }

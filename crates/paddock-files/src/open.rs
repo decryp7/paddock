@@ -342,6 +342,7 @@ pub fn spawn_detached(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let deadline = Instant::now() + timeout;
     std::thread::Builder::new()
         .name("paddock-opener".into())
@@ -354,6 +355,7 @@ pub fn spawn_detached(
                         }
                         return;
                     }
+                    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                     Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL),
                     _ => {
                         log::warn!("Opener helper timed out; stopping it");
@@ -603,6 +605,7 @@ mod tests {
             .unwrap();
         hung.join().unwrap();
         assert!(
+            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
             started.elapsed() < Duration::from_secs(20),
             "the reaper stopped the child at its timeout"
         );

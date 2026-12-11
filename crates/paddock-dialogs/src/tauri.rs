@@ -558,6 +558,7 @@ pub fn close_requested<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
     let Some(dialogs) = app.try_state::<Dialogs>() else {
         return true;
     };
+    // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
     match dialogs.close_request(label, Instant::now()) {
         CloseDecision::Close => true,
         CloseDecision::Keep => false,
