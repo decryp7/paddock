@@ -298,35 +298,19 @@ test('chart: the donut total is drawn in the middle of the ring, wide, narrow an
   }
 });
 
-// Stability run (temporary, removed after the trial): the same test 25 times, WebKit, one worker.
-for (let run = 0; run < 25; run++) test(`chart: switching the theme draws the charts again with the new colours (run ${run})`, async ({ page }) => {
-  // Diagnostic (removed with the fix): page-side times of the click, of every DOM change (an Angular tick), of the html attribute and of timer and frame callbacks.
-  await page.addInitScript(() => {
-    const w = window as unknown as { pdLog: string[] };
-    w.pdLog = [];
-    const log = (m: string) => w.pdLog.push(`${Math.round(performance.now())} ${m}`);
-    const rafOf = (window as unknown as Record<string, (cb: () => void) => number>)['request' + 'AnimationFrame']!.bind(window);
-    document.addEventListener('click', (e) => {
-      log(`click on ${(e.target as HTMLElement).tagName} vis=${document.visibilityState} focus=${document.hasFocus()}`);
-      // Where the time goes after the click: a microtask, a timer and a frame callback asked for in the handler, and the page's long tasks.
-      queueMicrotask(() => log('microtask after click'));
-      setTimeout(() => log('timeout 0 after click'), 0);
-      rafOf(() => log('frame callback after click'));
-    }, true);
-    new PerformanceObserver((l) => l.getEntries().forEach((en) => log(`long task ${Math.round(en.duration)} ms from ${Math.round(en.startTime)}`))).observe({ entryTypes: ['longtask'] });
-    let last = performance.now();
-    setInterval(() => { const n = performance.now(); if (n - last > 300) log(`timer gap ${Math.round(n - last)}`); last = n; }, 100);
-    const raf = (window as unknown as Record<string, (cb: () => void) => number>)['request' + 'AnimationFrame']!.bind(window);
-    let lastF = performance.now();
-    const beat = () => { const n = performance.now(); if (n - lastF > 300) log(`frame gap ${Math.round(n - lastF)}`); lastF = n; raf(beat); };
-    raf(beat);
-    document.addEventListener('DOMContentLoaded', () => {
-      new MutationObserver((l) => log(`html attr ${l.map((r) => r.attributeName + '=' + document.documentElement.getAttribute(r.attributeName!)).join(',')}`)).observe(document.documentElement, { attributes: true });
-      new MutationObserver((l) => log(`dom change ${l.length} (${(l[0]!.target as HTMLElement).className || l[0]!.target.nodeName})`)).observe(document.body, { attributes: true, childList: true, subtree: true });
-    });
-  });
+// The hang detector of the waits for a theme switch (ER-12, rule NEW-e2e-wait-on-page-state): set from the measured worst case, not from a wish.
+// Measured on the Linux WebKit leg (one worker; the page's own clock from the click to the state): with the dev server the switch showed on
+// <html> 3.4 to 6.8 s after the click (25 runs each in trials 10090, 10098 and 10099 of fix/webkit-chart-theme-redraw; the 5 s default failed 23, 10
+// and 0 of 25 and the nightly); the production build, which WebKit legs now serve (paddock-e2e `ngServeArgs`), shows it in 0.19 to 0.74 s (median
+// 0.47 s, 25 runs, trial 10102) and then the page renders for 4.0 to 4.9 s (timers and frames stand still; software rendering, not proven; the
+// canvas and the cards follow 3.4 to 5.1 s after the click), during which Playwright's reads wait: one of those 25 runs still failed the 5 s
+// default at the first step. 30 s is over six times the worst measured time. docs/lessons.md, 2026-12-11.
+const THEME_SWITCH_LIMIT_MS = 30_000;
+
+test('chart: switching the theme draws the charts again with the new colours', async ({ page }) => {
   await open(page, 'dark');
-  const canvas = page.locator('section[data-testid="chart"] pd-chart').first().locator('canvas');
+  const chart = page.locator('section[data-testid="chart"] pd-chart').first();
+  const canvas = chart.locator('canvas');
   // The picture and the count of its inked pixels (an empty canvas has none: two blank reads agree and are not a drawn chart).
   const drawing = () =>
     canvas.evaluate((c) => {
@@ -346,38 +330,32 @@ for (let run = 0; run < 25; run++) test(`chart: switching the theme draws the ch
       return same;
     }, { message: 'the chart has drawn (inked pixels) and stopped drawing (two reads agree)' })
     .toBe(true);
-  const chart = page.locator('section[data-testid="chart"] pd-chart').first();
   // A marker on the canvas that is drawn now: a chart that is created again has a new canvas element, without it.
   await canvas.evaluate((c) => ((c as HTMLCanvasElement & { pdBefore?: boolean }).pdBefore = true));
   const surface = () => chart.evaluate((el) => getComputedStyle(el).getPropertyValue('--pd-surface-1').trim());
   const surfaceBefore = await surface();
-  // Diagnostic (nightly root cause 1; removed with the fix): where the time goes on this host, not asserted: the milliseconds from the click to each step below on the page's own clock.
-  await page.evaluate(() => { (window as unknown as { pdT0: number }).pdT0 = performance.now(); });
-  const since = () => page.evaluate(() => Math.round(performance.now() - (window as unknown as { pdT0: number }).pdT0));
   await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
-  console.log(`diag: click returned at ${await since()} ms`);
-  // 1. The click switched the theme (the radio and the app's attribute), 2. the host's tokens are the light ones, 3. the chart was created
-  // again (a new canvas), 4. and what it drew differs from before: each step says which of them failed (ER-27, ER-28).
-  try {
-    await expect(page.locator('html'), 'step 1: the click set data-theme=light on <html>').toHaveAttribute('data-theme', 'light');
-  } finally {
-    console.log(`diag: page log\n${(await page.evaluate(() => (window as unknown as { pdLog: string[] }).pdLog.slice(Math.max(0, (window as unknown as { pdLog: string[] }).pdLog.findLastIndex((m) => m.includes(' click on')))).slice(0, 60))).join('\n')}`);
-  }
-  console.log(`diag: step 1 at ${await since()} ms`);
-  await expect.poll(surface, { message: `step 2: the pd-chart host reads the light tokens (--pd-surface-1 was ${surfaceBefore})` }).not.toBe(surfaceBefore);
-  console.log(`diag: step 2 at ${await since()} ms`);
+  // The page's own states, in the order it reaches them, each step naming itself when it fails (ER-27, ER-28): 1. <html> says light,
+  // 2. the chart's host reads the light tokens, 3. the chart was created again (a new canvas), 4. and it drew other pixels than before.
+  await expect(page.locator('html'), 'step 1: the click set data-theme=light on <html>').toHaveAttribute('data-theme', 'light', { timeout: THEME_SWITCH_LIMIT_MS });
+  await expect
+    .poll(surface, { message: `step 2: the pd-chart host reads the light tokens (--pd-surface-1 was ${surfaceBefore})`, timeout: THEME_SWITCH_LIMIT_MS })
+    .not.toBe(surfaceBefore);
   await expect
     .poll(() => chart.locator('canvas').evaluate((c) => !(c as HTMLCanvasElement & { pdBefore?: boolean }).pdBefore), {
       message: 'step 3: the chart was created again (its canvas is a new element, the marked one is gone)',
+      timeout: THEME_SWITCH_LIMIT_MS,
     })
     .toBe(true);
-  console.log(`diag: step 3 at ${await since()} ms`);
   await expect
-    .poll(async () => chart.locator('canvas').evaluate((c) => (c as HTMLCanvasElement).toDataURL()), {
+    .poll(async () => {
+      const now = await drawing();
+      return now.inked > 0 ? now.url : before; // a blank canvas is not a drawn chart
+    }, {
       message: `step 4: the new canvas shows other pixels than before (host --pd-surface-1 now ${await surface()})`,
+      timeout: THEME_SWITCH_LIMIT_MS,
     })
     .not.toBe(before);
-  console.log(`diag: step 4 at ${await since()} ms`);
 });
 
 test('forms: the error shows after the field was left, with the 14 px alert icon, and on submit', async ({ page }) => {

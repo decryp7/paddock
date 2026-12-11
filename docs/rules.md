@@ -770,10 +770,12 @@ tree-sitter-bash and Rust with syn; a status read in another function and a `set
 as "disk full", an `id -u` that could not run as "not root", the nextest version probe and the boot-volume probes (fix/probe-exit-status-logged) each
 answered a question wrongly and left no line in the log to show it. Status: in force.
 
-NEW-e2e-wait-on-page-state. **An e2e test waits on a state the page exposes (an attribute, a count, an event's effect), never on a rendering update:
-no animation-frame count, no fixed number of ticks; and a leg that records its own tests (a trace screencast) is measured against one without
-before its timings are believed** (user decision 366, 2026-12-11; ER-12, ER-28, ER-44; C71 refuses the frame wait in a spec). A bound on a wait for
-page state is a hang detector set from the leg's measured delay (ER-12), never a number the recording can pass. WebKit's failure traces keep DOM
-snapshots without screenshots on every OS (`paddockTrace`, `@decryp7/paddock-e2e`). *Why:* on the Linux WebKit leg a theme switch showed 5.4 to 6.8 s
-after its click in 25 of 25 runs (trial 10090) and the chart spec's 5 s wait failed on the nightly, while the page's timers fired normally; the earlier
-instances are the dialog size e2e (2026-11-04, ADR 0043) and the Pitwall axe theme switch (2026-11-15, docs/lessons.md). Status: in force.
+NEW-e2e-wait-on-page-state. **An e2e test waits on a state the page exposes (an attribute, a count, an event's effect), never on a rendering update: no
+animation-frame count, no fixed number of ticks; the wait ends at a hang detector set from the leg's measured worst case, written next to it with its
+runs, workers and engine (ER-12); and a WebKit leg serves the production build, without hot reload** (user decision 366, 2026-12-11; ER-12, ER-28, ER-44;
+C71 refuses the frame wait in a spec). The one place is `@decryp7/paddock-e2e`'s `ngServeArgs` (`servers.ts`): a run whose every selected project is a WebKit
+one serves with `--configuration production --no-hmr --no-live-reload`; every other run keeps the dev server. *Why:* on the Linux WebKit leg the dev server
+applied a theme switch 3.4 to 6.8 s after its click (75 runs, trials 10090, 10098, 10099), so the chart spec's 5 s wait failed on the nightly; the production
+build applies it in 0.19 to 0.74 s (25 runs, trial 10102). The page then renders for about 4 s on Linux (software rendering, not proven) during which
+Playwright's reads wait, so the spec's wait is a measured 30 s detector, not the 5 s default. The earlier instances of waiting on a rendering update are the
+dialog size e2e (2026-11-04, ADR 0043) and the Pitwall axe theme switch (2026-11-15, docs/lessons.md). Status: in force.

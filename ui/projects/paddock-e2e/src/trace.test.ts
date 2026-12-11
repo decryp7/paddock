@@ -3,14 +3,13 @@ import { test } from 'node:test';
 import { paddockConfig } from './config.ts';
 import { paddockTrace, TRACE_WITHOUT_SCREENSHOTS } from './trace.ts';
 
-test('WebKit on every OS keeps failure traces without screenshots', () => {
-  // No platform argument: the same value on macOS (WindowServer), Linux (the page's apply of a click came 5 to 7 s late) and Windows.
-  assert.deepEqual(paddockTrace('webkit'), { mode: 'retain-on-failure', screenshots: false, snapshots: true });
+test('WebKit on macOS keeps failure traces without screenshots', () => {
+  assert.deepEqual(paddockTrace('webkit', 'darwin'), { mode: 'retain-on-failure', screenshots: false, snapshots: true });
 });
 
-test('every other engine keeps the plain failure trace', () => {
-  for (const browser of ['chromium', 'firefox']) {
-    assert.equal(paddockTrace(browser), 'retain-on-failure', browser);
+test('every other engine and OS keeps the plain failure trace', () => {
+  for (const [browser, platform] of [['webkit', 'linux'], ['webkit', 'win32'], ['chromium', 'darwin'], ['chromium', 'linux'], ['firefox', 'darwin']] as const) {
+    assert.equal(paddockTrace(browser, platform), 'retain-on-failure', `${browser} on ${platform}`);
   }
 });
 
@@ -26,5 +25,5 @@ test('the preset gives the webkit project the helper and chromium the plain trac
 // (WebKit on Linux, nightly failure at shell-demo.spec.ts:593; the cause is the strongest candidate, proven by CI runs with it on, off, on).
 test('a spec that runs a 1 px page turns trace screenshots off with the same value macOS WebKit uses', () => {
   assert.deepEqual(TRACE_WITHOUT_SCREENSHOTS, { mode: 'retain-on-failure', screenshots: false, snapshots: true });
-  assert.deepEqual(paddockTrace('webkit'), TRACE_WITHOUT_SCREENSHOTS);
+  assert.deepEqual(paddockTrace('webkit', 'darwin'), TRACE_WITHOUT_SCREENSHOTS);
 });
