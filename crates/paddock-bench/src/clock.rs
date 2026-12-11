@@ -14,6 +14,7 @@ pub struct SystemClock(Instant);
 impl SystemClock {
     /// Starts counting now.
     pub fn new() -> SystemClock {
+        // conformance: clock — this is the crate's own clock adapter
         SystemClock(Instant::now())
     }
 }

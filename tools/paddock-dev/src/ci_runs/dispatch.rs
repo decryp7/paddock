@@ -942,6 +942,7 @@ pub fn new_dispatch_id(kind: &RunKind) -> String {
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+    // conformance: clock — a unique name from the wall clock; its value is never compared
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());

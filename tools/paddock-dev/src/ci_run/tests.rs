@@ -130,6 +130,7 @@ fn a_line_that_overruns_is_ended_at_the_limit_with_its_whole_tree() {
     let started = Instant::now();
     let (code, log) = r.run("ui", "checks", |a| a.max_secs = 1, &[]);
     assert_eq!(code, 124, "{log}");
+    // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
     assert!(started.elapsed() < Duration::from_secs(20), "bounded");
     assert!(log.contains("timed out after 1 s"), "{log}");
     assert!(!r.root().join("never").exists());

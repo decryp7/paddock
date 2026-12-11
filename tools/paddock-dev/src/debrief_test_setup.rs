@@ -331,6 +331,7 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
     );
     let built = reason.is_some();
     if built {
+        // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
         let started = std::time::SystemTime::now();
         steps.build(&places.app(), &places.target, &lib_dir, &PACKAGES).map_err(|why| {
             CliError::failure(format!("The Debrief build for the tests failed: {why}.")).with_hint("Read the build output above.")
@@ -449,6 +450,7 @@ pub fn command(a: &TestSetupArgs) -> Result<Report, CliError> {
         worktree: worktree.clone(),
         target,
     };
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     let steps = Real { root: worktree, env };
     if a.lib_only {

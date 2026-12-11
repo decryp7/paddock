@@ -91,6 +91,7 @@ impl HttpPoster for EgressPoster {
             .headers
             .iter()
             .find(|(n, _)| n == "retry-after")
+            // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
             .and_then(|(_, v)| parse_retry_after(v, SystemTime::now()));
         Ok(PostResponse {
             status: answer.status,

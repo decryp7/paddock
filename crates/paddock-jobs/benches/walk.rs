@@ -56,6 +56,7 @@ fn time<F: FnMut() -> u64>(mut f: F) -> (Duration, u64) {
     let mut best = Duration::MAX;
     let mut count = 0;
     for _ in 0..5 {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t = Instant::now();
         count = f();
         best = best.min(t.elapsed());

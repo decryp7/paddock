@@ -123,6 +123,7 @@ fn size_of(dir: &Path) -> std::io::Result<u64> {
 
 fn touch(dir: &Path) {
     // The eviction order reads this time: a failure costs a rebuild later, never a wrong binary, but it is printed with its cause.
+    // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
     if let Err(e) = paddock_env::file_time::set_modified(dir, SystemTime::now()) {
         eprintln!(
             "::warning::dev-tool-store: cannot mark {} as used ({e}); it may be evicted early. Next step: check the folder's permissions",
@@ -145,6 +146,7 @@ impl WriterLock {
             .write(true)
             .open(&path)
             .map_err(|e| format!("cannot open the store lock {}: {e}", path.display()))?;
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t0 = Instant::now();
         loop {
             match file.try_lock() {
@@ -254,6 +256,7 @@ fn evict(store: &Path, keep: &Path, limits: Limits) -> Vec<String> {
         let when = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         if name.starts_with(".tmp-") || name.starts_with(".gone-") {
             // A temp folder of a writer that is gone (this command is the only writer, under the lock, so none is live).
+            // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
             if SystemTime::now().duration_since(when).is_ok_and(|age| age >= STALE_TEMP) {
                 rm(store, &e.path());
             }
@@ -297,6 +300,7 @@ pub fn run(a: &StoreArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Wr
                 lock_wait: Duration::from_secs(p.lock_wait_secs),
                 ..Limits::default()
             };
+            // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
             let t0 = Instant::now();
             match publish(&store, &p.hash, &p.from, p.replace, limits, &owner) {
                 Ok(Published::Written(ev)) => {

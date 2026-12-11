@@ -125,6 +125,7 @@ pub fn sweep_stale(dest: &Path, older_than: Duration) -> usize {
             .metadata()
             .and_then(|m| m.modified())
             .ok()
+            // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
             .and_then(|t| SystemTime::now().duration_since(t).ok())
             .is_some_and(|age| age >= older_than);
         if old_enough {

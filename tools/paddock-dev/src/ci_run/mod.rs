@@ -258,6 +258,7 @@ fn execute(
     stop: &Arc<AtomicBool>,
     out: &mut dyn Write,
 ) -> i32 {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let (mut ran, mut failed, mut first_code) = (0usize, 0usize, 0i32);
     for l in lines {
@@ -384,6 +385,7 @@ fn run_line(
     let _ = writeln!(out, "::group::{text}");
     let _ = out.flush();
     let cmd = line_command(text, dir, env, heavy);
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let start = Instant::now();
     let result = run_waited_cancellable(cmd, Duration::from_secs(max_secs), Sink::Inherit, stop);
     let secs = start.elapsed().as_secs_f64();

@@ -200,6 +200,7 @@ mod tests {
         let began = Instant::now();
         drop(thread);
         assert!(
+            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
             began.elapsed() < Duration::from_secs(5),
             "the drop waited {:?}",
             began.elapsed()
@@ -224,6 +225,7 @@ mod tests {
         let began = Instant::now();
         drop(thread);
         assert!(
+            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
             began.elapsed() < Duration::from_secs(5),
             "the drop waited {:?}",
             began.elapsed()
@@ -241,6 +243,7 @@ mod tests {
         let began = Instant::now();
         drop(thread);
         assert!(
+            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
             began.elapsed() < Duration::from_secs(5),
             "the drop waited {:?} for a thread that was already gone",
             began.elapsed()
