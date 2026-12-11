@@ -404,7 +404,7 @@ fn every_declared_row_has_a_named_constant_and_the_nine_names_the_tools_typed_ar
 
 #[test]
 fn a_declared_variable_is_set_for_a_child_by_its_declaration_and_nothing_else() {
-    let mut cmd = std::process::Command::new("prog");
+    let mut cmd = paddock_env::command::command("prog");
     set_in_child(&mut cmd, PADDOCK_ZIP, "/a b/x.zip");
     set_in_child(&mut cmd, PADDOCK_OUT, std::path::Path::new("out"));
     let mut envs: Vec<(String, String)> = cmd
