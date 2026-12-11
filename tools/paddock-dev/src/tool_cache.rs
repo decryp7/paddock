@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The cache folder: `PADDOCK_DEV_HOME`, else `~/.paddock-dev` (what `./dev` uses).
@@ -74,12 +75,12 @@ fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, S
         .map_err(|e| format!("cannot hold {tool}: cannot make {}: {e}. Next: make it writable", held.display()))?;
     sweep_holds(&held);
     let dir = held.join(entry_of(&home, bin).unwrap_or_default());
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = next_stamp(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
     let path = dir.join(exe(&format!("{tool}-{}-{nanos:x}.{}", std::process::id(), own_namespace())));
     // A file of its own on macOS, a hard link elsewhere (rule 112): either keeps the binary whatever
     // happens to the cache's name. The entry's folder is made again once if the prune removed it in between (it removes only an
     // empty one).
-    let place = || std::fs::create_dir_all(&dir).and_then(|()| paddock_env::program_file::place(bin, &path));
+    let place = || std::fs::create_dir_all(&dir).and_then(|()| place_new(bin, &path));
     place()
         .or_else(|e| {
             if e.kind() == std::io::ErrorKind::NotFound && bin.is_file() {
@@ -92,6 +93,40 @@ fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, S
             format!("cannot hold {tool}: {e}. Next: run the command again (another agent may have replaced the cache at that moment)")
         })?;
     Ok(Held { path })
+}
+
+/// The last stamp a hold of this process took ([`next_stamp`]).
+static LAST_STAMP: AtomicU64 = AtomicU64::new(0);
+
+/// The stamp of a new hold: `now` (nanoseconds since the Unix epoch), or one past the last stamp this process took when the clock has not
+/// moved past it. Unique per hold within the process, so two holds made at once never share a name (train bi: macOS's clock gives
+/// microseconds, two slow rows got `throttle-47144-18eff7118eb7bca0` and the first drop removed the second's file). The clock stays in the
+/// name because the sweep judges the hold's pid by it (rule 53: the pid's holder must have started by then); a stamp at most a few
+/// nanoseconds ahead of the clock keeps that true.
+fn next_stamp(now: u128) -> u128 {
+    let now = u64::try_from(now).unwrap_or(u64::MAX);
+    let mut last = LAST_STAMP.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last.saturating_add(1));
+        match LAST_STAMP.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return u128::from(next),
+            Err(seen) => last = seen,
+        }
+    }
+}
+
+/// Places `bin` at `path` only when nothing has that name (ER-51: a hold never replaces another holder's file): the program file is made
+/// under a part name of this process's own (`<path>.part-<pid>-<stamp>`, [`paddock_env::program_file::place`]: a copy on macOS, a hard
+/// link elsewhere), then hard-linked to `path`, which fails when `path` exists, and the part name is removed in every case.
+fn place_new(bin: &Path, path: &Path) -> std::io::Result<()> {
+    let mut part = path.as_os_str().to_os_string();
+    part.push(format!(".part-{}-{:x}", std::process::id(), next_stamp(0)));
+    let part = PathBuf::from(part);
+    paddock_env::program_file::place(bin, &part)?;
+    let linked = std::fs::hard_link(&part, path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("cannot hold {} as {}: {e}", bin.display(), path.display())));
+    let _ = std::fs::remove_file(&part);
+    linked
 }
 
 /// Whether `root` is one of the cache's folders: its builds (`bin`, `bin-source`) or a run's own holds (`held`). A program started from
@@ -448,6 +483,80 @@ mod tests {
             assert!(!path.exists(), "{tool}: the hold is removed when the run ends");
             assert!(home.path().join("held").is_dir());
         }
+    }
+
+    /// Train bi: two slow rows held throttle at the same moment and got one name (`throttle-47144-18eff7118eb7bca0`, macOS's clock
+    /// gives microseconds); the first row's drop removed the file the second still started, and every later slow row was NOT MEASURED
+    /// ("throttle ... is not installed"). Holds made in one process at once get names of their own, and dropping one leaves every other
+    /// usable (ER-51).
+    #[test]
+    fn holds_made_at_once_in_one_process_get_their_own_names_and_a_drop_leaves_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let env = env_for(home.path());
+        let cached = fake_tool(home.path(), "throttle-abc", "throttle");
+        let n = 16;
+        let start = std::sync::Barrier::new(n);
+        let holds: Vec<Held> = std::thread::scope(|s| {
+            let started: Vec<_> = (0..n)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        link("throttle", &cached, &env)
+                    })
+                })
+                .collect();
+            started.into_iter().map(|h| h.join().unwrap().unwrap()).collect()
+        });
+        let mut paths: Vec<PathBuf> = holds.iter().map(|h| h.path().to_path_buf()).collect();
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), n, "every hold has a name of its own: {paths:?}");
+        let mut holds = holds;
+        let gone = holds.remove(0);
+        let gone_path = gone.path().to_path_buf();
+        drop(gone);
+        assert!(!gone_path.exists(), "the dropped hold is removed");
+        for h in &holds {
+            assert!(
+                h.path().is_file(),
+                "{} is still there after another hold's drop",
+                h.path().display()
+            );
+        }
+    }
+
+    /// The stamp of a hold is unique within the process even when the clock does not move (the clock stays in the name: the sweep
+    /// judges the hold's pid by it, rule 53).
+    #[test]
+    fn two_stamps_at_the_same_clock_reading_differ_and_never_go_back() {
+        let a = next_stamp(1_000);
+        let b = next_stamp(1_000);
+        let c = next_stamp(500);
+        assert!(a < b && b < c, "{a} {b} {c}");
+        assert!(a >= 1_000);
+    }
+
+    /// A name that is taken is never replaced: placing a hold on a path that exists fails and leaves the file as it was.
+    #[test]
+    fn a_hold_never_replaces_a_file_that_has_its_name() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = fake_tool(home.path(), "throttle-abc", "throttle");
+        let taken = home.path().join("taken");
+        std::fs::write(&taken, b"another holder's copy").unwrap();
+        let e = place_new(&bin, &taken).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{e}");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"another holder's copy");
+        // Positive control: a free name is placed, and no part file is left beside it.
+        let free = home.path().join("free");
+        place_new(&bin, &free).unwrap();
+        assert!(free.is_file());
+        let left: Vec<_> = std::fs::read_dir(home.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().contains(".part"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
