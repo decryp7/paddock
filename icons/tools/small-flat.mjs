@@ -3,7 +3,7 @@
 //  - FLAT and smallFlat: the glyph on the small tile for the 16 and 24 pt slots at every scale (16, 20, 24, 32 and 40 px);
 //  - MIX: which frame each .icns, .ico and Linux entry takes (flat to 24 pt, the isometric object from 32 pt up);
 //  - smoothTray: the glyph in one tone with vector badges, the one image each app's tray loads.
-// tools/iso-family.mjs assembles the sets; tools/small-sheet.mjs renders the review sheets in docs/design/icons-small/.
+// tools/iso-family.mjs assembles the sets.
 import { darkInk, f, tintedValues, VALUES } from './iso.mjs';
 import { INK, NAMES, PALETTE, PADDOCK_FAMILY, STATUS_COLOURS, STRIPE, STRIPE_COLOUR, smallSvg } from './design.mjs';
 import { MAT } from './art-scene.mjs';
