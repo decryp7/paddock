@@ -65,7 +65,8 @@ export default assertChromeForTesting(
           ['workbench-demo', WORKBENCH_DEMO_PORT],
         ] as const
       ).map(([app, port]) => ({
-        command: `npm run build:css && npx ng serve ${app} --port ${port}`,
+        // Experiment (trial of decision 366): the gallery's WebKit leg is served from the production build, without hot reload.
+        command: `npm run build:css && npx ng serve ${app} --port ${port}${webkit && app === 'gallery' ? ' --configuration production --no-hmr --no-live-reload' : ''}`,
         url: `http://localhost:${port}`,
         reuseExisting: reuseServer(),
         // The former Playwright webServer timeout, carried over unchanged (no new limit).

@@ -299,16 +299,21 @@ test('chart: the donut total is drawn in the middle of the ring, wide, narrow an
 });
 
 // Stability run (temporary, removed after the trial): the same test 25 times, WebKit, one worker.
-// Experiment (temporary): the same 25 runs with the page clock not pinned.
-test.describe('unpinned', () => {
-test.use({ pinnedClock: false });
 for (let run = 0; run < 25; run++) test(`chart: switching the theme draws the charts again with the new colours (run ${run})`, async ({ page }) => {
   // Diagnostic (removed with the fix): page-side times of the click, of every DOM change (an Angular tick), of the html attribute and of timer and frame callbacks.
   await page.addInitScript(() => {
     const w = window as unknown as { pdLog: string[] };
     w.pdLog = [];
     const log = (m: string) => w.pdLog.push(`${Math.round(performance.now())} ${m}`);
-    document.addEventListener('click', (e) => log(`click on ${(e.target as HTMLElement).tagName} vis=${document.visibilityState} focus=${document.hasFocus()}`), true);
+    const rafOf = (window as unknown as Record<string, (cb: () => void) => number>)['request' + 'AnimationFrame']!.bind(window);
+    document.addEventListener('click', (e) => {
+      log(`click on ${(e.target as HTMLElement).tagName} vis=${document.visibilityState} focus=${document.hasFocus()}`);
+      // Where the time goes after the click: a microtask, a timer and a frame callback asked for in the handler, and the page's long tasks.
+      queueMicrotask(() => log('microtask after click'));
+      setTimeout(() => log('timeout 0 after click'), 0);
+      rafOf(() => log('frame callback after click'));
+    }, true);
+    new PerformanceObserver((l) => l.getEntries().forEach((en) => log(`long task ${Math.round(en.duration)} ms from ${Math.round(en.startTime)}`))).observe({ entryTypes: ['longtask'] });
     let last = performance.now();
     setInterval(() => { const n = performance.now(); if (n - last > 300) log(`timer gap ${Math.round(n - last)}`); last = n; }, 100);
     const raf = (window as unknown as Record<string, (cb: () => void) => number>)['request' + 'AnimationFrame']!.bind(window);
@@ -356,7 +361,7 @@ for (let run = 0; run < 25; run++) test(`chart: switching the theme draws the ch
   try {
     await expect(page.locator('html'), 'step 1: the click set data-theme=light on <html>').toHaveAttribute('data-theme', 'light');
   } finally {
-    console.log(`diag: page log\n${(await page.evaluate(() => (window as unknown as { pdLog: string[] }).pdLog.slice(Math.max(0, (window as unknown as { pdLog: string[] }).pdLog.findLastIndex((m) => m.includes(' click on')))).slice(0, 40))).join('\n')}`);
+    console.log(`diag: page log\n${(await page.evaluate(() => (window as unknown as { pdLog: string[] }).pdLog.slice(Math.max(0, (window as unknown as { pdLog: string[] }).pdLog.findLastIndex((m) => m.includes(' click on')))).slice(0, 60))).join('\n')}`);
   }
   console.log(`diag: step 1 at ${await since()} ms`);
   await expect.poll(surface, { message: `step 2: the pd-chart host reads the light tokens (--pd-surface-1 was ${surfaceBefore})` }).not.toBe(surfaceBefore);
@@ -373,7 +378,6 @@ for (let run = 0; run < 25; run++) test(`chart: switching the theme draws the ch
     })
     .not.toBe(before);
   console.log(`diag: step 4 at ${await since()} ms`);
-});
 });
 
 test('forms: the error shows after the field was left, with the 14 px alert icon, and on submit', async ({ page }) => {
