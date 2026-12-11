@@ -1,5 +1,6 @@
 import { test as base, expect } from '@playwright/test';
 import { browserProblems, type BrowserUse } from './browser.ts';
+import { bringWebkitToFront } from './front.ts';
 import { ShellApp } from './shell.ts';
 
 /** The kit's fixtures besides Playwright's. */
@@ -26,6 +27,11 @@ export const test = base.extend<PaddockFixtures, { readonly paddockBrowserGuard:
     },
     { scope: 'worker', auto: true },
   ],
+  // Every page of every app's e2e starts in front in WebKit (one place; see `bringWebkitToFront`).
+  page: async ({ page, browserName }, use) => {
+    await bringWebkitToFront(page, browserName);
+    await use(page);
+  },
   app: async ({ page }, use) => {
     await use(new ShellApp(page));
   },

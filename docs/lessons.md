@@ -5360,3 +5360,14 @@ only Ubuntu legs by their contract: the activation was right, and `ci trial-verd
   `[[ignored]] apps/spotter/crates/spotter-render/tests/install.rs` review_by 2026-12-13.
   `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
   Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.
+
+## A theme switch showed 3.4 to 5.5 s late in WebKit on Linux: the page's timers and frames stood still (2026-12-11, trial 10085; rule NEW-e2e-wait-on-page-state)
+`ui/e2e/data.spec.ts` "chart: switching the theme" failed on the nightly with the same canvas picture for the whole 5 s poll. Split into steps, trial
+10067 failed at the first: `html[data-theme]` still `dark` 5 s after the click, and the trace's next snapshot, after the failure, showed `light`
+(refuted: the chart's token re-read, which is never reached; the click not arriving, because the page's own click listener ran). The page-side timeline of
+trial 10085 (green) shows the click handler at 4439 ms, the attribute at 7796 ms, and a timer gap of 3737 ms and a frame gap of 3909 ms: input events and
+evaluate calls were answered while timers and frames stood still, so the app's next tick (zoneless Angular) came late. Why the engine withholds them is
+not proven; WebKit withholds frames from a window it counts as occluded (2026-11-04 entry above), and the page itself reports `visible` and focused.
+**Fix:** the kit's `page` fixture brings a WebKit page to the front (`bringWebkitToFront`); the product keeps applying a theme at the next frame.
+**Lesson:** a test waits on state the page exposes, and a bound on that wait is a hang detector measured from the leg's stall, never a number a stalled page
+can pass; a stall that the timeline shows is the evidence to ask for before anyone raises a timeout.

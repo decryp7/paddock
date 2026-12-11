@@ -769,3 +769,12 @@ directly above the site, and a waiver with no reason is a finding. C191 (report-
 tree-sitter-bash and Rust with syn; a status read in another function and a `set -e` script are its documented blind spots. *Why:* a failed `df` read
 as "disk full", an `id -u` that could not run as "not root", the nextest version probe and the boot-volume probes (fix/probe-exit-status-logged) each
 answered a question wrongly and left no line in the log to show it. Status: in force.
+
+NEW-e2e-wait-on-page-state. **An e2e test waits on a state the page exposes (an attribute, a count, an event's effect), never on a rendering update:
+no animation-frame count, no fixed number of ticks; and the kit puts a WebKit page in front of its window before the test starts** (user decision
+366, 2026-12-11; ER-12, ER-28, ER-44; C71 refuses the frame wait in a spec). A wait on page state ends at a hang detector set from the measured stall
+of the leg (ER-12), never at a number that a stalled page can pass. `@decryp7/paddock-e2e`'s `page` fixture does the one shared thing for every
+app: `bringWebkitToFront` (src/front.ts). *Why:* on the Linux WebKit leg the page's timer and frame callbacks stood still for 3.7 to 3.9 s
+(trial 10085; the nightly saw 5.5 s) while its input events were answered, so a theme switch that the app applies on its next tick showed after
+the 5 s of the chart spec's wait (`ui/e2e/data.spec.ts` "switching the theme", failed on the nightly); the earlier
+instances are the dialog size e2e (2026-11-04, ADR 0043) and the Pitwall axe theme switch (2026-11-15, docs/lessons.md). Status: in force.
