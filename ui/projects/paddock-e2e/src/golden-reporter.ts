@@ -1,4 +1,5 @@
 import { writeFileSync } from 'node:fs';
+import { AttemptRecords, isRed, type AttemptTest } from './attempt-records.ts';
 
 /*
  * The Playwright reporter of the golden run (golden-run.ts, user decision 350): it writes what Playwright itself resolved and ran, so the
@@ -18,7 +19,7 @@ export interface RecordedComparison {
 export interface RecordedTest {
   title: string;
   project: string;
-  /** `test.outcome()`: expected, unexpected, flaky or skipped. */
+  /** This attempt's outcome: expected, unexpected or skipped (from its status and its comparisons, never `test.outcome()`, which folds a retry in). */
   outcome: string;
   error?: string;
   comparisons: RecordedComparison[];
@@ -68,20 +69,26 @@ interface ConfigLike {
   readonly updateSnapshots: string;
   readonly projects: readonly { readonly name: string; readonly ignoreSnapshots?: boolean }[];
 }
-interface TestLike {
-  readonly parent: { project(): { readonly name: string } | undefined };
-  titlePath(): string[];
-  outcome(): string;
-  /** Which `--repeat-each` copy this is (0 for the first). */
-  readonly repeatEachIndex?: number;
-}
+type TestLike = AttemptTest;
 interface ResultLike {
+  /** `passed`, `failed`, `timedOut`, `skipped` or `interrupted`. */
+  readonly status: string;
+  /** The retry this result is (0 for the first try). */
+  readonly retry: number;
   readonly steps: readonly StepLike[];
   readonly error?: { readonly message?: string };
 }
 
+/** What one attempt keeps beyond its key and status: its error and the picture comparisons it ran. */
+interface AttemptData {
+  readonly error?: string;
+  readonly comparisons: RecordedComparison[];
+}
+
 export default class GoldenReporter {
   readonly record: GoldenRecord = { updateSnapshots: 'unknown', projects: [], tests: [], errors: [] };
+  /** Every attempt as its own record (decision 365): a test's repeats and retries are kept apart and never replace one another. */
+  private readonly attempts = new AttemptRecords<AttemptData>();
   private readonly file: string | undefined;
 
   /** `file`: where the record goes (default `$PADDOCK_GOLDEN_RECORD`; none: kept in memory, for tests). */
@@ -95,16 +102,16 @@ export default class GoldenReporter {
   }
 
   onTestEnd(test: TestLike, result: ResultLike): void {
-    // Each `--repeat-each` copy is its own record (golden-run draws every picture twice, round 12 P1-1): a later copy never hides an
-    // earlier one's failure.
-    const repeat = test.repeatEachIndex ?? 0;
-    const title = test.titlePath().filter(Boolean).join(' › ') + (repeat > 0 ? ` [repeat ${repeat + 1}]` : '');
-    const t: RecordedTest = { title, project: test.parent.project()?.name ?? '', outcome: test.outcome(), comparisons: screenshotSteps(result.steps) };
-    if (result.error) t.error = firstLine(result.error.message);
-    // A retried test is reported once per try (same title and repeat); its last try is what counts.
-    const k = this.record.tests.findIndex((x) => x.title === t.title && x.project === t.project);
-    if (k >= 0) this.record.tests[k] = t;
-    else this.record.tests.push(t);
+    // Each `--repeat-each` copy and each retry is its own record (golden-run draws every picture twice, round 12 P1-1; decision 365): a
+    // later one never hides an earlier one's failure, and any red record fails the run.
+    const data: AttemptData = { comparisons: screenshotSteps(result.steps) };
+    if (result.error) (data as { error?: string }).error = firstLine(result.error.message);
+    const r = this.attempts.add(test, result, data);
+    const title = r.title + (r.repeat > 0 ? ` [repeat ${r.repeat + 1}]` : '') + (r.retry > 0 ? ` [retry ${r.retry}]` : '');
+    const outcome = r.status === 'skipped' ? 'skipped' : isRed(r.status) || data.comparisons.some((c) => c.error) ? 'unexpected' : 'expected';
+    const t: RecordedTest = { title, project: r.project, outcome, comparisons: data.comparisons };
+    if (data.error) t.error = data.error;
+    this.record.tests.push(t);
   }
 
   onError(error: { readonly message?: string }): void {

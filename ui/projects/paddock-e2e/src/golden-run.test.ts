@@ -35,24 +35,35 @@ test('decision 350: the reporter reads every toHaveScreenshot step Playwright ra
   ]);
   const r = new GoldenReporter({});
   r.onBegin({ updateSnapshots: 'none', projects: [{ name: 'gallery', ignoreSnapshots: false }, { name: 'other', ignoreSnapshots: true }] });
-  const t = { parent: { project: () => ({ name: 'gallery' }) }, titlePath: () => ['', 'gallery', 'spec.ts', 'v'], outcome: () => 'unexpected' };
-  r.onTestEnd(t, { steps: [shot('a.png', 'differ')], error: { message: 'differ\nmore' } });
-  // The retry replaces the first try.
-  r.onTestEnd({ ...t, outcome: () => 'flaky' }, { steps: [shot('a.png')] });
+  const t = { parent: { project: () => ({ name: 'gallery' }) }, titlePath: () => ['', 'gallery', 'spec.ts', 'v'] };
+  r.onTestEnd(t, { status: 'failed', retry: 0, steps: [shot('a.png', 'differ')], error: { message: 'differ\nmore' } });
+  // The retry is its own record (decision 365): the first try stays red, never replaced by the try that passed.
+  r.onTestEnd(t, { status: 'passed', retry: 1, steps: [shot('a.png')] });
   assert.deepEqual(r.record, {
     updateSnapshots: 'none',
     projects: [{ name: 'gallery', ignoreSnapshots: false }, { name: 'other', ignoreSnapshots: true }],
-    tests: [{ title: 'gallery › spec.ts › v', project: 'gallery', outcome: 'flaky', comparisons: [{ title: 'Expect "soft toHaveScreenshot(a.png)"' }] }],
+    tests: [
+      {
+        title: 'gallery › spec.ts › v',
+        project: 'gallery',
+        outcome: 'unexpected',
+        error: 'differ',
+        comparisons: [{ title: 'Expect "soft toHaveScreenshot(a.png)"', error: 'differ' }],
+      },
+      { title: 'gallery › spec.ts › v [retry 1]', project: 'gallery', outcome: 'expected', comparisons: [{ title: 'Expect "soft toHaveScreenshot(a.png)"' }] },
+    ],
     errors: [],
   });
+  assert.equal(judgeGoldenRun(r.record).exit, 1, 'a red first try fails the run even when the retry passed');
 });
 
 test('round 12 P1-1: each repeat of a golden test is its own record, so a picture that differs on one repeat fails the run', () => {
   const r = new GoldenReporter({});
   r.onBegin({ updateSnapshots: 'none', projects: [{ name: 'gallery', ignoreSnapshots: false }] });
-  const t = { parent: { project: () => ({ name: 'gallery' }) }, titlePath: () => ['', 'gallery', 'spec.ts', 'v'], outcome: () => 'unexpected', repeatEachIndex: 0 };
-  r.onTestEnd(t, { steps: [shot('a.png', 'differ')], error: { message: 'differ' } });
-  r.onTestEnd({ ...t, outcome: () => 'expected', repeatEachIndex: 1 }, { steps: [shot('a.png')] });
+  const t = { parent: { project: () => ({ name: 'gallery' }) }, titlePath: () => ['', 'gallery', 'spec.ts', 'v'], repeatEachIndex: 0 };
+  // Decision 365: the first repeat fails and the second passes: the run is red, whatever order they are reported in.
+  r.onTestEnd(t, { status: 'failed', retry: 0, steps: [shot('a.png', 'differ')], error: { message: 'differ' } });
+  r.onTestEnd({ ...t, repeatEachIndex: 1 }, { status: 'passed', retry: 0, steps: [shot('a.png')] });
   assert.deepEqual(
     r.record.tests.map((x) => [x.title, x.outcome]),
     [
