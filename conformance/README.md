@@ -52,6 +52,7 @@ The Rust checks (generated from each check's `impl Check`):
 |---|---|---|---|---|---|
 | C15 | No installed Chrome in tests; the pinned test browser is required in CI | both | gate | all | ported |
 | C16 | No test or mock hard-codes the current app version | both | gate | all | ported |
+| C31 | ADR and rule numbers are unique | root | gate | all | ported |
 | C39 | Tests never free a port they probe | both | gate | all | ported |
 | C53 | Nothing is ended by a bare pid | both | gate | all | ported |
 | C57 | No tracked file is a symlink | root | gate | all | ported |
@@ -97,7 +98,6 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C24 | Documentation images are reviewed, and the review matches the current image | both | gate | all |
 | C28 | The repo baseline files equal the Paddock templates | apps | gate | all |
 | C30 | Rust tests do not assert on the wall clock | root | gate | all |
-| C31 | ADR and rule numbers are unique | root | gate | all |
 | C32 | The translation catalogs are current | apps | gate | ui |
 | C33 | Every window is checked with axe; keyboard flows and the accent are tested | apps | gate | ui |
 | C34 | Sidecars implement --self-test and CI starts them from the bundle | apps | gate | rust |

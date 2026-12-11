@@ -8,7 +8,6 @@ import C23 from './C23-process.mjs';
 import C24 from './C24-reviewed-images.mjs';
 import C28 from './C28-baseline.mjs';
 import C30 from './C30-wall-clock.mjs';
-import C31 from './C31-adr-numbers.mjs';
 import C32 from './C32-i18n-catalogs.mjs';
 import C33 from './C33-a11y-coverage.mjs';
 import C34 from './C34-sidecar-self-test.mjs';
@@ -54,4 +53,4 @@ import C171 from './C171-abs-path-literals.mjs';
 import C172 from './C172-no-local-vm.mjs';
 
 /** Every check, in id order. A check is { id, title, rule, run(ctx) -> findings[] | Promise<findings[]> }. */
-export const checks = [C06, C07, C08, C13, C23, C24, C28, C30, C31, C32, C33, C34, C35, C36, C37, C43, C45, C48, C50, C51, C54, C56, C59, C61, C62, C71, C79, C85, C91, C98, C99, C104, C110, C111, C113, C114, C115, C116, C117, C128, C135, C136, C137, C138, C139, C140, C143, C156, C167, C169, C171, C172];
+export const checks = [C06, C07, C08, C13, C23, C24, C28, C30, C32, C33, C34, C35, C36, C37, C43, C45, C48, C50, C51, C54, C56, C59, C61, C62, C71, C79, C85, C91, C98, C99, C104, C110, C111, C113, C114, C115, C116, C117, C128, C135, C136, C137, C138, C139, C140, C143, C156, C167, C169, C171, C172];
