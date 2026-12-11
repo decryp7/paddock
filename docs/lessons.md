@@ -5361,13 +5361,13 @@ only Ubuntu legs by their contract: the activation was right, and `ci trial-verd
   `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
   Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.
 
-## A theme switch showed 3.4 to 5.5 s late in WebKit on Linux: the page's timers and frames stood still (2026-12-11, trial 10085; rule NEW-e2e-wait-on-page-state)
+## A theme switch showed 3.4 to 6.8 s late in WebKit on Linux (2026-12-11, trials 10067, 10085, 10090; rule NEW-e2e-wait-on-page-state)
 `ui/e2e/data.spec.ts` "chart: switching the theme" failed on the nightly with the same canvas picture for the whole 5 s poll. Split into steps, trial
-10067 failed at the first: `html[data-theme]` still `dark` 5 s after the click, and the trace's next snapshot, after the failure, showed `light`
-(refuted: the chart's token re-read, which is never reached; the click not arriving, because the page's own click listener ran). The page-side timeline of
-trial 10085 (green) shows the click handler at 4439 ms, the attribute at 7796 ms, and a timer gap of 3737 ms and a frame gap of 3909 ms: input events and
-evaluate calls were answered while timers and frames stood still, so the app's next tick (zoneless Angular) came late. Why the engine withholds them is
-not proven; WebKit withholds frames from a window it counts as occluded (2026-11-04 entry above), and the page itself reports `visible` and focused.
-**Fix:** the kit's `page` fixture brings a WebKit page to the front (`bringWebkitToFront`); the product keeps applying a theme at the next frame.
-**Lesson:** a test waits on state the page exposes, and a bound on that wait is a hang detector measured from the leg's stall, never a number a stalled page
-can pass; a stall that the timeline shows is the evidence to ask for before anyone raises a timeout.
+10067 failed at the first: `html[data-theme]` still `dark` 5 s after the click (refuted: the chart's token re-read, never reached; the click not
+arriving, because the page's own click listener ran). The page-side timeline (trial 10085) put the click handler 3.4 s before the attribute; a bring-to-front
+of the WebKit page (refuted: 23 of 25 runs of trial 10090 still failed, the delay 5.4 to 6.8 s, median 6.1 s) did not change it; the timeline there shows the
+page's timers and frames firing normally (4 gaps over 1.3 s in 58) while the Angular tick did not come. macOS WebKit, which records its failure trace without
+screenshots, applied the same click in 82 ms; Linux recorded with the screencast on. The earlier note in `trace.test.ts` already blamed the Linux screencast for
+a 0-width page. **Fix (to be confirmed by the trial of this commit):** `paddockTrace` keeps WebKit's failure traces without screenshots on every OS.
+**Lesson:** compare a slow leg with the same test run without its recording before reading its timings as the product's; the evidence that refuted the first fix
+was a repeat of 25 in the trial.
