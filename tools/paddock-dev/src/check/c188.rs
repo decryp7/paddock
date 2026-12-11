@@ -12,8 +12,7 @@
 //! kit's own file is the one place that prints the line.
 //!
 //! Lexical by design: a print through a helper, a lower-case `not measured` and a message built from parts are not seen; a finding is a
-//! place to read. **Report-only (warnings, mode report-only; ER-41)** until its first green run on the real tree, recorded in docs/gates.toml
-//! (`[[report_only]]` C188). Lists only shrink (ER-46): no baseline, no waiver. Rust host only.
+//! place to read. **Errors, blocking (mode gate) since its first green run on the real tree** (ER-41): FIRST_GREEN_RUN. Lists only shrink (ER-46): no baseline, no waiver. Rust host only.
 
 use super::finding::Finding;
 use super::lex::rust::{mask, production_lines};
@@ -84,7 +83,7 @@ impl Check for C188 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -136,7 +135,7 @@ impl Check for C188 {
                 continue;
             }
             for line in scan(&text, test_file(f)) {
-                findings.push(Finding::warn(
+                findings.push(Finding::error(
                     "C188",
                     RULE,
                     f,
