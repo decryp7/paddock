@@ -4,7 +4,8 @@
 //!
 //! - [`parse_throttle_timing`]: the `<agent> timing queued Q s, ran R s` line `throttle` prints for every run.
 //! - [`is_landing_ref`]: the refs whose pre-push gate takes the priority lane (`train/*`, `main`, a release tag).
-//! - [`with_throttle_flags`]: puts the lane and the two limits into the `throttle run ... --` prefix.
+//! - [`with_throttle_flags`]: puts the lane and the two limits into the `throttle run ... --` prefix (in [`crate::throttle`], shared with
+//!   `./dev gen check`).
 
 use std::time::{Duration, Instant};
 
@@ -82,11 +83,6 @@ pub fn takes_priority_lane(priority: crate::priority::Priority, remote_refs: &[&
     priority.is_train() || remote_refs.iter().any(|r| is_landing_ref(r))
 }
 
-/// Seconds, as `throttle` takes them.
-fn secs(d: Duration) -> String {
-    format!("{}", d.as_secs().max(1))
-}
-
 /// The longest quiet gap of a passed step, in seconds, per long row kind: the `max_gap_secs` of `step-history.jsonl` over every passed
 /// step on record (this Mac, 2026-11-14 to 2026-11-27: clippy 844 steps, clippy-windows 352, conformance-tests 592, member-audits 201,
 /// tests 123). It is the longest time between two progress events, so an upper bound of the time with no output and no CPU that
@@ -115,32 +111,7 @@ pub fn hang_limit(kind: &str) -> Option<Duration> {
     HANG_LIMITS.iter().find(|(k, _)| *k == kind).map(|(_, d)| *d)
 }
 
-/// `prefix` (the `throttle run <agent> --` command) with the priority lane and the limits (`hang`: throttle's `--stall`, for a long row).
-/// Only our own `throttle` has them: a `PADDOCK_THROTTLE` of someone else's, or `heavy.sh`, is returned unchanged.
-pub fn with_throttle_flags(
-    prefix: &[String],
-    priority: bool,
-    queue_stall: Duration,
-    run_max: Duration,
-    hang: Option<Duration>,
-) -> Vec<String> {
-    let ours = crate::throttle::is_ours(prefix);
-    if !ours {
-        return prefix.to_vec();
-    }
-    let mut flags: Vec<String> = Vec::new();
-    if priority {
-        flags.push("--high".into());
-    }
-    flags.extend(["--queue-stall".into(), secs(queue_stall), "--run-max".into(), secs(run_max)]);
-    if let Some(h) = hang {
-        flags.extend(["--stall".into(), secs(h)]);
-    }
-    let mut out = prefix[..2].to_vec();
-    out.extend(flags);
-    out.extend_from_slice(&prefix[2..]);
-    out
-}
+pub use crate::throttle::with_throttle_flags;
 
 #[cfg(test)]
 mod tests {

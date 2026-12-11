@@ -1,0 +1,4 @@
+2026-12-09T22:01:35.9929883Z Job: installers-mark
+2026-12-09T22:01:49.7654645Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T22:01:49.7655751Z Cleaning up container for job mark the nightly that built every installer
+2026-12-09T22:01:54.4642488Z Job succeeded

@@ -18,6 +18,8 @@
 //! so that the register does not name, or names and no longer does (ER-42: a declared list read through its accessor, the code
 //! through the project's own lexer).
 
+pub mod gen_check;
+
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind, Record};
 use crate::worktree::git::key;
