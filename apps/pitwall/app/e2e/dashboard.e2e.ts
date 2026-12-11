@@ -10,7 +10,7 @@ test.describe('dashboard', () => {
     await expect(page.getByText('Throughput', { exact: true })).toBeVisible();
     await expect(page.locator('pw-hot-models')).toContainText('Qwen3');
     await expect(page.locator('pw-hot-models .when').first()).toBeVisible();
-    await expect(page.locator('pw-echart canvas').first()).toBeVisible();
+    await expect(page.locator('pd-chart canvas').first()).toBeVisible();
     await expect(page.locator('pw-events-feed')).not.toBeEmpty();
   });
 
