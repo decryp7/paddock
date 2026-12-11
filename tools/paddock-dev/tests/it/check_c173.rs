@@ -110,6 +110,32 @@ fn c173_a_planted_sh_and_a_planted_mjs_are_errors() {
     assert_eq!(r.errors(), 3);
 }
 
+/// Rule NEW-port-deletes-twin: a planted file in each widened folder (generators, diagrams, posters, UI scripts, hooks, an app's `app/scripts`) is
+/// an error at its own path, and the same file named in the allow list passes (the positive control).
+#[test]
+fn c173_a_planted_file_in_the_generator_hook_and_ui_script_folders_is_an_error() {
+    let planted = [
+        "icons/tools/planted.mjs",
+        "diagrams/scripts/planted.sh",
+        "docs/images/src/planted.mjs",
+        "ui/scripts/planted.mjs",
+        ".claude/hooks/planted.py",
+        "apps/dyno/app/scripts/planted.cjs",
+    ];
+    let allow = allow_text(&[]);
+    let mut files: Vec<(&str, &str)> = vec![(ALLOW, &allow)];
+    files.extend(planted.iter().map(|p| (*p, "x\n")));
+    let mut got = flagged(&files);
+    got.sort();
+    let mut want: Vec<String> = planted.iter().map(|p| p.to_string()).collect();
+    want.sort();
+    assert_eq!(got, want);
+    let listed = allow_text(&planted);
+    let mut files: Vec<(&str, &str)> = vec![(ALLOW, &listed)];
+    files.extend(planted.iter().map(|p| (*p, "x\n")));
+    assert!(flagged(&files).is_empty(), "a listed file of a widened folder passes");
+}
+
 /// What is not tooling is never flagged: other extensions, other paths, data under fixtures and goldens, Playwright and Vitest suites.
 #[test]
 fn c173_leaves_data_suites_other_kinds_and_other_paths_alone() {

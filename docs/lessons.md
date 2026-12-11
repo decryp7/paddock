@@ -5345,6 +5345,17 @@ never whether that someone still exists, and no cleanup may remove a locked work
 only when that identity is proven gone and the work is pushed, clean, unstashed and unused; unknown owners wait 7 days. The kept folders that
 serve worktrees carry a cap with least-recently-used eviction that spares live ones (`gen-check`, 200 GiB). Tests: `tests/it/worktree/expiry.rs`.
 
+## Ports left their twins behind (2026-12-11, decisions 371, 378, 379, rule NEW-port-deletes-twin)
+
+The Rust port of C139 landed on 2026-11-24 and its JavaScript module stayed for seventeen days beside it, two hosts kept equal by a parity
+test; the CI kit's shell copies, `scripts/npm-audit.mjs` beside `./dev audit` and the three Python guard hooks beside their Rust rules did the
+same, and the Rust-tooling plan found 91 such files. Each stayed because the port's change was judged green without them and no check named
+the old file. Class: **a port is finished when its twin is gone**. The one parity run is the proof (record the answers, then delete);
+**rule:** the port deletes the twin, switches the callers and shrinks the baselines in its own change. C173's folders now include the
+generator, hook and UI-script folders, so the wider inventory cannot grow while it is ported. A twin that cannot go yet because a caller
+outside the repository wires it (the user's `.claude/settings.json` for the Python hooks) is named with that caller in the hand-off, not left
+silent.
+
 ## Report-only phases ended with their findings untouched (2026-12-11, decision 375, rule NEW-checks-land-at-zero)
 
 C172, C176/C177, C179 and C174/C175 were each registered report-only with findings on the real tree and reached their review date (14 days, then

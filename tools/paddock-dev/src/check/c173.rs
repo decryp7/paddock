@@ -4,7 +4,8 @@
 //!
 //! Read: git's tracked list (`git ls-files`, ER-42; a tree in memory or a folder that is no work tree has only its file listing).
 //! Flagged, one finding per file: a tracked `.sh`, `.ps1`, `.py`, `.mjs`, `.js`, `.cjs` or `.ts` file in a tooling path (`scripts/`,
-//! `tools/`, `conformance/`, `.gitea/`, `ci-image/` and `apps/<app>/scripts/`) that no entry of `conformance/tooling-files.json` names.
+//! `tools/`, `conformance/`, `.gitea/`, `ci-image/` and `apps/<app>/scripts/`, and since 2026-12-11 the generator, hook and UI-script folders
+//! `icons/tools/`, `diagrams/`, `docs/images/src/`, `ui/scripts/`, `.claude/hooks/` and `apps/<app>/app/scripts/`: rule NEW-port-deletes-twin) that no entry of `conformance/tooling-files.json` names.
 //! Not tooling, so never flagged: data under a `fixture`, `fixtures`, `golden` or `goldens` folder, and test-suite files (`*.spec.ts`,
 //! `*.test.ts`, `playwright.config.ts`, `vitest.config.ts`: Playwright and Vitest suites stay TypeScript, ADR 0022 §4). The ESLint preset
 //! and its rules live in `eslint/`, outside the tooling paths.
@@ -33,7 +34,19 @@ pub const SITE: &str = "tooling file";
 /// The rule the check enforces: lists only shrink (ER-46), for ADR 0022's tooling.
 const RULE: u32 = 83;
 const EXTENSIONS: [&str; 7] = ["sh", "ps1", "py", "mjs", "js", "cjs", "ts"];
-const ROOTS: [&str; 5] = ["scripts/", "tools/", "conformance/", ".gitea/", "ci-image/"];
+const ROOTS: [&str; 10] = [
+    "scripts/",
+    "tools/",
+    "conformance/",
+    ".gitea/",
+    "ci-image/",
+    // The generator, hook and UI-script folders (rule NEW-port-deletes-twin, user decisions 371 and 379).
+    "icons/tools/",
+    "diagrams/",
+    "docs/images/src/",
+    "ui/scripts/",
+    ".claude/hooks/",
+];
 const BROKEN_FIX: &str =
     "Restore conformance/tooling-files.json: {\"allow\": [{\"path\": \"...\", \"site\": \"tooling file\", \"reason\": \"...\"}]}.";
 const FIX: &str = "Write it in Rust as a `./dev` command (ADR 0022: tooling is Rust; tools/paddock-dev). A file that must stay shell or JavaScript \
@@ -55,7 +68,10 @@ fn in_tooling_path(path: &str) -> bool {
         return true;
     }
     let mut seg = path.split('/');
-    matches!((seg.next(), seg.next(), seg.next()), (Some("apps"), Some(_), Some("scripts")))
+    matches!(
+        (seg.next(), seg.next(), seg.next(), seg.next()),
+        (Some("apps"), Some(_), Some("scripts"), _) | (Some("apps"), Some(_), Some("app"), Some("scripts"))
+    )
 }
 
 /// Whether `path` is test data (a fixture or golden folder) or a Playwright or Vitest suite file: not tooling.
@@ -149,10 +165,11 @@ impl Check for C173 {
                 ("scripts/old.sh", "#!/bin/sh\n"),
                 ("scripts/data.json", "{}\n"),
                 ("ui/app.mjs", "export {};\n"),
+                ("ui/scripts/new.mjs", "export {};\n"),
                 ("tools/x/tests/fixtures/f.sh", "#!/bin/sh\n"),
                 ("tools/x/run.spec.ts", "export {};\n"),
             ],
-            expect: vec![("conformance/src/new.mjs", 1), ("scripts/new.sh", 1)],
+            expect: vec![("conformance/src/new.mjs", 1), ("scripts/new.sh", 1), ("ui/scripts/new.mjs", 1)],
         }
     }
 
@@ -196,6 +213,47 @@ mod tests {
             "scripts/y.test.ts",
             "scripts/playwright.config.ts",
             "tools/vitest.config.ts",
+        ] {
+            assert!(!is_tooling_file(f), "{f}");
+        }
+    }
+
+    /// Rule NEW-port-deletes-twin (user decisions 371 and 379): the generator, hook and UI-script folders are tooling paths too, so a port
+    /// cannot leave its JavaScript or shell twin there unseen.
+    #[test]
+    fn the_generator_hook_and_ui_script_folders_are_tooling_paths() {
+        for f in [
+            "icons/tools/build.mjs",
+            "diagrams/scripts/export.sh",
+            "docs/images/src/posters.mjs",
+            "ui/scripts/stamp-dist.mjs",
+            ".claude/hooks/kill-guard.py",
+            ".claude/hooks/kill-guard.test.sh",
+            "apps/debrief/app/scripts/build-info.mjs",
+        ] {
+            assert!(is_tooling_file(f), "{f}");
+        }
+    }
+
+    /// The positive control of the widening: a neighbour of each new folder, data in them and a suite are still not tooling.
+    #[test]
+    fn the_widening_reaches_only_the_named_folders() {
+        for f in [
+            "icons/README.md",
+            "icons/paddock/a.svg",
+            "icons/other/a.mjs",
+            "diagramsx/a.mjs",
+            "docs/images/a.mjs",
+            "docs/a.mjs",
+            "ui/a.mjs",
+            "ui/projects/paddock-ui/src/a.ts",
+            ".claude/settings.json",
+            ".claude/agents/a.mjs",
+            "apps/debrief/app/src/a.ts",
+            "apps/debrief/app/e2e/a.ts",
+            "apps/debrief/app/scripts/fixtures/a.mjs",
+            "icons/tools/fixtures/a.mjs",
+            "ui/scripts/vitest.config.ts",
         ] {
             assert!(!is_tooling_file(f), "{f}");
         }
