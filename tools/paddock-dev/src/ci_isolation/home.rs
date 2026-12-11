@@ -2,6 +2,7 @@
 
 use super::table::Layout;
 use super::{Ctx, R, Sinks, Stop};
+use paddock_ci_config::settings::{PADDOCK_CI_HOME, PADDOCK_CI_SLOT};
 use paddock_env::{Os, winpath};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -55,7 +56,7 @@ pub fn is_linux(ctx: &Ctx) -> R<bool> {
 
 /// The job's slot: `PADDOCK_CI_SLOT`, or `s1` in a Linux container.
 pub fn slot(ctx: &Ctx) -> R<String> {
-    let mut s = ctx.get("PADDOCK_CI_SLOT").unwrap_or("").to_string();
+    let mut s = ctx.get(PADDOCK_CI_SLOT.name).unwrap_or("").to_string();
     if s.is_empty() && is_linux(ctx)? {
         s = "s1".to_string();
     }
@@ -69,7 +70,7 @@ pub fn slot(ctx: &Ctx) -> R<String> {
 
 /// The CI home (`ci-home.sh`): `PADDOCK_CI_HOME` (absolute, must exist) or `~/.paddock-ci` (created); canonical, no trailing slash.
 pub fn ci_home(ctx: &Ctx) -> R<String> {
-    let dir: PathBuf = if let Some(h) = ctx.get("PADDOCK_CI_HOME") {
+    let dir: PathBuf = if let Some(h) = ctx.get(PADDOCK_CI_HOME.name) {
         let h = winpath::from_git_bash(h, os_of(ctx.windows));
         if !(h.starts_with('/') || is_drive_path(&h)) {
             return Err(Stop::line(1, format!("::error::PADDOCK_CI_HOME ({h}) is not an absolute path.")));
