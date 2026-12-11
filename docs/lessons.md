@@ -5367,7 +5367,6 @@ On train bi every slow row after the first was NOT MEASURED ("throttle ... is no
 moment and `tool_cache::link` named both `throttle-47144-18eff7118eb7bca0` (pid plus the clock in nanoseconds, and macOS's clock gives
 microseconds). The copy checked that the name was free and then copied, so both rows got the same file, and the first row's drop removed it
 under the second. **Fix:** a hold's stamp is unique per hold within the process (a process-wide atomic: the clock, or one past the last
-stamp), and the hold is made under a part name and hard-linked to its own name, which fails when that name exists, so a hold never replaces
-another holder's file. The clock stays in the name because the sweep judges the hold's pid by it (rule 53). **Rule:** a name that two holders
+stamp), and the hold never replaces another holder's file: on macOS its name is claimed with a create-new open before the copy is written
+into it (no hard link: rule 112), elsewhere the hard link itself fails on a taken name. The clock stays in the name because the sweep judges the hold's pid by it (rule 53). **Rule:** a name that two holders
 must never share comes from a counter or a create-new, never from a clock reading alone.
-

@@ -115,18 +115,24 @@ fn next_stamp(now: u128) -> u128 {
     }
 }
 
-/// Places `bin` at `path` only when nothing has that name (ER-51: a hold never replaces another holder's file): the program file is made
-/// under a part name of this process's own (`<path>.part-<pid>-<stamp>`, [`paddock_env::program_file::place`]: a copy on macOS, a hard
-/// link elsewhere), then hard-linked to `path`, which fails when `path` exists, and the part name is removed in every case.
+/// Places `bin` at `path` only when nothing has that name (ER-51: a hold never replaces another holder's file). Where programs are
+/// hard-linked ([`paddock_env::program_file::place`]) the link itself fails on a taken name. On macOS, where a hold is a copy (a removed
+/// hard link of a starting program gets the processes sharing it killed, rule 112), the name is first claimed with a create-new open, which
+/// fails when it exists, and the copy is written into that claimed file only.
 fn place_new(bin: &Path, path: &Path) -> std::io::Result<()> {
-    let mut part = path.as_os_str().to_os_string();
-    part.push(format!(".part-{}-{:x}", std::process::id(), next_stamp(0)));
-    let part = PathBuf::from(part);
-    paddock_env::program_file::place(bin, &part)?;
-    let linked = std::fs::hard_link(&part, path)
-        .map_err(|e| std::io::Error::new(e.kind(), format!("cannot hold {} as {}: {e}", bin.display(), path.display())));
-    let _ = std::fs::remove_file(&part);
-    linked
+    if paddock_env::program_file::LINKS_PROGRAMS {
+        return paddock_env::program_file::place(bin, path).map(|_| ());
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("cannot hold {} as {}: {e}", bin.display(), path.display())))?;
+    std::fs::copy(bin, path).map(|_| ()).map_err(|e| {
+        // The claimed name is ours alone: remove what the failed copy left.
+        let _ = std::fs::remove_file(path);
+        std::io::Error::new(e.kind(), format!("cannot copy {} to {}: {e}", bin.display(), path.display()))
+    })
 }
 
 /// Whether `root` is one of the cache's folders: its builds (`bin`, `bin-source`) or a run's own holds (`held`). A program started from
@@ -546,17 +552,11 @@ mod tests {
         let e = place_new(&bin, &taken).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{e}");
         assert_eq!(std::fs::read(&taken).unwrap(), b"another holder's copy");
-        // Positive control: a free name is placed, and no part file is left beside it.
+        // Positive control: a free name is placed, with the program's bytes.
         let free = home.path().join("free");
         place_new(&bin, &free).unwrap();
         assert!(free.is_file());
-        let left: Vec<_> = std::fs::read_dir(home.path())
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
-            .filter(|n| n.to_string_lossy().contains(".part"))
-            .collect();
-        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(std::fs::read(&free).unwrap(), std::fs::read(&bin).unwrap());
     }
 
     #[test]
