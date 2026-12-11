@@ -5457,3 +5457,23 @@ must never share comes from a counter or a create-new, never from a clock readin
   Recorded as the replay shapes `gitea-state-log-succeeded` (10149) and `gitea-state-no-log` (10144).
 - **Lesson.** A ruling that a red is real is evidence about one run; when a later run of the same shape is plainly the server's, the
   earlier ruling is re-read against the records, not kept by default.
+
+## A hang detector ended a stub look on a slow Windows runner, and the test read "no answer" (2026-12-12, fix/health-tests-deterministic, ER-12, ER-27)
+
+- **What happened.** Train bk's full run 10153 marked two paddock-dev tests FLAKY on Windows (job 67771):
+  `health::tests::a_push_of_the_train_tools_is_never_sent_while_gitea_answers_502` (the push hold named "no answer", not HTTP 502) and
+  `a_real_outage_then_recovery_holds_and_goes_on_through_the_stub_server` (`Done` after 45 s, where three looks give 30 s).
+- **Cause.** Each test started real `curl` at a local stub server and assumed every look returns. On the loaded runner one look outlived
+  its 15 s hang detector (`run_bounded`'s limit, above curl's own `--max-time 8`), so its tree was ended: `Outcome::TimedOut`, no exit
+  code, no stderr, which `classify` reads as the anonymous "no answer". The failing try took 19.8 s against 3.0 s for a pass. Ruled out:
+  a reset from the stub (curl would print `curl: (56)`) and a wrong URL or proxy (the first look of the same test read 502). Reproduced on
+  the Mac with a stub that loses one answer: both old bodies failed with the CI symptoms.
+- **Fix.** The push test runs the hold on a scripted look and a fake clock through a seam (`GitTrain::gitea_look`, a fn pointer like
+  `planner`; `real_gitea_look` outside the tests). The outage test counts the looks real curl made and asserts the mechanism (held while
+  down, on at the first answer, elapsed = interval x holds, the inner probe asked once) over stubs that lose an answer in different
+  places. `read_look` names an ended look ("curl did not finish within 15s and was ended ...") instead of "no answer" (ER-27). No limit
+  was raised; the product has no fixed bound against the real Gitea (the hold is the caller's `--max`). Stress: 30 of 30 at load 18
+  (macOS); trial 10162 green on Windows.
+- **Class.** ER-12: a test whose outcome depends on how fast a real process starts on a busy machine, through a wall-time bound (here
+  inside the product's hang detector). User decisions 358 and 363 add the clock and elapsed check that flags such bounds in tests. Assert
+  the mechanism on a fake clock; keep one real-process test per probe, whose only bound is the hang detector.
