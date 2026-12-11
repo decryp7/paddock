@@ -2,7 +2,7 @@
 //! calling `Timestamp::now`, `Zoned::now`, `SystemTime::now` or `Instant::now` itself, so a test sets the time instead of meeting
 //! whatever the real clock says (nightly 10023 ran a test at 21:08 UTC, inside the window the code under test refuses).
 //!
-//! This file is the one adapter for the real clock ([`SystemClock`]): conformance C193 finds a bare read of the clock anywhere
+//! This file is the one adapter for the real clock ([`SystemClock`]): conformance C193 (to come, once the reads are migrated) finds a bare read of the clock anywhere
 //! else, and its lines are the work list of the migration. A true use that no test needs to set (a hang detector, a log's elapsed time)
 //! carries `// conformance: clock — <why>`. Tests use [`ManualClock`].
 

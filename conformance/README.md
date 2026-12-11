@@ -78,7 +78,6 @@ The Rust checks (generated from each check's `impl Check`):
 | C190 | a second name for a program is made by paddock_env::program_file::place, never by a bare hard_link | root | report-only | all | born in Rust |
 | C191 | a probe whose failure cannot reach the log: stderr thrown away on a deciding command, a Command status dropped (decision 291) | root | report-only | all | born in Rust |
 | C192 | a unit test reads its own fixture, never a live config or register file of the repository | root | report-only | all | born in Rust |
-| C193 | production code reads the time through paddock_env::clock::Clock, so a test sets the clock instead of meeting the real one | root | report-only | all | born in Rust |
 <!-- rust-checks:end -->
 
 The check index (generated from each module's id, title, scope, mode and needs):

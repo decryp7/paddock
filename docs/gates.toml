@@ -1220,11 +1220,3 @@ owner = "ER-21 class: tests that read docs/ci-active-apps.toml failed when run 9
 since = 2026-12-07
 review_by = 2026-12-21
 approved = "user"
-
-[[report_only]]
-id = "C193"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c193.rs, then flip the mode to Gate and add the Clippy disallowed-methods entries. A call whose path ends in Timestamp::now, Zoned::now, SystemTime::now or Instant::now in production Rust under crates/ or tools/ (not a tests folder, tests.rs, *_tests.rs, testutil*.rs or a cfg(test) item), outside crates/paddock-env/src/clock.rs, is one finding at the call, unless its line or the line above says `conformance: clock` with a reason (a hang detector, a log's elapsed time, a unique name). User decision 363 adds test code: a comparison (<, <=, >, >=) of a call to elapsed, duration_since or saturating_duration_since with a Duration, also inside assert! and assert_eq!, is a finding unless its line or the line above says `conformance: clock` with a reason. Read with syn (ER-42), lexical by design: a call inside macro tokens (other than the assert forms) or through a renamed import is not seen. Clippy cannot be report-only under -D warnings and the tree holds hundreds of such calls, so the check comes first and its list is the migration's work list. No baseline file (ER-46). Positive control in the check and tests/it/check_c193.rs: three clock reads go red, the adapter, a reasoned waiver, a test module, a test file and a method named now stay green"
-owner = "ER-21 class: a test meets the real clock (nightly 10023, the rule 54 rerun test at 21:08 UTC inside the quiet window; user decision 358)"
-since = 2026-12-10
-review_by = 2026-12-24
-approved = "user"
