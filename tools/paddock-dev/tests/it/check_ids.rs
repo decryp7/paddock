@@ -347,3 +347,17 @@ fn hand_written_reservation_files_without_a_server_ref_still_count() {
     );
     assert_eq!(dev(&b, &["--reserve", "feat/next"]).1["id"], "C132");
 }
+
+/// `is_reserved` is the one reader of the reservation folder for a test that asks "is this check's id reserved" (rule 79, C177).
+#[test]
+fn is_reserved_reads_the_reservation_folder_through_one_accessor() {
+    let d = tempfile::tempdir().unwrap();
+    assert!(!paddock_dev::check_ids::is_reserved(d.path(), 7), "no folder is not reserved");
+    let dir = d.path().join(RESERVED_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("C7-feat-x"), "").unwrap();
+    std::fs::write(dir.join("README"), "").unwrap();
+    assert!(paddock_dev::check_ids::is_reserved(d.path(), 7));
+    assert!(!paddock_dev::check_ids::is_reserved(d.path(), 70), "C70 is not C7");
+    assert!(!paddock_dev::check_ids::is_reserved(d.path(), 8));
+}

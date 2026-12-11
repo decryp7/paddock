@@ -34,10 +34,10 @@ const BARE: &str = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n";
 const DECLARED: &str = "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[package.metadata.paddock]\ntest-reads = [\"data/**\"]\n";
 const SITE: &str = "pub fn f() {\n    let _ = std::env::current_dir();\n}\n";
 
-/// A blind site with no declaration is a warning on the crate's manifest, never an error (report-only, ER-41); the same site with a
+/// A blind site with no declaration is an error on the crate's manifest (blocking since decision 367); the same site with a
 /// declaration is not reported.
 #[test]
-fn c179_reports_a_blind_crate_without_a_declaration_as_a_warning() {
+fn c179_reports_a_blind_crate_without_a_declaration_as_an_error() {
     let tree = tree_of(&[
         ("Cargo.toml", WS),
         ("a/Cargo.toml", BARE),
@@ -54,7 +54,7 @@ fn c179_reports_a_blind_crate_without_a_declaration_as_a_warning() {
         "the site is named: {:?}",
         r.findings
     );
-    assert_eq!((r.errors(), r.warnings()), (0, 1));
+    assert_eq!((r.errors(), r.warnings()), (1, 0));
 }
 
 /// A declared glob that matches no tracked file is a finding too.
@@ -96,9 +96,9 @@ fn c179_without_a_candidate_file_is_not_measured() {
     );
 }
 
-/// This working tree: the check runs over every Rust file and never fails the run (report-only).
+/// This working tree: the check runs over every Rust file and finds nothing: paddock-dev is listed in no_test_cache (decision 113).
 #[test]
-fn live_c179_the_real_tree_runs_and_blocks_nothing() {
+fn live_c179_the_real_tree_has_no_finding() {
     let root = repo_root();
     let r = paddock_testkit::guarded("the Rust C179 over the live tree", LIVE_STALL, {
         let root = root.clone();
@@ -107,5 +107,5 @@ fn live_c179_the_real_tree_runs_and_blocks_nothing() {
             run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
 }

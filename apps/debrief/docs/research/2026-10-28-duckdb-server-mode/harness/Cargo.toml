@@ -21,3 +21,9 @@ libc = "0.2"
 
 [profile.release]
 debug = false
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/main.rs` takes its scratch, extension and lock folders from `QH_TMP`, `QH_EXT_DIR` and `QH_LOCK` (a machine's private folders).
+test-reads = []

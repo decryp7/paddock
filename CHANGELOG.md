@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### C172, C176 and C177 block
+- C172 (no VM or container in local gate code), C176 (a test joins onto the shared temp folder) and C177 (a test reads a tool-written register live) are gates; their findings are fixed at the cause (C172 now flags a start, not a mention, and the unwired `pre_push/warm.rs` is deleted; C177 tests ask `check_ids::is_reserved`), first green run ci.yml trial run 10071. C179 stays report-only: `tools/paddock-dev` still has 199 undeclared blind reads.
+
+### C179 blocks
+- C179 (a crate whose tests read files the graph cannot resolve declares them) is a gate. A crate listed in `no_test_cache` (tools/paddock-dev, decisions 113 and 367) is never cached and nothing depends on it, so its blind reads need no `test-reads`; a stale glob it declares is still a finding. First green run: ci.yml trial run 10089 on trial/chore/c179-paddock-dev-reads (2026-12-11).
+
 ### CI: Dyno's screenshots check is red when its harness broke (user decision 288, 2026-12-06; rule 113)
 - New `./dev ci playwright-exit --code <n> --report <json> --finding-project <p> --name <step>` reads Playwright's JSON report: a failed test of `screenshots-check` is a warning and exit 0; a failed regeneration, a global error, a missing report or an unexplained exit code is exit 7; no check test run is exit 6. dyno-screenshots.yml drops its job-level `continue-on-error`.
 

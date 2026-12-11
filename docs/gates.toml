@@ -1044,14 +1044,6 @@ since = 2026-11-12
 review_by = 2026-12-20
 approved = "coordinator"
 
-[[report_only]]
-id = "C172"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in C172-no-local-vm.mjs, then flip the mode to gate. It flags a docker, podman, nerdctl, orb, orbctl, vmrun or linux-container.sh call in local gate code (tools/paddock-dev/src/pre_push, tools/githooks, lefthook.yml); CI-only scripts are out of scope. Positive control: the detector must flag its own sample, else check broken"
-owner = "rule 101: local gates never start a VM or a container on the Mac (user 2026-11-26; feat/no-local-linux-container)"
-since = 2026-11-25
-review_by = 2026-12-23
-approved = "user"
-
 # Retired check ids (ADR 0060 section 5): an id that existed, the commit that removed it and where its job went. Docs may still name
 # them, and `./dev check new-id` never hands them out again. Dropped on 2026-11-24 (user): report-only checks whose standing warnings
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
@@ -1155,30 +1147,6 @@ reason = "ER-41: report-only until its first green run on the real tree, recorde
 owner = "ER-21 class: one variable named, parsed and defaulted by hand at many sites (the S3 endpoint at three; run 9135 added http:// twice); ADR 0123 WP-4"
 since = 2026-11-26
 review_by = 2026-12-24
-approved = "user"
-
-[[report_only]]
-id = "C176"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c176.rs, then flip the mode to Gate. In test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item), a path joined onto the shared temp folder (temp_dir().join, a name bound to temp_dir() and joined, .path().join(\"..\").join, .path().parent().unwrap().join) instead of a folder the test owns (tempfile::tempdir, paddock_testkit::private_tempdir, Repo::owned_file) is a name every test and run shares (rule 97, ER-51). First count 2026-11-27 on fix/member-trial-temp-origin: 34 sites in 30 files, plus one more train v added (merge_check.rs, found by the check); all converted to test-owned folders the same day. Real tree after conversion: 0 warnings, 2 waived with a reason (apps/dyno/crates/dyno-agent/tests/issues.rs: a traversal path built to be refused; crates/paddock-plugin-api/src/tools.rs: an absolute path only validated, never created). No baseline file (ER-46): the report is the starting list, a baseline needs the user's approval. Lexical by design: a path that reaches the temp folder through a helper is not seen. Positive control in the check and tests/it/check_c176.rs: a fixture's shared join goes red, the owned form stays green"
-owner = "ER-21 class: member_trial::pushed put its bare origin at <temp parent>/origin-<pid>.git (fetch first under overlapping runs), msg-final.txt and chain-final.txt were fixed names in the same parent"
-since = 2026-11-27
-review_by = 2026-12-25
-approved = "user"
-
-[[report_only]]
-id = "C177"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c177.rs, then flip the mode to Gate. A test that include_str!s or reads, under the repository root, a register or record a tool writes (c177::TOOL_WRITTEN, declared once from the writers' own constants: test-cache.toml, ci-dispatch-guards.toml, ci-scope-first-runs.toml, escape-register.toml, lessons.md, conformance/reserved, conformance/baselines) asserts what the tool last wrote and breaks when it appends; a fixture copy or a shape test through the accessor is the fix. First count 2026-11-27 on origin/main 8599b8638: 1 site (test_cache/tests.rs include_str! of docs/test-cache.toml); 0 after this branch's fix. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c177.rs: an include_str! and a live read go red, a read of a copy under a temporary folder and the accessor stay green"
-owner = "ER-21 class: tests assert the live content of a tool-written register (a_run_is_added_to_the_green_runs_once_and_the_file_still_parses broke when shadow-run --write added run 9180; commit 0e33f28f0 worked around it)"
-since = 2026-11-27
-review_by = 2026-12-25
-approved = "user"
-
-[[report_only]]
-id = "C179"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c179.rs, then flip the mode to Gate. A member crate of a Cargo workspace whose Rust sources hold a read the reads extractor cannot resolve (a manifest folder in a variable, .ancestors(), current_dir, git ls-files, a join with a non-literal: repo_model::code::blind_of, the model's own definition) and that has no [package.metadata.paddock] test-reads makes the test cache refuse it and every crate that depends on it (ADR 0116 section 2, user decision 122); a declared glob that matches no tracked file is a finding too. First count 2026-11-27 on feat/test-cache-declared-reads: 49 crates with 221 blind sites and no declaration; 47 declared the same day, left: tools/paddock-dev (143 sites: it reads the whole tree) and tools/throttle (2: the cargo config folders above a working folder). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c179.rs: a blind crate and a stale glob go red, a declared crate, an empty declaration, a crate with no blind site and a non-member stay green"
-owner = "ER-21 class: one blind crate (paddock-testkit, a dev-dependency of nearly every crate) kept 121 of 137 test crates Never; ADR 0116 amendment 2026-11-27"
-since = 2026-11-27
-review_by = 2026-12-25
 approved = "user"
 
 [[report_only]]

@@ -10,8 +10,11 @@
 //! crate: the crate with sites and no declaration, or a declared glob that matches no tracked file (a stale declaration is not
 //! trusted, and the cache keeps the crate `Never`).
 //!
-//! Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree, recorded here and in docs/gates.toml
-//! (`[[report_only]]` C179). No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
+//! A crate listed in `no_test_cache` of docs/test-cache.toml (tools/paddock-dev, decision 113) is never offered for reuse and nothing
+//! depends on it, so its blind sites need no declaration (user decision 367); a stale glob it declares is still a finding.
+//!
+//! Errors, blocking (mode gate) since its first green run on the real tree (ER-41): ci.yml trial run 10089 on trial/chore/c179-paddock-dev-reads (2026-12-11). No baseline file (ER-46): the
+//! report is the list. Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::record::Precondition;
@@ -120,6 +123,15 @@ pub fn gaps(files: &[String], read: &dyn Fn(&str) -> Option<String>) -> (Vec<Gap
         .filter_map(|f| manifest(f, &read(f)?))
         .collect();
     let member = members(&manifests);
+    // A crate listed in `no_test_cache` (decision 113, 367) is never offered for reuse, so a declaration of its reads has no reader. An
+    // unreadable register exempts nothing (fail closed, ER-33).
+    // Read with the TOML parser (ER-42); `test_cache::config` is in layer `ci`, which this layer does not use (C178), and the one key is
+    // the same one its accessor reads.
+    let never: Vec<String> = read(crate::registers::TEST_CACHE)
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .map(|t| strings(t.get("no_test_cache")))
+        .unwrap_or_default();
+    let exempt = |dir: &str| never.contains(&format!("crate:{dir}"));
     let declared: BTreeMap<&str, &Option<Vec<String>>> = manifests
         .iter()
         .filter(|m| member.contains(&m.dir))
@@ -159,6 +171,7 @@ pub fn gaps(files: &[String], read: &dyn Fn(&str) -> Option<String>) -> (Vec<Gap
             .cloned()
             .collect();
         let own = sites.remove(dir).unwrap_or_default();
+        let own = if exempt(dir) { Vec::new() } else { own };
         if (decl.is_none() && !own.is_empty()) || !empty.is_empty() {
             out.push(Gap {
                 dir: dir.clone(),
@@ -192,7 +205,7 @@ impl Check for C179 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -269,7 +282,7 @@ impl Check for C179 {
                     "Read each site and list the repository files it reads as globs relative to the root in the crate's `[package.metadata.paddock] test-reads` (an empty list when it touches none), or rewrite the site as a literal chain from CARGO_MANIFEST_DIR. Never write a glob only to silence this: a glob the tests do not read, or miss, makes the key wrong. `./dev ci test-cache blind` lists every site.",
                 )
             };
-            findings.push(Finding::warn("C179", RULE, &manifest, 1, message, next));
+            findings.push(Finding::error("C179", RULE, &manifest, 1, message, next));
         }
         CheckOutput {
             findings,
@@ -333,5 +346,27 @@ mod tests {
             ("nested/b/src/lib.rs", site),
         ]);
         assert_eq!(got.iter().map(|g| g.dir.as_str()).collect::<Vec<_>>(), ["nested/b"]);
+    }
+
+    const CACHE: &str = "epoch = 1\nnightly_paused = true\nmax_age_hours = 48\nprofile = \"ci\"\nno_test_cache = [\"crate:a\"]\n[switch]\ngreen_runs = []\n";
+
+    /// Decision 367: a crate listed in `no_test_cache` is never cached and nothing is keyed on it, so its blind reads need no declaration.
+    /// Control: the same site in an unlisted crate is still a gap, and so is a stale glob of a listed crate.
+    #[test]
+    fn a_crate_listed_in_no_test_cache_needs_no_declaration_and_an_unlisted_one_does() {
+        let site = "fn f() { let _ = std::env::current_dir(); }\n";
+        let bare = pkg("");
+        let ws = ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n");
+        let b = ("b/Cargo.toml", bare.as_str());
+        let cache = ("docs/test-cache.toml", CACHE);
+        let listed = run(&[ws, ("a/Cargo.toml", &bare), ("a/src/lib.rs", site), b, ("b/src/lib.rs", "fn f() {}\n"), cache]);
+        assert!(listed.is_empty(), "{listed:?}");
+        let unlisted = run(&[ws, ("a/Cargo.toml", &bare), ("a/src/lib.rs", "fn f() {}\n"), b, ("b/src/lib.rs", site), cache]);
+        assert_eq!(unlisted.iter().map(|g| g.dir.as_str()).collect::<Vec<_>>(), ["b"]);
+        let unreadable = run(&[ws, ("a/Cargo.toml", &bare), ("a/src/lib.rs", site), b, ("b/src/lib.rs", "fn f() {}\n")]);
+        assert_eq!(unreadable.len(), 1, "no readable register: nothing is exempt");
+        let stale = pkg("[package.metadata.paddock]\ntest-reads = [\"gone/*\"]\n");
+        let got = run(&[ws, ("a/Cargo.toml", &stale), ("a/src/lib.rs", "fn f() {}\n"), b, ("b/src/lib.rs", "fn f() {}\n"), cache]);
+        assert_eq!(got.len(), 1, "a stale glob stays a finding");
     }
 }
