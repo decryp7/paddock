@@ -51,6 +51,23 @@ fn scratch_of(tops: &[&str]) -> tempfile::TempDir {
     d
 }
 
+/// [`scratch_of`] of `crates` as a repository whose one commit is also `origin/main` (the merge base of the branch the test then makes).
+/// Not a `git_fixture` template: the copy is the live tree's `crates` folder, far over the template size limit and different at every
+/// commit, so it is copied per test (that is the cost the comment of [`scratch_of`] measures); the base is four starts, written once.
+fn committed_scratch() -> tempfile::TempDir {
+    let d = scratch_of(&["crates"]);
+    git(d.path(), &["init", "-q", "-b", "work"]);
+    git(d.path(), &["add", "-A"]);
+    git(d.path(), &["commit", "-q", "-m", "chore: base"]);
+    git(d.path(), &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    d
+}
+
+/// Commits every tracked change (the one commit the steps of these tests make on the branch).
+fn commit_all(root: &Path, message: &str) {
+    git(root, &["commit", "-qam", message]);
+}
+
 fn run(root: &Path) -> (Vec<(String, String)>, usize) {
     run_with(root, Some("origin/main"))
 }
@@ -309,17 +326,13 @@ fn tree_a_stale_and_a_redundant_exception_go_red() {
 
 #[test]
 fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add_is_free() {
-    let d = scratch_of(&["crates"]);
+    let d = committed_scratch();
     let root = d.path();
-    git(root, &["init", "-q", "-b", "work"]);
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-q", "-m", "chore: base"]);
-    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     // An add that is no removal: the code does not mark it, so it is an exception that is free, and no finding is about removal.
     edit_contract(root, "crates/paddock.ci.json", |v| {
         v["hostTests"]["add"] = serde_json::json!([{"name": "paddock-names", "reason": "a control for the free direction"}]);
     });
-    git(root, &["commit", "-qam", "chore: an add"]);
+    commit_all(root, "chore: an add");
     let (findings, _) = run(root);
     assert!(!findings.iter().any(|(_, m)| m.contains("[os-removal]")), "{findings:#?}");
     // A new `only`: it takes Windows away from a package the code puts there.
@@ -327,7 +340,7 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
         v["hostTests"]["only"] =
             serde_json::json!([{"os": "macos-latest", "name": "paddock-proc", "reason": "a control for the unsafe direction"}]);
     });
-    git(root, &["commit", "-qam", "chore: an only"]);
+    commit_all(root, "chore: an only");
     let (findings, _) = run(root);
     assert!(
         findings
@@ -371,7 +384,7 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
             .unwrap()
             .push(serde_json::json!({"os": "macos-latest", "name": "paddock-env", "reason": "a second control for the unsafe direction"}));
     });
-    git(root, &["commit", "-qam", "chore: a second only"]);
+    commit_all(root, "chore: a second only");
     let (findings, _) = run(root);
     assert!(
         findings
@@ -381,7 +394,7 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
     );
     // An approval that is not the user's approves nothing, and says so.
     approve("coordinator");
-    git(root, &["commit", "-qam", "chore: a coordinator approval"]);
+    commit_all(root, "chore: a coordinator approval");
     let (findings, _) = run(root);
     assert!(
         findings
@@ -399,12 +412,8 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
 /// shrinks. Its own test, so neither half runs more than five C155 runs (each derives the placement of the copied tree).
 #[test]
 fn tree_an_approval_the_merge_base_already_covers_is_stale_after_landing() {
-    let d = scratch_of(&["crates"]);
+    let d = committed_scratch();
     let root = d.path();
-    git(root, &["init", "-q", "-b", "work"]);
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-q", "-m", "chore: base"]);
-    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     edit_contract(root, "crates/paddock.ci.json", |v| {
         v["hostTests"]["only"] =
             serde_json::json!([{"os": "macos-latest", "name": "paddock-proc", "reason": "a control for the unsafe direction"}]);
@@ -507,12 +516,8 @@ fn tree_the_paddock_dev_host_legs_leave_out_the_os_independent_areas_and_linux_r
 #[test]
 fn tree_a_register_growth_is_cleared_only_by_the_users_gates_line_that_names_exactly_those_approvals() {
     use sha2::{Digest, Sha256};
-    let d = scratch_of(&["crates"]);
+    let d = committed_scratch();
     let root = d.path();
-    git(root, &["init", "-q", "-b", "work"]);
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-q", "-m", "chore: base"]);
-    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     edit_contract(root, "crates/paddock.ci.json", |v| {
         v["hostTests"]["only"] =
             serde_json::json!([{"os": "macos-latest", "name": "paddock-proc", "reason": "a control for the unsafe direction"}]);
@@ -550,12 +555,12 @@ fn tree_a_register_growth_is_cleared_only_by_the_users_gates_line_that_names_exa
     let (findings, _) = run(root);
     assert!(grew(&findings), "a digest of other additions approves nothing: {findings:#?}");
     std::fs::write(root.join("docs/gates.toml"), line(1, &digest, "coordinator")).unwrap();
-    git(root, &["commit", "-qam", "chore: a gates line that is not the user's"]);
+    commit_all(root, "chore: a gates line that is not the user's");
     let (findings, _) = run(root);
     assert!(grew(&findings), "a line that is not the user's approves nothing: {findings:#?}");
     // The user's line that matches.
     std::fs::write(root.join("docs/gates.toml"), line(1, &digest, "user")).unwrap();
-    git(root, &["commit", "-qam", "chore: the user's gates line"]);
+    commit_all(root, "chore: the user's gates line");
     let (findings, _) = run(root);
     assert!(!grew(&findings), "a matching line approves the growth: {findings:#?}");
 }
@@ -566,17 +571,13 @@ fn tree_a_register_growth_is_cleared_only_by_the_users_gates_line_that_names_exa
 #[test]
 fn tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails() {
     use paddock_approvals::Stage;
-    let d = scratch_of(&["crates"]);
+    let d = committed_scratch();
     let root = d.path();
-    git(root, &["init", "-q", "-b", "work"]);
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-q", "-m", "chore: base"]);
-    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     edit_contract(root, "crates/paddock.ci.json", |v| {
         v["hostTests"]["only"] =
             serde_json::json!([{"os": "macos-latest", "name": "paddock-proc", "reason": "a control for the unsafe direction"}]);
     });
-    git(root, &["commit", "-qam", "chore: an only without approval"]);
+    commit_all(root, "chore: an only without approval");
     let removal = |stage| -> Vec<bool> {
         run_at(root, stage)
             .into_iter()

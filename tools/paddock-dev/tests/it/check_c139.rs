@@ -87,15 +87,19 @@ fn growth_tree(base: u32, now: u32) -> tempfile::TempDir {
 
 /// A repository whose merge base (`main`) has no suppressions file and whose `topic` commit adds `apps/pitwall/app/eslint-suppressions.json` with count 5.
 fn new_list_tree() -> tempfile::TempDir {
+    // Built once per machine and recipe (rule 102, ER-20), copied per test.
+    let t = paddock_testkit::git_fixture::template("c139-new-list-tree", include_str!("check_c139.rs"), |b, _| {
+        write(b, &[("ui/e2e/a.spec.ts", "const a = 1;\n".to_string())]);
+        git(b, &["init", "-q", "-b", "main"]);
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "base: no list"]);
+        git(b, &["checkout", "-q", "-b", "topic"]);
+        write(b, &[("apps/pitwall/app/eslint-suppressions.json", supp(5))]);
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "a new exception list"]);
+    });
     let d = tempfile::tempdir().unwrap();
-    write(d.path(), &[("ui/e2e/a.spec.ts", "const a = 1;\n".to_string())]);
-    git(d.path(), &["init", "-q", "-b", "main"]);
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "base: no list"]);
-    git(d.path(), &["checkout", "-q", "-b", "topic"]);
-    write(d.path(), &[("apps/pitwall/app/eslint-suppressions.json", supp(5))]);
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "a new exception list"]);
+    paddock_testkit::git_fixture::copy_tree(&t, d.path());
     d
 }
 

@@ -29,9 +29,21 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
     d
 }
 
-/// A fixture that starts git seven times, as `trial::world` did before it used the shared template.
+/// A fixture that starts git seven times and creates its repository, as `trial::world` did before it used the shared template.
 fn builder() -> String {
-    format!("fn world() {{\n{}}}\n", "    git(&dir, &[\"commit\"]);\n".repeat(7))
+    format!(
+        "fn world() {{\n    git(&dir, &[\"init\"]);\n{}}}\n",
+        "    git(&dir, &[\"commit\"]);\n".repeat(6)
+    )
+}
+
+/// A scenario step on a repository that exists (a forged train branch) starts git as often and is no builder (user decision 374).
+#[test]
+fn c174_does_not_count_a_step_that_creates_no_repository() {
+    let step = format!("fn forge() {{\n{}}}\n", "    git(&dir, &[\"commit\"]);\n".repeat(7));
+    let tree = tree_of(&[("tools/x/src/tests.rs", &step)]);
+    let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
 }
 
 /// Reported, never blocking (report-only, ER-41): a warning, no error, and the exit does not fail.

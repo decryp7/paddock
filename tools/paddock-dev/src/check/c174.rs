@@ -9,7 +9,10 @@
 //! `testutil*.rs` ([`paddock_repo_graph::model::os::is_test_file`]), and the `#[cfg(test)]` items of any other file
 //! ([`super::lex::rust::production_lines`]). In that code, per `fn`, a **git spawn** is a `Command::new("git")` (or any `X::new("git")`,
 //! `TestCommand` included) or a call of a helper named `git`, `run_git`, `git_ok`, `git_in` or `git_out`. A `fn` with
-//! [`MIN_SPAWNS`] or more spawns that does not use `git_fixture` is one finding at the `fn`: it builds its repository itself, per call.
+//! [`MIN_SPAWNS`] or more spawns that creates a repository (an `"init"` or `"clone"` literal) and does not use `git_fixture` is one
+//! finding at the `fn`: it builds its repository itself, per call. A `fn` that only works on a repository that exists (a scenario step
+//! such as a forged train branch, a test's commits after a shared base) is no builder (user decision 374, 2026-12-11: rule 102 is about
+//! fixture builders). Calls that only read the repository (`rev-parse`, `log`, `branch --list`) are no spawn either.
 //! A `fn` that names `git_fixture` is the template's builder (its spawns are paid once) and is not counted.
 //!
 //! The count is a heuristic by design (a spawn in a loop is one site; a helper under another name is not seen; a `;` inside a `fn`
@@ -63,17 +66,59 @@ struct Frame {
     opened: bool,
     spawns: usize,
     fixture: bool,
+    /// An `init` or `clone` literal in it: it creates a repository ([`CREATES`]).
+    creates: bool,
 }
 
-/// The git spawns on one line (`raw` for the program name, `masked` so a comment or a string is no spawn).
+/// The first subcommand literal of a git call (`["rev-parse", ..]`, `.args(["log", ..])`), and the literal after it, in the text that
+/// follows the call's name on its line.
+static SUBCOMMAND: LazyLock<Regex> = LazyLock::new(|| rx(r#"\[\s*"([a-z][a-z-]*)"(?:\s*,\s*"([^"]*)")?"#));
+
+/// A `git init` or `git clone` subcommand literal: the call that makes a repository. Rule 102 is about fixture builders, so a `fn`
+/// without one (a scenario step on a repository that exists, such as a forged train branch) is no builder however many starts it makes.
+static CREATES: LazyLock<Regex> = LazyLock::new(|| rx(r#""(?:init|clone)""#));
+
+/// Subcommands that only read a repository. A test that asserts with many of them builds nothing, so they are no build spawn.
+const READ_ONLY: [&str; 13] = [
+    "rev-parse",
+    "log",
+    "show",
+    "cat-file",
+    "ls-tree",
+    "ls-files",
+    "for-each-ref",
+    "show-ref",
+    "status",
+    "diff",
+    "ls-remote",
+    "rev-list",
+    "merge-base",
+];
+
+/// Whether the call that starts at `rest` (the line's text after the call's name) only reads: a read-only subcommand, or `branch` that
+/// lists. A call whose subcommand is not a literal on that line (a variable, a multi-line array) is not known to read, so it counts.
+fn reads_only(rest: &str) -> bool {
+    let Some(c) = SUBCOMMAND.captures(rest) else { return false };
+    let sub = &c[1];
+    READ_ONLY.contains(&sub) || (sub == "branch" && c.get(2).is_some_and(|a| ["--list", "--show-current", "-r"].contains(&a.as_str())))
+}
+
+/// The git spawns on one line (`raw` for the program name and the subcommand, `masked` so a comment or a string is no spawn; both have
+/// the same columns). A call that only reads the repository is not counted ([`reads_only`]).
 fn spawns_on(raw: &str, masked: &str) -> usize {
     let helper = if masked.trim_start().starts_with("fn ") || masked.contains(" fn ") {
         0
     } else {
-        HELPER.find_iter(masked).count()
+        HELPER
+            .find_iter(masked)
+            .filter(|m| !raw.get(m.end()..).is_some_and(reads_only))
+            .count()
     };
     let command = if masked.contains("new(") {
-        NEW_GIT.find_iter(raw).count()
+        NEW_GIT
+            .find_iter(raw)
+            .filter(|m| !raw.get(m.end()..).is_some_and(reads_only))
+            .count()
     } else {
         0
     };
@@ -84,6 +129,10 @@ fn spawns_on(raw: &str, masked: &str) -> usize {
 pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
     let masked = mask(text);
     let production = production_lines(text);
+    // `use paddock_testkit::git_fixture::{template, ..}` makes a bare `template(..)` the shared template's call.
+    let imported = text
+        .lines()
+        .any(|l| l.trim_start().starts_with("use ") && l.contains("git_fixture::"));
     let mut sites = Vec::new();
     let mut stack: Vec<Frame> = Vec::new();
     let mut depth = 0usize;
@@ -97,12 +146,15 @@ pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
                 opened: false,
                 spawns: 0,
                 fixture: false,
+                creates: false,
             });
         }
         if test_line && let Some(top) = stack.last_mut() {
             top.spawns += spawns_on(raw, m);
+            // A comment is blanked in `m`; the literal is read from `raw`.
+            top.creates |= !m.trim().is_empty() && CREATES.is_match(raw);
         }
-        if m.contains("git_fixture") {
+        if m.contains("git_fixture") || (imported && m.contains("template(")) {
             // A closure given to the template belongs to the `fn` that calls it, and so does every `fn` around it.
             stack.iter_mut().for_each(|f| f.fixture = true);
         }
@@ -119,6 +171,7 @@ pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
                     if stack.last().is_some_and(|f| f.opened && depth <= f.depth)
                         && let Some(f) = stack.pop()
                         && f.spawns >= MIN_SPAWNS
+                        && f.creates
                         && !f.fixture
                     {
                         sites.push(Site {
@@ -188,25 +241,25 @@ impl Check for C174 {
             files: vec![
                 (
                     "crates/a/tests/it/repo.rs",
-                    concat!("fn world() {\n", six!("    git(&d, &[\"x\"]);\n"), "}\n"),
+                    concat!("fn world() {\n", six!("    git(&d, &[\"init\"]);\n"), "}\n"),
                 ),
                 (
                     "tools/b/src/x/tests.rs",
                     concat!(
                         "fn world() {\n",
-                        six!("    Command::new(\"git\").args([\"x\"]).output().unwrap();\n"),
+                        six!("    Command::new(\"git\").args([\"init\"]).output().unwrap();\n"),
                         "}\n"
                     ),
                 ),
                 (
                     "crates/c/src/lib.rs",
-                    concat!("pub fn real() {\n", six!("    git(&d, &[\"x\"]);\n"), "}\n"),
+                    concat!("pub fn real() {\n", six!("    git(&d, &[\"init\"]);\n"), "}\n"),
                 ),
                 (
                     "crates/d/src/lib.rs",
                     concat!(
                         "pub fn real() {}\n#[cfg(test)]\nmod tests {\n    fn builder() {\n",
-                        six!("        git(&d);\n"),
+                        six!("        git(&d, &[\"init\"]);\n"),
                         "    }\n}\n"
                     ),
                 ),
@@ -281,19 +334,28 @@ mod tests {
 
     #[test]
     fn a_test_fn_with_six_helper_calls_is_a_builder_at_its_fn_line() {
-        let t = format!("\nfn world() {{\n{}}}\n", body(6, "    git(&d, &[\"x\"]);\n"));
+        let t = format!(
+            "\nfn world() {{\n    git(&d, &[\"init\"]);\n{}}}\n",
+            body(5, "    git(&d, &[\"x\"]);\n")
+        );
         assert_eq!(names(&t, true), vec![(2, 6)]);
     }
 
     #[test]
     fn five_spawns_are_below_the_limit() {
-        let t = format!("fn world() {{\n{}}}\n", body(MIN_SPAWNS - 1, "    git(a);\n"));
+        let t = format!(
+            "fn world() {{\n    git(a, &[\"init\"]);\n{}}}\n",
+            body(MIN_SPAWNS - 2, "    git(a);\n")
+        );
         assert!(names(&t, true).is_empty());
     }
 
     #[test]
     fn command_new_git_counts_but_another_program_does_not() {
-        let t = format!("fn w() {{\n{}}}\n", body(6, "    Command::new(\"git\").output();\n"));
+        let t = format!(
+            "fn w() {{\n{}}}\n",
+            body(6, "    Command::new(\"git\").args([\"init\"]).output();\n")
+        );
         assert_eq!(names(&t, true), vec![(1, 6)]);
         let t = format!("fn w() {{\n{}}}\n", body(6, "    Command::new(\"cargo\").output();\n"));
         assert!(names(&t, true).is_empty());
@@ -301,11 +363,11 @@ mod tests {
 
     #[test]
     fn production_code_of_a_file_is_not_test_code_but_its_cfg_test_items_are() {
-        let prod = format!("fn real() {{\n{}}}\n", body(6, "    git(a);\n"));
+        let prod = format!("fn real() {{\n{}}}\n", body(6, "    git(a, &[\"init\"]);\n"));
         assert!(names(&prod, false).is_empty());
         let both = format!(
             "{prod}#[cfg(test)]\nmod tests {{\n    fn b() {{\n{}    }}\n}}\n",
-            body(6, "        git(a);\n")
+            body(6, "        git(a, &[\"init\"]);\n")
         );
         assert_eq!(names(&both, false), vec![(11, 6)]);
     }
@@ -332,8 +394,97 @@ mod tests {
 
     #[test]
     fn a_trait_declaration_without_a_body_does_not_swallow_the_next_fn() {
-        let t = format!("trait T {{\n    fn a(&self);\n}}\nfn w() {{\n{}}}\n", body(6, "    git(a);\n"));
+        let t = format!(
+            "trait T {{\n    fn a(&self);\n}}\nfn w() {{\n{}}}\n",
+            body(6, "    git(a, &[\"init\"]);\n")
+        );
         assert_eq!(names(&t, true), vec![(4, 6)]);
+    }
+
+    /// A call that only reads the repository (`rev-parse`, `log`, `branch --list`, ...) builds nothing: a test that asserts with many of
+    /// them is no fixture builder. Counting them flagged assertion-heavy tests (`ci_runs::trial` 580, 970, 1048).
+    #[test]
+    fn a_call_that_only_reads_the_repository_is_no_build_spawn() {
+        let reads = format!(
+            "fn t() {{\n{}{}{}{}}}\n",
+            body(3, "    git_in(&w, &[\"rev-parse\", \"HEAD\"]);\n"),
+            body(3, "    git_in(&w, &[\"branch\", \"--list\", \"x\"]);\n"),
+            body(2, "    Command::new(\"git\").args([\"log\", \"-1\"]).output();\n"),
+            body(2, "    git_out(&w, &[\"for-each-ref\"]);\n")
+        );
+        assert!(names(&reads, true).is_empty(), "{:?}", names(&reads, true));
+        // Positive control: the same shape with building calls is a builder, and reads do not hide builds beside them.
+        let builds = format!(
+            "fn t() {{\n    git_in(&w, &[\"init\"]);\n{}{}}}\n",
+            body(5, "    git_in(&w, &[\"commit\", \"-m\", \"x\"]);\n"),
+            body(4, "    git_in(&w, &[\"rev-parse\"]);\n")
+        );
+        assert_eq!(names(&builds, true), vec![(1, 6)]);
+        // A call whose subcommand is not on its line (a multi-line array, a variable) counts: never a pass on what cannot be read.
+        let blind = format!(
+            "fn t() {{\n    git_in(&w, &[\"init\"]);\n{}}}\n",
+            body(5, "    git_in(&w, &args);\n")
+        );
+        assert_eq!(names(&blind, true), vec![(1, 6)]);
+        // `branch` that makes or deletes one is a build.
+        let branch = format!(
+            "fn t() {{\n    git_in(&w, &[\"init\"]);\n{}}}\n",
+            body(5, "    git_in(&w, &[\"branch\", \"x\"]);\n")
+        );
+        assert_eq!(names(&branch, true), vec![(1, 6)]);
+    }
+
+    /// `use paddock_testkit::git_fixture::{template, ..}` and a bare `template(..)` is the shared template too (ready_check's `repo`).
+    #[test]
+    fn a_template_call_through_an_import_of_git_fixture_is_the_shared_template() {
+        let t = format!(
+            "use paddock_testkit::git_fixture::{{copy_tree, template}};\nfn repo() {{\n    let t = template(\"n\", \"r\", |b, _| {{\n{}    }});\n}}\n",
+            body(8, "        git(b);\n")
+        );
+        assert!(names(&t, true).is_empty(), "{:?}", names(&t, true));
+        // Positive control: a local `template` that is not imported from git_fixture is no exemption.
+        let local = format!(
+            "fn repo() {{\n    let t = template(\"n\");\n{}}}\n",
+            body(8, "    git(b, &[\"init\"]);\n")
+        );
+        assert_eq!(names(&local, true), vec![(1, 8)]);
+        // A single-name import counts too.
+        let one = format!(
+            "use paddock_testkit::git_fixture::template;\nfn repo() {{\n    let t = template(\"n\", \"r\", |b, _| {{\n{}    }});\n}}\n",
+            body(8, "        git(b);\n")
+        );
+        assert!(names(&one, true).is_empty(), "{:?}", names(&one, true));
+    }
+
+    /// Rule 102 is about fixture builders: a function counts only if it creates a repository (`init`, `clone`). A scenario step on a
+    /// repository that exists (a forged train branch: fetch, checkout, merge, commit, push, rev-parse) is no builder.
+    #[test]
+    fn a_step_on_an_existing_repository_is_no_builder_but_one_that_inits_one_is() {
+        let step = format!(
+            "fn forge() {{\n{}}}\n",
+            ["fetch", "checkout", "merge", "commit", "push", "rev-parse", "commit"]
+                .iter()
+                .map(|c| format!("    git(a, &[\"{c}\", \"x\"]);\n"))
+                .collect::<String>()
+        );
+        assert!(names(&step, true).is_empty(), "{:?}", names(&step, true));
+        // Positive controls: the same step with an `init` among its calls, or a `clone`, is a builder.
+        let with_init = format!(
+            "fn forge() {{\n    git(a, &[\"init\", \"-q\"]);\n{}}}\n",
+            body(6, "    git(a, &[\"commit\"]);\n")
+        );
+        assert_eq!(names(&with_init, true), vec![(1, 7)]);
+        let with_clone = format!(
+            "fn forge() {{\n    git(a, &[\"clone\", \"o\"]);\n{}}}\n",
+            body(5, "    git(a, &[\"commit\"]);\n")
+        );
+        assert_eq!(names(&with_clone, true), vec![(1, 6)]);
+        // Command::new form: the subcommand can sit on the next line of the call.
+        let command = format!(
+            "fn forge() {{\n    Command::new(\"git\")\n        .args([\"init\", \"-q\"])\n        .output();\n{}}}\n",
+            body(5, "    Command::new(\"git\").args([\"commit\"]).output();\n")
+        );
+        assert_eq!(names(&command, true), vec![(1, 6)]);
     }
 
     #[test]

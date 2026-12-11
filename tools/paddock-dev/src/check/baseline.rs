@@ -564,15 +564,19 @@ mod tests {
     /// went in silently when this was "the first introduction"). Present at the base: the usual comparison.
     #[test]
     fn a_list_absent_at_the_merge_base_is_an_empty_base_and_every_entry_is_growth() {
+        // `main` without the list and `topic` that adds it, built once per machine and recipe (rule 102, ER-20).
+        let t = paddock_testkit::git_fixture::template("baseline-list-appears", include_str!("baseline.rs"), |b, _| {
+            std::fs::write(b.join("keep"), "x").unwrap();
+            git(b, &["init", "-q", "-b", "main"]);
+            git(b, &["add", "."]);
+            git(b, &["commit", "-q", "-m", "base: no list"]);
+            git(b, &["checkout", "-q", "-b", "topic"]);
+            std::fs::write(b.join("l.txt"), "a\nb\nb\n").unwrap();
+            git(b, &["add", "."]);
+            git(b, &["commit", "-q", "-m", "the list appears"]);
+        });
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("keep"), "x").unwrap();
-        git(d.path(), &["init", "-q", "-b", "main"]);
-        git(d.path(), &["add", "."]);
-        git(d.path(), &["commit", "-q", "-m", "base: no list"]);
-        git(d.path(), &["checkout", "-q", "-b", "topic"]);
-        std::fs::write(d.path().join("l.txt"), "a\nb\nb\n").unwrap();
-        git(d.path(), &["add", "."]);
-        git(d.path(), &["commit", "-q", "-m", "the list appears"]);
+        paddock_testkit::git_fixture::copy_tree(&t, d.path());
         let of = |t: &str| Some(t.lines().map(str::to_string).collect::<Vec<_>>());
         let exact = |k: &String| k.clone();
         let current = keys(&["a", "b", "b"]);
