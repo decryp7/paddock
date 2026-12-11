@@ -470,7 +470,11 @@ pub fn trial_needing(client: &mut Client, workflow: &str, branch: &str, member_s
 }
 
 /// The declared scope of run `run_id` of `workflow` and its jobs, read from its plan job's log; `Err` says what could not be read.
-fn declared_of_run(client: &mut Client, run_id: u64, workflow: &str) -> Result<(run_scope::Declared, Vec<crate::ci_runs::client::TimedJob>), String> {
+fn declared_of_run(
+    client: &mut Client,
+    run_id: u64,
+    workflow: &str,
+) -> Result<(run_scope::Declared, Vec<crate::ci_runs::client::TimedJob>), String> {
     let jobs = match client.timed_jobs(run_id) {
         Ok(Some(j)) => j,
         Ok(None) => return Err("the server has no job list for the run".into()),
@@ -496,7 +500,8 @@ fn declared_of_run(client: &mut Client, run_id: u64, workflow: &str) -> Result<(
 /// The apps whose `app <app> (...)` legs the declared scope of run `run_id` expects: the apps a run that ended green tested (the
 /// landing verdict has already checked that every expected job ran). `Err` when the scope cannot be read (ER-33: nothing is assumed).
 pub fn apps_tested_by(client: &mut Client, workflow: &str, run_id: u64) -> Result<std::collections::BTreeSet<String>, String> {
-    let (d, _) = declared_of_run(client, run_id, workflow).map_err(|why| format!("run {run_id}: its declared scope cannot be read ({why})"))?;
+    let (d, _) =
+        declared_of_run(client, run_id, workflow).map_err(|why| format!("run {run_id}: its declared scope cannot be read ({why})"))?;
     Ok(apps_of(&d))
 }
 
@@ -504,7 +509,11 @@ pub fn apps_tested_by(client: &mut Client, workflow: &str, run_id: u64) -> Resul
 pub fn apps_of(d: &run_scope::Declared) -> std::collections::BTreeSet<String> {
     d.expected
         .keys()
-        .filter_map(|name| name.strip_prefix("app ").and_then(|rest| rest.split_once(" (")).map(|(app, _)| app.to_string()))
+        .filter_map(|name| {
+            name.strip_prefix("app ")
+                .and_then(|rest| rest.split_once(" ("))
+                .map(|(app, _)| app.to_string())
+        })
         .collect()
 }
 
@@ -1130,7 +1139,11 @@ mod tests {
                 .collect(),
         );
         let need = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(apps_of(&d).into_iter().collect::<Vec<_>>(), need(&["dyno"]), "one app, however many OS legs; no ui job");
+        assert_eq!(
+            apps_of(&d).into_iter().collect::<Vec<_>>(),
+            need(&["dyno"]),
+            "one app, however many OS legs; no ui job"
+        );
         assert_eq!(apps_in_scope(&d, &need(&["dyno"])), Ok(()));
         assert_eq!(apps_in_scope(&d, &[]), Ok(()), "a plain trial needs no app");
         let e = apps_in_scope(&d, &need(&["dyno", "pitcrew", "pitwall"])).unwrap_err();

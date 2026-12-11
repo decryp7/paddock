@@ -204,7 +204,12 @@ fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
 
 /// The apps a train's landing run switches on: the ones its plan reaches (every app when the plan is everything), when the run is a
 /// full dispatch of a `train/*` ref with a landing base. Anything else (a topic ref, a member run, no landing base) switches none on.
-fn landing_reached_apps(reference: &str, landing_base: &str, planned: &serde_json::Value, apps: &std::collections::BTreeSet<String>) -> Vec<String> {
+fn landing_reached_apps(
+    reference: &str,
+    landing_base: &str,
+    planned: &serde_json::Value,
+    apps: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
     if !reference.starts_with("refs/heads/train/") || landing_base.trim().is_empty() {
         return Vec::new();
     }

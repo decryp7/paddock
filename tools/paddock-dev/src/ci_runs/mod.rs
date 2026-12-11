@@ -1020,7 +1020,9 @@ pub fn landing_verdict(server: &str, repo: &str, workflow: &str, sha: &str, root
 /// The apps run `run` of `workflow` tested (its declared scope's `app <app> (...)` legs), for the landing's rule 54 reading (user decision 382).
 /// Without a token or a readable scope it is empty: nothing is assumed tested (ER-33), so a gates-off record is then not held.
 pub fn tested_apps(server: &str, repo: &str, workflow: &str, run: u64) -> std::collections::BTreeSet<String> {
-    let Ok(token) = token() else { return std::collections::BTreeSet::new() };
+    let Ok(token) = token() else {
+        return std::collections::BTreeSet::new();
+    };
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, server, repo, &token);
     verdict::apps_tested_by(&mut client, workflow, run).unwrap_or_default()

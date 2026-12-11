@@ -1098,15 +1098,24 @@ fn a_gates_off_pass_holds_for_an_app_the_counting_run_tested_and_for_no_other() 
         matches!(landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&["dyno"])), S::NotHeld(w) if w.contains("pitcrew") && !w.contains("dyno")),
         "Pitcrew's tests did not run in the counting run"
     );
-    assert_eq!(landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&["dyno", "pitcrew"])), S::Green);
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&["dyno", "pitcrew"])),
+        S::Green
+    );
     // A red or not-measured entry is never turned into a pass by the tested set.
-    record::finish(dir.path(), TIP, &[off("dyno"), {
-        let mut r = row("pitcrew", Verdict::NotMeasured("x".into()));
-        r.gates = false;
-        r
-    }])
+    record::finish(
+        dir.path(),
+        TIP,
+        &[off("dyno"), {
+            let mut r = row("pitcrew", Verdict::NotMeasured("x".into()));
+            r.gates = false;
+            r
+        }],
+    )
     .unwrap();
-    assert!(matches!(landing_state_with(dir.path(), TIP, &release, plan, &with(&["dyno", "pitcrew"])), S::NotHeld(w) if w.contains("did not measure")));
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan, &with(&["dyno", "pitcrew"])), S::NotHeld(w) if w.contains("did not measure"))
+    );
 }
 
 #[test]
@@ -1115,8 +1124,14 @@ fn the_gates_default_off_only_when_the_counting_run_tested_every_target() {
     let tested = |apps: &[&str]| required(apps);
     assert!(gates_on(&targets, &tested(&[]), false, false), "nothing tested: gates on");
     assert!(gates_on(&targets, &tested(&["dyno"]), false, false), "one of two tested: gates on");
-    assert!(!gates_on(&targets, &tested(&["dyno", "pitcrew", "x"]), false, false), "every target tested: installers only");
-    assert!(gates_on(&targets, &tested(&["dyno", "pitcrew"]), true, false), "--gates forces them on");
+    assert!(
+        !gates_on(&targets, &tested(&["dyno", "pitcrew", "x"]), false, false),
+        "every target tested: installers only"
+    );
+    assert!(
+        gates_on(&targets, &tested(&["dyno", "pitcrew"]), true, false),
+        "--gates forces them on"
+    );
     assert!(!gates_on(&targets, &tested(&[]), false, true), "--no-gates forces them off");
     assert!(gates_on(&[], &tested(&["dyno"]), false, false), "no target: unchanged default");
 }
