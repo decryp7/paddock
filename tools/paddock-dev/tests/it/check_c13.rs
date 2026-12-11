@@ -5,7 +5,11 @@ use crate::check::{has_node, repo_root};
 use crate::ported::{hold, hold_with, js_answer_with, js_module_present, rust_answer_with, tree_of};
 
 fn preset(f: &str) -> String {
-    std::fs::read_to_string(repo_root().join("lint").join(f)).unwrap()
+    // A Windows checkout may hold CRLF (run 10167, job 68205: the line the test cuts out by its "\n" stayed); the check accepts both, so the
+    // fixtures are made from the LF text.
+    std::fs::read_to_string(repo_root().join("lint").join(f))
+        .unwrap()
+        .replace("\r\n", "\n")
 }
 
 /// A Paddock checkout of its own: the manifest that marks it, the two presets of this tree and `register` as `docs/gates.toml`.
@@ -329,4 +333,14 @@ fn c13_paddocks_own_root_is_not_applicable() {
     let got = rust_answer_with("C13", d.path(), "paddock", p.path());
     assert_eq!(got["errors"], 0, "{got}");
     assert!(got["findings"].as_array().unwrap().is_empty(), "{got}");
+}
+
+/// The check accepts CRLF text in the manifest, the member and `clippy.toml` (a Windows checkout; ER-61: input from outside git).
+#[test]
+fn c13_a_good_tree_with_crlf_text_is_as_good_as_with_lf() {
+    let p = paddock("");
+    let crlf: Vec<(String, String)> = files(&[]).into_iter().map(|(f, t)| (f, t.replace('\n', "\r\n"))).collect();
+    let d = tree(&crlf);
+    let got = rust_answer_with("C13", d.path(), "fixture", p.path());
+    assert_eq!(got["errors"], 0, "{got}");
 }
