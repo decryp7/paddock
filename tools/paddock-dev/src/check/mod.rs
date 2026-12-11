@@ -183,9 +183,32 @@ impl<'a> Ctx<'a> {
         self.tree_files.get_or_init(|| self.tracked_of(&self.tree.files())).clone()
     }
 
-    /// A file's text, or `None` when it cannot be read.
+    /// A file's text, or `None` when it cannot be read. A file the commit has and a sparse checkout left out is also `None`, and is
+    /// remembered as not measured ([`Ctx::checkout_gap`]): a check cannot take it for absent.
     pub fn read(&self, rel: &str) -> Option<Arc<String>> {
-        self.tree.read(rel)
+        let text = self.tree.read(rel);
+        if text.is_none() {
+            self.checkout_gap(rel);
+        }
+        text
+    }
+
+    /// Whether `rel` is in this commit but not checked out here (a sparse checkout). When it is, the host remembers it for the check
+    /// running on this thread: its run is `not measured` ("not checked out", an error no waiver covers), never a pass. [`Ctx::read`],
+    /// [`Ctx::read_needed`] and [`Ctx::exists`] ask it on a miss; a check that would report the path as dead or absent asks it too, so it
+    /// does not report what it could not see.
+    pub fn checkout_gap(&self, rel: &str) -> bool {
+        let gap = self.tree.checkout_gap(rel);
+        if gap {
+            let nm = outcome::NotMeasured::not_checked_out(rel);
+            UNREAD.with(|u| {
+                let mut u = u.borrow_mut();
+                if !u.contains(&nm) {
+                    u.push(nm);
+                }
+            });
+        }
+        gap
     }
 
     /// The text of a file the check needs. A file that cannot be read is a [`outcome::NotMeasured`] the host remembers for this check:
@@ -193,6 +216,9 @@ impl<'a> Ctx<'a> {
     /// on through this, and what is optional through [`Ctx::read`].
     pub fn read_needed(&self, rel: &str) -> Result<Arc<String>, outcome::NotMeasured> {
         self.read(rel).ok_or_else(|| {
+            if self.tree.checkout_gap(rel) {
+                return outcome::NotMeasured::not_checked_out(rel);
+            }
             let missing = outcome::NotMeasured::unreadable(rel);
             UNREAD.with(|u| u.borrow_mut().push(missing.clone()));
             missing
@@ -201,7 +227,11 @@ impl<'a> Ctx<'a> {
 
     /// Whether the path exists in the tree.
     pub fn exists(&self, rel: &str) -> bool {
-        self.tree.exists(rel)
+        let there = self.tree.exists(rel);
+        if !there {
+            self.checkout_gap(rel);
+        }
+        there
     }
 
     /// Whether the path is a folder of the tree.
@@ -803,6 +833,11 @@ pub fn run_checks_with_threads(
             completed: false,
             crash: None,
             unlisted: tree.unlisted(),
+            not_checked_out: unread
+                .iter()
+                .filter(|u| u.kind == outcome::NotMeasuredKind::NotCheckedOut)
+                .map(|u| u.cause.split(" is in this commit").next().unwrap_or_default().to_string())
+                .collect(),
             precondition: Precondition {
                 met: true,
                 detail: String::new(),

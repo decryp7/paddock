@@ -257,22 +257,6 @@ fn exists_in(repo: &Path, rel: &str) -> bool {
     !(n == ".." || n.starts_with("../")) && crate::pathfind::exists_exact(repo, &n)
 }
 
-/// A dead link or a missing named mechanism: `(file, what it names, line, the repository path it was looked for at, if it is one)`.
-type Dead = (String, String, usize, Option<String>);
-
-/// The paths of `candidates` that the commit HEAD has: in a sparse or partial checkout a target the repository has is not on disk, and
-/// that is not a dead link. Empty when git cannot say (not a repository: a fixture folder), the stricter reading.
-fn tracked_at_head(root: &Path, candidates: &[&str]) -> HashSet<String> {
-    if candidates.is_empty() {
-        return HashSet::new();
-    }
-    let mut args = vec!["ls-tree", "--name-only", "-z", "HEAD", "--"];
-    args.extend(candidates);
-    baseline::git(root, &args)
-        .map(|t| t.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
-        .unwrap_or_default()
-}
-
 /// One entry of the baseline: a file and what it names.
 type Entry = (String, String);
 
@@ -291,7 +275,7 @@ fn entries_of(json: &serde_json::Value, key: &str) -> Vec<Entry> {
 }
 
 /// Matches today's findings against the baseline's entries: `(fresh, stale)`. An entry is used once.
-fn split(found: Vec<Dead>, listed: &[Entry]) -> (Vec<Dead>, Vec<Entry>) {
+fn split(found: Vec<(String, String, usize)>, listed: &[Entry]) -> (Vec<(String, String, usize)>, Vec<Entry>) {
     let mut left: Vec<Entry> = listed.to_vec();
     let mut fresh = Vec::new();
     for d in found {
@@ -419,20 +403,21 @@ impl Check for C104 {
             .filter(|_| rules_read.is_some())
             .and_then(|p| p.parent().map(Path::to_path_buf));
 
-        let mut dead: Vec<Dead> = Vec::new();
+        let mut dead: Vec<(String, String, usize)> = Vec::new();
         for file in &docs {
             let Ok(text) = ctx.read_needed(file) else { continue };
             for (target, line) in relative_links(&text) {
                 let at = normalize(&format!("{}/{target}", dirname(file)));
-                if at == ".." || at.starts_with("../") || !ctx.exists(&at) {
-                    dead.push((file.clone(), target, line, Some(at)));
+                // A target a sparse checkout left out is not dead: asking for it makes the run not measured (`Ctx::checkout_gap`).
+                if at == ".." || at.starts_with("../") || !(ctx.exists(&at) || ctx.checkout_gap(&at)) {
+                    dead.push((file.clone(), target, line));
                 }
             }
         }
         if let (Some(text), Some(repo)) = (rules_read, rules_repo.as_ref()) {
             for (target, line) in relative_links(text) {
                 if !exists_in(repo, &target) {
-                    dead.push(("RULES.md".to_string(), target, line, None));
+                    dead.push(("RULES.md".to_string(), target, line));
                 }
             }
         }
@@ -456,7 +441,7 @@ impl Check for C104 {
         check_ids.extend(rust_ids.iter().cloned());
         check_ids.extend(ctx.files().iter().filter_map(|f| CHECK_FILE.captures(f).map(|c| c[1].to_string())));
         let have_checks = check_ids.len() > EXTRA_CHECK_IDS.len() + rust_ids.len();
-        let present = |rel: &str| ctx.exists(rel) || rules_repo.as_ref().is_some_and(|r| exists_in(r, rel));
+        let present = |rel: &str| ctx.exists(rel) || ctx.checkout_gap(rel) || rules_repo.as_ref().is_some_and(|r| exists_in(r, rel));
 
         let mut named: Vec<(&str, String)> = Vec::new();
         for f in ["AGENTS.md", "docs/rules.md"] {
@@ -467,7 +452,7 @@ impl Check for C104 {
         if let Some(t) = rules_read {
             named.push(("RULES.md", t.clone()));
         }
-        let mut missing: Vec<Dead> = Vec::new();
+        let mut missing: Vec<(String, String, usize)> = Vec::new();
         for (file, text) in &named {
             for (token, kind, line) in named_mechanisms(text) {
                 let ok = match kind {
@@ -476,43 +461,12 @@ impl Check for C104 {
                     Kind::Dev => commands.as_ref().is_none_or(|c| c.iter().any(|n| n == &token[6..])),
                 };
                 if !ok {
-                    let at = (kind == Kind::Path && *file != "RULES.md").then(|| normalize(&token));
-                    missing.push((file.to_string(), token, line, at));
+                    missing.push((file.to_string(), token, line));
                 }
             }
         }
 
         let mut out = Vec::new();
-        // A target that is not on disk but is in this commit is a sparse checkout's gap, not a dead link: not measured (ER-33).
-        let mut unchecked: Vec<(String, String, usize)> = Vec::new();
-        if !ctx.is_in_memory() {
-            let wanted: Vec<&str> = dead.iter().chain(missing.iter()).filter_map(|d| d.3.as_deref()).collect();
-            let have = tracked_at_head(ctx.root(), &wanted);
-            let mut keep = |list: &mut Vec<Dead>| {
-                list.retain(|d| {
-                    let there = d.3.as_deref().is_some_and(|p| have.contains(p));
-                    if there {
-                        unchecked.push((d.0.clone(), d.1.clone(), d.2));
-                    }
-                    !there
-                });
-            };
-            keep(&mut dead);
-            keep(&mut missing);
-        }
-        if let Some((file, target, line)) = unchecked.first() {
-            out.push(Finding::warn(
-                "C104",
-                RULE,
-                file,
-                *line,
-                format!(
-                    "not measured: {} target(s) are in this commit but not checked out here (a sparse checkout), so their links and names were not judged; first: `{target}` in {file}:{line}",
-                    unchecked.len()
-                ),
-                "Run the check in a full checkout: CI's Linux job and `./dev check --pre-push` do.",
-            ));
-        }
         // ER-33: RULES.md is a second repository; when it was not read, nothing was measured for it (CI has no copy beside the repo).
         let skip_rules = rules_read.is_none() && !ctx.is_in_memory();
         if skip_rules {
@@ -562,7 +516,7 @@ impl Check for C104 {
         let (base_links, base_mentions) = (measured(base_links), measured(base_mentions));
         let (links_fresh, links_stale) = split(dead, &base_links);
         let (mentions_fresh, mentions_stale) = split(missing, &base_mentions);
-        for (file, target, line, _) in links_fresh {
+        for (file, target, line) in links_fresh {
             out.push(Finding::error(
                 "C104",
                 RULE,
@@ -572,7 +526,7 @@ impl Check for C104 {
                 "Fix the path, build the file the text names, or reword the sentence so it does not name a file that is not there (the baseline only shrinks).",
             ));
         }
-        for (file, target, line, _) in mentions_fresh {
+        for (file, target, line) in mentions_fresh {
             out.push(Finding::error(
                 "C104",
                 RULE,

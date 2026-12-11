@@ -192,6 +192,7 @@ fn c104_a_target_that_is_in_the_commit_but_not_checked_out_is_not_measured_not_d
     git(d.path(), &["add", "."]);
     git(d.path(), &["commit", "-q", "-m", "all"]);
     // A sparse checkout: two tracked paths are not on disk.
+    git(d.path(), &["config", "core.sparseCheckout", "true"]);
     std::fs::remove_dir_all(d.path().join("apps")).unwrap();
     std::fs::remove_dir_all(d.path().join("scripts")).unwrap();
     let r = rust_answer("C104", d.path(), "fixture");
@@ -201,11 +202,15 @@ fn c104_a_target_that_is_in_the_commit_but_not_checked_out_is_not_measured_not_d
         .iter()
         .map(|f| f["message"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(r["errors"], 1, "{msgs:?}");
+    // The dead one is still found; the two the checkout left out are not dead, and the run says so (not measured, not checked out).
     assert!(msgs.iter().any(|m| m.contains("`gone.md` does not exist")), "{msgs:?}");
     assert!(
+        !msgs.iter().any(|m| m.contains("../apps/a/doc.md") && m.contains("does not exist")),
+        "{msgs:?}"
+    );
+    assert!(
         msgs.iter()
-            .any(|m| m.starts_with("not measured: 2 target(s) are in this commit but not checked out")),
+            .any(|m| m.contains("apps/a/doc.md is in this commit but not checked out here")),
         "{msgs:?}"
     );
 }

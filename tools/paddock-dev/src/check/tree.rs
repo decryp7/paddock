@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Folders no check looks into.
 const SKIP_DIRS: [&str; 8] = [
@@ -25,6 +25,8 @@ pub struct Tree {
     /// Folders (relative POSIX paths, `.` for the root) whose entries the listing could not read: the tree is then not completely
     /// known.
     unlisted: Mutex<Vec<String>>,
+    /// What this commit has that a sparse checkout left out ([`Tree::checkout_gap`]), read once.
+    gap: OnceLock<Option<std::collections::HashSet<String>>>,
     /// A tree held in memory (a check's positive control), instead of a folder.
     memory: Option<BTreeMap<String, String>>,
     /// Called once per file read from disk and once when the listing is done: how a whole-repository run on a slow disk shows
@@ -40,6 +42,7 @@ impl Tree {
             files: Mutex::new(None),
             cache: Mutex::new(HashMap::new()),
             unlisted: Mutex::new(Vec::new()),
+            gap: OnceLock::new(),
             memory: None,
             on_progress: None,
         }
@@ -123,6 +126,41 @@ impl Tree {
             Some(m) => m.contains_key(rel) || self.is_dir(rel),
             None => crate::pathfind::exists_exact(&self.root, rel),
         }
+    }
+
+    /// Whether `rel` is in this commit but not checked out here: the root is a sparse checkout (`core.sparseCheckout`) and HEAD has the file
+    /// or folder the disk lacks (a path that is on disk is never a gap). Such a path is not missing, it is not looked at: a check that asks for it cannot say it is absent
+    /// (ER-33). `false` for a full checkout (a path that is gone is gone), a tree of memory and a folder that is not a work tree. One
+    /// `git ls-tree` per tree, made on the first miss.
+    pub fn checkout_gap(&self, rel: &str) -> bool {
+        if self.memory.is_some() {
+            return false;
+        }
+        let set = self.gap.get_or_init(|| {
+            let sparse = crate::git::Git::new(&self.root)
+                .text(&["config", "--get", "core.sparseCheckout"])
+                .is_ok_and(|t| t.trim() == "true");
+            if !sparse {
+                return None;
+            }
+            let listing = crate::git::Git::new(&self.root)
+                .text(&["ls-tree", "-r", "--name-only", "-z", "HEAD"])
+                .ok()?;
+            let mut have = std::collections::HashSet::new();
+            for path in listing.split('\0').filter(|p| !p.is_empty()) {
+                // The file and every folder above it, so a folder is told from a file that is not there.
+                let mut at = path;
+                have.insert(at.to_string());
+                while let Some((parent, _)) = at.rsplit_once('/') {
+                    if !have.insert(parent.to_string()) {
+                        break;
+                    }
+                    at = parent;
+                }
+            }
+            Some(have)
+        });
+        set.as_ref().is_some_and(|s| s.contains(rel.trim_end_matches('/'))) && !self.exists(rel)
     }
 
     /// Whether the path is a folder.

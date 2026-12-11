@@ -5380,3 +5380,8 @@ must never share comes from a counter or a create-new, never from a clock readin
 - **Fix (user decision 333, option 2).** `./dev merge member` runs the rows the row table marks `join` (conformance) on the new train
   commit right after its merge check (`merge_check/join_rows.rs`); a finding stops the join with the merge in place and names the
   member, the row and its log, and a row that did not answer is NOT MEASURED, never a pass.
+
+## A ported check judged files the sparse checkout left out; the engine now says "not checked out" once (2026-12-12, chore/checkout-gap-not-measured, ER-22, ER-33)
+- **What happened.** A ported check's live-tree test passed in a full checkout and failed on CI's sparse checkout (the paddock-dev job on non-Linux runners): C104 reported a link target outside the cone as dead, and the run showed only "1 errors". Each such check had its own way, or none, of telling "absent" from "not checked out".
+- **Why.** `Ctx::exists`/`read` answer from the disk only, and a missing path looked the same as a path the profile did not check out.
+- **Fix.** One definition: `Tree::checkout_gap` (the root is a sparse checkout and HEAD has the path the disk lacks; one `git ls-tree` per tree). `Ctx::read`, `read_needed` and `exists` ask it on every miss and the host turns the answer into `NotMeasured::not_checked_out`, so the run of any check that looked up such a path is `not measured` (an error no waiver covers), with the path in the record (`notCheckedOut`). A check that would call a path dead or absent asks `Ctx::checkout_gap` first (C104, C145, C31 and every later port get it through `Ctx`). `tests/it/sparse.rs` covers it with a real sparse repository.
