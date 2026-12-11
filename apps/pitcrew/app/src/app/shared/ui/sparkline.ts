@@ -14,7 +14,7 @@ import { downsample, sparkPaths } from '../geometry';
   styles: `
     :host {
       display: block;
-      color: var(--chart-1);
+      color: var(--pd-chart-1);
     }
     svg {
       display: block;

@@ -32,7 +32,8 @@
                 "input": "public"
               }
             ],
-            "styles": ["src/styles.scss"]
+            "styles": ["../../../ui/dist/paddock-ui/css/fonts.css", "../../../ui/dist/paddock-ui/css/tokens.css", "src/styles.scss"],
+            "polyfills": ["@angular/localize/init"]
           },
           "configurations": {
             "production": {

@@ -1,7 +1,8 @@
+import { BUCKET_BAR_PX } from '@decryp7/paddock-ui/chart';
 import type { HistoryPoint, PitwallEvent } from '../../core/api.types';
 import { demoHistory, demoUsageSeries } from '../../core/mock-data';
 import { THEME_TOKENS } from '../theme-tokens';
-import { MAX_BARS, bucketKeyed, eventMark, foldKeyed, latencyChart, latencyUnit, memoryChart, stackedLegend, stackedRequestsChart, throughputChart, timeLabel, usageChart } from './chart-options';
+import { MAX_BARS, bucketKeyed, bucketRange, bucketSpan, requestBars, requestBucketMs, eventMark, foldKeyed, laneRows, latencyChart, latencyUnit, memoryChart, stackedLegend, stackedRequestsChart, throughputChart, timeLabel, usageChart } from './chart-options';
 
 const t = THEME_TOKENS.dark;
 const NOW = new Date(2026, 9, 22, 14, 30).getTime();
@@ -46,6 +47,22 @@ describe('chart options', () => {
     expect(eventMark(ev('download', null), t)).toBeNull();
   });
 
+  it('puts lane markers that would touch in a second row, never one over another (round 10 P2-12)', () => {
+    // Greedy in time: a marker goes in the first row whose last marker is at least the gap away.
+    expect(laneRows([0, 100, 105, 200, 203, 204], 10)).toEqual([0, 0, 1, 0, 1, 0]);
+    // Two rows taken: the third goes where the last marker is farthest (overlap only past two at one spot).
+    expect(laneRows([0, 1, 2], 10)).toEqual([0, 1, 0]);
+    expect(laneRows([], 10)).toEqual([]);
+    // In the chart: 13:47's two loads (the review's picture) sit in two rows, and one alone stays centred.
+    const near = [ev('modelLoaded', null, NOW - 60_000), ev('modelLoaded', null, NOW - 59_000), ev('modelUnloaded', 'manual', NOW - 30 * 60_000)];
+    const o = memoryChart({ points: h.points, events: near, range: '1h', stepMs: h.stepMs }, t) as unknown as Opt;
+    const ys = (o.series.at(-1)!['data'] as { value: [number, number] }[]).map((m) => m.value[1]);
+    expect(new Set(ys.slice(0, 2)).size).toBe(2);
+    expect(ys[2]).toBe(ys[0]);
+    const lone = memoryChart({ points: h.points, events: [near[2]!], range: '1h', stepMs: h.stepMs }, t) as unknown as Opt;
+    expect((lone.series.at(-1)!['data'] as { value: [number, number] }[])[0]!.value[1]).toBe(0.5);
+  });
+
   it('draws memory with one axis, event marks and an escaping tooltip', () => {
     const o = memoryChart({ points: h.points, events: [...h.events, ev('download', null)], range: '1h', stepMs: h.stepMs, zoom: true }, t) as unknown as Opt;
     expect(o.series.map((s) => s['name'])).toEqual(['RAM used', 'VRAM used', 'Pitwall', 'Events']);
@@ -70,6 +87,34 @@ describe('chart options', () => {
     const empty = memoryChart({ points: [], events: [], range: '1h', stepMs: 1 }, t) as unknown as Opt;
     expect(empty.series[0]!['data']).toEqual([]);
     expect((empty['tooltip'] as { formatter: (p: unknown) => string }).formatter([])).toContain('<div');
+  });
+
+  it('draws the zoom slider under the family theme (a theme default hid it, review 2026-12-05)', async () => {
+    const [core, charts, components, renderers, ui] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers'), import('@decryp7/paddock-ui')]);
+    core.use([charts.LineChart, charts.ScatterChart, components.GridComponent, components.DataZoomComponent, components.TooltipComponent, renderers.SVGRenderer]);
+    core.registerTheme('pitwall-slider-spec', ui.createEchartsTheme(ui.readPaddockTokens()));
+    const chart = core.init(null, 'pitwall-slider-spec', { renderer: 'svg', ssr: true, width: 700, height: 300 });
+    chart.setOption({ ...(memoryChart({ points: h.points, events: [], range: '1h', stepMs: h.stepMs, zoom: true }, t) as object), animation: false });
+    const model = (chart as unknown as { getModel(): { findComponents(q: { mainType: string; subType: string }): { get(k: string): unknown }[] } }).getModel();
+    const sliders = model.findComponents({ mainType: 'dataZoom', subType: 'slider' });
+    chart.dispose();
+    expect(sliders.length).toBe(1);
+    expect(sliders[0]!.get('show')).toBe(true);
+  });
+
+  it('chooses the request bars from the plot width ECharts laid out, at most 48, and names the bucket drawn (decisions 272, 277)', () => {
+    expect([requestBars(undefined), requestBars(0), requestBars(300), requestBars(1200)]).toEqual([MAX_BARS, MAX_BARS, 37, MAX_BARS]);
+    expect((300 / requestBars(300)) * 0.75).toBeGreaterThanOrEqual(BUCKET_BAR_PX);
+    const narrow = stackedRequestsChart(h.points, h.requestsByApp, '1h', t, (k) => k, 300) as unknown as Opt;
+    expect((narrow.series[0]!['data'] as unknown[]).length).toBeLessThanOrEqual(requestBars(300));
+    // 60 steps of a minute in 37 bars: 2 steps a bar, "per 2 min"; the tooltip heads its rows with the bucket's range.
+    const at = Array.from({ length: 60 }, (_, i) => Date.UTC(2026, 0, 1, 14, i));
+    expect(bucketSpan(requestBucketMs(at, 300))).toBe('2 min');
+    expect([bucketSpan(30_000), bucketSpan(40 * 60_000), bucketSpan(2 * 3_600_000), bucketSpan(86_400_000), bucketSpan(3 * 86_400_000)]).toEqual(['30 s', '40 min', '2 h', '1 day', '3 days']);
+    const end = new Date(2026, 0, 1, 14, 40).getTime();
+    expect(bucketRange(end, 40 * 60_000)).toBe('14:00–14:40');
+    const tip = (narrow['tooltip'] as { formatter: (p: unknown) => string }).formatter([{ marker: '', seriesName: 'a', value: [end, 3] }]);
+    expect(tip).toMatch(/^<div style="margin-bottom:4px">\d\d:\d\d–\d\d:\d\d<\/div>/);
   });
 
   it('formats the zoom slider labels', () => {
@@ -131,7 +176,7 @@ describe('chart options', () => {
 
   it('stacks requests per key with names and fixed colours', () => {
     const o = stackedRequestsChart(h.points, h.requestsByApp, '1h', t, (k) => k.toUpperCase()) as unknown as Opt;
-    expect(o.series.map((s) => s['name'])).toEqual(['DEBRIEF', 'SPOTTER', 'NIGHTLY-REPORT', 'PITCREW', 'DYNO']);
+    expect(o.series.filter((s) => s['type'] === 'bar').map((s) => s['name'])).toEqual(['DEBRIEF', 'SPOTTER', 'NIGHTLY-REPORT', 'PITCREW', 'DYNO']);
     expect((o.series[0]!['itemStyle'] as { color: string }).color).toBe(t.series[0]);
     expect((o.series[0]!['data'] as unknown[]).length).toBeLessThanOrEqual(MAX_BARS);
     const fmt = (o['tooltip'] as { formatter: (p: unknown) => string }).formatter([{ marker: '', seriesName: 'Debrief', value: [1, 3.4] }]);
@@ -143,6 +188,22 @@ describe('chart options', () => {
     expect(other.series[4]!['name']).toBe('Other');
     // The legend is the card's, so it wraps instead of running into the time axis.
     expect((o['legend'] as { show: boolean }).show).toBe(false);
+  });
+
+  it('rounds only the top of each stack (the family rule, stackCorners): where the last series is empty, the one under it', () => {
+    const pts = [{ ...h.points[0]!, at: 1 }, { ...h.points[0]!, at: 2 }];
+    const o = stackedRequestsChart(pts, [{ key: 'a', values: [1, 1] }, { key: 'b', values: [2, 0] }], '1h', t) as unknown as Opt;
+    const corners = (s: number) => (o.series[s]!['data'] as { itemStyle?: { borderRadius?: unknown } }[]).map((d) => d.itemStyle?.borderRadius);
+    expect(corners(0)).toEqual([0, [2, 2, 0, 0]]);
+    expect(corners(1)).toEqual([[2, 2, 0, 0], 0]);
+    expect((o.series[1]!['itemStyle'] as { borderRadius?: unknown }).borderRadius, 'no corner on the whole series').toBeUndefined();
+  });
+
+  it('separates the stacked request bars with a 1 px border in the card colour, ECharts\' own (user decisions 267 and 269)', () => {
+    const pts = [{ ...h.points[0]!, at: 1 }, { ...h.points[0]!, at: 2 }];
+    const o = stackedRequestsChart(pts, [{ key: 'a', values: [3, 1] }, { key: 'b', values: [2, 0] }], '1h', t) as unknown as Opt;
+    for (const s of o.series) expect(s['itemStyle']).toMatchObject({ borderColor: t.surface, borderWidth: 1 });
+    expect(o.series.some((s) => s['type'] === 'custom')).toBe(false);
   });
 
   it('gives the card a legend in the order and colours of the chart', () => {
@@ -158,13 +219,15 @@ describe('chart options', () => {
     const NOW2 = new Date(2026, 9, 22, 14, 30).getTime();
     const series = demoUsageSeries('24h', NOW2, null);
     const one = demoUsageSeries('7d', NOW2, 'spotter');
-    const names = (o: Opt) => o.series.map((x) => x['name']);
+    /** The names of the drawn series. */
+const names = (o: Opt) => o.series.map((x) => x['name']);
 
     it('stacks tokens per app, one fixed colour each, with a readable legend', () => {
       const o = usageChart(series, 'tokens', 'app', t, (k) => k.toUpperCase()) as unknown as Opt;
       expect(names(o)).toEqual(series.apps.map((a) => a.appId.toUpperCase()));
-      expect(o.series.every((x) => x['type'] === 'bar' && x['stack'] === 'tokens')).toBe(true);
-      expect(o.series.map((x) => (x['itemStyle'] as { color: string }).color)).toEqual(series.apps.map((_, i) => t.series[Math.min(i, t.series.length - 1)]));
+      const bars = o.series;
+      expect(bars.every((x) => x['type'] === 'bar' && x['stack'] === 'tokens')).toBe(true);
+      expect(bars.map((x) => (x['itemStyle'] as { color: string }).color)).toEqual(series.apps.map((_, i) => t.series[Math.min(i, t.series.length - 1)]));
       expect((o.series[0]!['data'] as unknown[]).length).toBe(24);
       const tip = (o['tooltip'] as { formatter: (p: unknown) => string }).formatter;
       expect(tip([{ marker: '', seriesName: 'A', value: [0, 12_345] }])).toContain('12k tokens');
@@ -184,8 +247,11 @@ describe('chart options', () => {
     it('splits requests into successful and failed ones, errors in the status colour and named in words', () => {
       const o = usageChart(one, 'requests', 'kind', t) as unknown as Opt;
       expect(names(o)).toEqual(['Successful', 'Errors']);
-      expect((o.series[1]!['itemStyle'] as { color: string }).color).toBe(t.bad);
-      const first = (o.series[0]!['data'] as [number, number][])[0]![1];
+      // Outcomes, not a palette pair: Errors over Successful was blue under red at 1.06:1 (light) and 1.16:1 (dark) in luminance.
+      expect((o.series[0]!['itemStyle'] as { color: string }).color, 'Successful is the neutral bar').toBe(t.neutralBar);
+      expect((o.series[1]!['itemStyle'] as { color: string; decal?: { color?: string } }).color).toBe(t.bad);
+      expect((o.series[1]!['itemStyle'] as { decal?: { color?: string } }).decal, 'Errors carry the failure hatch, in the card colour').toMatchObject({ color: t.surface });
+      const first = (o.series[0]!['data'] as { value: [number, number] }[])[0]!.value[1];
       expect(first).toBe(one.total[0]!.requests - one.total[0]!.errors);
       const tip = (o['tooltip'] as { formatter: (p: unknown) => string }).formatter;
       expect(tip([{ marker: '', seriesName: 'Errors', value: [0, 3] }])).toContain('3 requests');

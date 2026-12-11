@@ -4948,6 +4948,58 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## The monitor's tooltip was "dead" after Pause: the paddock theme's `grid.containLabel` moved Debrief's plot box (2026-12-03, fix/monitor-tooltip-after-redraw, ER-21, ER-28, ER-44)
+
+- **Symptom.** In the Process Monitor, the first hover after Pause got no tooltip (ECharts answered `hideTip`) in 12 of 12 runs, and the
+  e2e `tools-monitor-charts` failed about 2 in 20 while following. The chart had all its data and the same canvas.
+- **First hypotheses and what refuted them.** A lost tooltip state after a `notMerge` redraw (`TooltipView._lastDataByCoordSys`): the
+  global listener records (`axisPointer`, `itemTooltip`) were both set and no action was pending at the hover. Brush arming: the zrender
+  target at the pointer was none. A stale model: the axis' series were the model's own, 151 points each.
+- **Root cause.** `axisTrigger` dispatched `hideTip` because the point was outside the grid (`coordSys.containPoint` false). The CPU
+  multiple is 288 px wide; under `pd-chart` the paddock theme sets `grid.containLabel: true`, which makes Debrief's insets (left 56,
+  right 130, meant as the plot box, as on main where Debrief drew without a theme) an outer box that the axis labels must fit in. When
+  the window ends between minute ticks, ECharts 6 adds a label at the axis max (`scale/Time.js`), and the plot shrank from x 85..158 to
+  85..140.6: the hover at x 150 was outside. Measured: following, the plot width was 73 px exactly when the window ended on a minute
+  (tooltip shown, 7 of 10) and 55.6 px when it did not (no tooltip, 3 of 10); paused, the window always ended 2 s past a minute (10 of 10
+  no tooltip). The "dead for 3 to 5 s" was the window moving onto a minute.
+- **Fix.** `plotBoxGrids` in Debrief's chart host gives every grid that does not say otherwise `containLabel: false`: the insets are the
+  plot box again, whatever labels the axes draw (chart-card already placed its overlays by them).
+- **Class: a shared default silently changes an app's own option (third time on the pd-chart port; the second was the theme's bar
+  colour, 445477767).** Redesign proposed to the user: the theme carries look only (no layout or mark defaults), and the spec options
+  state their own layout.
+
+## The drawn check guessed geometry from pixels, and a capture wiped uncommitted work (2026-12-05, refactor/*-pd-chart, user decision 269, ER-21, ER-33)
+The drawn check of the bar charts (decisions 250, 252, 267) found bars by guessing from pixels: a baseline (the lowest row with a run at least
+half the longest), a backdrop, a "band" of low contrast, three edge rows, a "same mark" colour distance and a repeat rule. Each guess had a
+blind spot, and each false positive was fixed by another guess. The independent review (2026-12-05) beat it with fixtures: one 1.25:1 bar beside
+a good one passed (the median across bars hid it), a chart of only pale bars passed as "0 bars", a 1.35:1 top segment over a dark one passed as
+a band, a 2.3:1 top segment of 2 px passed, a missing gap beside a drawn one passed, ten touching bars with four at 2.1:1 passed as one bar, and
+Spotter's Downloads chart was measured on its lower grid only. Fix: the check reads each bar's rectangle from ECharts' layout
+(`getItemLayout`, per series and grid, times the device pixel ratio) and samples the top edge and the joins at the positions it gives; every
+bar is judged alone and counted against the data (rule NEW-drawn-check-uses-layout). The review's cases are fixtures in
+`ui/projects/paddock-e2e/src/drawn-marks.test.ts` that must stay red. The gap itself became ECharts' own border (`withStackGap`), not a custom
+series: the custom series kept rows it had computed before a legend toggle, and Debrief's outline series had the same bug. Decision 272
+then made every edge ECharts' own border too (Debrief's quiet levels and Other included) and deleted the outline series, so no
+precomputed rows are left to go stale; pd-chart lays each stack out on whole pixels with a minimum segment height (`stackSegmentRects`)
+and keeps 1 px between two edged segments, and a time chart's buckets keep every bar 4 px wide (`maxBucketsForWidth`).
+
+While making the comparison sheet, a capture script checked `main`'s `ui` and `apps/<app>` out over the branch worktrees
+(`git checkout <main> -- ...`, then `git checkout HEAD -- ...`) to shoot both states. It wiped an uncommitted fix (Debrief's `pointOf`), so a pushed
+commit lacked it, and left main-only files staged in other worktrees. Fix: captures of another commit run in their own detached worktree
+(`./dev worktree add --detach`), never by checking files out over a working tree.
+**Class: a check that infers what it measures (ER-33): read the geometry from its source. A capture that rewrites a working tree (ER-2): its own copy.**
+
+### 2026-12-05: making small values visible moved the bar tops (user decision 276)
+
+Decision 272 drew every stack segment at least 5 px tall so a small value kept its gap and colour. A 1 px value then pushed its bar's top
+4 px above its value: Debrief's level chart showed a cap on every bar and no longer read true against its axis. The drawn check measured
+contrast and gaps, never where the top was. Grafana and Kibana draw a small value at its true height and leave it to the tooltip. Fix:
+true heights (rule NEW-stack-top-true); a segment below the minimum loses its gap border instead of growing; the drawn check asserts
+every stack's drawn top within one device pixel of its value, with a fixture of the inflated top that stays red. In the same review the
+family theme's `dataZoom: { show: false }` (a look-only theme setting layout) hid two apps' zoom sliders, and three fixes of the round
+before (zero bars hidden, the 2 px pattern edge, square short tops) had no test that failed without them; they were shown red afterwards.
+**Class: a visual fix judged by one property (visible) changed another (true). A check states every property a mark must keep.**
+
 ## The tool offer's "at most once in 30 s" re-read ran twice when the first read was still running (run 9602, 2026-12-02, fix/dyno-agent-disk-reread-race, ER-11, ER-12, ER-28)
 
 - **What happened.** `dyno-agent::agent asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds` failed once and
@@ -5179,6 +5231,54 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Rule of thumb.** A cue is what the eye sees against its neighbour, so it is measured there, never from its token alone.
 - **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
   recorded as one class.
+
+### 2026-12-05: a check that skips what it cannot explain hides the fault (user decisions 277 and 278)
+
+The drawn check skipped the rows under Dyno's reference line once a halo was drawn over the bars: the halo hid the tops of healthy bars
+near 90, and the skip made that invisible. It took a value's top from the same layout a `barMinHeight` would move, and judged only the
+top segment of each stack. Separately, pd-chart snapped stacks to the pixel grid after each draw through zrender internals and a timer,
+and an export had to repeat that pass. Fix: the check asserts each promise of the chart rules and every skip carries the user's
+approval (rule NEW-check-tests-promises); the reference line is drawn under the bars; pd-chart sets ECharts options only
+(`stackLayoutPatch`: whole-pixel `barWidth`, the gap, short segments without a border), so an export at the card's size draws the same.
+**Class: a check or a mechanism that works around what it measures (a skip, a private pass) instead of the rule's own terms.**
+
+### 2026-12-07: a promise read from the shape, and a match test built twice the same way (user decisions 294 and 295)
+
+The drawn check took a stack's top from the element's shape: it passed while a gapped top's fill started a border below its value (2
+device pixels at a ratio of 2, the gallery's Tue), because the surface-coloured border sat inside the segment. Edged segments drew 1 px
+wider on each side than the gapped bar under them, and no check compared a stack's sides. Debrief's export never ran the crisping, and its
+test compared two off-screen charts laid out by the same code, so both sides agreed and the touching quiet levels went unseen. Fills were
+judged at the 80th percentile of their columns, an allowance meant for top edges. Fix: crispStacks lifts a gapped top's border above the
+value and draws an edged segment 1 px in on each side in a mixed stack; `layOutAndCrisp` is the one pass for screen and export; the check
+reads the top and the sides from the pixels, fills on every column; the export test draws its screen through the real `PdChart` (rule
+NEW-pixel-promise-from-pixels). **Class as above, a second time: a promise checked against a stand-in (the shape, a twin build) instead of
+what is drawn.**
+
+Reading the pixels honestly took more than one pass, each found on a real chart: a line across the plot touching a bar (Dyno's 90 line)
+is told from the bar because it is drawn in the gaps between bars too; a quiet fill near the ground and a hatch's light stripe count as
+drawn relative to the column's own colours; anti-aliased sides are measured by coverage, as a median over rows; a bar wholly under
+Debrief's marker lines (decision 280) is listed as not measured, where the earlier checks had passed it silently with no column read
+(ER-33). A check that reads pixels needs a fixture for each of these before it meets the apps.
+
+### 2026-12-08: a heuristic per chart is the sign to use common practice (user decision 318)
+
+Each round of the drawn check added a pixel heuristic for the next chart it met (a dashed line, a split line under a quiet fill, a halo,
+a ground at the image's edge), and the review of ea05e5867 still found readings wrong and a blind pass where the top could not be read.
+Charting libraries do this differently: they assert what the layout states exactly in unit and end-to-end code, and keep how a chart
+looks as reviewed screenshot goldens. Fix: `chart-checks.ts` asserts the layout (count, width, separated joins, top at its value, equal
+sides, whole-pixel edges), fails closed with typed exemptions, and compares every chart with its golden; the pixel heuristics are gone.
+**Class: a home-made measuring tool that grows a special case per input; compare it with common practice (ER-37) at the second special
+case, not the sixth.**
+
+### 2026-12-08: canvas text drawn before its font loaded (two in one round; the goldens found them)
+
+The first golden comparisons failed where nothing had changed: Debrief's flame graph drew its labels in the fallback font on one run
+and the theme's monospace on the other, and Pitwall's request chart had one bar a column off, a .5 px tie flipped because ECharts had
+measured its axis labels in the fallback font and kept those widths. A canvas draws text in whatever font is loaded at that moment and
+does not redraw when the font arrives. Fix, the common practice for web fonts on a canvas: pd-chart loads its chart font before ECharts
+first measures (`chartFontReady`), and the flame graph redraws when the fonts finish loading. **Class: a canvas that measures or draws
+text before its font has loaded; seen twice (flame graph, pd-chart), so every canvas drawing text waits for its font or redraws on
+`document.fonts` `loadingdone`.**
 
 ## d-gtr9's runner stalls in a job's teardown and the job is closed as failed (2026-12-06, fix/ci-teardown-stall-infra, ER-21, ER-22, decision 289)
 - **What happened.** Trial 9837's `ui` job concluded `failure` with all 19 steps `success`. Its log ends at `Cleaning up container for

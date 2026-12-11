@@ -5,7 +5,6 @@ import { seriesColor, type ThemeTokens } from '../theme-tokens';
 
 /** Room for the row labels (model · build) left of the first plot. */
 const LABEL_W = 200;
-const FONT = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif";
 
 export interface BenchRow {
   label: string;
@@ -59,19 +58,21 @@ export function benchmarkChart(rows: BenchRow[], t: ThemeTokens): EChartsCoreOpt
     yAxisIndex: gridIndex,
     data,
     barMaxWidth: 14,
+    barCategoryGap: '25%',
     itemStyle: { color, borderRadius: [0, 4, 4, 0] },
     label: { show: true, position: 'right', color: t.text2, fontSize: 11, formatter: (p: { value: number }) => fmt(p.value) },
     emphasis: { disabled: true },
   });
   return {
     animationDuration: 300,
-    textStyle: { fontFamily: FONT, color: t.text2 },
+    textStyle: { color: t.text2 },
     tooltip: {
       trigger: 'axis',
+      confine: true,
       axisPointer: { type: 'shadow', shadowStyle: { color: `${t.text3}14` } },
       backgroundColor: t.tooltipBg,
       borderWidth: 0,
-      textStyle: { color: t.tooltipText, fontSize: 12, fontFamily: FONT },
+      textStyle: { color: t.tooltipText, fontSize: 12 },
       extraCssText: 'border-radius:8px;',
       formatter: (params: unknown) => {
         const list = (Array.isArray(params) ? params : [params]) as { name: string; marker: string; seriesName: string; value: number }[];
@@ -81,12 +82,13 @@ export function benchmarkChart(rows: BenchRow[], t: ThemeTokens): EChartsCoreOpt
       },
     },
     title: [
-      { text: 'Generation, tok/s', subtext: 'higher is better', left: LABEL_W, top: 0, itemGap: 2, textStyle: { fontSize: 11, fontWeight: 500, color: t.text2 }, subtextStyle: { fontSize: 11, color: t.text3 } },
-      { text: 'Time to first token, ms', subtext: 'lower is better', left: '58%', top: 0, itemGap: 2, textStyle: { fontSize: 11, fontWeight: 500, color: t.text2 }, subtextStyle: { fontSize: 11, color: t.text3 } },
+      { text: 'Generation, tok/s', subtext: 'higher is better', left: LABEL_W, top: 0, itemGap: 2, textStyle: { fontSize: 11, fontWeight: 600, color: t.text2 }, subtextStyle: { fontSize: 11, color: t.text3 } },
+      { text: 'Time to first token, ms', subtext: 'lower is better', left: '58%', top: 0, itemGap: 2, textStyle: { fontSize: 11, fontWeight: 600, color: t.text2 }, subtextStyle: { fontSize: 11, color: t.text3 } },
     ],
     grid: [
-      { left: LABEL_W, right: '48%', top: 44, bottom: 22 },
-      { left: '58%', right: 40, top: 44, bottom: 22 },
+      // LABEL_W already holds the row labels: containLabel counted them again and left the first plot 0 px wide at a 636 px card.
+      { left: LABEL_W, right: '48%', top: 44, bottom: 22, containLabel: false },
+      { left: '58%', right: 40, top: 44, bottom: 22, containLabel: false },
     ],
     xAxis: [value(0), value(1)],
     yAxis: [category(0, true), category(1, false)],

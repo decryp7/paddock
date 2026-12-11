@@ -3,7 +3,7 @@ import { ThemeService } from '../core/workspace/theme.service';
 import { UiPrefsStore } from '../core/workspace/ui-prefs.store';
 import { SOURCE_COLOR_LABELS } from '../sources/source-colors';
 import { resolveTokens } from '../theme/theme-tokens';
-import { Density, DENSITIES, SCHEME_MODES, SchemeMode, ThemeId, UI_FONTS, UiFont } from '../theme/theme.types';
+import { Density, DENSITIES, SCHEME_MODES, SchemeMode, ThemeId } from '../theme/theme.types';
 import { THEMED_CONTROLS } from './themed-controls';
 import { HelpHint } from '../ui/help-hint';
 import { SettingsStore, SOURCE_COLOR_MODES } from './settings.store';
@@ -62,14 +62,6 @@ const PREVIEW = ['bg-0', 'bg-1', 'accent', 'src-1', 'src-2', 'src-3', 'mk-fatal'
       <div class="seg" data-testid="scheme-setting">
         @for (s of schemes; track s) {
           <button class="btn" type="button" [class.active]="prefs.scheme() === s" [attr.aria-pressed]="prefs.scheme() === s" (click)="prefs.setScheme(s)">{{ schemeLabels[s] }}</button>
-        }
-      </div>
-    </fieldset>
-    <fieldset>
-      <legend i18n="@@settings.appearance.uiFont">Interface font <debrief-help label="Interface font" text="The font of menus, panels and dialogs. System uses your operating system's font, like other desktop apps; theme uses the theme's own. Log text is always monospaced." i18n-label="@@settings.appearance.uiFont.helpLabel" i18n-text="@@settings.appearance.uiFont.help" /></legend>
-      <div class="seg" data-testid="ui-font-setting">
-        @for (f of uiFonts; track f) {
-          <button class="btn" type="button" [class.active]="prefs.uiFont() === f" [attr.aria-pressed]="prefs.uiFont() === f" (click)="prefs.setUiFont(f)">{{ uiFontLabels[f] }}</button>
         }
       </div>
     </fieldset>
@@ -137,11 +129,6 @@ export class AppearanceSettings {
     system: $localize`:Colour scheme option (capitalised by CSS)@@settings.appearance.scheme.system:system`,
     light: $localize`:Colour scheme option (capitalised by CSS)@@settings.appearance.scheme.light:light`,
     dark: $localize`:Colour scheme option (capitalised by CSS)@@settings.appearance.scheme.dark:dark`,
-  };
-  protected readonly uiFonts: readonly UiFont[] = UI_FONTS;
-  protected readonly uiFontLabels: Record<UiFont, string> = {
-    system: $localize`:Interface font option (capitalised by CSS)@@settings.appearance.uiFont.system:system`,
-    theme: $localize`:Interface font option (capitalised by CSS)@@settings.appearance.uiFont.theme:theme`,
   };
   protected readonly densities: readonly Density[] = DENSITIES;
   protected readonly densityLabels: Record<Density, string> = {

@@ -31,7 +31,8 @@
 
 version = 1
 
-# =====================================================================================================================
+# ==============================================================================================================
+[[mechanism]]
 # Background service, login items
 # =====================================================================================================================
 
@@ -1616,3 +1617,48 @@ status = "built"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "The ESLint rule paddock/planner-resolvable-import copies the planner's fold (ts.rs, Collect and fold) because an ESLint rule runs in JavaScript and the planner in Rust. Both run the one case list tools/paddock-dev/src/repo_model/ts/computed-specifier-cases.json (the Rust test the_shared_computed_specifier_cases_count_as_the_eslint_rule_does and eslint/test/rules-planner-import.test.cjs), so a change on one side fails until the other follows; the rule's message names the planner's reason word for word, which its test reads from ts.rs. It leaves when the planner can be asked per file from the lint (a ./dev subcommand the preset calls)."
+=======
+id = "stack-gap-fits"
+title = "Whether a stacked bar is wide enough, and a segment tall enough, for the 1 px gap border, and the narrowest bar (user decisions 267, 269, 272)"
+canonical = "@decryp7/paddock-ui"
+paths = ["ui/projects/paddock-ui/chart/src/stack.ts"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["ui/projects/paddock-e2e/src/chart-checks.ts"]
+  symbols = ["item:gapFits", "item:gapFitsTall", "item:MIN_BAR_PX", "item:STACK_GAP_PX"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The layout check judges a join by the same rule pd-chart drops the gap by; the published e2e package cannot import paddock-ui's sources. chart-checks.test.ts checks the copies against stackGapFits, stackMinSegmentPx, MIN_BAR_PX and STACK_GAP_PX on every run. It leaves when they move into a small framework-free package both can depend on."
+
+  [[mechanism.copy]]
+  paths = ["ui/projects/paddock-e2e/src/chart-checks.ts"]
+  symbols = ["item:STATUS_CUES", "item:SHORT_RHYTHM", "item:SHORT_ROWS", "item:DrawnCue"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The layout check reads which cue a status segment is drawn with from its pixels (user decisions 328 and 344, pixelCue); the cue each status must show, the rhythm of each short row and the rows a taller short status stacks (SHORT_ROWS, round 12 P2-3) are copies of outcome.ts, shortCueStyle and stack.ts, which the published e2e package cannot import. chart-checks.test.ts reads every short row cutRowRuns draws and every tall look on every run. It leaves with the copies above."
+
+  [[mechanism.copy]]
+  paths = ["ui/projects/paddock-e2e/src/chart-fonts.ts"]
+  symbols = ["item:GENERIC_FONT_FAMILIES"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The CSS generic font families the font check allows a chart to draw in (user decisions 345 and 350), a copy of GENERIC_FONT_FAMILIES in paddock-ui's echarts/tokens.ts, which the published e2e package cannot import. chart-checks.test.ts compares the two on every run. It leaves with the copies above."
+
+[[mechanism]]
+id = "debrief-nice-bucket"
+title = "A round automatic time bucket that splits a range into at most n buckets (Debrief's charts)"
+canonical = "debrief-core"
+paths = ["apps/debrief/crates/debrief-core/src/chart.rs"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/app/src/app/core/mock/mock-engine.ts"]
+  symbols = ["item:niceBucket"]
+  kind = "copy"
+  owner = "debrief"
+  delete_by = "debrief-v1.3.0"
+  note = "The browser mock mimics the engine's chart::nice_bucket so it never shows a bucket the engine would not ('per 2 min 34 s'); mock-engine.spec.ts checks the engine's own examples (60 s for 3 h in 200, 1 ms, 41 days). It leaves when the mock reads the engine's bucket from a generated table."

@@ -4,6 +4,7 @@ import { formatDate } from '../../shared/format';
 import { ISSUE_KIND_LABEL } from '../../shared/labels';
 import type { Tone } from '../../shared/labels';
 import type { ThemeTokens } from '../../shared/tokens';
+import { BAR } from '../../shared/chart-marks';
 
 /** The engine's word for a rating. */
 export const STABILITY_LABEL: Record<Stability, string> = {
@@ -96,18 +97,19 @@ export function readSources(sources: readonly SourceStatus[]): number {
 
 /** The daily score chart: one bar per local day, 0 to 100, today in the accent colour and days that were not stable marked. */
 export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): EChartsCoreOption {
-  const font = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-  const text = { color: t.text3, fontFamily: font, fontSize: 11 };
+  const text = { color: t.text3, fontSize: 11 };
   const last = daily.length - 1;
   return {
     animation: false,
-    grid: { left: 36, right: 8, top: 8, bottom: 22 },
+    // Right 28: room for the reference line's label at its end (a label inside the plot was cut off above it, at the top).
+    grid: { left: 36, right: 28, top: 8, bottom: 22, containLabel: true },
     tooltip: {
       trigger: 'axis',
+      confine: true,
       axisPointer: { type: 'shadow' },
       backgroundColor: t.overlay,
       borderColor: t.border,
-      textStyle: { color: t.text1, fontFamily: font, fontSize: 12 },
+      textStyle: { color: t.text1, fontSize: 12 },
       formatter: (params: unknown) => {
         const p = (params as { dataIndex: number }[])[0];
         const d = p ? daily[p.dataIndex] : undefined;
@@ -131,12 +133,25 @@ export function scoreOption(daily: readonly DayScore[], t: ThemeTokens): ECharts
     },
     series: [
       {
+        ...BAR,
         type: 'bar',
         barMaxWidth: 18,
         data: daily.map((d, i) => ({
           value: d.score,
-          itemStyle: { color: i === last ? t.accent : d.score < 90 ? t.warn : t.borderStrong, borderRadius: [2, 2, 0, 0] },
+          itemStyle: { color: i === last ? t.accent : d.score < 90 ? t.warn : t.chartNeutral, borderRadius: [2, 2, 0, 0] },
         })),
+        // The line a day is judged against (design guide, section 7, reference lines): days under it are marked in the warning colour.
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          animation: false,
+          // Under the bars (a z below the series' 2), as Highcharts' plot lines and Grafana's thresholds: a bar is never covered by it
+          // (user decision 277; a halo above the bars hid the tops of healthy bars near 90). Its colour is 3:1 on the card.
+          z: 1,
+          data: [{ yAxis: 90 }],
+          lineStyle: { type: 'dashed', width: 1, color: t.text3 },
+          label: { formatter: '90', position: 'end', distance: 4, color: t.text3, fontSize: 11 },
+        },
       },
     ],
   };

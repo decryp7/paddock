@@ -1,5 +1,6 @@
 import type { DiskTrend, History, HistoryPoint, TimelineEvent } from '../../core/api.types';
 import { DARK, LIGHT } from '../../shared/tokens';
+import { contrast } from '../../shared/color';
 import { EVENT_STYLE, consumersOption, diskTrendOption, eventCounts, historyOption, nearestValue } from './history-options';
 
 const pt = (at: number, cpu: number, memory = 50): HistoryPoint => ({
@@ -51,6 +52,14 @@ describe('historyOption', () => {
     expect(lane.data).toHaveLength(3);
     expect(lane.data[0]).toMatchObject({ symbol: EVENT_STYLE.boot.symbol, value: [190, 0.5, 'boot'] });
     expect(lane.data[1]).toMatchObject({ symbol: 'pin' });
+  });
+  it('draws each event marker at full colour, 3:1 or more on the card in both themes (round 10 P2-11: 2.83:1 drawn)', () => {
+    for (const t of [LIGHT, DARK]) {
+      const lane = series(historyOption(history(), t))[2]! as Series & { itemStyle?: { opacity?: number } };
+      // ECharts draws a scatter at 0.8 opacity unless told otherwise, which washed the olive ring to 2.83:1.
+      expect(lane.itemStyle?.opacity).toBe(1);
+      for (const s of Object.values(EVENT_STYLE)) for (const card of [t.surface1, t.surface2, t.surface3]) expect(contrast(s.color(t), card)).toBeGreaterThanOrEqual(3);
+    }
   });
   it('honours hidden kinds', () => {
     const lane = series(historyOption(history(), LIGHT, new Set(['boot'])))[2]!;

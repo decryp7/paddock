@@ -64,6 +64,20 @@ test.describe('Process monitor live charts', () => {
     await expectNoSeriousViolations(page, testInfo, 'process-monitor-live');
   });
 
+  test('a paused chart shows its tooltip on the first hover', async ({ page }) => {
+    // Paused, the window ends between two minute ticks; the plot box must not shrink to fit a label at that end, or the
+    // pointer at the same spot falls outside the plot and ECharts hides the tooltip (echart.ts, plotBoxGrids).
+    const live = await startMonitor(page);
+    const follow = live.getByTestId('monitor-follow');
+    await follow.click();
+    await expect(follow).toHaveText(/Paused/);
+    const cpu = live.locator('figure[data-metric=cpu]');
+    await cpu.scrollIntoViewIfNeeded();
+    await cpu.locator('canvas').first().hover({ position: { x: 150, y: 80 } });
+    await expect(cpu).toContainText('OrderService.exe · 4120');
+    await expect(cpu).toContainText(/\d%/);
+  });
+
   test('a second run charts only its own processes, never the earlier run still open', async ({ page }) => {
     const live = await startMonitor(page);
     const panel = page.locator('debrief-monitor-view');

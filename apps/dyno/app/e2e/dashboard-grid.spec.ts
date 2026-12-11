@@ -28,7 +28,7 @@ async function graphsHaveALine(page: Page): Promise<void> {
     .toBeGreaterThan(8);
   // The history, consumers and disk charts draw after their data (a dark shot once caught them empty): wait until each has a drawn surface.
   await expect
-    .poll(() => page.evaluate(() => { const c = Array.from(document.querySelectorAll('dy-chart')); return c.length > 0 && c.every((e) => { const r = e.querySelector('canvas, svg')?.getBoundingClientRect(); return !!r && r.width > 50 && r.height > 20; }); }), { timeout: 60_000 })
+    .poll(() => page.evaluate(() => { const c = Array.from(document.querySelectorAll('pd-chart')); return c.length > 0 && c.every((e) => { const r = e.querySelector('canvas, svg')?.getBoundingClientRect(); return !!r && r.width > 50 && r.height > 20; }); }), { timeout: 60_000 })
     .toBe(true);
 }
 

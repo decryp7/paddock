@@ -71,8 +71,8 @@ describe('TimelinePanel', () => {
     const labels = all(fixture, '.lane-label .key').map((e) => e.textContent?.trim());
     expect(labels).toEqual(['WEB01 · 100', 'WEB02 · 300', 'WEB01 · 200']);
     expect(all(fixture, '.hist path').length).toBeGreaterThan(0);
-    // The most severe level is stacked first (on the baseline); the scale is in the label column.
-    expect(all(fixture, '.hist path').map((p) => p.getAttribute('data-level'))[0]).toBe('Fatal');
+    // The levels stack in the one order (the quietest on the baseline); the scale is in the label column.
+    expect(all(fixture, '.hist path').map((p) => p.getAttribute('data-level'))[0]).toBe('Debug');
     expect(el(fixture, '.hist-label .scale').textContent).toMatch(/^max \d/);
     expect(all(fixture, '.tick').length).toBeGreaterThan(0);
     expect(all(fixture, '.tick.major').every((t) => /:00$|^\d+ \w{3}$/.test(t.textContent?.trim() ?? ''))).toBe(true);
