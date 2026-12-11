@@ -1,11 +1,9 @@
 //! C24 (documentation images are reviewed, and the review matches the current image), ported from the JavaScript host (decision 371): the
 //! Rust check against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-#[cfg(not(windows))]
-use crate::ported::live_tree_sound;
 #[cfg(unix)]
 use crate::ported::{blind, unreadable_or_skip};
-use crate::ported::{hold, rust_answer, tree_of};
+use crate::ported::{hold, live_tree_sound, rust_answer, tree_of};
 use paddock_dev::check::c24::parse_reviewed;
 use sha2::{Digest, Sha256};
 
@@ -283,9 +281,6 @@ fn c24_an_unreadable_review_list_is_not_measured_not_missing() {
     blind_case("c24-blind-unreadable-reviewed", "docs/screenshots/REVIEWED.md");
 }
 
-// Not on Windows: a Windows checkout of the 36 tracked SVGs is not byte-equal to the committed files that REVIEWED.md hashes (36 errors
-// there, as many as there are tracked SVGs; the cause, a CRLF checkout, is inferred from that count, not read from the log). C24 runs in the Linux conformance job (checkout-profiles.txt).
-#[cfg(not(windows))]
 #[test]
 fn live_c24_tree_run_is_sound() {
     live_tree_sound("C24");

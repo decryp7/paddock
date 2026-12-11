@@ -95,7 +95,23 @@ pub(crate) fn scrub(v: Value) -> Value {
 pub(crate) fn live_tree_problems(report: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if report["errors"] != 0 {
-        out.push(format!("{} errors", report["errors"]));
+        // The first few errors by file and message, so a run on another machine (CI) says what it found, not only how many (ER-27).
+        let first: Vec<String> = report["findings"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter(|f| f["severity"] == "error")
+            .take(3)
+            .map(|f| {
+                format!(
+                    "{} {}: {}",
+                    f["file"].as_str().unwrap_or("?"),
+                    f["line"],
+                    f["message"].as_str().unwrap_or("?")
+                )
+            })
+            .collect();
+        out.push(format!("{} errors, first: {first:?}", report["errors"]));
     }
     let runs = report["runs"].as_array().map_or(&[][..], Vec::as_slice);
     if runs.is_empty() {
