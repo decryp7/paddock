@@ -5336,6 +5336,15 @@ could be dispatched. **Rule:** a tool path whose output another check judges is 
 The check now accepts the change exactly when `Paddock-Trial-Activate` names the apps newly switched on and nothing else of the file
 changed (`backwards::activation_only`; test `the_real_merge_check_accepts_exactly_the_activation_the_trailer_names`).
 
+## Report-only phases ended with their findings untouched (2026-12-11, decision 375, rule NEW-checks-land-at-zero)
+
+C172, C176/C177, C179 and C174/C175 were each registered report-only with findings on the real tree and reached their review date (14 days, then
+the user's one extension) with those findings still open, so the phase gave a date and no fixes. Class: a **gate that is allowed to start
+failing**. **Rule:** a new check lands with zero findings; the fixes go in its branch or before it. C100 now refuses a new `[[report_only]]`
+entry whose check reports any finding on the real tree (or cannot be counted), reading the count from the same conformance run a person
+uses; report-only remains for the first green run at zero. Test: `a_new_report_only_entry_with_findings_is_refused_...` in
+`tools/paddock-dev/src/gates/register.rs` with its positive controls.
+
 ## Four tests read the live active-apps registry (2026-12-07, decision 316, rule 115)
 
 Run 9891, the activated trial of a serde_json bump, switched apps on in `docs/ci-active-apps.toml`; four tests of `fix/rule54-review` read that
