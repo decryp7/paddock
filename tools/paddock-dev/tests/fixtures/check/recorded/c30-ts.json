@@ -1,0 +1,47 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C30"
+ ],
+ "findings": [
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "app/e2e/c.ts",
+   "line": 5,
+   "message": "asserts on the wall clock: expect(b - a).toBeGreaterThan(5);",
+   "fix": "Use fake timers (vi.useFakeTimers, page.clock) or assert on events; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "app/src/a.spec.ts",
+   "line": 5,
+   "message": "asserts on the wall clock: expect(Date.now() - t0).toBeLessThan(700);",
+   "fix": "Use fake timers (vi.useFakeTimers, page.clock) or assert on events; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "app/src/b.test.ts",
+   "line": 6,
+   "message": "asserts on the wall clock: expect(took).toBeLessThanOrEqual(50);",
+   "fix": "Use fake timers (vi.useFakeTimers, page.clock) or assert on events; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "app/src/guard.spec.ts",
+   "line": 6,
+   "message": "a hang guard of 2000 ms is too tight to be one: expect(Date.now() - t0).toBeLessThan(2000); // conformance: hang-guard",
+   "fix": "Raise the limit to at least 10 s, or use fake timers."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 4
+}

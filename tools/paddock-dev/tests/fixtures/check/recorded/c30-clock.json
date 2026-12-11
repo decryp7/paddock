@@ -1,0 +1,119 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C30"
+ ],
+ "findings": [
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/elapsed.rs",
+   "line": 6,
+   "message": "asserts on the wall clock: assert!(t.elapsed() < Duration::from_millis(700));",
+   "fix": "Use a FakeClock (paddock-testkit re-exports paddock_jobs::time::FakeClock) or count items; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/elapsed.rs",
+   "line": 8,
+   "message": "asserts on the wall clock: assert!(took <= Duration::from_secs(1), \"slow\");",
+   "fix": "Use a FakeClock (paddock-testkit re-exports paddock_jobs::time::FakeClock) or count items; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/elapsed.rs",
+   "line": 9,
+   "message": "asserts on the wall clock: assert!(SystemTime::now().duration_since(a).unwrap().as_secs() > 3);",
+   "fix": "Use a FakeClock (paddock-testkit re-exports paddock_jobs::time::FakeClock) or count items; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/long.rs",
+   "line": 5,
+   "message": "a hang guard of 120 s is at or above CI's 60 s test budget (nextest kills the test first, without its message): assert!(b.close_gracefully(Duration::from_secs(120)));",
+   "fix": "Lower the guard below 60 s (40 s is over three times the slowest browser exit measured under load, 11.7 s, docs/benchmarks.md)."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/long.rs",
+   "line": 7,
+   "message": "a hang guard of 200 ms is too tight to be one: assert!(b.close_gracefully(Duration::from_millis(200)));",
+   "fix": "Raise the grace to at least 10 s (the exit is waited for on the condition, so a long guard costs nothing), or assert the mechanism instead."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/long.rs",
+   "line": 9,
+   "message": "a hang guard of 999999999999 s is at or above CI's 60 s test budget (nextest kills the test first, without its message): assert!(b.close_gracefully(Duration::from_secs(999_999_999_999)));",
+   "fix": "Lower the guard below 60 s (40 s is over three times the slowest browser exit measured under load, 11.7 s, docs/benchmarks.md)."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/multi.rs",
+   "line": 3,
+   "message": "asserts on the wall clock: assert!(",
+   "fix": "Use a FakeClock (paddock-testkit re-exports paddock_jobs::time::FakeClock) or count items; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/multi.rs",
+   "line": 7,
+   "message": "asserts on the wall clock: assert!(",
+   "fix": "Use a FakeClock (paddock-testkit re-exports paddock_jobs::time::FakeClock) or count items; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/tight.rs",
+   "line": 5,
+   "message": "a hang guard of 2000 ms is too tight to be one: assert!(t.elapsed() < Duration::from_secs(2)); // conformance: hang-guard",
+   "fix": "Raise the limit to at least 10 s, or replace it with a FakeClock."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/tight.rs",
+   "line": 7,
+   "message": "a hang guard of 60 s is at or above CI's 60 s test budget (nextest kills the test first, without its message): assert!(t.elapsed() < Duration::from_secs(60));",
+   "fix": "Lower the guard below 60 s (40 s is over three times the slowest browser exit measured under load, 11.7 s, docs/benchmarks.md)."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/tight.rs",
+   "line": 11,
+   "message": "a hang guard of 900 ms is too tight to be one: assert!(t.elapsed() < Duration::from_secs(7) + Duration::from_millis(90_0));",
+   "fix": "Raise the limit to at least 10 s, or replace it with a FakeClock."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/tokio.rs",
+   "line": 2,
+   "message": "asserts on the wall clock: async fn a() { let s = Instant::now(); assert!(s.elapsed() < Duration::from_secs(2)); }",
+   "fix": "Use a FakeClock (paddock-testkit re-exports paddock_jobs::time::FakeClock) or count items; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 12
+}

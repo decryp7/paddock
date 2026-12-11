@@ -53,6 +53,12 @@ impl Config {
         }
     }
 
+    /// This config with `key` set to `value`: how a check's positive control turns on an opt-in setting.
+    pub fn with(mut self, key: &str, value: Value) -> Config {
+        self.values.insert(key.to_string(), value);
+        self
+    }
+
     /// Reads `paddock.conformance.json` under `root` over the defaults; `app` (from `--app`) wins over the file's. An error names
     /// the file or says the app name is needed.
     pub fn load(root: &Path, app: Option<&str>) -> Result<Config, String> {

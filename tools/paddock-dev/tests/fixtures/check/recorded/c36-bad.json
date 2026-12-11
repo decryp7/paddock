@@ -1,0 +1,47 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C36"
+ ],
+ "findings": [
+  {
+   "check": "C36",
+   "severity": "warn",
+   "rule": 40,
+   "file": "src/lib.rs",
+   "line": 3,
+   "message": "root-parser parses untrusted input (1 function(s), first decode) but has no fuzz target or never-panics test",
+   "fix": "Add a fuzz target (cargo fuzz) or `assert!(paddock_testkit::never_panics(&paddock_testkit::corpus(SEED), parse).is_empty())`; list a crate that is no parser in \"parserSkip\"."
+  },
+  {
+   "check": "C36",
+   "severity": "warn",
+   "rule": 40,
+   "file": "crates/named/Cargo.toml",
+   "line": 1,
+   "message": "named parses untrusted input but has no fuzz target or never-panics test",
+   "fix": "Add a fuzz target (cargo fuzz) or `assert!(paddock_testkit::never_panics(&paddock_testkit::corpus(SEED), parse).is_empty())`; list a crate that is no parser in \"parserSkip\"."
+  },
+  {
+   "check": "C36",
+   "severity": "warn",
+   "rule": 40,
+   "file": "crates/x/src/a.rs",
+   "line": 1,
+   "message": "x-y parses untrusted input (2 function(s), first from_str) but has no fuzz target or never-panics test",
+   "fix": "Add a fuzz target (cargo fuzz) or `assert!(paddock_testkit::never_panics(&paddock_testkit::corpus(SEED), parse).is_empty())`; list a crate that is no parser in \"parserSkip\"."
+  },
+  {
+   "check": "C36",
+   "severity": "warn",
+   "rule": 40,
+   "file": "crates/x/src/inner/src/lib.rs",
+   "line": 1,
+   "message": "inner parses untrusted input (1 function(s), first parse) but has no fuzz target or never-panics test",
+   "fix": "Add a fuzz target (cargo fuzz) or `assert!(paddock_testkit::never_panics(&paddock_testkit::corpus(SEED), parse).is_empty())`; list a crate that is no parser in \"parserSkip\"."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 4
+}

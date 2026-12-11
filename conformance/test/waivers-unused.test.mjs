@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { runChecks } from '../src/runner.mjs';
 import { pathMatches } from '../src/util/fs.mjs';
 import { applyWaivers, parseWaivers } from '../src/util/waivers.mjs';
-import { makeApp } from './helpers.mjs';
+import { makeApp, STAND_IN } from './helpers.mjs';
 
 const W = (check, path) => `[[waiver]]\ncheck = "${check}"\npath = "${path}"\nreason = "known"\nexpires = "2099-01-01"\n`;
 
@@ -19,8 +19,8 @@ test('waivers: one that waives nothing in a check that ran is a W003 warning; on
 });
 
 test('runner: an unused waiver is reported as a warning, never as an error', async () => {
-  const root = makeApp({ 'src/a.rs': 'fn f() {}\n', 'paddock.waivers.toml': W('C54', 'src/old.rs') });
-  const r = await runChecks({ root, app: 'demo', only: ['C54'] });
+  const root = makeApp({ 'src/a.rs': 'fn f() {}\n', 'paddock.waivers.toml': W('C998', 'src/old.rs') });
+  const r = await runChecks({ root, app: 'demo', only: ['C998'], registry: [STAND_IN] });
   assert.equal(r.errors, 0);
   assert.deepEqual(r.findings.map((f) => [f.check, f.severity]), [['W003', 'warn']]);
 });
