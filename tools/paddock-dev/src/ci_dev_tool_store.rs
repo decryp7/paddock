@@ -21,6 +21,7 @@
 
 use crate::safe_remove;
 use clap::{Args, Subcommand};
+use paddock_ci_config::settings::PADDOCK_DEV_TOOL_STORE;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -284,7 +285,7 @@ pub fn run(a: &StoreArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Wr
             let store = p
                 .store
                 .clone()
-                .or_else(|| env("PADDOCK_DEV_TOOL_STORE").filter(|s| !s.is_empty()).map(PathBuf::from))
+                .or_else(|| env(PADDOCK_DEV_TOOL_STORE.name).filter(|s| !s.is_empty()).map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_STORE));
             let owner = format!(
                 "pid {} run {} job {} unix {}\n",
