@@ -159,6 +159,97 @@ fn with_rust_checks(js: &str, rust: &serde_json::Value) -> String {
     serde_json::Value::Array(all).to_string()
 }
 
+/// What the checks of the register's NEW `[[report_only]]` entries find on the real tree (rule NEW-checks-land-at-zero): one run of the
+/// Rust host, `./dev conformance --app paddock --only <id> --json`, which is the one reader of a check's findings, and the JavaScript host
+/// for an id only it has. Only the new entries run (one or two), never the old ones.
+pub fn new_entry_findings(
+    root: &Path,
+    register_text: Option<&str>,
+    base_text: Option<&str>,
+) -> std::collections::BTreeMap<String, super::register::Count> {
+    let parse = |t: Option<&str>| t.map(|t| super::register::parse(t).0);
+    let (reg, base) = (parse(register_text), parse(base_text));
+    let Some(reg) = reg else { return Default::default() };
+    super::register::new_report_only_ids(&reg, base.as_ref())
+        .into_iter()
+        .map(|id| {
+            let count = count_findings(root, &id);
+            (id, count)
+        })
+        .collect()
+}
+
+/// The findings of check `id` over the whole tree, or why they could not be counted.
+fn count_findings(root: &Path, id: &str) -> super::register::Count {
+    let argv: Vec<String> = ["--app", "paddock", "--root", &root.to_string_lossy(), "--only", id, "--json"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let env = |n: &str| std::env::var(n).ok();
+    let code = crate::check::conformance::run(&argv, &mut out, &mut err, &env);
+    let (out, err) = (
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    );
+    // 0 clean, 1 findings: it looked. 2 is usage: an id the Rust host lacks goes to the JavaScript host, which says "unknown check" for
+    // an id that is no check at all (a register or port entry).
+    if code == 2 && err.contains("unknown check") {
+        return count_findings_js(root, id);
+    }
+    parse_count(code, &out, &err)
+}
+
+/// [`count_findings`] in the JavaScript host. Its exit status is lost in [`Real::run`] (a run with findings is an error), so the report is
+/// written to a file of our own (`--out`) and read back: a report on disk means the check looked.
+fn count_findings_js(root: &Path, id: &str) -> super::register::Count {
+    use super::register::Count;
+    let out_file = std::env::temp_dir().join(format!("paddock-land-at-zero-{}-{id}.json", std::process::id()));
+    let out_arg = out_file.to_string_lossy().into_owned();
+    let ran = Real.run(
+        "node",
+        &[
+            "conformance/bin/paddock-conformance.mjs",
+            "--app",
+            "paddock",
+            "--only",
+            id,
+            "--json",
+            "--out",
+            &out_arg,
+        ],
+        root,
+        None,
+    );
+    let report = std::fs::read_to_string(&out_file).ok();
+    let _ = std::fs::remove_file(&out_file);
+    match (report, ran) {
+        (Some(text), _) => parse_count(0, &text, ""),
+        (None, Err(e)) if e.message.contains("unknown check") => Count::NotACheck,
+        (None, Err(e)) => Count::NotMeasured(first_line(&e.message)),
+        (None, Ok(_)) => Count::NotMeasured("it wrote no report".to_string()),
+    }
+}
+
+fn first_line(s: &str) -> String {
+    s.lines().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim().to_string()
+}
+
+/// The count in a host's `--json` report; `code` is its exit status (0 and 1 looked, anything else did not: ER-33).
+pub fn parse_count(code: i32, out: &str, err: &str) -> super::register::Count {
+    use super::register::Count;
+    if !matches!(code, 0 | 1) {
+        return Count::NotMeasured(format!("exit {code}: {}", first_line(err)));
+    }
+    match serde_json::from_str::<serde_json::Value>(out.trim())
+        .ok()
+        .and_then(|v| v["findings"].as_array().map(Vec::len))
+    {
+        Some(n) => Count::Findings(n),
+        None => Count::NotMeasured("its --json report has no findings list".to_string()),
+    }
+}
+
 /// The register at a revision, if the revision and the file exist.
 pub fn register_at(root: &Path, rev: &str) -> Option<String> {
     Real.run("git", &["show", &format!("{rev}:docs/gates.toml")], root, None).ok()
@@ -356,6 +447,20 @@ pub fn base_register(root: &Path, base: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hosts_report_is_counted_only_when_it_looked() {
+        use crate::gates::register::Count;
+        assert_eq!(parse_count(0, r#"{"findings":[]}"#, ""), Count::Findings(0));
+        assert_eq!(parse_count(1, r#"{"findings":[{},{}]}"#, ""), Count::Findings(2));
+        for code in [2, 6, 7] {
+            assert!(
+                matches!(parse_count(code, r#"{"findings":[]}"#, "why"), Count::NotMeasured(_)),
+                "exit {code} did not look"
+            );
+        }
+        assert!(matches!(parse_count(0, "not json", ""), Count::NotMeasured(_)));
+    }
+
     #[test]
     fn the_rust_hosts_checks_join_the_list_and_the_javascript_one_wins_a_shared_id() {
         let js = r#"[{"id":"C06","file":"a.mjs"},{"id":"C139","file":"b.mjs"}]"#;
