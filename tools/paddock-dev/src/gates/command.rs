@@ -68,14 +68,17 @@ pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>) ->
     let sources = edge::load_sources(&root).map_err(CliError::failure)?;
     let planner = edge::planner(&root);
     let history = edge::register_history(&root, &a.base);
+    let register_text = std::fs::read_to_string(root.join("docs/gates.toml")).ok();
+    let base_register_text = edge::base_register(&root, &a.base);
+    let new_entry_findings = edge::new_entry_findings(&root, register_text.as_deref(), base_register_text.as_deref());
     let input = evaluate::Input {
         tree: &tree,
         sources: &sources,
         conformance_list: edge::conformance_json(&root, "list"),
         conformance_commands: edge::conformance_json(&root, "commands").ok(),
         dev_commands,
-        register_text: std::fs::read_to_string(root.join("docs/gates.toml")).ok(),
-        base_register_text: edge::base_register(&root, &a.base),
+        register_text,
+        base_register_text,
         history: history.clone().unwrap_or_default(),
         history_error: history.as_ref().err().cloned(),
         today: Date::today(),
@@ -84,6 +87,7 @@ pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>) ->
         warn: a.warn,
         shallow: edge::is_shallow(&root),
         stage: a.stage,
+        new_entry_findings,
     };
     let out = evaluate::evaluate(&input);
     let table = evaluate::summary(&out.rows);
@@ -147,6 +151,8 @@ pub fn list(root: Option<&Path>, base: &str, dev_commands: std::collections::BTr
         warn: true,
         shallow: false,
         stage: paddock_approvals::Stage::Landing,
+        // `list` reports gating, not the landing rule: nothing is run here.
+        new_entry_findings: Default::default(),
     };
     let out = evaluate::evaluate(&input);
     let (reg, _) = register::parse(input.register_text.as_deref().unwrap_or(""));

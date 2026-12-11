@@ -278,10 +278,35 @@ fn a_rerun_is_refused_in_the_window_and_posts_nothing() {
         root: Path::new("."),
         max: std::time::Duration::from_secs(5),
         expected: 24 * 60, // a day-long run always meets the window: the refusal does not depend on the clock
+        now: || 12 * 60,
     };
     let e = ports.rerun_failed(77, 1).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("quiet window"), "{e}");
     assert!(fake.posted().is_empty(), "nothing was posted: {:?}", fake.posted());
+}
+
+/// Nightly 10023 started the rerun test at 21:08 UTC and the window refused it: the clock is a port, so the same call at 21:08 is
+/// refused and posts nothing, and at 22:30 (the end is excluded) with a short run it posts.
+#[test]
+fn a_rerun_asks_the_injected_clock_not_the_real_one() {
+    use crate::ci_runs::rule54::real::HttpPorts;
+    let mut fake = Fake::default();
+    let mut ports = HttpPorts {
+        http: &mut fake,
+        server: "https://gitea.invalid",
+        repo: "example/paddock",
+        token: "t",
+        root: Path::new("."),
+        max: std::time::Duration::from_secs(5),
+        expected: 1,
+        now: || 21 * 60 + 8,
+    };
+    let e = ports.rerun_failed(77, 1).unwrap_err();
+    assert!(e.contains("not rerun") && e.contains("21:08 UTC"), "{e}");
+    assert!(ports.window(1).unwrap().is_some_and(|w| w.contains("21:08 UTC")));
+    ports.now = || 22 * 60 + 30;
+    assert_eq!(ports.window(1).unwrap(), None);
+    assert!(fake.posted().is_empty(), "{:?}", fake.posted());
 }
 
 // ---- 4. what a pass must show (decision 307) ----

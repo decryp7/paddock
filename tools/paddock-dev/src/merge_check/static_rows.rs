@@ -45,7 +45,7 @@ pub trait StaticGates {
 
 /// The program that runs the rows: the sync tip's own `./dev` (its wrapper builds or fetches the tool that tip's inputs name), so a
 /// command the member adds exists for its own rows. `stand_in` (`PADDOCK_MERGE_CHECK_GATES`, the tests') wins when set.
-fn program_for_tip(root: &Path, stand_in: Option<std::ffi::OsString>) -> PathBuf {
+pub(super) fn program_for_tip(root: &Path, stand_in: Option<std::ffi::OsString>) -> PathBuf {
     stand_in.map_or_else(|| root.join("dev"), PathBuf::from)
 }
 
