@@ -143,6 +143,15 @@ export function recordHashes(path: string, entries: Readonly<Record<string, stri
 }
 
 /** Registers the table's tests (`<name> (<theme>)`) in the calling spec file. */
+/**
+ * What every documentation picture is taken with. No animation and no caret: a transition caught half way or a blinking cursor
+ * differs from run to run. No scrollbar: whether a page's scrollbar takes layout width (a classic scrollbar, 11 CSS px for
+ * `scrollbar-width: thin`) or floats (macOS overlay scrollbars) follows the machine's "Show scroll bars" setting, which moved
+ * every right-aligned element of 88 of 92 Dyno pictures by 22 device pixels between two runs on the same Mac; a picture
+ * takes none. `style` is injected by the protocol, so the page's CSP does not see it.
+ */
+export const DOC_SHOT_OPTIONS = { animations: 'disabled', caret: 'hide', style: '* { scrollbar-width: none !important; }' } as const;
+
 export function captureDocScreens(options: DocScreensOptions): void {
   const env = options.env ?? process.env;
   const layout = options.layout ?? 'by-theme';
@@ -189,8 +198,7 @@ export function captureDocScreens(options: DocScreensOptions): void {
         if (options.pauseLiveBeforeShot ?? true) await pauseLive(page);
         const clip = await screen.clip?.(page, theme);
         const element = screen.element?.(page, theme);
-        // No animation and no caret in a picture: a transition caught half way or a blinking cursor differs from run to run.
-        const shot = { animations: 'disabled', caret: 'hide', omitBackground: screen.transparent === true } as const;
+        const shot = { ...DOC_SHOT_OPTIONS, omitBackground: screen.transparent === true };
         const bytes = element ? await element.screenshot(shot) : await page.screenshot(clip ? { clip, ...shot } : shot);
         const path = join(out, file);
         mkdirSync(dirname(path), { recursive: true });

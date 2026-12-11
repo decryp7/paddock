@@ -5294,6 +5294,24 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   (report-only) finds a bare `hard_link`. A hold now sits in `held/<entry>/`, since a copy adds no link for the prune to count: the
   prune keeps an entry whose folder there holds a file (and still one with a file of more than one link, an older flat hold).
 
+## Tests that need admin rights ran nowhere (2026-12-07, decisions 301 312 313 314)
+- **What happened.** `crates/paddock-setup/tests/vm/windows.rs` held 27 tests, the only tests of the elevated updater's refusals (hard link, junction,
+  wrong key, downgrade, hostile folders). They made folders under `%ProgramFiles%` and values under HKLM and were written for a Windows VM that was removed on
+  2026-11-24 (6c03e7eb5); `docs/gates.toml` carried them as "VM-only; no harness line runs them yet" for a month. Wiring them to the Windows runner (decision 301)
+  failed four times on the real cause, found only by printing evidence: Git for Windows' `whoami` shadowed the Windows one on the job's PATH, then run 9884 showed the
+  runner's token is `BUILTIN\Administrators ... deny only` at Medium integrity, a filtered administrator. An elevated second runner (decision 310) was proposed and
+  replaced (decision 312) by moving the tests off administrator rights.
+- **Cause.** The program reads Program Files from HKLM, trusts a fixed set of accounts (SYSTEM, Administrators, TrustedInstaller) and creates its protected folders with
+  `O:BA` descriptors, so nothing of it can run for a standard token; the tests had no seam.
+- **Fix, staged (rule 117, docs/plans/setup-vm-tests-unelevated.md).** Stage 1: the 5 tests that need nothing run now; the other 21 are registered as
+  not run, and every job prints `elevated properties not measured: G1 to G7`. Next: S1 (a registry root) and S2 (trusted accounts as a value) behind a cargo feature
+  that is off in shipped builds and checked absent by the release gate, then the 21 tests ported.
+- **Rule of thumb.** A check that needs a privilege the runner does not have is a design question about the code under test, not a runner question: give the code a
+  seam first. And a test list that says "runs somewhere else" with no harness is a test that does not run.
+- **Class (ER-21).** "A test or check exists, is registered not-gated, and runs nowhere" (the VM-only entries of docs/gates.toml; decision 301). Also: a bare Windows
+  program name resolved through the PATH of a Git-for-Windows job (`whoami`); `./dev` now names `whoami`, `reg` and `cmd` by their System32 path, the other spawns were
+  not checked.
+
 ## The trial's synthetic merge could not carry the member's own answer (2026-12-08, fix/trial-carries-member-answers, ER-21, ER-22, ER-33, decision 322)
 
 - **What happened.** `./dev ci dispatch ci.yml --trial <member> --onto origin/main` writes its own merge of the member and judges it with
@@ -5352,3 +5370,23 @@ checked out in an old worktree, the delete sync-member named (`git branch -D`) w
 dropped by its landing whether its member landed or not, kept only for work no remote has; a leftover that blocks a later step is named
 with the command that removes it, at the first step that can see it. Tests: `a_landing_drops_the_trains_sync_worktrees_and_branches_of_every_named_member_landed_or_not`,
 `a_flat_sync_branch_left_in_another_worktree_is_named_with_the_worktree_drop`, `a_leftover_flat_sync_branch_is_named_even_when_the_trial_is_skipped`.
+
+## Two holds of one tool got one name and the first drop took the second's binary (2026-12-11, fix/tool-hold-unique-name, ER-51)
+
+On train bi every slow row after the first was NOT MEASURED ("throttle ... is not installed"): two slow rows held throttle at the same
+moment and `tool_cache::link` named both `throttle-47144-18eff7118eb7bca0` (pid plus the clock in nanoseconds, and macOS's clock gives
+microseconds). The copy checked that the name was free and then copied, so both rows got the same file, and the first row's drop removed it
+under the second. **Fix:** a hold's stamp is unique per hold within the process (a process-wide atomic: the clock, or one past the last
+stamp), and the hold never replaces another holder's file: on macOS its name is claimed with a create-new open before the copy is written
+into it (no hard link: rule 112), elsewhere the hard link itself fails on a taken name. The clock stays in the name because the sweep judges the hold's pid by it (rule 53). **Rule:** a name that two holders
+must never share comes from a counter or a create-new, never from a clock reading alone.
+
+## A check made blocking by one member flagged another member's code only on the train: `merge member` re-checks at the join (2026-12-10)
+
+- **What happened.** One member made C169 blocking while another member added code it flags. Both were synced against the same train
+  tip, so neither sync tip held the other member: each `merge sync-member` (whose `conformance` row runs every check on the sync tip)
+  passed, the member's first green run was on an older main, and the combined train went red.
+- **Why.** The sync tip is the member plus the train as it was; members synced at the same time never meet before the train itself.
+- **Fix (user decision 333, option 2).** `./dev merge member` runs the rows the row table marks `join` (conformance) on the new train
+  commit right after its merge check (`merge_check/join_rows.rs`); a finding stops the join with the merge in place and names the
+  member, the row and its log, and a row that did not answer is NOT MEASURED, never a pass.

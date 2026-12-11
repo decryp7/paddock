@@ -30,6 +30,19 @@ pub(crate) fn repo_root() -> PathBuf {
     crate::full_tree(manifest().ancestors().nth(2).unwrap())
 }
 
+/// The base of a test over the LIVE tree, as a commit id read from the clone's own refs, with no network (ER-14: a test never asks the
+/// real server, and `base_ref::resolve` refuses it under a test run): the merge base of HEAD and the clone's `origin/main`, else `HEAD`
+/// (a clone that has no `origin/main` compares a commit with its first parent). The checks themselves, run by the gates on the real
+/// tree, resolve against the real remote.
+pub(crate) fn live_base(root: &Path) -> String {
+    let git = paddock_dev::git::Git::new(root);
+    git.text(&["merge-base", "HEAD", "origin/main"])
+        .map(|t| t.trim().to_string())
+        .ok()
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "HEAD".to_string())
+}
+
 fn fixtures() -> PathBuf {
     manifest().join("tests/fixtures/check")
 }
@@ -268,7 +281,7 @@ fn tree_live_tree_run_is_sound() {
                 config: paddock_dev::check::config::Config::bare("paddock"),
                 scope: None,
                 today: paddock_dev::check::today_utc(),
-                base_ref: None,
+                base_ref: Some(live_base(&root)),
                 ci: Some(false),
                 ..options(&root)
             };

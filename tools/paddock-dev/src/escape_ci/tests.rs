@@ -401,6 +401,39 @@ fn the_previous_green_nightly_is_the_newest_green_run_of_the_workflow_but_not_th
     assert_eq!(super::cmd::pick_green(&serde_json::json!({"workflow_runs": []}), 9), None);
 }
 
+/// Nightly 10023, "Escape monitor": the token held `read:package` only, the runs API answered 403 `required=[read:repository]` and the
+/// step ended in a bare `curl exited with 22`. A scope refusal is `not measured` with its cause and next step (exit 6, never a pass,
+/// never a crash); a 404 or an unreadable answer is still a crash of the check.
+#[test]
+fn a_403_on_the_nightly_runs_is_not_measured_with_the_missing_scope_and_the_next_step() {
+    struct Refused(String);
+    impl Http for Refused {
+        fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
+            Err(self.0.clone())
+        }
+    }
+    let env = |k: &str| (k == "GITHUB_SERVER_URL").then(|| "https://gitea.invalid".to_string());
+    let scope = "curl exited with exit status: 22: curl: (22) The requested URL returned error: 403 \
+                 {\"message\":\"token does not have at least one of required scope(s), required=[read:repository]\"}";
+    let err = super::cmd::previous_green(&mut Refused(scope.to_string()), &env, 5).unwrap_err();
+    let (data, text, seen) = super::cmd::scope_not_measured(&err).expect("a 403 is a scope refusal");
+    assert!(text.contains("not measured: token lacks read:repository"), "{text}");
+    assert!(text.contains("Next step:") && text.contains("github.token"), "{text}");
+    assert_eq!(data["clean"], false);
+    let r = super::cmd::report_of(Ok((data, text, seen))).unwrap();
+    assert_eq!(r.exit, paddock_cli::Exit::NotMeasured);
+    assert!(r.text.starts_with("::warning::escape: not measured"), "{}", r.text);
+    // Positive control: any other failure is not taken for a scope refusal.
+    for other in [
+        "curl exited with exit status: 22: curl: (22) The requested URL returned error: 404",
+        "curl exited with exit status: 22: curl: (22) The requested URL returned error: 500",
+        "curl exited with exit status: 7: connection refused",
+    ] {
+        let err = super::cmd::previous_green(&mut Refused(other.to_string()), &env, 5).unwrap_err();
+        assert!(super::cmd::scope_not_measured(&err).is_none(), "{err}");
+    }
+}
+
 // Rule 113 (user decision 288): the monitor's exit comes from `Mode::exit`, so a finding is green with a warning, a
 // broken or crashed monitor is red (7), and one that could read nothing is not measured (6).
 mod exit_codes {

@@ -291,12 +291,10 @@ impl Store for FsStore {
             .iter()
             .map(|r| {
                 let p = self.path(&r.target, &r.class, &r.key);
-                let err = |e: std::io::Error| StoreError(format!("{} cannot be written: {e}", p.display()));
-                std::fs::create_dir_all(p.parent().unwrap_or(&self.dir)).map_err(err)?;
-                // A temp file and a rename: a reader never sees half a record, and two worktrees writing one key leave one whole file.
-                let tmp = p.with_extension(format!("tmp{}", std::process::id()));
-                std::fs::write(&tmp, serde_json::to_string(&r.json()).unwrap_or_default()).map_err(err)?;
-                std::fs::rename(&tmp, &p).map_err(err)
+                // `paddock_env::write_atomic` (C169): a reader never sees half a record, and two writers of one key, in one process or
+                // two worktrees, leave one whole file.
+                paddock_env::write_atomic(&p, serde_json::to_string(&r.json()).unwrap_or_default().as_bytes(), false)
+                    .map_err(|e| StoreError(format!("{} cannot be written: {e}", p.display())))
             })
             .collect()
     }

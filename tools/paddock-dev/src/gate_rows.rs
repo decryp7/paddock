@@ -54,10 +54,16 @@ pub struct RowKind {
     pub reads: Reads,
     /// What `merge sync-member` does with it.
     pub sync: Sync,
+    /// `merge member` runs it on the new train commit right after its merge check (user decision 333): a check one member made blocking
+    /// sees the code another member synced against the same train tip added ([`crate::merge_check::join_rows`]).
+    pub join: bool,
     /// The row is planned by the per-workspace lint loop (`fmt`, `clippy`, `clippy-windows`), where an inactive app's rows are named.
     pub lint: bool,
     /// How an inactive app's workspace is treated (per-workspace rows only; a fixed row has no workspace).
     pub inactive: Inactive,
+    /// A developer's push reports this row's not-measured and goes on (it never stops the push, though the row is still not proven, never a
+    /// pass, ER-33): the `rule54` row asks for a trial of the pushed head, which cannot exist before the push, so a blocking row would deadlock (the trial needs the pushed branch, the push would need the trial; user decision 340). `merge ready-check` and the member gate stay strict.
+    pub advisory_at_push: bool,
 }
 
 const fn fixed(name: &'static str) -> RowKind {
@@ -68,8 +74,10 @@ const fn fixed(name: &'static str) -> RowKind {
         scratch_skipped: false,
         reads: Reads::Nothing,
         sync: Sync::No,
+        join: false,
         lint: false,
         inactive: Inactive::Runs,
+        advisory_at_push: false,
     }
 }
 
@@ -91,6 +99,7 @@ pub const ROWS: &[RowKind] = &[
     RowKind {
         reads: Reads::Base,
         sync: Sync::Required,
+        join: true,
         ..fixed("conformance")
     },
     RowKind {
@@ -149,6 +158,11 @@ pub const ROWS: &[RowKind] = &[
         ..fixed("member-audits")
     },
     fixed("merged-revert-intake"),
+    // Decision 340 (2026-12-09; ER-21, third instance): a branch that reaches a release app must hold its apps-on trial before the train.
+    RowKind {
+        advisory_at_push: true,
+        ..fixed("rule54")
+    },
     fixed("moved-paths"),
     fixed("pitwall-deny"),
     RowKind {
@@ -191,6 +205,11 @@ pub fn scratch_leaves(id: &str) -> bool {
     kind_of(id).is_some_and(|k| k.slow || k.scratch_skipped)
 }
 
+/// Whether a developer's push goes on when the row `id` is not measured ([`RowKind::advisory_at_push`]).
+pub fn advisory_at_push(id: &str) -> bool {
+    kind_of(id).is_some_and(|k| k.advisory_at_push)
+}
+
 /// What the reuse key of the repository-wide row named `first` (an id's first word) reads.
 pub fn reads_of(first: &str) -> Reads {
     kind_named(first).filter(|k| !k.per_workspace).map_or(Reads::Nothing, |k| k.reads)
@@ -199,6 +218,12 @@ pub fn reads_of(first: &str) -> Reads {
 /// The `--only` selectors of the fast static rows `merge sync-member` runs, in table order.
 pub fn sync_selectors() -> Vec<&'static str> {
     ROWS.iter().filter(|k| k.sync != Sync::No).map(|k| k.name).collect()
+}
+
+/// The `--only` selectors of the rows `merge member` runs on the new train commit, in table order (decision 333); a pass needs each to
+/// say `passed`.
+pub fn join_selectors() -> Vec<&'static str> {
+    ROWS.iter().filter(|k| k.join).map(|k| k.name).collect()
 }
 
 /// The sync rows whose `passed` a pass needs.
@@ -322,6 +347,11 @@ mod tests {
     }
 
     /// The pass record's row set is the fixed names, sorted (a stable text), and holds no per-workspace kind.
+    #[test]
+    fn the_join_rows_are_conformance_alone() {
+        assert_eq!(join_selectors(), ["conformance"]);
+    }
+
     #[test]
     fn the_row_set_is_the_sorted_fixed_names() {
         let set = row_set();

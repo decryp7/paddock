@@ -30,24 +30,6 @@ SCCACHE_REDIS_DB = "5"
 files = ["docs/benchmarks.md", "apps/*/docs/performance.md"]
 
 [[not_gated]]
-id = "C03"
-apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2027-01-07
-approved = "coordinator"
-
-[[not_gated]]
-id = "C04"
-apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2027-01-07
-approved = "coordinator"
-
-[[not_gated]]
 id = "C07"
 apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
@@ -144,14 +126,6 @@ review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
-id = "C78"
-reason = "fails on the current tree (10 findings: dialog_measure and set_size calls outside the dialog frame, ADR 0043); fix them, then add C78 to the conformance line"
-owner = "ADR 0043 check 3"
-since = 2026-11-08
-review_by = 2027-01-07
-approved = "coordinator"
-
-[[not_gated]]
 id = "C91"
 apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
@@ -167,15 +141,6 @@ reason = "report-only first (ADR 0052 WP-A4, enforced before Pitcrew 1.1): no wo
 owner = "ADR 0052 WP-A4"
 since = 2026-11-11
 review_by = 2027-01-10
-approved = "coordinator"
-
-[[planned]]
-id = "C58"
-adr = "0034"
-reason = "the copies register check, ADR 0034 WP-1 (named in docs/rules.md rule 55 and the AGENTS.md block)"
-owner = "ADR 0034 WP-1"
-since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -253,11 +218,10 @@ since = 2026-11-08
 review_by = 2026-12-20
 approved = "coordinator"
 
-[[level]]
+[[not_gated]]
 id = "conformance/ci/check-tag.mjs"
-level = "release"
-reason = "checks the tag against the app version in tauri.conf.json: only a tag run has a tag"
-owner = "ADR 0060 WP-7 (kept at its level)"
+reason = "no workflow runs it since the app-release.yml step that reran it was deleted (user decision 299, 2026-12-07); it stays as the module conformance/ci/request-tag.mjs imports for tag.yml and tag-rehearsal.yml, which the model does not follow"
+owner = "ADR 0060 WP-7"
 since = 2026-11-08
 review_by = 2027-01-07
 approved = "coordinator"
@@ -623,16 +587,6 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/app/e2e/screenshots-check.spec.ts"
-tests = ["there is a list of the pictures the runner makes"]
-gate = "not-gated"
-reason = "ER-41, report-only: skipped without SCREENSHOT_DIR (`npm run screenshots:check` regenerates the documentation pictures into a scratch folder and compares them with the tracked ones by a measured pixel tolerance, e2e/screenshot-tolerance.ts). The macOS CI job that runs it is proposed (dyno-screenshots.yml, report-only until its first green run, recorded by run id); until it is declared it is run by hand."
-owner = "Dyno 1.1.1"
-since = 2026-11-16
-review_by = 2026-12-16
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/dyno/app/e2e/screenshots-network.spec.ts"
 tests = ["Dyno network screenshots"]
 gate = "not-gated"
@@ -933,16 +887,6 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "crates/paddock-setup/tests/vm/windows.rs"
-tests = ["self_test_names_the_baked_values", "the_binary_carries_the_update_description_in_its_version_resource", "same_folder_ignores_case_a_trailing_backslash_and_short_names_but_not_a_junction", "check_dir_accepts_a_program_files_child_makes_updates_and_opens_the_log", "check_dir_refuses_the_temp_folder_and_writes_nothing", "check_dir_refuses_a_nested_folder_and_a_junction_in_program_files", "a_hostile_updates_folder_is_renamed_aside", "clean_run_removes_machine_values_that_point_into_the_folder_only", "clean_staging_keeps_only_the_log", "stop_all_without_the_stopper_says_so_and_fails_cleanly", "a_validly_signed_update_of_another_family_app_is_refused_and_leaves_nothing", "apply_update_refuses_a_wrong_key_a_wrong_signed_version_and_garbage_and_leaves_nothing", "apply_update_refuses_an_update_older_than_the_installed_version_and_leaves_nothing", "apply_update_refuses_hostile_file_arguments_before_opening_anything", "apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced", "apply_update_outside_program_files_is_refused_before_anything_is_written", "a_hostile_programdata_paddock_folder_is_never_touched", "apply_update_starts_the_signed_installer_with_fixed_arguments_and_a_protected_temp", "hold_installing_logs_and_releases_when_its_parent_ends", "clean_staging_keeps_what_is_in_use_and_removes_the_rest", "check_dir_accepts_an_8_3_short_name_and_prints_the_long_one", "check_dir_refuses_a_folder_that_users_can_change", "same_folder_logs_its_answer", "stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone", "guard_blocks_on_the_installer_accounts_uninstall_key_only", "an_installer_that_ends_before_it_holds_the_lock_is_exit_31_and_what_is_left_is_protected_and_cleaned", "a_second_update_during_a_hand_off_is_busy_and_does_not_touch_the_first_run"]
-gate = "not-gated"
-reason = "VM-only rows (PADDOCK_VM or PADDOCK_SETUP_VM, a Windows or macOS guest); no harness line runs them yet"
-owner = "ADR 0053 per-machine install"
-since = 2026-11-08
-review_by = 2027-01-07
-approved = "coordinator"
-
-[[ignored]]
 path = "crates/paddock-slots/tests/it/holder.rs"
 tests = ["killed_holder_child"]
 gate = "not-gated"
@@ -1100,14 +1044,6 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[report_only]]
-id = "C169"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in C169-write-atomic.mjs, then flip the mode to gate. It flags a rename whose source is a temporary file (tmp, temp) in Rust production code outside paddock-env: write the bytes with paddock_env::write_atomic (user decision 2026-11-25). First count 2026-11-25 on fix/write-atomic-everywhere: about 60 sites before the change, 0 after (the sites left carry a waiver: the tools/throttle lock protocol, which claims a name by rename; Dyno's privileged helper, whose startup checks the fixed pending config.json.new name (ER-38); and two streaming writers)."
-owner = "ER-21 class: writers that share one temporary name lose data (Spotter avatar write_atomic, the pre-push reuse store; fix/write-atomic-everywhere)"
-since = 2026-11-24
-review_by = 2026-12-22
-approved = "user"
-
-[[report_only]]
 id = "C172"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in C172-no-local-vm.mjs, then flip the mode to gate. It flags a docker, podman, nerdctl, orb, orbctl, vmrun or linux-container.sh call in local gate code (tools/paddock-dev/src/pre_push, tools/githooks, lefthook.yml); CI-only scripts are out of scope. Positive control: the detector must flag its own sample, else check broken"
 owner = "rule 101: local gates never start a VM or a container on the Mac (user 2026-11-26; feat/no-local-linux-container)"
@@ -1118,6 +1054,21 @@ approved = "user"
 # Retired check ids (ADR 0060 section 5): an id that existed, the commit that removed it and where its job went. Docs may still name
 # them, and `./dev check new-id` never hands them out again. Dropped on 2026-11-24 (user): report-only checks whose standing warnings
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
+
+[[retired]]
+id = "C03"
+commit = "8f044def2"
+moved_to = "the icons step of ci.yml's ui job (icons/tools, iso-family.test.mjs) checks that the artwork fills the canvas; the app icon hashes stay a review rule"
+
+[[retired]]
+id = "C04"
+commit = "8f044def2"
+moved_to = "the macos-verify action and conformance/release/macos-verify-bundle.sh verify the .app, the DMG and the sidecars in the release and nightly bundle jobs"
+
+[[retired]]
+id = "C78"
+commit = "8f044def2"
+moved_to = "nothing: ADR 0043's dialog sizing stays a review rule (one owner, paddock-dialogs); the check failed on the tree and no CI line ever ran it"
 
 [[retired]]
 id = "C14"
@@ -1227,22 +1178,6 @@ reason = "ER-41: report-only until its first green run on the real tree, recorde
 owner = "ER-21 class: one blind crate (paddock-testkit, a dev-dependency of nearly every crate) kept 121 of 137 test crates Never; ADR 0116 amendment 2026-11-27"
 since = 2026-11-27
 review_by = 2026-12-25
-approved = "user"
-
-[[report_only]]
-id = "C183"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c183.rs, then flip the mode to Gate. A file git's own rename detection (`git diff --name-status -M` from the merge base, through the shared git reader) sees renamed or deleted that a path register still names: the registers are declared once in the check (REGISTERS: CODEOWNERS, docs/repo-graph.toml, generators.toml, known-copies.toml, gates.toml, escape-register.toml, ipc-endpoints.toml, shared-crate-features.toml, paddock.waivers.toml, paddock.conformance.json, conformance/ci/*.txt, every paddock.ci.json, inputs.txt, conformance/shared-enums.json, disk/temp-prefixes.toml; the conformance engine's allow lists and baselines follow a rename on their own and are not read). It reports the register line with moved to <new path> or deleted. User decision 2026-11-28, in chat: during the paddock-dev split, conformance mention lines, conformance/ci/checkout-profiles.txt and paddock.ci.json hostTests kept old paths after moves, twice, and only a full conformance run caught it (one gate round each). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c183.rs: a fixture git repository with a moved file and a stale register line goes red; registers that follow the move, a re-created path and longer look-alike paths stay green; a tree with no register or no git is not measured. The pre-push row moved-paths runs it only when the push renames or deletes a file"
-owner = "ER-21 class: path-keyed registers kept old paths after files moved (paddock-dev split: conformance mention lines, checkout-profiles.txt, paddock.ci.json hostTests, twice)"
-since = 2026-11-28
-review_by = 2026-12-26
-approved = "coordinator"
-
-[[report_only]]
-id = "C187"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c187.rs, then flip the mode to Gate. In one function, a remove_dir_all, remove_file or safe_remove beside a judgement of a bare pid or a recorded start that is not == Gone, and create_new(true) beside a name ending .lock or .take, are flagged. Lexical (syn): a judgement made in another function is a documented blind spot. Positive control in the check: a sweep with sys.process(p), a delete beside a recorded start and two lock creates must be flagged, else check broken. A delete in the then-branch of an if whose condition reads an age and no process is accepted. Approved by the user (user, 2026-12-02, in chat, decision 217): C187 lands report-only; it blocks only after its first green run on the real tree, recorded here"
-owner = "ER-21 class: state removed because its owner looked gone (rule 105; reproduced rows E1 to E3, E5 to E8, E10, E11 of ADR NEW-owned-records, branch feat/owned-records-check)"
-since = 2026-12-02
-review_by = 2026-12-30
 approved = "user"
 
 [[report_only]]

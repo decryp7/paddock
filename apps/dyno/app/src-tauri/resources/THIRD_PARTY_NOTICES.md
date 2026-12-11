@@ -149,7 +149,7 @@ Licence expressions (packages):
 - dtoa-short 0.3.5 — MPL-2.0 [MPL-2.0-1]
 - dunce 1.0.5 — CC0-1.0 OR MIT-0 OR Apache-2.0 [MIT-0-1]
 - dyn-clone 1.0.20 — MIT OR Apache-2.0 [MIT-47]
-- email-encoding 0.4.3 — MIT OR Apache-2.0 [MIT-60]
+- email-encoding 0.4.4 — MIT OR Apache-2.0 [MIT-60]
 - email_address 0.2.9 — MIT [MIT-150]
 - embed_plist 1.2.2 — MIT OR Apache-2.0 [MIT-158]
 - endi 1.1.1 — MIT [MIT-47]
@@ -264,7 +264,7 @@ Licence expressions (packages):
 - keyring-core 1.0.1 — MIT OR Apache-2.0 [MIT-171]
 - lazy_static 1.5.1 — MIT OR Apache-2.0 [MIT-47]
 - lazycell 1.3.0 — MIT OR Apache-2.0 [MIT-207]
-- lettre 0.11.24 — MIT [MIT-149]
+- lettre 0.11.26 — MIT [MIT-149]
 - libappindicator 0.9.0 — Apache-2.0 OR MIT [MIT-193]
 - libappindicator-sys 0.9.0 — Apache-2.0 OR MIT [MIT-4]
 - libc 0.2.191 — MIT OR Apache-2.0 [MIT-188]
@@ -410,10 +410,10 @@ Licence expressions (packages):
 - security-framework-sys 2.17.0 — MIT OR Apache-2.0 [MIT-55]
 - selectors 0.38.0 — MPL-2.0 [MPL-2.0-2]
 - semver 1.0.28 — MIT OR Apache-2.0 [MIT-47]
-- serde 1.0.229 — MIT OR Apache-2.0 [MIT-47]
+- serde 1.0.230 — MIT OR Apache-2.0 [MIT-47]
 - serde-untagged 0.1.9 — MIT OR Apache-2.0 [MIT-47]
-- serde_core 1.0.229 — MIT OR Apache-2.0 [MIT-47]
-- serde_derive 1.0.229 — MIT OR Apache-2.0 [MIT-47]
+- serde_core 1.0.230 — MIT OR Apache-2.0 [MIT-47]
+- serde_derive 1.0.230 — MIT OR Apache-2.0 [MIT-47]
 - serde_derive_internals 0.29.1 — MIT OR Apache-2.0 [MIT-47]
 - serde_ignored 0.1.14 — MIT OR Apache-2.0 [MIT-47]
 - serde_json 1.0.157 — MIT OR Apache-2.0 [MIT-47]
@@ -5246,8 +5246,8 @@ Used by (80):
   ordered-stream 0.2.0, parking 2.2.1, paste 1.0.15, pin-project-lite 0.2.19, piper 0.2.5,
   polling 3.11.0, portable-atomic 1.15.0, portable-atomic-util 0.2.8, proc-macro-crate 1.3.1,
   proc-macro-crate 2.0.2, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47,
-  rustc-hash 2.1.3, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.229,
-  serde-untagged 0.1.9, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1,
+  rustc-hash 2.1.3, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.230,
+  serde-untagged 0.1.9, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.29.1,
   serde_ignored 0.1.14, serde_json 1.0.157, serde_repr 0.1.21, servo_arc 0.4.3, simd_cesu8 1.2.0,
   syn 1.0.109, syn 2.0.119, syn 3.0.9, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69,
   thiserror-impl 2.0.21, typed-path 0.12.4, typeid 1.0.3, unicode-ident 1.0.27, utf8-zero 0.8.1,
@@ -5640,7 +5640,7 @@ Used by (1):
 ### MIT-60
 
 Used by (1):
-  email-encoding 0.4.3
+  email-encoding 0.4.4
 
     MIT License
 
@@ -8238,7 +8238,7 @@ Used by (1):
 ### MIT-149
 
 Used by (1):
-  lettre 0.11.24
+  lettre 0.11.26
 
     Copyright (c) 2014-2024 Alexis Mousset <contact@amousset.me>
     Copyright (c) 2019-2025 Paolo Barbolini <paolo@paolo565.org>
