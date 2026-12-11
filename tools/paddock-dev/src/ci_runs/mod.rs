@@ -1017,6 +1017,15 @@ pub fn landing_verdict(server: &str, repo: &str, workflow: &str, sha: &str, root
     }
 }
 
+/// The apps run `run` of `workflow` tested (its declared scope's `app <app> (...)` legs), for the landing's rule 54 reading (user decision 382).
+/// Without a token or a readable scope it is empty: nothing is assumed tested (ER-33), so a gates-off record is then not held.
+pub fn tested_apps(server: &str, repo: &str, workflow: &str, run: u64) -> std::collections::BTreeSet<String> {
+    let Ok(token) = token() else { return std::collections::BTreeSet::new() };
+    let mut http = CurlHttp;
+    let mut client = Client::new(&mut http, server, repo, &token);
+    verdict::apps_tested_by(&mut client, workflow, run).unwrap_or_default()
+}
+
 /// Cancels run `id` of the family's server (the pre-push slow set calls this when a slow row fails): the line to print, or why not.
 pub fn cancel_by_id(id: u64) -> Result<String, String> {
     let token = token().map_err(|e| e.to_string())?;

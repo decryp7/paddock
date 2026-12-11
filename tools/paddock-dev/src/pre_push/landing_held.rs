@@ -10,14 +10,19 @@ use std::path::PathBuf;
 /// The one answer to "may `sha` land": the CI half ([`landing_verdict`]) joined with the slow-row record of `root`'s state folder
 /// ([`landing`]). `ci landing-held` and the pre-push guard of pushes to main ([`super::main_guard`]) both read it here (ER-22).
 pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &std::path::Path) -> Landing {
+    let mut tested = std::collections::BTreeSet::new();
     let ci = match landing_verdict(server, repo, workflow, sha, root) {
-        verdict::Verdict::Green { .. } | verdict::Verdict::GreenWithFixItems { .. } => Ci::Green,
+        verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => {
+            // The counting run tested the apps the train reaches (user decision 382): an installer-only rule 54 run of them is held.
+            tested = crate::ci_runs::tested_apps(server, repo, workflow, run);
+            Ci::Green
+        }
         verdict::Verdict::Red { reason, .. } => Ci::Red(reason),
         verdict::Verdict::NotMeasured(why) => Ci::NotMeasured(why),
     };
     let slow: SlowState = read(&crate::git::state_dir(root), sha);
     // Rule 54 (user decision 271): when the train reaches an app with a release workflow, `./dev ci rule54` must have recorded it green or accepted.
-    landing_with(&ci, &slow, &crate::ci_runs::rule54::landing_state(root, sha))
+    landing_with(&ci, &slow, &crate::ci_runs::rule54::landing_state(root, sha, &tested))
 }
 
 /// Arguments of `ci landing-held`.

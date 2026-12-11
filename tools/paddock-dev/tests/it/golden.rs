@@ -1054,6 +1054,46 @@ fn app_legs(outputs: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// A train's landing run switches on the inactive apps the train reaches (user decision 382, 2026-12-11; rule 54 (a3)): the counting
+/// run then tests them on the exact commit that lands, so rule 54 builds only their installers. An app the train does not reach stays
+/// inactive, and a run that is not a landing run (a topic ref, or no landing base) switches nothing on (ER-33 positive controls).
+#[test]
+fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does() {
+    let (_keep, root) = fixture_with_origin();
+    let file = root.join("docs/ci-active-apps.toml");
+    let all = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, all.replace("active = [\"x\", \"y\", \"z\"]", "active = [\"z\"]")).unwrap();
+    git(&root, &["commit", "-qam", "x and y inactive"]);
+    let base = String::from_utf8(Command::new("git").arg("-C").arg(&root).args(["rev-parse", "HEAD"]).output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    // The train changes app x only.
+    std::fs::write(root.join("apps/x/app/src/main.ts"), "export const changed = 1;\n").unwrap();
+    git(&root, &["commit", "-qam", "touch x"]);
+    let landing = |git_ref: &'static str, landing_base: &'static str| {
+        let base = base.clone();
+        let mut env = vec![("GITHUB_EVENT_NAME", "workflow_dispatch"), ("GITHUB_REF", git_ref)];
+        if !landing_base.is_empty() {
+            env.push(("PLAN_LANDING_BASE", Box::leak(base.into_boxed_str())));
+        }
+        plan_ci_in(&root, &env)
+    };
+    let (out, _, _, stderr) = landing("refs/heads/train/t", "base");
+    let legs = app_legs(&out);
+    assert!(legs.iter().any(|l| l.starts_with("x@")), "the landing run tests the reached inactive app: {legs:?}");
+    assert!(!legs.iter().any(|l| l.starts_with("y@")), "an inactive app the train does not reach stays off: {legs:?}");
+    assert!(stderr.contains("landing run: x is switched on"), "{stderr}");
+    let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
+    assert_eq!(scope.inactive, ["y".to_string()].into(), "{}", scope.line());
+    assert!(scope.covers_app("x").is_ok(), "the scope holds x's legs: {}", scope.line());
+    // Not a landing run: a topic ref with the same base, and a train ref with no landing base.
+    let (out, _, _, _) = landing("refs/heads/topic", "base");
+    assert!(!app_legs(&out).iter().any(|l| l.starts_with("x@")), "a topic run switches nothing on");
+    let (out, _, _, _) = landing("refs/heads/train/t", "");
+    assert!(!app_legs(&out).iter().any(|l| l.starts_with("x@")), "no landing base: nothing is switched on");
+}
+
 /// The active apps (active_apps, user 2026-11-24): an app the set does not name plans no leg and is named in the log, the summary and
 /// the declared scope (which stays complete for the rest); naming it again plans it (ER-33 positive control), in full when the run's
 /// base did not have it active.

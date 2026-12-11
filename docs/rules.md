@@ -409,6 +409,13 @@ citation and sets the rule field of each check that names it (a check with an un
     (sidecars started with `--version`) run with `gates=false`. The version and notes checks of `app-release.yml` run only on a
     tag, so a dispatch never ran them with `gates` on or off. `shell-demo-release.yml` and `workbench-demo-release.yml` have no
     `gates` input (their `gates` job always runs and `bundle` needs it), so (a3) does not apply to them.
+    (a4) (user decision 382, 2026-12-11) The train's counting full `ci.yml` run tests the apps the train reaches, an inactive one
+    included: the planner switches on, for a landing run (`train/*` ref with `PLAN_LANDING_BASE`), every inactive app the diff
+    reaches, as a member's apps-on trial does (decision 306). A rule 54 record of such an app with `gates=false` (installers only)
+    is then held by `landing-held`, because its tests are the counting run's: the run's declared scope names its `app <app> (...)`
+    legs, and the landing verdict has checked that they ran. An app whose tests did not run in that run (no leg in the scope, the
+    scope unreadable, no token) is not held with gates off; `./dev ci rule54` defaults to gates off only for apps the counting run
+    tested, and `--gates` forces them on. WebKit legs still run only in the nightly, on a `v*` tag and on a manual run with `webkit`.
     (b) Partly enforced: the ci-actions test (added on fix/dyno-bundle-ui) checks that every release workflow whose app
     imports `@decryp7/paddock-ui` builds the UI.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule
