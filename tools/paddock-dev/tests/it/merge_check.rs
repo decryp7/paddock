@@ -3688,18 +3688,27 @@ fn a_fast_generator_still_runs_in_every_merge_check() {
 }
 
 /// `./dev merge member` (user decision 100, 2026-11-27): the train merge is made by the tool, with a fixed subject and trailers, and
-/// every reader reads the trailers first and the subject only as the fallback for a merge made by hand.
+/// every reader reads the trailers first and the subject only as the fallback for a merge made by hand. Unix only: the join rows answer
+/// through a `StandIn` (decision 333), and the command is OS-independent git work (ER-52: such tests run on Linux).
+#[cfg(unix)]
 mod merge_member {
     use super::*;
 
-    /// `(exit code, output)` of `dev merge member <args>` in `r`.
+    /// `(exit code, output)` of `dev merge member <args>` in `r`. The join rows (decision 333) answer through a stand-in that says
+    /// conformance passed: these tests are about the merge, not about conformance.
     fn member(r: &Repo, args: &[&str]) -> (i32, String) {
         // Every member is pushed: the member's commit is origin's head (decision 364). The fixture's branches stand for pushed ones.
         for b in r.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]).lines() {
             r.git(&["update-ref", &format!("refs/remotes/origin/{b}"), &format!("refs/heads/{b}")]);
         }
+        let rows = tempfile::tempdir().unwrap();
+        StandIn::new(rows.path(), "rows")
+            .answers(Actions::new().stdout(r#"{"ok":true,"gates":[{"id":"conformance","verdict":"passed"}]}"#))
+            .install()
+            .unwrap();
         let out = r
             .dev_cmd()
+            .env("PADDOCK_MERGE_CHECK_GATES", rows.path().join("rows"))
             .args(["merge", "member", "--root"])
             .arg(r.path())
             .args(args)

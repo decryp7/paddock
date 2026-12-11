@@ -649,20 +649,69 @@ fn a_lane_is_locked_while_in_use_skipped_when_held_and_taken_over_when_its_holde
 }
 
 /// A run that was killed leaves its lanes; the next run uses them and makes no new leftover.
+///
+/// How many lanes a run makes is the number of lanes it holds at once, which depends on how its threads interleave (a thread that
+/// starts late may take a lane an early one already freed): one to three for three branches, and a later run that overlaps more may
+/// rightly make one more. So the first run here holds all three lanes at the same time (each stand-in row waits for the other two to
+/// arrive, no timing assumed, ER-12): it leaves exactly lanes 0 to 2, and the second run, however its threads interleave, can only
+/// take those.
 #[test]
 fn a_second_run_reuses_the_lanes_of_the_first_and_makes_no_new_folder() {
     let r = repo();
-    check(&r, &["clean", "broken", "conflict"], &Fake(compiles), 3);
+    let meet = Meet::new();
+    let together = Fake(|root: &Path| {
+        meet.arrive();
+        let met = meet.all_here(3);
+        let done = if met {
+            compiles(root)
+        } else {
+            Err("the other lanes never arrived".into())
+        };
+        meet.leave();
+        done
+    });
+    let (report, _) = check(&r, &["clean", "clean", "clean"], &together, 3);
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    assert_eq!(
+        meet.peak.load(Ordering::SeqCst),
+        3,
+        "the three lanes were never inside the rows together"
+    );
     let first = r.left_behind().1;
-    // How many lanes a short run takes depends on how fast its threads finish (a thread that starts late may take a lane an
-    // early one already freed): between one and three, never more.
-    assert!((1..=3).contains(&first.len()), "{first:?}");
+    assert_eq!(first.len(), 3, "{first:?}");
     check(&r, &["clean", "broken", "conflict"], &Fake(compiles), 3);
     let second = r.left_behind().1;
     assert!(
-        second.iter().all(|f| first.contains(f)),
+        second.iter().all(|f| first.contains(f)) && second.len() == first.len(),
         "a new folder was made: {first:?} then {second:?}"
     );
+}
+
+/// The interleaving the old assertion ("a second run makes no new folder") got wrong under load, made explicit: a first run that held one
+/// lane at a time leaves lane 0 only; a second run that holds three at once reuses lane 0 and makes exactly the two it lacks, never a
+/// second folder for a lane that exists and never more than the limit.
+#[test]
+fn a_run_that_holds_more_lanes_at_once_than_the_earlier_one_makes_only_the_missing_lanes() {
+    let r = repo();
+    check(&r, &["clean", "clean", "clean"], &Fake(compiles), 1);
+    assert_eq!(r.left_behind().1, [scratch::lane_name(0)], "one lane at a time leaves one lane");
+    let meet = Meet::new();
+    let together = Fake(|root: &Path| {
+        meet.arrive();
+        let met = meet.all_here(3);
+        let done = if met {
+            compiles(root)
+        } else {
+            Err("the other lanes never arrived".into())
+        };
+        meet.leave();
+        done
+    });
+    let (report, _) = check(&r, &["clean", "clean", "clean"], &together, 3);
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    let mut after = r.left_behind().1;
+    after.sort();
+    assert_eq!(after, [scratch::lane_name(0), scratch::lane_name(1), scratch::lane_name(2)]);
 }
 
 /// With every lane held by other runs nothing is measured, and the verdict says why (never a pass).

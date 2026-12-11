@@ -1,5 +1,5 @@
 // C34: every sidecar answers `--self-test` and CI starts it from the built bundle (rule 23, plan X34). Each `bundle.externalBin`
-// of the Tauri config is (1) listed in `paddock.conformance.json` "sidecars", which C04 starts from the bundle with its self-test
+// of the Tauri config is (1) listed in `paddock.conformance.json` "sidecars", which the shared macos-verify-bundle.sh starts from the bundle with its self-test
 // arguments, and (2) implemented: the crate that builds it handles the flag (`paddock_proc::self_test`, or its own check of
 // `--self-test`).
 import { error, warn } from '../finding.mjs';
