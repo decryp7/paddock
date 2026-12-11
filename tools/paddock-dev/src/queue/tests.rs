@@ -38,39 +38,68 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// A bare origin with `main`, the queue's checkout and an author's checkout.
 struct Repos {
-    _tmp: tempfile::TempDir,
+    _tmp: Option<tempfile::TempDir>,
     origin: PathBuf,
     queue: PathBuf,
     author: PathBuf,
 }
 
 impl Repos {
-    fn new() -> Repos {
-        let tmp = tempfile::tempdir().unwrap();
-        let origin = tmp.path().join("origin.git");
-        let (queue, author) = (tmp.path().join("queue"), tmp.path().join("author"));
-        crate::git_env::git()
-            .args(["init", "--quiet", "--bare", "-b", "main"])
-            .arg(&origin)
-            .output()
-            .unwrap();
-        let o = origin.to_str().unwrap();
-        for d in [&queue, &author] {
-            crate::git_env::git().args(["clone", "--quiet", o]).arg(d).output().unwrap();
+    /// The fresh repositories, built once per machine and recipe (rule 102, ER-20).
+    fn base_template() -> PathBuf {
+        paddock_testkit::git_fixture::template("queue-repos", include_str!("tests.rs"), |b, _| {
+            let origin = b.join("origin.git");
+            let (queue, author) = (b.join("queue"), b.join("author"));
+            crate::git_env::git()
+                .args(["init", "--quiet", "--bare", "-b", "main"])
+                .arg(&origin)
+                .output()
+                .unwrap();
+            let o = origin.to_str().unwrap();
+            for d in [&queue, &author] {
+                crate::git_env::git().args(["clone", "--quiet", o]).arg(d).output().unwrap();
+            }
+            std::fs::create_dir_all(author.join("crates/x")).unwrap();
+            std::fs::write(author.join("crates/x/lib.rs"), "fn x() {}\n").unwrap();
+            std::fs::write(author.join("README.md"), "readme\n").unwrap();
+            git(&author, &["checkout", "--quiet", "-B", "main"]);
+            git(&author, &["add", "."]);
+            git(&author, &["commit", "--quiet", "-m", "chore: start"]);
+            git(&author, &["push", "--quiet", "origin", "main"]);
+        })
+    }
+
+    /// A private copy of a template made of the three folders; the clones' `origin` url, the one absolute path in them, is pointed at
+    /// the copy of the origin.
+    fn copy_of(t: &Path, tmp: Option<tempfile::TempDir>, at: &Path) -> Repos {
+        let origin = at.join("origin.git");
+        let (queue, author) = (at.join("queue"), at.join("author"));
+        for (from, to) in [("origin.git", &origin), ("queue", &queue), ("author", &author)] {
+            paddock_testkit::git_fixture::copy_tree(&t.join(from), to);
         }
-        std::fs::create_dir_all(author.join("crates/x")).unwrap();
-        std::fs::write(author.join("crates/x/lib.rs"), "fn x() {}\n").unwrap();
-        std::fs::write(author.join("README.md"), "readme\n").unwrap();
-        git(&author, &["checkout", "--quiet", "-B", "main"]);
-        git(&author, &["add", "."]);
-        git(&author, &["commit", "--quiet", "-m", "chore: start"]);
-        git(&author, &["push", "--quiet", "origin", "main"]);
+        for d in [&queue, &author] {
+            git(d, &["remote", "set-url", "origin", origin.to_str().unwrap()]);
+        }
         Repos {
             _tmp: tmp,
             origin,
             queue,
             author,
         }
+    }
+
+    fn new() -> Repos {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = tmp.path().to_path_buf();
+        Repos::copy_of(&Repos::base_template(), Some(tmp), &at)
+    }
+
+    /// The fresh repositories as a template's folder to build a scenario on (`Repos::copy_of(&Repos::base_template(), None, b)` inside
+    /// the scenario's own `git_fixture::template` call), and a private copy of such a scenario.
+    fn from_template(t: &Path) -> Repos {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = tmp.path().to_path_buf();
+        Repos::copy_of(t, Some(tmp), &at)
     }
 
     /// A branch from main with one commit that adds `file`; returns its head.
@@ -302,13 +331,18 @@ struct World {
 
 impl World {
     fn new() -> World {
+        World::on(Repos::new())
+    }
+
+    /// A world over repositories a test (or [`Repos::scenario`]) made.
+    fn on(repos: Repos) -> World {
         let known = labels::parse(include_str!("../../../../.gitea/labels.toml"), &[]).unwrap();
         let mut gitea = FakeGitea::default();
         for k in &known {
             gitea.label(&k.name, "#ededed", k.exclusive_scope().is_some());
         }
         World {
-            repos: Repos::new(),
+            repos,
             gitea,
             known,
             reach: BTreeMap::new(),
@@ -2005,29 +2039,33 @@ fn reaches_everything(_: &Path, _: &str, _: &str) -> Result<serde_json::Value, S
 
 #[test]
 fn the_reached_workflows_come_from_the_apps_paddock_ci_json_on_main_and_the_plan() {
-    let w = World::new();
-    let put = |path: &str, text: &str| {
-        let p = w.repos.author.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    };
-    git(&w.repos.author, &["checkout", "--quiet", "main"]);
-    put("apps/debrief/paddock.ci.json", "{\"workflow\": \"debrief.yml\", \"cargo\": \".\"}");
-    put("apps/pitwall/paddock.ci.json", "{\"workflow\": \"pitwall.yml\"}");
-    put("apps/demo/paddock.ci.json", "{\"cargo\": \".\"}");
-    put("apps/odd/paddock.ci.json", "{\"workflow\": \"../evil.yml\"}");
-    put("apps/broken/paddock.ci.json", "not json");
-    git(&w.repos.author, &["add", "-A"]);
-    git(&w.repos.author, &["commit", "--quiet", "-m", "chore: apps"]);
-    git(&w.repos.author, &["push", "--quiet", "origin", "main"]);
-    // A branch that renames Debrief's workflow and gives the demo one: main's files decide, not the pull request's.
-    git(&w.repos.author, &["checkout", "--quiet", "-B", "evil", "main"]);
-    put("apps/debrief/paddock.ci.json", "{\"workflow\": \"evil.yml\"}");
-    put("apps/demo/paddock.ci.json", "{\"workflow\": \"demo.yml\"}");
-    put("apps/evilapp/paddock.ci.json", "{\"workflow\": \"evilapp.yml\"}");
-    git(&w.repos.author, &["add", "-A"]);
-    git(&w.repos.author, &["commit", "--quiet", "-m", "feat: evil"]);
-    git(&w.repos.author, &["push", "--quiet", "origin", "evil"]);
+    // The scenario is built once per machine and recipe (rule 102, ER-20), on top of the fresh repositories.
+    let t = paddock_testkit::git_fixture::template("queue-apps-on-main", include_str!("tests.rs"), |b, _| {
+        let r = &Repos::copy_of(&Repos::base_template(), None, b);
+        let put = |path: &str, text: &str| {
+            let p = r.author.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        git(&r.author, &["checkout", "--quiet", "main"]);
+        put("apps/debrief/paddock.ci.json", "{\"workflow\": \"debrief.yml\", \"cargo\": \".\"}");
+        put("apps/pitwall/paddock.ci.json", "{\"workflow\": \"pitwall.yml\"}");
+        put("apps/demo/paddock.ci.json", "{\"cargo\": \".\"}");
+        put("apps/odd/paddock.ci.json", "{\"workflow\": \"../evil.yml\"}");
+        put("apps/broken/paddock.ci.json", "not json");
+        git(&r.author, &["add", "-A"]);
+        git(&r.author, &["commit", "--quiet", "-m", "chore: apps"]);
+        git(&r.author, &["push", "--quiet", "origin", "main"]);
+        // A branch that renames Debrief's workflow and gives the demo one: main's files decide, not the pull request's.
+        git(&r.author, &["checkout", "--quiet", "-B", "evil", "main"]);
+        put("apps/debrief/paddock.ci.json", "{\"workflow\": \"evil.yml\"}");
+        put("apps/demo/paddock.ci.json", "{\"workflow\": \"demo.yml\"}");
+        put("apps/evilapp/paddock.ci.json", "{\"workflow\": \"evilapp.yml\"}");
+        git(&r.author, &["add", "-A"]);
+        git(&r.author, &["commit", "--quiet", "-m", "feat: evil"]);
+        git(&r.author, &["push", "--quiet", "origin", "evil"]);
+    });
+    let w = World::on(Repos::from_template(&t));
     let scratch = tempfile::tempdir().unwrap();
     let mut g = GitTrain::open(w.repos.origin.to_str().unwrap(), scratch.path(), None, false, true).unwrap();
     g.fetch(&["main".into(), "evil".into()]).unwrap();
@@ -2555,14 +2593,16 @@ fn a_hand_pushed_train_is_rebuilt_a_merge_message_with_skip_ci() {
             let a = &w.repos.author;
             git(a, &["fetch", "--quiet", "origin"]);
             git(a, &["checkout", "--quiet", "-B", "forged", "origin/main"]);
-            git(a, &["merge", "--no-ff", "--no-commit", "--quiet", pr]);
+            // One merge with the message (the same commit as a `--no-commit` merge followed by a commit).
             git(
                 a,
                 &[
-                    "commit",
+                    "merge",
+                    "--no-ff",
                     "--quiet",
                     "-m",
                     &format!("Merge feat/pr1 ({}) into train [skip ci]", &pr[..9]),
+                    pr,
                 ],
             );
             git(
