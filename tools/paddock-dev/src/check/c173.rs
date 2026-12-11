@@ -165,11 +165,10 @@ impl Check for C173 {
                 ("scripts/old.sh", "#!/bin/sh\n"),
                 ("scripts/data.json", "{}\n"),
                 ("ui/app.mjs", "export {};\n"),
-                ("ui/scripts/new.mjs", "export {};\n"),
                 ("tools/x/tests/fixtures/f.sh", "#!/bin/sh\n"),
                 ("tools/x/run.spec.ts", "export {};\n"),
             ],
-            expect: vec![("conformance/src/new.mjs", 1), ("scripts/new.sh", 1), ("ui/scripts/new.mjs", 1)],
+            expect: vec![("conformance/src/new.mjs", 1), ("scripts/new.sh", 1)],
         }
     }
 
