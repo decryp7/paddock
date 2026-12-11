@@ -780,3 +780,18 @@ the findings cannot be counted (ER-33); the count is the one `./dev conformance 
 the base already carries is not judged, and an id that names no check (a register or port) is not counted. *Why:* C172, C176/C177, C179 and
 C174/C175 each reached the end of their report-only phase with the findings they reported on day one untouched, so the phase bought a date
 and no fixes. Status: in force.
+
+## Every attempt is its own record; imports the planner can read (user decision 365)
+NEW-check-records-per-attempt. **A check that reads a test runner's results keeps each attempt and repeat as its own record, and any red
+record makes the check red; an import the repository planner cannot read fails the file's lint** (user decision 365, in chat; ER-21, ER-33,
+ER-42). (a) Every Playwright reporter records through the one helper `AttemptRecords` of @decryp7/paddock-e2e (`attempt-records.ts`),
+keyed by project, test, `--repeat-each` copy and retry and never replacing a record; a check judges `red` over all of them, and a flaky list
+names each repeat apart. A reporter that only lists flakes keeps Playwright's exit code (ER-12 grades FLAKY). A live test fails any file of the
+repository that defines `onTestEnd` without the helper. (b) The ESLint rule `paddock/planner-resolvable-import` (in the preset, every
+TypeScript and JavaScript file, blocking from its first run over the tree, which found 11 sites: 2 made literal, 9 waived with their reason)
+fails an `import()` or `require()` whose specifier `./dev plan` cannot read, with the planner's reason; a `// planner-import: <reason>` line
+before the call waives one, as such a file is planned whole. The rule copies the planner's (docs/known-copies.toml, `computed-specifier`), and
+both run one case list. *Why:* the golden reporter kept only a test's last repeat, so a red first repeat passed the run (review of round 12),
+and a test that loaded Playwright's comparator by a computed `require(join(...))` made the planner reach ui for every change, which turned
+four of paddock-dev's graph tests red on a train (charts round 12).
+Status: in force.

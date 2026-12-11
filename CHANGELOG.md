@@ -10,6 +10,17 @@ Conventional Commits; one semver tag for the whole repo.
 ### CI: C100 reads the exit-translation tools from `.gitea/exit-tools.toml` (user decision 352, ER-21; rule 113)
 - `cmd || code=$?` followed by `./dev ci <tool> --code "$code"` is a gate when the tool is declared in `.gitea/exit-tools.toml` (read with the toml parser, `gates::shell::ExitTools`); an undeclared tool in the same shape, or no register, still reads as report-only ("cannot fail the job"). A test holds the register to the real command line (`the_exit_tools_register_names_real_commands`) and a real-tree test reads Debrief's "Memory budget" step as gated.
 
+### Every attempt is its own record; imports the planner can read (user decision 365)
+- `@decryp7/paddock-e2e`: `AttemptRecords` (`attempt-records.ts`) keeps one record per test, project, `--repeat-each` copy and retry,
+  never replacing one, with `red` (any red record makes a check red) and `flaky` per copy. The retried reporter records through it, so
+  a flaky second repeat is listed as `[repeat 2]`; it still never changes Playwright's exit code (ER-12's FLAKY grading). A test fails
+  any file of the repository that defines `onTestEnd` without it. Debrief's own `e2e/retried-reporter.mjs` is gone: Debrief uses the shared one.
+- ESLint `paddock/planner-resolvable-import` (in the preset, every TypeScript and JavaScript file, blocking): an `import()` or
+  `require()` whose specifier the repository planner cannot read fails the file with the planner's reason; a `// planner-import:
+  <reason>` line before the call waives one. It copies the planner's rule, and both run one case list
+  (`tools/paddock-dev/src/repo_model/ts/computed-specifier-cases.json`). Two imports became literal; nine that load a path chosen at
+  run time carry their reason.
+
 ### C187 blocks (rule 105)
 - C187 (a delete beside a bare-pid judgement, a lock file made by `create_new(true)`) is a gate: the four Debrief findings are fixed, its first green run is ci.yml trial run 9973, and its `[[report_only]]` entry is gone.
 

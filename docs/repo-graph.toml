@@ -132,6 +132,11 @@ files = ["conformance/reserved/**"]
 reaches = []
 
 [[input]]
+name = "computed-specifier-cases"
+files = ["tools/paddock-dev/src/repo_model/ts/computed-specifier-cases.json"]
+reaches = ["project:paddock-dev", "project:eslint"]
+
+[[input]]
 name = "lessons"
 files = ["docs/lessons.md", "docs/rules.md", "docs/blocks/**"]
 reaches = ["project:conformance", "project:tools"]
