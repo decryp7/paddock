@@ -271,6 +271,10 @@ fn no_reach(_: &Path, _: &str, _: &str) -> Result<serde_json::Value, String> {
 /// 8110), which took scenarios to nextest's 60 s limit; its own tests (`merge_check`) cover it, and
 /// `one_green_pull_request_is_built_dispatched_and_landed`, the conflict test and every `GitTrain::open` scenario still run the
 /// real one through the queue (docs/benchmarks.md, "Queue scenario tests: git children per test").
+fn no_answers(_: &Path, _: &str) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
 fn merges_clean(_: &crate::merge_check::Request) -> Result<paddock_cli::Report, paddock_cli::CliError> {
     Ok(paddock_cli::Report::new(serde_json::json!({}), "clean"))
 }
@@ -284,6 +288,9 @@ struct World {
     workflows: Vec<String>,
     /// The train's merge check: [`merges_clean`] unless the test is about the merge check or sets the real one.
     merge_check: MergeCheckFn,
+    /// The train's reader of a merge's own answers: [`no_answers`] unless the test is about them (the real one costs git children as
+    /// the merge check does).
+    answers: real::AnswersFn,
     on_read: Option<fn(usize, &mut Vec<Pull>)>,
     /// The ledger refuses comments.
     fail_comment: bool,
@@ -308,6 +315,7 @@ impl World {
             ci: FakeCi::new(),
             workflows: vec!["ci.yml".into()],
             merge_check: merges_clean,
+            answers: no_answers,
             on_read: None,
             fail_comment: false,
             real_train: None,
@@ -392,6 +400,7 @@ impl World {
                 inner: {
                     let mut g = GitTrain::for_clone(self.repos.queue.clone(), self.repos.origin.to_str().unwrap());
                     g.merge_check = self.merge_check;
+                    g.answers = self.answers;
                     g
                 },
                 reach: self.reach.clone(),
@@ -1305,6 +1314,64 @@ fn a_merge_the_merge_check_flags_is_dropped_and_left_out_of_the_train() {
             .lines()
             .any(|l| l == "bad.txt"),
         "the flagged merge is not in the train"
+    );
+}
+
+/// A pull request whose own commit takes out lines an earlier commit of main added (f.txt). Returns its head.
+fn deleting_pull_request(w: &mut World) -> String {
+    let a = w.repos.author.clone();
+    let old = "alpha\nbeta\ngamma\ndelta\n";
+    git(&a, &["checkout", "--quiet", "-B", "main", "origin/main"]);
+    std::fs::write(a.join("f.txt"), old).unwrap();
+    git(&a, &["add", "."]);
+    git(&a, &["commit", "--quiet", "-m", "feat: f"]);
+    std::fs::write(a.join("f.txt"), format!("{old}one one\ntwo two\nthree three\nfour four\n")).unwrap();
+    git(&a, &["commit", "--quiet", "-am", "feat: more f"]);
+    git(&a, &["push", "--quiet", "origin", "main"]);
+    git(&a, &["checkout", "--quiet", "-B", "feat/pr1", "main"]);
+    std::fs::write(a.join("f.txt"), old).unwrap();
+    git(&a, &["commit", "--quiet", "-am", "fix: take the lines out"]);
+    git(&a, &["push", "--quiet", "origin", "feat/pr1"]);
+    let head = git(&a, &["rev-parse", "HEAD"]);
+    w.gitea.pull(1, "feat/pr1", &head, "open", None, &["state/approved"]);
+    w.approve(1, &head);
+    w.reach.insert(head.clone(), set(&["x"]));
+    head
+}
+
+/// Decision 337: the queue's merge carries the branch's own answers, written by the one entry as a trial's and a train merge's are, so
+/// the real merge check judges it as it judges them. The control: without the answers the same pull request is dropped.
+#[test]
+fn a_pull_request_that_deletes_what_main_added_is_merged_with_its_own_answer() {
+    let mut control = World::new();
+    control.merge_check = crate::merge_check::command;
+    deleting_pull_request(&mut control);
+    let t = control.tick();
+    assert!(
+        matches!(&t, Tick::Dropped { dropped, .. } if dropped == &[1]),
+        "without the answers the check sees the deletion: {t:?}"
+    );
+
+    let mut w = World::new();
+    w.merge_check = crate::merge_check::command;
+    w.answers = crate::merge_check::answer_lines;
+    let pr = deleting_pull_request(&mut w);
+    let t = w.tick();
+    let Tick::Built { head, prs, dropped } = t else {
+        panic!("built: {t:?}")
+    };
+    assert_eq!(prs, vec![1], "merged with its answer: {dropped:?}");
+    let merge = git(&w.repos.origin, &["rev-parse", &format!("{head}^")]);
+    let message = git(&w.repos.origin, &["show", "-s", "--format=%B", &merge]);
+    assert!(
+        message.contains("Paddock-Member: feat/pr1") && message.contains("Reverted: f.txt: ") && message.contains("(own deletion)"),
+        "{message}"
+    );
+    assert_eq!(git(&w.repos.origin, &["rev-parse", &format!("{merge}^2")]), pr);
+    // The queue reads the train it built as its own: the next tick dispatches it, it is not rebuilt.
+    assert!(
+        matches!(w.tick(), Tick::Dispatched { .. }),
+        "the train with the answers is the queue's own"
     );
 }
 
@@ -2948,7 +3015,7 @@ fn adapter_dispatch(server: &mut Server, root: &Path) -> (Result<Sent, String>, 
         max_wait: std::time::Duration::from_secs(60),
         find_max: std::time::Duration::from_secs(30),
         find_interval: std::time::Duration::from_secs(5),
-        quiet_expected: None,
+        quiet: None,
     };
     let mut log = Vec::new();
     let mut clock = StepClock(std::time::Duration::ZERO);

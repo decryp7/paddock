@@ -2221,7 +2221,7 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
   audit exception's `approvedBy` (`tools/paddock-dev/src/audit/allow.rs`; `scripts/npm-audit.mjs` keeps its copy, and the shared
   `scripts/npm-audit-fixtures.json` make both answer alike), the active apps' `by` (`active_apps.rs`) and the `Gates-date:` trailers
   (`date_move_claim`, over the trailer block git's own parser gives: `%(trailers:only,unfold)`, never the message). A `Copies-date:` trailer
-  and a `[[date_move]]` record have no reader: the first is only a comment in docs/known-copies.toml (check C58 is not built), the second is
+  and a `[[date_move]]` record have no reader: the first is only a comment in docs/known-copies.toml (the copies check was never built), the second is
   ADR 0075, which the user dropped on 2026-11-11.
 - Used by `paddock-dev` through `check::growth_approval` (a thin adapter), C100's register row (`gates check`) and C155. The stage reaches
   them through `PADDOCK_APPROVAL_STAGE`, which `./dev check --pre-push` sets (`branch-push`, or `member-gate` with `--member-gate`); in CI,
