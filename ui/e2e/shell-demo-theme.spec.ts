@@ -8,6 +8,14 @@ import { axeViolations, type Page } from '@decryp7/paddock-e2e';
 const html = (page: Page) => page.locator('html');
 const token = (page: Page, name: string) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
 
+// A duration token in milliseconds, whatever its spelling: the production build (WebKit legs serve it, rule NEW-e2e-wait-on-page-state)
+// minifies `100ms` to `.1s` in the custom property's text, the dev server keeps `100ms`.
+const durationMs = async (page: Page, name: string) => {
+  const raw = await token(page, name);
+  const value = Number.parseFloat(raw);
+  return raw.endsWith('ms') ? value : value * 1000;
+};
+
 async function open(page: Page, path = '/'): Promise<void> {
   await page.goto(path);
   await expect(page.getByTestId('app-context')).toContainText('loaded');
@@ -119,7 +127,7 @@ test('reduced motion: the menu toggle and the OS setting shorten every duration 
   await expect.poll(() => token(page, '--pd-motion-scale')).toBe('1');
   await choose(page, 'Reduce motion');
   await expect(html(page)).toHaveAttribute('data-motion', 'reduce');
-  await expect.poll(() => token(page, '--pd-duration-large')).toBe('100ms');
+  await expect.poll(() => durationMs(page, '--pd-duration-large')).toBeCloseTo(100, 3);
   await expect.poll(() => token(page, '--pd-motion-scale')).toBe('0');
   const transition = await page.locator('pd-jobs-status .pd-pill').evaluate((el) => getComputedStyle(el).transitionDuration);
   expect(transition.split(',').every((d) => Number.parseFloat(d) <= 0.0001)).toBe(true);
@@ -127,11 +135,11 @@ test('reduced motion: the menu toggle and the OS setting shorten every duration 
   await expect(html(page)).toHaveAttribute('data-motion', 'full');
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await expect.poll(() => token(page, '--pd-duration-large')).not.toBe('100ms');
+  await expect.poll(() => durationMs(page, '--pd-duration-large')).not.toBeCloseTo(100, 3);
   await page.evaluate(() => (localStorage.removeItem('paddock.appearance'), localStorage.removeItem('sd.settings')));
   await page.reload();
   await expect(html(page)).not.toHaveAttribute('data-motion');
-  await expect.poll(() => token(page, '--pd-duration-large')).toBe('100ms');
+  await expect.poll(() => durationMs(page, '--pd-duration-large')).toBeCloseTo(100, 3);
 });
 
 test('the macOS-less menu bar names the app once: in the title bar, its menu entries under File', async ({ page }) => {
