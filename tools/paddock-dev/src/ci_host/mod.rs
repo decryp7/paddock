@@ -41,6 +41,7 @@ pub mod stable_workspace;
 use crate::ci_isolation::{self, Ctx, Sinks};
 use crate::log_text::error_line;
 use clap::Subcommand;
+use paddock_ci_config::settings::PADDOCK_CI_ASSUME_WINDOWS;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -83,7 +84,7 @@ pub enum HostStep {
 /// Runs a host step for the real process.
 pub fn run(step: &HostStep, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let windows = cfg!(windows) || env.get("PADDOCK_CI_ASSUME_WINDOWS").is_some_and(|v| v == "1");
+    let windows = cfg!(windows) || env.get(PADDOCK_CI_ASSUME_WINDOWS.name).is_some_and(|v| v == "1");
     match step {
         HostStep::StableWorkspace(a) => stable_workspace::run(&env, windows, a, out),
         HostStep::NodeCaches(a) => node_caches::run(&env, windows, a, out),
