@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C31"
+ ],
+ "findings": [
+  {
+   "check": "C31",
+   "severity": "warn",
+   "rule": 40,
+   "file": "docs/rules.md",
+   "line": 7,
+   "message": "a NEW- rule placeholder is on the tree",
+   "fix": "The train integrator assigns the next free number at landing and replaces every `rule NEW-<slug>` citation; it must not reach main."
+  },
+  {
+   "check": "C31",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/rules.md",
+   "line": 5,
+   "message": "rule number 90 is used 3 times (lines 3, 5, 6)",
+   "fix": "Write a new rule as `NEW-<slug>.`; the integrator numbers it at landing."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 1
+}
