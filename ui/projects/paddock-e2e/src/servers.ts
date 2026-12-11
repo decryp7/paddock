@@ -48,3 +48,33 @@ function selectServers(servers: readonly ServerSpec[], wanted: string | undefine
   for (const n of names) if (!known.includes(n)) throw new Error(`PADDOCK_E2E_SERVERS names "${n}", which is not one of ${known.join(', ')}`);
   return servers.filter((s) => names.includes(s.name ?? s.url));
 }
+
+/**
+ * What `ng serve` gets on a WebKit leg: the production build, without hot reload or live reload (rule NEW-e2e-wait-on-page-state).
+ * Measured on the Linux WebKit leg (trials 10090, 10098, 10099 and 10102 of fix/webkit-chart-theme-redraw, 25 runs each, one worker): the
+ * dev server applied a theme switch 3.4 to 6.8 s after its click (median 4.1 to 6.1 s); the production build applied it in 0.19 to 0.74 s
+ * (median 0.47 s). macOS applies it in 0.08 s either way.
+ */
+export const WEBKIT_SERVE_ARGS = '--configuration production --no-hmr --no-live-reload';
+
+/** The project names a Playwright command line selects (`--project=a`, `--project a`, `-p a`), in order. */
+function selectedProjects(argv: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg.startsWith('--project=')) out.push(arg.slice('--project='.length));
+    else if ((arg === '--project' || arg === '-p') && argv[i + 1] !== undefined) out.push(argv[++i]!);
+  }
+  return out;
+}
+
+/** Whether the command line selects WebKit projects only: a run that names no project runs every project, Chromium included. */
+export function isWebkitRun(argv: readonly string[] = process.argv): boolean {
+  const projects = selectedProjects(argv);
+  return projects.length > 0 && projects.every((p) => p.includes('webkit'));
+}
+
+/** The extra `ng serve` arguments of this run, with a leading space (empty on a run that is not a WebKit one): `npx ng serve --port ${port}${ngServeArgs()}`. */
+export function ngServeArgs(argv: readonly string[] = process.argv): string {
+  return isWebkitRun(argv) ? ` ${WEBKIT_SERVE_ARGS}` : '';
+}

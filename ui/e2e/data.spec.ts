@@ -298,6 +298,15 @@ test('chart: the donut total is drawn in the middle of the ring, wide, narrow an
   }
 });
 
+// The hang detector of the waits for a theme switch (ER-12, rule NEW-e2e-wait-on-page-state): set from the measured worst case, not from a wish.
+// Measured on the Linux WebKit leg (one worker; the page's own clock from the click to the state): with the dev server the switch showed on
+// <html> 3.4 to 6.8 s after the click (25 runs each in trials 10090, 10098 and 10099 of fix/webkit-chart-theme-redraw; the 5 s default failed 23, 10
+// and 0 of 25 and the nightly); the production build, which WebKit legs now serve (paddock-e2e `ngServeArgs`), shows it in 0.19 to 0.74 s (median
+// 0.47 s, 25 runs, trial 10102) and then the page renders for 4.0 to 4.9 s (timers and frames stand still; software rendering, not proven; the
+// canvas and the cards follow 3.4 to 5.1 s after the click), during which Playwright's reads wait: one of those 25 runs still failed the 5 s
+// default at the first step. 30 s is over six times the worst measured time. docs/lessons.md, 2026-12-11.
+const THEME_SWITCH_LIMIT_MS = 30_000;
+
 /**
  * What the page spent in the calls a chart redraw makes, counted from `__pdCostsReset()` (or the page's first script): the totals per
  * call, the canvases created and the longest stretch the main thread did not run a 10 ms timer. The test prints them on one
@@ -369,7 +378,8 @@ const COSTS_PROBE = () => {
 test('chart: switching the theme draws the charts again with the new colours', async ({ page }, testInfo) => {
   await page.addInitScript(COSTS_PROBE);
   await open(page, 'dark');
-  const canvas = page.locator('section[data-testid="chart"] pd-chart').first().locator('canvas');
+  const chart = page.locator('section[data-testid="chart"] pd-chart').first();
+  const canvas = chart.locator('canvas');
   // The picture and the count of its inked pixels (an empty canvas has none: two blank reads agree and are not a drawn chart).
   const drawing = () =>
     canvas.evaluate((c) => {
@@ -394,10 +404,17 @@ test('chart: switching the theme draws the charts again with the new colours', a
   const reads: number[] = [];
   try {
     await page.evaluate(() => (window as unknown as { __pdCostsReset?: () => void }).__pdCostsReset?.());
+    const surfaceBefore = await chart.evaluate((el) => getComputedStyle(el).getPropertyValue('--pd-surface-1').trim());
     await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
-    // The switch has taken effect before the picture is judged: a missed click and a slow redraw fail on different lines. Reading the
-    // attribute needs the page's main thread, so it carries the same hang guard as the last wait (below).
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light', { timeout: 15_000 });
+    // The page's own states, in the order it reaches them, each wait ending at the hang detector THEME_SWITCH_LIMIT_MS (ER-12, rule
+    // NEW-e2e-wait-on-page-state; the speed is the measurement in docs/benchmarks.md, "Chart theme switch", and a return of the old
+    // re-creating is caught by the canvas count below): 1. <html> says light, 2. the chart's host reads the light tokens, 3. the first
+    // chart drew other pixels than before.
+    await expect(page.locator('html'), 'step 1: the click set data-theme=light on <html>').toHaveAttribute('data-theme', 'light', { timeout: THEME_SWITCH_LIMIT_MS });
+    const surface = () => chart.evaluate((el) => getComputedStyle(el).getPropertyValue('--pd-surface-1').trim());
+    await expect
+      .poll(surface, { message: `step 2: the pd-chart host reads the light tokens (--pd-surface-1 was ${surfaceBefore})`, timeout: THEME_SWITCH_LIMIT_MS })
+      .not.toBe(surfaceBefore);
     // The waits after the click are hang detectors of 15 s, not speed limits (ER-12; the speed is the measurement in docs/benchmarks.md,
     // "Chart theme switch", and a return of the old re-creating is caught by the canvas count below). Cause of the limit, measured: on the
     // CI Linux runner's WebKit the switch blocks the main thread for 379 ms (trial run 9681), so 15 s is about 40 times that; before the
@@ -412,7 +429,7 @@ test('chart: switching the theme draws the charts again with the new colours', a
             reads.push(Date.now() - t);
           }
         },
-        { timeout: 15_000, message: 'the first chart is drawn again with the light colours' },
+        { timeout: THEME_SWITCH_LIMIT_MS, message: 'step 3: the first chart is drawn again with the light colours' },
       )
       .not.toBe(before);
     // The mechanism, not the time (ER-20 count guard): a switch re-themes the live charts and creates none again.

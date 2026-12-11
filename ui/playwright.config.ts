@@ -1,5 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { assertChromeForTesting, e2ePort, isOn, paddockServers, paddockTrace, reuseServer, SCREENSHOT_SPECS, uiConfigGuard } from './projects/paddock-e2e/src/index.ts';
+import { assertChromeForTesting, e2ePort, isOn, ngServeArgs, paddockServers, paddockTrace, reuseServer, SCREENSHOT_SPECS, uiConfigGuard } from './projects/paddock-e2e/src/index.ts';
 
 /**
  * Browser checks of the reference apps (`npx playwright test`): the gallery (`ng serve gallery`) and the shell demo
@@ -66,7 +66,8 @@ export default assertChromeForTesting(
         ] as const
       ).map(([app, port]) => ({
         name: app,
-        command: `npm run build:css && npx ng serve ${app} --port ${port}`,
+        // A WebKit run serves the production build without hot reload (paddock-e2e `ngServeArgs`, rule NEW-e2e-wait-on-page-state).
+        command: `npm run build:css && npx ng serve ${app} --port ${port}${ngServeArgs()}`,
         url: `http://localhost:${port}`,
         reuseExisting: reuseServer(),
         // The former Playwright webServer timeout, carried over unchanged (no new limit).

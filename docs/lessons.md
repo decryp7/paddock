@@ -5537,3 +5537,17 @@ must never share comes from a counter or a create-new, never from a clock readin
 - **Fix (user decision 333, option 2).** `./dev merge member` runs the rows the row table marks `join` (conformance) on the new train
   commit right after its merge check (`merge_check/join_rows.rs`); a finding stops the join with the merge in place and names the
   member, the row and its log, and a row that did not answer is NOT MEASURED, never a pass.
+
+## A theme switch showed 3.4 to 6.8 s late in WebKit on Linux: the dev server (2026-12-11, trials 10067 to 10102; rule NEW-e2e-wait-on-page-state)
+`ui/e2e/data.spec.ts` "chart: switching the theme" failed on the nightly with the same canvas picture for the whole 5 s poll. Split into steps, trial
+10067 failed at the first: `html[data-theme]` still `dark` 5 s after the click (refuted: the chart's token re-read, never reached; a lost click, because
+the page's own click listener ran). The page-side timeline of the click (25 runs each, one worker, WebKit on Linux): dev server with a bring-to-front 5.4 to
+6.8 s, 23 of 25 failed (trial 10090; bring-to-front refuted); dev server with the failure trace without screenshots 3.8 to 5.7 s, 10 of 25 failed (10098);
+dev server with the page clock unpinned 3.4 to 5.0 s, 0 of 25 failed (10099; refuted as the cause); **production build 0.19 to 0.74 s, median 0.47 s, 1 of 25
+failed (10102)**. macOS WebKit applies it in 0.08 s with either. **Cause:** the dev server (hot reload, modules served on request) made the apply seconds late.
+**Not fixed, not proven:** after the apply the Linux page renders for 4.0 to 4.9 s (timers and frames stand still, the cards and canvas follow 3.4 to 5.1 s
+after the click); the likeliest cause is software rendering of the whole page on the runner. Playwright's reads wait during it, so one run in 25 still failed the
+5 s default at the first step. **Fix:** WebKit legs serve the production build (`ngServeArgs`, paddock-e2e), and the spec's waits on the page's states carry a 30 s
+hang detector set over that worst case, with the measurements beside it. **Lesson:** the slowness of a leg is measured with its server and recording
+switched one at a time (four trials of 25 here) before a limit is chosen; a bring-to-front, a trace change and an unpinned clock each looked plausible and moved
+nothing or little.

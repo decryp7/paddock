@@ -31,8 +31,7 @@
 
 version = 1
 
-# ==============================================================================================================
-[[mechanism]]
+# =====================================================================================================================
 # Background service, login items
 # =====================================================================================================================
 
@@ -1617,7 +1616,8 @@ status = "built"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "The ESLint rule paddock/planner-resolvable-import copies the planner's fold (ts.rs, Collect and fold) because an ESLint rule runs in JavaScript and the planner in Rust. Both run the one case list tools/paddock-dev/src/repo_model/ts/computed-specifier-cases.json (the Rust test the_shared_computed_specifier_cases_count_as_the_eslint_rule_does and eslint/test/rules-planner-import.test.cjs), so a change on one side fails until the other follows; the rule's message names the planner's reason word for word, which its test reads from ts.rs. It leaves when the planner can be asked per file from the lint (a ./dev subcommand the preset calls)."
-=======
+
+[[mechanism]]
 id = "stack-gap-fits"
 title = "Whether a stacked bar is wide enough, and a segment tall enough, for the 1 px gap border, and the narrowest bar (user decisions 267, 269, 272)"
 canonical = "@decryp7/paddock-ui"
