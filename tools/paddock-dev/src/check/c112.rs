@@ -14,6 +14,9 @@ use super::record::Precondition;
 use super::util::md_tables::table_findings;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx};
 
+/// Reads one listed file: its text, or `None` when it is gone or unreadable.
+type Reader<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
+
 /// The check.
 pub struct C112;
 
@@ -46,7 +49,7 @@ impl Check for C112 {
     }
 
     fn run(&self, ctx: &Ctx) -> CheckOutput {
-        let (listing, read): (Vec<String>, Box<dyn Fn(&str) -> Option<String>>) = if ctx.is_in_memory() {
+        let (listing, read): (Vec<String>, Reader) = if ctx.is_in_memory() {
             let files = ctx.files().iter().filter(|f| f.ends_with(".md")).cloned().collect();
             (files, Box::new(|p: &str| ctx.read(p).map(|t| t.to_string())))
         } else {
