@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C15"
+ ],
+ "findings": [
+  {
+   "check": "C15",
+   "severity": "warn",
+   "rule": 7,
+   "file": ".gitea/workflows",
+   "line": 1,
+   "message": "Playwright is used but no workflow sets <APP>_REQUIRE_TEST_BROWSER=1, so a missing browser skips instead of failing",
+   "fix": "Set the REQUIRE_TEST_BROWSER env var in the CI test jobs."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}
