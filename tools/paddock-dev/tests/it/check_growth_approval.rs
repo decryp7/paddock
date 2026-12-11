@@ -39,19 +39,26 @@ fn git(root: &Path, args: &[&str]) {
 
 /// A repository whose merge base `main` holds `base` and whose `topic` commit holds `now` (files as (path, text)).
 fn repo(base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
+    // Built once per machine and recipe (rule 102, ER-20); the template is named by what it holds, so each distinct pair has its own.
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&(base, now), &mut h);
+    let name = format!("growth-approval-{:016x}", std::hash::Hasher::finish(&h));
+    let t = paddock_testkit::git_fixture::template(&name, include_str!("check_growth_approval.rs"), |b, _| {
+        for (p, t) in base {
+            write(b, p, t);
+        }
+        git(b, &["init", "-q", "-b", "main"]);
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "base"]);
+        git(b, &["checkout", "-q", "-b", "topic"]);
+        for (p, t) in now {
+            write(b, p, t);
+        }
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "topic"]);
+    });
     let d = tempfile::tempdir().unwrap();
-    for (p, t) in base {
-        write(d.path(), p, t);
-    }
-    git(d.path(), &["init", "-q", "-b", "main"]);
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "base"]);
-    git(d.path(), &["checkout", "-q", "-b", "topic"]);
-    for (p, t) in now {
-        write(d.path(), p, t);
-    }
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "topic"]);
+    paddock_testkit::git_fixture::copy_tree(&t, d.path());
     d
 }
 
