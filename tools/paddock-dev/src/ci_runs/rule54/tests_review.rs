@@ -280,7 +280,7 @@ fn a_rerun_is_refused_in_the_window_and_posts_nothing() {
         expected: 24 * 60, // a day-long run always meets the window: the refusal does not depend on the clock
         now: || 12 * 60,
     };
-    let e = ports.rerun_failed(77, 1).unwrap_err();
+    let e = ports.rerun_failed(77, 1, None).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("quiet window"), "{e}");
     assert!(fake.posted().is_empty(), "nothing was posted: {:?}", fake.posted());
 }
@@ -301,7 +301,7 @@ fn a_rerun_asks_the_injected_clock_not_the_real_one() {
         expected: 1,
         now: || 21 * 60 + 8,
     };
-    let e = ports.rerun_failed(77, 1).unwrap_err();
+    let e = ports.rerun_failed(77, 1, None).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("21:08 UTC"), "{e}");
     assert!(ports.window(1).unwrap().is_some_and(|w| w.contains("21:08 UTC")));
     ports.now = || 22 * 60 + 30;
@@ -669,7 +669,7 @@ fn the_release_verdict_after_an_infra_failed_bundle_job_follows_the_infra_fault_
         TODAY,
         &mut Vec::new(),
     );
-    assert_eq!(s.reruns, [(9859, 1)]);
+    assert_eq!(s.reruns, [(9859, 1, None)]);
     assert!(rows[0].reran.is_some(), "{}", rows[0].line());
 }
 

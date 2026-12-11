@@ -254,17 +254,13 @@ impl Ports for HttpPorts<'_> {
         Ok(window::refusal((self.now)(), expected))
     }
 
-    fn rerun_failed(&mut self, run: u64, after_attempt: u64) -> Result<(), String> {
+    fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String> {
         // Right before the POST, as a dispatch asks: a rerun after a long run may land in the nightly's window.
         if let Some(why) = window::refusal((self.now)(), self.expected) {
             return Err(format!("not rerun: {why}"));
         }
         // Only this run's own rerun URL on the configured server is posted to (ER-51: the handle, never "the newest run").
-        let url = format!(
-            "{}/api/v1/repos/{}/actions/runs/{run}/rerun-failed-jobs",
-            self.server.trim_end_matches('/'),
-            self.repo
-        );
+        let url = super::super::rerun_url(self.server, self.repo, run, job);
         self.http.post_json(&url, self.token, &json!({}))?;
         let mut client = Client::new(self.http, self.server, self.repo, self.token);
         let mut probe = AttemptProbe {

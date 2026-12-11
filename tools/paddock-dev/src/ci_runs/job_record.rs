@@ -274,17 +274,35 @@ pub fn steps_proof(job: &TimedJob) -> Result<(), String> {
 }
 
 /// What the record of a failed `job` of attempt `attempt` of `run` makes of it, or `None` when no record is to be asked: the log shows a
-/// failure or stops early, or the log is there and the server's step records show a failing step (the server's records and the log are
-/// the evidence a lost report is judged on, decision 137: run 9280's `crates` job had failing steps and a log that ended `Job succeeded`,
-/// and that failure was real). The record is asked for when the log is missing (run 9502) or when the log and the step records agree that
-/// every step passed (run 9501). `log` is the job's log, `None` when the server has none.
+/// failure or stops early, or the log is there, the server's step records show a failing step and the log does not end `Job succeeded`.
+/// The record is asked for when the log is missing (run 9502), when the log and the step records agree that every step passed (run 9501),
+/// and when the log runs clean to `Job succeeded` against failing steps in the server's records (runs 10149 and 9280: Gitea's state
+/// disagrees with the log, [`super::infra::state_mismatch`]; user decision 388 (2026-12-12) over 137, which had called 9280's failure
+/// real). `log` is the job's log, `None` when the server has none.
 pub fn lost_report(client: &mut Client, run: &RunInfo, attempt: u64, job: &TimedJob, log: Option<&str>) -> Option<Lost> {
+    // Gitea's state disagreeing with the job's log (user decision 388): a log that ends `Job succeeded` with no failed step, a skipped
+    // conditional step beside it (run 10149), is asked for its record too, and a job with no record is named as that shape.
+    let mismatch = super::infra::state_mismatch(job, log);
     let log_says = match log_shows(log) {
         LogShows::Missing => "it has no log",
         LogShows::Passed if steps_proof(job).is_ok() => "its log and its step records show every step passed",
+        LogShows::Passed if mismatch => "its log ends `Job succeeded` with no failure line, against the server's step records",
         LogShows::Passed | LogShows::Failure(_) | LogShows::Unfinished(_) => return None,
     };
     let name = &job.name;
+    let unproven = |record: String| {
+        if mismatch {
+            format!(
+                "{}: job {name:?} (job {}) is marked failed and {log_says}, and {record}; next: rerun that job alone once (Gitea's per-job rerun \
+                 of run {}: `./dev ci rule54` does it for a release run, the integrator for a train), then read its new attempt",
+                super::infra::STATE_MISMATCH_WHAT,
+                job.id,
+                run.id
+            )
+        } else {
+            format!("job {name:?} is marked failed and {log_says}, and {record}")
+        }
+    };
     Some(match fetch(client, run.id, attempt, name) {
         Found::Record(r) => match r.proof() {
             Proof::AllPassed => Lost::Proven(format!(
@@ -293,12 +311,8 @@ pub fn lost_report(client: &mut Client, run: &RunInfo, attempt: u64, job: &Timed
             )),
             Proof::Failing(why) => Lost::Failing(format!("job {name:?}: its result record shows a failure ({why})")),
         },
-        Found::Missing(why) => Lost::NotMeasured(format!(
-            "job {name:?} is marked failed and {log_says}, and it has no result record ({why})"
-        )),
-        Found::Unreadable(why) => Lost::NotMeasured(format!(
-            "job {name:?} is marked failed and {log_says}, and its result record cannot be read ({why})"
-        )),
+        Found::Missing(why) => Lost::NotMeasured(unproven(format!("it has no result record ({why})"))),
+        Found::Unreadable(why) => Lost::NotMeasured(unproven(format!("its result record cannot be read ({why})"))),
     })
 }
 
@@ -662,13 +676,34 @@ mod tests {
             ("Job: x\nFailure - Main t\nCleaning up container for job x\n", job(1)),
             ("", job(1)),
             ("Job: x\nSuccess - Post a\n", job(1)),
-            // run 9280: the server's step records show failing steps and the log ends `Job succeeded`: the failure is real
+            // A failing step in the server's records, no step that passed, and a log that does not end `Job succeeded`.
             (PASSED_LOG, job_with(1, "failure")),
         ] {
             let mut f = server_with(&ok);
             assert_eq!(lost_report(&mut client(&mut f), &run_info(), 1, &job, Some(log)), None, "{log:?}");
             assert!(f.requested().is_empty(), "no artifact is read for {log:?}: {:?}", f.requested());
         }
+    }
+
+    /// Runs 10149 and 9280 (user decision 388 (2026-12-12) over 137): the log runs clean to `Job succeeded`, the server's records show a
+    /// step that passed and later ones `failure`. The record decides: every step passed is green (decision 172), no record is the mismatch,
+    /// not measured, with the rerun of that job alone as the next step.
+    #[test]
+    fn a_clean_log_against_failing_server_steps_is_decided_by_the_record() {
+        let job = TimedJob::from_json(&json!({"id": 9, "name": JOB, "conclusion": "failure", "steps": [
+            {"name": "Tests", "number": 1, "conclusion": "success"},
+            {"name": "Tests with the optional features off", "number": 2, "conclusion": "failure"},
+        ]}));
+        let log = "2026-12-11T17:17:30Z Job: x\n2026-12-11T17:17:39Z Cleaning up container for job x\n2026-12-11T17:17:39Z Cleaning up network for job x\n2026-12-11T17:17:39Z Job succeeded\n";
+        let mut f = server_with(&record("success", &[("tests", "success")]));
+        let l = lost_report(&mut client(&mut f), &run_info(), 1, &job, Some(log));
+        assert!(matches!(&l, Some(Lost::Proven(n)) if n.contains("report lost")), "{l:?}");
+        let mut f = Fake::default();
+        let l = lost_report(&mut client(&mut f), &run_info(), 1, &job, Some(log));
+        assert!(
+            matches!(&l, Some(Lost::NotMeasured(w)) if w.starts_with(super::super::infra::STATE_MISMATCH_WHAT) && w.contains("rerun that job alone")),
+            "{l:?}"
+        );
     }
 
     const CUT_LOG: &str = "2026-11-29T10:00:00Z Job: x\n2026-11-29T10:00:01Z Starting 2691 tests across 46 binaries\n2026-11-29T10:00:02Z         PASS [   0.002s] ( 659/2691) a b::c d\n";
