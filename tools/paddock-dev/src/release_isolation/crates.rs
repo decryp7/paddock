@@ -6,6 +6,7 @@
 
 use super::ledger::Kind;
 use super::verify::{Ctx, Probe};
+use paddock_ci_config::settings::PADDOCK_RELEASE_MODE;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -294,7 +295,7 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>, links: &mut Vec<String>) {
 pub(crate) fn tauri_probe(ctx: &mut Ctx) {
     let Some(tools) = ctx.folder(Kind::TauriTools) else { return };
     let on_tag = ctx.env.get("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"))
-        || (ctx.env.get("GITHUB_ACTIONS") == Some("true") && ctx.env.get("PADDOCK_RELEASE_MODE") == Some("1"));
+        || (ctx.env.get("GITHUB_ACTIONS") == Some("true") && ctx.env.get(PADDOCK_RELEASE_MODE.name) == Some("1"));
     if ctx.opts.allow_unpinned_tauri && on_tag {
         ctx.add(
             Probe::TauriTools,
