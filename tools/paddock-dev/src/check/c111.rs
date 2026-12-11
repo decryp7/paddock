@@ -13,6 +13,7 @@
 //! parser stops at the first one, so a file with a syntax error gets one finding (the JavaScript package listed all).
 
 use super::finding::Finding;
+use super::jsre::rx;
 use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{Check, CheckOutput, Control, Ctx};
@@ -22,8 +23,7 @@ use std::sync::LazyLock;
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
 use yaml_rust2::scanner::Marker;
 
-static FILE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\.gitea/(workflows/[^/]+|actions/(?:.+/)?action)\.ya?ml$").expect("the C111 file pattern compiles"));
+static FILE: LazyLock<Regex> = LazyLock::new(|| rx(r"^\.gitea/(workflows/[^/]+|actions/(?:.+/)?action)\.ya?ml$"));
 
 const NEXT: &str = "Fix the YAML at this line. A value that starts with `!`, `*`, `&`, `@` or a backtick must be quoted, for example `if: ${{ !cancelled() }}`. Re-run: ./dev conformance --app paddock --root . --only C111";
 
