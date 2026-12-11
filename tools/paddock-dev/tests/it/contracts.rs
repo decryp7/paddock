@@ -653,6 +653,8 @@ fn the_root_agents_md_links_the_rules_and_carries_every_common_doc_block_verbati
         .iter()
         .filter_map(Value::as_str)
         .filter(|n| *n != "rules")
+        // The root file links the playbook's PRINCIPLES.md, which every session loads; the apps' files keep the block (user, 2026-12-12).
+        .filter(|n| *n != "design-principles")
     {
         let file = blocks["blocks"].as_array().unwrap().iter().find(|b| b["name"] == name).unwrap()["file"]
             .as_str()

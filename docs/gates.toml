@@ -16,7 +16,7 @@ version = 1
 
 # Which docs are rule-bearing (section 5). ADRs, research, plans, lessons and changelogs are history: they may name what was planned.
 [docs]
-include = ["AGENTS.md", "apps/*/AGENTS.md", "docs/rules.md", "docs/design-guide.md", "**/README.md", "docs/wiki/**/*.md"]
+include = ["AGENTS.md", "docs/integration.md", "apps/*/AGENTS.md", "docs/rules.md", "docs/design-guide.md", "**/README.md", "docs/wiki/**/*.md"]
 exclude = ["docs/adr/**", "apps/*/docs/adr/**", "docs/research/**", "docs/plans/**", "docs/planned/**", "docs/audits/**",
            "docs/lessons.md", "**/CHANGELOG.md", "**/vendor/**", "**/fixtures/**", "**/spikes/**", "ui/docs/review/**",
            "**/node_modules/**"]
