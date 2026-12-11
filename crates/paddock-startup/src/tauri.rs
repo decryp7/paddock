@@ -472,6 +472,7 @@ impl<R: Runtime> Startup<R> {
         let label = webview.label().to_string();
         let reply = {
             let checkpoints = lock(&self.checkpoints);
+            // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
             self.with(|w| ready_reply(w, &checkpoints, &label, Instant::now()))
         };
         self.hook(webview.app_handle(), &label, false);
@@ -486,6 +487,7 @@ impl<R: Runtime> Startup<R> {
     /// The page in `webview` answered ping `seq`.
     pub fn pong(&self, webview: &Webview<R>, seq: u64) {
         let label = webview.label();
+        // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
         if self.with(|w| w.pong(label, seq, Instant::now())) == Pong::Recovered {
             log::info!(Window = label; "Window {label} responds again");
             self.hook(webview.app_handle(), label, false);
@@ -640,6 +642,7 @@ fn answered<R: Runtime>(app: &AppHandle<R>, label: &str, seq: u64, choice: Choic
     match choice {
         Choice::Reload => {
             // Waiting again first: if the reload never starts a page, the watchdog still sees it.
+            // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
             startup.with(|w| w.keep_waiting(label, Instant::now()));
             reload(app, label.to_string());
         }
@@ -649,8 +652,10 @@ fn answered<R: Runtime>(app: &AppHandle<R>, label: &str, seq: u64, choice: Choic
                     log::error!(Window = label; "Could not restart in Safe Mode: {e}");
                 }
             }
+            // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
             None => startup.with(|w| w.keep_waiting(label, Instant::now())),
         },
+        // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
         Choice::Wait => startup.with(|w| w.keep_waiting(label, Instant::now())),
         Choice::SaveReport => {
             // The question stays open (the window is not asked again) while the report is written and its save dialog is up; only
@@ -674,6 +679,7 @@ fn answered<R: Runtime>(app: &AppHandle<R>, label: &str, seq: u64, choice: Choic
                         }
                     });
                 }
+                // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
                 None => startup.with(|w| w.keep_waiting(label, Instant::now())),
             }
         }
@@ -692,6 +698,7 @@ impl<R: Runtime> Drop for ReportDone<R> {
         if let Some(startup) = self.app.try_state::<Startup<R>>() {
             startup.with(|w| {
                 w.question_answered(&self.label);
+                // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
                 w.keep_waiting(&self.label, Instant::now());
             });
         }
@@ -749,6 +756,7 @@ pub fn page_load<R: Runtime>(webview: &Webview<R>, event: PageLoadEvent) {
     if !startup.watches(webview.label(), webview.window().label()) {
         return;
     }
+    // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
     startup.with(|w| w.page_started(webview.label(), Instant::now()));
     start(webview.app_handle());
 }
@@ -764,6 +772,7 @@ pub fn web_content_terminated<R: Runtime>(webview: &Webview<R>) {
     if !startup.watches(label, webview.window().label()) {
         return;
     }
+    // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
     let allowed = startup.with(|w| w.terminated(label, Instant::now()));
     log::error!(Severity = "Fatal", Window = label, Reload = allowed; "The web content process of window {label} terminated");
     if let Some(reloaded) = allowed.then(|| webview.reload()) {
@@ -791,6 +800,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) -> Option<JoinHandle<()>> {
                 std::thread::sleep(tick);
                 match app.try_state::<Startup<R>>() {
                     Some(startup) if !startup.stopped.load(Ordering::SeqCst) => {
+                        // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
                         startup.tick(&app, Instant::now())
                     }
                     _ => return,

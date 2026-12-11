@@ -810,6 +810,7 @@ fn throttle_wait(config: &Config, resp: &Response) -> Duration {
         resp.headers
             .retry_after
             .as_deref()
+            // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
             .and_then(|v| parse_retry_after(v, SystemTime::now())),
     )
 }

@@ -199,6 +199,7 @@ impl ElevatedHandoff {
 
 impl Installer for ElevatedHandoff {
     fn install(&self, package: &Package<'_>, _relaunch: bool) -> Result<(), UpdateError> {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = std::time::Instant::now();
         if let Err(reason) = self
             .contract

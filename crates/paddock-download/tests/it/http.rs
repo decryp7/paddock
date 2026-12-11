@@ -344,6 +344,7 @@ fn on_fake_clock() -> (
 fn eventually(f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
+        // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
         assert!(start.elapsed() < Duration::from_secs(60), "never reached");
         std::thread::yield_now();
     }
