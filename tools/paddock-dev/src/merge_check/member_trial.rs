@@ -18,6 +18,7 @@
 
 use super::gates::GateRun;
 use super::generator_step::Step;
+use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_TRIAL;
 use paddock_cli::Exit;
 use paddock_proc::{Limits, command, run_bounded};
 use serde_json::json;
@@ -42,7 +43,7 @@ pub struct Real;
 
 impl Reader for Real {
     fn read(&self, root: &Path, branch: &str, member_sha: &str, needs: &[String]) -> Result<GateRun, String> {
-        let program = match std::env::var_os("PADDOCK_MERGE_CHECK_TRIAL") {
+        let program = match std::env::var_os(PADDOCK_MERGE_CHECK_TRIAL.name) {
             Some(p) => p.into(),
             None => crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}"))?,
         };

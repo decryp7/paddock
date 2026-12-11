@@ -16,6 +16,7 @@
 use super::generator_step::{Step, checkout_problem};
 use super::{Merge, short};
 use crate::git::Git;
+use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_GATES;
 use paddock_cli::{Exit, Outcome, Severity, Subject};
 use paddock_proc::{Limits, command, run_bounded};
 use serde_json::json;
@@ -58,7 +59,7 @@ pub trait Gates {
 
 /// The program that runs the gates: this tool, or `PADDOCK_MERGE_CHECK_GATES` (tests point it at a stand-in).
 fn program() -> Result<std::path::PathBuf, String> {
-    match std::env::var_os("PADDOCK_MERGE_CHECK_GATES") {
+    match std::env::var_os(PADDOCK_MERGE_CHECK_GATES.name) {
         Some(p) => Ok(p.into()),
         None => crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}")),
     }
