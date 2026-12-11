@@ -85,6 +85,7 @@ pub(crate) fn hold(case: &str, id: &str, root: &Path) {
 /// A tree the check cannot look at (an unreadable file, text that does not parse): the port reports `not measured`, never a pass, and the
 /// recorded JavaScript answer for the same tree (`recorded/<case>.json`, with its reason) shows what it said instead: a pass, an empty
 /// list, a verdict on text it never saw, or a crash (ER-33).
+#[cfg(unix)]
 pub(crate) fn blind(case: &str, id: &str, root: &Path) {
     let recorded = crate::recorded::deliberate(case);
     assert!(

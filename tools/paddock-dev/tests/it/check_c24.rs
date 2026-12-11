@@ -1,7 +1,9 @@
 //! C24 (documentation images are reviewed, and the review matches the current image), ported from the JavaScript host (decision 371): the
 //! Rust check against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use crate::ported::{blind, hold, live_tree_sound, rust_answer, tree_of, unreadable};
+#[cfg(unix)]
+use crate::ported::{blind, unreadable};
+use crate::ported::{hold, live_tree_sound, rust_answer, tree_of};
 use paddock_dev::check::c24::parse_reviewed;
 use sha2::{Digest, Sha256};
 

@@ -1,7 +1,9 @@
 //! C79 (binaries that start supervised children call the orphan guardian), ported from the JavaScript host (decision 371): the Rust check
 //! against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use crate::ported::{blind, hold, live_tree_sound, tree_of, unreadable};
+#[cfg(unix)]
+use crate::ported::{blind, unreadable};
+use crate::ported::{hold, live_tree_sound, tree_of};
 use paddock_dev::check::c79::{
     ADOPTING, MainState, bin_paths, calls_first, dev_only, guarded_mains, judge, lock_graph, main_state, reaches,
 };

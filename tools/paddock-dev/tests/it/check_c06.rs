@@ -1,7 +1,9 @@
 //! C06 (signing keys are stripped of whitespace before the bundler reads them), ported from the JavaScript host (decision 371): the Rust
 //! check against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use crate::ported::{blind, hold, live_tree_sound, tree_of, unreadable};
+#[cfg(unix)]
+use crate::ported::{blind, unreadable};
+use crate::ported::{hold, live_tree_sound, tree_of};
 
 const W: &str = ".gitea/workflows/build.yml";
 const STRIP_SIGN: &str = "export TAURI_SIGNING_PRIVATE_KEY=\"$(printf '%s' \"$TAURI_SIGNING_PRIVATE_KEY\" | tr -d ' \\t\\r\\n')\"";

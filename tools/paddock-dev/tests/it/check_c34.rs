@@ -1,7 +1,9 @@
 //! C34 (sidecars implement --self-test and CI starts them from the bundle), ported from the JavaScript host (decision 371): the Rust
 //! check against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use crate::ported::{blind, hold, live_tree_sound, tree_of, unreadable};
+#[cfg(unix)]
+use crate::ported::{blind, unreadable};
+use crate::ported::{hold, live_tree_sound, tree_of};
 
 const CONF: &str = "app/src-tauri/tauri.conf.json";
 const CONF_SVC: &str = r#"{"productName":"Demo","version":"1.0.0","bundle":{"externalBin":["binaries/svc"]}}"#;
@@ -87,6 +89,7 @@ fn c34_a_bin_table_is_found_a_missing_crate_warns_and_no_sidecars_is_fine() {
 
 // ER-33: a config that is not JSON, or a manifest or source that cannot be read, is `not measured`: the JavaScript check took the config for
 // one without sidecars (a pass) and an unreadable source for one without the flag. Recorded in recorded/<case>.json.
+#[cfg(unix)]
 #[test]
 fn c34_a_tauri_config_that_is_not_json_is_not_measured_not_a_config_without_sidecars() {
     let d = tree_of(&[(CONF, "{ nope"), ("paddock.conformance.json", DECLARED)]);
