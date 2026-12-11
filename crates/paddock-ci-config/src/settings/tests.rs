@@ -372,3 +372,57 @@ fn base_folders_are_absolute_once_each_and_the_manifest_paths_stay_verbatim() {
 fn the_prefix_is_one_per_runner_class() {
     assert_eq!(ci_prefix("macOS", "aarch64"), "paddock-ci/macOS-aarch64");
 }
+
+#[test]
+fn every_declared_row_has_a_named_constant_and_the_nine_names_the_tools_typed_are_declared() {
+    assert_eq!(
+        NAMED.len(),
+        DECLARED.len(),
+        "each declared row has a `declared::PADDOCK_*` constant (the tools name a variable by it, never by a literal)"
+    );
+    for d in DECLARED {
+        assert!(
+            NAMED.iter().any(|n| n.name == d.name),
+            "{} has no named constant",
+            d.name
+        );
+    }
+    for name in [
+        "PADDOCK_APPROVAL_STAGE",
+        "PADDOCK_APPROVAL_STAGE_FROM_REF",
+        "PADDOCK_DETACHED_SLOW_ENTRY",
+        "PADDOCK_DEV_TOOL_STORE",
+        "PADDOCK_JOB_NAME",
+        "PADDOCK_MERGE_CHECK_RULE54",
+        "PADDOCK_RUN_ATTEMPT",
+        "PADDOCK_SCCACHE_STATE",
+        "PADDOCK_TEST_RUN",
+    ] {
+        assert!(declaration(name).is_some(), "{name} is declared");
+    }
+}
+
+#[test]
+fn a_declared_variable_is_set_for_a_child_by_its_declaration_and_nothing_else() {
+    let mut cmd = std::process::Command::new("prog");
+    set_in_child(&mut cmd, PADDOCK_ZIP, "/a b/x.zip");
+    set_in_child(&mut cmd, PADDOCK_OUT, std::path::Path::new("out"));
+    let mut envs: Vec<(String, String)> = cmd
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.unwrap().to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    envs.sort();
+    assert_eq!(
+        envs,
+        vec![
+            ("PADDOCK_OUT".to_string(), "out".to_string()),
+            ("PADDOCK_ZIP".to_string(), "/a b/x.zip".to_string())
+        ],
+        "the value is the one given, the name is the declaration's"
+    );
+}
