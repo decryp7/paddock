@@ -14,6 +14,7 @@
 
 pub mod allow_list;
 pub mod baseline;
+pub mod baseline_tool;
 pub mod c53_liveness;
 pub mod c53_parents;
 pub mod config;
@@ -29,6 +30,7 @@ pub mod outcome;
 pub mod record;
 pub mod report;
 pub mod scan;
+pub mod site_baseline;
 pub mod tree;
 pub mod util;
 pub mod waivers;
@@ -307,6 +309,31 @@ impl CheckOutput {
             },
         }
     }
+
+    /// The answer of a check that could not read everything it meant to (ER-33): the findings it did reach stay, but the run is not
+    /// complete and its precondition is not met, so the host reports "not measured", never a pass. `unread` names the files it could not
+    /// read; none leaves the output as it is.
+    #[must_use]
+    pub fn unless_unread(mut self, unread: &[String]) -> CheckOutput {
+        if unread.is_empty() {
+            return self;
+        }
+        let mut names: Vec<&str> = unread.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        names.dedup();
+        let shown: Vec<&str> = names.iter().take(5).copied().collect();
+        self.completed = false;
+        self.precondition = Precondition {
+            met: false,
+            detail: format!(
+                "{} listed file(s) could not be read ({}{}); next step: fix their access and run again",
+                names.len(),
+                shown.join(", "),
+                if names.len() > shown.len() { ", ..." } else { "" }
+            ),
+        };
+        self
+    }
 }
 
 /// A check's positive control (ER-33): a small tree and the findings the check must report on it, as `(file, line)`. The host runs
@@ -330,6 +357,11 @@ pub trait Check: Sync {
     fn run(&self, ctx: &Ctx) -> CheckOutput;
     /// Its positive control.
     fn control(&self) -> Control;
+    /// The settings its positive control runs with, over the bare defaults (a check that is off unless the repository opts in names the
+    /// opt-in here, so its control can see what it is built to see).
+    fn control_config(&self) -> Vec<(&'static str, serde_json::Value)> {
+        Vec::new()
+    }
     /// Where it runs: the repository root, the apps, or both (`scope` of `listChecks`).
     fn scope(&self) -> CheckScope {
         CheckScope::Both
@@ -648,7 +680,10 @@ fn parallel_map<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) ->
 fn control_holds(check: &dyn Check) -> bool {
     let c = check.control();
     let tree = Tree::in_memory(&c.files);
-    let config = Config::bare("paddock");
+    let config = check
+        .control_config()
+        .into_iter()
+        .fold(Config::bare("paddock"), |c, (k, v)| c.with(k, v));
     let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
     let Ok(out) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))) else {
         return false;

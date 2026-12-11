@@ -1188,7 +1188,7 @@ adr = "docs/adr/0022-rust-developer-and-ci-tool.md"
   symbols = ["text:buildEnv"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "CI-in-Rust WP-3 (docs/plans/ci-in-rust.md): the script stays for tag, release and rule 54 runs (conformance/ci/kit.sh `build-env` picks the implementation by the kit's rule, as for the other kit steps) and for conformance check C56, which reads the two names from its `buildEnv` function (conformance/src/checks/C56-build-env-names.mjs), until the conformance engine (WP-10) and the release path (WP-11) are ported; tools/paddock-dev/tests/it/build_env.rs runs both on the same inputs."
+  note = "CI-in-Rust WP-3 (docs/plans/ci-in-rust.md): the script stays for tag, release and rule 54 runs (conformance/ci/kit.sh `build-env` picks the implementation by the kit's rule, as for the other kit steps) (conformance check C56 now reads the two names from the Rust implementation, tools/paddock-dev/src/check/c56.rs), until the conformance engine (WP-10) and the release path (WP-11) are ported; tools/paddock-dev/tests/it/build_env.rs runs both on the same inputs."
 
 # =====================================================================================================================
 # Environment overrides in a shipped build

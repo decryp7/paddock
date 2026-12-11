@@ -1,0 +1,83 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C71"
+ ],
+ "findings": [
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/a.spec.ts",
+   "line": 1,
+   "message": "`waitForTimeout` is a fixed wait (ER-12, rule 49): await page.waitForTimeout(500);",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/a.spec.ts",
+   "line": 4,
+   "message": "`setTimeout` used as a wait (ER-12, rule 49): await new Promise(r => setTimeout(r, 50));",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/a.spec.ts",
+   "line": 5,
+   "message": "a fixed `sleep`/`delay` wait (ER-12, rule 49): await sleep(10);",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/a.spec.ts",
+   "line": 6,
+   "message": "waiting on `requestAnimationFrame` turns (ER-12, rule 49): requestAnimationFrame(() => 1);",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/b.spec.ts",
+   "line": 3,
+   "message": "`waitForTimeout` is a fixed wait (ER-12, rule 49): await page.waitForTimeout(500);",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/c.spec.ts",
+   "line": 7,
+   "message": "a fixed `sleep`/`delay` wait (ER-12, rule 49): await sleep(5);",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/d.spec.ts",
+   "line": 2,
+   "message": "`.nth()` indexed with the count read at line 1: the count can change in between (use `.last()`, `.first()` or assert the count) (ER-12, rule 49): await rows.nth(n - 1).click();",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/d.spec.ts",
+   "line": 5,
+   "message": "`.nth()` indexed with the count read at line 1: the count can change in between (use `.last()`, `.first()` or assert the count) (ER-12, rule 49): await rows.nth(i).click();",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  }
+ ],
+ "waived": [],
+ "errors": 8,
+ "warnings": 0
+}

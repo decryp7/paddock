@@ -9,7 +9,7 @@
 // a spread or an alias of `join` (`import { join as j }`), and a program passed through a helper.
 // ER-41: blocking (mode gate) since its first green run on the real tree, ci.yml run 8869 (cdd4c3d10, 2026-11-24).
 import { error } from '../finding.mjs';
-import { maskTs } from './C71-test-timing.mjs';
+import { maskTs } from '../util/mask-rust.mjs';
 
 export const SEVERITY = error;
 const SOURCE = /\.(?:mjs|cjs|js|mts|cts|ts)$/;

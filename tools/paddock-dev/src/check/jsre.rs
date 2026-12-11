@@ -54,6 +54,11 @@ pub const DOT: &str = "[^\\n\\r\\u{2028}\\u{2029}]";
 /// JavaScript `/marker\s*[—–-]+\s*(\S.{2,})/` accepts, where `.{2,}` counts UTF-16 units and the pattern may backtrack a dash into the
 /// reason (`-- a` has a reason, `- ab` has not).
 pub fn has_reason(text: &str, marker: &Regex) -> bool {
+    reason_after(text, marker).is_some()
+}
+
+/// [`has_reason`], giving the reason: the text the JavaScript pattern's `(\S.{2,})` captures (up to the end of the line).
+pub fn reason_after(text: &str, marker: &Regex) -> Option<String> {
     for caps in marker.captures_iter(text) {
         let Some(run) = caps.get(1) else { continue };
         let dashes: Vec<(usize, char)> = run.as_str().char_indices().map(|(i, c)| (run.start() + i, c)).collect();
@@ -73,11 +78,11 @@ pub fn has_reason(text: &str, marker: &Regex) -> bool {
                 .take_while(|c| !matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
                 .collect();
             if !is_js_space(first) && units(&group) >= 3 {
-                return true;
+                return Some(group);
             }
         }
     }
-    false
+    None
 }
 
 /// Whether `c` is JavaScript white space or a line terminator.
@@ -93,6 +98,31 @@ pub fn is_js_space(c: char) -> bool {
 pub fn head_units(s: &str, n: usize) -> String {
     let units: Vec<u16> = s.encode_utf16().take(n).collect();
     String::from_utf16_lossy(&units)
+}
+
+/// `s[from..]` cut to at most `n` UTF-16 units, on a character boundary: JavaScript's `s.slice(from, from + n)` for text whose units are
+/// counted from a byte offset.
+pub fn slice_units(s: &str, from: usize, n: usize) -> &str {
+    let mut seen = 0;
+    for (i, c) in s[from..].char_indices() {
+        seen += c.len_utf16();
+        if seen > n {
+            return &s[from..from + i];
+        }
+    }
+    &s[from..]
+}
+
+/// The last `n` UTF-16 units of `s[..to]`, on a character boundary: JavaScript's `s.slice(Math.max(0, to - n), to)`.
+pub fn before_units(s: &str, to: usize, n: usize) -> &str {
+    let mut seen = 0;
+    for (i, c) in s[..to].char_indices().rev() {
+        seen += c.len_utf16();
+        if seen > n {
+            return &s[i + c.len_utf8()..to];
+        }
+    }
+    &s[..to]
 }
 
 /// JavaScript's `String.prototype.trim`.
@@ -203,6 +233,21 @@ pub fn line_at(text: &str, at: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slice_and_before_cut_on_utf16_units_never_inside_a_character() {
+        // JavaScript: "a😀b".slice(1, 1 + 2) is the pair, slice(1, 1 + 1) is a lone surrogate (here: nothing), slice(0, 3) is "a" + half.
+        let s = "a😀bc";
+        assert_eq!(slice_units(s, 1, 2), "😀");
+        assert_eq!(slice_units(s, 1, 1), "");
+        assert_eq!(slice_units(s, 1, 99), "😀bc");
+        assert_eq!(slice_units(s, 0, 2), "a");
+        let to = "a😀b".len();
+        assert_eq!(before_units(s, to, 1), "b");
+        assert_eq!(before_units(s, to, 2), "b");
+        assert_eq!(before_units(s, to, 3), "😀b");
+        assert_eq!(before_units(s, to, 99), "a😀b");
+    }
 
     #[test]
     fn the_unit_index_equals_units_at_every_character_boundary() {
