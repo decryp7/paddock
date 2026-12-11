@@ -200,35 +200,32 @@ fn count_findings(root: &Path, id: &str) -> super::register::Count {
     parse_count(code, &out, &err)
 }
 
-/// [`count_findings`] in the JavaScript host. Its exit status is lost in [`Real::run`] (a run with findings is an error), so the report is
-/// written to a file of our own (`--out`) and read back: a report on disk means the check looked.
+/// [`count_findings`] in the JavaScript host, run through the bounded runner so that its exit status (1: findings) and its report both
+/// reach us ([`Real::run`] turns a non-zero exit into an error and drops standard output).
 fn count_findings_js(root: &Path, id: &str) -> super::register::Count {
     use super::register::Count;
-    let out_file = std::env::temp_dir().join(format!("paddock-land-at-zero-{}-{id}.json", std::process::id()));
-    let out_arg = out_file.to_string_lossy().into_owned();
-    let ran = Real.run(
-        "node",
-        &[
-            "conformance/bin/paddock-conformance.mjs",
-            "--app",
-            "paddock",
-            "--only",
-            id,
-            "--json",
-            "--out",
-            &out_arg,
-        ],
-        root,
-        None,
-    );
-    let report = std::fs::read_to_string(&out_file).ok();
-    let _ = std::fs::remove_file(&out_file);
-    match (report, ran) {
-        (Some(text), _) => parse_count(0, &text, ""),
-        (None, Err(e)) if e.message.contains("unknown check") => Count::NotACheck,
-        (None, Err(e)) => Count::NotMeasured(first_line(&e.message)),
-        (None, Ok(_)) => Count::NotMeasured("it wrote no report".to_string()),
+    let mut cmd = paddock_proc::command("node");
+    cmd.args([
+        "conformance/bin/paddock-conformance.mjs",
+        "--app",
+        "paddock",
+        "--only",
+        id,
+        "--json",
+    ])
+    .current_dir(root);
+    let out = match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(300))) {
+        Ok(o) => o,
+        Err(e) => return Count::NotMeasured(first_line(&e.to_string())),
+    };
+    let paddock_proc::Outcome::Exited(status) = out.outcome else {
+        return Count::NotMeasured("it did not finish in 300 s".to_string());
+    };
+    let (err, code) = (out.stderr_text(), status.code().unwrap_or(-1));
+    if err.contains("unknown check") {
+        return Count::NotACheck;
     }
+    parse_count(code, &out.stdout_text(), &err)
 }
 
 fn first_line(s: &str) -> String {
