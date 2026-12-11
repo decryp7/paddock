@@ -5,6 +5,7 @@
 pub mod full_checkout;
 pub mod md_tables;
 pub mod scope;
+pub mod tracked;
 pub mod version;
 pub mod windows_bash;
 pub mod workflows;

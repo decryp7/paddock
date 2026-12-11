@@ -9,7 +9,6 @@
 //! Ported from the JavaScript host (`conformance/src/checks/C57-tracked-symlinks.mjs`, retired with decision 371): its answers are
 //! recorded in `tests/fixtures/check/recorded/c57-*.json` and `tests/it/check_c57.rs` holds this check to them.
 
-use super::baseline;
 use super::finding::Finding;
 use super::jsre::is_js_space;
 use super::record::Precondition;
@@ -78,13 +77,9 @@ impl Check for C57 {
             ctx.read(INDEX_STAND_IN).map(|t| t.to_string()).unwrap_or_default()
         } else {
             // The repository may sit above the checked root (an app folder): `-- .` lists only the tracked files below it.
-            let root = ctx.root();
-            if baseline::git(root, &["rev-parse", "--show-toplevel"]).is_err() {
-                return CheckOutput::not_applicable("not a git checkout (an export): nothing to check");
-            }
-            match baseline::git(root, &["ls-files", "-s", "--", "."]) {
+            match super::util::tracked::git_listing(ctx.root(), &["ls-files", "-s", "--", "."]) {
                 Ok(t) => t,
-                Err(_) => return CheckOutput::not_applicable("not a git checkout (an export): nothing to check"),
+                Err(out) => return out,
             }
         };
         let findings = tracked_symlinks(&listing, &ALLOWED_SYMLINKS)
