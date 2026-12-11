@@ -19,7 +19,6 @@ import C62 from './C62-limit-completeness.mjs';
 import C79 from './C79-orphan-guard-hooks.mjs';
 import C85 from './C85-features-register.mjs';
 import C91 from './C91-per-machine.mjs';
-import C98 from './C98-read-retry-optouts.mjs';
 import C99 from './C99-no-keychain.mjs';
 import C104 from './C104-doc-links.mjs';
 import C110 from './C110-fixture-identity.mjs';
@@ -28,14 +27,10 @@ import C113 from './C113-timing-jobs.mjs';
 import C114 from './C114-nextest-hang-bound.mjs';
 import C116 from './C116-generator-registry.mjs';
 import C117 from './C117-job-abort-guard.mjs';
-import C128 from './C128-recorded-pid.mjs';
-import C135 from './C135-leak-detector-opt-outs.mjs';
 import C136 from './C136-unit-live-feeds.mjs';
 import C137 from './C137-e2e-kit-import.mjs';
 import C138 from './C138-owned-scroll.mjs';
 import C139 from './C139-e2e-ready-directives.mjs';
-import C140 from './C140-per-item-opt-outs.mjs';
-import C143 from './C143-spawn-joined-path.mjs';
 import C156 from './C156-axe-scan-held-still.mjs';
 import C167 from './C167-growth-test-history.mjs';
 import C169 from './C169-write-atomic.mjs';
@@ -43,4 +38,4 @@ import C171 from './C171-abs-path-literals.mjs';
 import C172 from './C172-no-local-vm.mjs';
 
 /** Every check, in id order. A check is { id, title, rule, run(ctx) -> findings[] | Promise<findings[]> }. */
-export const checks = [C06, C07, C08, C23, C24, C28, C32, C33, C34, C43, C45, C48, C50, C51, C61, C62, C79, C85, C91, C98, C99, C104, C110, C111, C113, C114, C116, C117, C128, C135, C136, C137, C138, C139, C140, C143, C156, C167, C169, C171, C172];
+export const checks = [C06, C07, C08, C23, C24, C28, C32, C33, C34, C43, C45, C48, C50, C51, C61, C62, C79, C85, C91, C99, C104, C110, C111, C113, C114, C116, C117, C136, C137, C138, C139, C156, C167, C169, C171, C172];

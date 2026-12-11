@@ -2,9 +2,57 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { checks } from '../src/checks/index.mjs';
-import { findingsOf, makeApp } from './helpers.mjs';
+import { runChecks } from '../src/runner.mjs';
+import { error } from '../src/finding.mjs';
+import { baselineGrowth, unmeasuredFinding } from '../src/util/baseline.mjs';
+import { makeApp } from './helpers.mjs';
 import { AllowList, parseAllowList, readAllowList } from '../src/util/allow-list.mjs';
+
+// Both checks that read an allow list (C135, C140) now run on the Rust host (decision 371), whose reader is held to this one by
+// tools/paddock-dev/tests/it/check_allow_list.rs. This reader stays the oracle of that test, driven here through a stand-in check with
+// the shape the retired C135 had: it flags `installLeakDetector({ mode: 'off' })` unless listed, and adds its own growth error.
+const SAMPLE_ALLOW = 'conformance/c135-allow.json';
+const STAND_IN_ALLOW = {
+  id: 'C997',
+  scope: 'root',
+  mode: 'gate',
+  title: 'Stand-in for the allow list tests',
+  rule: 21,
+  allowList: { id: 'C997', rule: 21, file: SAMPLE_ALLOW, unseen: 'a leak detector opt-out', restore: 'Restore the list.' },
+  run(ctx) {
+    const { list: allow, broken } = readAllowList(ctx, this.allowList);
+    if (broken) return broken;
+    const out = [];
+    for (const f of ctx.files()) {
+      if (!/^(?:apps|ui)\/.*\.ts$/.test(f)) continue;
+      const { text, finding } = allow.read(f);
+      if (finding) {
+        out.push(finding);
+        continue;
+      }
+      for (const m of text.matchAll(/installLeakDetector\s*\([^)]*mode\s*:\s*['"]off['"]/g)) {
+        if (allow.admit(f, (site) => site === "mode: 'off'") === 'allowed') continue;
+        out.push(error('C997', 21, f, text.slice(0, m.index).split('\n').length, `switches the leak detector off and is not in ${SAMPLE_ALLOW}`, 'Fix the leak.'));
+      }
+    }
+    const g = allow.entries.length === 0 ? { added: [] } : baselineGrowth({
+      root: ctx.root,
+      path: SAMPLE_ALLOW,
+      current: allow.entries,
+      keyOf: (e) => `${e.path}\0${e.site}`,
+      rekey: (e, map) => ({ ...e, path: map.get(e.path) ?? e.path }),
+      entriesOf: (j) => j.allow ?? [],
+      ...(ctx.options.git ? { git: ctx.options.git } : {}),
+      ...(ctx.options.baseRef ? { baseRef: ctx.options.baseRef } : {}),
+      check: 'C997',
+    });
+    if (g.reason) out.push(unmeasuredFinding(ctx, { id: 'C997', rule: 21, file: SAMPLE_ALLOW, what: 'the list', g }));
+    else for (const a of g.added) out.push(error('C997', 21, SAMPLE_ALLOW, 1, `the list grew: \`${a.site}\` in ${a.path} is not in the list at the merge base ${g.base.slice(0, 9)}`, 'Remove the entry.'));
+    return [...out, ...allow.warnings()];
+  },
+};
+const checks = [STAND_IN_ALLOW];
+const findingsOf = async (id, root, { app = 'demo', options = {} } = {}) => (await runChecks({ root, app, only: [id], options, registry: checks })).findings;
 
 const FILE = 'conformance/cX-allow.json';
 const entry = (extra = {}) => ({ path: 'a/b.rs', site: 'needle', reason: 'a reason long enough', ...extra });
@@ -81,8 +129,7 @@ test('allow list: a whole float count is its integer, as the Rust host reads it'
  * kept to one line so that no check flags this file itself.
  */
 const SAMPLE = {
-  C135: ['apps/a/src/x.spec.ts', "installLeakDetector({ mode: 'off' });\n"],
-  C140: ['apps/a/app/src/x.store.ts', '// per-item: each runner answers on its own pipe\n'],
+  C997: ['apps/a/src/x.spec.ts', "installLeakDetector({ mode: 'off' });\n"],
 };
 const users = checks.filter((c) => c.allowList);
 
@@ -99,9 +146,8 @@ test('allow list: the reader reads and parses the file once, and a file it could
   assert.deepEqual(l.warnings().map((f) => f.message), ['stale allow entry (a/b.rs: needle) matches no site', 'stale allow entry (a/gone.rs: needle) matches no site']);
 });
 
-test('allow list: every check that reads one has a sample here, and C135 and C140 read one (C30 and C131 are Rust-only)', () => {
+test('allow list: every check on this host that reads one has a sample here (the checks that read one are all Rust-only now)', () => {
   assert.deepEqual(users.map((c) => c.id).filter((id) => !SAMPLE[id]), []);
-  assert.deepEqual(users.map((c) => c.id), ['C135', 'C140']);
 });
 
 test('allow list: a broken allow file is one unwaivable check-broken finding and nothing else, for every check that reads one', async () => {
@@ -147,7 +193,7 @@ function growthRepo(base, now) {
   return root;
 }
 const ok = (count) => ({ path: 'apps/a/src/ok.spec.ts', site: "mode: 'off'", reason: 'baseline: opt-outs that were there before the list', count });
-const grew = async (root) => (await findingsOf('C135', root, { options: { baseRef: 'main' } })).filter((f) => /allow list (grew|.s shrink-only)/.test(f.message));
+const grew = async (root) => (await findingsOf('C997', root, { options: { baseRef: 'main' } })).filter((f) => /allow list (grew|.s shrink-only)/.test(f.message));
 
 test('allow list growth: an unchanged or shrunk list says nothing, a raised count or a new entry is one unwaivable finding at the allow file', async () => {
   assert.deepEqual(await grew(growthRepo([ok(3)], [ok(3)])), []);
@@ -169,13 +215,13 @@ function movedRepo(now, extraLine = '') {
   sh(root, 'commit', '-q', '-a', '-m', 'move');
   return root;
 }
-const errorsOf = async (root) => (await findingsOf('C135', root, { options: { baseRef: 'main' } })).filter((f) => f.severity === 'error');
+const errorsOf = async (root) => (await findingsOf('C997', root, { options: { baseRef: 'main' } })).filter((f) => f.severity === 'error');
 const moved = (e) => ({ ...e, path: 'apps/a/src/moved.spec.ts' });
 
 test('allow list rename: an entry follows its file when git sees a pure move, whether or not it was rewritten; a rewrite is not growth (ER-21)', async () => {
   const unrewritten = movedRepo([ok(3)]);
   assert.deepEqual(await errorsOf(unrewritten), [], 'the old path still counts for the new file');
-  const said = (await findingsOf('C135', unrewritten, { options: { baseRef: 'main' } })).map((f) => f.message);
+  const said = (await findingsOf('C997', unrewritten, { options: { baseRef: 'main' } })).map((f) => f.message);
   assert.ok(said.some((m) => /follows its file, which moved to apps\/a\/src\/moved\.spec\.ts/.test(m)), 'and the warning asks for the rewrite');
   assert.deepEqual(await errorsOf(movedRepo([moved(ok(3))])), [], 'a rewritten entry is not growth');
 });
@@ -201,7 +247,7 @@ test('allow list growth: a list new at the merge base is an empty base, so its e
   assert.match(intro[0].message, /the allow list grew: 3 entries are/);
   assert.deepEqual(await grew(makeApp({ 'conformance/c135-allow.json': allowJson([ok(3)]) })), [], 'no .git: nothing to compare, nothing said');
   const none = growthRepo([ok(1)], [ok(1)]);
-  const w = (await findingsOf('C135', none, { options: { baseRef: 'no-such-ref' } })).filter((f) => /allow list's shrink-only rule is not enforced/.test(f.message));
+  const w = (await findingsOf('C997', none, { options: { baseRef: 'no-such-ref' } })).filter((f) => /allow list's shrink-only rule is not enforced/.test(f.message));
   assert.equal(w.length, 1, 'a checkout where git cannot give a base says so, never silence');
 });
 
@@ -223,7 +269,7 @@ function trainRepo(base, trainList, memberList) {
   sh(root, 'commit', '-q', '-a', '--allow-empty', '-m', 'member');
   return root;
 }
-const growthOn = async (root, baseRef) => (await findingsOf('C135', root, { options: { baseRef } })).filter((f) => /allow list grew/.test(f.message));
+const growthOn = async (root, baseRef) => (await findingsOf('C997', root, { options: { baseRef } })).filter((f) => /allow list grew/.test(f.message));
 
 test('target ref: the train\'s own entries are not growth of a member branch measured against the train, but are against main', async () => {
   const root = trainRepo([ok(1)], [ok(3)], [ok(3)]);
@@ -282,7 +328,7 @@ test('target ref: an empty PADDOCK_BASE_REF or run ref is unset', () => {
 
 test('allow list growth: a target ref that cannot be seen is a warning locally and a not-measured error in CI (ADR 0089)', async () => {
   const root = growthRepo([ok(1)], [ok(1)]);
-  const said = async (ci) => (await findingsOf('C135', root, { options: { baseRef: 'no-such-ref', ci } })).filter((f) => /allow list's shrink-only rule/.test(f.message));
+  const said = async (ci) => (await findingsOf('C997', root, { options: { baseRef: 'no-such-ref', ci } })).filter((f) => /allow list's shrink-only rule/.test(f.message));
   const local = await said(false);
   assert.deepEqual(local.map((f) => [f.severity, f.unwaivable ?? false]), [['warn', false]]);
   const ci = await said(true);
@@ -304,7 +350,7 @@ test('allow list growth: a base in the older format says so with its own fix', a
   sh(root, 'checkout', '-q', '-b', 'topic');
   writeFileSync(join(root, 'conformance/c135-allow.json'), allowJson([ok(1)]));
   sh(root, 'commit', '-q', '-a', '-m', 'new');
-  const w = (await findingsOf('C135', root, { options: { baseRef: 'main' } })).filter((f) => /allow list's shrink-only rule is not enforced/.test(f.message));
+  const w = (await findingsOf('C997', root, { options: { baseRef: 'main' } })).filter((f) => /allow list's shrink-only rule is not enforced/.test(f.message));
   assert.equal(w.length, 1);
   assert.match(w[0].message, /cannot be parsed/);
   assert.match(w[0].fix, /older format/);
