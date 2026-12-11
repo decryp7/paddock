@@ -433,6 +433,15 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    /// The hash build.rs writes to OUT_DIR is the `PADDOCK_DEV_HASH` the build ran with (cargo gives rustc the same environment, and
+    /// build.rs keeps `rerun-if-env-changed` for it), and nothing when none was passed: the file replaced `option_env!`, which takes only a
+    /// literal (C175).
+    #[test]
+    fn the_embedded_hash_is_the_build_time_hash_variable() {
+        let built = option_env!("PADDOCK_DEV_HASH").filter(|h| !h.is_empty());
+        assert_eq!(EMBEDDED, built);
+    }
+
     /// The child echoes more than a pipe holds: its output must be read while it runs, or it blocks until the limit.
     #[cfg(unix)]
     #[test]
