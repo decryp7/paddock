@@ -382,33 +382,41 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// The push runs through the shared runner: the token reaches that one child through the scoped askpass program (so a remote that
-    /// asks for credentials gets them from the environment), `GITEA_TOKEN` itself is never in the child, and a new ref is a plain push.
-    #[test]
-    fn the_push_child_keeps_the_callers_credentials_and_a_new_ref_needs_no_force() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (work, bare, scratch) = (tmp.path().join("work"), tmp.path().join("origin.git"), tmp.path().join("trial"));
-        std::fs::create_dir(&work).unwrap();
-        git(&work, &["init", "-q", "-b", "main"]);
-        git(&work, &["init", "-q", "--bare", bare.to_str().unwrap()]);
-        git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
-        std::fs::write(work.join("f"), "1\n").unwrap();
-        git(&work, &["add", "f"]);
-        git(
-            &work,
-            &[
+    /// A working copy with one commit and an empty bare origin beside it, copied from a template built once per machine (rule 102,
+    /// ER-20); `origin` is added after the copy because its url is an absolute path.
+    fn origin_and_work() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let t = paddock_testkit::git_fixture::template("trial-dispatch-work", include_str!("trial_dispatch.rs"), |b, _| {
+            let (work, bare) = (b.join("work"), b.join("origin.git"));
+            std::fs::create_dir(&work).unwrap();
+            git(&work, &["init", "-q", "-b", "main"]);
+            git(&work, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+            std::fs::write(work.join("f"), "1\n").unwrap();
+            git(&work, &["add", "f"]);
+            let id = [
                 "-c",
                 "user.name=t",
                 "-c",
                 "user.email=t@example.invalid",
                 "-c",
                 "commit.gpgsign=false",
-                "commit",
-                "-q",
-                "-m",
-                "a",
-            ],
-        );
+            ];
+            let mut args = id.to_vec();
+            args.extend(["commit", "-q", "-m", "a"]);
+            git(&work, &args);
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let (work, bare, scratch) = (tmp.path().join("work"), tmp.path().join("origin.git"), tmp.path().join("trial"));
+        paddock_testkit::git_fixture::copy_tree(&t.join("work"), &work);
+        paddock_testkit::git_fixture::copy_tree(&t.join("origin.git"), &bare);
+        git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        (tmp, work, bare, scratch)
+    }
+
+    /// The push runs through the shared runner: the token reaches that one child through the scoped askpass program (so a remote that
+    /// asks for credentials gets them from the environment), `GITEA_TOKEN` itself is never in the child, and a new ref is a plain push.
+    #[test]
+    fn the_push_child_keeps_the_callers_credentials_and_a_new_ref_needs_no_force() {
+        let (_tmp, work, bare, scratch) = origin_and_work();
         let url = bare.to_str().unwrap();
         push_with(&work, url, &scratch, "sync/m/aaaaaaaaa", "1m", Some("tok".into())).unwrap();
         assert_eq!(
@@ -476,29 +484,7 @@ mod tests {
     /// An old flat ref (or flat trial ref) on origin is found, and its absence is an empty answer, not a pass of a blind check.
     #[test]
     fn the_old_flat_refs_of_a_member_are_found_on_origin_and_only_those() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (work, bare, scratch) = (tmp.path().join("work"), tmp.path().join("origin.git"), tmp.path().join("trial"));
-        std::fs::create_dir(&work).unwrap();
-        git(&work, &["init", "-q", "-b", "main"]);
-        git(&work, &["init", "-q", "--bare", bare.to_str().unwrap()]);
-        git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
-        std::fs::write(work.join("f"), "1\n").unwrap();
-        git(&work, &["add", "f"]);
-        git(
-            &work,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-q",
-                "-m",
-                "a",
-            ],
-        );
+        let (_tmp, work, bare, scratch) = origin_and_work();
         let url = bare.to_str().unwrap();
         assert!(flat_refs_with(&work, url, &scratch, "feat/x", None).unwrap().is_empty());
         for r in ["sync/feat/x", "trial/sync/feat/x", "sync/feat/y"] {
