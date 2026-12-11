@@ -10,11 +10,9 @@
 //! `secret` over the `paddock_env::Vars` the adapter holds, with the `declared::PADDOCK_*` constant), which also carries the default
 //! and the secret flag.
 //!
-//! The starting list is the report itself (ER-46: lists only shrink, no baseline file: a baseline needs the user's approval): the
-//! count at the first run is recorded in docs/gates.toml (`[[report_only]]` C175).
-//!
-//! **Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree**, recorded here and in docs/gates.toml,
-//! review by 2026-12-10. Rust host only: born in Rust.
+//! No baseline file (ER-46): the report is the list. Errors, blocking (mode gate) since its first green run on the real tree
+//! (ER-41): FIRST_GREEN_RUN. The 187 sites of tools/paddock-dev (2026-12-11) were migrated to `declared::PADDOCK_*.name` in the branches
+//! chore/c175-declare, -ci-host, -isolation, -checks and -rest (decision 373). Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::jsre::rx;
@@ -101,7 +99,7 @@ impl Check for C175 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -167,7 +165,7 @@ impl Check for C175 {
                         "Declare it in crates/paddock-ci-config/src/settings/declared.rs (name, type, default, who sets it), then read it through the settings (ADR 0123 section 5).".to_string(),
                     )
                 };
-                findings.push(Finding::warn("C175", RULE, f, s.line, message, &fix));
+                findings.push(Finding::error("C175", RULE, f, s.line, message, &fix));
             }
         }
         CheckOutput {
@@ -205,7 +203,11 @@ mod tests {
     #[test]
     fn a_comment_a_message_a_prefix_and_a_non_ascii_prefix_are_no_site() {
         let t = "// \"PADDOCK_X\"\n/// reads \"PADDOCK_X\"\nfn a() {\n    let m = \"PADDOCK_X is not set\";\n    let p = \"PADDOCK_CI_\";\n    let é = \"→\"; let n = \"PADDOCK_Y\";\n}\n";
-        assert_eq!(lines(t, false), vec![(6, "PADDOCK_Y".into())], "only the whole literal after a non-ASCII char is found at its place");
+        assert_eq!(
+            lines(t, false),
+            vec![(6, "PADDOCK_Y".into())],
+            "only the whole literal after a non-ASCII char is found at its place"
+        );
     }
 
     #[test]
