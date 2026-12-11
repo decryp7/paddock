@@ -683,6 +683,42 @@ fn no_workflow_runs_on_a_pull_request() {
     );
 }
 
+/// A release workflow's `gates` job asks ci.yml for WebKit on no manual dispatch (user decision 382): a rule 54 run builds the installers
+/// and leaves the testing to the train's `ci.yml` run, and WebKit runs only in the nightly, on a tag and on a manual `ci.yml` run with
+/// `webkit` (rule 54 (a4)). A tag still gets it: the planner reads the ref (`plan_ci::wants_webkit`), not this input.
+#[test]
+fn a_release_workflows_gates_never_ask_for_webkit_on_a_manual_dispatch() {
+    use paddock_ci_config::expr::{Val, eval};
+    let dispatch = |name: &str| match name {
+        "github.event_name" => Val::Str("workflow_dispatch".into()),
+        _ => Val::Unknown,
+    };
+    // Positive control (ER-33): the evaluator sees a dispatch condition, so an absent or false answer below is not blindness.
+    assert_eq!(eval("github.event_name == 'workflow_dispatch'", &dispatch).0, Val::Bool(true));
+    let mut gated = 0;
+    for f in tracked()
+        .into_iter()
+        .filter(|f| f.starts_with(".gitea/workflows/") && f.ends_with("-release.yml"))
+    {
+        let doc = paddock_ci_config::yaml::parse(&read(&f).replace("\r\n", "\n")).unwrap_or_else(|e| panic!("{f}: {e:?}"));
+        let Some(gates) = doc.get("jobs").and_then(|j| j.get("gates")) else {
+            continue;
+        };
+        gated += 1;
+        let Some(webkit) = gates.get("with").and_then(|w| w.get_text("webkit")) else {
+            continue;
+        };
+        let inner = webkit.trim();
+        let inner = inner.strip_prefix("${{").and_then(|v| v.strip_suffix("}}")).unwrap_or(inner);
+        let answer = eval(inner, &dispatch).0;
+        assert!(
+            matches!(&answer, Val::Bool(false)) || matches!(&answer, Val::Str(s) if s.is_empty() || s == "false"),
+            "{f}: the gates job asks ci.yml for WebKit on a manual dispatch ({inner} = {answer:?}); a rule 54 run builds installers only (decision 382)"
+        );
+    }
+    assert!(gated >= 4, "the release workflows with a gates job were not found ({gated})");
+}
+
 /// The active apps (docs/ci-active-apps.toml, tools/paddock-dev/src/active_apps.rs) read through the one accessor and name only apps
 /// that have a CI contract; the how-to is documented.
 #[test]
