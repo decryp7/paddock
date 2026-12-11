@@ -2,8 +2,11 @@
 //! stand-in reads the MERGED tree it is handed, so a branch that merges textually and no longer builds goes red for the right reason.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
+use crate::ci_runs::rule54::member::MemberState;
 use crate::merge_check::gates::GateRun;
+use crate::merge_check::sync_member::Made;
 use paddock_testkit::git_fixture::{copy_tree, lf_only, template};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
@@ -149,9 +152,205 @@ fn compiles(root: &Path) -> Result<GateRun, String> {
     answer(0, &GREEN)
 }
 
+/// "The planner and the trial reader": what a branch reaches and what its trial says, by branch name; `NoRelease` reaches no app.
+struct FakeLook {
+    required: &'static [&'static str],
+    state: fn(&BTreeSet<String>) -> MemberState,
+    asked: Mutex<Vec<(String, String)>>,
+}
+
+impl Look for FakeLook {
+    fn required(&self, _root: &Path, _head: &str, _bases: &[String]) -> Result<BTreeSet<String>, String> {
+        Ok(self.required.iter().map(|a| (*a).to_string()).collect())
+    }
+
+    fn state(&self, _root: &Path, head: &str, synced: Option<&str>, _bases: &[String]) -> MemberState {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((synced.unwrap_or("").to_string(), head.to_string()));
+        (self.state)(&self.required.iter().map(|a| (*a).to_string()).collect())
+    }
+}
+
+struct NoRelease;
+
+impl Look for NoRelease {
+    fn required(&self, _root: &Path, _head: &str, _bases: &[String]) -> Result<BTreeSet<String>, String> {
+        Ok(BTreeSet::new())
+    }
+
+    fn state(&self, _root: &Path, _head: &str, _synced: Option<&str>, _bases: &[String]) -> MemberState {
+        panic!("a branch that reaches no release app reads no trial")
+    }
+}
+
+/// A tree with no prerequisites register: nothing to prepare (what the other fixtures are).
+struct NoRegister;
+
+impl Readiness for NoRegister {
+    fn ready(&self, _root: &Path, _needs: &[String]) -> Result<Option<Made>, String> {
+        Ok(None)
+    }
+}
+
+/// The real step's stand-in: records what each tree was asked for and makes `ui/dist` in the tree when asked for `ui-dist`, or says
+/// `answer` when that is a refusal.
+struct FakeReady {
+    asked: Mutex<Vec<Vec<String>>>,
+    exit: Exit,
+}
+
+impl Readiness for FakeReady {
+    fn ready(&self, root: &Path, needs: &[String]) -> Result<Option<Made>, String> {
+        self.asked.lock().unwrap().push(needs.to_vec());
+        if self.exit == Exit::Ok && needs.iter().any(|n| n == "ui-dist") {
+            std::fs::create_dir_all(root.join("ui/dist")).unwrap();
+        }
+        let text = if self.exit == Exit::Ok {
+            vec!["ready: ui-dist made (0.0 s)".to_string()]
+        } else {
+            vec!["::error::ready: ui-dist NOT MEASURED: the build failed. Next step: ./dev deps ui".to_string()]
+        };
+        Ok(Some(Made {
+            text,
+            exit: self.exit,
+            data: json!([]),
+        }))
+    }
+}
+
+/// `needs-ui`: a branch whose change makes the generator `ui-gen` due, and that generator needs `ui-dist` (docs/generators.toml of the
+/// branch itself, as the register is part of the tree the rows read).
+fn needs_ui_branch(r: &Fixture) {
+    git(r.path(), &["checkout", "-q", "-b", "needs-ui", "old"]);
+    std::fs::create_dir_all(r.path().join("docs")).unwrap();
+    std::fs::create_dir_all(r.path().join("ui")).unwrap();
+    commit(
+        r.path(),
+        &[
+            (
+                "docs/generators.toml",
+                "version = 1\n[[generator]]\nid = \"ui-gen\"\nwhat = \"w\"\ncheck = [\"true\"]\nregenerate = \"true\"\npaths = [\"ui/**\"]\ncost = \"fast\"\nneeds = [\"ui-dist\"]\n",
+            ),
+            (
+                "docs/prerequisites.toml",
+                "version = 1\n[[prerequisite]]\nid = \"ui-dist\"\nwhat = \"w\"\nscope = \"worktree\"\nwhen = \"on-demand\"\ncost = \"heavy\"\ncheck = \"setup\"\nsetup = \"./dev x\"\nlock = \"l\"\nowner = \"o\"\n",
+            ),
+            ("ui/x.ts", "1\n"),
+        ],
+        "feat: needs ui",
+    );
+    git(r.path(), &["checkout", "-q", "main"]);
+}
+
+/// "The generator row": it reads `ui/dist` of the merged tree and cannot look without it, as `gen check` cannot.
+fn reads_ui_dist(root: &Path) -> Result<GateRun, String> {
+    if root.join("ui/x.ts").exists() && !root.join("ui/dist").exists() {
+        let mut rows = GREEN.to_vec();
+        rows[4] = (
+            "goldens",
+            "not measured",
+            "ui/dist is missing: ./dev worktree ready --needs ui-dist",
+        );
+        return answer(6, &rows);
+    }
+    answer(0, &GREEN)
+}
+
+#[test]
+fn a_branch_whose_due_generator_needs_ui_dist_is_measured_because_ready_check_made_it_first() {
+    let r = repo();
+    needs_ui_branch(&r);
+    let ready = FakeReady {
+        asked: Mutex::new(Vec::new()),
+        exit: Exit::Ok,
+    };
+    let names = vec!["needs-ui".to_string()];
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(reads_ui_dist),
+        &NoRelease,
+        &ready,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    assert_eq!(verdicts(&report), [("needs-ui".to_string(), "ok".to_string())]);
+    // asked once for what the due generator needs, in the merged tree, and for nothing else
+    assert_eq!(ready.asked.lock().unwrap().as_slice(), [vec!["ui-dist".to_string()]]);
+}
+
+#[test]
+fn positive_control_without_the_preparation_the_same_branch_is_not_measured() {
+    let r = repo();
+    needs_ui_branch(&r);
+    let names = vec!["needs-ui".to_string()];
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(reads_ui_dist),
+        &NoRelease,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(
+        verdicts(&report),
+        [("needs-ui".to_string(), "not measured".to_string())],
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_tree_that_cannot_be_made_ready_is_not_measured_with_the_cause_and_the_rows_do_not_run() {
+    let r = repo();
+    needs_ui_branch(&r);
+    let ready = FakeReady {
+        asked: Mutex::new(Vec::new()),
+        exit: Exit::NotMeasured,
+    };
+    let never = Fake(|_: &Path| -> Result<GateRun, String> { panic!("rows on a tree that is not ready are not run") });
+    let names = vec!["needs-ui".to_string()];
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &never,
+        &NoRelease,
+        &ready,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(
+        verdicts(&report),
+        [("needs-ui".to_string(), "not measured".to_string())],
+        "{}",
+        report.text
+    );
+    assert!(report.text.contains("ui-dist NOT MEASURED"), "{}", report.text);
+}
+
 fn check(r: &Fixture, names: &[&str], rows: &(dyn StaticGates + Sync), lanes: usize) -> (Report, Spawns) {
     let names: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
-    run(Some(r.path()), &names, "origin/main", rows, lanes, &AtomicBool::new(false)).unwrap()
+    run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        rows,
+        &NoRelease,
+        &NoRegister,
+        lanes,
+        &AtomicBool::new(false),
+    )
+    .unwrap()
 }
 
 /// The text with every run of blanks one space: the names are padded to one column.
@@ -412,20 +611,69 @@ fn a_lane_is_locked_while_in_use_skipped_when_held_and_taken_over_when_its_holde
 }
 
 /// A run that was killed leaves its lanes; the next run uses them and makes no new leftover.
+///
+/// How many lanes a run makes is the number of lanes it holds at once, which depends on how its threads interleave (a thread that
+/// starts late may take a lane an early one already freed): one to three for three branches, and a later run that overlaps more may
+/// rightly make one more. So the first run here holds all three lanes at the same time (each stand-in row waits for the other two to
+/// arrive, no timing assumed, ER-12): it leaves exactly lanes 0 to 2, and the second run, however its threads interleave, can only
+/// take those.
 #[test]
 fn a_second_run_reuses_the_lanes_of_the_first_and_makes_no_new_folder() {
     let r = repo();
-    check(&r, &["clean", "broken", "conflict"], &Fake(compiles), 3);
+    let meet = Meet::new();
+    let together = Fake(|root: &Path| {
+        meet.arrive();
+        let met = meet.all_here(3);
+        let done = if met {
+            compiles(root)
+        } else {
+            Err("the other lanes never arrived".into())
+        };
+        meet.leave();
+        done
+    });
+    let (report, _) = check(&r, &["clean", "clean", "clean"], &together, 3);
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    assert_eq!(
+        meet.peak.load(Ordering::SeqCst),
+        3,
+        "the three lanes were never inside the rows together"
+    );
     let first = r.left_behind().1;
-    // How many lanes a short run takes depends on how fast its threads finish (a thread that starts late may take a lane an
-    // early one already freed): between one and three, never more.
-    assert!((1..=3).contains(&first.len()), "{first:?}");
+    assert_eq!(first.len(), 3, "{first:?}");
     check(&r, &["clean", "broken", "conflict"], &Fake(compiles), 3);
     let second = r.left_behind().1;
     assert!(
-        second.iter().all(|f| first.contains(f)),
+        second.iter().all(|f| first.contains(f)) && second.len() == first.len(),
         "a new folder was made: {first:?} then {second:?}"
     );
+}
+
+/// The interleaving the old assertion ("a second run makes no new folder") got wrong under load, made explicit: a first run that held one
+/// lane at a time leaves lane 0 only; a second run that holds three at once reuses lane 0 and makes exactly the two it lacks, never a
+/// second folder for a lane that exists and never more than the limit.
+#[test]
+fn a_run_that_holds_more_lanes_at_once_than_the_earlier_one_makes_only_the_missing_lanes() {
+    let r = repo();
+    check(&r, &["clean", "clean", "clean"], &Fake(compiles), 1);
+    assert_eq!(r.left_behind().1, [scratch::lane_name(0)], "one lane at a time leaves one lane");
+    let meet = Meet::new();
+    let together = Fake(|root: &Path| {
+        meet.arrive();
+        let met = meet.all_here(3);
+        let done = if met {
+            compiles(root)
+        } else {
+            Err("the other lanes never arrived".into())
+        };
+        meet.leave();
+        done
+    });
+    let (report, _) = check(&r, &["clean", "clean", "clean"], &together, 3);
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    let mut after = r.left_behind().1;
+    after.sort();
+    assert_eq!(after, [scratch::lane_name(0), scratch::lane_name(1), scratch::lane_name(2)]);
 }
 
 /// With every lane held by other runs nothing is measured, and the verdict says why (never a pass).
@@ -569,8 +817,92 @@ fn a_stop_request_is_interrupted_and_starts_no_new_branch() {
     let r = repo();
     let names: Vec<String> = ["clean", "broken"].iter().map(|s| (*s).to_string()).collect();
     let stop = AtomicBool::new(true);
-    let (report, spawns) = run(Some(r.path()), &names, "origin/main", &Fake(compiles), 2, &stop).unwrap();
+    let (report, spawns) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(compiles),
+        &NoRelease,
+        &NoRegister,
+        2,
+        &stop,
+    )
+    .unwrap();
     assert_eq!(report.exit, Exit::Interrupted, "{}", report.text);
     assert_eq!(spawns.per_branch, [0, 0]);
     assert!(r.left_behind().1.iter().all(|f| f.starts_with("ready-check-lane-")));
+}
+
+/// User decision 340 (ER-21, third instance): a queued branch that reaches a release app and has no green apps-on trial of its head is
+/// `not measured: rule54: needed (<apps>)` with the command that makes the trial, never `ok`; with the trial held it is `ok`; a branch that
+/// is red keeps its verdict and reads no trial.
+#[test]
+fn a_clean_branch_that_reaches_a_release_app_without_its_apps_on_trial_is_not_measured_with_the_trial_command() {
+    let r = repo();
+    let missing = FakeLook {
+        required: &["dyno", "pitwall"],
+        state: |req| MemberState::Missing(req.clone()),
+        asked: Mutex::new(Vec::new()),
+    };
+    let names = vec!["clean".to_string()];
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(compiles),
+        &missing,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(report.exit, Exit::NotMeasured, "{}", report.text);
+    assert_eq!(verdicts(&report), [("clean".to_string(), "not measured".to_string())]);
+    let line = flat(&report.text);
+    assert!(line.contains("rule54: needed (dyno, pitwall)"), "{line}");
+    assert!(
+        line.contains("./dev ci dispatch ci.yml --trial clean --onto origin/main --activate dyno,pitwall --max 2h"),
+        "{line}"
+    );
+    // its own trial, `trial/<branch>`, of its own head
+    let head = git(r.path(), &["rev-parse", "clean"]);
+    assert_eq!(missing.asked.lock().unwrap().as_slice(), [("clean".to_string(), head)]);
+
+    // with the green apps-on trial held, the same branch is ok
+    let held = FakeLook {
+        required: &["dyno", "pitwall"],
+        state: |req| MemberState::Held {
+            run: Some(9),
+            required: req.clone(),
+        },
+        asked: Mutex::new(Vec::new()),
+    };
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(compiles),
+        &held,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+
+    // a red branch stays red and reads no trial
+    let names = vec!["broken".to_string()];
+    let (report, _) = run(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(compiles),
+        &missing,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(verdicts(&report), [("broken".to_string(), "red".to_string())], "{}", report.text);
+    assert_eq!(missing.asked.lock().unwrap().len(), 1, "only the clean branch read a trial");
 }

@@ -474,6 +474,44 @@ const ARTIFACT_SHAPES: &[ArtifactShape] = &[
     },
 ];
 
+/// A recorded failed run and the one-line first error `ci rule54` prints for its failed job (user decision 349, ER-21): read from the
+/// failed step's own part of the log through the job's step list, never from text anywhere in the job.
+struct FirstErrorShape {
+    /// The folder below `tests/fixtures/runs`.
+    name: &'static str,
+    /// The run.
+    run: u64,
+    /// Its failed job.
+    job: &'static str,
+    /// The first error the reader prints for it.
+    error: &'static str,
+    /// A line of the recorded log that is NOT the answer (the trap the shape holds) and the reader must not print, when the recording
+    /// keeps one.
+    trap: Option<&'static str>,
+    /// Why: one line.
+    why: &'static str,
+}
+
+/// The first-error shapes. Add one when a first error named the wrong line.
+const FIRST_ERROR_SHAPES: &[FirstErrorShape] = &[
+    FirstErrorShape {
+        name: "first-error-cargo-deny",
+        run: 9969,
+        job: "gates (version, icons, ui, app)",
+        error: "advisories FAILED, bans ok, licenses ok, sources ok (step \"App (fmt, clippy, tests on the mock runtime, advisories)\" exited with code 1)",
+        trap: Some("no-such-drawio"),
+        why: "shell-demo-release, rule 54 run on train bb's successor (2026-12-09): `cargo deny` failed on the yanked serde 1.0.229 and printed no annotation; the one line named a passing step's negative control (`svg-drift: draw.io ... no-such-drawio`, printed minutes before the failing step) instead",
+    },
+    FirstErrorShape {
+        name: "first-error-compile-error",
+        run: 9846,
+        job: "app pitcrew (windows-latest)",
+        error: "error[E0433]: cannot find type `CacheReason` in this scope",
+        trap: None,
+        why: "pitcrew-release on train bb's throwaway ref (2026-12-06): a Windows compile error, the first shape of the class (the first error was the script's own `echo \"::error::rustup ...\"` source line; the recorder keeps no such line, a_script_line_that_mentions_an_error_annotation_is_not_the_first_error holds it); the step's own compiler line wins over the `failed (exit 101)` wrapper",
+    },
+];
+
 fn dir_of(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(name)
 }
@@ -613,6 +651,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .iter()
         .map(|s| s.name.to_string())
         .chain(ARTIFACT_SHAPES.iter().map(|s| s.name.to_string()))
+        .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .collect();
     named.sort();
     named.dedup();
@@ -620,6 +659,44 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         folders, named,
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
+}
+
+#[test]
+fn a_recorded_red_prints_the_error_of_its_failed_step_and_no_other_line() {
+    for shape in FIRST_ERROR_SHAPES {
+        let mut f = serve(shape.name);
+        let read = super::rule54::read_run(&mut client(&mut f), shape.run).unwrap();
+        let job = read
+            .failed
+            .iter()
+            .find(|j| j.name == shape.job)
+            .unwrap_or_else(|| panic!("{}: no failed job {:?}", shape.name, shape.job));
+        assert_eq!(job.error, shape.error, "{}: {}", shape.name, shape.why);
+        if let Some(trap) = shape.trap {
+            assert!(
+                !job.error.contains(trap),
+                "{}: the trap line was printed: {}",
+                shape.name,
+                job.error
+            );
+            // The trap is in the recorded log: the shape shows the reader skipped it, not that the recording lacks it.
+            let id = failed_job_id(shape.name, shape.run, shape.job);
+            let raw = std::fs::read_to_string(dir_of(shape.name).join(format!("log-{id}.txt"))).unwrap();
+            assert!(raw.contains(trap), "{}: the recording no longer holds its trap line", shape.name);
+        }
+    }
+}
+
+fn failed_job_id(name: &str, run: u64, job: &str) -> u64 {
+    let jobs = std::fs::read_to_string(dir_of(name).join(format!("jobs-{run}.json"))).unwrap();
+    let jobs: Value = serde_json::from_str(&jobs).unwrap();
+    jobs["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["name"] == job)
+        .and_then(|j| j["id"].as_u64())
+        .unwrap()
 }
 
 #[test]
