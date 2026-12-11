@@ -5336,6 +5336,15 @@ could be dispatched. **Rule:** a tool path whose output another check judges is 
 The check now accepts the change exactly when `Paddock-Trial-Activate` names the apps newly switched on and nothing else of the file
 changed (`backwards::activation_only`; test `the_real_merge_check_accepts_exactly_the_activation_the_trailer_names`).
 
+## Locks nobody released piled up a second time (2026-12-11, decision 380, ER-21)
+
+Decision 235 (2026-12-03) dropped 267 locked worktrees by hand and made only the landing step drop a train's. Eight days later 215 of 235
+worktrees were locked again (1.6 TiB of worktrees, 714 GiB of gen-check folders, the dev disk at 92%): a lock records who a worktree is for,
+never whether that someone still exists, and no cleanup may remove a locked worktree (ER-2). Class: a **hold with no liveness**, seen twice.
+**Rule:** a lock carries its owner's process identity (`session=<pid>@<start>` in the note, `paddock_proc::ProcessId`), and `clean` releases it
+only when that identity is proven gone and the work is pushed, clean, unstashed and unused; unknown owners wait 7 days. The kept folders that
+serve worktrees carry a cap with least-recently-used eviction that spares live ones (`gen-check`, 200 GiB). Tests: `tests/it/worktree/expiry.rs`.
+
 ## Four tests read the live active-apps registry (2026-12-07, decision 316, rule 115)
 
 Run 9891, the activated trial of a serde_json bump, switched apps on in `docs/ci-active-apps.toml`; four tests of `fix/rule54-review` read that

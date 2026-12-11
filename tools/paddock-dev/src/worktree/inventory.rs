@@ -4,6 +4,7 @@
 //! with `git worktree remove` (never `rm`, never `--force`): git itself refuses a locked or modified worktree, so a
 //! mistake in these checks still cannot delete one. Locked ones are listed with their owner note and kept.
 
+use super::expiry::Life;
 use super::git::{Repo, WorkState, WorktreeInfo, git_at, worktrees};
 use super::note::{Note, format_utc, now_secs};
 use super::ops::{git_failure, owner_failure};
@@ -60,6 +61,8 @@ pub struct Row {
     pub dirty: Option<bool>,
     /// A process has its current folder inside (`None`: not known here).
     pub in_use: Option<bool>,
+    /// For a locked worktree: whether its owner's session still exists ([`super::expiry`]); `None` when it is not locked.
+    pub life: Option<Life>,
 }
 
 impl Row {
@@ -119,9 +122,13 @@ pub fn rows(repo: &Repo, base: &str, with_in_use: bool) -> Result<Vec<Row>, CliE
             Some(Ok(f)) if !w.prunable => Some(procs::any_inside(f, &PathBuf::from(&w.path))),
             _ => None,
         };
+        let lock_age = note.as_ref().and_then(|n| n.created).map(|c| now.saturating_sub(c));
+        // per-item: one process look (and, for an old free-text lock, one git call) per locked worktree; the owners differ per row.
+        let life = super::expiry::lock_life(&w, now);
         out.push(Row {
+            life,
             primary: i == 0,
-            lock_age: note.as_ref().and_then(|n| n.created).map(|c| now.saturating_sub(c)),
+            lock_age,
             merged: merged_state(repo, &w, base),
             owner: owners.get(&k).cloned(),
             note,
@@ -197,7 +204,9 @@ pub fn list(repo: &Repo, base: &str) -> Result<Report, CliError> {
 }
 
 /// Why `clean` keeps a worktree; `None` when it may be removed. `landed`: the landing step names this worktree (see [`Landed`]), so a
-/// lock does not keep it and a branch with no commits of its own is no reason either; everything else still does.
+/// lock does not keep it and a branch with no commits of its own is no reason either; everything else still does. A lock whose owner is
+/// released ([`Life::releasable`], user decision 380) does not keep it either, and "merged" is replaced by what the caller checks next
+/// for every removal: no commit that no remote has.
 pub fn keep_reason(r: &Row, base: &str, landed: bool) -> Option<String> {
     keep_reason_in(r, base, landed, false)
 }
@@ -212,24 +221,34 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
     if r.info.prunable {
         return Some("its folder is missing (git worktree prune)".to_string());
     }
-    if let Some(reason) = r.info.locked.as_ref().filter(|_| !landed) {
+    let expired = !landed && r.life.is_some_and(Life::releasable);
+    if let Some(reason) = r.info.locked.as_ref().filter(|_| !landed && !expired) {
+        let why = r.life.map_or(String::new(), |l| format!("; {}", l.describe()));
         return Some(match &r.note {
             Some(n) => format!(
-                "locked: owner {}:{}{}",
+                "locked: owner {}:{}{}{why}",
                 n.role,
                 n.task,
                 r.owner.as_ref().map_or(String::new(), |e| format!(", agent {}", e.agent_id))
             ),
-            None => format!("locked: {}", if reason.is_empty() { "no note" } else { reason }),
+            None => format!("locked: {}{why}", if reason.is_empty() { "no note" } else { reason }),
         });
     }
-    match r.merged {
-        _ if landed && scratch => {}
-        Merged::Yes => {}
-        Merged::No => return Some(format!("not merged into {base}")),
-        Merged::Empty if landed => {}
-        Merged::Empty => return Some("no commits yet".to_string()),
-        Merged::Unknown => return Some(format!("cannot tell whether it is merged into {base}")),
+    if expired {
+        // A released lock is no merge: the work may sit on a pushed branch only. The pushed check ([`WorkState::unpushed`]) follows in
+        // `clean`; an empty HEAD cannot be checked at all.
+        if r.info.head.is_empty() {
+            return Some("its HEAD is not known".to_string());
+        }
+    } else {
+        match r.merged {
+            _ if landed && scratch => {}
+            Merged::Yes => {}
+            Merged::No => return Some(format!("not merged into {base}")),
+            Merged::Empty if landed => {}
+            Merged::Empty => return Some("no commits yet".to_string()),
+            Merged::Unknown => return Some(format!("cannot tell whether it is merged into {base}")),
+        }
     }
     if r.dirty != Some(false) {
         return Some("uncommitted changes".to_string());
@@ -430,6 +449,24 @@ pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, ca
     if let Some(l) = landed {
         authorize_landed(repo, base, l, &rows, caller)?;
     }
+    clean_rows(repo, base, dry_run, landed, false, &rows)
+}
+
+/// Only the locked worktrees whose owner is released ([`Life::releasable`]), under the same checks as every removal: what `disk clean`
+/// runs before it looks at folders (user decision 380), so the self-clean frees the locks nobody holds any more.
+pub fn release_expired(repo: &Repo, base: &str, dry_run: bool) -> Result<Report, CliError> {
+    let rows = rows(repo, base, true)?;
+    clean_rows(repo, base, dry_run, None, true, &rows)
+}
+
+fn clean_rows(
+    repo: &Repo,
+    base: &str,
+    dry_run: bool,
+    landed: Option<&Landed>,
+    only_expired: bool,
+    rows: &[Row],
+) -> Result<Report, CliError> {
     let store = OwnerStore::open(&repo.common_dir);
     let (mut removed, mut kept) = (Vec::new(), Vec::new());
     let mut text = String::new();
@@ -437,6 +474,7 @@ pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, ca
         .iter()
         .filter(|r| !r.primary)
         .filter(|r| landed.is_none_or(|l| r.info.branch.as_deref().is_some_and(|b| l.names(b))))
+        .filter(|r| !only_expired || (r.info.locked.is_some() && r.life.is_some_and(Life::releasable)))
     {
         let k = r.key();
         let scratch = landed.is_some_and(|l| r.info.branch.as_deref().is_some_and(|b| l.is_scratch(b)));
@@ -446,7 +484,8 @@ pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, ca
                 _ => w,
             }),
             Some(w) => Some(w),
-            // Merged into the base is not pushed when the base is a local branch: a commit no remote has stays.
+            // Merged into the base is not pushed when the base is a local branch: a commit no remote has stays. For a released lock this
+            // is the whole "pushed" test (HEAD is on some remote branch, user decision 380).
             None => match WorkState::of(Path::new(&k)) {
                 Ok(s) if s.unpushed > 0 => Some(format!("{} commit(s) on no remote branch", s.unpushed)),
                 Ok(_) => r
@@ -465,11 +504,13 @@ pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, ca
         }
         if dry_run {
             let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true);
+            let released = r.life.filter(|l| landed.is_none() && l.releasable()).map(Life::describe);
             text.push_str(&format!(
-                "would remove {k}{}{kept_text}\n",
-                r.info.branch.as_ref().map_or(String::new(), |b| format!(", branch {b}"))
+                "would remove {k}{}{}{kept_text}\n",
+                r.info.branch.as_ref().map_or(String::new(), |b| format!(", branch {b}")),
+                released.as_ref().map_or(String::new(), |w| format!(" (lock released: {w})"))
             ));
-            removed.push(json!({"path": k, "branch": r.info.branch, "dry_run": true, "evicted": kept_data}));
+            removed.push(json!({"path": k, "branch": r.info.branch, "dry_run": true, "evicted": kept_data, "lock_released": released}));
             continue;
         }
         // No --force: git refuses what is modified. A locked worktree reaches here only when its landing named it: unlock, remove,
@@ -509,8 +550,15 @@ pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, ca
                 Err(e) => branch_note = format!(", branch {b} kept ({})", e.stderr.trim()),
             }
         }
-        text.push_str(&format!("removed {k}{branch_note}{kept_text}\n"));
-        removed.push(json!({"path": k, "branch": r.info.branch, "evicted": kept_data}));
+        let released = match r.life {
+            Some(l) if landed.is_none() && l.releasable() => Some(l.describe()),
+            _ => None,
+        };
+        text.push_str(&format!(
+            "removed {k}{branch_note}{}{kept_text}\n",
+            released.as_ref().map_or(String::new(), |w| format!(" (lock released: {w})"))
+        ));
+        removed.push(json!({"path": k, "branch": r.info.branch, "evicted": kept_data, "lock_released": released}));
     }
     // The landing's sync branches that no worktree holds (decision 357): after the worktrees, whose branches went with them.
     let (removed_branches, kept_branches) = match landed {
@@ -549,6 +597,7 @@ mod tests {
             merged: Merged::Yes,
             dirty: Some(false),
             in_use: Some(false),
+            life: None,
         }
     }
 

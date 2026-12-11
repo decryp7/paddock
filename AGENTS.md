@@ -67,6 +67,18 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   but uncommitted work, a commit no remote has, a stash or a process inside still does (`kept_branches` lists a kept branch with its
   reason). `merge sync-member` names a flat `sync/<member>` left in the clone, with its delete (`./dev worktree drop <path>` when a
   worktree has it checked out), even when no trial is pushed.
+- **A lock whose owner is gone expires (user decision 380, ER-21, 2026-12-11).** Decision 235's landing step drops a train's worktrees, but
+  a builder's, a reviewer's and a scratch worktree were still never dropped: 215 of 235 were locked, the dev disk was 92% full, with 1.6 TiB
+  of worktrees and 714 GiB of gen-check folders. `worktree add` now writes the owner's session into the lock note
+  (`session=<pid>@<start µs>`, a `paddock_proc::ProcessId`, rule 53: `--session-pid <pid>`, else `PADDOCK_SESSION_PID` (`none` records no session),
+  else the nearest `claude` ancestor of the command). `./dev worktree clean` releases and drops a **locked** worktree when all hold: the
+  session is proven gone (`ProcessId::presence` says `Gone`; an unreadable table is alive, ER-33) or the note names no session and the lock is
+  7+ days old; its HEAD is on a remote branch (no commit "on no remote branch"); it is clean; no stash names its branch; no process is
+  inside. Anything else is listed with its reason and kept, an unpushed one never removed. `./dev disk clean` runs the same release first
+  (`inventory::release_expired`, one call per repository), then brings `<root>/gen-check` under its 200 GiB cap, least recently used first and
+  never a folder whose worktree is locked by a live owner or has a process inside (`kept_folders::gen_check`, docs/kept-folders.toml;
+  measured in docs/benchmarks.md, "gen-check cap"). The integrator's train and sync worktrees keep following `clean --landed` above. The
+  code is `tools/paddock-dev/src/worktree/expiry.rs`; do not add a second liveness test for a lock (ER-22).
 - **New rules take their number at landing (user, 2026-11-25).** A branch writes a new rule in docs/rules.md as `NEW-<slug>.` and
   cites it as `rule NEW-<slug>`; the train integrator assigns the next free number when the train lands with `./dev rules number` (user decision 332:
   it numbers the placeholders, replaces every `rule NEW-<slug>` citation, sets the rule field of each check that names one, runs rustfmt on
