@@ -1214,3 +1214,46 @@ fn a_branch_in_its_rows_is_said_on_a_heartbeat() {
 }
 
 static SAID_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+/// Train bk: `merge ready-check` said "the trial was not measured (run null)" for three branches whose apps-on trials `ci trial-verdict`
+/// read as green (10112, 10122, 10125). It reads trials through that same reader (`member_trial::Real`, ER-22); what differed was the
+/// process: the reader answers `not-measured` when `GITEA_TOKEN` is not set, and the reason was not in the JSON the caller read. A green
+/// apps-on trial of the head reads green (the branch is `ok`), a reader that could not look says why, and a run with no token says so
+/// before it starts.
+#[test]
+fn a_green_apps_on_trial_of_the_head_reads_green_and_one_that_could_not_be_read_says_why() {
+    use crate::merge_check::member_rule54::state_from_trial;
+    let req: BTreeSet<String> = ["dyno".to_string()].into();
+    let green = |state: &str, code: i32, extra: serde_json::Value| {
+        let mut wire = json!({"ok": true, "state": state, "run": 10112, "branch": "chore/port-conformance-1"});
+        if let (Some(w), Some(e)) = (wire.as_object_mut(), extra.as_object()) {
+            w.extend(e.clone());
+        }
+        Ok(GateRun {
+            code: Some(code),
+            text: wire.to_string(),
+            wire: Some(wire),
+        })
+    };
+    assert_eq!(
+        state_from_trial(green("green", 0, json!({})), &req),
+        MemberState::Held {
+            run: Some(10112),
+            required: req.clone()
+        }
+    );
+    match state_from_trial(
+        green(
+            "not-measured",
+            6,
+            json!({"run": null, "why": "GITEA_TOKEN is not set, so the runs cannot be read"}),
+        ),
+        &req,
+    ) {
+        MemberState::NotHeld(why) => assert!(why.contains("GITEA_TOKEN is not set") && !why.contains("\"state\""), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(token_warning(None).is_some_and(|w| w.contains("GITEA_TOKEN is not set") && w.contains("not measured")));
+    assert!(token_warning(Some("")).is_some());
+    assert_eq!(token_warning(Some("t")), None);
+}

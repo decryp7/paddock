@@ -5437,3 +5437,22 @@ must never share comes from a counter or a create-new, never from a clock readin
 - **Fix (user decision 333, option 2).** `./dev merge member` runs the rows the row table marks `join` (conformance) on the new train
   commit right after its merge check (`merge_check/join_rows.rs`); a finding stops the join with the merge in place and names the
   member, the row and its log, and a row that did not answer is NOT MEASURED, never a pass.
+
+## Train bk's phase 1 hung 3 h with no output and read three green trials as "not measured" (2026-12-11)
+
+- **What happened.** `./dev merge ready-check` on 9 branches (started 10:57Z) printed nothing until it ended, and was judged hung at 13:52Z.
+  Lane 3 (ci/rule54-not-a-release) had a throttle child (`ci test-cache run --workspace crates`, the overlap-tests row) logged as
+  "queued", `High: false`, never admitted in 34 minutes at 0% CPU, 2 h 52 min into its lane; lane 0 had written nothing since 13:07Z;
+  lanes 1 and 2 had finished but their verdicts were lost because the lines print only when every lane ends. A re-run with
+  `--stall 3600` took 23 minutes. It also read "the trial was not measured (run null)" for port-conformance-1, delete-dead-tooling and
+  rule54-not-a-release, whose apps-on trials 10112, 10122 and 10125 `ci trial-verdict` reads as green, and `sync-member` started trials
+  10139, 10141 and 10144 for nothing.
+- **Why.** The rows ran in throttle's normal lane under a 15-minute load of 27 to 38, and a lane waited with no end but the row's own
+  queue-stall; the command printed per branch only at the end. The "run null" lines were the trial reader answering `not-measured`
+  because `GITEA_TOKEN` was not set in that process (the reader says so only in its text, which the JSON caller did not read): the same
+  reader, a different shell from the one that ran `sync-member`.
+- **Fix (user decisions 386 and 387).** `--priority train` for an integrator; a second run waits for a free lane (`--max`) and names the
+  holder; a result line per branch as its lane ends and a heartbeat for branches in their rows; the reader's `why` travels in its JSON;
+  a run with no token says so before it starts; a branch with no trial of its head gets the apps-on trial dispatched once through the
+  function `sync-member` uses, and a running one reads `waiting: trial <id>`. **Rule:** a reader that cannot look says why in the field
+  its caller reads, and a long run says where it is.

@@ -164,6 +164,16 @@ impl TrialStarter for RealStarter<'_> {
     }
 }
 
+/// The line said before a run starts when `GITEA_TOKEN` is not set (train bk: three branches read "not measured (run null)" because the
+/// trial reader answers `not-measured` without it): every branch that reaches a release app is then not measured, and a trial cannot be
+/// dispatched either.
+pub fn token_warning(token: Option<&str>) -> Option<String> {
+    if token.is_some_and(|t| !t.is_empty()) {
+        return None;
+    }
+    Some("::warning::merge ready-check: GITEA_TOKEN is not set, so no trial can be read or dispatched: every branch that reaches a release app will be not measured. Next step: source the token (the shell profile that sets it) and run this again.".to_string())
+}
+
 /// What a run adds to the seams (decisions 386 and 387): the trial starter, how long to wait for a lane, how often to look and to say
 /// where it is, and where the lines go.
 pub struct Extras<'a> {
@@ -251,6 +261,9 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
     let rows = static_rows::RealIn(opts.priority);
     let starter = RealStarter { max: opts.trial_max };
     let say = |l: &str| eprintln!("{l}");
+    if let Some(w) = token_warning(std::env::var("GITEA_TOKEN").ok().as_deref()) {
+        say(&w);
+    }
     run_with(
         root,
         &names,
