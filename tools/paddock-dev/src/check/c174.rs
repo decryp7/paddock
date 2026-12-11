@@ -120,6 +120,10 @@ fn spawns_on(raw: &str, masked: &str) -> usize {
 pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
     let masked = mask(text);
     let production = production_lines(text);
+    // `use paddock_testkit::git_fixture::{template, ..}` makes a bare `template(..)` the shared template's call.
+    let imported = text
+        .lines()
+        .any(|l| l.trim_start().starts_with("use ") && l.contains("git_fixture::"));
     let mut sites = Vec::new();
     let mut stack: Vec<Frame> = Vec::new();
     let mut depth = 0usize;
@@ -138,7 +142,7 @@ pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
         if test_line && let Some(top) = stack.last_mut() {
             top.spawns += spawns_on(raw, m);
         }
-        if m.contains("git_fixture") {
+        if m.contains("git_fixture") || (imported && m.contains("template(")) {
             // A closure given to the template belongs to the `fn` that calls it, and so does every `fn` around it.
             stack.iter_mut().for_each(|f| f.fixture = true);
         }
@@ -397,6 +401,25 @@ mod tests {
         // `branch` that makes or deletes one is a build.
         let branch = format!("fn t() {{\n{}}}\n", body(6, "    git_in(&w, &[\"branch\", \"x\"]);\n"));
         assert_eq!(names(&branch, true), vec![(1, 6)]);
+    }
+
+    /// `use paddock_testkit::git_fixture::{template, ..}` and a bare `template(..)` is the shared template too (ready_check's `repo`).
+    #[test]
+    fn a_template_call_through_an_import_of_git_fixture_is_the_shared_template() {
+        let t = format!(
+            "use paddock_testkit::git_fixture::{{copy_tree, template}};\nfn repo() {{\n    let t = template(\"n\", \"r\", |b, _| {{\n{}    }});\n}}\n",
+            body(8, "        git(b);\n")
+        );
+        assert!(names(&t, true).is_empty(), "{:?}", names(&t, true));
+        // Positive control: a local `template` that is not imported from git_fixture is no exemption.
+        let local = format!("fn repo() {{\n    let t = template(\"n\");\n{}}}\n", body(8, "    git(b);\n"));
+        assert_eq!(names(&local, true), vec![(1, 8)]);
+        // A single-name import counts too.
+        let one = format!(
+            "use paddock_testkit::git_fixture::template;\nfn repo() {{\n    let t = template(\"n\", \"r\", |b, _| {{\n{}    }});\n}}\n",
+            body(8, "        git(b);\n")
+        );
+        assert!(names(&one, true).is_empty(), "{:?}", names(&one, true));
     }
 
     #[test]
