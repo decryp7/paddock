@@ -103,6 +103,7 @@ impl LogCapture {
     /// bounds the whole wait, the quiet part included: an endpoint that keeps ending connections is [`Settled::NeverQuiet`],
     /// not a hang. The quiet part can only miss a very late extra, never invent one.
     pub fn wait_settled(&self, from: usize, n: usize, guard: Duration, quiet: Duration) -> Settled {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let until = Instant::now() + guard;
         if !self.wait_for_end_lines_since(from, n, guard) {
             return Settled::TooFew;
@@ -115,6 +116,7 @@ impl LogCapture {
         };
         let mut g = self.0.0.lock().unwrap_or_else(|p| p.into_inner());
         loop {
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Settled::NeverQuiet;
@@ -216,6 +218,7 @@ mod tests {
         t.join().expect("the writer");
         assert_eq!(result, Settled::NeverQuiet);
         assert!(
+            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
             started.elapsed() < Duration::from_secs(5),
             "bounded by the guard"
         );

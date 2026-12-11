@@ -370,6 +370,7 @@ fn a_stale_file_of_a_killed_owner_answers_without_touching_its_port() {
     );
     // conformance: hang-guard (nothing is contacted: the 30 s limits would be spent otherwise)
     assert!(
+        // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
         started.elapsed() < Duration::from_secs(10),
         "{:?}",
         started.elapsed()
@@ -402,6 +403,7 @@ fn a_killed_owner_that_is_not_collected_yet_reads_as_not_open_at_once() {
     );
     // conformance: hang-guard (nothing is contacted: the 30 s limits would be spent otherwise)
     assert!(
+        // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
         started.elapsed() < Duration::from_secs(10),
         "{:?}",
         started.elapsed()

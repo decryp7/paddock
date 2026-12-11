@@ -147,6 +147,7 @@ impl Listener {
         if self.spare.is_none() {
             self.spare = spare();
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = Instant::now() + timeout;
         loop {
             match self.listener.accept() {
@@ -155,6 +156,7 @@ impl Listener {
                     return Stream::new(s).map(|s| (s, pid));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                     if Instant::now() >= deadline {
                         return Err(io::Error::new(
                             io::ErrorKind::TimedOut,
@@ -296,6 +298,7 @@ impl Stream {
     }
 
     pub(super) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = self.read_timeout.map(|t| Instant::now() + t);
         loop {
             match self.s.read(buf) {
@@ -306,6 +309,7 @@ impl Stream {
                     ) =>
                 {
                     let left = match deadline {
+                        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                         Some(d) => match d.checked_duration_since(Instant::now()) {
                             Some(left) if !left.is_zero() => Some(left),
                             _ => {

@@ -88,10 +88,12 @@ impl Guard {
             active: AtomicUsize::new(0),
             log,
         });
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let mut last_connection = Instant::now();
         while !shared.stop.load(Ordering::SeqCst) {
             match self.listener.accept() {
                 Ok((client, _)) => {
+                    // conformance: clock — monotonic stamp of the last activity, compared with a limit; no test needs to set it
                     last_connection = Instant::now();
                     if shared.active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                         shared.active.fetch_sub(1, Ordering::SeqCst);
@@ -137,6 +139,7 @@ fn handle(client: TcpStream, shared: &Shared) {
         shared.stop.store(true, Ordering::SeqCst);
         return;
     }
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let now = Instant::now();
     if lock(&shared.breaker).is_open(now) {
         // Fast failure: the request errors at once and the caller goes on without the store.
@@ -152,6 +155,7 @@ fn handle(client: TcpStream, shared: &Shared) {
         ));
         return;
     };
+    // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
     let watch = Mutex::new(Watch::new(Instant::now()));
     let done = AtomicBool::new(false);
     let (Ok(client2), Ok(upstream2)) = (client.try_clone(), upstream.try_clone()) else {
@@ -183,14 +187,17 @@ fn pump(
                 {
                     let mut w = lock(watch);
                     if from_client {
+                        // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
                         w.client_bytes(Instant::now());
                     } else {
+                        // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
                         w.upstream_bytes(Instant::now());
                     }
                 }
                 if to.write_all(&buf[..n]).is_err() {
                     if from_client {
                         // The store did not take the request within a stall: it hangs.
+                        // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
                         lock(&shared.breaker).trip(Instant::now(), limits.cooldown);
                     }
                     break;
@@ -202,6 +209,7 @@ fn pump(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
+                // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
                 let now = Instant::now();
                 let verdict = lock(watch).verdict(now, limits.stall);
                 match verdict {

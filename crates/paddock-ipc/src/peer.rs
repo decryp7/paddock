@@ -410,6 +410,7 @@ impl Peer {
         opts: PeerOptions,
         writer: impl Write + Send + 'static,
     ) -> Result<Peer, IpcError> {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let (label, started) = (opts.label.clone(), std::time::Instant::now());
         let started_peer = Self::start_inner(conn, handler, opts, writer);
         // A peer that could not start never runs its reader, so nothing else logs its end: one line here (WP-7).
@@ -451,6 +452,7 @@ impl Peer {
         let peer = Peer {
             inner: Arc::new(Inner {
                 id: NEXT_PEER.fetch_add(1, Ordering::Relaxed),
+                // conformance: clock — start of a monotonic timer kept in this value; no test needs to set it
                 started: std::time::Instant::now(),
                 opts,
                 limit: conn.limit,

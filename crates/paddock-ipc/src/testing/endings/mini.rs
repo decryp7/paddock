@@ -178,6 +178,7 @@ impl MiniEndpoint {
             return Ok(());
         };
         listener.set_nonblocking(true)?;
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let end = std::time::Instant::now() + GUARD;
         let mut accepted = 0;
         while accepted < n {
@@ -189,6 +190,7 @@ impl MiniEndpoint {
                     accepted += 1;
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                     if std::time::Instant::now() >= end {
                         return Err(io::Error::new(
                             io::ErrorKind::TimedOut,
