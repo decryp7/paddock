@@ -1273,11 +1273,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/c139-e2e-ready-directives.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/test/c140-per-item-opt-outs.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
