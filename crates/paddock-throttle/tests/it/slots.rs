@@ -409,6 +409,7 @@ fn the_first_cpu_reading_is_primed_and_later_ones_are_percentages() {
     }
     let t = std::time::Instant::now();
     let mut got = None;
+    // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
     while got.is_none() && t.elapsed() < std::time::Duration::from_secs(10) {
         got = paddock_throttle::gate::LoadSource::idle_percent(&l);
         std::thread::yield_now();

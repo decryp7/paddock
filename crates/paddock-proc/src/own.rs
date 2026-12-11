@@ -96,6 +96,7 @@ pub fn look(carry: Option<(&str, &str)>, names: &[&str]) -> Vec<Seen> {
 
 /// The start time of a process starting now, for "started after" comparisons with [`ProcessId::started`].
 pub fn now() -> StartTime {
+    // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
     let micros = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));

@@ -19,6 +19,7 @@ fn cpu() -> Duration {
 
 #[cfg(unix)]
 fn run(label: &str, secs: u64, tick: impl Fn()) {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let (start, c0) = (std::time::Instant::now(), cpu());
     while start.elapsed() < Duration::from_secs(secs) {
         tick();

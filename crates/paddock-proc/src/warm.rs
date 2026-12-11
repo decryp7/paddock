@@ -84,6 +84,7 @@ pub fn warm_up(exe: impl AsRef<OsStr>, args: &[&str]) -> Result<Duration, String
     }) {
         return Ok(took);
     }
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let began = Instant::now();
     let mut cmd = crate::command(exe.as_ref());
     cmd.args(args)

@@ -73,6 +73,7 @@ pub fn run_waited_noting(
         #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
         let _ = tx.send(child.wait());
     });
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let status = loop {
         let left = timeout.saturating_sub(started.elapsed());

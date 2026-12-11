@@ -142,6 +142,7 @@ fn a_command_over_the_run_limit_is_ended_with_the_run_limit_code() {
         &|| None,
     );
     assert_eq!(code, exit::RUN_LIMIT);
+    // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
     assert!(t.elapsed() < Duration::from_secs(20));
     assert!(n.said().contains("run limit"), "{}", n.said());
 }

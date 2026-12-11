@@ -598,8 +598,10 @@ pub(crate) fn terminate_by(
         Presence::Running => {}
     }
     if ask(id) {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let end_at = Instant::now() + grace;
         let mut last = None;
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         while Instant::now() < end_at {
             let seen = look(id);
             // A process that is dying is for a moment listed nowhere yet still answers (macOS): not known, so look again

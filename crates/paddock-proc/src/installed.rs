@@ -261,6 +261,7 @@ fn remember(report: &mut StopReport, image: &str) {
 
 /// Stops every listed program that runs from `req.dir`, in any session. See the module docs.
 pub fn stop_all<M: Machine>(machine: &mut M, req: &Request<'_>, bounds: &Bounds) -> StopReport {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let mut report = StopReport::default();
     let wanted: Vec<String> = req.images.iter().map(|i| i.to_lowercase()).collect();

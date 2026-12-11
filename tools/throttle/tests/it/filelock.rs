@@ -38,6 +38,7 @@ mod real {
         let (code, _, e) = heavy_out(&w, &echo_args("B", out), &[]);
         assert_eq!(code, 0, "{e}");
         assert!(
+            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
             t.elapsed() < Duration::from_secs(10),
             "B took {:?}: it waited for A's command",
             t.elapsed()
@@ -78,6 +79,7 @@ mod real {
         let (code, _, e) = heavy_out(&w, &["run", "--no-gate", "Q", "--", "true"], &[]);
         assert_eq!(code, 0, "{e}");
         assert!(
+            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
             t.elapsed() < Duration::from_secs(10),
             "Q waited {:?} for the background process",
             t.elapsed()

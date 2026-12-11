@@ -200,6 +200,7 @@ impl Inner {
 
 /// Waits until `gone` holds, `bound` passes, or `inner` is cancelled; `gone` is asked first.
 fn wait_on(inner: &Inner, bound: Duration, mut gone: impl FnMut() -> bool) -> Waited {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let began = Instant::now();
     loop {
         if gone() {
@@ -513,6 +514,7 @@ impl Scope {
             return;
         }
         self.ended = true;
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         // Waits in other threads end (a wait whose child is gone still says so first), and nothing starts any more.
         self.inner.set_cancelled();
@@ -595,6 +597,7 @@ impl Scope {
                         && s.child.as_mut().is_some_and(|c| c.exit_status().is_none())
                 })
         };
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         while !asked.is_empty() && waiting() && deadline.is_some_and(|d| Instant::now() < d) {
             // The end has set the cancel flag, so a cancel-woken pause would not wait: a plain tick, bounded by the grace.
             std::thread::sleep(TICK);
@@ -642,8 +645,10 @@ impl Scope {
         for m in &found {
             kill_tree_with(&os, m.id);
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = Instant::now().checked_add(self.grace);
         while !found.iter().all(|m| crate::own::has_ended(m.id))
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             && deadline.is_some_and(|d| Instant::now() < d)
         {
             // The end has set the cancel flag, so a cancel-woken pause would not wait: a plain tick, bounded by the grace.
@@ -682,8 +687,10 @@ impl Scope {
             return;
         };
         job.terminate();
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = Instant::now().checked_add(self.grace);
         while job.job().pids().is_some_and(|p| !p.is_empty())
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             && deadline.is_some_and(|d| Instant::now() < d)
         {
             // The end has set the cancel flag, so a cancel-woken pause would not wait: a plain tick, bounded by the grace.

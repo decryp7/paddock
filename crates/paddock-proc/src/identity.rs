@@ -288,6 +288,7 @@ pub(crate) fn ending_after_kill(found: Holder, sent: bool, exited: bool) -> Endi
 
 /// Now, as a start time: a process listed in a scan taken now started no later than this.
 pub(crate) fn now() -> StartTime {
+    // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
     let micros = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));

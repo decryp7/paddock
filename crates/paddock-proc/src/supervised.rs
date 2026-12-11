@@ -514,7 +514,9 @@ impl Supervised {
             return Terminated::Gone;
         }
         if self.process.is_some_and(tree::ask) {
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let end = Instant::now().checked_add(grace);
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             while self.is_running() && end.is_some_and(|e| Instant::now() < e) {
                 std::thread::sleep(Duration::from_millis(25));
             }
