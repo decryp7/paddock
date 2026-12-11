@@ -68,3 +68,38 @@ fn c57_a_folder_inside_a_repository_reports_only_its_own_links() {
 fn live_c57_tree_run_is_sound() {
     live_tree_sound("C57");
 }
+
+/// The run record's status of `id` on `root` (`clean`, `findings`, `not measured`, ...).
+pub(crate) fn status_of(id: &str, root: &Path) -> String {
+    let v = paddock_dev::check::run_checks(&crate::ported::options(id, root, "paddock"), &paddock_dev::check::registry())
+        .unwrap()
+        .json();
+    let runs = v["runs"].as_array().cloned().unwrap_or_default();
+    let run = runs.iter().find(|r| r["check"] == id).expect("a run record for the check");
+    run["status"].as_str().unwrap_or_default().to_string()
+}
+
+/// ER-33 (coordinator, after batch 1): a git that fails inside a checkout is a check that could not look, never "nothing to check".
+/// Before this, any git failure answered `not applicable` and the run read as clean.
+#[test]
+fn c57_a_git_failure_inside_a_checkout_is_not_measured_and_a_folder_outside_git_is_not_applicable() {
+    // A repository whose index is unreadable: `rev-parse` works, `ls-files` fails.
+    let broken_index = tree_of(&[("a.txt", "x\n")]);
+    git(broken_index.path(), &["init", "-q"]);
+    git(broken_index.path(), &["add", "a.txt"]);
+    std::fs::write(broken_index.path().join(".git/index"), b"not an index").unwrap();
+    assert_eq!(status_of("C57", broken_index.path()), "not measured", "an unreadable index");
+    // A `.git` that git cannot use: the checkout is there, git cannot read it.
+    let broken_repo = tree_of(&[("a.txt", "x\n"), (".git/HEAD", "garbage\n")]);
+    assert_eq!(status_of("C57", broken_repo.path()), "not measured", "a .git git refuses");
+    // Positive controls: a clean repository is measured clean, and a folder with no `.git` above it (an export) has nothing to check.
+    let clean = tree_of(&[("a.txt", "x\n")]);
+    git(clean.path(), &["init", "-q"]);
+    git(clean.path(), &["add", "a.txt"]);
+    assert_eq!(status_of("C57", clean.path()), "clean");
+    assert_ne!(
+        status_of("C57", tree_of(&[("a.txt", "x\n")]).path()),
+        "not measured",
+        "an export is not a failure"
+    );
+}

@@ -1817,6 +1817,10 @@ Each full re-run of a combined train cost about 35 minutes of every runner, whil
 
 Found by the review of the outcome type (`feat/outcome-type`). None is fixed one by one; each goes through the ADR's mechanism (the `Outcome` type and C103) in WP-4.
 - `conformance/src/checks/C57-tracked-symlinks.mjs:33-34` treats any `git` failure as a clean tree.
+  Fixed 2026-12-11 in the Rust port (`fix/c57-git-failure-not-measured`): C57 and C112 read the index through
+  `check::util::tracked::git_listing`, which answers `not measured` for a git that fails inside a checkout and `not applicable`
+  only for a folder with no `.git` above it. The port had kept the JavaScript behaviour for parity. Same shape, not fixed yet:
+  `conformance/src/checks/C110-fixture-identity.mjs` (`catch { return [] }` around `git ls-files`), for its port.
 - C34 (sidecar self-test) treats invalid JSON as "no sidecars".
 - `conformance/src/util/keychain-graph.mjs:202` drops files it cannot read instead of reporting the check as not measured.
 - `ctx.read(...) ?? ''` reads a missing file as an empty one in the checks that use it, so a missing input passes.

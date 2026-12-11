@@ -8,7 +8,6 @@
 //! Ported from the JavaScript host (`conformance/src/checks/C112-markdown-tables.mjs`, retired with decision 371): its answers are
 //! recorded in `tests/fixtures/check/recorded/c112-*.json` and `tests/it/check_c112.rs` holds this check to them.
 
-use super::baseline;
 use super::finding::Finding;
 use super::record::Precondition;
 use super::util::md_tables::table_findings;
@@ -54,11 +53,9 @@ impl Check for C112 {
             (files, Box::new(|p: &str| ctx.read(p).map(|t| t.to_string())))
         } else {
             let root = ctx.root().to_path_buf();
-            if baseline::git(&root, &["rev-parse", "--show-toplevel"]).is_err() {
-                return CheckOutput::not_applicable("not a git checkout (an export): nothing to check");
-            }
-            let Ok(out) = baseline::git(&root, &["ls-files", "-z", "--", "*.md"]) else {
-                return CheckOutput::not_applicable("not a git checkout (an export): nothing to check");
+            let out = match super::util::tracked::git_listing(&root, &["ls-files", "-z", "--", "*.md"]) {
+                Ok(t) => t,
+                Err(out) => return out,
             };
             let files = out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
             // Deleted in the working tree, or not readable: skipped. Bytes that are not UTF-8 read as U+FFFD, as the JavaScript host's `utf8`.
