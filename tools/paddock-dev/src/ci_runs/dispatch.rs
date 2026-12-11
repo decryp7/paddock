@@ -349,9 +349,9 @@ pub struct Request {
     /// unknown, and then a train dispatch waits here like any other.
     pub train_waiters: usize,
     /// `Some(minutes)`: right before the POST (after any wait for a runner, which can last hours) the nightly's quiet window is asked
-    /// for a run that takes that long ([`crate::ci_runs::rule54::window::refusal_now`]); inside it, or with it about to open, nothing
+    /// for a run that takes that long ([`crate::ci_runs::rule54::window::Quiet`]); inside it, or with it about to open, nothing
     /// is sent. Only `ci rule54` sets it.
-    pub quiet_expected: Option<u32>,
+    pub quiet: Option<crate::ci_runs::rule54::window::Quiet>,
 }
 
 /// Parses `--max` and `--input k=v`.
@@ -384,7 +384,7 @@ pub fn parse_request(workflow: &str, git_ref: &str, inputs: &[String], max: &str
         max,
         interval,
         train_waiters: 0,
-        quiet_expected: None,
+        quiet: None,
     })
 }
 
@@ -615,8 +615,8 @@ fn send(http: &mut dyn Http, target: &Target<'_>, req: &Request, waited: Duratio
     );
     let inputs: serde_json::Map<String, Value> = req.inputs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
     // The last look before the POST: the wait above may have ended hours after the dispatch began.
-    if let Some(expected) = req.quiet_expected
-        && let Some(why) = crate::ci_runs::rule54::window::refusal_now(expected)
+    if let Some(q) = req.quiet
+        && let Some(why) = q.refusal()
     {
         return Err(format!("not dispatching {} on {}: {why}", req.workflow, req.git_ref));
     }
@@ -1386,7 +1386,10 @@ mod tests {
             token: "secret-token",
         };
         let mut req = parse_request("waits.yml", "train/2026-11-15-12", &[], "10m", Some("15s")).unwrap();
-        req.quiet_expected = Some(24 * 60);
+        req.quiet = Some(crate::ci_runs::rule54::window::Quiet {
+            expected: 24 * 60,
+            now: || 21 * 60 + 8,
+        });
         let mut http = Script::new(vec![runs(&[])]);
         #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
         let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
@@ -1394,7 +1397,7 @@ mod tests {
         assert!(why.contains("not dispatching waits.yml") && why.contains("quiet window"), "{why}");
         assert!(http.posts.is_empty(), "nothing was posted: {:?}", http.posts);
         // Positive control: without the request for it the same dispatch sends.
-        req.quiet_expected = None;
+        req.quiet = None;
         let mut http = Script::new(vec![runs(&[])]);
         #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
         let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);

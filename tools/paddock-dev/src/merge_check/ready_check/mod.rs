@@ -15,6 +15,9 @@
 //!    runs run on it: the one row set and the one reader of their answer, [`super::static_rows`] (ER-22), in the normal lane of the queue so
 //!    a train's steps go first; a failed row is `red: <row>: <first error>`; rows that could not look are `not measured: <why>` (ER-33).
 //!
+//! A branch that passes its rows is then asked rule 54 (user decision 340): reaching a release app through a shared crate or an inactive
+//! app with no green apps-on trial of its head is `not measured: rule54: needed (<apps>)` and the command that makes the trial.
+//!
 //! It pushes nothing and writes no ref: the lane is a detached checkout, its merge commit is on no branch, and the base is read as
 //! it is here (`git fetch origin` first for a current answer; a fetch would write remote-tracking refs, so this command never does).
 //! One line per branch, in the order given (`--list` takes the first word of each line: `members.txt` of an integration folder works as it
@@ -30,6 +33,7 @@ mod scratch;
 #[cfg(test)]
 mod tests;
 
+use super::member_rule54::{self, Look, Reach};
 use super::short;
 use super::static_rows::{self, StaticGates, Step};
 use super::sync_member::{self, Readiness};
@@ -169,7 +173,17 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
     let stop = Arc::new(AtomicBool::new(false));
     crate::stop_signals::stop_on_signals(&stop);
     let rows = static_rows::RealIn(Priority::Normal);
-    run(root, &names, opts.base, &rows, &sync_member::RealReady, MAX_LANES, &stop).map(|(report, _)| report)
+    run(
+        root,
+        &names,
+        opts.base,
+        &rows,
+        &member_rule54::Real,
+        &sync_member::RealReady,
+        MAX_LANES,
+        &stop,
+    )
+    .map(|(report, _)| report)
 }
 
 /// The commit a name stands for among the refs read once: a local branch, else the remote's copy (as `merge member` does), else a
@@ -185,11 +199,14 @@ fn resolve<'a>(refs: &'a HashMap<String, String>, name: &str) -> Option<&'a Stri
 }
 
 /// The refs and the base are read once; the branches run in `lanes` threads; the answer is in the order of `names`.
+// `rows`, `look` and `ready` are the three seams the tests replace (the static rows, the rule 54 reader, the readiness step).
+#[allow(clippy::too_many_arguments)]
 fn run(
     root: Option<&Path>,
     names: &[String],
     base: &str,
     rows: &(dyn StaticGates + Sync),
+    look: &(dyn Look + Sync),
     ready: &(dyn Readiness + Sync),
     lanes: usize,
     stop: &AtomicBool,
@@ -225,6 +242,8 @@ fn run(
         worktrees: &worktrees,
         base_sha: &base_sha,
         rows,
+        look,
+        root: &root,
         ready,
         stop,
     };
@@ -293,6 +312,9 @@ struct Cx<'a> {
     worktrees: &'a Path,
     base_sha: &'a str,
     rows: &'a (dyn StaticGates + Sync),
+    look: &'a (dyn Look + Sync),
+    /// The repository (not a lane): the planner and the trial reader read branches by their commits.
+    root: &'a Path,
     ready: &'a (dyn Readiness + Sync),
     stop: &'a AtomicBool,
 }
@@ -331,7 +353,7 @@ fn branch(cx: &Cx, lane: &Lane, _n: usize, name: &str, sha: Option<&String>) -> 
         );
     }
     let starts = AtomicUsize::new(0);
-    let ran = catch_unwind(AssertUnwindSafe(|| check_branch(cx, lane, sha, &starts)));
+    let ran = catch_unwind(AssertUnwindSafe(|| rule54_of(cx, name, sha, check_branch(cx, lane, sha, &starts))));
     let starts = starts.load(Ordering::SeqCst);
     match ran {
         Ok(verdict) => (item(verdict), starts),
@@ -370,6 +392,21 @@ fn check_branch(cx: &Cx, lane: &Lane, sha: &str, starts: &AtomicUsize) -> Verdic
     };
     starts.fetch_add(git.starts(), Ordering::SeqCst);
     verdict
+}
+
+/// A branch that passed its rows, then rule 54 (user decision 340, 2026-12-09; ER-21, third instance: members reached the train with no
+/// apps-on trial): when it reaches a release app through a shared crate or an inactive app and holds no green apps-on trial of its head
+/// (`trial/<branch>`, read through the one trial reader), it is `not measured: rule54: needed (<apps>)` with the command that makes the trial,
+/// never `ok`. A branch that conflicts or is red keeps that verdict.
+fn rule54_of(cx: &Cx, name: &str, sha: &str, verdict: Verdict) -> Verdict {
+    if !matches!(verdict, Verdict::Ok { already_in_base: false }) {
+        return verdict;
+    }
+    match cx.look.reach(cx.root, name, sha, &[cx.base_sha.to_string()]) {
+        Ok(Reach::Needed { apps, why, next }) => not_measured(format!("{}. Next: {next}", Reach::needed_line(&apps, &why))),
+        Ok(Reach::NotApplicable | Reach::Held(_)) => verdict,
+        Err(why) => not_measured(format!("rule54: the apps the branch reaches could not be read: {why}")),
+    }
 }
 
 fn not_measured(why: impl std::fmt::Display) -> Verdict {

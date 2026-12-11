@@ -307,7 +307,8 @@ fn changed_since(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
             "::error::gen check NOT MEASURED: git could not list the change: {e}. Next step: give --base <rev> that exists, or --files a,b, or --all."
         ))
     };
-    let mb = git.text(&["merge-base", base, "HEAD"]).map_err(|e| gap(e.to_string()))?;
+    let tip = crate::base_ref::resolve(root, base).map_err(gap)?;
+    let mb = git.text(&["merge-base", &tip, "HEAD"]).map_err(|e| gap(e.to_string()))?;
     let mut paths = git
         .paths(&["diff", "--name-only", "-z", "--no-renames", mb.trim()])
         .map_err(|e| gap(e.to_string()))?;

@@ -742,7 +742,7 @@ static GOOD_ANSWERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 pub const READ_HOLD: Duration = Duration::from_secs(300);
 
 /// The HTTP status curl's `--fail-with-body` text carries (`returned error: 401`), if any.
-fn http_status(error: &str) -> Option<u16> {
+pub(crate) fn http_status(error: &str) -> Option<u16> {
     let rest = error.split("error: ").nth(1)?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok().filter(|s| (100..600).contains(s))

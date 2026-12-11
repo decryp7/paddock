@@ -131,7 +131,9 @@ jobs:
         # Report-only until its first green run is recorded (ER-41) is decided in the tool (`escape_ci::cmd::MODE`): an escape is a warning and
         # exit 0, a broken run is exit 7 and one that read no record is exit 6, so no `continue-on-error` (rule 113).
         env:
-          PLAN_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          # The workflow's own token reads the runs, as every run-reading step of ci.yml does; BUILD_INPUTS_TOKEN holds read:package only
+          # (nightly 10023: the runs API answered 403, required=[read:repository]) and stays at the job level for the build inputs.
+          PLAN_TOKEN: ${{ github.token }}
         run: ./dev plan --escapes --head "$GITHUB_SHA" --run "${{ github.run_number }}"
 
   # ADR 0026 §3 (D4): every command a dialog contract declares was sent by some run, or is listed as unexercised with a
@@ -259,6 +261,19 @@ jobs:
         if: always()
         with:
           mode: release
+
+  # User decisions 301, 312 and 313: the Windows tests of the elevated updater's refusals (paddock-setup tests/vm), run on the Windows runner unelevated, with the test seams S1 and S2
+  # (docs/plans/setup-vm-tests-unelevated.md; G1 to G9 are not measured and the job says so), in their own confined folders and values (setup-windows-tests.yml, `./dev ci
+  # setup-windows-tests`). A job of the night: its failure, or a run that cannot look (`not measured`), fails the night. They also run on a Dyno or Pitwall release tag.
+  setup-windows-tests:
+    name: paddock-setup Windows tests
+    needs: [gate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/setup-windows-tests.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
 
   # Rule 54, "green that proves something": the installers of every released app, built every night with nothing published (the
   # release job of app-release.yml runs only for a tag). They need only installers-gate, a job that always runs: a skipped need
@@ -702,7 +717,7 @@ jobs:
   # A night the gate skipped (main unchanged, or a train in CI) measured nothing and is never marked.
   mark:
     name: mark the green nightly
-    needs: [gate, ci, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan]
+    needs: [gate, ci, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests]
     if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:

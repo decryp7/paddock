@@ -9,8 +9,9 @@ The Paddock incidents, run ids and ADR numbers behind each ER rule are in
 [lessons.md](lessons.md#incidents-behind-the-engineering-playbook-er-1-to-er-51-moved-from-the-generic-rules-repo-2026-11-24).
 
 A branch never picks a rule number (user, 2026-11-25): it writes a new rule as `NEW-<slug>.` in place of the number and cites it as
-`rule NEW-<slug>`; the train integrator gives it the next free number when the train lands and replaces every citation. Numbers are
-unique (C31).
+`rule NEW-<slug>`; the train integrator gives it the next free number when the train lands with `./dev rules number`, which replaces every
+citation and sets the rule field of each check that names it (a check with an unnumbered rule has `const RULE: u32 = 0;` or `rule: 0,` and
+`rule NEW-<slug>` on that line or the comment lines above it). Numbers are unique, and a citation of a placeholder that is gone is refused (C31).
 
 ## Way of working
 1. **One release at a time.** Release-critical work comes first. Other apps may progress in parallel only while load and
@@ -432,10 +433,11 @@ unique (C31).
     (d) A copy whose delete-by tag is reached is reported as a warning; it no longer blocks a tag (user, 2026-11-11: the
     register is a to-do list). A delete-by date moves to a later release line (a higher major or minor version) only
     with the user's approval, with the reason in the commit body.
-    (e) Enforced by conformance check C58 (ADR 0034 WP-1; not built, so the steward checks the register by hand). A register-only change is docs-only
-    and gets no CI run (rule 50), so the steward checks the register by hand before it lands. Once C58 exists, batches
-    run `copies --range <base>..HEAD` before pushing, and the steward runs `copies --tag <tag>` before creating a tag.
-    Until C58 exists, the reviewer and the steward check the register by hand.
+    (e) No check enforces it (the copies check of ADR 0034 WP-1 was never built and left the gate register on 2026-12-07, user
+    decision 299). What reads the register: the shape test `conformance/test/known-copies-register.test.mjs` (no repeated
+    mechanism id) and the `reland-rule` mechanism, whose two copies, `merge_check::reland` and `conformance/src/commit-lint.mjs`,
+    are tested against one case file. A register-only change is docs-only and gets no CI run (rule 50), so the reviewer and the
+    steward check the register by hand before it lands and before a tag.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser
     driver sat in the one copy no app used, and the EBADF fix had to be made in two IPC endpoints.
@@ -638,7 +640,7 @@ question belongs to whoever knows what else wants the state (user decision 194, 
 So: (1) one process class sweeps, with a keep set that covers every instance; (2) mutual exclusion is a kernel lock on a file outside
 anything swept; (3) when a pid is alive, a sweep keeps, whatever the start time says; (4) a lock is taken settled (five checks, as
 `InstanceLock::claim`), a sweep takes one look or none, and a lock file is private to its account or not used; (5) an identity that crosses
-machines names the boot and the pid namespace, or it is judged by age only. C187 (report-only, review 2026-12-16) flags, in one function, a
+machines names the boot and the pid namespace, or it is judged by age only. C187 (blocking since its first green run, ci.yml trial run 9973 on trial/fix/debrief-owned-records (36c9eb84c, 2026-12-09; ER-41)) flags, in one function, a
 `remove_dir_all`, `remove_file` or `safe_remove` beside a judgement of a bare pid or a recorded start that is not `== Gone`, and
 `create_new(true)` on a name ending `.lock` or `.take`; a removal in the branch of an `if` that tests an age and no process is accepted (user, 2026-12-02, in chat, decision 217); a judgement made in another function is its documented blind spot. *Why:* eleven
 reproduced losses with one shape (docs/lessons.md, "State that only its owner's clean exit removes"): a sweep or a takeover removed what a
@@ -731,6 +733,20 @@ change that removes it. (3) A conformance check already follows (1) on both host
 every landing from at least run 9521 (2026-11-30) to 9826 while every shard printed `CHECK BROKEN` (sccache refused its incremental
 baseline), and nobody read the warning for a week; C186 went red on nightlies 9578 and 9661 only because the conformance host already
 did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-green-runs-2026-12-06-decision-285)). Status: in force.
+
+## Tests run without admin rights (user decision 314, 2026-12-07)
+117. **Tests run without administrator rights wherever possible** (user decisions 313 and 314, 2026-12-07, in chat; ER-14, ER-33, ER-37, ER-44).
+(1) A test never needs an elevated token when the property it proves can be shown without one. (2) Code whose decisions depend on elevation
+(Program Files, HKLM, the owner SYSTEM or Administrators) gets a test-only seam: a cargo feature, off in every shipped build, that substitutes the root
+(a private registry key through `RegOverridePredefKey`, a scratch folder) and the trusted accounts (the invoking user) without changing any decision. The
+program reports it (`self-test` prints `seams=present|absent`), a release-gate check requires `absent` on every shipped artifact, and that check has a positive
+control. (3) A property that truly needs an administrator is listed by name as "elevated, not measured" in the plan and in the job's output, is never claimed
+as covered, and is listed until a run on an elevated machine covers it (none yet: plan §5). (4) A test that cannot run is registered as not run (`[[ignored]]` in docs/gates.toml) with its stage,
+never left silently gated. *Why:* the 27 tests of `crates/paddock-setup/tests/vm/windows.rs`, the only tests of the elevated updater's refusals, ran nowhere
+from 2026-11-24, because the Windows runner's token is a filtered administrator (run 9884) and the tests wanted Program Files and HKLM
+([lessons.md](lessons.md#tests-that-need-admin-rights-ran-nowhere-2026-12-07-decisions-301-312-313-314)). First instance: [the plan](plans/setup-vm-tests-unelevated.md)
+(decision 313: seams S1 and S2, stage 1 runs the five tests that need none). Status: in force for new tests and for the paddock-setup port; older tests
+move when they are next touched.
 
 ## A tool path is tested through the real check (user decision 309, 2026-12-07)
 114. **A new tool path whose output another check judges is tested end to end through that real check, never a

@@ -2,7 +2,7 @@
 
 use super::budget::Timing;
 use super::exec::{Done, Exec, Kind, Limits, Row, RunOpts, run_all_timed, run_all_with, test_subject};
-use super::gates::{AUDIT_PROFILE, Change, Facts, Gate, Need, Planned, audit_dev_filter, plan_gates, windows_skip_reason};
+use super::gates::{AUDIT_PROFILE, Change, Facts, Gate, Need, Planned, Rule54Fact, audit_dev_filter, plan_gates, windows_skip_reason};
 use super::{accept_not_measured, parse_refs, render, render_timed};
 use crate::throttle::QUEUE_STALL;
 use paddock_cli::Exit;
@@ -46,6 +46,7 @@ fn facts() -> Facts {
         goldens: Ok(Vec::new()),
         overlap: Default::default(),
         priority: Default::default(),
+        rule54: Default::default(),
     }
 }
 
@@ -332,7 +333,12 @@ fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
         .filter(|id| !crate::gate_rows::kind_of(id).is_some_and(|k| k.per_workspace))
         .collect();
     fixed.sort();
-    let mut want: Vec<String> = crate::gate_rows::row_set().iter().map(|s| s.to_string()).collect();
+    // `rule54` is never a run gate: it plans a skip, or a not-measured row with the trial command (its own test, above).
+    let mut want: Vec<String> = crate::gate_rows::row_set()
+        .iter()
+        .filter(|s| **s != "rule54")
+        .map(|s| s.to_string())
+        .collect();
     want.sort();
     assert_eq!(fixed, want, "add the new row to the table in gate_rows.rs");
 }
@@ -5399,4 +5405,86 @@ mod no_reach_is_never_safe {
         );
         assert!(text.contains("Safe to push") && exit == Exit::Ok, "{text}");
     }
+}
+
+/// The rule54 row (user decision 340, 2026-12-09; ER-21, third instance): a branch that reaches a release app through a shared crate or an
+/// inactive app and holds no green apps-on trial of its head says `rule54: needed (<apps>)` NOT MEASURED, with the command that makes the
+/// trial. Every state of what was read plans exactly one `rule54` entry, so deleting the row fails here (ER-33).
+#[test]
+fn the_rule54_row_says_needed_not_measured_for_a_branch_without_its_apps_on_trial_and_is_never_dropped() {
+    use crate::merge_check::member_rule54::Reach;
+    let plan_row = |r: Rule54Fact| -> Vec<Planned> {
+        let f = Facts { rule54: r, ..facts() };
+        plan_gates(&plan(), &change(&["crates/paddock-proc/src/lib.rs"]), &f)
+            .into_iter()
+            .filter(|p| match p {
+                Planned::Run(g) => g.id == "rule54",
+                Planned::Skip { id, .. } | Planned::NotMeasured { id, .. } | Planned::Broken { id, .. } => id == "rule54",
+            })
+            .collect()
+    };
+    let needed = Reach::Needed {
+        apps: vec!["dyno".into(), "pitwall".into()],
+        why: "no trial of this head ran with them switched on".into(),
+        next: crate::merge_check::member_rule54::trial_command("feat/x", &["dyno".into(), "pitwall".into()]),
+    };
+    for fact in [
+        Rule54Fact::NotAsked,
+        Rule54Fact::Read(Err("planner down".into())),
+        Rule54Fact::Read(Ok(Reach::NotApplicable)),
+        Rule54Fact::Read(Ok(Reach::Held(Some(7)))),
+        Rule54Fact::Read(Ok(needed.clone())),
+    ] {
+        assert_eq!(plan_row(fact.clone()).len(), 1, "exactly one rule54 entry for {fact:?}");
+    }
+    match plan_row(Rule54Fact::Read(Ok(needed))).as_slice() {
+        [Planned::NotMeasured { reason, next, .. }] => {
+            assert!(reason.starts_with("rule54: needed (dyno, pitwall)"), "{reason}");
+            assert!(next.contains("--trial feat/x --onto origin/main --activate dyno,pitwall"), "{next}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Everything else is a skip with a closed reason that is not a pass, except what could not be read: not measured.
+    let code = |r: Rule54Fact| match plan_row(r).as_slice() {
+        [Planned::Skip { reason, .. }] => reason.code().to_string(),
+        [Planned::NotMeasured { .. }] => "not measured".to_string(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(code(Rule54Fact::NotAsked), "not-here");
+    assert_eq!(code(Rule54Fact::Read(Ok(Reach::NotApplicable))), "untouched");
+    assert_eq!(code(Rule54Fact::Read(Ok(Reach::Held(None)))), "held");
+    assert_eq!(code(Rule54Fact::Read(Err("planner down".into()))), "not measured");
+    assert!(crate::gate_rows::row_set().contains(&"rule54") && crate::gate_rows::advisory_at_push("rule54"));
+    assert!(!crate::gate_rows::advisory_at_push("goldens"), "only the rule54 row is advisory");
+}
+
+/// A developer's push reports the rule54 row and goes on (a push cannot hold the trial of its own pushed head): the row is still not
+/// proven, shown with its next step, and never a pass; every other not-measured row still stops the push.
+#[test]
+fn an_unmet_rule54_row_is_reported_but_does_not_stop_a_push_while_any_other_not_measured_row_does() {
+    let rule54 = || Row::not_measured("rule54: needed (dyno)", "run ./dev ci dispatch ci.yml --trial b --activate dyno");
+    let other = || Row::not_measured("which generators the change reaches could not be told", "run gen check");
+    let mut rows = vec![("rule54".to_string(), rule54())];
+    super::excuse_advisory(&mut rows);
+    assert_eq!(rows[0].1.kind(), Kind::Accepted, "excused by the table, never passed");
+    assert_ne!(rows[0].1.kind(), Kind::Passed);
+    let report = render("h", &rows);
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    assert!(
+        report.text.contains("rule54: needed (dyno)") && report.text.contains("does not stop the push"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report.text.contains("run ./dev ci dispatch"),
+        "the next step is shown: {}",
+        report.text
+    );
+    // positive control: the same not-measured outcome in any other row (or beside it) stops the push
+    let mut rows = vec![("rule54".to_string(), rule54()), ("goldens".to_string(), other())];
+    super::excuse_advisory(&mut rows);
+    assert_eq!(rows[1].1.kind(), Kind::NotMeasured);
+    assert_eq!(render("h", &rows).exit, Exit::NotMeasured);
+    // and the person's override is not what excused it: nothing is logged for the table's own rule
+    assert_eq!(rows[0].1.excused_by.as_deref(), Some(super::ADVISORY));
 }

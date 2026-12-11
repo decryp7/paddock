@@ -62,8 +62,10 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   worktree after hand-back: its branch is a member, so the landing step does it (one mechanism, ER-22). `./dev worktree clean` without
   `--landed` is unchanged: unlocked, merged, clean, unused ones only. `--dry-run` shows the plan.
 - **New rules take their number at landing (user, 2026-11-25).** A branch writes a new rule in docs/rules.md as `NEW-<slug>.` and
-  cites it as `rule NEW-<slug>`; the train integrator assigns the next free number when the train lands and replaces every citation
-  (a step of the land-train skill, which lives on `chore/playbook-skills` until train f lands). C31 refuses a repeated number and
+  cites it as `rule NEW-<slug>`; the train integrator assigns the next free number when the train lands with `./dev rules number` (user decision 332:
+  it numbers the placeholders, replaces every `rule NEW-<slug>` citation, sets the rule field of each check that names one, runs rustfmt on
+  the Rust files it changed, then `check lists` and `gen check`; a step of the land-train skill, which lives on `chore/playbook-skills` until
+  train f lands). C31 refuses a repeated number and a `rule NEW-<slug>` citation whose placeholder is gone (a hand-numbered rule), and
   warns on a `NEW-` placeholder.
 - **Build folders.** One build folder per app per worktree, kept between tasks for the same app (reusing it is what makes
   rebuilds fast). **Get the folder from `./dev worktree build-dir <workspace>`** (it prints `<dev-targets>/<worktree>-<hash>-<workspace>`
@@ -146,7 +148,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - **Train merges are made by `./dev merge member` (user decision 100, 2026-11-27).** In the train's worktree: `./dev merge member <member-branch-or-sync-ref> [--reland <revert>]...`
   does the `git merge --no-ff` itself with the fixed subject `Merge <member> into <train>` and the trailers `Paddock-Member`, `Paddock-Sync-Ref` (a
   `sync/<member>/<sha>` ref was given), `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write and `Paddock-Reland`
-  per `--reland`, then runs `./dev merge check` on the new commit. A conflict stops it with the merge in progress and the message prepared; it never
+  per `--reland`, then runs `./dev merge check` on the new commit and, when that passes, the join rows of `gate_rows.rs` (conformance; user decision 333: two members synced against the same train tip meet first here), which stop with the merge in place on a finding. A conflict stops it with the merge in progress and the message prepared; it never
   resolves. Every reader of a train merge (sync-member's own-revert logic, the trial reader, stale-base, `--write-reverted`) reads the trailers
   through the one function `trailers::merge_member` (git's own trailer parser, `%(trailers:only,unfold)`); the old reading of the subject is only its
   fallback for merges made by hand (ER-22, ER-42). Do not write a train merge by hand.
@@ -234,7 +236,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   (`paddock_env::not_measured`, the one format and reader); the push gate's and member gate's `tests <ws>` and `overlap-tests <ws>` rows set it, read it after nextest and are
   `not measured: <n> tests (<names>)`, never passed, and `ci test-cache run` stores no pass for the package of a recorded test. Unset, the call only prints. C188 (report-only,
   review 2026-12-18; `./dev conformance --only C188`) flags a bare `NOT MEASURED` print in test code. CI's own nextest steps do not read the file yet.
-- **C187 reads the owned-records class (rule 105, user decision 194, 2026-12-01; report-only, review 2026-12-16; approved user, 2026-12-02, in chat, decision 217).** In production Rust, one function
+- **C187 reads the owned-records class (rule 105, user decision 194, 2026-12-01; blocking since its first green run, ci.yml trial run 9973, 2026-12-09; the age-only acceptance is user decision 217, 2026-12-02, in chat).** In production Rust, one function
   that calls `remove_dir_all`, `remove_file` or `safe_remove` and also judges a bare pid or a recorded start (`process`, `is_alive`, `start_time`, `look`, `presence`,
   `recorded_presence`, a `process_start` field) with no `Gone` anywhere is a finding at the delete, and `create_new(true)` beside a name ending `.lock` or `.take` is a finding
   at the create (`tools/paddock-dev/src/check/c187.rs`, `./dev conformance --only C187`). It is lexical: a judgement or a lock name made in another function is its documented
@@ -315,6 +317,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
   is green for its head (a head whose only differences are merges of main or of the train counts for the plan; the trial is read per sync tip).
   The paddock-proc start-time fix was pulled from trains az and ba because it broke the release gate of an inactive app (Pitwall run 9765, Pitcrew
   run 9811) that its own trial never ran. `--no-rule54 "<reason>"` is the logged escape. List the apps and the trial run in the hand-off.
+  **Early notice (user decision 340, 2026-12-09; ER-21, third instance: the paddock-proc fix, `fix/ci-nextest-not-measured` and `feat/setup-tests-seam-accounts` reached the train with no apps-on trial):** a developer's `./dev check --pre-push` has a `rule54` row and `./dev merge ready-check` asks the same of each branch that passes its rows. Both read the planner's reach (`ci_runs::rule54::member::required_apps`, the function the member gate uses) and the trial of the branch's own head, `trial/<branch>`, through the one trial reader (`ci trial-verdict --needs-apps`); a branch that reaches a release app with no green apps-on trial is `rule54: needed (<apps>)`, NOT MEASURED, never a pass, with the next step `./dev ci dispatch ci.yml --trial <branch> --onto origin/main --activate <apps> --max 2h`. In ready-check it is `not measured` for the branch (exit 6). In the push gate the row is **advisory** (`gate_rows.rs`, `advisory_at_push`): a push cannot hold the trial of its own pushed head, so a blocking not-measured row would deadlock: the trial needs the pushed branch and the push would need the trial (the first push of every such branch would stop); the table shows it as `ACCEPTED` by the gate itself (named in the JSON, never logged as a person's override, never a pass), and the exit is unchanged. Only a developer's push and a person's run read it; a landing, a scratch ref, the member gate and `sync-member` skip it with the reason (they read it as decision 306 says). A branch that reaches no such app skips the row.
 - `./dev check --pre-push` before every push.
 - Last, on a branch for a train: merge `origin/main` into the branch, then run `./dev check --pre-push --member-gate --base origin/main`
   on that head (user, 2026-11-25). The train's member gate reuses its green rows for every workspace only this branch touched; a
@@ -427,7 +430,7 @@ Apply these deliberately. They are not decoration:
   passing tests alone is not enough.
 - One implementation per mechanism (rule 55): a mechanism listed in `docs/known-copies.toml` is fixed in its canonical
   implementation and every copy in the same change, each with a failing test first, or names the copy it skipped, and why, in the commit body; a freeze does not stop such a fix; a new copy needs its entry and a delete-by tag, an entry leaves
-  with its files, and a date moves to a later release line only with the user's approval; a reached delete-by tag is a warning, not a tag block (user, 2026-11-11); register check C58 (planned, ADR 0034 WP-1; not built yet, the steward checks the register by hand).
+  with its files, and a date moves to a later release line only with the user's approval; a reached delete-by tag is a warning, not a tag block (user, 2026-11-11); no check enforces it, the reviewer and the steward check the register by hand (the `reland-rule` pair, merge_check::reland and commit-lint, and the register's shape are the only things tests read from it).
 - Slow means two questions (rule 13, merged with 14, 15 and 51): can more threads or workers run it (bounded by the kind of work), and can it be made
   cheaper (less work per item, no repeats, a cheaper algorithm or format, caching, batching, skipping)? Measure both;
   thread counts are Settings with an "Auto" default; a long or bulk operation's design has a "Parallelism and cost" section.
