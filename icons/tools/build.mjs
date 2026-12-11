@@ -1,7 +1,7 @@
 // Regenerates every deliverable: the family (the seven apps and Paddock) from the isometric sets in tools/iso-family.mjs, the demo apps
 // from the flat layer glyphs in tools/design.mjs.
 //   node tools/build.mjs            (SVGs, PNGs, tray sets, Tauri sets, hand-tuned .ico)   ONLY=debrief,dyno for a subset
-// Then: node tools/preview.mjs
+// Then: node tools/preview.mjs && node tools/shoot.mjs
 import { Resvg } from '@resvg/resvg-js';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';

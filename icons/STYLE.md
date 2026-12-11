@@ -14,7 +14,7 @@ own tile colour (`PALETTE` in `tools/design.mjs`); the object is its symbol:
 | Pacenotes | tablet with a route line | olive |
 | Sighter | camera on a small tripod | lavender (light: dark ink) |
 
-The Paddock pit building is the worked example (`pitBuilding()` in `tools/paddock-iso.mjs`, sheet `alternative/paddock-pit-sheet.png`, whose script was deleted 2026-12-11).
+The Paddock pit building is the worked example (`pitBuilding()` in `tools/paddock-iso.mjs`, sheet `alternative/paddock-pit-sheet.png`).
 Draw every object with the shared helpers in `tools/iso.mjs`, so projection, light, values, shadows, placement and the small-frame
 grid are identical across the family.
 
@@ -254,7 +254,7 @@ The apps' bundles, trays and in-app copies carry this set since 2026-11-03 (`too
 | Coverage at 16 | 18 to 26 % (line glyphs), up to 30 % (filled silhouettes); the class of each glyph is `GLYPH_KIND` in `tools/iso-family.mjs` | `npm test` (`tools/iso-family.test.mjs`) |
 | Tray coverage | the same limits, measured on the tray glyph **without its state badge** (`smoothTrayGlyph()`, at 32 px). A badge adds ink by design, so the rule judges the symbol | `npm test` |
 | Tray alpha | templates are black with alpha only; edges anti-aliased (the apps ship one image per platform, which the OS scales) | `npm test` |
-| Whole pixels | the flat glyph's rects and polygons on whole pixels at 16 to 40, no part under one pixel, weights whole and never lighter at a larger size | `npm test` |
+| Whole pixels | the flat glyph's rects and polygons on whole pixels at 16 to 40, no part under one pixel, weights whole and never lighter at a larger size | `npm test`; `zoom.png` |
 | Seams | the tile background has no step over 3 levels | `npm test` |
 
 ## 10. Worked example: Paddock
@@ -269,4 +269,4 @@ the pit wall (12 deep, 30 high, chequered top). Fit box 690 x 560, shift (-4, +1
 - 16 to 40 px: the flat door glyph under the band of hues (`FLAT.paddock`); 32 pt and up: the simple frame on the small tile.
 - The tray: the door glyph in one tone, the band as its lintel.
 
-The set and the sheet were rendered by `paddock-pit-sheet.mjs` (deleted 2026-12-11, decision 378).
+`node tools/paddock-pit-sheet.mjs` renders the set and the sheet.
