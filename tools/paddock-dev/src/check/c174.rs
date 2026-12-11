@@ -65,15 +65,51 @@ struct Frame {
     fixture: bool,
 }
 
-/// The git spawns on one line (`raw` for the program name, `masked` so a comment or a string is no spawn).
+/// The first subcommand literal of a git call (`["rev-parse", ..]`, `.args(["log", ..])`), and the literal after it, in the text that
+/// follows the call's name on its line.
+static SUBCOMMAND: LazyLock<Regex> = LazyLock::new(|| rx(r#"\[\s*"([a-z][a-z-]*)"(?:\s*,\s*"([^"]*)")?"#));
+
+/// Subcommands that only read a repository. A test that asserts with many of them builds nothing, so they are no build spawn.
+const READ_ONLY: [&str; 13] = [
+    "rev-parse",
+    "log",
+    "show",
+    "cat-file",
+    "ls-tree",
+    "ls-files",
+    "for-each-ref",
+    "show-ref",
+    "status",
+    "diff",
+    "ls-remote",
+    "rev-list",
+    "merge-base",
+];
+
+/// Whether the call that starts at `rest` (the line's text after the call's name) only reads: a read-only subcommand, or `branch` that
+/// lists. A call whose subcommand is not a literal on that line (a variable, a multi-line array) is not known to read, so it counts.
+fn reads_only(rest: &str) -> bool {
+    let Some(c) = SUBCOMMAND.captures(rest) else { return false };
+    let sub = &c[1];
+    READ_ONLY.contains(&sub) || (sub == "branch" && c.get(2).is_some_and(|a| ["--list", "--show-current", "-r"].contains(&a.as_str())))
+}
+
+/// The git spawns on one line (`raw` for the program name and the subcommand, `masked` so a comment or a string is no spawn; both have
+/// the same columns). A call that only reads the repository is not counted ([`reads_only`]).
 fn spawns_on(raw: &str, masked: &str) -> usize {
     let helper = if masked.trim_start().starts_with("fn ") || masked.contains(" fn ") {
         0
     } else {
-        HELPER.find_iter(masked).count()
+        HELPER
+            .find_iter(masked)
+            .filter(|m| !raw.get(m.end()..).is_some_and(reads_only))
+            .count()
     };
     let command = if masked.contains("new(") {
-        NEW_GIT.find_iter(raw).count()
+        NEW_GIT
+            .find_iter(raw)
+            .filter(|m| !raw.get(m.end()..).is_some_and(reads_only))
+            .count()
     } else {
         0
     };
@@ -334,6 +370,33 @@ mod tests {
     fn a_trait_declaration_without_a_body_does_not_swallow_the_next_fn() {
         let t = format!("trait T {{\n    fn a(&self);\n}}\nfn w() {{\n{}}}\n", body(6, "    git(a);\n"));
         assert_eq!(names(&t, true), vec![(4, 6)]);
+    }
+
+    /// A call that only reads the repository (`rev-parse`, `log`, `branch --list`, ...) builds nothing: a test that asserts with many of
+    /// them is no fixture builder. Counting them flagged assertion-heavy tests (`ci_runs::trial` 580, 970, 1048).
+    #[test]
+    fn a_call_that_only_reads_the_repository_is_no_build_spawn() {
+        let reads = format!(
+            "fn t() {{\n{}{}{}{}}}\n",
+            body(3, "    git_in(&w, &[\"rev-parse\", \"HEAD\"]);\n"),
+            body(3, "    git_in(&w, &[\"branch\", \"--list\", \"x\"]);\n"),
+            body(2, "    Command::new(\"git\").args([\"log\", \"-1\"]).output();\n"),
+            body(2, "    git_out(&w, &[\"for-each-ref\"]);\n")
+        );
+        assert!(names(&reads, true).is_empty(), "{:?}", names(&reads, true));
+        // Positive control: the same shape with building calls is a builder, and reads do not hide builds beside them.
+        let builds = format!(
+            "fn t() {{\n{}{}}}\n",
+            body(6, "    git_in(&w, &[\"commit\", \"-m\", \"x\"]);\n"),
+            body(4, "    git_in(&w, &[\"rev-parse\"]);\n")
+        );
+        assert_eq!(names(&builds, true), vec![(1, 6)]);
+        // A call whose subcommand is not on its line (a multi-line array, a variable) counts: never a pass on what cannot be read.
+        let blind = format!("fn t() {{\n{}}}\n", body(6, "    git_in(&w, &args);\n"));
+        assert_eq!(names(&blind, true), vec![(1, 6)]);
+        // `branch` that makes or deletes one is a build.
+        let branch = format!("fn t() {{\n{}}}\n", body(6, "    git_in(&w, &[\"branch\", \"x\"]);\n"));
+        assert_eq!(names(&branch, true), vec![(1, 6)]);
     }
 
     #[test]
