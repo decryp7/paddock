@@ -27,6 +27,34 @@ impl Outcome {
     }
 }
 
+/// A check could not look at an input it needs (ER-33): the typed outcome of a failed read, with the cause and what to do next. It is
+/// never a pass and never a crash of the run: the host turns every one a check meets into a `not measured` error no waiver covers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotMeasured {
+    /// What could not be read, and why.
+    pub cause: String,
+    /// What to do about it.
+    pub next_step: String,
+}
+
+impl NotMeasured {
+    /// A file the check needs that could not be read.
+    pub fn unreadable(rel: &str) -> NotMeasured {
+        NotMeasured {
+            cause: format!("{rel} could not be read (it is missing, not a file, or not readable)"),
+            next_step: format!("restore {rel} or fix its permissions, then run the check again"),
+        }
+    }
+}
+
+impl std::fmt::Display for NotMeasured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (next step: {})", self.cause, self.next_step)
+    }
+}
+
+impl std::error::Error for NotMeasured {}
+
 /// Exit status 0: clean.
 pub const CLEAN: i32 = 0;
 /// Exit status 1: an error finding is left (or a warning of a check named in `--strict`).

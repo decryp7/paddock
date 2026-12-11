@@ -1,0 +1,29 @@
+{
+ "app": "paddock",
+ "checks": [
+  "C111"
+ ],
+ "findings": [
+  {
+   "check": "C111",
+   "severity": "error",
+   "rule": 3,
+   "file": ".gitea/actions/deep/er/action.yml",
+   "line": 2,
+   "message": "YAML: Map keys must be unique",
+   "fix": "Fix the YAML at this line. A value that starts with `!`, `*`, `&`, `@` or a backtick must be quoted, for example `if: ${{ !cancelled() }}`. Re-run: ./dev conformance --app paddock --root . --only C111"
+  },
+  {
+   "check": "C111",
+   "severity": "error",
+   "rule": 3,
+   "file": ".gitea/workflows/b.yaml",
+   "line": 8,
+   "message": "YAML: Unresolved tag: !cancelled()",
+   "fix": "Fix the YAML at this line. A value that starts with `!`, `*`, `&`, `@` or a backtick must be quoted, for example `if: ${{ !cancelled() }}`. Re-run: ./dev conformance --app paddock --root . --only C111"
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

@@ -85,6 +85,20 @@ pub(crate) fn live_tree_problems(report: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if report["errors"] != 0 {
         out.push(format!("{} errors", report["errors"]));
+        // Name them (ER-27): a count alone cannot be read from a CI log.
+        for f in report["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["severity"] == "error")
+        {
+            out.push(format!(
+                "error at {}:{}: {}",
+                f["file"].as_str().unwrap_or("?"),
+                f["line"],
+                f["message"].as_str().unwrap_or("?")
+            ));
+        }
     }
     let runs = report["runs"].as_array().map_or(&[][..], Vec::as_slice);
     if runs.is_empty() {

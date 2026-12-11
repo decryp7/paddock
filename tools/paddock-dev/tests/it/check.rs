@@ -153,18 +153,24 @@ fn a_tree_reports_the_listing_and_every_file_it_reads_once() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.rs"), "fn a() {}").unwrap();
     std::fs::write(dir.path().join("b.rs"), "fn b() {}").unwrap();
-    let ticks = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let ticks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let seen = ticks.clone();
-    let tree = Tree::open(dir.path()).with_progress(move || seen.set(seen.get() + 1));
-    assert_eq!(ticks.get(), 0, "nothing is read until asked");
+    let tree = Tree::open(dir.path()).with_progress(move || {
+        seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    assert_eq!(ticks.load(std::sync::atomic::Ordering::Relaxed), 0, "nothing is read until asked");
     assert_eq!(tree.files().len(), 2);
-    assert_eq!(ticks.get(), 1, "the listing");
+    assert_eq!(ticks.load(std::sync::atomic::Ordering::Relaxed), 1, "the listing");
     tree.files();
-    assert_eq!(ticks.get(), 1, "a listing is made once");
+    assert_eq!(ticks.load(std::sync::atomic::Ordering::Relaxed), 1, "a listing is made once");
     tree.read("a.rs").unwrap();
     tree.read("b.rs").unwrap();
     tree.read("a.rs").unwrap();
-    assert_eq!(ticks.get(), 3, "two files read from disk, the repeat served from the cache");
+    assert_eq!(
+        ticks.load(std::sync::atomic::Ordering::Relaxed),
+        3,
+        "two files read from disk, the repeat served from the cache"
+    );
 }
 
 #[test]
