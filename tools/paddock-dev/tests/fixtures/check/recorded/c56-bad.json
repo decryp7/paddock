@@ -1,0 +1,65 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C56"
+ ],
+ "findings": [
+  {
+   "check": "C56",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/a/app/src-tauri/src/lib.rs",
+   "line": 3,
+   "message": ".build_info reads DYNO_COMMIT and DYNO_BUILT, but build-env sets PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE: the About page shows no commit or date",
+   "fix": "Use option_env!(\"PADDOCK_BUILD_COMMIT\") for the commit and option_env!(\"PADDOCK_BUILD_DATE\") for the date (build-env sets them)."
+  },
+  {
+   "check": "C56",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/e/src-tauri/src/lib.rs",
+   "line": 2,
+   "message": "AppInfo::new reads SHELL_DEMO_COMMIT, but build-env sets exactly PADDOCK_BUILD_COMMIT: the About page shows no commit",
+   "fix": "Use option_env!(\"PADDOCK_BUILD_COMMIT\") for the commit and option_env!(\"PADDOCK_BUILD_DATE\") for the date (build-env sets them)."
+  },
+  {
+   "check": "C56",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/h/src-tauri/src/lib.rs",
+   "line": 1,
+   "message": ".build_info reads PADDOCK_BUILD_DATE and PADDOCK_BUILD_COMMIT, but build-env sets PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE: the About page shows no commit or date",
+   "fix": "Use option_env!(\"PADDOCK_BUILD_COMMIT\") for the commit and option_env!(\"PADDOCK_BUILD_DATE\") for the date (build-env sets them)."
+  },
+  {
+   "check": "C56",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/h/src-tauri/src/lib.rs",
+   "line": 2,
+   "message": ".build_info reads no option_env! names, but build-env sets PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE: the About page shows no commit or date",
+   "fix": "Use option_env!(\"PADDOCK_BUILD_COMMIT\") for the commit and option_env!(\"PADDOCK_BUILD_DATE\") for the date (build-env sets them)."
+  },
+  {
+   "check": "C56",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/h/src-tauri/src/lib.rs",
+   "line": 3,
+   "message": "AppInfo::new reads no option_env! names, but build-env sets exactly PADDOCK_BUILD_COMMIT: the About page shows no commit",
+   "fix": "Use option_env!(\"PADDOCK_BUILD_COMMIT\") for the commit and option_env!(\"PADDOCK_BUILD_DATE\") for the date (build-env sets them)."
+  },
+  {
+   "check": "C56",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/h/src-tauri/src/lib.rs",
+   "line": 4,
+   "message": "AppInfo::new reads PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_COMMIT, but build-env sets exactly PADDOCK_BUILD_COMMIT: the About page shows no commit",
+   "fix": "Use option_env!(\"PADDOCK_BUILD_COMMIT\") for the commit and option_env!(\"PADDOCK_BUILD_DATE\") for the date (build-env sets them)."
+  }
+ ],
+ "waived": [],
+ "errors": 6,
+ "warnings": 0
+}

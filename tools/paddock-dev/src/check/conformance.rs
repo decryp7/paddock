@@ -110,6 +110,16 @@ fn abs(root: Option<&str>) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
+/// The Paddock checkout of the run: the folder `--paddock` names, else the closest folder from the current one up that holds
+/// `templates/repo/manifest.json`.
+fn paddock_dir(given: Option<&str>) -> Option<PathBuf> {
+    if let Some(g) = given {
+        return Some(abs(Some(g)));
+    }
+    let here = std::env::current_dir().ok()?;
+    here.ancestors().find(|d| d.join("templates/repo/manifest.json").is_file()).map(Path::to_path_buf)
+}
+
 /// Runs the command line `argv` (without the program name), writing to `out` and `err`; returns the exit status.
 pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn Fn(&str) -> Option<String>) -> i32 {
     let usage_error = |err: &mut dyn Write, m: &str| {
@@ -162,10 +172,15 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
         let _ = writeln!(err, "{p}");
         return outcome::USAGE;
     }
-    let config = match Config::load(&root, o.value("app")) {
+    let mut config = match Config::load(&root, o.value("app")) {
         Ok(c) => c,
         Err(m) => return usage_error(err, &m),
     };
+    // The Paddock checkout a check compares an app with (C13 reads its lint/ and docs/gates.toml): `--paddock`, else the checkout this run
+    // starts in (the folder or the closest parent that holds templates/repo/manifest.json), as the JavaScript host did.
+    if let Some(p) = paddock_dir(o.value("paddock")) {
+        config = config.with("paddock", json!(p.display().to_string()));
+    }
     let only = o
         .value("only")
         .map(|s| s.split(',').map(|x| x.trim().to_uppercase()).collect::<Vec<_>>());

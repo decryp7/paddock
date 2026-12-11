@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C37"
+ ],
+ "findings": [
+  {
+   "check": "C37",
+   "severity": "error",
+   "rule": 40,
+   "file": "plugins/b/Cargo.toml",
+   "line": 1,
+   "message": "plug-b is a workspace member that no workflow tests",
+   "fix": "Add a CI step for it (`cargo nextest run -p plug-b`, as the other members have)."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

@@ -38,18 +38,24 @@ const JS_RUN: &str = r#"
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 const { runChecks } = await import(pathToFileURL(join(process.cwd(), 'conformance/src/runner.mjs')).href);
-const r = await runChecks({ root: process.env.PORT_ROOT, app: process.env.PORT_APP, only: [process.env.PORT_ID], options: { baseRef: 'origin/main' } });
+const r = await runChecks({ root: process.env.PORT_ROOT, app: process.env.PORT_APP, only: [process.env.PORT_ID], options: { baseRef: 'origin/main', paddock: process.env.PORT_PADDOCK || undefined } });
 process.stdout.write(JSON.stringify(r));
 "#;
 
 /// The JavaScript check's answer over `root`, run live.
 pub(crate) fn js_answer(id: &str, root: &Path, app: &str) -> Value {
+    js_answer_with(id, root, app, None)
+}
+
+/// [`js_answer`] with a Paddock checkout (`--paddock`), for a check that compares an app with it (C13).
+pub(crate) fn js_answer_with(id: &str, root: &Path, app: &str, paddock: Option<&Path>) -> Value {
     let out = node(
         JS_RUN,
         &[
             ("PORT_ROOT", root.display().to_string()),
             ("PORT_APP", app.to_string()),
             ("PORT_ID", id.to_string()),
+            ("PORT_PADDOCK", paddock.map(|p| p.display().to_string()).unwrap_or_default()),
         ],
     );
     shared_part(&serde_json::from_str(&out).unwrap())
@@ -63,6 +69,26 @@ pub(crate) fn js_module_present(id: &str) -> bool {
         .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with(&prefix)))
         .unwrap_or(false);
     present && super::check::has_node()
+}
+
+/// The Rust check's answer over `root` with a Paddock checkout, as `./dev conformance --paddock <dir>` gives it.
+pub(crate) fn rust_answer_with(id: &str, root: &Path, app: &str, paddock: &Path) -> Value {
+    let mut opts = options(id, root, app);
+    opts.config = opts.config.with("paddock", json!(paddock.display().to_string()));
+    shared_part(&run_checks(&opts, &registry()).unwrap().json())
+}
+
+/// [`hold`] for a check that needs a Paddock checkout: both hosts get `paddock`.
+pub(crate) fn hold_with(case: &str, id: &str, root: &Path, paddock: &Path) {
+    let got = crate::recorded::scrub(rust_answer_with(id, root, "fixture", paddock));
+    if js_module_present(id) {
+        let js = crate::recorded::scrub(js_answer_with(id, root, "fixture", Some(paddock)));
+        assert_eq!(got["findings"], js["findings"], "{id} on {case}: the Rust and JavaScript checks differ");
+        assert_eq!(got, js, "{id} on {case}: the Rust and JavaScript checks differ");
+    }
+    let want = crate::recorded::expect(case, &got);
+    assert_eq!(got["findings"], want["findings"], "{id} on {case}");
+    assert_eq!(got, want, "{id} on {case}");
 }
 
 /// Holds the Rust check `id` over the fixture tree `root` to the JavaScript answer recorded for `case`. While the JavaScript module
@@ -127,4 +153,40 @@ pub(crate) fn git(root: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A deliberate difference from the JavaScript check (ER-33, the coordinator's change to the port method after batch 3): a listed file the
+/// check cannot read. `reason` says what the JavaScript check did (it passed over the file, or crashed); the port reports "not measured".
+/// The tree is `files` with `unreadable` made unreadable (mode 000), so the test skips itself where the file system lets the owner read
+/// it anyway (a root user). The Rust answer is recorded under `case` as the deliberate difference; there is no live JavaScript run, since
+/// the point is that the two differ.
+#[cfg(unix)]
+pub(crate) fn blind(case: &str, id: &str, files: &[(&str, &str)], unreadable: &str, reason: &str) {
+    blind_in(case, id, &tree_of(files), unreadable, reason, None);
+}
+
+/// [`blind`] over a tree already made, with a Paddock checkout when the check needs one (C13).
+#[cfg(unix)]
+pub(crate) fn blind_in(case: &str, id: &str, d: &tempfile::TempDir, unreadable: &str, reason: &str, paddock: Option<&Path>) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = d.path().join(unreadable);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        eprintln!("{case}: this user reads a mode 000 file, so the blind case cannot be made here");
+        return;
+    }
+    let mut opts = options(id, d.path(), "fixture");
+    if let Some(p) = paddock {
+        opts.config = opts.config.with("paddock", json!(p.display().to_string()));
+    }
+    let report = run_checks(&opts, &registry()).unwrap().json();
+    let measured = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["check"] == id && f["outcome"] == "not-measured");
+    assert!(measured, "{id} on {case} ({reason}): a file it cannot read must make the run not measured, got {report}");
+    let got = crate::recorded::scrub(shared_part(&report));
+    let want = crate::recorded::expect(case, &got);
+    assert_eq!(got, want, "{id} on {case}");
 }

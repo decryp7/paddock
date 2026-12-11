@@ -290,6 +290,31 @@ impl CheckOutput {
             },
         }
     }
+
+    /// The answer of a check that could not read everything it meant to (ER-33): the findings it did reach stay, but the run is not
+    /// complete and its precondition is not met, so the host reports "not measured", never a pass. `unread` names the files it could not
+    /// read; none leaves the output as it is.
+    #[must_use]
+    pub fn unless_unread(mut self, unread: &[String]) -> CheckOutput {
+        if unread.is_empty() {
+            return self;
+        }
+        let mut names: Vec<&str> = unread.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        names.dedup();
+        let shown: Vec<&str> = names.iter().take(5).copied().collect();
+        self.completed = false;
+        self.precondition = Precondition {
+            met: false,
+            detail: format!(
+                "{} listed file(s) could not be read ({}{}); next step: fix their access and run again",
+                names.len(),
+                shown.join(", "),
+                if names.len() > shown.len() { ", ..." } else { "" }
+            ),
+        };
+        self
+    }
 }
 
 /// A check's positive control (ER-33): a small tree and the findings the check must report on it, as `(file, line)`. The host runs
