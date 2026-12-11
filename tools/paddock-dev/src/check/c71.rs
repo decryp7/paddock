@@ -280,7 +280,9 @@ fn clock_installed(code: &str, offset: usize) -> bool {
         if *b != b'{' && *b != b'}' {
             continue;
         }
-        scopes.last_mut().map(|s| s.push(&code[from..k]));
+        if let Some(s) = scopes.last_mut() {
+            s.push(&code[from..k]);
+        }
         from = k + 1;
         if *b == b'{' {
             scopes.push(Vec::new());
@@ -288,7 +290,9 @@ fn clock_installed(code: &str, offset: usize) -> bool {
             scopes.pop();
         }
     }
-    scopes.last_mut().map(|s| s.push(&code[from..offset]));
+    if let Some(s) = scopes.last_mut() {
+        s.push(&code[from..offset]);
+    }
     scopes.iter().any(|parts| TS_CLOCK.is_match(&parts.join(" ")))
 }
 
@@ -379,10 +383,7 @@ pub fn rust_test_ranges(masked: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     for m in CFG_TEST.find_iter(masked) {
         let mut k = m.end();
-        loop {
-            let Some(rest) = ATTR_START.find(slice_units(masked, k, 40)) else {
-                break;
-            };
+        while let Some(rest) = ATTR_START.find(slice_units(masked, k, 40)) {
             let Some(close) = masked[k + rest.end()..].find(']') else { break };
             k = k + rest.end() + close + 1;
         }
@@ -603,7 +604,7 @@ pub fn rust_race_sites(source: &str, whole_file_is_test: bool) -> Vec<Found> {
         }
         // The wait's own statement: what it is called on and the name it is bound to: an assertion on that name reads what the wait
         // returned, not state a thread may still write.
-        let stmt_start = [b';', b'{', b'}']
+        let stmt_start = b";{}"
             .iter()
             .filter_map(|c| masked.as_bytes()[..=m.start()].iter().rposition(|b| b == c))
             .max()
