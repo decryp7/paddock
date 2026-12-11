@@ -152,37 +152,52 @@ pub(crate) fn git(dir: &Path, args: &[&str]) {
 
 /// The fixture repository: the overlay over the fixture is commit `fixture-base`, the fixture alone (overlay-only files removed) is `fixture-head`.
 pub(crate) fn fixture_repo() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = paddock_env::winpath::real(dir.path()).unwrap();
-    git(&root, &["init", "-q", "-b", "main"]);
-    copy_tree(&golden_dir().join("fixture"), &root);
-    copy_tree(&golden_dir().join("base-overlay"), &root);
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "base"]);
-    git(&root, &["tag", "fixture-base"]);
-    copy_tree(&golden_dir().join("fixture"), &root);
-    let mut overlay = Vec::new();
-    files_below(&golden_dir().join("base-overlay"), &golden_dir().join("base-overlay"), &mut overlay);
-    for rel in overlay.into_iter().filter(|r| !golden_dir().join("fixture").join(r).exists()) {
-        std::fs::remove_file(root.join(rel)).unwrap(); // overlay-only files carry no renamed names
+    // Built once per machine and recipe (rule 102, ER-20): the recipe is this file and every file the repository is made of.
+    let mut recipe = String::from(include_str!("golden.rs"));
+    let mut files = Vec::new();
+    for sub in ["fixture", "base-overlay", "steps"] {
+        files_below(&golden_dir().join(sub), &golden_dir(), &mut files);
     }
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "head"]);
-    git(&root, &["tag", "fixture-head"]);
-    // The steps: one commit each on a side branch, so `main` and HEAD stay at `fixture-head` for the command line cases.
-    git(&root, &["checkout", "-q", "-b", "steps"]);
-    let mut steps: Vec<PathBuf> = std::fs::read_dir(golden_dir().join("steps"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    steps.sort();
-    for step in steps {
-        copy_tree(&step, &root);
+    files.sort();
+    for f in &files {
+        recipe.push_str(&format!("\n{}\n", f.display()));
+        recipe.push_str(&String::from_utf8_lossy(&std::fs::read(golden_dir().join(f)).unwrap()));
+    }
+    let t = paddock_testkit::git_fixture::template("golden-fixture-repo", &recipe, |b, _| {
+        let root = paddock_env::winpath::real(b).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        copy_tree(&golden_dir().join("fixture"), &root);
+        copy_tree(&golden_dir().join("base-overlay"), &root);
         git(&root, &["add", "-A"]);
-        git(&root, &["commit", "-q", "-m", "step"]);
-        git(&root, &["tag", &format!("step-{}", step.file_name().unwrap().to_string_lossy())]);
-    }
-    git(&root, &["checkout", "-q", "main"]);
+        git(&root, &["commit", "-q", "-m", "base"]);
+        git(&root, &["tag", "fixture-base"]);
+        copy_tree(&golden_dir().join("fixture"), &root);
+        let mut overlay = Vec::new();
+        files_below(&golden_dir().join("base-overlay"), &golden_dir().join("base-overlay"), &mut overlay);
+        for rel in overlay.into_iter().filter(|r| !golden_dir().join("fixture").join(r).exists()) {
+            std::fs::remove_file(root.join(rel)).unwrap(); // overlay-only files carry no renamed names
+        }
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "head"]);
+        git(&root, &["tag", "fixture-head"]);
+        // The steps: one commit each on a side branch, so `main` and HEAD stay at `fixture-head` for the command line cases.
+        git(&root, &["checkout", "-q", "-b", "steps"]);
+        let mut steps: Vec<PathBuf> = std::fs::read_dir(golden_dir().join("steps"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        steps.sort();
+        for step in steps {
+            copy_tree(&step, &root);
+            git(&root, &["add", "-A"]);
+            git(&root, &["commit", "-q", "-m", "step"]);
+            git(&root, &["tag", &format!("step-{}", step.file_name().unwrap().to_string_lossy())]);
+        }
+        git(&root, &["checkout", "-q", "main"]);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    paddock_testkit::git_fixture::copy_tree(&t, dir.path());
+    let root = paddock_env::winpath::real(dir.path()).unwrap();
     (dir, root)
 }
 
@@ -710,11 +725,16 @@ fn copy_checked_out_files(src: &Path, dst: &Path) {
     let objects = paddock_env::winpath::real(&src.join(common.trim()).join("objects")).unwrap();
     std::fs::create_dir_all(dst).unwrap();
     git(dst, &["init", "-q"]);
-    // `input` stores LF whatever the host's checkout wrote, and checkouts in the copy write what is stored: LF.
-    git(dst, &["config", "core.autocrlf", "input"]);
-    git(dst, &["config", "core.eol", "lf"]);
-    // No automatic packing: the copy's own objects stay as written (and the mechanism test counts loose and packed alike).
-    git(dst, &["config", "gc.auto", "0"]);
+    // One write instead of three `git config` starts (ER-20). `input` stores LF whatever the host's checkout wrote, and checkouts in
+    // the copy write what is stored: LF. No automatic packing: the copy's own objects stay as written (and the mechanism test counts
+    // loose and packed alike).
+    {
+        use std::io::Write;
+        let mut config = std::fs::OpenOptions::new().append(true).open(dst.join(".git/config")).unwrap();
+        config
+            .write_all(b"[core]\n\tautocrlf = input\n\teol = lf\n[gc]\n\tauto = 0\n")
+            .unwrap();
+    }
     // `canonicalize` on Windows returns a verbatim path: `\\?\C:\...` for a drive, `\\?\UNC\server\share\...` for a share. Git
     // reads `C:/...` and `//server/share/...`.
     let objects = paddock_testkit::path::text(&objects);

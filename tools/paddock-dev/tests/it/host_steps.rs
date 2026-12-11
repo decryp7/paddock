@@ -1059,17 +1059,23 @@ fn kept_fixture(fx: &Fx) {
     git(fx, &repo, &["add", "-A"]);
     git(fx, &repo, &["commit", "-qm", "one"]);
     git(fx, fx.root().as_path(), &["clone", "-q", "--bare", "work-repo", "origin.git"]);
-    git(fx, &origin, &["config", "uploadpack.allowFilter", "true"]);
-    git(fx, &origin, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
-    git(
-        fx,
-        &repo,
-        &[
-            "remote",
-            "add",
-            "origin",
-            &format!("file://{}", paddock_testkit::path::text(&origin)),
-        ],
+    // The server's partial-clone settings and the work repository's `origin`, written into the two config files: five `git config` and
+    // `git remote add` starts would build the same text (ER-20).
+    let append = |file: PathBuf, text: String| {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+    };
+    append(
+        origin.join("config"),
+        "[uploadpack]\n\tallowFilter = true\n\tallowAnySHA1InWant = true\n".into(),
+    );
+    append(
+        repo.join(".git/config"),
+        format!(
+            "[remote \"origin\"]\n\turl = file://{}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+            paddock_testkit::path::text(&origin)
+        ),
     );
     // The server's main (the branch every CI job's base is): the fixture's first commit is on it, whatever the local default branch is.
     git(fx, &repo, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
