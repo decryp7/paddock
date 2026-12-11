@@ -18,9 +18,9 @@
 //! The count is a heuristic by design (a spawn in a loop is one site; a helper under another name is not seen; a `;` inside a `fn`
 //! signature, as in `[u8; 4]`, ends the read of that `fn`, which only ever costs a missed site).
 //!
-//! **Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree**, recorded here and in docs/gates.toml
-//! (`[[report_only]]` C174, review by 2026-12-10). Lists only shrink (ER-46): no baseline file. Rust host only: born in Rust (user decision:
-//! new checks are written in Rust).
+//! **Errors, blocking (mode gate) since its first green run on the real tree, ci.yml trial run 10133 on trial/chore/c174-blocking
+//! (2026-12-11; ER-41).** Lists only shrink (ER-46): no baseline file. Rust host only: born in Rust (user decision: new checks are
+//! written in Rust).
 
 use super::finding::Finding;
 use super::jsre::rx;
@@ -224,7 +224,7 @@ impl Check for C174 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -295,7 +295,7 @@ impl Check for C174 {
             let Some(text) = ctx.read(f) else { continue };
             probes += 1;
             for s in scan(&text, test_file(f)) {
-                findings.push(Finding::warn(
+                findings.push(Finding::error(
                     "C174",
                     RULE,
                     f,

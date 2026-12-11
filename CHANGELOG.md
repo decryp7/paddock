@@ -4,6 +4,9 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### C174 blocks (rule 102)
+- C174 (a test fixture that creates a git repository with six or more git starts per test builds it itself instead of through `paddock_testkit::git_fixture`) is a gate: the 48 findings are converted to templates or cheaper builds, the check counts only functions that create a repository and no read-only call (user decision 374), its first green run is ci.yml trial run 10133, and its `[[report_only]]` entry is gone. `copy_tree` no longer copies a template's `.ready` marker.
+
 ### CI: Dyno's screenshots check is red when its harness broke (user decision 288, 2026-12-06; rule 113)
 - New `./dev ci playwright-exit --code <n> --report <json> --finding-project <p> --name <step>` reads Playwright's JSON report: a failed test of `screenshots-check` is a warning and exit 0; a failed regeneration, a global error, a missing report or an unexplained exit code is exit 7; no check test run is exit 6. dyno-screenshots.yml drops its job-level `continue-on-error`.
 

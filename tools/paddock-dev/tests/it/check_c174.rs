@@ -46,15 +46,15 @@ fn c174_does_not_count_a_step_that_creates_no_repository() {
     assert!(r.findings.is_empty(), "{:?}", r.findings);
 }
 
-/// Reported, never blocking (report-only, ER-41): a warning, no error, and the exit does not fail.
+/// Blocking since its first green run (ER-41): a builder is an error.
 #[test]
-fn c174_reports_a_per_test_repository_builder_as_a_warning() {
+fn c174_reports_a_per_test_repository_builder_as_an_error() {
     let tree = tree_of(&[("tools/x/src/tests.rs", &builder()), ("tools/x/src/lib.rs", "pub fn f() {}\n")]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
     assert_eq!(got, vec![("tools/x/src/tests.rs", 1)], "{:?}", r.findings);
     assert!(r.findings[0].message.contains("starts git 7 times"), "{:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 1));
+    assert_eq!((r.errors(), r.warnings()), (1, 0));
 }
 
 /// The same builder written through the shared module is clean.
@@ -89,9 +89,9 @@ fn c174_without_a_rust_file_is_not_measured() {
     );
 }
 
-/// This working tree: the check runs over every source file and never fails the run (report-only); the count is what the register records.
+/// This working tree: no test builds its git repository per call (rule 102); the check is a gate.
 #[test]
-fn live_c174_the_real_tree_runs_and_blocks_nothing() {
+fn live_c174_the_real_tree_has_no_per_test_repository_builder() {
     let root = repo_root();
     let r = paddock_testkit::guarded("the Rust C174 over the live tree", LIVE_STALL, {
         let root = root.clone();
@@ -100,5 +100,5 @@ fn live_c174_the_real_tree_runs_and_blocks_nothing() {
             run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
 }
