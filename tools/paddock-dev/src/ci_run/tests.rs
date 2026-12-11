@@ -487,30 +487,35 @@ fn tree_adding_a_check_changes_no_golden_row_but_the_rest_of_the_conformance_lin
         rows,
         "ci.yml alone gives every ci.yml row"
     );
-    let line = |rows: &std::collections::BTreeSet<String>| {
+    // The JavaScript host's line and the Rust host's: a `strict` id is on the line of the host that runs the check (C36 runs on Rust).
+    let line_of = |rows: &std::collections::BTreeSet<String>, host: &str| {
         rows.iter()
-            .find(|r| r.starts_with("job\tconformance\t") && r.contains("node conformance/bin/paddock-conformance.mjs --app "))
+            .find(|r| r.starts_with("job\tconformance\t") && r.contains(host))
             .cloned()
             .expect("the conformance line is a row")
     };
-    let conf = line(&rows);
-    assert!(conf.contains("--root . --only $ONLY --strict C36"), "{conf}");
-    let changed = |edit: &dyn Fn(&mut serde_json::Value)| {
+    const JS: &str = "node conformance/bin/paddock-conformance.mjs --app ";
+    const RUST: &str = "./dev conformance --app ";
+    let (js, rust) = (line_of(&rows, JS), line_of(&rows, RUST));
+    assert!(js.contains("--root . --only $ONLY") && !js.contains("--strict"), "{js}");
+    assert!(rust.contains("--root . --only $RUST_ONLY --strict C36"), "{rust}");
+    let changed = |edit: &dyn Fn(&mut serde_json::Value), host: &str| {
         let mut s = src.clone();
         let c = s.root_contracts.get_mut("conformance").unwrap();
         let mut v: serde_json::Value = serde_json::from_str(c).unwrap();
         edit(&mut v);
         *c = v.to_string();
-        line(&rows_of(&s))
+        line_of(&rows_of(&s), host)
     };
     // A new check (one more id in `only`) changes no row.
     assert_eq!(
-        changed(&|v| v["conformance"]["only"].as_array_mut().unwrap().push("C99999".into())),
-        conf
+        changed(&|v| v["conformance"]["only"].as_array_mut().unwrap().push("C99999".into()), JS),
+        js
     );
-    // Dropping `strict` (the review's probe) or changing the app does.
-    assert_ne!(changed(&|v| v["conformance"]["strict"] = serde_json::json!([])), conf);
-    assert_ne!(changed(&|v| v["conformance"]["app"] = "other".into()), conf);
+    // Dropping `strict` (the review's probe) changes the line of the host that runs the strict check; changing the app changes both.
+    assert_ne!(changed(&|v| v["conformance"]["strict"] = serde_json::json!([]), RUST), rust);
+    assert_ne!(changed(&|v| v["conformance"]["app"] = "other".into(), JS), js);
+    assert_ne!(changed(&|v| v["conformance"]["app"] = "other".into(), RUST), rust);
 }
 
 /// The probe can see a difference (ER-33): a contract line that was changed shows up as a missing and an extra command.
@@ -537,10 +542,10 @@ fn tree_every_phase_the_workflows_call_exists_in_its_contract() {
 fn the_conformance_list_has_one_copy_the_contract() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let args = contract::conformance_args_at(&root).unwrap();
-    assert!(
-        args.contains(&"--strict".to_string()) && args.iter().any(|a| a.starts_with("C06,")),
-        "{args:?}"
-    );
+    assert!(args.iter().any(|a| a.starts_with("C06,")), "{args:?}");
+    // A strict id goes to the host that runs it: C36 runs on the Rust host.
+    let rust = contract::conformance_rust_args_at(&root).unwrap();
+    assert!(!args.contains(&"--strict".to_string()) && rust.contains(&"--strict".to_string()), "{args:?} {rust:?}");
     let ci = std::fs::read_to_string(root.join(".gitea/workflows/ci.yml")).unwrap();
     assert!(!ci.contains("--only C06"), "ci.yml holds no copy of the list");
     assert!(!ci.contains("PADDOCK_CONFORMANCE_ARGS:"), "ci.yml sets no copy of the list");

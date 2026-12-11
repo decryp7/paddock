@@ -1,0 +1,74 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C115"
+ ],
+ "findings": [
+  {
+   "check": "C115",
+   "severity": "error",
+   "rule": 2,
+   "file": "scripts/a.sh",
+   "line": 2,
+   "message": "`rm -r` on a bare variable, `~`, `.` or a glob deletes whatever it holds, an empty variable the parent (ER-2, ER-14): rm -rf \"$DIR\"",
+   "fix": "Delete a path built from an owned prefix (`rm -rf \"$OWN_DIR/build\"`), a guarded variable (`rm -rf \"${DIR:?}\"`), or a folder this script made with `mktemp -d`. Never a bare unguarded variable, `~`, `.`, `*` or `/*`; otherwise `// conformance: scoped-cleanup — <why it only holds this task's files>`."
+  },
+  {
+   "check": "C115",
+   "severity": "error",
+   "rule": 2,
+   "file": "scripts/b.sh",
+   "line": 2,
+   "message": "`rm -r` on a bare variable, `~`, `.` or a glob deletes whatever it holds, an empty variable the parent (ER-2, ER-14): rm -rf \"$TMP\"",
+   "fix": "Delete a path built from an owned prefix (`rm -rf \"$OWN_DIR/build\"`), a guarded variable (`rm -rf \"${DIR:?}\"`), or a folder this script made with `mktemp -d`. Never a bare unguarded variable, `~`, `.`, `*` or `/*`; otherwise `// conformance: scoped-cleanup — <why it only holds this task's files>`."
+  },
+  {
+   "check": "C115",
+   "severity": "error",
+   "rule": 2,
+   "file": "scripts/b.sh",
+   "line": 3,
+   "message": "`rm -r` on a bare variable, `~`, `.` or a glob deletes whatever it holds, an empty variable the parent (ER-2, ER-14): rm -rf \"$OTHER\" # conformance: unscoped-cleanup",
+   "fix": "Delete a path built from an owned prefix (`rm -rf \"$OWN_DIR/build\"`), a guarded variable (`rm -rf \"${DIR:?}\"`), or a folder this script made with `mktemp -d`. Never a bare unguarded variable, `~`, `.`, `*` or `/*`; otherwise `// conformance: scoped-cleanup — <why it only holds this task's files>`."
+  },
+  {
+   "check": "C115",
+   "severity": "error",
+   "rule": 2,
+   "file": "scripts/c.sh",
+   "line": 1,
+   "message": "`rm -r` on a bare variable, `~`, `.` or a glob deletes whatever it holds, an empty variable the parent (ER-2, ER-14): rm -rf $HOME",
+   "fix": "Delete a path built from an owned prefix (`rm -rf \"$OWN_DIR/build\"`), a guarded variable (`rm -rf \"${DIR:?}\"`), or a folder this script made with `mktemp -d`. Never a bare unguarded variable, `~`, `.`, `*` or `/*`; otherwise `// conformance: scoped-cleanup — <why it only holds this task's files>`."
+  },
+  {
+   "check": "C115",
+   "severity": "error",
+   "rule": 2,
+   "file": "scripts/c.sh",
+   "line": 2,
+   "message": "`rm -r` on a bare variable, `~`, `.` or a glob deletes whatever it holds, an empty variable the parent (ER-2, ER-14): rm -r \"$A\" \"$B\"",
+   "fix": "Delete a path built from an owned prefix (`rm -rf \"$OWN_DIR/build\"`), a guarded variable (`rm -rf \"${DIR:?}\"`), or a folder this script made with `mktemp -d`. Never a bare unguarded variable, `~`, `.`, `*` or `/*`; otherwise `// conformance: scoped-cleanup — <why it only holds this task's files>`."
+  },
+  {
+   "check": "C115",
+   "severity": "error",
+   "rule": 2,
+   "file": "scripts/d.ps1",
+   "line": 1,
+   "message": "`Remove-Item -Recurse` on a bare variable or glob deletes whatever the variable holds (ER-2, ER-14): Remove-Item -Recurse -Force $Dir",
+   "fix": "Delete a path built from an owned prefix (`rm -rf \"$OWN_DIR/build\"`), a guarded variable (`rm -rf \"${DIR:?}\"`), or a folder this script made with `mktemp -d`. Never a bare unguarded variable, `~`, `.`, `*` or `/*`; otherwise `// conformance: scoped-cleanup — <why it only holds this task's files>`."
+  },
+  {
+   "check": "C115",
+   "severity": "error",
+   "rule": 2,
+   "file": "scripts/d.ps1",
+   "line": 2,
+   "message": "`Remove-Item -Recurse` on a bare variable or glob deletes whatever the variable holds (ER-2, ER-14): Remove-Item -Recurse -Force \"$Dir\\*\"",
+   "fix": "Delete a path built from an owned prefix (`rm -rf \"$OWN_DIR/build\"`), a guarded variable (`rm -rf \"${DIR:?}\"`), or a folder this script made with `mktemp -d`. Never a bare unguarded variable, `~`, `.`, `*` or `/*`; otherwise `// conformance: scoped-cleanup — <why it only holds this task's files>`."
+  }
+ ],
+ "waived": [],
+ "errors": 7,
+ "warnings": 0
+}

@@ -29,6 +29,8 @@ pub mod outcome;
 pub mod record;
 pub mod report;
 pub mod scan;
+pub mod baseline_tool;
+pub mod site_baseline;
 pub mod tree;
 pub mod util;
 pub mod waivers;
@@ -311,6 +313,11 @@ pub trait Check {
     fn run(&self, ctx: &Ctx) -> CheckOutput;
     /// Its positive control.
     fn control(&self) -> Control;
+    /// The settings its positive control runs with, over the bare defaults (a check that is off unless the repository opts in names the
+    /// opt-in here, so its control can see what it is built to see).
+    fn control_config(&self) -> Vec<(&'static str, serde_json::Value)> {
+        Vec::new()
+    }
     /// Where it runs: the repository root, the apps, or both (`scope` of `listChecks`).
     fn scope(&self) -> CheckScope {
         CheckScope::Both
@@ -577,7 +584,7 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 fn control_holds(check: &dyn Check) -> bool {
     let c = check.control();
     let tree = Tree::in_memory(&c.files);
-    let config = Config::bare("paddock");
+    let config = check.control_config().into_iter().fold(Config::bare("paddock"), |c, (k, v)| c.with(k, v));
     let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
     let Ok(out) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))) else {
         return false;

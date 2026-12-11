@@ -222,6 +222,25 @@ enum CheckCommand {
         #[arg(long)]
         root: Option<PathBuf>,
     },
+    /// Lists, shrinks or writes the baseline of a site check: `c71` (sleeps), `c71-waits` (fixed budgets), `c71-races` or `c115` (cleanups).
+    /// No flag prints the sites; `--shrink` drops the entries no site matches any more; `--write` rewrites from every site and refuses
+    /// to add an entry unless `--init` (the user's approval: a baseline only shrinks).
+    Baseline {
+        /// The list: c71, c71-waits, c71-races or c115.
+        list: String,
+        /// Remove stale entries; nothing is added.
+        #[arg(long, conflicts_with = "write")]
+        shrink: bool,
+        /// Rewrite from every site (refused when it would add an entry).
+        #[arg(long)]
+        write: bool,
+        /// With `--write`: allow adding entries (first run or an approved reset).
+        #[arg(long, requires = "write")]
+        init: bool,
+        /// The repository root (default: the folder containing .git, found from the current folder).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
     /// C102 (ADR 0072): every listen site is in docs/ipc-endpoints.toml with an ending test or a reason, and the ratchet of
     /// connection endings is well formed. With `--tag`, also refuses a release tag that a ratchet entry blocks.
     IpcEndpoints {
@@ -1230,6 +1249,18 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Check {
             command: CheckCommand::Lists { check: only_check, root },
         } => check::lists::command(root, only_check),
+        Command::Check {
+            command: CheckCommand::Baseline { list, shrink, write, init, root },
+        } => {
+            let mode = if shrink {
+                check::baseline_tool::Mode::Shrink
+            } else if write {
+                check::baseline_tool::Mode::Write { init }
+            } else {
+                check::baseline_tool::Mode::List
+            };
+            check::baseline_tool::command(&list, mode, root)
+        }
         Command::Check {
             command: CheckCommand::IpcEndpoints { tag, root },
         } => ipc_endpoints::command(root, tag),
