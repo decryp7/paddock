@@ -5385,7 +5385,7 @@ clock whether it is inside the nightly's quiet window (20:30 to 22:30 UTC) and r
 read the real clock through `jiff::Timestamp::now()` inside the window code. The fix of that test (fix/rule54-test-clock) passes the time in as a
 port. The class is wider: production code in `crates/` and `tools/` holds about 330 reads of the OS clock, five crates keep their own `Clock`
 trait, and a test that depends on any of them depends on the hour it runs in. One port now exists, `paddock_env::clock::Clock` (the real clock in
-`crates/paddock-env/src/clock.rs` only, `ManualClock` for tests), and a check (C193, to land at zero after the migration) will list each remaining read; a true use that no test needs
+`crates/paddock-env/src/clock.rs` only, `ManualClock` for tests), and a check (to land at zero after the migration) will list each remaining read; a true use that no test needs
 to set carries `// conformance: clock — <why>`. Rule NEW-clock-port.
 
 ## gen check counted the queue against the run's hang guard (2026-12-10, fix/gen-check-cap-run-time-only, ER-12, ER-43, ER-44)
