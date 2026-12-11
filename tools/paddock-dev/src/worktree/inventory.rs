@@ -395,11 +395,13 @@ fn clean_rows(
         }
         if dry_run {
             let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true);
+            let released = r.life.filter(|l| landed.is_none() && l.releasable()).map(Life::describe);
             text.push_str(&format!(
-                "would remove {k}{}{kept_text}\n",
-                r.info.branch.as_ref().map_or(String::new(), |b| format!(", branch {b}"))
+                "would remove {k}{}{}{kept_text}\n",
+                r.info.branch.as_ref().map_or(String::new(), |b| format!(", branch {b}")),
+                released.as_ref().map_or(String::new(), |w| format!(" (lock released: {w})"))
             ));
-            removed.push(json!({"path": k, "branch": r.info.branch, "dry_run": true, "evicted": kept_data}));
+            removed.push(json!({"path": k, "branch": r.info.branch, "dry_run": true, "evicted": kept_data, "lock_released": released}));
             continue;
         }
         // No --force: git refuses what is modified. A locked worktree reaches here only when its landing named it: unlock, remove,
