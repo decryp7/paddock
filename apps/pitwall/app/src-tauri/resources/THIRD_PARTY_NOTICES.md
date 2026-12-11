@@ -160,7 +160,7 @@ Licence expressions (packages):
 - dtoa-short 0.3.5 — MPL-2.0 [MPL-2.0-1]
 - dunce 1.0.5 — CC0-1.0 OR MIT-0 OR Apache-2.0 [MIT-0-1]
 - dyn-clone 1.0.20 — MIT OR Apache-2.0 [MIT-49]
-- email-encoding 0.4.3 — MIT OR Apache-2.0 [MIT-62]
+- email-encoding 0.4.4 — MIT OR Apache-2.0 [MIT-62]
 - email_address 0.2.9 — MIT [MIT-155]
 - embed_plist 1.2.2 — MIT OR Apache-2.0 [MIT-163]
 - endi 1.1.1 — MIT [MIT-49]
@@ -271,7 +271,7 @@ Licence expressions (packages):
 - keyring 4.2.0 — MIT OR Apache-2.0 [MIT-177]
 - keyring-core 1.0.1 — MIT OR Apache-2.0 [MIT-177]
 - lazy_static 1.5.1 — MIT OR Apache-2.0 [MIT-49]
-- lettre 0.11.24 — MIT [MIT-154]
+- lettre 0.11.26 — MIT [MIT-154]
 - libappindicator 0.9.0 — Apache-2.0 OR MIT [MIT-199]
 - libappindicator-sys 0.9.0 — Apache-2.0 OR MIT [MIT-5]
 - libc 0.2.191 — MIT OR Apache-2.0 [MIT-194]
@@ -5835,7 +5835,7 @@ Used by (1):
 ### MIT-62
 
 Used by (1):
-  email-encoding 0.4.3
+  email-encoding 0.4.4
 
     MIT License
 
@@ -8504,7 +8504,7 @@ Used by (1):
 ### MIT-154
 
 Used by (1):
-  lettre 0.11.24
+  lettre 0.11.26
 
     Copyright (c) 2014-2024 Alexis Mousset <contact@amousset.me>
     Copyright (c) 2019-2025 Paolo Barbolini <paolo@paolo565.org>
