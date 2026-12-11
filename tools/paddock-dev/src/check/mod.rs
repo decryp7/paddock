@@ -180,6 +180,11 @@ impl<'a> Ctx<'a> {
         self.tree.read(rel)
     }
 
+    /// A file's bytes (an image), or `None` when it cannot be read.
+    pub fn read_bytes(&self, rel: &str) -> Option<Vec<u8>> {
+        self.tree.read_bytes(rel)
+    }
+
     /// Whether the path exists in the tree.
     pub fn exists(&self, rel: &str) -> bool {
         self.tree.exists(rel)

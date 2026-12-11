@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C06"
+ ],
+ "findings": [
+  {
+   "check": "C06",
+   "severity": "error",
+   "rule": 25,
+   "file": ".gitea/workflows",
+   "line": 1,
+   "message": "no workflow files found",
+   "fix": "Point workflowsDir at the folder with the build workflow."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

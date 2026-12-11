@@ -1,0 +1,10 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C79"
+ ],
+ "findings": [],
+ "waived": [],
+ "errors": 0,
+ "warnings": 0
+}

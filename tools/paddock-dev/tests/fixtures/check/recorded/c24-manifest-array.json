@@ -1,0 +1,38 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C24"
+ ],
+ "findings": [
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/screenshots/hashes.json",
+   "line": 1,
+   "message": "cannot be read: not an object",
+   "fix": "Regenerate with SCREENSHOTS=1."
+  },
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/screenshots/dark/a.png",
+   "line": 1,
+   "message": "has no entry in hashes.json",
+   "fix": "Regenerate with SCREENSHOTS=1."
+  },
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/screenshots/light/b.png",
+   "line": 1,
+   "message": "has no entry in hashes.json",
+   "fix": "Regenerate with SCREENSHOTS=1."
+  }
+ ],
+ "waived": [],
+ "errors": 3,
+ "warnings": 0
+}

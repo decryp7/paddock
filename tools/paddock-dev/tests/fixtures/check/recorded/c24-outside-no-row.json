@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C24"
+ ],
+ "findings": [
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/screenshots/os/dialog.png",
+   "line": 1,
+   "message": "has no review in docs/screenshots/REVIEWED.md",
+   "fix": "Have the image reviewed independently, then add | image | sha256 | reviewer | date |."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}
