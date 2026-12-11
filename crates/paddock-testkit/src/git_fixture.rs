@@ -180,7 +180,7 @@ fn tree_bytes(dir: &Path) -> u64 {
         .sum()
 }
 
-/// Copies a folder tree: a fixture's private copy of its template, with no git start.
+/// Copies a folder tree: a fixture's private copy of its template, with no git start. The template's own ready marker is not copied.
 ///
 /// # Panics
 /// When a folder cannot be made or a file cannot be copied (the test cannot run).
@@ -190,6 +190,9 @@ pub fn copy_tree(from: &Path, to: &Path) {
     // per-item: a file copy, not a process start
     for e in std::fs::read_dir(from).expect("cannot read the template") {
         let e = e.expect("cannot read a template entry");
+        if e.file_name() == READY {
+            continue;
+        }
         let target = to.join(e.file_name());
         if e.file_type()
             .expect("cannot stat a template entry")
@@ -315,6 +318,27 @@ mod tests {
             )
             .unwrap();
         });
+    }
+
+    /// The marker that says a template is ready is the template's own: a copy that held it would show an untracked `.ready` to a test
+    /// whose repository is the copy's root (`git add -A` committed it, a status was dirty). Red before: the copy had the marker.
+    #[test]
+    fn a_copy_of_a_template_has_no_ready_marker() {
+        let root = crate::tempdir();
+        let t = template_in(root.path(), "marker", "recipe", |b, _| {
+            std::fs::write(b.join("f.txt"), "x").unwrap()
+        });
+        assert!(
+            t.join(READY).is_file(),
+            "the template itself carries the marker"
+        );
+        let dst = crate::tempdir();
+        copy_tree(&t, dst.path());
+        assert!(dst.path().join("f.txt").is_file());
+        assert!(
+            !dst.path().join(READY).exists(),
+            "the copy is the repository's files only"
+        );
     }
 
     #[test]
