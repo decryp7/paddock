@@ -7,6 +7,7 @@
 
 mod concurrent;
 mod disk;
+mod expiry;
 mod landed;
 mod list_clean;
 mod ops;
@@ -117,7 +118,9 @@ impl Fixture {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("PADDOCK_WORKTREE_ROOT", &self.wt)
             .env_remove("PADDOCK_AGENT_ID")
-            .env_remove("PADDOCK_AGENT_TYPE");
+            .env_remove("PADDOCK_AGENT_TYPE")
+            // No session is detected from the process that runs the tests (it may run under an agent): a test names its own.
+            .env("PADDOCK_SESSION_PID", "none");
         c
     }
 
