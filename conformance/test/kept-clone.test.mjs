@@ -603,7 +603,7 @@ test('the profile cross-check flags a bundle profile that leaves out a path the 
 function assertBundleJob(text) {
   const job = jobBlock(text, 'bundle');
   const steps = parseSteps(job);
-  assert.match(job, /PADDOCK_DEV_DOWNLOAD: "0"/, 'a release job builds the tool from source (ADR 0022)');
+  assert.match(job, /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true\) && '0' \|\| '' \}\}/, 'a tag (or its rehearsal) builds the tool from source (ADR 0022); a rule-54 run does not (decision 383)');
   assert.ok(!/actions\/stable-workspace/.test(job), 'the kept clone replaces stable-workspace');
   assert.ok(!/path: \.paddock|repository: decryp7\/paddock|\.paddock\//.test(job), 'no second checkout of the tree under .paddock: the kit is this commit');
   const checkouts = steps.filter((s) => /uses: actions\/checkout@[0-9a-f]{40}( # v[0-9.]+)?/.test(s.text));
@@ -646,7 +646,7 @@ test('the bundle job check rejects a full actions/checkout of the hosts, a .padd
     'stable-workspace instead of the clone': good.replace('./.gitea/actions/kept-clone', './.gitea/actions/stable-workspace'),
     'the lean profile': good.replace('profile: bundle', 'profile: lean'),
     'no profile name': good.replace('profile: bundle', 'profile: full'),
-    'a download allowed': good.replace(/PADDOCK_DEV_DOWNLOAD: "0"/, 'PADDOCK_DEV_DOWNLOAD: ""'),
+    'a download allowed on a tag': good.replace(/PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith[^\n]*/, 'PADDOCK_DEV_DOWNLOAD: ""'),
   };
   for (const [what, text] of Object.entries(mutations)) {
     assert.notEqual(text, good, `the mutation "${what}" changed the workflow`);

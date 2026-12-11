@@ -68,7 +68,6 @@ jobs:
           tag-pattern: pitwall-v*
           nightly-marker: "false"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          release: "true"
           workflow: pitwall-release.yml
           # Full when the gates job runs (a tag, or a dispatch with gates on): the scope of the plan action's verdict line.
           full: ${{ startsWith(github.ref, 'refs/tags/pitwall-v') || github.event.inputs.gates == 'true' }}
@@ -136,6 +135,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
@@ -184,6 +184,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}

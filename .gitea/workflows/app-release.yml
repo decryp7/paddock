@@ -139,6 +139,9 @@ on:
         required: false
       RELEASE_TOKEN:
         required: false
+      # The read token of the prebuilt ./dev (ADR 0022): a branch run of `bundle` (rule 54, the nightly) downloads the tool; a tag builds it.
+      BUILD_INPUTS_TOKEN:
+        required: false
 
 env:
   # The tag rehearsal switch (is-tag-run.mjs, updater-key.sh): "1" only when the caller says rehearsal, else empty.
@@ -161,8 +164,10 @@ jobs:
             bundles: app,dmg
     runs-on: ${{ matrix.os }}
     env:
-      # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      # Only a tag (or its rehearsal) builds the tool from source (ADR 0022, release jobs bypass every cache); a rule-54 or nightly run of
+      # the installers is a branch run and takes the prebuilt tool (decision 383).
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true) && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux runs in the caller's image (Tauri's libraries pre-installed); Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && inputs.image || '' }}
     defaults:
