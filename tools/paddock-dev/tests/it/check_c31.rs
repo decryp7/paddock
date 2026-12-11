@@ -49,6 +49,34 @@ fn c31_rules_a_repeated_number_is_an_error_and_a_placeholder_a_warning() {
 }
 
 #[test]
+fn c31_a_citation_of_a_placeholder_is_fine_and_one_of_a_hand_numbered_rule_is_an_error() {
+    let placeholder = rules(&["1. **A.** x", "NEW-test-hooks. **B.** y"]);
+    let numbered = rules(&["1. **A.** x", "2. **B.** y"]);
+    let cited = [
+        ("AGENTS.md", "See rule NEW-test-hooks.\n"),
+        (
+            "crates/x/src/lib.rs",
+            "//! rule NEW-test-hooks\n//! Rules  new-Test-Hooks and RULE NEW-a-b-\n",
+        ),
+    ];
+    let other = [
+        ("docs/x.md", "ADR NEW-owned-records and rule NEW-<slug>, see rule NEW-gone.\n"),
+        ("conformance/test/x.test.mjs", "rule NEW-gone\n"),
+        ("crates/x/tests/a.rs", "rule NEW-gone\n"),
+        ("crates/x/src/tests.rs", "rule NEW-gone\n"),
+        ("crates/x/src/a.py", "rule NEW-gone\n"),
+    ];
+    let with = |r: &str| {
+        let mut files: Vec<(&str, &str)> = vec![("docs/rules.md", r)];
+        files.extend(cited);
+        files.extend(other);
+        tree_of(&files)
+    };
+    hold("c31-citations-open", "C31", with(&placeholder).path());
+    hold("c31-citations-hand-numbered", "C31", with(&numbered).path());
+}
+
+#[test]
 fn live_c31_tree_run_is_sound() {
     live_tree_sound("C31");
 }

@@ -1,7 +1,9 @@
 //! C31: ADR and rule numbers are unique (rule 40; problem B18: parallel branches each took "the next number"). Files in `docs/adr/`
 //! named `NNNN-title.md` (four digits) must not share a number, and a number is written the same way in every name. Rules in
 //! `docs/rules.md` (`N. **Title.**` lines) use a number once. A branch writes a new rule as `NEW-<slug>. **...` and the train integrator
-//! numbers it at landing (user, 2026-11-25), so a placeholder is a warning here, never an error.
+//! numbers it at landing (user, 2026-11-25), so a placeholder is a warning here, never an error. A `rule NEW-<slug>` citation whose
+//! placeholder is gone is an error: the rule was numbered by hand and the citation missed (`./dev rules number` does both, user decision
+//! 332); test folders are not read.
 //!
 //! Ported from the JavaScript host (`conformance/src/checks/C31-adr-numbers.mjs`, retired with decision 371): its answers are recorded in
 //! `tests/fixtures/check/recorded/c31-*.json` and `tests/it/check_c31.rs` holds this check to them.
@@ -20,6 +22,14 @@ pub const RULES: &str = "docs/rules.md";
 static ADR: LazyLock<Regex> = LazyLock::new(|| rx(r"^docs/adr/(\d+)-[^/]+\.md$"));
 static RULE: LazyLock<Regex> = LazyLock::new(|| rx(r"^(\d+)\. \*\*"));
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| rx(r"^NEW-[a-z0-9-]+\. \*\*"));
+static PLACEHOLDER_SLUG: LazyLock<Regex> = LazyLock::new(|| rx(r"^NEW-([a-z0-9-]+)\. \*\*"));
+// JavaScript's `/\brules?\s+NEW-([a-z0-9]+(?:-[a-z0-9]+)*)/gi`: its `i` folds ASCII letters only, so the classes are written out (the
+// `regex` crate's `(?i)` would also fold `ſ` and the Kelvin sign).
+static CITATION: LazyLock<Regex> = LazyLock::new(|| rx(r"\b[Rr][Uu][Ll][Ee][Ss]?\s+[Nn][Ee][Ww]-([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)"));
+static CITED_READ: LazyLock<Regex> = LazyLock::new(|| rx(r"\.(?:md|rs|mjs|js|ts|toml|ya?ml|json|sh)$"));
+static CITED_NOT_READ: LazyLock<Regex> = LazyLock::new(|| {
+    rx(r"(?:^|/)(?:conformance/test|tests?|fixtures?|node_modules|target)/|(?:^|/)(?:Cargo\.lock|package-lock\.json)$|(?:^|/)tests\.rs$")
+});
 
 /// A number as JavaScript's `Number` reads a run of digits: exact up to 2^53, the nearest double beyond (two long numbers that
 /// differ only past that read as one, on both hosts).
@@ -70,8 +80,16 @@ impl Check for C31 {
                 ("docs/adr/README.md", "# ADRs\n"),
                 ("docs/other/0007-x.md", "x\n"),
                 (RULES, "# Rules\n\n1. **A.** x\n2. **B.** y\n1. **C.** z\n"),
+                // `\x67` is `g`: written so, this file cites no rule itself (the check reads it on the real tree).
+                ("AGENTS.md", "See rule NEW-\x67one.\n"),
+                ("crates/x/tests/a.rs", "// rule NEW-\x67one\n"),
             ],
-            expect: vec![("docs/adr/0007-notifier.md", 1), ("docs/adr/0007-queue.md", 1), (RULES, 5)],
+            expect: vec![
+                ("AGENTS.md", 1),
+                ("docs/adr/0007-notifier.md", 1),
+                ("docs/adr/0007-queue.md", 1),
+                (RULES, 5),
+            ],
         }
     }
 
@@ -117,6 +135,7 @@ impl Check for C31 {
             }
         }
         out.extend(rule_numbers(ctx));
+        out.extend(dangling_citations(ctx));
         CheckOutput {
             findings: out,
             probes: files.len().max(1),
@@ -169,6 +188,50 @@ fn rule_numbers(ctx: &Ctx) -> Vec<Finding> {
                 ),
                 "Write a new rule as `NEW-<slug>.`; the integrator numbers it at landing.",
             ));
+        }
+    }
+    out
+}
+
+/// `./dev rules number` (user decision 332) numbers every `NEW-<slug>` rule and rewrites every `rule NEW-<slug>` citation in one step. A
+/// citation of a slug that has no `NEW-<slug>.` placeholder in docs/rules.md is what a hand-numbered rule leaves behind (the placeholder
+/// became a number, a citation or a check's rule field did not follow), so it is an error. Test folders hold invented text and are not
+/// read.
+fn dangling_citations(ctx: &Ctx) -> Vec<Finding> {
+    if !ctx.exists(RULES) {
+        return Vec::new();
+    }
+    let rules = ctx.read(RULES).map(|t| t.to_string()).unwrap_or_default();
+    let open: std::collections::HashSet<String> = rules
+        .split('\n')
+        .filter_map(|l| PLACEHOLDER_SLUG.captures(l).map(|m| m[1].to_ascii_lowercase()))
+        .collect();
+    let mut out = Vec::new();
+    for f in ctx.files().iter() {
+        if !CITED_READ.is_match(f) || CITED_NOT_READ.is_match(f) {
+            continue;
+        }
+        let Some(text) = ctx.read(f) else { continue };
+        if text.is_empty() || !text.to_ascii_lowercase().contains("new-") {
+            continue;
+        }
+        for (i, line) in text.split('\n').enumerate() {
+            for m in CITATION.captures_iter(line) {
+                let slug = &m[1];
+                if open.contains(&slug.to_ascii_lowercase()) {
+                    continue;
+                }
+                out.push(Finding::error(
+                    "C31",
+                    40,
+                    f,
+                    i + 1,
+                    format!(
+                        "`rule NEW-{slug}` is cited but docs/rules.md has no `NEW-{slug}.` rule: the rule was numbered by hand and this citation (or a check's rule field) was missed"
+                    ),
+                    "Run `./dev rules number` on a branch that still has the placeholder, or replace the citation with the rule's number and set the check's rule field to it.",
+                ));
+            }
         }
     }
     out

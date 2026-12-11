@@ -5360,3 +5360,23 @@ only Ubuntu legs by their contract: the activation was right, and `ci trial-verd
   `[[ignored]] apps/spotter/crates/spotter-render/tests/install.rs` review_by 2026-12-13.
   `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
   Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.
+
+## Two holds of one tool got one name and the first drop took the second's binary (2026-12-11, fix/tool-hold-unique-name, ER-51)
+
+On train bi every slow row after the first was NOT MEASURED ("throttle ... is not installed"): two slow rows held throttle at the same
+moment and `tool_cache::link` named both `throttle-47144-18eff7118eb7bca0` (pid plus the clock in nanoseconds, and macOS's clock gives
+microseconds). The copy checked that the name was free and then copied, so both rows got the same file, and the first row's drop removed it
+under the second. **Fix:** a hold's stamp is unique per hold within the process (a process-wide atomic: the clock, or one past the last
+stamp), and the hold never replaces another holder's file: on macOS its name is claimed with a create-new open before the copy is written
+into it (no hard link: rule 112), elsewhere the hard link itself fails on a taken name. The clock stays in the name because the sweep judges the hold's pid by it (rule 53). **Rule:** a name that two holders
+must never share comes from a counter or a create-new, never from a clock reading alone.
+
+## A check made blocking by one member flagged another member's code only on the train: `merge member` re-checks at the join (2026-12-10)
+
+- **What happened.** One member made C169 blocking while another member added code it flags. Both were synced against the same train
+  tip, so neither sync tip held the other member: each `merge sync-member` (whose `conformance` row runs every check on the sync tip)
+  passed, the member's first green run was on an older main, and the combined train went red.
+- **Why.** The sync tip is the member plus the train as it was; members synced at the same time never meet before the train itself.
+- **Fix (user decision 333, option 2).** `./dev merge member` runs the rows the row table marks `join` (conformance) on the new train
+  commit right after its merge check (`merge_check/join_rows.rs`); a finding stops the join with the merge in place and names the
+  member, the row and its log, and a row that did not answer is NOT MEASURED, never a pass.
