@@ -785,7 +785,7 @@ NEW-port-deletes-twin. **A port deletes its twin in the same change.** A change 
 file with Rust removes the old file, switches every caller (workflows, `package.json`, `paddock.ci.json`, hooks, docs) and removes the file's
 entries from `conformance/tooling-files.json` and `docs/known-copies.toml`; a twin that must stay for a stated time is registered in
 `docs/known-copies.toml` with a delete-by tag and the port's own parity test names it (user decisions 371, 378 and 379; ER-21, ER-22, ER-44,
-ER-46). C173 reads the generator, hook and UI-script folders as well as the tooling paths: `icons/tools/`, `diagrams/`, `docs/images/src/`,
+ER-46). A port replaces its twin only when the twin's own test corpus runs green against the port. C173 reads the generator, hook and UI-script folders as well as the tooling paths: `icons/tools/`, `diagrams/`, `docs/images/src/`,
 `ui/scripts/`, `.claude/hooks/` and an app's `app/scripts/` join `scripts/`, `tools/`, `conformance/`, `.gitea/`, `ci-image/` and an app's
 `scripts/`, so a new file there is an error and the existing ones are the shrink-only baseline. *Why:* the JavaScript C139, the CI kit's shell
 copies, `npm-audit.mjs` beside `./dev audit` and the Python guard hooks beside their Rust rules each stayed after the port landed, and
