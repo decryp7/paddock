@@ -4,7 +4,7 @@
 //! UTC, which is 05:03 at the user's UTC+8, and the window is the hour and a half either side of it (a test reads that cron through the
 //! job model's YAML reader and keeps it inside the window, so moving the schedule fails there).
 //!
-//! The check runs right before every POST that starts work: [`crate::ci_runs::dispatch::Request::quiet_expected`] makes the dispatch
+//! The check runs right before every POST that starts work: [`crate::ci_runs::dispatch::Request::quiet`] makes the dispatch
 //! ask it after its wait for a free runner (a wait of hours must not end in a dispatch inside the window), and a rerun of failed jobs
 //! asks it before its POST.
 
@@ -53,13 +53,39 @@ pub fn refusal(now: u32, expected: u32) -> Option<String> {
     })
 }
 
-/// UTC minute-of-day now.
+/// The source of "now" as a UTC minute-of-day: the port the window is asked through, so a test sets the time (ER-12: no test reads the
+/// real clock; the nightly's own run of the tests at 21:08 UTC met the window).
+pub type NowUtc = fn() -> u32;
+
+/// A request for the window: how long the run is expected to take, and where the time comes from.
+#[derive(Clone, Copy)]
+pub struct Quiet {
+    /// Minutes the run is expected to take.
+    pub expected: u32,
+    /// The clock, read right before the POST.
+    pub now: NowUtc,
+}
+
+impl Quiet {
+    /// [`refusal`] at the time this request's clock gives.
+    pub fn refusal(&self) -> Option<String> {
+        refusal((self.now)(), self.expected)
+    }
+}
+
+impl std::fmt::Debug for Quiet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Quiet({} min)", self.expected)
+    }
+}
+
+/// UTC minute-of-day now (the real [`NowUtc`]).
 pub fn now_utc() -> u32 {
     use paddock_env::clock::Clock;
     paddock_env::clock::SystemClock.utc_minute_of_day()
 }
 
-/// [`refusal`] for now.
+/// [`refusal`] for the real now.
 pub fn refusal_now(expected: u32) -> Option<String> {
-    refusal(now_utc(), expected)
+    Quiet { expected, now: now_utc }.refusal()
 }
