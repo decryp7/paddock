@@ -652,6 +652,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .map(|s| s.name.to_string())
         .chain(ARTIFACT_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
+        .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .collect();
     named.sort();
     named.dedup();
@@ -660,6 +661,75 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
 }
+
+/// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on
+/// main, names each red job with its first error, and the hold holds until each has a fix branch.
+const NIGHTLY_HOLD_SHAPE: &str = "nightly-red-scheduled";
+
+#[test]
+fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
+    use super::nightly_hold::{self, Hold};
+    let mut f = serve(NIGHTLY_HOLD_SHAPE);
+    let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+    let runs = f.take_runs();
+    f.json(
+        &format!("{api}/runs?branch=main&limit=50&page=1"),
+        json!({"total_count": runs.len(), "workflow_runs": runs}),
+    );
+    let n = nightly_hold::latest(&mut client(&mut f))
+        .unwrap()
+        .expect("the recorded run is a finished scheduled nightly on main");
+    let got: Vec<(&str, &str)> = n.red.iter().map(|j| (j.job.as_str(), j.error.as_str())).collect();
+    assert_eq!(n.run, 10023);
+    assert_eq!(n.sha, run_json(NIGHTLY_HOLD_SHAPE, 10023)["head_sha"].as_str().unwrap());
+    assert_eq!(
+        got, NIGHTLY_RED,
+        "run 10023: one item per red job (the reusable workflow's caller `everything` spans its children and is no item of its own)"
+    );
+    // The hold: every red job open; recording all but one leaves that one; all of them, clear.
+    let mut has_rule = |_: &str| Ok(true);
+    match nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut |_| Ok(std::collections::BTreeMap::new())) {
+        Hold::Held { run, jobs, .. } => assert_eq!((run, jobs.len()), (10023, NIGHTLY_RED.len())),
+        other => panic!("{other:?}"),
+    }
+    let all: std::collections::BTreeMap<String, String> = n.red.iter().map(|j| (j.job.clone(), "fix/x".to_string())).collect();
+    assert!(matches!(
+        nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut |_| Ok(all.clone())),
+        Hold::Clear(_)
+    ));
+    // The fix items: one per red job, filed once.
+    let text = nightly_hold::add_to_lessons("# Lessons\n", &n).unwrap();
+    for (job, _) in NIGHTLY_RED {
+        assert!(text.contains(&format!("`{job}` (nightly run 10023):")), "{text}");
+    }
+    assert_eq!(nightly_hold::add_to_lessons(&text, &n), None);
+}
+
+/// The red jobs of run 10023 and the first error the reader gives each (its failing step's own line), written down from the run's jobs and
+/// logs: the escape monitor's token lacked a scope (403), a macOS paddock-dev test failed, WebKit's reference checks ended with exit 1
+/// after 437 passed, and `cargo deny` failed on an advisory in two jobs.
+const NIGHTLY_RED: &[(&str, &str)] = &[
+    (
+        "escapes (did a plan drop a target that fails tonight?)",
+        "error: the nightly runs could not be read (curl exited with exit status: 22: curl: (22) The requested URL returned error: 403 {\"message\":\"token does not have at (step \"Escape monitor\" exited with code 7)",
+    ),
+    (
+        "paddock-dev (macos-latest)",
+        "error: test run failed (step \"Tests\" exited with code 100)",
+    ),
+    (
+        "reference apps in WebKit (Linux)",
+        "437 passed (32.1m) (step \"Reference app checks in WebKit\" exited with code 1)",
+    ),
+    (
+        "crates (fmt, workspace hack, unused deps, coverage, deny)",
+        "command failed (exit 1): cargo deny check ${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}\" ci deny-flags)} (in crates) Next step: run `cargo deny c",
+    ),
+    (
+        "quick checks (C99, audit, heavy tool)",
+        "advisories FAILED, bans ok, licenses ok, sources ok (step \"heavy tool, deny\" exited with code 1)",
+    ),
+];
 
 #[test]
 fn a_recorded_red_prints_the_error_of_its_failed_step_and_no_other_line() {

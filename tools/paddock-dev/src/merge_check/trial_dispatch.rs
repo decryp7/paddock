@@ -223,19 +223,23 @@ pub fn flat_ref_blocks(old: &[String], synced: &str) -> Step {
 
 /// The flat `sync/<member>` refs in this clone: a local branch (not the one HEAD is on: the integrator's working branch is
 /// `sync/<member>` and is the way the member is named) and the remote-tracking `origin/sync/<member>`. Each is
-/// `(ref as `git branch` names it, the command that deletes it)`.
+/// `(ref as `git branch` names it, the command that deletes it)`. A local branch another worktree has checked out (an earlier train's
+/// sync worktree) is dropped with its worktree, since git refuses `git branch -D` of it (decision 357).
 pub fn local_flat_refs(git: &Git, member: &str) -> Result<Vec<(String, String)>, String> {
     let (local, remote) = (format!("refs/heads/sync/{member}"), format!("refs/remotes/origin/sync/{member}"));
-    let found = git.text(&["for-each-ref", "--format=%(refname)", &local, &remote])?;
+    let found = git.text(&["for-each-ref", "--format=%(refname)%00%(worktreepath)", &local, &remote])?;
     let head = git
         .text(&["symbolic-ref", "--quiet", "HEAD"])
         .map(|h| h.trim().to_string())
         .unwrap_or_default();
     Ok(found
         .lines()
-        .map(str::trim)
-        .filter(|r| (*r == local && *r != head) || *r == remote)
-        .map(|r| match r.strip_prefix("refs/heads/") {
+        .filter_map(|l| {
+            let (r, wt) = l.split_once('\0').unwrap_or((l, ""));
+            Some((r.trim(), wt.trim())).filter(|(r, _)| (*r == local && *r != head) || *r == remote)
+        })
+        .map(|(r, wt)| match r.strip_prefix("refs/heads/") {
+            Some(b) if !wt.is_empty() => (b.to_string(), format!("./dev worktree drop {wt}")),
             Some(b) => (b.to_string(), format!("git branch -D {b}")),
             None => {
                 let b = r.strip_prefix("refs/remotes/").unwrap_or(r);
@@ -243,6 +247,18 @@ pub fn local_flat_refs(git: &Git, member: &str) -> Result<Vec<(String, String)>,
             }
         })
         .collect())
+}
+
+/// A flat ref left in this clone when no trial is pushed (decision 357): nothing this run does clashes with it, but the integrator's own
+/// `sync/<member>/<sha>` branch or a fetch of the nested ref would, with git's "cannot lock ref"; one warning names it and its delete.
+pub fn local_flat_ref_warning(old: &[(String, String)]) -> String {
+    let names: Vec<&str> = old.iter().map(|(n, _)| n.as_str()).collect();
+    let deletes: Vec<&str> = old.iter().map(|(_, d)| d.as_str()).collect();
+    format!(
+        "::warning::merge sync-member: this clone holds the flat ref {}, left from an earlier train: git cannot hold a `sync/<member>/<sha>` beside it (a branch or a fetch of one fails with \"cannot lock ref\"). Next step: `{}` (`./dev worktree clean --landed <its train> --member <member>` drops it with that train).",
+        names.join(", "),
+        deletes.join("`, `")
+    )
 }
 
 /// A flat ref in this clone blocks the nested one: nothing is pushed.

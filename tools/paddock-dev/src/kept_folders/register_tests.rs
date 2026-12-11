@@ -7,7 +7,7 @@ use std::path::Path;
 pub const REGISTER: &str = crate::registers::KEPT_FOLDERS;
 
 /// The most entries that may declare a gap (no size limit or no eviction). Lists only shrink: lower it when a gap is closed.
-pub const MAX_GAPS: usize = 3;
+pub const MAX_GAPS: usize = 2;
 
 /// Functions whose call in production Rust code derives a kept folder's root (read on the masked source, so a comment or a string
 /// never counts).
