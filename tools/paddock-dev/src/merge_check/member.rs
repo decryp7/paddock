@@ -318,6 +318,10 @@ mod tests {
                 git_in(build, &["commit", "-q", "-m", &format!("feat: {file}")]);
             }
             git_in(build, &["checkout", "-q", "main"]);
+            // Every member is pushed: its commit is origin's head (decision 364); the fixture's branches stand for pushed ones.
+            for branch in ["feat/flagged", "feat/flip"] {
+                git_in(build, &["update-ref", &format!("refs/remotes/origin/{branch}"), &format!("refs/heads/{branch}")]);
+            }
         });
         let d = tempfile::tempdir().unwrap();
         paddock_testkit::git_fixture::copy_tree(&t, d.path());
