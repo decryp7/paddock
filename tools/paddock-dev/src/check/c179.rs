@@ -125,8 +125,13 @@ pub fn gaps(files: &[String], read: &dyn Fn(&str) -> Option<String>) -> (Vec<Gap
     let member = members(&manifests);
     // A crate listed in `no_test_cache` (decision 113, 367) is never offered for reuse, so a declaration of its reads has no reader. An
     // unreadable register exempts nothing (fail closed, ER-33).
-    let never = read(crate::registers::TEST_CACHE).and_then(|t| crate::test_cache::config::Config::parse(&t).ok());
-    let exempt = |dir: &str| never.as_ref().is_some_and(|c| c.never_cached(&format!("crate:{dir}")));
+    // Read with the TOML parser (ER-42); `test_cache::config` is in layer `ci`, which this layer does not use (C178), and the one key is
+    // the same one its accessor reads.
+    let never: Vec<String> = read(crate::registers::TEST_CACHE)
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .map(|t| strings(t.get("no_test_cache")))
+        .unwrap_or_default();
+    let exempt = |dir: &str| never.contains(&format!("crate:{dir}"));
     let declared: BTreeMap<&str, &Option<Vec<String>>> = manifests
         .iter()
         .filter(|m| member.contains(&m.dir))
