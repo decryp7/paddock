@@ -68,9 +68,14 @@ pub(crate) fn js_module_present(id: &str) -> bool {
 /// Holds the Rust check `id` over the fixture tree `root` to the JavaScript answer recorded for `case`. While the JavaScript module
 /// exists, its live answer must be the same first: that is the parity a port is measured by, and what a bless then records.
 pub(crate) fn hold(case: &str, id: &str, root: &Path) {
-    let got = crate::recorded::scrub(rust_answer(id, root, "fixture"));
+    hold_as(case, id, root, "fixture");
+}
+
+/// [`hold`] for a check that runs only as app `app` (a Paddock-root check: `paddock`).
+pub(crate) fn hold_as(case: &str, id: &str, root: &Path, app: &str) {
+    let got = crate::recorded::scrub(rust_answer(id, root, app));
     if js_module_present(id) {
-        let js = crate::recorded::scrub(js_answer(id, root, "fixture"));
+        let js = crate::recorded::scrub(js_answer(id, root, app));
         assert_eq!(
             got["findings"], js["findings"],
             "{id} on {case}: the Rust and JavaScript checks differ"

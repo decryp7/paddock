@@ -14,7 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "usage: paddock-conformance --app <name> [--root <dir>] [--only C04,C06] [--json] [--out file] [--summary file]
-                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--bundle <dir>] [--artifacts <dir>] [--paddock <dir>] [--version vX.Y.Z] [--rules-md <file>]
+                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--bundle <dir>] [--artifacts <dir>] [--paddock <dir>] [--version vX.Y.Z]
                            [--preflight vX.Y.Z]
        paddock-conformance list [--json]       # --json: id, scope, mode, needs, file of every check (ADR 0060)
        paddock-conformance commands --json      # the subcommands, for docs that name them (ADR 0060)";
@@ -25,7 +25,7 @@ pub const COMMANDS: [&str; 5] = ["list", "commands", "window-weight", "sync", "c
 /// The subcommands only the JavaScript host has so far.
 const JS_ONLY: [&str; 3] = ["window-weight", "sync", "commit-lint"];
 
-const VALUE: [&str; 17] = [
+const VALUE: [&str; 16] = [
     "stats",
     "max",
     "app",
@@ -42,7 +42,6 @@ const VALUE: [&str; 17] = [
     "repo",
     "strict",
     "scope",
-    "rules-md",
 ];
 const FLAGS: [&str; 5] = ["json", "write", "blocks-only", "record", "no-graph"];
 

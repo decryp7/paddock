@@ -37,6 +37,16 @@ pub struct NotMeasured {
     pub next_step: String,
 }
 
+impl NotMeasured {
+    /// A file the check needs that could not be read.
+    pub fn unreadable(rel: &str) -> NotMeasured {
+        NotMeasured {
+            cause: format!("{rel} could not be read (it is missing, not a file, or not readable)"),
+            next_step: format!("restore {rel} or fix its permissions, then run the check again"),
+        }
+    }
+}
+
 impl std::fmt::Display for NotMeasured {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} (next step: {})", self.cause, self.next_step)

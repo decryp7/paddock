@@ -9,6 +9,9 @@
 //! - a run record per check ([`record`]): ran, completed, precondition, control, probe count, scope and OS, so `not measured` is
 //!   told from `clean` (ER-33). A check whose control fails or which read nothing on a whole-tree run is an error no waiver covers.
 //!
+//! A check is `Sync` from the start: the host runs the checks on several threads over one `Ctx`, so a check keeps no `Rc`, `Cell` or
+//! `RefCell` of its own across `run` (a per-run cache goes through `Ctx` or a lock); a file it needs is read with `Ctx::read_needed`.
+//!
 //! Shadow running: until the JavaScript host drops C39 and C53 (RT-5 retirement), both run in the conformance job and
 //! `tests/it/check.rs` diffs them on the tree and on `tests/fixtures/check`. The wiring is listed in the RT-5 hand-off, not done here.
 
@@ -69,7 +72,7 @@ pub struct Ctx<'a> {
     today: String,
     ci: bool,
     stage: paddock_approvals::Stage,
-    workflows: OnceLock<Arc<Vec<util::workflows::Workflow>>>,
+    workflows: OnceLock<(Arc<Vec<util::workflows::Workflow>>, Vec<outcome::NotMeasured>)>,
     renames: OnceLock<Arc<baseline::Renames>>,
     moves: OnceLock<Result<Arc<Vec<crate::git::Moved>>, String>>,
 }
@@ -190,10 +193,7 @@ impl<'a> Ctx<'a> {
     /// on through this, and what is optional through [`Ctx::read`].
     pub fn read_needed(&self, rel: &str) -> Result<Arc<String>, outcome::NotMeasured> {
         self.read(rel).ok_or_else(|| {
-            let missing = outcome::NotMeasured {
-                cause: format!("{rel} could not be read (it is missing, not a file, or not readable)"),
-                next_step: format!("restore {rel} or fix its permissions, then run the check again"),
-            };
+            let missing = outcome::NotMeasured::unreadable(rel);
             UNREAD.with(|u| u.borrow_mut().push(missing.clone()));
             missing
         })
@@ -262,22 +262,32 @@ impl<'a> Ctx<'a> {
 
     /// The workflow files (`<workflowsDir>/*.yml|yaml`) with their jobs and steps, read once.
     pub fn workflows(&self) -> Arc<Vec<util::workflows::Workflow>> {
-        self.workflows
-            .get_or_init(|| {
-                let dir = format!("{}/", self.config.str("workflowsDir"));
-                Arc::new(
-                    self.tree
-                        .files()
-                        .iter()
-                        .filter(|f| f.starts_with(&dir) && (f.ends_with(".yml") || f.ends_with(".yaml")))
-                        .map(|f| {
-                            let text = self.tree.read(f).map(|t| t.to_string()).unwrap_or_default();
-                            util::workflows::read(f, &text)
-                        })
-                        .collect(),
-                )
-            })
-            .clone()
+        let (list, unread) = self.workflows.get_or_init(|| {
+            let dir = format!("{}/", self.config.str("workflowsDir"));
+            let mut unread = Vec::new();
+            let list = self
+                .tree
+                .files()
+                .iter()
+                .filter(|f| f.starts_with(&dir) && (f.ends_with(".yml") || f.ends_with(".yaml")))
+                .map(|f| {
+                    // A listed workflow that cannot be read is not an empty one: every check that uses the list is not measured.
+                    let text = match self.tree.read(f) {
+                        Some(t) => t.to_string(),
+                        None => {
+                            unread.push(outcome::NotMeasured::unreadable(f));
+                            String::new()
+                        }
+                    };
+                    util::workflows::read(f, &text)
+                })
+                .collect();
+            (Arc::new(list), unread)
+        });
+        for u in unread {
+            UNREAD.with(|r| r.borrow_mut().push(u.clone()));
+        }
+        list.clone()
     }
 }
 

@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C104"
+ ],
+ "findings": [
+  {
+   "check": "C104",
+   "severity": "warn",
+   "rule": 40,
+   "file": "RULES.md",
+   "line": 1,
+   "message": "RULES.md: not measured (the file was not found or not readable, so its links and named mechanisms were not checked)",
+   "fix": "Check out engineering-playbook beside this repository (as ../engineering-playbook)."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}
