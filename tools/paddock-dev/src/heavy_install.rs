@@ -11,6 +11,7 @@
 use crate::ci_setup_rust::sha256_file;
 use crate::ci_tool::{NETWORK_ENV, ToolCall, tail};
 use clap::Args;
+use paddock_ci_config::settings::{PADDOCK_DEV_TOKEN, PADDOCK_TEST_RUN, PADDOCK_THROTTLE_RELEASES};
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::collections::HashMap;
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Where the releases are (a test points it at a fake server).
-pub const RELEASES_ENV: &str = "PADDOCK_THROTTLE_RELEASES";
+pub const RELEASES_ENV: &str = PADDOCK_THROTTLE_RELEASES.name;
 /// The user's own Gitea.
 pub const DEFAULT_RELEASES: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download";
 
@@ -31,7 +32,7 @@ pub fn releases_base(env: &dyn Fn(&str) -> Option<String>) -> Result<String, Str
         return Ok(v);
     }
     let under_test = cfg!(test)
-        || ["PADDOCK_TEST_RUN", "NEXTEST_RUN_ID", "RUST_TEST_THREADS"]
+        || [PADDOCK_TEST_RUN.name, "NEXTEST_RUN_ID", "RUST_TEST_THREADS"]
             .iter()
             .any(|k| env(k).is_some());
     if under_test {
@@ -403,7 +404,7 @@ pub fn command(a: &InstallArgs) -> Result<Report, CliError> {
     }
     let base = releases_base(&|k| env.get(k).cloned()).map_err(CliError::failure)?;
     let token = env
-        .get("PADDOCK_DEV_TOKEN")
+        .get(PADDOCK_DEV_TOKEN.name)
         .or_else(|| env.get("GITHUB_TOKEN"))
         .filter(|t| !t.is_empty());
     let dir = targets.join("throttle");

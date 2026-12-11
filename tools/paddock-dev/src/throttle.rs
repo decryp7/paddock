@@ -4,6 +4,7 @@
 //! (`pre_push`), `./dev gen check`, `./dev ci run` and `./dev wait` share these, so all of them queue for the same slot. The part that
 //! builds the `throttle` binary when none is on PATH is [`crate::heavy_tool`].
 
+use paddock_ci_config::settings::{PADDOCK_HEAVY, PADDOCK_TEST_THROTTLE_OFF, PADDOCK_THROTTLE};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -52,11 +53,11 @@ pub const WAIT_BACKSTOP: Duration = Duration::from_secs(2 * QUEUE_LENGTH_SEEN * 
 pub const LOCK_TAKEN: &str = " holds the lock (pid ";
 
 /// The variable that, with `PADDOCK_THROTTLE=off`, lets a test run a heavy gate without the slot.
-pub const TEST_THROTTLE_OFF: &str = "PADDOCK_TEST_THROTTLE_OFF";
+pub const TEST_THROTTLE_OFF: &str = PADDOCK_TEST_THROTTLE_OFF.name;
 
 /// The value of `PADDOCK_THROTTLE`, else of the old name `PADDOCK_HEAVY` (accepted until the settings that set it are changed).
 pub fn throttle_override(env: &HashMap<String, String>) -> Option<&String> {
-    env.get("PADDOCK_THROTTLE").or_else(|| env.get("PADDOCK_HEAVY"))
+    env.get(PADDOCK_THROTTLE.name).or_else(|| env.get(PADDOCK_HEAVY.name))
 }
 
 /// The command that puts a heavy step through the machine-wide slot (ER-24): `PADDOCK_THROTTLE` as given, else `throttle` on PATH (the

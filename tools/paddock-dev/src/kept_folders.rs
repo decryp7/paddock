@@ -21,6 +21,7 @@
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind, Record};
 use crate::worktree::git::key;
+use paddock_ci_config::settings::PADDOCK_JOB_TEMP;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -82,7 +83,7 @@ pub fn test_tmp_folder(dev_targets: &Path, worktree: &Path) -> PathBuf {
 /// Whether `env` is a CI job's: the runner's per-job `TMPDIR` is its own and stays (`job-tmpdir`, docs/lessons.md).
 fn in_ci(env: &dyn Fn(&str) -> Option<String>) -> bool {
     let set = |k: &str| env(k).is_some_and(|v| !v.is_empty());
-    set("PADDOCK_JOB_TEMP") || set("GITEA_ACTIONS") || set("CI")
+    set(PADDOCK_JOB_TEMP.name) || set("GITEA_ACTIONS") || set("CI")
 }
 
 /// The folder a test run started by `./dev throttle` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI (it keeps
