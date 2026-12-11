@@ -13,7 +13,7 @@ name: nightly
 
 on:
   schedule:
-    - cron: "3 21 * * *" # 05:03 UTC+8, Windows leg (backup end only assumed; docs/ci-schedules.md)
+    - cron: "30 21 * * *" # 05:30 UTC+8, Windows leg (backup end only assumed; docs/ci-schedules.md; user decision 360)
   workflow_dispatch:
 
 concurrency:
@@ -131,7 +131,9 @@ jobs:
         # Report-only until its first green run is recorded (ER-41) is decided in the tool (`escape_ci::cmd::MODE`): an escape is a warning and
         # exit 0, a broken run is exit 7 and one that read no record is exit 6, so no `continue-on-error` (rule 113).
         env:
-          PLAN_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          # The workflow's own token reads the runs, as every run-reading step of ci.yml does; BUILD_INPUTS_TOKEN holds read:package only
+          # (nightly 10023: the runs API answered 403, required=[read:repository]) and stays at the job level for the build inputs.
+          PLAN_TOKEN: ${{ github.token }}
         run: ./dev plan --escapes --head "$GITHUB_SHA" --run "${{ github.run_number }}"
 
   # ADR 0026 §3 (D4): every command a dialog contract declares was sent by some run, or is listed as unexercised with a
@@ -612,7 +614,7 @@ jobs:
       timeout-minutes: 45
 
   # ER-40 / ER-41: every command of the generator registry (docs/generators.toml) runs on the real tree every night, so a
-  # check that passes without looking, or was never run, shows within a day. Slot: this workflow's 21:03 UTC (05:03 UTC+8,
+  # check that passes without looking, or was never run, shows within a day. Slot: this workflow's 21:30 UTC (05:30 UTC+8,
   # outside 00:00-04:00 local), one Linux slot. `--all` exits 5 on a stale file and 6 on a check that could not run.
   generators:
     name: generators (every registry check)

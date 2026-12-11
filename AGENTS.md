@@ -47,6 +47,10 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   ids; its NOT MEASURED line says `./dev worktree ready --needs <ids>`. **A check never prepares anything (ER-45):** no install, download or build runs
   inside `gen check` or a push row. npm and `ui/dist` go through `./dev deps install` and `./dev deps ui`, never a bare `npm ci`; a machine tool
   (cargo-about) is checked and named, never installed. A new prerequisite is one entry there, not a `setup` string in a check.
+  **The entry prepares, before its rows (user decision 356):** every entry that runs gate rows (`./dev check --pre-push`, which the member gate,
+  `merge check --gates` and `merge member` start, and `merge sync-member` and `merge ready-check` on their trees) makes the eager prerequisites and
+  the `needs` of the generators its change makes due ready through the one function `prerequisites::before_rows::prepare`. A prerequisite it
+  cannot make is named by its id with `./dev worktree ready --needs <ids>`, and no row runs (each NOT MEASURED, never "the code does not compile").
 - **A landed train drops its worktrees (user decision 235, 2026-12-03).** 267 of 280 worktrees were locked and never dropped, and
   their build folders filled the disk (72%, about 520 GiB dropped by hand). The last step of landing a train is
   `./dev worktree clean --landed <train> --member <branch>...` (land-train step 14), run by the integrator **from outside the train's
@@ -56,10 +60,30 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   it, and only for the branches it names. Each is kept, listed with its reason, when it is dirty, has a commit no remote has, is named
   by a stash, is not in the base or has a process inside; its lock is put back when git refuses. A builder does not drop its own
   worktree after hand-back: its branch is a member, so the landing step does it (one mechanism, ER-22). `./dev worktree clean` without
-  `--landed` is unchanged: unlocked, merged, clean, unused ones only. `--dry-run` shows the plan.
+  `--landed` is unchanged: unlocked, merged, clean, unused ones only. `--dry-run` shows the plan. **The sync scratch goes too (user
+  decision 357):** for every member it names, landed or pulled, it also drops the train's sync worktrees and the local branches
+  `sync/<member>`, `sync/<member>/<sha>`, `trial/sync/<member>/<sha>` and `wip/integrator-<train label>-sync-*` (the label is the
+  part after the train's last `-`), worktree or not, since they are rebuilt per train; whether they are in the base does not keep them,
+  but uncommitted work, a commit no remote has, a stash or a process inside still does (`kept_branches` lists a kept branch with its
+  reason). `merge sync-member` names a flat `sync/<member>` left in the clone, with its delete (`./dev worktree drop <path>` when a
+  worktree has it checked out), even when no trial is pushed.
+- **A lock whose owner is gone expires (user decision 380, ER-21, 2026-12-11).** Decision 235's landing step drops a train's worktrees, but
+  a builder's, a reviewer's and a scratch worktree were still never dropped: 215 of 235 were locked, the dev disk was 92% full, with 1.6 TiB
+  of worktrees and 714 GiB of gen-check folders. `worktree add` now writes the owner's session into the lock note
+  (`session=<pid>@<start µs>`, a `paddock_proc::ProcessId`, rule 53: `--session-pid <pid>`, else `PADDOCK_SESSION_PID` (`none` records no session),
+  else the nearest `claude` ancestor of the command). `./dev worktree clean` releases and drops a **locked** worktree when all hold: the
+  session is proven gone (`ProcessId::presence` says `Gone`; an unreadable table is alive, ER-33) or the note names no session and the lock is
+  7+ days old; its HEAD is on a remote branch (no commit "on no remote branch"); it is clean; no stash names its branch; no process is
+  inside. Anything else is listed with its reason and kept, an unpushed one never removed. `./dev disk clean` runs the same release first
+  (`inventory::release_expired`, one call per repository), then brings `<root>/gen-check` under its 200 GiB cap, least recently used first and
+  never a folder whose worktree is locked by a live owner or has a process inside (`kept_folders::gen_check`, docs/kept-folders.toml;
+  measured in docs/benchmarks.md, "gen-check cap"). The integrator's train and sync worktrees keep following `clean --landed` above. The
+  code is `tools/paddock-dev/src/worktree/expiry.rs`; do not add a second liveness test for a lock (ER-22).
 - **New rules take their number at landing (user, 2026-11-25).** A branch writes a new rule in docs/rules.md as `NEW-<slug>.` and
-  cites it as `rule NEW-<slug>`; the train integrator assigns the next free number when the train lands and replaces every citation
-  (a step of the land-train skill, which lives on `chore/playbook-skills` until train f lands). C31 refuses a repeated number and
+  cites it as `rule NEW-<slug>`; the train integrator assigns the next free number when the train lands with `./dev rules number` (user decision 332:
+  it numbers the placeholders, replaces every `rule NEW-<slug>` citation, sets the rule field of each check that names one, runs rustfmt on
+  the Rust files it changed, then `check lists` and `gen check`; a step of the land-train skill, which lives on `chore/playbook-skills` until
+  train f lands). C31 refuses a repeated number and a `rule NEW-<slug>` citation whose placeholder is gone (a hand-numbered rule), and
   warns on a `NEW-` placeholder.
 - **Build folders.** One build folder per app per worktree, kept between tasks for the same app (reusing it is what makes
   rebuilds fast). **Get the folder from `./dev worktree build-dir <workspace>`** (it prints `<dev-targets>/<worktree>-<hash>-<workspace>`
@@ -142,7 +166,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - **Train merges are made by `./dev merge member` (user decision 100, 2026-11-27).** In the train's worktree: `./dev merge member <member-branch-or-sync-ref> [--reland <revert>]...`
   does the `git merge --no-ff` itself with the fixed subject `Merge <member> into <train>` and the trailers `Paddock-Member`, `Paddock-Sync-Ref` (a
   `sync/<member>/<sha>` ref was given), `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write and `Paddock-Reland`
-  per `--reland`, then runs `./dev merge check` on the new commit. A conflict stops it with the merge in progress and the message prepared; it never
+  per `--reland`, then runs `./dev merge check` on the new commit and, when that passes, the join rows of `gate_rows.rs` (conformance; user decision 333: two members synced against the same train tip meet first here), which stop with the merge in place on a finding. A conflict stops it with the merge in progress and the message prepared; it never
   resolves. Every reader of a train merge (sync-member's own-revert logic, the trial reader, stale-base, `--write-reverted`) reads the trailers
   through the one function `trailers::merge_member` (git's own trailer parser, `%(trailers:only,unfold)`); the old reading of the subject is only its
   fallback for merges made by hand (ER-22, ER-42). Do not write a train merge by hand.
@@ -167,6 +191,11 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   user removes it. It records the result per tip in the repository's state folder, **merged per app** (a later `--apps` run adds to the record, a start never overwrites a finished one, one lock per tip is held for the whole run), and `./dev ci landing-held` then needs rule 54 green or accepted when the train reaches an app with a release workflow (red refuses, missing, uncovered or gates-off is not held); an earlier tip of the same train keeps its pass for an app when `plan(earlier..tip)` reaches nothing of it (and no shared crate, and not everything). Run it inside the train's CI sequence (which holds the train reservation, so it does not wait on it), from the integrator's worktree, with `GITEA_TOKEN` (write scope).
   **Quiet window (UTC, ER-62):** it starts no dispatch or rerun from 20:30 to 22:30 UTC (04:30 to 06:30 at UTC+8; the nightly's cron is `3 21 * * *`), and none that would still be running when the window opens (an app's `expectedMinutes`, default 60); it asks right before the POST, after any wait for a runner (`tools/paddock-dev/src/ci_runs/rule54/window.rs`).
   **A member branch (decision 306, revising 281):** a member whose plan (`dev plan <plan base> <own tip>`) reaches an app with a release workflow through a shared crate, or that changes what an inactive app builds, runs ONE `ci.yml` trial with the reached apps switched on, so their app legs run on every OS, before it joins a train: `./dev merge sync-member` dispatches it (`ci dispatch ci.yml --trial ... --activate <apps>`, which makes the trial's tree differ from the plain merge only in `docs/ci-active-apps.toml`; the merge keeps its two parents and a `Paddock-Trial-Activate` trailer), and `./dev merge check --gates` refuses the member until that trial is green for its head, read through the one trial reader with `ci trial-verdict --needs-apps` (a green trial whose declared scope has no leg of a required app proves nothing). `--no-rule54 "<reason>"` is the logged escape. The full installer run above stays once per train. `PADDOCK_MERGE_CHECK_RULE54` is a test stand-in: it is honoured only under a test run and prints a `::warning::` whenever it is set.
+- **A red nightly holds trains (user decision 359).** `./dev ci landing-held` reads the newest finished scheduled `nightly.yml` run on main that measured something
+  (`ci_runs/nightly_hold.rs`): while it is red, a red job with no fix branch holds the landing until a later nightly is green. Record a fix branch, once it
+  is pushed, with `./dev ci nightly-ack "<job>" --fix-branch <branch>` (`<state>/nightly-ack/<run>.json`), and file the red jobs with their first errors
+  with `./dev ci fix-items --nightly`. A nightly that cannot be read, or none whose commit carries the rule, is not held (ER-33). Report-only (one
+  `::warning::` line) until its first green use is recorded: `./dev ci guard-record --guard red-nightly --run <id>` (docs/ci-dispatch-guards.toml).
 - **The push hook skips a push that sends no commit (user, 2026-11-29).** `git push origin --delete <branch>` prints `pre-push: deleting <ref>, nothing to check.` and runs no gate; a delete of `refs/heads/main` is refused with its reason (`pre_push/main_guard.rs`). A push that also sends a commit is gated as before.
   **A push of commits to `sync/*` or `trial/sync/*` runs the fast rows only (user decision 171, 2026-11-29):** the slow rows (the ones `gate_rows.rs` marks `slow` or `scratch_skipped`: `member-audits` and the host tests) are shown as skipped, because the train's member gate runs them on the merged tree minutes later and landing still needs the full green run (ER-49); such a run leaves no pass record. The push shapes and each shape's rows are one table in `pre_push/push_shape.rs`.
 - **Ownership.** [CODEOWNERS](CODEOWNERS) (Go regular expressions, Gitea's syntax) says who owns which paths; a brief
@@ -424,7 +453,7 @@ Apply these deliberately. They are not decoration:
   passing tests alone is not enough.
 - One implementation per mechanism (rule 55): a mechanism listed in `docs/known-copies.toml` is fixed in its canonical
   implementation and every copy in the same change, each with a failing test first, or names the copy it skipped, and why, in the commit body; a freeze does not stop such a fix; a new copy needs its entry and a delete-by tag, an entry leaves
-  with its files, and a date moves to a later release line only with the user's approval; a reached delete-by tag is a warning, not a tag block (user, 2026-11-11); register check C58 (planned, ADR 0034 WP-1; not built yet, the steward checks the register by hand).
+  with its files, and a date moves to a later release line only with the user's approval; a reached delete-by tag is a warning, not a tag block (user, 2026-11-11); no check enforces it, the reviewer and the steward check the register by hand (the `reland-rule` pair, merge_check::reland and commit-lint, and the register's shape are the only things tests read from it).
 - Slow means two questions (rule 13, merged with 14, 15 and 51): can more threads or workers run it (bounded by the kind of work), and can it be made
   cheaper (less work per item, no repeats, a cheaper algorithm or format, caching, batching, skipping)? Measure both;
   thread counts are Settings with an "Auto" default; a long or bulk operation's design has a "Parallelism and cost" section.

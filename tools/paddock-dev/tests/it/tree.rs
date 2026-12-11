@@ -237,7 +237,7 @@ fn graph_rust_checks_windows_clippy_and_last_packages_follow_the_apps_contract()
         .collect()
     };
     assert!(win("pitwall").iter().all(|v| v == "true") && !win("pitwall").is_empty());
-    assert!(win("pitcrew").iter().all(|v| v == "false") && !win("pitcrew").is_empty());
+    assert!(win("pitcrew").iter().all(|v| v == "true") && !win("pitcrew").is_empty());
     let last: std::collections::BTreeSet<&str> = pw.iter().map(|l| l["last_packages"].as_str().unwrap()).collect();
     assert_eq!(last, ["pitwall-app"].into());
     assert!(
@@ -1098,7 +1098,7 @@ fn graph_global_inputs_mark_everything_an_unknown_root_file_too_and_editor_metad
 fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_they_feed() {
     assert_eq!(run(&["icons/shell-demo/shell-demo-macos-1024.png"])["apps"], json!(["shell-demo"]));
     // Apps without a CI workflow yet (pacenotes, sighter) are not planned: every app that has one is.
-    for f in ["icons/tools/build.mjs", "conformance/src/checks/C03-icons.mjs"] {
+    for f in ["icons/tools/build.mjs", "conformance/src/checks/C06-key-strip.mjs"] {
         let got = names(&run(&[f])["apps"]);
         assert!(got.len() >= 5 && got.iter().all(|a| apps().contains(a)), "{f}: {got:?}");
     }

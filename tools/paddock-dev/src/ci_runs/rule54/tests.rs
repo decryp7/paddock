@@ -836,8 +836,10 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         token: "t",
         root: Path::new("."),
         max: std::time::Duration::from_secs(5),
-        // Short enough that the quiet window is not what this test is about (the next one is).
+        // Short enough that the quiet window is not what this test is about (the next ones are).
         expected: 1,
+        // The clock is set, never read: midday UTC, far from the nightly's window (run 10023 started this test at 21:08 UTC).
+        now: || 12 * 60,
     };
     ports.rerun_failed(77, 1).unwrap();
     assert_eq!(
@@ -1333,6 +1335,42 @@ mod on_a_train {
         commit_file(p, "crates/paddock-slots/src/lib.rs");
         let with_crate = git_in(p, &["rev-parse", "HEAD"]);
         assert_eq!(required_of(p, &with_crate, &train), required(&["pitwall"]));
+    }
+
+    /// The real walk under `state_over_chain`: a sync commit that only merged main reaches the member's own head, a sync commit with a
+    /// change of its own does not (so its older trial does not count).
+    #[test]
+    fn the_chain_reaches_the_members_own_head_past_a_merge_of_main_and_stops_at_its_own_change() {
+        use crate::ci_runs::rule54::member::MemberState;
+        use crate::merge_check::member_rule54::state_over_chain;
+        let (d, train) = world();
+        let p = d.path();
+        git_in(p, &["checkout", "-q", "-b", "m3", "origin/main"]);
+        let own = commit_file(p, "crates/paddock-proc/src/mine.rs");
+        git_in(p, &["checkout", "-q", "main"]);
+        commit_file(p, "docs/main-moves-again.md");
+        git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git_in(p, &["checkout", "-q", "m3"]);
+        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into m3", "origin/main"]);
+        let only_main = git_in(p, &["rev-parse", "HEAD"]);
+        let with_change = commit_file(p, "crates/paddock-proc/src/more.rs");
+        let git = Git::new(p);
+        let bases = ["origin/main".to_string(), train];
+        let req = required(&["pitwall"]);
+        let read = |branch: &str, sha: &str| {
+            if branch == "m3" && sha == own {
+                crate::merge_check::member_rule54::trial_answer_for_test("green", 0, 10062)
+            } else {
+                crate::merge_check::member_rule54::trial_answer_for_test("no-run", 6, 0)
+            }
+        };
+        let none = MemberState::Missing(req.clone());
+        let synced = format!("sync/m3/{}", &only_main[..9]);
+        let held = state_over_chain(&read, &synced, &chain(&git, &only_main, &bases).unwrap(), &req, none.clone());
+        assert!(matches!(held, MemberState::Held { run: Some(10062), .. }), "{held:?}");
+        let synced = format!("sync/m3/{}", &with_change[..9]);
+        let missing = state_over_chain(&read, &synced, &chain(&git, &with_change, &bases).unwrap(), &req, none.clone());
+        assert_eq!(missing, none);
     }
 
     #[test]
