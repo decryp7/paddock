@@ -488,7 +488,8 @@ mod real {
             let ran = real.run(&f.repo, &argv(), Duration::from_secs(20), &spec());
             assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
             let given = std::fs::read_to_string(f.dir.path().join("throttle-args")).unwrap();
-            assert_eq!(given.contains("run --high gen --"), want, "{priority:?}: {given}");
+            assert_eq!(given.starts_with("run --high "), want, "{priority:?}: {given}");
+            assert!(given.contains(" gen -- cargo metadata"), "{given}");
         }
     }
 
@@ -562,6 +563,80 @@ mod real {
             },
         );
         assert_eq!(ran, Ran::TimedOut);
+    }
+
+    /// The hang guard is run time only (ER-12, ER-43): a heavy generator that queued for the slot longer than its guard and then ran
+    /// briefly passes. Seen on feat/charts-round-10: publish-dry-run waited 1850 s for the slot, ran 9 s and was NOT MEASURED, as the
+    /// guard was counted from the start of its wait. The guard goes to `throttle` as `--run-max`, which counts from the slot taken, and
+    /// the wait is bounded apart by `--queue-stall`.
+    #[test]
+    fn a_heavy_entry_that_queues_longer_than_its_guard_then_runs_briefly_passes() {
+        let f = fixture(
+            Actions::new()
+                .appends_with("{dir}/../throttle-args", "{args}\n")
+                .sleeps(Duration::from_secs(3))
+                .execs(&Exec::call_arguments().after("--")),
+        );
+        let real = Real::with(&f.repo, recording_slot(&f), Vec::new());
+        let ran = real.run(&f.repo, &argv(), Duration::from_secs(1), &spec());
+        assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
+        let given = std::fs::read_to_string(f.dir.path().join("throttle-args")).unwrap();
+        let stall = crate::throttle::QUEUE_STALL.as_secs();
+        assert!(
+            given.contains(&format!("run --queue-stall {stall} --run-max 1 gen --")),
+            "the guard goes to throttle as its run limit and the wait gets its own bound: {given}"
+        );
+    }
+
+    /// The other side: a heavy generator that runs longer than its guard is ended by `throttle`'s run limit (exit 80) and is a timeout,
+    /// never drift and never a pass.
+    #[test]
+    fn a_heavy_entry_that_runs_longer_than_its_guard_is_ended_and_is_a_timeout() {
+        let f = fixture(
+            Actions::new()
+                .stderr("throttle: gen holds the lock (pid 9) at 10:00:00Z, waited 0s")
+                .stderr("throttle: run limit: the command ran 1 s; ending it and everything it started")
+                .exit(80),
+        );
+        let real = Real::with(&f.repo, recording_slot(&f), Vec::new());
+        assert_eq!(real.run(&f.repo, &argv(), Duration::from_secs(1), &spec()), Ran::TimedOut);
+        // Positive control: the same status from a fast entry (no throttle in front of it) is the check's own exit.
+        let out = paddock_proc::Output {
+            outcome: paddock_proc::Outcome::Exited(exit_status(80)),
+            stdout: Vec::new(),
+            stderr: b"throttle: run limit: the command ran 1 s; ending it and everything it started\n".to_vec(),
+            truncated: false,
+        };
+        assert!(matches!(ran_from(&out, false), Ran::Exited { code: Some(80), .. }));
+        assert_eq!(ran_from(&out, true), Ran::TimedOut);
+    }
+
+    /// A queue that made no progress ends throttle's wait (exit 79) before the command ran: not measured, naming who held the slot.
+    #[test]
+    fn a_stalled_queue_is_a_slot_wait_that_names_the_holder() {
+        let out = paddock_proc::Output {
+            outcome: paddock_proc::Outcome::Exited(exit_status(79)),
+            stdout: Vec::new(),
+            stderr: b"throttle: gen queue stalled: the queue made no progress for 1800 s (queued 1800.2 s, held by Bob (pid 12)), so the command never ran\n".to_vec(),
+            truncated: false,
+        };
+        match ran_from(&out, true) {
+            Ran::SlotWait(who) => assert!(who.contains("Bob"), "{who}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A wrapper that is not our `throttle` cannot tell its wait from its run, so the guard bounds it from its start (as before).
+    #[test]
+    fn a_foreign_slot_wrapper_is_still_bounded_from_its_start() {
+        let f = fixture(Actions::new().sleeps(Duration::from_secs(30)).execs(&Exec::call_arguments()));
+        let real = Real::with(&f.repo, env(&f), Vec::new());
+        assert_eq!(real.run(&f.repo, &argv(), Duration::from_secs(1), &spec()), Ran::TimedOut);
+    }
+
+    fn exit_status(code: i32) -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(code << 8)
     }
 
     #[test]
