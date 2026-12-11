@@ -1,0 +1,7 @@
+2026-12-09T21:03:51.1684380Z Job: dialog-commands
+2026-12-09T21:05:33.7392961Z Success - Post Angular build cache
+2026-12-09T21:05:33.9718763Z Success - Post npm download cache
+2026-12-09T21:05:34.0044397Z Success - Post ./.gitea/actions/node-caches
+2026-12-09T21:05:34.2743043Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:05:34.2743914Z Cleaning up container for job dialog commands (declared but never sent)
+2026-12-09T21:05:35.2872961Z Job succeeded

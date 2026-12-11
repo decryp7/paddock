@@ -76,6 +76,8 @@ impl Lane {
                 base: base_sha,
                 owner: &owner,
                 sparse: &[],
+                // A lane belongs to the tool, not to an agent's session: no session is named (released after 7 days idle, decision 380).
+                session: None,
             },
         )
         .map_err(|e| format!("the lane {name} could not be made: {}", first_line(&e.message)))?;

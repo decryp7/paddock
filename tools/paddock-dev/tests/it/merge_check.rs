@@ -3158,6 +3158,48 @@ mod member_trial {
         assert_eq!(code, 0, "with the flat refs gone the sync goes through: {text}");
     }
 
+    /// Decision 357: a leftover flat `sync/<member>` checked out in another worktree (an earlier train's sync worktree) cannot go with
+    /// `git branch -D` (git refuses a branch a worktree has checked out): the error names the worktree drop instead.
+    #[test]
+    fn a_flat_sync_branch_left_in_another_worktree_is_named_with_the_worktree_drop() {
+        let r = pushed();
+        let owned = tempfile::tempdir().unwrap();
+        let old = owned.path().join("old-sync");
+        r.git(&["worktree", "add", "-q", "-b", "sync/feat/x", old.to_str().unwrap(), "HEAD"]);
+        let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(
+            text.contains("flat ref sync/feat/x") && text.contains("./dev worktree drop") && text.contains("old-sync"),
+            "{text}"
+        );
+        assert!(!text.contains("git branch -D sync/feat/x"), "git refuses that delete: {text}");
+        assert!(!log.contains("ci dispatch"), "{log}");
+        // Control: the same branch outside a worktree is named with the plain delete.
+        r.git(&["worktree", "remove", old.to_str().unwrap()]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(text.contains("git branch -D sync/feat/x"), "{text}");
+    }
+
+    /// Decision 357: the leftover is named even when no trial is pushed (`--no-trial`, the usual sync), before the integrator's own
+    /// `sync/<member>/<sha>` branch or a fetch of the nested ref trips over it with git's "cannot lock ref".
+    #[test]
+    fn a_leftover_flat_sync_branch_is_named_even_when_the_trial_is_skipped() {
+        let r = pushed();
+        r.git(&["update-ref", "refs/heads/sync/feat/x", "HEAD"]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &["--no-trial", "fixture: batched"]);
+        assert_eq!(code, 0, "a warning, not a refusal: nothing this run does clashes: {text}");
+        assert!(
+            text.contains("::warning::") && text.contains("sync/feat/x") && text.contains("git branch -D sync/feat/x"),
+            "{text}"
+        );
+        // Control (ER-33): without the leftover there is no warning about it.
+        r.git(&["update-ref", "-d", "refs/heads/sync/feat/x"]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &["--no-trial", "fixture: batched"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(!text.contains("flat ref"), "{text}");
+    }
+
     /// The integrator's own checked-out `sync/<member>` is the working branch, not a leftover: it does not block.
     #[test]
     fn the_flat_branch_the_integrator_is_on_does_not_block_the_sync() {
@@ -3688,14 +3730,23 @@ fn a_fast_generator_still_runs_in_every_merge_check() {
 }
 
 /// `./dev merge member` (user decision 100, 2026-11-27): the train merge is made by the tool, with a fixed subject and trailers, and
-/// every reader reads the trailers first and the subject only as the fallback for a merge made by hand.
+/// every reader reads the trailers first and the subject only as the fallback for a merge made by hand. Unix only: the join rows answer
+/// through a `StandIn` (decision 333), and the command is OS-independent git work (ER-52: such tests run on Linux).
+#[cfg(unix)]
 mod merge_member {
     use super::*;
 
-    /// `(exit code, output)` of `dev merge member <args>` in `r`.
+    /// `(exit code, output)` of `dev merge member <args>` in `r`. The join rows (decision 333) answer through a stand-in that says
+    /// conformance passed: these tests are about the merge, not about conformance.
     fn member(r: &Repo, args: &[&str]) -> (i32, String) {
+        let rows = tempfile::tempdir().unwrap();
+        StandIn::new(rows.path(), "rows")
+            .answers(Actions::new().stdout(r#"{"ok":true,"gates":[{"id":"conformance","verdict":"passed"}]}"#))
+            .install()
+            .unwrap();
         let out = r
             .dev_cmd()
+            .env("PADDOCK_MERGE_CHECK_GATES", rows.path().join("rows"))
             .args(["merge", "member", "--root"])
             .arg(r.path())
             .args(args)

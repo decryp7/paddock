@@ -4211,6 +4211,24 @@ one run each, wall time, not interleaved, so a guide and not a claim (ER-28). Th
 - A change that touches no declared read file skips the row (no process, no build). Pitwall's shell tests (`pitwall-app`) are in the same row when their file changes; they build the Tauri shell and are the dear case (not measured here: no change to `.gitea/workflows/pitwall-release.yml` or `crates/paddock-shell/permissions/window-classes.toml` was made in the run).
 Added to the gates: one row, planned only for an inactive app's declared audit, and one report-only check (ER-41). No gate is removed; the row replaces the rule-54 run as the first place the change is seen (decision 270).
 
+## gen-check cap (2026-12-11, fix/worktree-lock-expiry, decision 380)
+Why 200 GiB and what the pass costs. Method: `du -sk` of each folder directly under `<dev-targets>/gen-check` on the Mac mini (Vault disk 88% used),
+read-only, one run, 2026-12-11; sizes are on-disk blocks, so a guide and not a claim (ER-28). Results:
+- 59 per-worktree folders, 653.9 GiB in all. Median 5.5 GiB, 90th percentile 26.8 GiB, largest 51.3 GiB (`charts-round-10`); the two
+  `ready-check-lane-*` folders are 39.3 and 46.6 GiB and are held while a ready-check runs.
+- Cap chosen: 200 GiB for the whole container (`kept_folders::gen_check::CAP_BYTES`): about 36 median folders or the four largest, a third of what
+  had piled up. The cap removes runaway growth; a folder removed is rebuilt by its worktree's next `gen check` (a cold build of the largest
+  workspace set took 40 minutes for a ready-check lane, `merge_check/ready_check/scratch.rs`), which is why the least recently used goes first
+  and a worktree with a live owner or a process inside is never touched.
+- The pass runs only inside `./dev disk clean` (weekly, or when the disk is above 70% used), so its cost is one size walk of each folder.
+- Applied live, dry run (`./dev disk clean --dry-run`, 2026-12-11, load 11 to 15, one run, wall time, not interleaved): 351.7 s in all (47.7 s user,
+  291.4 s system, almost all of it `lsof` for the per-folder process scans `disk clean` already did before this change). The new parts: the lock
+  release listed 76 locked worktrees of this repository once and would release 10 (owner gone or unknown 7+ days, pushed, clean) and keep 66 with their
+  reason (51 with commits on no remote, 15 with uncommitted changes); `./dev worktree clean --dry-run` alone is 70.4 s wall. The cap found
+  453.1 GiB in the container (the weekly clean had already trimmed it from 654 GiB) and would remove 10 folders, 178.0 GiB, least recently used
+  first; the container stays over its 200 GiB cap (275 GiB) because the rest belong to worktrees locked by a live owner or in use, which is said
+  with a `::warning::` and the next step. Nothing was removed (dry run).
+
 ## Kept-clone history fetch for origin/main (2026-12-02, ci/kept-clone-has-main)
 
 - **Why measured:** the macOS and Windows kept clone is fetched at depth 1 for speed (ADR 0025); the fix adds a second fetch of commits only
@@ -4237,3 +4255,18 @@ Added to the gates: one row, planned only for an inactive app's declared audit, 
   | `git merge-base <sha> origin/main` | fails (no parent) | the fork point |
 
 - **Notes:** a tag run (`fresh: true`) and a clone remade over `PADDOCK_KEPT_CLONE_MAX_MIB` pay the first-job cost again (1 to 2 s, 4.4 MiB, growing about 0.4 MiB per 1 000 commits). Not measured: the transfer on the runner's network to Gitea, and the Windows runner. The run's own `fetch <sha>` phase line in the job log carries the real figure and now includes this fetch.
+
+### 2026-12-08, the Windows Clippy of Pitcrew and Debrief in a push (chore/windows-clippy-all-apps, user decision 321)
+
+- **Commit:** this branch, base 92545a8a2. `windowsClippy` is now set in `apps/pitcrew/paddock.ci.json` and `apps/debrief/paddock.ci.json` (Dyno and Pitwall already had it), so the `clippy-windows <app>` row (`cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked -- -D warnings`) runs for them whenever a push reaches the app, tests included. Run 9846 (Windows E0433 in a test import) is what it would have caught.
+- **Machine:** Mac mini M4 Pro, 14 cores, macOS 27.2, 1-minute load 14 to 60 (other agents), so an indication only; debug build through sccache, warm Windows SDK cache.
+- **Command:** `./dev check --pre-push --no-reuse --files <one core lib.rs of the app> --only clippy-windows` (one comment line appended, reverted after each run). Run 1 is a cold xwin build folder (first run in this worktree), run 2 the same row after a one-line change.
+- **Runs:** 1 cold and 1 warm per app, single.
+- **Numbers (row run time, seconds; the queue wait is not run time):**
+
+  | App | Cold build folder | Warm, one line changed |
+  |---|---|---|
+  | Pitcrew | 103.4 | 3.0 |
+  | Debrief | 177.2 | 12.7 |
+
+- **Notes:** Dyno's earlier cold run was 139.9 s (2026-12-02 entry above). Both rows are heavy rows that run beside the others (rank 3), so a push adds about the warm figure, and the cold figure once per worktree. Findings raised by the first Clippy of all four apps with all targets on the current tree: none (exit 0 for Pitcrew, Dyno, Debrief and Pitwall).
