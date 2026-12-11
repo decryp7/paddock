@@ -160,6 +160,27 @@ pub fn read_failures(text: &str) -> Result<Vec<Failure>, String> {
         .collect()
 }
 
+/// What a nightly's read that the server refused for its scope sees (nightly 10023: `PLAN_TOKEN` was `BUILD_INPUTS_TOKEN`, which holds
+/// `read:package` only, so the runs API answered 403 `required=[read:repository]` and the step ended in a bare curl exit 22). Nothing was
+/// read, so nothing is measured: the exit is [`paddock_cli::Exit::NotMeasured`] in either mode (ER-33), with the cause and the next step
+/// (ER-27). `None` for every other error, which stays a crash of the check. The status is read through the one reader of curl's text.
+pub fn scope_not_measured(error: &str) -> Option<(Value, String, crate::locks_guard::Seen)> {
+    if crate::wait::http_status(error) != Some(403) {
+        return None;
+    }
+    let text =
+        "::error::escape: not measured: token lacks read:repository, so the Actions runs could not be read (the server answered 403). \
+                Next step: give the step PLAN_TOKEN: ${{ github.token }} (the workflow's own token, as ci.yml's run-reading steps do), \
+                not a token that holds only read:package"
+            .to_string();
+    let data = serde_json::json!({"commits": [], "escapes": 0, "notMeasured": 1, "unreadable": 0, "clean": false, "runsUsed": 0});
+    let seen = crate::locks_guard::Seen {
+        nothing_measured: true,
+        ..Default::default()
+    };
+    Some((data, text, seen))
+}
+
 /// The commit of the newest finished, green run of the nightly workflow other than `current` (ADR 0117 §8: the span runs from the last
 /// green nightly, across a weekend and a paused night). `Err` says what to pass instead.
 pub fn previous_green(http: &mut dyn crate::http::Http, env: &dyn Fn(&str) -> Option<String>, current: u64) -> Result<String, String> {
@@ -217,7 +238,10 @@ pub fn command(
         (Some(s), _) => s,
         (None, Some(id)) => {
             let mut http = crate::wait::CurlHttp;
-            previous_green(&mut http, env, id)?
+            match previous_green(&mut http, env, id) {
+                Ok(s) => s,
+                Err(e) => return scope_not_measured(&e).ok_or(e),
+            }
         }
         (None, None) => return Err("--since <the previous green nightly's commit> is needed".into()),
     };
@@ -243,7 +267,10 @@ pub fn command(
             read_failures(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?)?,
             Vec::new(),
         ),
-        (None, Some(id)) => failures_of(&crate::plan_cmd::read_run(root, env, id, true)?),
+        (None, Some(id)) => match crate::plan_cmd::read_run(root, env, id, true) {
+            Ok(run) => failures_of(&run),
+            Err(e) => return scope_not_measured(&e).ok_or(e),
+        },
         _ => return Err("exactly one of --results <file> and --run <id> is needed".into()),
     };
     let server = crate::ci_server::resolve(None, env)?;
