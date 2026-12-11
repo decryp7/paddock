@@ -9,8 +9,9 @@ The Paddock incidents, run ids and ADR numbers behind each ER rule are in
 [lessons.md](lessons.md#incidents-behind-the-engineering-playbook-er-1-to-er-51-moved-from-the-generic-rules-repo-2026-11-24).
 
 A branch never picks a rule number (user, 2026-11-25): it writes a new rule as `NEW-<slug>.` in place of the number and cites it as
-`rule NEW-<slug>`; the train integrator gives it the next free number when the train lands and replaces every citation. Numbers are
-unique (C31).
+`rule NEW-<slug>`; the train integrator gives it the next free number when the train lands with `./dev rules number`, which replaces every
+citation and sets the rule field of each check that names it (a check with an unnumbered rule has `const RULE: u32 = 0;` or `rule: 0,` and
+`rule NEW-<slug>` on that line or the comment lines above it). Numbers are unique, and a citation of a placeholder that is gone is refused (C31).
 
 ## Way of working
 1. **One release at a time.** Release-critical work comes first. Other apps may progress in parallel only while load and
@@ -432,10 +433,11 @@ unique (C31).
     (d) A copy whose delete-by tag is reached is reported as a warning; it no longer blocks a tag (user, 2026-11-11: the
     register is a to-do list). A delete-by date moves to a later release line (a higher major or minor version) only
     with the user's approval, with the reason in the commit body.
-    (e) Enforced by conformance check C58 (ADR 0034 WP-1; not built, so the steward checks the register by hand). A register-only change is docs-only
-    and gets no CI run (rule 50), so the steward checks the register by hand before it lands. Once C58 exists, batches
-    run `copies --range <base>..HEAD` before pushing, and the steward runs `copies --tag <tag>` before creating a tag.
-    Until C58 exists, the reviewer and the steward check the register by hand.
+    (e) No check enforces it (the copies check of ADR 0034 WP-1 was never built and left the gate register on 2026-12-07, user
+    decision 299). What reads the register: the shape test `conformance/test/known-copies-register.test.mjs` (no repeated
+    mechanism id) and the `reland-rule` mechanism, whose two copies, `merge_check::reland` and `conformance/src/commit-lint.mjs`,
+    are tested against one case file. A register-only change is docs-only and gets no CI run (rule 50), so the reviewer and the
+    steward check the register by hand before it lands and before a tag.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser
     driver sat in the one copy no app used, and the EBADF fix had to be made in two IPC endpoints.
