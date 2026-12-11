@@ -101,8 +101,8 @@ jobs:
     with:
       app: dyno
       release: true
-      # A manual run with gates is the "one CI build with bundles" before a tag: WebKit included.
-      webkit: ${{ github.event_name == 'workflow_dispatch' }}
+      # No `webkit` input (user decision 382, rule 54 (a4)): a manual run with gates builds the installers and runs the legs, WebKit only
+      # on a tag (the planner reads the ref); the train's ci.yml run and the nightly test the rest.
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
