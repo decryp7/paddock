@@ -56,7 +56,13 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   it, and only for the branches it names. Each is kept, listed with its reason, when it is dirty, has a commit no remote has, is named
   by a stash, is not in the base or has a process inside; its lock is put back when git refuses. A builder does not drop its own
   worktree after hand-back: its branch is a member, so the landing step does it (one mechanism, ER-22). `./dev worktree clean` without
-  `--landed` is unchanged: unlocked, merged, clean, unused ones only. `--dry-run` shows the plan.
+  `--landed` is unchanged: unlocked, merged, clean, unused ones only. `--dry-run` shows the plan. **The sync scratch goes too (user
+  decision 357):** for every member it names, landed or pulled, it also drops the train's sync worktrees and the local branches
+  `sync/<member>`, `sync/<member>/<sha>`, `trial/sync/<member>/<sha>` and `wip/integrator-<train label>-sync-*` (the label is the
+  part after the train's last `-`), worktree or not, since they are rebuilt per train; whether they are in the base does not keep them,
+  but uncommitted work, a commit no remote has, a stash or a process inside still does (`kept_branches` lists a kept branch with its
+  reason). `merge sync-member` names a flat `sync/<member>` left in the clone, with its delete (`./dev worktree drop <path>` when a
+  worktree has it checked out), even when no trial is pushed.
 - **New rules take their number at landing (user, 2026-11-25).** A branch writes a new rule in docs/rules.md as `NEW-<slug>.` and
   cites it as `rule NEW-<slug>`; the train integrator assigns the next free number when the train lands with `./dev rules number` (user decision 332:
   it numbers the placeholders, replaces every `rule NEW-<slug>` citation, sets the rule field of each check that names one, runs rustfmt on
