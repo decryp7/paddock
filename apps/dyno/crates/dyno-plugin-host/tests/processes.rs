@@ -4,7 +4,7 @@
 
 use dyno_plugin_host::{ErrorKind, HostConfig, PluginHost, PluginState, Policy, Timeouts};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn add_plugin(root: &Path, id: &str) {
     let dir = root.join(id);
@@ -92,12 +92,9 @@ fn a_panicking_plugin_is_its_own_error_and_is_quarantined_after_three() {
 fn a_hanging_plugin_is_killed_after_the_timeout() {
     let (host, _root) = host_with(&["hang", "ok"], |_| {});
     assert!(host.start_all().is_empty());
-    let t = Instant::now();
+    // Not asserted: how long this takes. That the plugins are asked in parallel is
+    // `host::tests::sensors_does_not_wait_for_a_hung_plugin_before_answering_the_others`; here the outcome is the cut-off hang.
     let all = host.sensors();
-    assert!(
-        t.elapsed() < Duration::from_secs(8),
-        "the plugins are asked in parallel and the hang is cut off"
-    );
     let e = all.iter().find(|r| r.plugin == "hang").unwrap().result.clone().unwrap_err();
     assert_eq!(e.kind, ErrorKind::Timeout);
     assert!(e.message.contains("stopped"));
@@ -108,12 +105,8 @@ fn a_hanging_plugin_is_killed_after_the_timeout() {
 #[test]
 fn a_plugin_that_exits_at_once_fails_to_start_and_is_quarantined() {
     let (host, _root) = host_with(&["exit"], |_| {});
-    let t = Instant::now();
+    // The exit is noticed before the start timeout: the error below says "exited before it", not a timeout; how long it took is not asserted (ER-12).
     let e = host.start_all().remove(0);
-    assert!(
-        t.elapsed() < Duration::from_secs(10),
-        "the exit is noticed before the start timeout"
-    );
     assert_eq!((e.plugin.as_str(), e.kind), ("exit", ErrorKind::Crashed));
     // The child may exit before the bootstrap is written (a closed pipe) or after it: one outcome either way, with the OS
     // error in the message when there is one. The outcome is the kind above and the quarantine below, not the exact wording.
