@@ -168,7 +168,9 @@ pub fn command(c: QueueCommand) -> Result<Report, CliError> {
                 ci: &mut ci,
             };
             let env = tick::Env {
-                hour: a.hour.or_else(|| singapore_hour(std::time::SystemTime::now())),
+                hour: a
+                    .hour
+                    .or_else(|| singapore_hour(paddock_env::clock::Clock::system_time(&paddock_env::clock::SystemClock))),
             };
             let t = tick::tick(&mut ports, &env).map_err(|e| {
                 CliError::failure(format!("queue tick: {e}"))
