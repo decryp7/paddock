@@ -298,9 +298,19 @@ test('chart: the donut total is drawn in the middle of the ring, wide, narrow an
   }
 });
 
+// The hang detector of the waits for a theme switch (ER-12, rule NEW-e2e-wait-on-page-state): set from the measured worst case, not from a wish.
+// Measured on the Linux WebKit leg (one worker; the page's own clock from the click to the state): with the dev server the switch showed on
+// <html> 3.4 to 6.8 s after the click (25 runs each in trials 10090, 10098 and 10099 of fix/webkit-chart-theme-redraw; the 5 s default failed 23, 10
+// and 0 of 25 and the nightly); the production build, which WebKit legs now serve (paddock-e2e `ngServeArgs`), shows it in 0.19 to 0.74 s (median
+// 0.47 s, 25 runs, trial 10102) and then the page renders for 4.0 to 4.9 s (timers and frames stand still; software rendering, not proven; the
+// canvas and the cards follow 3.4 to 5.1 s after the click), during which Playwright's reads wait: one of those 25 runs still failed the 5 s
+// default at the first step. 30 s is over six times the worst measured time. docs/lessons.md, 2026-12-11.
+const THEME_SWITCH_LIMIT_MS = 30_000;
+
 test('chart: switching the theme draws the charts again with the new colours', async ({ page }) => {
   await open(page, 'dark');
-  const canvas = page.locator('section[data-testid="chart"] pd-chart').first().locator('canvas');
+  const chart = page.locator('section[data-testid="chart"] pd-chart').first();
+  const canvas = chart.locator('canvas');
   // The picture and the count of its inked pixels (an empty canvas has none: two blank reads agree and are not a drawn chart).
   const drawing = () =>
     canvas.evaluate((c) => {
@@ -320,8 +330,32 @@ test('chart: switching the theme draws the charts again with the new colours', a
       return same;
     }, { message: 'the chart has drawn (inked pixels) and stopped drawing (two reads agree)' })
     .toBe(true);
+  // A marker on the canvas that is drawn now: a chart that is created again has a new canvas element, without it.
+  await canvas.evaluate((c) => ((c as HTMLCanvasElement & { pdBefore?: boolean }).pdBefore = true));
+  const surface = () => chart.evaluate((el) => getComputedStyle(el).getPropertyValue('--pd-surface-1').trim());
+  const surfaceBefore = await surface();
   await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
-  await expect.poll(async () => page.locator('section[data-testid="chart"] pd-chart').first().locator('canvas').evaluate((c) => (c as HTMLCanvasElement).toDataURL())).not.toBe(before);
+  // The page's own states, in the order it reaches them, each step naming itself when it fails (ER-27, ER-28): 1. <html> says light,
+  // 2. the chart's host reads the light tokens, 3. the chart was created again (a new canvas), 4. and it drew other pixels than before.
+  await expect(page.locator('html'), 'step 1: the click set data-theme=light on <html>').toHaveAttribute('data-theme', 'light', { timeout: THEME_SWITCH_LIMIT_MS });
+  await expect
+    .poll(surface, { message: `step 2: the pd-chart host reads the light tokens (--pd-surface-1 was ${surfaceBefore})`, timeout: THEME_SWITCH_LIMIT_MS })
+    .not.toBe(surfaceBefore);
+  await expect
+    .poll(() => chart.locator('canvas').evaluate((c) => !(c as HTMLCanvasElement & { pdBefore?: boolean }).pdBefore), {
+      message: 'step 3: the chart was created again (its canvas is a new element, the marked one is gone)',
+      timeout: THEME_SWITCH_LIMIT_MS,
+    })
+    .toBe(true);
+  await expect
+    .poll(async () => {
+      const now = await drawing();
+      return now.inked > 0 ? now.url : before; // a blank canvas is not a drawn chart
+    }, {
+      message: `step 4: the new canvas shows other pixels than before (host --pd-surface-1 now ${await surface()})`,
+      timeout: THEME_SWITCH_LIMIT_MS,
+    })
+    .not.toBe(before);
 });
 
 test('forms: the error shows after the field was left, with the 14 px alert icon, and on submit', async ({ page }) => {
