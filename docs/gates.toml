@@ -1005,6 +1005,36 @@ approved = "user"
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
 
 [[retired]]
+id = "C28"
+commit = "4c18ea5c1"
+moved_to = "nothing: no CI line ran it for any app; the baseline files stay a review rule and `paddock-conformance sync` still shows and repairs them until WP-16 ports it"
+
+[[retired]]
+id = "C32"
+commit = "4c18ea5c1"
+moved_to = "nothing: no CI line ran it; `paddock-i18n build --check --no-extract` is the command, run by the apps' own ui jobs where they want it"
+
+[[retired]]
+id = "C33"
+commit = "4c18ea5c1"
+moved_to = "nothing: no CI line ran it; the axe and keyboard specs themselves are the gate in each app's e2e job"
+
+[[retired]]
+id = "C51"
+commit = "4c18ea5c1"
+moved_to = "nothing: report-only by design and never run in CI; ADR 0031's start judge and rule 53 stay review rules"
+
+[[retired]]
+id = "C61"
+commit = "4c18ea5c1"
+moved_to = "nothing: report-only, 0 warnings, never run in CI; rule 47 (Material first) stays a review rule"
+
+[[retired]]
+id = "C62"
+commit = "4c18ea5c1"
+moved_to = "nothing: warnings only and no CI line ran it; ADR 0019's limit list stays a review rule"
+
+[[retired]]
 id = "C03"
 commit = "8f044def2"
 moved_to = "the icons step of ci.yml's ui job (icons/tools, iso-family.test.mjs) checks that the artwork fills the canvas; the app icon hashes stay a review rule"
