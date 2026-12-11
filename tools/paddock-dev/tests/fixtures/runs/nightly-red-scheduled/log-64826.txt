@@ -1,0 +1,23 @@
+2026-12-09T21:06:40.9711880Z Job: paddock-dev
+2026-12-09T21:07:46.7727100Z [32;1m    Starting[0m [1m3739[0m tests across [1m3[0m binaries ([1m114[0m tests [33;1mskipped[0m via [1mprofile.ci.default-filter[0m)
+2026-12-09T21:08:26.6405720Z [35;1m  TRY 1 FAIL[0m [   0.017s] (─────────) [35;1mpaddock-dev[0m [36mci_runs::rule54::tests[0m[36m::[0m[34;1mthe_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only[0m
+2026-12-09T21:08:26.6569940Z [31;1m  TRY 2 FAIL[0m [   0.015s] ( 762/3739) [35;1mpaddock-dev[0m [36mci_runs::rule54::tests[0m[36m::[0m[34;1mthe_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only[0m
+2026-12-09T21:24:12.5330550Z [31;1m     Summary[0m [ 985.760s] [1m3739[0m tests run: [1m3738[0m [32;1mpassed[0m, [1m1[0m [31;1mfailed[0m, [1m114[0m [33;1mskipped[0m
+2026-12-09T21:24:12.5330580Z [31;1m  TRY 2 FAIL[0m [   0.015s] ( 762/3739) [35;1mpaddock-dev[0m [36mci_runs::rule54::tests[0m[36m::[0m[34;1mthe_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only[0m
+2026-12-09T21:24:12.5614400Z [31;1merror[0m: test run failed
+2026-12-09T21:24:12.5627980Z ##[error]Process completed with exit code 100.
+2026-12-09T21:24:19.1487040Z Success - Post ./.gitea/actions/job-record
+2026-12-09T21:24:19.1510260Z Success - Post ./.gitea/actions/job-isolation
+2026-12-09T21:24:19.1522980Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-09T21:24:19.1530080Z Success - Post ./.gitea/actions/prune-build-folder
+2026-12-09T21:24:19.1534610Z Success - Post ./.gitea/actions/host-tools
+2026-12-09T21:24:19.1542850Z Success - Post ./dev tool cache
+2026-12-09T21:24:19.1546840Z Success - Post ./.gitea/actions/setup-rust
+2026-12-09T21:24:19.1553570Z Success - Post ./.gitea/actions/build-folder
+2026-12-09T21:24:19.1559120Z Success - Post ./.gitea/actions/kept-clone
+2026-12-09T21:24:19.1562400Z Success - Post ./.gitea/actions/job-isolation
+2026-12-09T21:24:19.1568570Z Success - Post ./dev tool cache
+2026-12-09T21:24:19.1571840Z Success - Post ./.gitea/actions/build-jobs
+2026-12-09T21:24:19.5235510Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:24:19.6286530Z Cleaning up container for job paddock-dev (macos-latest)
+2026-12-09T21:24:19.6458080Z Job failed

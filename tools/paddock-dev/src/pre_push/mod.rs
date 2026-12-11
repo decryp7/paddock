@@ -57,13 +57,11 @@ pub mod train_split;
 
 use crate::git::{git_text, state_dir};
 use crate::plan::{Request, planned_with_graph};
-use crate::throttle::{QUEUE_STALL, ROW_CAP};
+use crate::throttle::ROW_CAP;
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, heavy_limit, run_all_limited, workers};
 use gates::{Change, Facts};
-use paddock_ci_config::settings::{
-    PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES, PADDOCK_QUEUE_STALL, PADDOCK_WORKTREE_ROOT,
-};
+use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::winpath;
 use paddock_repo_graph::GitHistory;
@@ -566,7 +564,7 @@ fn command_in(
             None
         }),
     };
-    let queue_stall = queue_stall(&env);
+    let queue_stall = crate::throttle::queue_stall(&env);
     let history = GitHistory::new(&work, GIT_TIMEOUT);
     // `explain`: the conformance-tests row reads why the change reaches conformance (plan::reaches_conformance).
     let req = plan_request(&root, &base, &args.files, &pushed, &change);
@@ -675,6 +673,26 @@ fn command_in(
     // The gates run on the real machine, or on the executor a test gives: in a unit test the dev binary the gates start is the
     // test harness itself (exec.rs, `harness_as_gate`).
     let ex: &dyn exec::Exec = given.unwrap_or(&real);
+    // The entry makes the tree ready before any row reads it (decision 356, ER-45: a row never prepares anything): the eager prerequisites
+    // and what the generators the change makes due `need`. A tree that is not ready runs no row: each is NOT MEASURED, naming the ids and
+    // the command that makes them.
+    if let Err(why) = ex.readiness() {
+        eprintln!("pre-push: the tree is not made ready here ({why}): the rows read it as it is");
+    }
+    if let Ok(ready) = ex.readiness() {
+        let p = crate::prerequisites::before_rows::prepare(
+            "pre-push",
+            &work,
+            crate::generators::needs_of(&work, &|| Ok(change.files.clone())),
+            ready,
+        );
+        for l in &p.text {
+            eprintln!("{l}");
+        }
+        if let Some(b) = p.blocked {
+            planned = not_ready_rows(planned, &b);
+        }
+    }
     let load = ex.load();
     let n = workers(load, std::thread::available_parallelism().map_or(1, |n| n.get()));
     let mut overridden = String::new();
@@ -903,7 +921,7 @@ fn reuse_for(
 }
 
 /// One line per run in `queue-times.log` beside the gate logs: the whole push's heavy queue and run time, the measurement the
-/// stall limit ([`QUEUE_STALL`]) can be checked against (the gaps between queue events are in docs/benchmarks.md, ADR 0102 amendment 2026-11-21).
+/// stall limit ([`QUEUE_STALL`](crate::throttle::QUEUE_STALL)) can be checked against (the gaps between queue events are in docs/benchmarks.md, ADR 0102 amendment 2026-11-21).
 fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::collections::BTreeMap<String, budget::Timing>) {
     use std::io::Write;
     let queued: f64 = timings.values().map(|t| t.queued).sum();
@@ -923,15 +941,6 @@ fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::c
         .append(true)
         .open(state.join("queue-times.log"))
         .and_then(|mut f| f.write_all(line.as_bytes()));
-}
-
-/// How long a step's wait for the heavy slot may go without the queue making progress: `PADDOCK_QUEUE_STALL` (seconds, at least 1) or
-/// [`QUEUE_STALL`].
-fn queue_stall(env: &HashMap<String, String>) -> Duration {
-    env.get(PADDOCK_QUEUE_STALL.name)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|s| *s >= 1)
-        .map_or(QUEUE_STALL, Duration::from_secs)
 }
 
 /// One not-measured row per pushed commit beyond the first: a run checks a single commit, so the others are never passed.
@@ -1425,6 +1434,21 @@ pub fn accept_not_measured(rows: &mut [(String, Row)], accept: &[String], state:
         }
         v.excused_by = Some(std::env::var("USER").unwrap_or_else(|_| "a person".into()));
     }
+}
+
+/// Every row that would run, as NOT MEASURED because the tree is not ready (`b`): the rows do not run on a tree that lacks what they read.
+fn not_ready_rows(planned: Vec<gates::Planned>, b: &crate::prerequisites::before_rows::Blocked) -> Vec<gates::Planned> {
+    planned
+        .into_iter()
+        .map(|p| match p {
+            gates::Planned::Run(g) => gates::Planned::NotMeasured {
+                id: g.id,
+                reason: format!("environment not ready: {}", b.why),
+                next: b.next(),
+            },
+            other => other,
+        })
+        .collect()
 }
 
 /// The row name of a planned gate.
