@@ -5,7 +5,7 @@ Conventional Commits; one semver tag for the whole repo.
 ## Unreleased
 
 ### C188 blocks (rule 109)
-- C188 (a test that prints `NOT MEASURED` goes through `paddock_testkit::not_measured`) is a gate. Its one finding, the Debrief store-worker helper (`built_store_worker`), now records through `paddock_testkit::not_measured::record`. First green run: FIRST_GREEN_RUN.
+- C188 (a test that prints `NOT MEASURED` goes through `paddock_testkit::not_measured`) is a gate. Its one finding, the Debrief store-worker helper (`built_store_worker`), now records through `paddock_testkit::not_measured::record`. First green run: ci.yml trial run 10163 on trial/chore/c188-blocking (2026-12-12).
 
 ### CI: Dyno's screenshots check is red when its harness broke (user decision 288, 2026-12-06; rule 113)
 - New `./dev ci playwright-exit --code <n> --report <json> --finding-project <p> --name <step>` reads Playwright's JSON report: a failed test of `screenshots-check` is a warning and exit 0; a failed regeneration, a global error, a missing report or an unexplained exit code is exit 7; no check test run is exit 6. dyno-screenshots.yml drops its job-level `continue-on-error`.
