@@ -52,11 +52,23 @@ pub struct Coverage {
 /// together they test every package: the query reads it as `--workspace`. A host leg's selection stays unproven.
 const SELECTION: &str = "\"${sel[@]}\"";
 
+/// The command from its `cargo` word on: a wrapper stands before it in CI (`./dev ci not-measured --file F -- cargo nextest run ...`,
+/// rule 109), and what it wraps is the command this query reads.
+fn from_cargo(text: &str) -> &str {
+    let mut at = 0;
+    for w in text.split_inclusive(char::is_whitespace) {
+        if w.trim() == "cargo" {
+            return &text[at..];
+        }
+        at += w.len();
+    }
+    text
+}
+
 fn is_linux_selection(l: &CoverageLine) -> bool {
     l.job == "crate"
         && l.os.as_deref() == Some("ubuntu-latest")
-        && l.text
-            .starts_with(&format!("cargo nextest run {SELECTION} "))
+        && from_cargo(&l.text).starts_with(&format!("cargo nextest run {SELECTION} "))
 }
 
 /// The commands the crate workspace's gates run on a branch: in `crates/`, outside an app leg, gated at the branch level.
@@ -176,6 +188,22 @@ mod tests {
     }
     fn members() -> Vec<String> {
         ["a", "b"].iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Rule 109: the Linux selection line is wrapped by `ci not-measured`; the query still reads it as `--workspace`.
+    #[test]
+    fn a_wrapped_linux_selection_line_still_covers_the_workspace() {
+        let wrapped = "\"$dev\" ci not-measured --file \"$F\" -- cargo nextest run \"${sel[@]}\" --all-features --profile ci";
+        let clippy = "cargo clippy --workspace --all-features";
+        // The model gives each command its own line.
+        let lines = [
+            line("ubuntu-latest", clippy),
+            line("ubuntu-latest", wrapped),
+        ];
+        assert!(crate_coverage(&lines, &members()).gaps.is_empty());
+        // Positive control: without the selection (a host leg) the wrapped line proves nothing.
+        let host = [line("macos-latest", clippy), line("macos-latest", wrapped)];
+        assert_eq!(crate_coverage(&host, &members()).gaps.len(), 2);
     }
 
     #[test]

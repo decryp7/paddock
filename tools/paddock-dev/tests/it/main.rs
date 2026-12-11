@@ -24,6 +24,7 @@ mod check_util;
 mod ci_fleet;
 mod ci_isolation;
 mod ci_isolation_windows;
+mod ci_not_measured;
 mod cli;
 mod contracts;
 mod deny_flags;

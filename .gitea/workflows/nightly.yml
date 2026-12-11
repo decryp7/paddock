@@ -243,7 +243,8 @@ jobs:
         env:
           PADDOCK_REAL_WINDOWS: "1"
           PADDOCK_PROBE_DIST: ${{ github.workspace }}/ui/dist/shell-demo/browser
-        run: xvfb-run -a cargo nextest run --profile ci -p paddock-dialogs --features probe --test show_probe --no-capture
+        run: |
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci not-measured -- xvfb-run -a cargo nextest run --profile ci -p paddock-dialogs --features probe --test show_probe --no-capture
 
       - name: Probe (Windows)
         if: runner.os == 'Windows'
@@ -251,7 +252,8 @@ jobs:
         env:
           PADDOCK_REAL_WINDOWS: "1"
           PADDOCK_PROBE_DIST: ${{ github.workspace }}/ui/dist/shell-demo/browser
-        run: cargo nextest run --profile ci -p paddock-dialogs --features probe --test show_probe --no-capture
+        run: |
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci not-measured -- cargo nextest run --profile ci -p paddock-dialogs --features probe --test show_probe --no-capture
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()

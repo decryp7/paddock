@@ -36,6 +36,9 @@ impl Repo {
             .iter()
             .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
             .collect();
+        // The job's temporary folder: where the line's own not-measured file goes (never the process's guess).
+        std::fs::create_dir_all(self.root().join("scratch")).unwrap();
+        e.insert("RUNNER_TEMP".into(), self.root().join("scratch").to_string_lossy().into_owned());
         e.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let mut out = Vec::new();
         let code = run_with(&args, &e, &Arc::new(AtomicBool::new(false)), &mut out, &mut Vec::new());
@@ -233,6 +236,74 @@ fn the_job_environment_reaches_the_lines_and_nothing_is_cleared() {
     let (code, _) = r.run("ui", "checks", |_| {}, &[("GITHUB_STEP_SUMMARY_FAKE", "x"), ("PW_PORT", "4300")]);
     assert_eq!(code, 0);
     assert_eq!(std::fs::read_to_string(r.root().join("e")).unwrap().trim(), "x-4300");
+}
+
+/// A command line that records one test as not measured (what a test of `paddock_testkit::not_measured!` does under nextest).
+fn records_not_measured(test: &str, package: &str) -> String {
+    let line = paddock_env::not_measured::Record {
+        test: test.into(),
+        package: package.into(),
+        reason: "no pinned browser".into(),
+        next: "install the test browser".into(),
+    }
+    .line();
+    format!("printf '%s\\n' '{line}' >> \"${}\"", paddock_env::not_measured::VAR)
+}
+
+/// Rule 109 (ER-33): a phase line whose tests recorded that they could not look is not measured (6) after one `::error::` line, the
+/// same as `ci not-measured`; a clean line passes, and a failure keeps its own code.
+#[test]
+fn a_line_whose_test_recorded_not_measured_ends_6_and_a_failed_line_keeps_its_code() {
+    let rec = records_not_measured("real_browser::opens", "chromium-driver");
+    let r = Repo::new("ui", &json(&[&rec, "touch after"]));
+    let (code, log) = r.run("ui", "checks", |_| {}, &[]);
+    assert_eq!(code, 6, "{log}");
+    assert!(
+        log.contains("::error::not measured: 1 tests (chromium-driver real_browser::opens)"),
+        "{log}"
+    );
+    assert!(log.contains("Next step: install the test browser"), "{log}");
+    assert!(!r.root().join("after").exists(), "the phase stops at the line, as at any failure");
+    // Control: the same phase with a line that records nothing passes.
+    let r = Repo::new("ui", &json(&["touch after"]));
+    assert_eq!(r.run("ui", "checks", |_| {}, &[]).0, 0);
+    // A failed line stays failed, with the not-measured tests noted beside it.
+    let r = Repo::new("ui", &json(&[&format!("{rec}; exit 100")]));
+    let (code, log) = r.run("ui", "checks", |_| {}, &[]);
+    assert_eq!(code, 100, "{log}");
+    assert!(log.contains("::warning::the run also failed (exit 100)"), "{log}");
+}
+
+/// A run that only had not-measured lines is 6, not 1; with a real failure beside them it is 1. Each line has its own file: the second
+/// line does not inherit the first's records.
+#[test]
+fn keep_going_is_6_for_not_measured_lines_only_and_1_with_a_failure_beside_them() {
+    let rec = records_not_measured("t", "p");
+    let r = Repo::new("ui", &json(&[&rec, "true", &rec]));
+    let (code, log) = r.run("ui", "checks", |a| a.keep_going = true, &[]);
+    assert_eq!(code, 6, "{log}");
+    assert_eq!(
+        log.matches("::error::not measured").count(),
+        2,
+        "the clean middle line is not blamed: {log}"
+    );
+    let r = Repo::new("ui", &json(&[&rec, "exit 3"]));
+    assert_eq!(r.run("ui", "checks", |a| a.keep_going = true, &[]).0, 1);
+}
+
+/// A caller that named the file (the push gate's rows) reads it itself: the executor neither replaces the variable nor judges.
+#[test]
+fn a_file_the_caller_named_is_left_to_the_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("nm.jsonl");
+    std::fs::write(&file, "").unwrap();
+    let r = Repo::new("ui", &json(&[&records_not_measured("t", "p")]));
+    let (code, log) = r.run("ui", "checks", |_| {}, &[(paddock_env::not_measured::VAR, file.to_str().unwrap())]);
+    assert_eq!(code, 0, "{log}");
+    assert!(
+        std::fs::read_to_string(&file).unwrap().contains("\"test\":\"t\""),
+        "the record went to the caller's file"
+    );
 }
 
 #[test]

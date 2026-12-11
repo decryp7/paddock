@@ -93,6 +93,7 @@ modules = [
     "append_driver",
     "check",
     "check_ids",
+    "ci_not_measured",
     "ci_run",
     "escape",
     "gates",
