@@ -631,19 +631,18 @@ fn send(http: &mut dyn Http, target: &Target<'_>, req: &Request, waited: Duratio
     Ok(Dispatched::Yes { waited })
 }
 
-/// The file that declares how many jobs each runner class runs at once (`{"linux": 3}`), relative to the repository root.
-pub const RUNNER_SLOTS: &str = "conformance/ci/runner-slots.json";
-
-/// How many train runs may wait in their runner-wait job at once: the Linux slots of [`RUNNER_SLOTS`] less one, so one slot
-/// stays free for the older runs' own Linux jobs (a Mac job that needs them would otherwise never start, and every waiter would
-/// stall to its limit). `Err` when the file cannot be read or holds no `linux` count of at least 2.
+/// How many train runs may wait in their runner-wait job at once: the Linux runner's capacity (`jobs_per_host` of `[class.Linux]`
+/// in [`crate::ci_fleet::FILE`], read by its own parser: the one place the fleet's capacity is declared, decision 383 WP-F) less one,
+/// so one slot stays free for the older runs' own Linux jobs (a Mac job that needs them would otherwise never start, and every waiter
+/// would stall to its limit). `Err` when the file cannot be read or parsed, or the Linux capacity is below 2.
 pub fn train_waiters(root: &std::path::Path) -> Result<usize, String> {
-    let path = root.join(RUNNER_SLOTS);
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
-    match v["linux"].as_u64() {
-        Some(n) if n >= 2 => Ok(n as usize - 1),
-        _ => Err(format!("{} has no `linux` slot count of at least 2", path.display())),
+    let linux = crate::ci_fleet::Fleet::load(root)?.layout("Linux").jobs_per_host;
+    match usize::try_from(linux) {
+        Ok(n) if n >= 2 => Ok(n - 1),
+        _ => Err(format!(
+            "{}: the Linux capacity (`jobs_per_host` of [class.Linux]) is {linux}, not at least 2",
+            crate::ci_fleet::FILE
+        )),
     }
 }
 
@@ -695,9 +694,10 @@ impl WaitersProbe<'_, '_> {
 impl Probe for WaitersProbe<'_, '_> {
     fn describe(&self) -> String {
         format!(
-            "fewer than {} train runs waiting for their runner ({} Linux slots, {RUNNER_SLOTS})",
+            "fewer than {} train runs waiting for their runner ({} Linux slots, {})",
             self.cap,
-            self.cap + 1
+            self.cap + 1,
+            crate::ci_fleet::FILE
         )
     }
     fn poll(&mut self) -> Result<Poll, String> {
@@ -1357,7 +1357,9 @@ mod tests {
     fn go_ref(http: &mut Script, wf: &str, git_ref: &str) -> (Result<Dispatched, String>, String) {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
         let mut req = parse_request(wf, git_ref, &[], "10m", Some("15s")).unwrap();
-        req.train_waiters = train_waiters(&repo_root()).unwrap();
+        // The scripted scenarios are written for a runner of 3 Linux slots (cap 2); the live capacity is the fleet file's, held by
+        // `at_most_two_train_runs_wait_for_their_runner_at_once_so_a_linux_slot_stays_free`.
+        req.train_waiters = 2;
         #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
         let r = run(
             http,
@@ -1422,7 +1424,7 @@ mod tests {
 
     #[test]
     fn at_most_two_train_runs_wait_for_their_runner_at_once_so_a_linux_slot_stays_free() {
-        // Review round 3: each queued train run holds one of the 3 Linux slots in its runner-wait job.
+        // Review round 3: each queued train run holds one of the Linux slots in its runner-wait job (a cap of 2 here: 3 slots).
         let train = |id: u64| json!({"id": id, "path": "waits.yml@refs/heads/train/2026-11-15-12", "status": "in_progress", "event": "workflow_dispatch"});
         let two = json!({"workflow_runs": [train(8131), train(8130)]});
         let mut http = Script::new(vec![two]);
@@ -1456,22 +1458,35 @@ mod tests {
             "{log}"
         );
         assert_eq!(http.posts.len(), 1);
+        let linux = crate::ci_fleet::Fleet::load(&repo_root()).unwrap().layout("Linux").jobs_per_host as usize;
         assert_eq!(
             train_waiters(&repo_root()),
-            Ok(2),
-            "conformance/ci/runner-slots.json declares 3 Linux slots"
+            Ok(linux - 1),
+            "the Linux runner's capacity is declared once, in docs/ci-fleet.toml (decision 383, WP-F)"
         );
     }
 
     #[test]
     fn the_slot_count_is_read_from_its_file_and_a_train_without_it_waits_here() {
+        // The capacity is the fleet file's (docs/ci-fleet.toml, read by its own parser): no other file declares it.
         let d = tempfile::tempdir().unwrap();
         assert!(train_waiters(d.path()).unwrap_err().contains("cannot be read"));
-        std::fs::create_dir_all(d.path().join("conformance/ci")).unwrap();
-        std::fs::write(d.path().join(RUNNER_SLOTS), r#"{"linux": 1}"#).unwrap();
+        std::fs::create_dir_all(d.path().join("docs")).unwrap();
+        let fleet = |linux: &str| format!("[default]\njobs_per_host = 1\nreserved_cores = 0\nreserved_ram_mb = 0\nrustc_mb = 1\n{linux}");
+        std::fs::write(d.path().join(crate::ci_fleet::FILE), fleet("[class.Windows]\njobs_per_host = 3\n")).unwrap();
+        assert!(
+            train_waiters(d.path()).unwrap_err().contains("at least 2"),
+            "no Linux class: the default of 1 is too few"
+        );
+        std::fs::write(d.path().join(crate::ci_fleet::FILE), fleet("[class.Linux]\njobs_per_host = 1\n")).unwrap();
         assert!(train_waiters(d.path()).unwrap_err().contains("at least 2"));
-        std::fs::write(d.path().join(RUNNER_SLOTS), r#"{"linux": 5}"#).unwrap();
+        std::fs::write(d.path().join(crate::ci_fleet::FILE), fleet("[class.Linux]\njobs_per_host = 5\n")).unwrap();
         assert_eq!(train_waiters(d.path()), Ok(4));
+        std::fs::write(d.path().join(crate::ci_fleet::FILE), "[default]\nnot = 1\n").unwrap();
+        assert!(
+            train_waiters(d.path()).is_err(),
+            "a fleet file its parser refuses is an error, never a guess"
+        );
         // Unknown (0): the train dispatch waits in the dispatcher, as before runner-wait.
         let mut http = Script::new(vec![
             runs(&[(8112, "mac.yml", "in_progress")]),

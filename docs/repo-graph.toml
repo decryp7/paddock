@@ -331,7 +331,7 @@ adds = true
 # conformance contract C182, C183 and C186 parse, the IPC endings corpus). `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev` derives the
 # list from the test sources and plans each file; `adds`: the files keep their owner (conformance, crates).
 name = "paddock-dev-reads"
-files = ["conformance/test/parity-corpus/**", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**"]
+files = ["conformance/test/parity-corpus/**", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**", "/docs/ci-schedules.md"]
 reaches = ["project:paddock-dev"]
 adds = true
 
