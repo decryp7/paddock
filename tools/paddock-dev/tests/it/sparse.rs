@@ -152,7 +152,8 @@ fn not_checked_out(check: &str, files: &[(&str, &str)], left_out: &[&str]) -> (b
 #[test]
 fn a_check_that_looks_up_a_path_a_sparse_checkout_left_out_is_not_measured_in_every_ported_check_that_does() {
     // (check, tracked files, the paths the sparse checkout leaves out)
-    let cases: [(&str, Vec<(&str, &str)>, Vec<&str>); 3] = [
+    type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, Vec<&'a str>);
+    let cases: [Case; 3] = [
         // C104 looks up a link target outside the docs.
         (
             "C104",
