@@ -26,6 +26,7 @@ export default {
       }
     }
     out.push(...ruleNumbers(ctx));
+    out.push(...danglingCitations(ctx));
     return out;
   },
 };
@@ -34,6 +35,7 @@ export default {
 // train integrator numbers it at landing (user, 2026-11-25), so a placeholder is a warning here, never an error.
 const RULE = /^(\d+)\. \*\*/;
 const PLACEHOLDER = /^NEW-[a-z0-9-]+\. \*\*/;
+const PLACEHOLDER_SLUG = /^NEW-([a-z0-9-]+)\. \*\*/;
 
 function ruleNumbers(ctx) {
   if (!ctx.exists('docs/rules.md')) return [];
@@ -46,6 +48,35 @@ function ruleNumbers(ctx) {
   });
   for (const [n, ls] of [...at].sort((a, b) => a[0] - b[0])) {
     if (ls.length > 1) out.push(error('C31', 40, 'docs/rules.md', ls[1], `rule number ${n} is used ${ls.length} times (lines ${ls.join(', ')})`, 'Write a new rule as `NEW-<slug>.`; the integrator numbers it at landing.'));
+  }
+  return out;
+}
+
+// `./dev rules number` (user decision 332) numbers every `NEW-<slug>` rule and rewrites every `rule NEW-<slug>` citation in one step. A
+// citation of a slug that has no `NEW-<slug>.` placeholder in docs/rules.md is what a hand-numbered rule leaves behind (the placeholder
+// became a number, a citation or a check's rule field did not follow), so it is an error. Test folders hold invented text and are not read.
+const CITATION = /\brules?\s+NEW-([a-z0-9]+(?:-[a-z0-9]+)*)/gi;
+const READ = /\.(?:md|rs|mjs|js|ts|toml|ya?ml|json|sh)$/;
+const NOT_READ = /(?:^|\/)(?:conformance\/test|tests?|fixtures?|node_modules|target)\/|(?:^|\/)(?:Cargo\.lock|package-lock\.json)$|(?:^|\/)tests\.rs$/;
+
+function danglingCitations(ctx) {
+  if (!ctx.exists('docs/rules.md')) return [];
+  const open = new Set();
+  for (const l of ctx.read('docs/rules.md').split('\n')) {
+    const m = PLACEHOLDER_SLUG.exec(l);
+    if (m) open.add(m[1].toLowerCase());
+  }
+  const out = [];
+  for (const f of ctx.files()) {
+    if (!READ.test(f) || NOT_READ.test(f)) continue;
+    const text = ctx.read(f);
+    if (!text || !/NEW-/i.test(text)) continue;
+    text.split('\n').forEach((line, i) => {
+      for (const m of line.matchAll(CITATION)) {
+        if (open.has(m[1].toLowerCase())) continue;
+        out.push(error('C31', 40, f, i + 1, `\`rule NEW-${m[1]}\` is cited but docs/rules.md has no \`NEW-${m[1]}.\` rule: the rule was numbered by hand and this citation (or a check's rule field) was missed`, 'Run `./dev rules number` on a branch that still has the placeholder, or replace the citation with the rule\'s number and set the check\'s rule field to it.'));
+      }
+    });
   }
   return out;
 }
