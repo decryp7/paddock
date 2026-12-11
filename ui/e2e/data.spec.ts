@@ -299,6 +299,9 @@ test('chart: the donut total is drawn in the middle of the ring, wide, narrow an
 });
 
 // Stability run (temporary, removed after the trial): the same test 25 times, WebKit, one worker.
+// Experiment (temporary): the same 25 runs with the page clock not pinned.
+test.describe('unpinned', () => {
+test.use({ pinnedClock: false });
 for (let run = 0; run < 25; run++) test(`chart: switching the theme draws the charts again with the new colours (run ${run})`, async ({ page }) => {
   // Diagnostic (removed with the fix): page-side times of the click, of every DOM change (an Angular tick), of the html attribute and of timer and frame callbacks.
   await page.addInitScript(() => {
@@ -370,6 +373,7 @@ for (let run = 0; run < 25; run++) test(`chart: switching the theme draws the ch
     })
     .not.toBe(before);
   console.log(`diag: step 4 at ${await since()} ms`);
+});
 });
 
 test('forms: the error shows after the field was left, with the 14 px alert icon, and on submit', async ({ page }) => {
