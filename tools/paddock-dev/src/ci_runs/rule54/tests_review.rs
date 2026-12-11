@@ -3,7 +3,7 @@
 //! Findings are numbered as the review numbered them; decision 307 (what a pass must show) and 306 (a member's trial with the apps on)
 //! are named where they apply.
 
-use super::tests::{TIP, checkout, git_in, no_history, read_shape, real_target, register, repo_root, required, row, template};
+use super::tests::{MAX, TIP, checkout, git_in, no_history, read_shape, real_target, register, repo_root, required, row, template};
 use super::*;
 use crate::ci_runs::testutil::Fake;
 use crate::queue::real::GitTrain;
@@ -200,6 +200,7 @@ fn a_row_knows_whether_its_gates_were_on_and_a_workflow_without_a_gates_input_al
         &[t(true), t(false)],
         "throwaway/x",
         false,
+        MAX,
         &mut s,
         &register(),
         TODAY,
@@ -279,6 +280,7 @@ fn a_rerun_is_refused_in_the_window_and_posts_nothing() {
         max: std::time::Duration::from_secs(5),
         expected: 24 * 60, // a day-long run always meets the window: the refusal does not depend on the clock
         now: || 12 * 60,
+        started: std::time::Instant::now(),
     };
     let e = ports.rerun_failed(77, 1).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("quiet window"), "{e}");
@@ -300,6 +302,7 @@ fn a_rerun_asks_the_injected_clock_not_the_real_one() {
         max: std::time::Duration::from_secs(5),
         expected: 1,
         now: || 21 * 60 + 8,
+        started: std::time::Instant::now(),
     };
     let e = ports.rerun_failed(77, 1).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("21:08 UTC"), "{e}");
@@ -664,6 +667,7 @@ fn the_release_verdict_after_an_infra_failed_bundle_job_follows_the_infra_fault_
         &[real_target("dyno")],
         "throwaway/x",
         true,
+        MAX,
         &mut s,
         &register(),
         TODAY,

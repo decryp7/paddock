@@ -191,6 +191,8 @@ pub struct HttpPorts<'a> {
     pub expected: u32,
     /// Where the time comes from ([`window::now_utc`] in the command, a fixed minute in a test, ER-12).
     pub now: window::NowUtc,
+    /// When the command started (monotonic): the wait phase's one deadline is counted from it.
+    pub started: std::time::Instant,
 }
 
 impl Ports for HttpPorts<'_> {
@@ -230,20 +232,18 @@ impl Ports for HttpPorts<'_> {
         }
     }
 
-    fn wait(&mut self, run: u64) -> Waited {
+    fn wait(&mut self, run: u64, within: Duration) -> Waited {
         let mut probe = crate::wait::CiRunProbe::new(self.http, self.server, self.repo, run, self.token.to_string());
-        match wait_for(
-            &mut probe,
-            &mut dispatch::system_clock(),
-            self.max,
-            INTERVAL,
-            &mut std::io::stderr(),
-        ) {
+        match wait_for(&mut probe, &mut dispatch::system_clock(), within, INTERVAL, &mut std::io::stderr()) {
             // A run that finished badly is read by `read`; only a wait that did not see it finish is unfinished.
             Outcome::Done { .. } | Outcome::Failed { .. } => Waited::Finished,
             Outcome::TimedOut { last, max } => Waited::Unfinished(format!("{last} after {} (--max)", crate::wait::fmt_duration(max))),
             Outcome::Broken { error, .. } => Waited::Unfinished(error),
         }
+    }
+
+    fn elapsed(&mut self) -> Duration {
+        self.started.elapsed()
     }
 
     fn read(&mut self, run: u64) -> Result<super::RunRead, String> {
@@ -364,8 +364,9 @@ pub fn run(
         max,
         expected: window::DEFAULT_EXPECTED_MINUTES,
         now: window::now_utc,
+        started: std::time::Instant::now(),
     };
-    let mut rows = execute(targets, git_ref, gates, &mut ports, register, &today(), &mut std::io::stderr());
+    let mut rows = execute(targets, git_ref, gates, max, &mut ports, register, &today(), &mut std::io::stderr());
     rows.extend(skipped);
     if let Err(e) = super::record::finish(&state, tip, &rows) {
         eprintln!("::warning::rule54: the result could not be recorded for ci landing-held ({e}); landing reads it as not held");

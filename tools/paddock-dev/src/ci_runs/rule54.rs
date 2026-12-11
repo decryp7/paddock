@@ -718,8 +718,11 @@ pub fn dispatch_inputs(t: &Target, gates: bool) -> Vec<(String, String)> {
 pub trait Ports {
     /// Dispatches `t` on `git_ref` (with `gates` when it takes them) and holds the run it started.
     fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Sent;
-    /// Waits for `run` to finish, bounded.
-    fn wait(&mut self, run: u64) -> Waited;
+    /// Waits for `run` to finish, for at most `within` (what is left of the one `--max` of the whole wait phase).
+    fn wait(&mut self, run: u64, within: std::time::Duration) -> Waited;
+    /// Time since the command started, on a monotonic clock ([`execute`] sets the one deadline of the wait phase from it; a test's is
+    /// scripted, ER-12).
+    fn elapsed(&mut self) -> std::time::Duration;
     /// Reads the finished run.
     fn read(&mut self, run: u64) -> Result<RunRead, String>;
     /// `Some(why)` while a run expected to take `expected` minutes may not start (the quiet window, [`window`]), `Err` when the time
@@ -733,10 +736,16 @@ pub trait Ports {
 /// id held; then each held run is waited on, read, and rerun at most once for an infra fault. The runs of one throwaway ref are one
 /// integration branch's CI (ER-24): the dispatcher counts them as one reservation ([`super::dispatch::train_identity`]), so a later
 /// dispatch never waits for an earlier app's run. The slowest app, not the sum, sets the time. Rows keep the targets' order.
+///
+/// `max` is ONE deadline for the whole wait phase (least astonishment): set once when the last dispatch is sent, each later wait gets
+/// only what is left, and a run reached after the deadline is `not measured` without another wait. Stalled runs end at `max`, never at
+/// apps x `max`.
+#[allow(clippy::too_many_arguments)]
 pub fn execute(
     targets: &[Target],
     git_ref: &str,
     gates: bool,
+    max: std::time::Duration,
     ports: &mut dyn Ports,
     register: &Register,
     today: &str,
@@ -775,11 +784,19 @@ pub fn execute(
         rows.push(row);
     }
     // Phase 2. per-item: each held run id is waited on through its handle (ER-51); the runs already run side by side.
+    let deadline = ports.elapsed() + max;
     for (row, t) in rows.iter_mut().zip(targets) {
         let Some(run) = row.run else { continue };
         let mut rerun_done = false;
         row.verdict = loop {
-            if let Waited::Unfinished(last) = ports.wait(run) {
+            let left = deadline.saturating_sub(ports.elapsed());
+            if left.is_zero() {
+                break Verdict::NotMeasured(format!(
+                    "run {run} did not finish within --max {} (one deadline for every run)",
+                    crate::wait::fmt_duration(max)
+                ));
+            }
+            if let Waited::Unfinished(last) = ports.wait(run, left) {
                 break Verdict::NotMeasured(format!("run {run} did not finish: {last}"));
             }
             let read = match ports.read(run) {
