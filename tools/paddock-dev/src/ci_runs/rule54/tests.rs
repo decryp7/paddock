@@ -836,8 +836,10 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         token: "t",
         root: Path::new("."),
         max: std::time::Duration::from_secs(5),
-        // Short enough that the quiet window is not what this test is about (the next one is).
+        // Short enough that the quiet window is not what this test is about (the next ones are).
         expected: 1,
+        // The clock is set, never read: midday UTC, far from the nightly's window (run 10023 started this test at 21:08 UTC).
+        now: || 12 * 60,
     };
     ports.rerun_failed(77, 1).unwrap();
     assert_eq!(
