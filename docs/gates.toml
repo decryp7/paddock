@@ -66,33 +66,6 @@ review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
-id = "C28"
-apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "shell-demo", "sighter", "spotter", "workbench-demo"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2027-01-07
-approved = "coordinator"
-
-[[not_gated]]
-id = "C32"
-apps = ["dyno", "pitcrew", "pitwall", "spotter"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[not_gated]]
-id = "C33"
-apps = ["dyno", "pitcrew", "pitwall", "spotter"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[not_gated]]
 id = "C34"
 apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
@@ -105,22 +78,6 @@ approved = "coordinator"
 id = "C50"
 reason = "fails on the current tree: apps/dyno/app/src-tauri/Cargo.toml opens its own main window (ADR 0029); fix Dyno, then add C50 to the conformance line; user approved 2026-11-23; Dyno shell-start fix (ADR 0029) queued after ADR 0117 lands"
 owner = "Dyno shell start (ADR 0029)"
-since = 2026-11-08
-review_by = 2027-01-07
-approved = "coordinator"
-
-[[not_gated]]
-id = "C51"
-reason = "report-only by design (ADR 0031 section 8), 41 warnings today; not run in CI"
-owner = "ADR 0031 section 8"
-since = 2026-11-08
-review_by = 2027-01-07
-approved = "coordinator"
-
-[[not_gated]]
-id = "C61"
-reason = "report-only by design (warnings only), 0 warnings today; not run in CI"
-owner = "Material bridge (rule 47)"
 since = 2026-11-08
 review_by = 2027-01-07
 approved = "coordinator"
@@ -994,14 +951,6 @@ reason = "contact-sheet screenshot capture, skipped without its output folder va
 owner = "ADR 0060 WP-9"
 since = 2026-11-08
 review_by = 2026-12-20
-approved = "coordinator"
-
-[[not_gated]]
-id = "C62"
-reason = "warnings only until the Debrief limit list is reasoned (ADR 0019 phases it); no CI line runs it"
-owner = "Debrief 1.2 (ADR 0019 limits)"
-since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]

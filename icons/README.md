@@ -18,7 +18,7 @@ concept) is kept for reference in `archive/2026-10-flat/`; the sections below on
 | `tools/art-direct.mjs` | the masters, 32/24 frames and flat symbols of Spotter, Pacenotes and Dyno (on iso.mjs) |
 | `tools/paddock-iso.mjs` | Paddock's pit building and its 32/24 frames |
 | `tools/iso-family.mjs` | the registry of every frame and tray state of the eight icons, used by build, preview and tests |
-| `tools/small-flat.mjs`, `tools/small-sheet.mjs` | the small sizes approved 2026-11-03 (STYLE.md section 6a): the flat glyph drawn per size for the 16 and 24 pt slots, the container map (`MIX`), the trays; and the review sheets in `docs/design/icons-small/` (family, before and after, zoom, clarity, trays); in the apps since 2026-11-03 |
+| `tools/small-flat.mjs` | the small sizes approved 2026-11-03 (STYLE.md section 6a): the flat glyph drawn per size for the 16 and 24 pt slots, the container map (`MIX`), the trays; in the apps since 2026-11-03. Its review-sheet renderer `small-sheet.mjs` was deleted 2026-12-11 (decision 378); the sheets stay in `docs/design/icons-small/` |
 | `tools/installed-sheet.mjs` | review sheets of the icons as installed in the apps (.icns slots via iconutil, .ico frames, Linux PNGs, trays) in `docs/design/icons-small/installed/` |
 | `tools/install.mjs` | copies the sets into the apps (`src-tauri/icons`, tray PNGs, in-app copies) and `docs/images/src/icons` |
 
@@ -35,8 +35,7 @@ concept) is kept for reference in `archive/2026-10-flat/`; the sections below on
 ## Placeholders: Recce and Scrutineer (2026-11-04)
 
 The user called this brand work a **placeholder**: Recce's real icon comes later, and Scrutineer was dropped on 2026-11-05. So each has one option, the masters and the 128 and
-60 frames only (no hand-tuned 16 to 64 frames, no trays, no `.ico` or `.icns`), drawn with the shared helpers in
-`tools/placeholder-art.mjs` and built by `node tools/placeholder-icons.mjs` into `alternative/recce-placeholder/` and
+60 frames only (no hand-tuned 16 to 64 frames, no trays, no `.ico` or `.icns`), drawn and built (scripts `placeholder-art.mjs` and `placeholder-icons.mjs` deleted 2026-12-11, decision 378: study output only, in git history) into `alternative/recce-placeholder/` and
 `alternative/scrutineer-placeholder/`, plus `docs/images/src/icons/<id>-placeholder.svg` (the 60 frame the posters inline) and the
 sheet `alternative/placeholder-family-sheet.png` (the family row at 128 and 60, light and dark). Neither is in `APPS` or
 `iso-family.mjs`; the build and the tests are unchanged.
@@ -77,7 +76,7 @@ copy `workbench-demo/tauri/.` to `apps/workbench-demo/src-tauri/icons`. Side-by-
 
 The current mark's gable reads as a generic home icon, its bays as list icons, and the angled stripe turns into a blob at 16 to 32
 px. Three candidates are in `alternative/` as full sets (macOS and Windows masters with 1024 PNGs, hand-tuned 16/24/32/48 frames, tray
-sources), built by `node tools/paddock-variants.mjs` from `PADDOCK_VARIANTS` in `tools/design.mjs`; `icons/paddock` is unchanged
+sources), built from `PADDOCK_VARIANTS` in `tools/design.mjs`; `icons/paddock` is unchanged
 until one is chosen. Comparison sheet: `alternative/paddock-variants-sheet.png` (current, A, B, C at 1024, 128, 32 and 16 px on light
 and dark, beside Debrief and Pitwall). In all three the stripe has a hard stop per app in the stripe order, on whole pixels at 16, 24 and 32 px (each has its own 24 grid).
 
@@ -96,13 +95,13 @@ one bold glyph with at most one translucent secondary, cut-outs in the tile colo
   against Pitcrew and 8.5 tritan against Debrief; teal `#00A389` 7.5 deutan against Dyno). The only passing green, jade `#4AC59D` with
   dark ink, sat on the deutan floor with no margin, so graphite was picked.
 - **Symbol:** four options in `PADDOCK_SYMBOLS` (`tools/design.mjs`), compared in `alternative/paddock-symbols-sheet.png`
-  (`node tools/paddock-symbols.mjs`): A a slatted roll-up door in one bay, B a raised door over a car nose, C a raised door over a tyre,
+  (script `paddock-symbols.mjs` deleted 2026-12-11, decision 378): A a slatted roll-up door in one bay, B a raised door over a car nose, C a raised door over a tyre,
   D two slatted bays. An independent review ranked A first: it is the only one crisp at 16 px and in the tray (the car and the tyre
   blur at 16, two bays read as a grid). The roof is flush with the pillars (an overhang read as a table or a Pi) and the shutter hangs
   from it with the open gap at the bottom (a gap at the top made the slats float like a list). Ink coverage 21 % at 16.
 - **Rim:** raised at small sizes so the tile's base holds on a dark Dock or taskbar: a full-pixel rim at 40 % at 16, 45 % at 24 to
   48, 20 % on the master.
-- **Set:** `node tools/paddock-family.mjs` writes `alternative/paddock-family-graphite-*` (macOS and Windows masters with 1024 PNGs,
+- **Set:** the study script `paddock-family.mjs` (deleted 2026-12-11, decision 378) wrote `alternative/paddock-family-graphite-*` (macOS and Windows masters with 1024 PNGs,
   hand-tuned 16/24/32/48) and `alternative/paddock-family-tray-*` (template SVG with 16/18 pt PNGs, light and dark SVG, PNG and .ico,
   glyph within x 2 to 14), and the sheet `alternative/paddock-family-sheet.png` (the family row at 128, 32 and 16 on light and dark,
   the row under simulated protanopia, deuteranopia and tritanopia, pixel-exact close-ups and the tray). `icons/paddock` is unchanged.
@@ -114,7 +113,7 @@ Where the Paddock mark is shown today: the repo README (`icons/paddock/paddock-m
 at 32 px), and the Gitea repo avatar. No Dock, taskbar or tray shows it: no shipped app uses it and the demo apps have their own icons.
 So a richer mark suits it.
 
-`node tools/paddock-iso-sheet.mjs` builds `alternative/paddock-iso-*` from `tools/paddock-iso.mjs` and the sheet
+The study script `paddock-iso-sheet.mjs` (deleted 2026-12-11, decision 378) built `alternative/paddock-iso-*` from `tools/paddock-iso.mjs` and the sheet
 `alternative/paddock-iso-sheet.png` (the isometric master at 512 and 256 beside the flat mark, Pitwall and Dyno; each version in the
 family row at 128 and hand-tuned 32/16 on light and dark, pixel-exact close-ups and the tray).
 
@@ -130,7 +129,7 @@ family row at 128 and hand-tuned 32/16 on light and dark, pixel-exact close-ups 
 
 ## Paddock pit building (2026-10-25, round 2 of the isometric study, awaiting the user's look)
 
-`pitBuilding()` in `tools/paddock-iso.mjs`, built by `node tools/paddock-pit-sheet.mjs` into `alternative/paddock-pit-*` and the sheet
+`pitBuilding()` in `tools/paddock-iso.mjs`, built (study script `paddock-pit-sheet.mjs`, deleted 2026-12-11, decision 378) into `alternative/paddock-pit-*` and the sheet
 `alternative/paddock-pit-sheet.png`: a motorsport pit building (ground floor with four lit bays and half-raised doors, a cantilevered
 canopy carrying a thin pinstripe in the seven app hues, an upper hospitality floor with dark glass, the roof slab, and in front the
 pit lane and the chequered pit wall), about 72 % of the tile width. A simplified frame (`paddock-pit-128`, also used at 112 and 60:
@@ -151,11 +150,10 @@ ramps are quantised into 6 to 13 level bands. Results with that attribute: all t
 ```sh
 npm ci                       # at the repo root: one npm workspace (ADR 0014 §1)
 cd icons
-npm run all                  # everything: SVG, PNG, tray, Tauri sets, .ico, preview, screenshots
+npm run all                  # everything: SVG, PNG, tray, Tauri sets, .ico, preview
 ONLY=pacenotes node tools/build.mjs   # one app (or ONLY=paddock for the umbrella mark)
 node tools/install.mjs                # copy the built sets into the apps and the docs (--check only compares)
 npm test                              # seam scan, coverage at 16 and in the tray, tray alpha, docs copies
-node tools/umbrella-sheet.mjs <dir>   # review renders: the umbrella beside the apps, small frames, tray
 ```
 
 Edit the art modules above (the family) or `tools/design.mjs` (tiles, the demo apps' flat glyphs); every SVG is generated. Output is
