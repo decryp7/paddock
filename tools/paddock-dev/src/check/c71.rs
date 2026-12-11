@@ -36,7 +36,7 @@ use super::{Check, CheckOutput, Control, Ctx};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 /// The baseline of the sleeps.
@@ -698,7 +698,7 @@ pub fn ts_wait_sites(source: &str) -> Vec<Found> {
 type TsFinder = fn(&str) -> Vec<Found>;
 type RustFinder = fn(&str, bool) -> Vec<Found>;
 
-fn sites_with(files: &[String], read: &dyn Fn(&str) -> Option<Rc<String>>, ts: TsFinder, rust: RustFinder) -> Vec<Site> {
+fn sites_with(files: &[String], read: &dyn Fn(&str) -> Option<Arc<String>>, ts: TsFinder, rust: RustFinder) -> Vec<Site> {
     let mut out = Vec::new();
     for file in files {
         if SKIP_PATH.is_match(file) {
@@ -725,17 +725,17 @@ fn sites_with(files: &[String], read: &dyn Fn(&str) -> Option<Rc<String>>, ts: T
 }
 
 /// Every sleep in a file tree.
-pub fn timing_sites(files: &[String], read: &dyn Fn(&str) -> Option<Rc<String>>) -> Vec<Site> {
+pub fn timing_sites(files: &[String], read: &dyn Fn(&str) -> Option<Arc<String>>) -> Vec<Site> {
     sites_with(files, read, ts_timing_sites, rust_timing_sites)
 }
 
 /// Every fixed budget in a file tree.
-pub fn wait_sites(files: &[String], read: &dyn Fn(&str) -> Option<Rc<String>>) -> Vec<Site> {
+pub fn wait_sites(files: &[String], read: &dyn Fn(&str) -> Option<Arc<String>>) -> Vec<Site> {
     sites_with(files, read, ts_wait_sites, rust_wait_sites)
 }
 
 /// Every state race in a file tree.
-pub fn race_sites(files: &[String], read: &dyn Fn(&str) -> Option<Rc<String>>) -> Vec<Site> {
+pub fn race_sites(files: &[String], read: &dyn Fn(&str) -> Option<Arc<String>>) -> Vec<Site> {
     sites_with(files, read, ts_race_sites, rust_race_sites)
 }
 

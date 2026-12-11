@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C140"
+ ],
+ "findings": [
+  {
+   "check": "C140",
+   "severity": "error",
+   "rule": 21,
+   "file": "apps/a/app/src/a.ts",
+   "line": 1,
+   "message": "keeps a backend call per item (`// per-item:`) and is not in conformance/c140-allow.json",
+   "fix": "Add a bulk command that takes every item (PRINCIPLES, Bulk APIs) and remove the opt-out; an opt-out that must stay gets an entry in conformance/c140-allow.json (path, site \"per-item\", reason, count), which needs the user's yes (ER-46)."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

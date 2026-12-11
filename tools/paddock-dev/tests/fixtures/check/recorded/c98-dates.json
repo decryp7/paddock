@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C98"
+ ],
+ "findings": [
+  {
+   "check": "C98",
+   "severity": "error",
+   "rule": 30,
+   "file": "ui/projects/paddock-ui/live/src/y.store.ts",
+   "line": 3,
+   "message": "a temporary opt-out of the read retry has no `until` date (YYYY-MM-DD)",
+   "fix": "Add `until: 'YYYY-MM-DD'`, the date by which the store adopts `retry: true` (ADR 0058)."
+  },
+  {
+   "check": "C98",
+   "severity": "error",
+   "rule": 30,
+   "file": "ui/projects/paddock-ui/shell/x/src/x.store.ts",
+   "line": 3,
+   "message": "the temporary opt-out of the read retry ran out: 2000-01-01 has passed",
+   "fix": "Adopt the retry (`retry: true` and the declared read handle, ADR 0058), or move the date with the reason in the commit."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

@@ -1,0 +1,38 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C135"
+ ],
+ "findings": [
+  {
+   "check": "C135",
+   "severity": "error",
+   "rule": 21,
+   "file": "apps/a/src/other.spec.ts",
+   "line": 1,
+   "message": "switches the leak detector off with `mode: 'off'` and is not in conformance/c135-allow.json",
+   "fix": "Fix the leak the suite makes (clear the timer, remove the node, reset the singleton) instead of switching the detector off; a suite that leaks on purpose, to test the detector or the kit, gets an entry in conformance/c135-allow.json with a reason."
+  },
+  {
+   "check": "C135",
+   "severity": "error",
+   "rule": 21,
+   "file": "apps/a/src/other.spec.ts",
+   "line": 2,
+   "message": "switches the leak detector off with `skip:` and is not in conformance/c135-allow.json",
+   "fix": "Fix the leak the suite makes (clear the timer, remove the node, reset the singleton) instead of switching the detector off; a suite that leaks on purpose, to test the detector or the kit, gets an entry in conformance/c135-allow.json with a reason."
+  },
+  {
+   "check": "C135",
+   "severity": "warn",
+   "rule": 21,
+   "file": "conformance/c135-allow.json",
+   "line": 1,
+   "message": "stale allow entry (apps/a/src/gone.spec.ts: mode: 'off') matches no site",
+   "fix": "Remove it from conformance/c135-allow.json."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 1
+}

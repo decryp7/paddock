@@ -17,7 +17,7 @@ use super::tree::Tree;
 use paddock_cli::{CliError, Report};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 const C71_COMMENT: &str = "Known timing sites of ADR 0041 / C71, by file and hash of the normalised line (line is for reading only). May only shrink; migrate a site by waiting on the condition and delete its entry.";
 const WAITS_COMMENT: &str = "Known fixed budgets of ADR 0071 / C71 (a Duration or timeout under 40 s given to a wait or a start setting), by file and hash of the normalised line (line is for reading only). May only shrink; migrate a site to the condition wait (ready or exit) and delete its entry.";
@@ -69,7 +69,7 @@ pub fn command(list: &str, mode: Mode, root: Option<PathBuf>) -> Result<Report, 
     let config = Config::load(&root, None).map_err(CliError::failure)?;
     let ctx = Ctx::new(&tree, tree.files(), None, &config, None, super::today_utc());
     let files = tree.files();
-    let read = |f: &str| -> Option<Rc<String>> { tree.read(f) };
+    let read = |f: &str| -> Option<Arc<String>> { tree.read(f) };
     let (path, comment, sites, shown): (&str, &str, Vec<Site>, Vec<String>) = match list {
         "c71" => (BASELINE_PATH, C71_COMMENT, timing_sites(&files, &read), vec![]),
         "c71-waits" => (WAITS_BASELINE_PATH, WAITS_COMMENT, wait_sites(&files, &read), vec![]),

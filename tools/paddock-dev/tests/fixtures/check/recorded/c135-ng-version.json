@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C135"
+ ],
+ "findings": [
+  {
+   "check": "C135",
+   "severity": "error",
+   "rule": 21,
+   "file": "apps/a/src/x.spec.ts",
+   "line": 1,
+   "message": "sets `ng-version` by hand: a node that fakes a TestBed root slips past the leak detector (it only exempts roots carrying Angular's own version)",
+   "fix": "Leave the node to the detector (a local LeakDetector shows it named and removed), or use a real TestBed fixture."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}
