@@ -1,7 +1,6 @@
 {
-  "$comment": "The shared doc blocks (plan X43). `name` is the block id in the marker, `file` its source here (`rules` is derived from ../rules.md), `heading` the line that starts the section in an app's file; whole-file blocks have no heading. Synced into apps by `paddock-conformance sync` and checked by C23.",
+  "$comment": "The shared doc blocks (plan X43). `name` is the block id in the marker, `file` its source here, `heading` the line that starts the section in an app's file; whole-file blocks have no heading. Synced into apps by `paddock-conformance sync` and checked by C23. The family rules are not a block: an app's AGENTS.md links ../../docs/rules.md (ADR 0014 §9; tools/paddock-dev/tests/it/contracts.rs refuses a copy).",
   "blocks": [
-    { "name": "rules", "source": "rules", "heading": "## Paddock rules (binding)" },
     { "name": "design-principles", "file": "design-principles.md", "heading": "## Design principles" },
     { "name": "where-logic-lives", "file": "where-logic-lives.md", "heading": "## Where logic lives" },
     { "name": "working-in-parallel", "file": "working-in-parallel.md", "heading": "## Working in parallel (agents)" },
@@ -14,7 +13,7 @@
     { "name": "linux-notes", "file": "linux-notes.md", "heading": "## Linux notes" }
   ],
   "defaultTargets": {
-    "AGENTS.md": ["rules", "design-principles", "where-logic-lives", "working-in-parallel", "style", "working-practices"],
+    "AGENTS.md": ["design-principles", "where-logic-lives", "working-in-parallel", "style", "working-practices"],
     "docs/suite-lessons.md": ["suite-lessons"],
     "docs/releasing.md": ["releasing", "first-launch"]
   },

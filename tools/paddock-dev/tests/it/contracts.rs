@@ -638,6 +638,50 @@ fn renovate_covers_every_workspace_and_one_npm_workspace_has_one_lock() {
     );
 }
 
+/// The rule lines of docs/rules.md (`N. **Title.**`, the start of every rule) that `text` carries: a copy of the rules. Read from the
+/// rules file itself, so a new rule is covered without a list here.
+fn copied_rules(rules: &str, text: &str) -> Vec<String> {
+    let rule = Regex::new(r"^\d+\. \*\*[^*]+\*\*").unwrap();
+    let lines: BTreeSet<&str> = text.lines().map(str::trim_start).collect();
+    rules
+        .lines()
+        .filter_map(|l| rule.find(l).map(|m| m.as_str()))
+        .filter(|head| lines.iter().any(|l| l.starts_with(head)))
+        .map(str::to_string)
+        .collect()
+}
+
+/// ADR 0014 §9 (coordinator, 2026-12-11): an app's AGENTS.md links docs/rules.md and never copies it. The copied block had drifted
+/// about 2000 lines behind the source (ER-22), and `paddock-conformance sync` no longer writes it.
+#[test]
+fn every_apps_agents_md_links_the_family_rules_and_copies_none() {
+    let rules = read("docs/rules.md");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(root().join("apps")).unwrap() {
+        let path = entry.unwrap().path().join("AGENTS.md");
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        seen += 1;
+        let at = path.strip_prefix(root()).unwrap().display().to_string();
+        assert!(text.contains("](../../docs/rules.md)"), "{at} links ../../docs/rules.md");
+        assert!(!text.contains("paddock:block rules "), "{at} has no copied rules block");
+        let copied = copied_rules(&rules, &text);
+        assert!(
+            copied.is_empty(),
+            "{at} copies rules of docs/rules.md; link them instead: {copied:?}"
+        );
+    }
+    assert!(seen >= 5, "the apps' AGENTS.md files are read ({seen})");
+    // Positive control: the same check sees two pasted rules.
+    let pasted: Vec<&str> = rules
+        .lines()
+        .filter(|l| Regex::new(r"^\d+\. \*\*").unwrap().is_match(l))
+        .take(2)
+        .collect();
+    assert_eq!(pasted.len(), 2, "docs/rules.md has numbered rules");
+    let copy = format!("# App\n\n{}\n", pasted.join("\n"));
+    assert_eq!(copied_rules(&rules, &copy).len(), 2, "a pasted copy is seen");
+}
+
 #[test]
 fn the_root_agents_md_links_the_rules_and_carries_every_common_doc_block_verbatim() {
     let agents = read("AGENTS.md");
@@ -652,7 +696,6 @@ fn the_root_agents_md_links_the_rules_and_carries_every_common_doc_block_verbati
         .unwrap()
         .iter()
         .filter_map(Value::as_str)
-        .filter(|n| *n != "rules")
     {
         let file = blocks["blocks"].as_array().unwrap().iter().find(|b| b["name"] == name).unwrap()["file"]
             .as_str()

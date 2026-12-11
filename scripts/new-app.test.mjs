@@ -118,7 +118,9 @@ describe('a new app', () => {
     // The repo root comes from the templates: baseline files, an AGENTS.md of shared blocks, the README skeleton.
     assert.match(read('rustfmt.toml'), /max_width = 140/);
     assert.match(read('cliff.toml'), /All notable changes to Pacenotes/);
-    assert.match(read('AGENTS.md'), /<!-- paddock:block rules rev=[0-9a-f]{8} -->/);
+    assert.match(read('AGENTS.md'), /<!-- paddock:block design-principles rev=[0-9a-f]{8} -->/);
+    assert.match(read('AGENTS.md'), /## Paddock rules \(binding\)\n\nThe family's binding rules are \[docs\/rules\.md\]\(\.\.\/\.\.\/docs\/rules\.md\)/, 'the rules by link (ADR 0014 §9)');
+    assert.doesNotMatch(read('AGENTS.md'), /paddock:block rules /);
     assert.match(read('README.md'), /^# Pacenotes\n/);
     assert.match(read('docs/releasing.md'), /Pacenotes is not code-signed yet/);
     // ADR 0032: the copied tauri.conf.json turns Tauri's partial static VC runtime off, so the new repo must link the C

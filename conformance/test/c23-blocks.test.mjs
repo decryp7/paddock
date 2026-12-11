@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { blockFiles, findingsOf, makeApp, messages, PADDOCK } from './helpers.mjs';
-import { findBlock, findSection, inspectBlock, loadBlocks, renderRules, revOf } from '../src/sync/blocks.mjs';
+import { findBlock, findSection, inspectBlock, loadBlocks, revOf } from '../src/sync/blocks.mjs';
 import { main } from '../src/cli.mjs';
 
 const run = (files, extra = {}) => findingsOf('C23', makeApp({ ...files, ...extra }), { options: { paddock: PADDOCK } }).then((f) => f.filter((x) => !x.file.startsWith('.git')));
@@ -34,12 +34,12 @@ test('C23 blocks: an app without docs/releasing.md or suite-lessons is not force
   delete f['docs/suite-lessons.md'];
   assert.deepEqual(await run(f), []);
   const m = messages(await run({ 'README.md': 'x' }));
-  assert.match(m, /AGENTS\.md: the shared block "rules" is missing/);
+  assert.match(m, /AGENTS\.md: the shared block "design-principles" is missing/);
 });
 
 test('C23 blocks: docBlocks narrows or extends the targets; an unknown name is a crash finding', async () => {
   const f = blockFiles();
-  f['paddock.conformance.json'] = JSON.stringify({ docBlocks: { 'AGENTS.md': ['rules'] } });
+  f['paddock.conformance.json'] = JSON.stringify({ docBlocks: { 'AGENTS.md': ['design-principles'] } });
   assert.deepEqual(await run(f), []);
   f['paddock.conformance.json'] = JSON.stringify({ docBlocks: { 'AGENTS.md': ['nope'] } });
   assert.match(messages(await run(f)), /unknown block "nope"/);
@@ -49,13 +49,10 @@ test('C23 blocks are quiet without --paddock (C28 warns about it)', async () => 
   assert.deepEqual((await findingsOf('C23', makeApp(blockFiles()), { options: {} })).filter((x) => !x.file.startsWith('.git')), []);
 });
 
-test('the rules block is docs/rules.md, one level down, links absolute, and carries the app-facing intro', () => {
-  const md = renderRules(readFileSync(join(PADDOCK, 'docs', 'rules.md'), 'utf8'));
-  assert.match(md, /^## Paddock rules \(binding\)\n\nThe family's binding rules, copied from \[paddock\/docs\/rules\.md\]/);
-  assert.match(md, /\n### Way of working\n1\. \*\*One release at a time/);
-  assert.doesNotMatch(md, /\n## Way of working/);
-  assert.match(md, /\]\(https:\/\/dev\.decryptology\.net\/decryp7\/paddock\/src\/branch\/main\/docs\/research\//);
-  assert.throws(() => renderRules('# T\n\nno sections'), /no "## " section/);
+test('the family rules are no block: the registry has no `rules` entry and no default target names it (ADR 0014 §9: linked, not copied)', () => {
+  const reg = loadBlocks(PADDOCK);
+  assert.ok(!reg.blocks.some((b) => b.name === 'rules'), 'no rules block');
+  assert.ok(!Object.values(reg.defaultTargets).flat().includes('rules'), 'no target syncs it');
 });
 
 test('inspectBlock: sections end at the next heading, fences are respected, adjacent blocks do not swallow each other', () => {
@@ -95,6 +92,7 @@ test('sync --write adopts an app: unmarked sections get markers, own sections st
   const out = readFileSync(join(root, 'AGENTS.md'), 'utf8');
   assert.match(out, /## Own section\n\nmine/);
   assert.doesNotMatch(out, /old words/);
-  assert.match(out, /<!-- paddock:block rules rev=/);
+  assert.match(out, /<!-- paddock:block design-principles rev=/);
+  assert.doesNotMatch(out, /paddock:block rules /);
   assert.equal(await main(argv, io), 0);
 });
