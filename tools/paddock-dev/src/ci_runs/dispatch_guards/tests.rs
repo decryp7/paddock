@@ -519,62 +519,75 @@ fn revert_ok() -> Result<Option<String>, String> {
 /// is not one.
 #[test]
 fn a_clean_revert_of_a_member_merge_is_told_from_a_revert_with_more_in_it() {
+    // The history is built once per machine and recipe (rule 102) with every state the test asks about; the shas are stored beside it.
+    let t = paddock_testkit::git_fixture::template("dispatch-guards-reverts", include_str!("tests.rs"), |build, _| {
+        let root = build.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.as_path();
+        let git = |args: &[&str]| {
+            let o = crate::git_env::git()
+                .arg("-C")
+                .arg(root)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        git(&["init", "-q", "-b", "train"]);
+        paddock_testkit::git_fixture::lf_only(root);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        let full = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-qb", "member"]);
+        std::fs::write(root.join("b.txt"), "member line\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "feat: member"]);
+        git(&["checkout", "-q", "train"]);
+        git(&["merge", "-q", "--no-ff", "-m", "chore(train): merge member", "member"]);
+        let merge = git(&["rev-parse", "HEAD"]);
+        // The train's own style: no trailer, the merge named in the subject.
+        git(&["rm", "-q", "b.txt"]);
+        git(&["commit", "-qm", &format!("revert: pull member (merge {}) from train", &merge[..9])]);
+        let head = git(&["rev-parse", "HEAD"]);
+        // Not clean: the same revert with a change of its own.
+        git(&["revert", "--no-edit", "HEAD"]);
+        git(&["rm", "-q", "b.txt"]);
+        std::fs::write(root.join("a.txt"), "one\nextra\n").unwrap();
+        git(&["add", "-A"]);
+        git(&[
+            "commit",
+            "-qm",
+            &format!("revert: pull member (merge {}) again, and more", &merge[..9]),
+        ]);
+        let dirty = git(&["rev-parse", "HEAD"]);
+        std::fs::write(build.join("shas"), format!("{full}\n{merge}\n{head}\n{dirty}\n")).unwrap();
+    });
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let git = |args: &[&str]| {
-        let o = crate::git_env::git()
-            .arg("-C")
-            .arg(root)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
-        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    paddock_testkit::git_fixture::copy_tree(&t.join("repo"), root);
+    let shas = std::fs::read_to_string(t.join("shas")).unwrap();
+    let [full, merge, head, dirty] = shas.lines().collect::<Vec<_>>()[..] else {
+        panic!("the template's shas file is whole")
     };
-    git(&["init", "-q", "-b", "train"]);
-    std::fs::write(root.join("a.txt"), "one\n").unwrap();
-    git(&["add", "-A"]);
-    git(&["commit", "-qm", "base"]);
-    let full = git(&["rev-parse", "HEAD"]);
-    git(&["checkout", "-qb", "member"]);
-    std::fs::write(root.join("b.txt"), "member line\n").unwrap();
-    git(&["add", "-A"]);
-    git(&["commit", "-qm", "feat: member"]);
-    git(&["checkout", "-q", "train"]);
-    git(&["merge", "-q", "--no-ff", "-m", "chore(train): merge member", "member"]);
-    let merge = git(&["rev-parse", "HEAD"]);
-    // The train's own style: no trailer, the merge named in the subject.
-    git(&["rm", "-q", "b.txt"]);
-    git(&["commit", "-qm", &format!("revert: pull member (merge {}) from train", &merge[..9])]);
-    let head = git(&["rev-parse", "HEAD"]);
-    let found = clean_reverts(root, &merge, &head).unwrap();
+    let found = clean_reverts(root, merge, head).unwrap();
     assert!(found.as_deref().is_some_and(|w| w.contains(&merge[..10])), "{found:?}");
-    // Not clean: the same revert with a change of its own.
-    git(&["revert", "--no-edit", "HEAD"]);
-    git(&["rm", "-q", "b.txt"]);
-    std::fs::write(root.join("a.txt"), "one\nextra\n").unwrap();
-    git(&["add", "-A"]);
-    git(&[
-        "commit",
-        "-qm",
-        &format!("revert: pull member (merge {}) again, and more", &merge[..9]),
-    ]);
-    let dirty = git(&["rev-parse", "HEAD"]);
-    assert_eq!(clean_reverts(root, &format!("{dirty}~1"), &dirty).unwrap(), None);
+    assert_eq!(clean_reverts(root, &format!("{dirty}~1"), dirty).unwrap(), None);
     // Not a member's merge: a revert of a plain commit.
     assert_eq!(
-        clean_reverts(root, &full, &full).unwrap(),
+        clean_reverts(root, full, full).unwrap(),
         None,
         "nothing since the red run: no allowance"
     );
     // Every commit since the red run must be a clean revert: a fix beside one is not.
-    assert_eq!(clean_reverts(root, &merge, &dirty).unwrap(), None);
+    assert_eq!(clean_reverts(root, merge, dirty).unwrap(), None);
 }

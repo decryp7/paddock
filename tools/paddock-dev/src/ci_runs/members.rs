@@ -161,25 +161,34 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// A train of two merged members, `a` (touches crates/x) and `b` (touches tools/y), after a base commit.
+    /// A train of two merged members, `a` (touches crates/x) and `b` (touches tools/y), after a base commit. Built once per machine and
+    /// recipe (`paddock_testkit::git_fixture::template`, rule 102) and copied per test; the two shas are stored beside the repository.
     fn train() -> (tempfile::TempDir, String, String) {
+        let t = paddock_testkit::git_fixture::template("members-train", include_str!("members.rs"), |build, _| {
+            let p = build.join("repo");
+            std::fs::create_dir_all(&p).unwrap();
+            git(&p, &["init", "-q", "-b", "main"]);
+            paddock_testkit::git_fixture::lf_only(&p);
+            std::fs::write(p.join("base.txt"), "base\n").unwrap();
+            git(&p, &["add", "-A"]);
+            git(&p, &["commit", "-q", "-m", "base"]);
+            let base = git(&p, &["rev-parse", "HEAD"]);
+            for (name, file) in [("a", "crates_x.txt"), ("b", "tools_y.txt")] {
+                git(&p, &["checkout", "-q", "-b", name, "main"]);
+                std::fs::write(p.join(file), name).unwrap();
+                git(&p, &["add", "-A"]);
+                git(&p, &["commit", "-q", "-m", &format!("feat: {name}")]);
+                git(&p, &["checkout", "-q", "main"]);
+                git(&p, &["merge", "-q", "--no-ff", "-m", &format!("Merge {name}"), name]);
+            }
+            let head = git(&p, &["rev-parse", "HEAD"]);
+            std::fs::write(build.join("shas"), format!("{base}\n{head}\n")).unwrap();
+        });
         let d = tempfile::tempdir().unwrap();
-        let p = d.path();
-        git(p, &["init", "-q", "-b", "main"]);
-        std::fs::write(p.join("base.txt"), "base\n").unwrap();
-        git(p, &["add", "-A"]);
-        git(p, &["commit", "-q", "-m", "base"]);
-        let base = git(p, &["rev-parse", "HEAD"]);
-        for (name, file) in [("a", "crates_x.txt"), ("b", "tools_y.txt")] {
-            git(p, &["checkout", "-q", "-b", name, "main"]);
-            std::fs::write(p.join(file), name).unwrap();
-            git(p, &["add", "-A"]);
-            git(p, &["commit", "-q", "-m", &format!("feat: {name}")]);
-            git(p, &["checkout", "-q", "main"]);
-            git(p, &["merge", "-q", "--no-ff", "-m", &format!("Merge {name}"), name]);
-        }
-        let head = git(p, &["rev-parse", "HEAD"]);
-        (d, base, head)
+        paddock_testkit::git_fixture::copy_tree(&t.join("repo"), d.path());
+        let shas = std::fs::read_to_string(t.join("shas")).unwrap();
+        let (base, head) = shas.split_once('\n').unwrap();
+        (d, base.to_string(), head.trim().to_string())
     }
 
     fn planner(first: &str, merge: &str) -> Result<Value, String> {

@@ -1104,35 +1104,58 @@ fn the_planners_reach_names_the_required_apps_through_shared_crates_or_inactive_
     );
 }
 
-/// A repository with `main` and a member branch with one commit; returns (repo, member tip).
-fn member_repo() -> (tempfile::TempDir, String) {
+/// A repository with `main` and a member branch with one commit, and the histories the walk test asks about (main moves and is merged, a
+/// commit of the member's own on top, a merge of another branch), built once per machine and recipe (rule 102, ER-20) and copied per test.
+/// Returns the copy and the commit ids the template stored: the member tip, the merge of main, the newer commit and the merge of `side`.
+fn member_repo() -> (tempfile::TempDir, [String; 4]) {
+    let t = paddock_testkit::git_fixture::template("rule54-member-repo", include_str!("tests.rs"), |build, _| {
+        let p = build.join("repo");
+        std::fs::create_dir_all(&p).unwrap();
+        let p = p.as_path();
+        git_in(p, &["init", "-q", "-b", "main"]);
+        std::fs::write(p.join("a.txt"), "a\n").unwrap();
+        git_in(p, &["add", "-A"]);
+        git_in(p, &["commit", "-q", "-m", "base"]);
+        git_in(p, &["checkout", "-q", "-b", "member"]);
+        std::fs::write(p.join("m.txt"), "m\n").unwrap();
+        git_in(p, &["add", "-A"]);
+        git_in(p, &["commit", "-q", "-m", "member work"]);
+        let tip = git_in(p, &["rev-parse", "HEAD"]);
+        // Main moves on; the member merges it.
+        git_in(p, &["checkout", "-q", "main"]);
+        std::fs::write(p.join("main.txt"), "main\n").unwrap();
+        git_in(p, &["add", "-A"]);
+        git_in(p, &["commit", "-q", "-m", "main moves"]);
+        git_in(p, &["checkout", "-q", "member"]);
+        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into member", "main"]);
+        let merged = git_in(p, &["rev-parse", "HEAD"]);
+        // A new commit of the member's own is another head.
+        std::fs::write(p.join("m2.txt"), "m2\n").unwrap();
+        git_in(p, &["add", "-A"]);
+        git_in(p, &["commit", "-q", "-m", "more member work"]);
+        let newer = git_in(p, &["rev-parse", "HEAD"]);
+        // A merge of another branch (not main, not the train) is not a merge of main either.
+        git_in(p, &["checkout", "-q", "-b", "side", &tip]);
+        std::fs::write(p.join("side.txt"), "s\n").unwrap();
+        git_in(p, &["add", "-A"]);
+        git_in(p, &["commit", "-q", "-m", "side work"]);
+        git_in(p, &["checkout", "-q", "member"]);
+        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+        let with_side = git_in(p, &["rev-parse", "HEAD"]);
+        std::fs::write(build.join("shas"), format!("{tip}\n{merged}\n{newer}\n{with_side}\n")).unwrap();
+    });
     let repo = tempfile::tempdir().unwrap();
-    let p = repo.path();
-    git_in(p, &["init", "-q", "-b", "main"]);
-    std::fs::write(p.join("a.txt"), "a\n").unwrap();
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "base"]);
-    git_in(p, &["checkout", "-q", "-b", "member"]);
-    std::fs::write(p.join("m.txt"), "m\n").unwrap();
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "member work"]);
-    let tip = git_in(p, &["rev-parse", "HEAD"]);
-    (repo, tip)
+    paddock_testkit::git_fixture::copy_tree(&t.join("repo"), repo.path());
+    let shas = std::fs::read_to_string(t.join("shas")).unwrap();
+    let [tip, merged, newer, with_side] = shas.lines().map(str::to_string).collect::<Vec<_>>().try_into().unwrap();
+    (repo, [tip, merged, newer, with_side])
 }
 
 #[test]
 fn a_head_that_only_merged_main_walks_back_to_its_own_tip_and_one_with_a_new_commit_does_not() {
-    let (repo, tip) = member_repo();
+    let (repo, [tip, merged, newer, with_side]) = member_repo();
     let p = repo.path();
     let bases = ["main".to_string()];
-    // Main moves on; the member merges it.
-    git_in(p, &["checkout", "-q", "main"]);
-    std::fs::write(p.join("main.txt"), "main\n").unwrap();
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "main moves"]);
-    git_in(p, &["checkout", "-q", "member"]);
-    git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into member", "main"]);
-    let merged = git_in(p, &["rev-parse", "HEAD"]);
     let git = Git::new(p);
     let c = chain(&git, &merged, &bases).unwrap();
     assert_eq!(
@@ -1141,20 +1164,9 @@ fn a_head_that_only_merged_main_walks_back_to_its_own_tip_and_one_with_a_new_com
         "the walk passes the merge of main and ends at the member's own tip"
     );
     // A new commit of the member's own is another head.
-    std::fs::write(p.join("m2.txt"), "m2\n").unwrap();
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "more member work"]);
-    let newer = git_in(p, &["rev-parse", "HEAD"]);
     let c = chain(&git, &newer, &bases).unwrap();
     assert_eq!(c, std::slice::from_ref(&newer));
     // A merge of another branch (not main, not the train) is not a merge of main either.
-    git_in(p, &["checkout", "-q", "-b", "side", &tip]);
-    std::fs::write(p.join("side.txt"), "s\n").unwrap();
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "side work"]);
-    git_in(p, &["checkout", "-q", "member"]);
-    git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
-    let with_side = git_in(p, &["rev-parse", "HEAD"]);
     assert_eq!(
         chain(&git, &with_side, &bases).unwrap(),
         std::slice::from_ref(&with_side),
@@ -1276,17 +1288,46 @@ mod on_a_train {
     }
 
     /// main with one commit; a train branched from it that holds a member touching a shared crate; the base of both is `origin/main` (a ref
-    /// named so in the fixture).
-    fn world() -> (tempfile::TempDir, String) {
+    /// named so in the fixture). Built once per machine and recipe (rule 102, ER-20) and copied per test; `extra` names a scenario built
+    /// on top of it (its own template), and the ids of the scenario are stored beside the repository.
+    fn world_with(extra: &'static str) -> (tempfile::TempDir, Vec<String>) {
+        let t = paddock_testkit::git_fixture::template(&format!("rule54-world-{extra}"), include_str!("tests.rs"), |build, _| {
+            let p = build.join("repo");
+            std::fs::create_dir_all(&p).unwrap();
+            let p = p.as_path();
+            git_in(p, &["init", "-q", "-b", "main"]);
+            commit_file(p, "README.md");
+            git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            git_in(p, &["checkout", "-q", "-b", "train"]);
+            commit_file(p, "crates/paddock-proc/src/lib.rs");
+            let mut ids = vec![git_in(p, &["rev-parse", "HEAD"])];
+            if extra == "merges-of-main" {
+                git_in(p, &["checkout", "-q", "-b", "m2", "origin/main"]);
+                let own = commit_file(p, "crates/paddock-proc/src/other.rs");
+                // Main moves on; the member merges it.
+                git_in(p, &["checkout", "-q", "main"]);
+                commit_file(p, "docs/main-moves.md");
+                git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+                git_in(p, &["checkout", "-q", "m2"]);
+                git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into m2", "origin/main"]);
+                ids.push(git_in(p, &["rev-parse", "HEAD"]));
+                ids.push(own);
+            }
+            std::fs::write(build.join("ids"), ids.join("\n")).unwrap();
+        });
         let d = tempfile::tempdir().unwrap();
-        let p = d.path();
-        git_in(p, &["init", "-q", "-b", "main"]);
-        commit_file(p, "README.md");
-        git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        git_in(p, &["checkout", "-q", "-b", "train"]);
-        commit_file(p, "crates/paddock-proc/src/lib.rs");
-        let train = git_in(p, &["rev-parse", "HEAD"]);
-        (d, train)
+        paddock_testkit::git_fixture::copy_tree(&t.join("repo"), d.path());
+        let ids = std::fs::read_to_string(t.join("ids"))
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        (d, ids)
+    }
+
+    fn world() -> (tempfile::TempDir, String) {
+        let (d, ids) = world_with("plain");
+        (d, ids[0].clone())
     }
 
     fn required_of(p: &Path, member_tip: &str, train: &str) -> BTreeSet<String> {
@@ -1339,17 +1380,9 @@ mod on_a_train {
 
     #[test]
     fn the_rule_for_merges_of_main_is_unchanged() {
-        let (d, train) = world();
+        let (d, ids) = world_with("merges-of-main");
         let p = d.path();
-        git_in(p, &["checkout", "-q", "-b", "m2", "origin/main"]);
-        let own = commit_file(p, "crates/paddock-proc/src/other.rs");
-        // Main moves on; the member merges it.
-        git_in(p, &["checkout", "-q", "main"]);
-        commit_file(p, "docs/main-moves.md");
-        git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        git_in(p, &["checkout", "-q", "m2"]);
-        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into m2", "origin/main"]);
-        let merged = git_in(p, &["rev-parse", "HEAD"]);
+        let [train, merged, own] = <[String; 3]>::try_from(ids).unwrap();
         let git = Git::new(p);
         let bases = ["origin/main".to_string(), train.clone()];
         let c = chain(&git, &merged, &bases).unwrap();
