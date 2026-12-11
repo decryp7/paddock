@@ -4211,6 +4211,18 @@ one run each, wall time, not interleaved, so a guide and not a claim (ER-28). Th
 - A change that touches no declared read file skips the row (no process, no build). Pitwall's shell tests (`pitwall-app`) are in the same row when their file changes; they build the Tauri shell and are the dear case (not measured here: no change to `.gitea/workflows/pitwall-release.yml` or `crates/paddock-shell/permissions/window-classes.toml` was made in the run).
 Added to the gates: one row, planned only for an inactive app's declared audit, and one report-only check (ER-41). No gate is removed; the row replaces the rule-54 run as the first place the change is seen (decision 270).
 
+## gen-check cap (2026-12-11, fix/worktree-lock-expiry, decision 380)
+Why 200 GiB and what the pass costs. Method: `du -sk` of each folder directly under `<dev-targets>/gen-check` on the Mac mini (Vault disk 88% used),
+read-only, one run, 2026-12-11; sizes are on-disk blocks, so a guide and not a claim (ER-28). Results:
+- 59 per-worktree folders, 653.9 GiB in all. Median 5.5 GiB, 90th percentile 26.8 GiB, largest 51.3 GiB (`charts-round-10`); the two
+  `ready-check-lane-*` folders are 39.3 and 46.6 GiB and are held while a ready-check runs.
+- Cap chosen: 200 GiB for the whole container (`kept_folders::gen_check::CAP_BYTES`): about 36 median folders or the four largest, a third of what
+  had piled up. The cap removes runaway growth; a folder removed is rebuilt by its worktree's next `gen check` (a cold build of the largest
+  workspace set took 40 minutes for a ready-check lane, `merge_check/ready_check/scratch.rs`), which is why the least recently used goes first
+  and a worktree with a live owner or a process inside is never touched.
+- The pass runs only inside `./dev disk clean` (weekly, or when the disk is above 70% used), so its cost is one size walk of each folder: see
+  the dry run below.
+
 ## Kept-clone history fetch for origin/main (2026-12-02, ci/kept-clone-has-main)
 
 - **Why measured:** the macOS and Windows kept clone is fetched at depth 1 for speed (ADR 0025); the fix adds a second fetch of commits only
