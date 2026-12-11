@@ -178,6 +178,39 @@ fn c104_an_entry_the_merge_base_lacks_is_growth_and_a_removed_one_is_not() {
 }
 
 #[test]
+fn c104_a_target_that_is_in_the_commit_but_not_checked_out_is_not_measured_not_dead() {
+    let d = tempfile::tempdir().unwrap();
+    let put = |rel: &str, text: &str| {
+        let to = d.path().join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    };
+    put("docs/rules.md", "[far](../apps/a/doc.md) [dead](gone.md) Run `scripts/far.sh`.\n");
+    put("apps/a/doc.md", "x");
+    put("scripts/far.sh", "x");
+    git(d.path(), &["init", "-q", "-b", "main"]);
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-q", "-m", "all"]);
+    // A sparse checkout: two tracked paths are not on disk.
+    std::fs::remove_dir_all(d.path().join("apps")).unwrap();
+    std::fs::remove_dir_all(d.path().join("scripts")).unwrap();
+    let r = rust_answer("C104", d.path(), "fixture");
+    let msgs: Vec<String> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["message"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(r["errors"], 1, "{msgs:?}");
+    assert!(msgs.iter().any(|m| m.contains("`gone.md` does not exist")), "{msgs:?}");
+    assert!(
+        msgs.iter()
+            .any(|m| m.starts_with("not measured: 2 target(s) are in this commit but not checked out")),
+        "{msgs:?}"
+    );
+}
+
+#[test]
 fn live_c104_tree_run_is_sound() {
     live_tree_sound("C104");
 }
