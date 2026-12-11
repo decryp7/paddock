@@ -107,12 +107,27 @@ pub(crate) fn blind(case: &str, id: &str, root: &Path) {
     );
 }
 
-/// Makes `rel` of the tree unreadable (mode 000); the test tree is a temporary folder, removed by its guard.
+/// Makes `rel` of the tree unreadable (mode 000) and says whether it now is: a root user (a CI container) still reads it. The tree is a
+/// temporary folder, removed by its guard.
 #[cfg(unix)]
-pub(crate) fn unreadable(root: &Path, rel: &str) {
+pub(crate) fn make_unreadable(root: &Path, rel: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(root.join(rel), std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::read(root.join(rel)).is_err()
 }
+
+/// Makes `rel` of the tree `root` unreadable; where the user can read it anyway (root in a CI container) the test is `not measured`
+/// (rule 109), never a pass.
+#[cfg(unix)]
+macro_rules! unreadable_or_skip {
+    ($root:expr, $rel:expr) => {
+        if !$crate::ported::make_unreadable($root, $rel) {
+            paddock_testkit::not_measured!("this user reads a mode 000 file (root), so the file cannot be made unreadable here");
+        }
+    };
+}
+#[cfg(unix)]
+pub(crate) use unreadable_or_skip;
 
 /// The run of check `id` over this working tree is sound: it ran, looked, passed its control and found no error.
 pub(crate) fn live_tree_sound(id: &str) {

@@ -2,7 +2,7 @@
 //! against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #[cfg(unix)]
-use crate::ported::{blind, unreadable};
+use crate::ported::{blind, unreadable_or_skip};
 use crate::ported::{hold, live_tree_sound, tree_of};
 use paddock_dev::check::c79::{
     ADOPTING, MainState, bin_paths, calls_first, dev_only, guarded_mains, judge, lock_graph, main_state, reaches,
@@ -301,7 +301,7 @@ fn c79_a_dependency_that_reaches_paddock_proc_only_through_its_own_dev_dependenc
 #[cfg(unix)]
 fn blind_case(case: &str, path: &str) {
     let d = tree_of(&[("Cargo.lock", LOCK), ("Cargo.toml", APP), ("src/main.rs", BARE)]);
-    unreadable(d.path(), path);
+    unreadable_or_skip!(d.path(), path);
     blind(case, "C79", d.path());
 }
 

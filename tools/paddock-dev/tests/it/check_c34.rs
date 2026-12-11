@@ -2,7 +2,7 @@
 //! check against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #[cfg(unix)]
-use crate::ported::{blind, unreadable};
+use crate::ported::{blind, unreadable_or_skip};
 use crate::ported::{hold, live_tree_sound, tree_of};
 
 const CONF: &str = "app/src-tauri/tauri.conf.json";
@@ -105,7 +105,7 @@ fn c34_an_unreadable_source_is_not_measured_not_a_missing_flag() {
         ("crates/svc/Cargo.toml", SVC_TOML),
         ("crates/svc/src/main.rs", "fn main() { self_test() }"),
     ]);
-    unreadable(d.path(), "crates/svc/src/main.rs");
+    unreadable_or_skip!(d.path(), "crates/svc/src/main.rs");
     blind("c34-blind-unreadable-source", "C34", d.path());
 }
 
@@ -118,7 +118,7 @@ fn c34_an_unreadable_crate_manifest_is_not_measured_not_a_missing_crate() {
         ("crates/svc/Cargo.toml", SVC_TOML),
         ("crates/svc/src/main.rs", "fn main() { self_test() }"),
     ]);
-    unreadable(d.path(), "crates/svc/Cargo.toml");
+    unreadable_or_skip!(d.path(), "crates/svc/Cargo.toml");
     blind("c34-blind-unreadable-manifest", "C34", d.path());
 }
 
