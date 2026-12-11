@@ -43,6 +43,7 @@ pub(crate) fn write(p: &std::path::Path, v: &Value) {
 /// The deliberate difference recorded for `case` (`{ "reason", "js": <the JavaScript check's answer> }`): where the JavaScript check answered
 /// a pass, an empty list or a crash for a tree it could not look at, and the port answers `not measured` (ER-33). The file is written by hand
 /// from the JavaScript answer, never blessed.
+#[cfg(unix)]
 pub(crate) fn deliberate(case: &str) -> Value {
     let p = path(case);
     let text =
