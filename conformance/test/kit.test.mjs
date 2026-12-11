@@ -51,13 +51,13 @@ test('the kit picks Rust off the release path and the shell on it', () => {
     assert.equal(c.run(['which']).stdout.trim(), 'dev', 'a branch run');
     assert.equal(c.run(['which'], { GITHUB_REF: 'refs/heads/main' }).stdout.trim(), 'dev');
     assert.equal(c.run(['which'], { GITHUB_REF: 'refs/tags/debrief-v1.2.0' }).stdout.trim(), 'shell', 'a tag run');
-    assert.equal(c.run(['which'], { PADDOCK_DEV_DOWNLOAD: '0' }).stdout.trim(), 'shell', 'release and rule 54 jobs never download the tool');
+    assert.equal(c.run(['which'], { PADDOCK_DEV_DOWNLOAD: '0' }).stdout.trim(), 'shell', 'release jobs never download the tool');
   } finally {
     c.done();
   }
 });
 
-test('release-path is the one definition of a release, rule 54 or tag run, and names its trigger', () => {
+test('release-path is the one definition of a release or tag run, and names its trigger', () => {
   const c = checkout();
   try {
     const ask = (env) => { const r = c.run(['release-path'], env); return { out: r.stdout.trim(), why: r.stderr }; };
@@ -66,7 +66,7 @@ test('release-path is the one definition of a release, rule 54 or tag run, and n
     for (const [env, named] of [
       [{ GITHUB_REF: 'refs/tags/dyno-v1.2.0' }, /a tag run/],
       [{ PADDOCK_TAG_REHEARSAL: '1' }, /a tag rehearsal/],
-      [{ PADDOCK_DEV_DOWNLOAD: '0' }, /PADDOCK_DEV_DOWNLOAD=0 \(a release or rule 54 run\)/],
+      [{ PADDOCK_DEV_DOWNLOAD: '0' }, /PADDOCK_DEV_DOWNLOAD=0 \(a release run\)/],
     ]) {
       const r = ask(env);
       assert.equal(r.out, 'true', JSON.stringify(env));

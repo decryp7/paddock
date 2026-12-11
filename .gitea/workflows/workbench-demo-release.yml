@@ -44,7 +44,8 @@ jobs:
       # RUSTUP_TOOLCHAIN outranks the file and covers every step, `./dev` building itself included.
       RUSTUP_TOOLCHAIN: stable
       # A release job (tag, or the dispatch that builds bundles: rule 54): ./dev ci steps never download a stored tool binary here (conformance/ci/kit.sh keeps the shell scripts too).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       # scripts/npm-audit.test.mjs (npm run test:scripts) measures its allow list's growth against this base (ER-46); a base it cannot read fails the test as
       # not measured (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
       PADDOCK_BASE_REF: origin/main
@@ -112,7 +113,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux runs in the garage image (Tauri's libraries pre-installed); Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5' || '' }}
     defaults:
