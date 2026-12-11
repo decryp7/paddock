@@ -17,7 +17,7 @@
 #           NEXTEST_EXTRA and MUTANTS_ENV; docs/benchmarks.md, "Mutation testing: the per-mutant cost").
 #   record  per shard, measured, in part or NOT MEASURED (`./dev mutants record`: the result lines, read through the Actions API).
 #
-# How it yields to trains, and never holds capacity one needs (ER-43): the Linux runner has 3 slots (conformance/ci/runner-slots.json).
+# How it yields to trains, and never holds capacity one needs (ER-43): the Linux runner's slots are `jobs_per_host` of [class.Linux] in docs/ci-fleet.toml.
 #   1. The plan job and every shard first ask `./dev ci schedule-skip --any-event`: while a train's dispatch run on `train/*` is queued or
 #      running, the part ends at once, measures nothing and says so (`::notice::skipped: train ...`). Nothing WAITS, so no job of this
 #      workflow sits on a slot while a train needs it (a waiting job is a held slot: runner-wait's own note). The skipped diff is named in
@@ -133,7 +133,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
-    # Two shards at once (user decision 2026-11-28): at most two of the three Linux slots, so a train always finds one, and each shard
+    # Two shards at once (user decision 2026-11-28): at most two of the Linux slots, so a train always finds one, and each shard
     # yields at its start while a train is queued or running. A shard is about SHARD_TARGET mutants, at most MAX_PER_SHARD.
     timeout-minutes: 75
     strategy:

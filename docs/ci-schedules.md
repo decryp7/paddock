@@ -1,8 +1,8 @@
 # Scheduled CI runs
 
-Scheduled workflows run at night, local time UTC+8 (cron is UTC), staggered so they do not overlap on the three Linux
+Scheduled workflows run at night, local time UTC+8 (cron is UTC), staggered so they do not overlap on the Linux
 runner slots. Matrix jobs are capped with `strategy.max-parallel` so one Linux slot stays free for release and branch runs
-(rule 50; trigger: Debrief's fuzz run at 10:23 local held all three slots for about 30 minutes).
+(rule 50; trigger: Debrief's fuzz run at 10:23 local held all three slots of the runner of then for about 30 minutes).
 
 **A train in CI skips the night (user, 2026-11-12).** Every scheduled workflow first asks `./dev ci schedule-skip` (the
 `schedule-skip` action, or the `plan` action's step): while a train's `workflow_dispatch` run on `train/*` is queued or in
@@ -67,7 +67,7 @@ known; 04:00 local (20:00 UTC) is assumed until evidence says otherwise. The Win
 Typical durations are from the last five scheduled runs (Gitea API, 2026-11-06 to 11-10; the failed runs count, they
 ran the same jobs).
 
-The Linux runner runs 3 jobs at once (3 Linux slots, declared in `conformance/ci/runner-slots.json`).
+How many jobs the Linux runner runs at once (its Linux slots) is declared once, as `jobs_per_host` of `[class.Linux]` in [docs/ci-fleet.toml](ci-fleet.toml) (read only through `./dev ci fleet Linux`; ER-42); this page states no count, and a test holds every "Linux slots at most" cell below it.
 
 | Workflow | Cron (UTC) | Local (UTC+8) | OS legs | Typical duration | Linux slots at most |
 | --- | --- | --- | --- | --- | --- |
