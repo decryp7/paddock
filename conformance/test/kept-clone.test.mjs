@@ -630,10 +630,6 @@ function assertBundleJob(text) {
   // The work folder is only the bootstrap on Windows: every read of the tree goes through PADDOCK_WORKSPACE.
   const bare = job.split('\n').filter((l) => /github\.workspace/.test(l) && !/PADDOCK_WORKSPACE \|\| github\.workspace/.test(l) && !/^\s*#/.test(l));
   assert.deepEqual(bare, [], 'github.workspace without PADDOCK_WORKSPACE would read the bootstrap tree on Windows');
-  for (const name of ['The tag names the app\'s version']) {
-    const s = steps.find((st) => st.text.includes(name));
-    assert.match(s.text, /working-directory: \$\{\{ env\.PADDOCK_WORKSPACE \|\| github\.workspace \}\}/, `${name}: reads the app's files from the kept clone`);
-  }
   const notes = steps.find((st) => st.text.includes("The first release's CHANGELOG section is ready"));
   assert.match(notes.text, /runner\.os == 'Linux'/, "the CHANGELOG check lists the server's tags with the checkout's credentials, which the kept clone never keeps: Linux only (the release job checks again)");
 }

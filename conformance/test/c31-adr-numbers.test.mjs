@@ -22,7 +22,8 @@ test('C31 bad: 7 and 0007 are the same number, and a short number is reported', 
   assert.equal(f.filter((x) => /used by 2 files/.test(x.message)).length, 2);
 });
 
-const rules = (...ls) => makeApp({ 'docs/rules.md': `# Rules\n\n${ls.join('\n')}\n` });
+const rulesFile = (...ls) => ({ 'docs/rules.md': `# Rules\n\n${ls.join('\n')}\n` });
+const rules = (...ls) => makeApp(rulesFile(...ls));
 
 test('C31 rules good: unique numbers pass', async () => {
   assert.deepEqual(await findingsOf('C31', rules('1. **A.** x', '2. **B.** y')), []);
@@ -38,4 +39,17 @@ test('C31 rules bad: two rules with one number are an error', async () => {
 test('C31 rules: a NEW- placeholder is a warning, not an error', async () => {
   const f = await findingsOf('C31', rules('1. **A.** x', 'NEW-test-hooks. **B.** y'));
   assert.deepEqual(f.map((x) => x.severity), ['warn']);
+});
+
+test('C31 rules: a citation of a NEW- rule that is still a placeholder is fine, a hand-numbered one is an error (positive control)', async () => {
+  const cited = { 'AGENTS.md': 'See rule NEW-test-hooks.\n', 'crates/x/src/lib.rs': '//! rule NEW-test-hooks\n' };
+  const good = await findingsOf('C31', makeApp({ ...rulesFile('1. **A.** x', 'NEW-test-hooks. **B.** y'), ...cited }));
+  assert.deepEqual(good.map((x) => x.severity), ['warn'], 'only the placeholder warning');
+  // The placeholder was numbered by hand and the citations were not followed.
+  const hand = await findingsOf('C31', makeApp({ ...rulesFile('1. **A.** x', '2. **B.** y'), ...cited }));
+  assert.deepEqual(hand.map((x) => [x.severity, x.file]), [['error', 'AGENTS.md'], ['error', 'crates/x/src/lib.rs']]);
+  assert.match(messages(hand), /rule NEW-test-hooks.*numbered by hand/);
+  // An ADR citation, a test folder and a `<slug>` description are not rule citations.
+  const other = { 'AGENTS.md': 'ADR NEW-owned-records and rule NEW-<slug>.\n', 'conformance/test/x.test.mjs': 'rule NEW-gone\n' };
+  assert.deepEqual(await findingsOf('C31', makeApp({ ...rulesFile('1. **A.** x'), ...other })), []);
 });
