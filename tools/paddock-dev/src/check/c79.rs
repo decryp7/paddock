@@ -492,8 +492,20 @@ impl Check for C79 {
 
     fn run(&self, ctx: &Ctx) -> CheckOutput {
         let files = ctx.files();
-        let read = |p: &str| ctx.read(p).map(|t| t.to_string());
+        let unread = std::cell::RefCell::new(Vec::<String>::new());
+        let read = |p: &str| {
+            let text = ctx.read(p).map(|t| t.to_string());
+            if text.is_none() && !unread.borrow().iter().any(|u| u == p) {
+                unread.borrow_mut().push(p.to_string());
+            }
+            text
+        };
         let (findings, mains) = judge(&files, &read, &ADOPTING);
+        let unread: Vec<String> = unread
+            .into_inner()
+            .into_iter()
+            .map(|p| format!("{p} is listed but could not be read"))
+            .collect();
         CheckOutput {
             findings,
             probes: mains.max(1),
@@ -503,5 +515,8 @@ impl Check for C79 {
                 detail: format!("{mains} main(s) that reach paddock-proc read"),
             },
         }
+        // The JavaScript check read an unreadable lock, manifest or main as an empty one (no graph, no package, no call): the main was
+        // skipped or judged unhooked on no evidence. Blind, never a verdict (ER-33).
+        .unless_blind(&unread)
     }
 }

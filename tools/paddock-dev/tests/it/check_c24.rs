@@ -1,7 +1,7 @@
 //! C24 (documentation images are reviewed, and the review matches the current image), ported from the JavaScript host (decision 371): the
 //! Rust check against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use crate::ported::{hold, live_tree_sound, rust_answer, tree_of};
+use crate::ported::{blind, hold, live_tree_sound, rust_answer, tree_of, unreadable};
 use paddock_dev::check::c24::parse_reviewed;
 use sha2::{Digest, Sha256};
 
@@ -248,6 +248,35 @@ fn parse_reviewed_reads_rows_ignores_headers_and_malformed_rows_lowercases_and_t
     assert!(parse_reviewed(None).is_empty());
     let quoted = parse_reviewed(Some(&format!("| `a.png` | {} | Ada | 2026-10-25 |", "a".repeat(64))));
     assert_eq!(quoted[0].hash, "a".repeat(64));
+}
+
+// ER-33: an image, manifest or review list that is there but cannot be read is `not measured` (the JavaScript check threw, or took the file
+// for a missing one); recorded as deliberate differences in recorded/<case>.json.
+#[cfg(unix)]
+fn blind_case(case: &str, path: &str) {
+    let files = good();
+    let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let d = tree_of(&refs);
+    unreadable(d.path(), path);
+    blind(case, "C24", d.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn c24_an_unreadable_image_is_not_measured_not_a_wrong_hash() {
+    blind_case("c24-blind-unreadable-image", "docs/screenshots/dark/a.png");
+}
+
+#[cfg(unix)]
+#[test]
+fn c24_an_unreadable_manifest_is_not_measured_not_missing() {
+    blind_case("c24-blind-unreadable-manifest", "docs/screenshots/hashes.json");
+}
+
+#[cfg(unix)]
+#[test]
+fn c24_an_unreadable_review_list_is_not_measured_not_missing() {
+    blind_case("c24-blind-unreadable-reviewed", "docs/screenshots/REVIEWED.md");
 }
 
 #[test]

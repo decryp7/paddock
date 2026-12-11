@@ -155,6 +155,7 @@ impl Check for C24 {
     fn run(&self, ctx: &Ctx) -> CheckOutput {
         let mut out = Vec::new();
         let mut probes = 0;
+        let mut unread: Vec<String> = Vec::new();
         let captured = outside(ctx);
         for (dir, hashes) in roots(ctx) {
             let mut images: Vec<String> = ctx
@@ -178,6 +179,7 @@ impl Check for C24 {
             let mut manifest = Map::new();
             if hashes {
                 match ctx.read(&manifest_file) {
+                    None if ctx.exists(&manifest_file) => unread.push(format!("{manifest_file} exists but could not be read")),
                     None => out.push(Finding::error(
                         "C24",
                         22,
@@ -211,7 +213,11 @@ impl Check for C24 {
             let reviewed_text = ctx.read(&reviewed_file);
             let reviewed = parse_reviewed(reviewed_text.as_deref().map(String::as_str));
             let has_reviewed = ctx.exists(&reviewed_file);
-            if !has_reviewed {
+            if has_reviewed && reviewed_text.is_none() {
+                unread.push(format!("{reviewed_file} exists but could not be read"));
+            }
+            let has_reviewed = has_reviewed && reviewed_text.is_some();
+            if !ctx.exists(&reviewed_file) {
                 out.push(Finding::error(
                     "C24",
                     22,
@@ -223,7 +229,11 @@ impl Check for C24 {
             }
             for f in &images {
                 let name = rel(f);
-                let actual = sha256_hex(&ctx.read_bytes(f).unwrap_or_default());
+                let Some(bytes) = ctx.read_bytes(f) else {
+                    unread.push(format!("{f} could not be read, so its hash is unknown"));
+                    continue;
+                };
+                let actual = sha256_hex(&bytes);
                 if hashes && ctx.exists(&manifest_file) && !is_outside(f) {
                     match manifest.get(&name) {
                         None => out.push(Finding::error(
@@ -316,5 +326,7 @@ impl Check for C24 {
                 detail: format!("{probes} image(s) read"),
             },
         }
+        // The JavaScript check threw (an image) or reported the file as missing or empty (a list): blind, never a verdict (ER-33).
+        .unless_blind(&unread)
     }
 }

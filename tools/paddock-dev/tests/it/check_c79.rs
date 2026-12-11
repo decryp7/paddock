@@ -1,7 +1,7 @@
 //! C79 (binaries that start supervised children call the orphan guardian), ported from the JavaScript host (decision 371): the Rust check
 //! against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use crate::ported::{hold, live_tree_sound, tree_of};
+use crate::ported::{blind, hold, live_tree_sound, tree_of, unreadable};
 use paddock_dev::check::c79::{
     ADOPTING, MainState, bin_paths, calls_first, dev_only, guarded_mains, judge, lock_graph, main_state, reaches,
 };
@@ -292,6 +292,33 @@ fn c79_a_dependency_that_reaches_paddock_proc_only_through_its_own_dev_dependenc
     ];
     assert_eq!(mains_of(&files).len(), 1, "a normal dependency still counts");
     hold("c79-member-normal", "C79", tree_of(&files).path());
+}
+
+// ER-33: a lock, manifest or main that is listed but cannot be read is `not measured`: the JavaScript check read it as empty (no graph, no
+// package), skipped the main and passed. Recorded in recorded/<case>.json.
+#[cfg(unix)]
+fn blind_case(case: &str, path: &str) {
+    let d = tree_of(&[("Cargo.lock", LOCK), ("Cargo.toml", APP), ("src/main.rs", BARE)]);
+    unreadable(d.path(), path);
+    blind(case, "C79", d.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn c79_an_unreadable_lock_is_not_measured_not_a_main_that_reaches_nothing() {
+    blind_case("c79-blind-unreadable-lock", "Cargo.lock");
+}
+
+#[cfg(unix)]
+#[test]
+fn c79_an_unreadable_manifest_is_not_measured_not_a_main_without_a_package() {
+    blind_case("c79-blind-unreadable-manifest", "Cargo.toml");
+}
+
+#[cfg(unix)]
+#[test]
+fn c79_an_unreadable_main_is_not_measured_not_an_unhooked_one() {
+    blind_case("c79-blind-unreadable-main", "src/main.rs");
 }
 
 #[test]

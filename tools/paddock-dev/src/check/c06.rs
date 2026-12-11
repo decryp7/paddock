@@ -39,9 +39,9 @@ pub fn referenced_scripts(ctx: &Ctx, text: &str) -> Vec<String> {
 }
 
 /// The check.
-pub struct C6;
+pub struct C06;
 
-impl Check for C6 {
+impl Check for C06 {
     fn id(&self) -> &'static str {
         "C06"
     }
@@ -68,6 +68,12 @@ impl Check for C6 {
         let workflows = ctx.workflows();
         let mut findings = Vec::new();
         let mut steps = 0;
+        let mut unread: Vec<String> = Vec::new();
+        for w in workflows.iter() {
+            if ctx.read(&w.file).is_none() {
+                unread.push(format!("{} could not be read", w.file));
+            }
+        }
         if workflows.is_empty() {
             let dir = ctx.config().str("workflowsDir");
             findings.push(Finding::error(
@@ -92,11 +98,12 @@ impl Check for C6 {
                 }
                 let run = step.run.clone().unwrap_or_default();
                 let mut parts = vec![run.clone(), step.uses.clone().unwrap_or_default()];
-                parts.extend(
-                    referenced_scripts(ctx, &run)
-                        .iter()
-                        .map(|p| ctx.read(p).map(|t| t.to_string()).unwrap_or_default()),
-                );
+                for p in referenced_scripts(ctx, &run) {
+                    match ctx.read(&p) {
+                        Some(t) => parts.push(t.to_string()),
+                        None => unread.push(format!("{p} (run by {}) could not be read", w.file)),
+                    }
+                }
                 let text = parts.join("\n");
                 for key in keys {
                     if !strips_key(&text, key) {
@@ -126,6 +133,8 @@ impl Check for C6 {
                 detail: format!("{} workflow file(s), {steps} step(s) read", workflows.len()),
             },
         }
+        // The JavaScript check answered an unreadable workflow or script as an empty one (no steps, no strip): blind, never a pass (ER-33).
+        .unless_blind(&unread)
     }
 }
 

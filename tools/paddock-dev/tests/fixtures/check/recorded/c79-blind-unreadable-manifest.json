@@ -1,0 +1,12 @@
+{
+  "reason": "A Cargo.toml that cannot be read: the JavaScript check found no package, skipped the main and passed; the port says not measured.",
+  "js": {
+    "app": "fixture",
+    "checks": [
+      "C79"
+    ],
+    "findings": [],
+    "errors": 0,
+    "warnings": 0
+  }
+}

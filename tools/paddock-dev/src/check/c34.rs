@@ -35,9 +35,21 @@ pub fn external_bins(text: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// [`external_bins`] that says when the text is not a Tauri config at all: `Err` for text that is not JSON (the JavaScript check took it for
+/// a config with no sidecars, a blind pass).
+pub fn parse_external_bins(text: &str) -> Result<Vec<String>, String> {
+    serde_json::from_str::<Value>(text).map_err(|e| e.to_string())?;
+    Ok(external_bins(text))
+}
+
 /// The folder (a relative POSIX path, empty for the root) of the crate that builds binary `name`: the first `Cargo.toml` with a
 /// `[[bin]]` of that name or a `[package]` of that name.
 pub fn crate_dir_of(ctx: &Ctx, name: &str) -> Option<String> {
+    crate_dir_reading(ctx, name, &mut Vec::new())
+}
+
+/// [`crate_dir_of`], noting in `unread` each `Cargo.toml` that is listed but could not be read.
+fn crate_dir_reading(ctx: &Ctx, name: &str, unread: &mut Vec<String>) -> Option<String> {
     let escaped = regex::escape(name);
     let bin = rx(&format!(r#"\[\[bin\]\][^\[]*?name\s*=\s*"{escaped}""#));
     let package = rx(&format!(r#"\[package\][^\[]*?name\s*=\s*"{escaped}""#));
@@ -45,7 +57,10 @@ pub fn crate_dir_of(ctx: &Ctx, name: &str) -> Option<String> {
         if !(f.ends_with("/Cargo.toml") || f == "Cargo.toml") {
             continue;
         }
-        let text = ctx.read(f).map(|t| t.to_string()).unwrap_or_default();
+        let Some(text) = ctx.read(f) else {
+            unread.push(format!("{f} could not be read"));
+            continue;
+        };
         if bin.is_match(&text) || package.is_match(&text) {
             return Some(f.rfind('/').map_or(String::new(), |i| f[..i].to_string()));
         }
@@ -121,9 +136,20 @@ impl Check for C34 {
             .unwrap_or_default();
         let mut seen = BTreeSet::new();
         let mut findings = Vec::new();
+        let mut unread: Vec<String> = Vec::new();
         for conf in &confs {
-            let text = ctx.read(conf).map(|t| t.to_string()).unwrap_or_default();
-            for name in external_bins(&text) {
+            let Some(text) = ctx.read(conf) else {
+                unread.push(format!("{conf} could not be read"));
+                continue;
+            };
+            let names = match parse_external_bins(&text) {
+                Ok(n) => n,
+                Err(e) => {
+                    unread.push(format!("{conf} is not JSON ({e})"));
+                    continue;
+                }
+            };
+            for name in names {
                 if !seen.insert(name.clone()) {
                     continue;
                 }
@@ -139,7 +165,7 @@ impl Check for C34 {
                         format!("Add {{ \"name\": \"{name}\", \"args\": [\"--self-test\"] }} to \"sidecars\"."),
                     ));
                 }
-                let Some(dir) = crate_dir_of(ctx, &name) else {
+                let Some(dir) = crate_dir_reading(ctx, &name, &mut unread) else {
                     findings.push(Finding::warn(
                         "C34",
                         23,
@@ -151,9 +177,16 @@ impl Check for C34 {
                     continue;
                 };
                 let handles = files.iter().any(|f| {
-                    f.ends_with(".rs")
-                        && (dir.is_empty() || f.starts_with(&format!("{dir}/")))
-                        && SELF_TEST.is_match(&ctx.read(f).map(|t| t.to_string()).unwrap_or_default())
+                    if !(f.ends_with(".rs") && (dir.is_empty() || f.starts_with(&format!("{dir}/")))) {
+                        return false;
+                    }
+                    match ctx.read(f) {
+                        Some(t) => SELF_TEST.is_match(&t),
+                        None => {
+                            unread.push(format!("{f} could not be read"));
+                            false
+                        }
+                    }
                 });
                 if !handles {
                     let manifest = if dir.is_empty() {
@@ -181,6 +214,9 @@ impl Check for C34 {
                 detail: format!("{} Tauri config(s) read", confs.len()),
             },
         }
+        // The JavaScript check took a config it could not read or parse for one with no sidecars, and a source it could not read for one
+        // without the flag: blind, never a verdict (ER-33).
+        .unless_blind(&unread)
     }
 }
 

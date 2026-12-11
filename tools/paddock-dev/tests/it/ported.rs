@@ -82,6 +82,37 @@ pub(crate) fn hold(case: &str, id: &str, root: &Path) {
     assert_eq!(got, want, "{id} on {case}");
 }
 
+/// A tree the check cannot look at (an unreadable file, text that does not parse): the port reports `not measured`, never a pass, and the
+/// recorded JavaScript answer for the same tree (`recorded/<case>.json`, with its reason) shows what it said instead: a pass, an empty
+/// list, a verdict on text it never saw, or a crash (ER-33).
+pub(crate) fn blind(case: &str, id: &str, root: &Path) {
+    let recorded = crate::recorded::deliberate(case);
+    assert!(
+        recorded["reason"].as_str().is_some_and(|r| r.len() > 20),
+        "{case}: the recorded difference needs its reason"
+    );
+    let js = &recorded["js"];
+    assert!(
+        js["checks"] == json!([id]),
+        "{case}: the recorded JavaScript answer is of another check: {js}"
+    );
+    let report = run_checks(&options(id, root, "fixture"), &registry()).unwrap().json();
+    let run = &report["runs"][0];
+    assert_eq!(run["status"], "not measured", "{id} on {case}: {run}");
+    assert_eq!(run["completed"], false, "{id} on {case}");
+    assert!(
+        run["precondition"]["detail"].as_str().unwrap().starts_with("not measured: "),
+        "{id} on {case}: {run}"
+    );
+}
+
+/// Makes `rel` of the tree unreadable (mode 000); the test tree is a temporary folder, removed by its guard.
+#[cfg(unix)]
+pub(crate) fn unreadable(root: &Path, rel: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.join(rel), std::fs::Permissions::from_mode(0o000)).unwrap();
+}
+
 /// The run of check `id` over this working tree is sound: it ran, looked, passed its control and found no error.
 pub(crate) fn live_tree_sound(id: &str) {
     let root = repo_root();

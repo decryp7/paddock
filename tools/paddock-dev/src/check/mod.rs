@@ -280,6 +280,20 @@ pub struct CheckOutput {
 }
 
 impl CheckOutput {
+    /// A run that could not look at everything it meant to (a file it listed but could not read, a file it could not parse): what it
+    /// found stays, but the run is `not measured` and never a pass (ER-33). `unread` names each thing and why; empty leaves `self` as it is.
+    pub fn unless_blind(mut self, unread: &[String]) -> CheckOutput {
+        if unread.is_empty() {
+            return self;
+        }
+        self.completed = false;
+        self.precondition = Precondition {
+            met: false,
+            detail: format!("not measured: {}", unread.join("; ")),
+        };
+        self
+    }
+
     /// A check that does not apply to this run (a check that judges the Paddock repository only): no findings, and no error for having
     /// looked at nothing. It counts as one probe so the host does not call the run empty; the precondition says why it is empty.
     pub fn not_applicable(why: &str) -> CheckOutput {

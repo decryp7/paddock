@@ -1,7 +1,7 @@
 //! C06 (signing keys are stripped of whitespace before the bundler reads them), ported from the JavaScript host (decision 371): the Rust
 //! check against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use crate::ported::{hold, live_tree_sound, tree_of};
+use crate::ported::{blind, hold, live_tree_sound, tree_of, unreadable};
 
 const W: &str = ".gitea/workflows/build.yml";
 const STRIP_SIGN: &str = "export TAURI_SIGNING_PRIVATE_KEY=\"$(printf '%s' \"$TAURI_SIGNING_PRIVATE_KEY\" | tr -d ' \\t\\r\\n')\"";
@@ -22,15 +22,15 @@ fn wf(run: &str, env: bool) -> String {
 #[test]
 fn c06_both_keys_stripped_inline_the_shared_helper_and_a_script_the_step_calls_pass() {
     let both = format!("{STRIP_SIGN}\n{STRIP_PUB}\nnpx tauri build");
-    hold("c6-inline", "C06", tree_of(&[(W, &wf(&both, true))]).path());
+    hold("c06-inline", "C06", tree_of(&[(W, &wf(&both, true))]).path());
     hold(
-        "c6-helper",
+        "c06-helper",
         "C06",
         tree_of(&[(W, &wf("eval \"$(node conformance/release/strip-keys.mjs)\"\nnpx tauri build", true))]).path(),
     );
     let script = format!("{STRIP_SIGN}\n{STRIP_PUB}\n");
     hold(
-        "c6-script",
+        "c06-script",
         "C06",
         tree_of(&[
             (W, &wf("bash scripts/ci/tauri-bundle.sh deb", true)),
@@ -42,15 +42,15 @@ fn c06_both_keys_stripped_inline_the_shared_helper_and_a_script_the_step_calls_p
 
 #[test]
 fn c06_keys_that_reach_the_build_unstripped_are_errors_at_the_step() {
-    hold("c6-unstripped", "C06", tree_of(&[(W, &wf("npx tauri build", true))]).path());
+    hold("c06-unstripped", "C06", tree_of(&[(W, &wf("npx tauri build", true))]).path());
 }
 
 #[test]
 fn c06_only_one_stripped_and_a_script_that_does_not_strip() {
     let one = format!("{STRIP_SIGN}\nnpx tauri build");
-    hold("c6-one-key", "C06", tree_of(&[(W, &wf(&one, true))]).path());
+    hold("c06-one-key", "C06", tree_of(&[(W, &wf(&one, true))]).path());
     hold(
-        "c6-script-no-strip",
+        "c06-script-no-strip",
         "C06",
         tree_of(&[(W, &wf("bash s.sh", true)), ("s.sh", "tauri build\n")]).path(),
     );
@@ -58,8 +58,26 @@ fn c06_only_one_stripped_and_a_script_that_does_not_strip() {
 
 #[test]
 fn c06_fails_closed_without_workflows_and_a_step_without_keys_is_fine() {
-    hold("c6-no-workflows", "C06", tree_of(&[("a.txt", "x")]).path());
-    hold("c6-no-keys", "C06", tree_of(&[(W, &wf("npm test", false))]).path());
+    hold("c06-no-workflows", "C06", tree_of(&[("a.txt", "x")]).path());
+    hold("c06-no-keys", "C06", tree_of(&[(W, &wf("npm test", false))]).path());
+}
+
+// ER-33: the JavaScript check read a workflow or script it could not open as an empty one (no steps, no strip) and passed; the port says
+// `not measured`. Each case is recorded as a deliberate difference in recorded/<case>.json.
+#[cfg(unix)]
+#[test]
+fn c06_an_unreadable_workflow_is_not_measured_not_a_pass() {
+    let d = tree_of(&[(W, &wf("npx tauri build", true))]);
+    unreadable(d.path(), W);
+    blind("c06-blind-unreadable-workflow", "C06", d.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn c06_an_unreadable_script_a_step_runs_is_not_measured_not_a_verdict() {
+    let d = tree_of(&[(W, &wf("bash s.sh", true)), ("s.sh", "tauri build\n")]);
+    unreadable(d.path(), "s.sh");
+    blind("c06-blind-unreadable-script", "C06", d.path());
 }
 
 #[test]
