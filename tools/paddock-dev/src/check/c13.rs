@@ -157,7 +157,9 @@ fn read_preset(ctx: &Ctx, key: &str, paddock: Option<&Path>, rel: &str) -> Resul
     if let Some(text) = ctx.config().get(key).as_str() {
         return Ok(text.to_string());
     }
-    let path = paddock.map(|p| p.join(rel)).ok_or_else(|| format!("no Paddock checkout to read {rel} from"))?;
+    let path = paddock
+        .map(|p| p.join(rel))
+        .ok_or_else(|| format!("no Paddock checkout to read {rel} from"))?;
     std::fs::read(&path)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .map_err(|e| format!("cannot read {}: {e}", path.display()))
@@ -189,7 +191,10 @@ impl Check for C13 {
 
     fn control_config(&self) -> Vec<(&'static str, serde_json::Value)> {
         vec![
-            ("lintPreset", serde_json::json!("[workspace.lints.clippy]\nunwrap_used = \"warn\"\n")),
+            (
+                "lintPreset",
+                serde_json::json!("[workspace.lints.clippy]\nunwrap_used = \"warn\"\n"),
+            ),
             (
                 "clippyPreset",
                 serde_json::json!("disallowed-methods = [\n    { path = \"std::env::temp_dir\", reason = \"x\" },\n]\n"),
@@ -201,8 +206,14 @@ impl Check for C13 {
     fn control(&self) -> Control {
         Control {
             files: vec![
-                ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.lints.clippy]\nexpect_used = \"warn\"\n"),
-                ("clippy.toml", "disallowed-methods = [\n    { path = \"std::env::temp_dir\", reason = \"y\" },\n]\n"),
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.lints.clippy]\nexpect_used = \"warn\"\n",
+                ),
+                (
+                    "clippy.toml",
+                    "disallowed-methods = [\n    { path = \"std::env::temp_dir\", reason = \"y\" },\n]\n",
+                ),
                 ("crates/a/Cargo.toml", "[package]\nname = \"a\"\n\n[lints]\nworkspace = true\n"),
                 ("crates/b/Cargo.toml", "[package]\nname = \"b\"\n"),
             ],
@@ -211,6 +222,13 @@ impl Check for C13 {
     }
 
     fn run(&self, ctx: &Ctx) -> CheckOutput {
+        // Paddock's own root is not an app (its Rust workspaces are crates/ and apps/<app>/); the JavaScript contract skipped C13 there
+        // (`conformance.skip`), and a Rust run named "paddock" over a root with no Cargo.toml keeps that: off by configuration, not a check that could not look.
+        if ctx.config().app() == "paddock" && !ctx.exists("Cargo.toml") {
+            return CheckOutput::not_applicable(
+                "Paddock's own root is not an app (conformance.skip kept: its workspaces are crates/ and apps/<app>/)",
+            );
+        }
         let applied = |findings: Vec<Finding>, probes: usize, detail: &str| CheckOutput {
             findings,
             probes: probes.max(1),
@@ -309,7 +327,7 @@ impl Check for C13 {
                     Some((_, mine)) => {
                         // An unknown level in the root ranks below every known one (-1); one in the preset is never weaker than anything.
                         let weaker = match level_rank(level) {
-                            Some(want) => level_rank(mine).map_or(true, |have| have < want),
+                            Some(want) => level_rank(mine).is_none_or(|have| have < want),
                             None => false,
                         };
                         if weaker {
@@ -332,7 +350,11 @@ impl Check for C13 {
             .unwrap_or_default();
         let root_manifest = at("Cargo.toml");
         let mut members = 0;
-        for full in ctx.files().iter().filter(|f| f.starts_with(&base) && f.ends_with("Cargo.toml") && **f != root_manifest) {
+        for full in ctx
+            .files()
+            .iter()
+            .filter(|f| f.starts_with(&base) && f.ends_with("Cargo.toml") && **f != root_manifest)
+        {
             let file = &full[base.len()..];
             let dir: String = {
                 let chars: Vec<char> = file.chars().collect();
@@ -400,8 +422,12 @@ impl Check for C13 {
                 }
             }
         }
-        applied(out, 1 + members, &format!("the lint preset compared with the workspace manifest and {members} member manifests"))
-            .unless_unread(&unread)
+        applied(
+            out,
+            1 + members,
+            &format!("the lint preset compared with the workspace manifest and {members} member manifests"),
+        )
+        .unless_unread(&unread)
     }
 }
 
@@ -417,7 +443,10 @@ mod tests {
             [("a".to_string(), "warn".to_string()), ("b".to_string(), "deny".to_string())]
         );
         assert_eq!(
-            disallowed_paths("# c\ndisallowed-methods = [\n  { path = \"a::b\", reason = \"r\" },\n  { path = \"c::d\" },\n]\nother = 1\n", "disallowed-methods"),
+            disallowed_paths(
+                "# c\ndisallowed-methods = [\n  { path = \"a::b\", reason = \"r\" },\n  { path = \"c::d\" },\n]\nother = 1\n",
+                "disallowed-methods"
+            ),
             ["a::b", "c::d"]
         );
         assert!(disallowed_paths("x = 1", "disallowed-methods").is_empty());

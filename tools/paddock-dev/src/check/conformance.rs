@@ -117,7 +117,9 @@ fn paddock_dir(given: Option<&str>) -> Option<PathBuf> {
         return Some(abs(Some(g)));
     }
     let here = std::env::current_dir().ok()?;
-    here.ancestors().find(|d| d.join("templates/repo/manifest.json").is_file()).map(Path::to_path_buf)
+    here.ancestors()
+        .find(|d| d.join("templates/repo/manifest.json").is_file())
+        .map(Path::to_path_buf)
 }
 
 /// Runs the command line `argv` (without the program name), writing to `out` and `err`; returns the exit status.

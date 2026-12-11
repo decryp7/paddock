@@ -71,7 +71,9 @@ fn c37_a_test_binary_beside_tests_it_and_the_own_test_binaries_list() {
         extra.clone(),
         (
             "paddock.conformance.json",
-            config(",\"perCrateSteps\":[\"crates\"],\"ownTestBinaries\":{\"crates/alpha/tests/installed.rs\":\"installs the process-wide logger\"}"),
+            config(
+                ",\"perCrateSteps\":[\"crates\"],\"ownTestBinaries\":{\"crates/alpha/tests/installed.rs\":\"installs the process-wide logger\"}",
+            ),
         ),
     ]);
     hold("c37-binary-allowed", "C37", tree(&reason).path());
@@ -87,7 +89,9 @@ fn c37_a_test_binary_beside_tests_it_and_the_own_test_binaries_list() {
         extra,
         (
             "paddock.conformance.json",
-            config(",\"perCrateSteps\":[\"crates\"],\"ownTestBinaries\":{\"crates/alpha/tests/installed.rs\":null,\"crates/alpha/tests/gone.rs\":\"was here\"}"),
+            config(
+                ",\"perCrateSteps\":[\"crates\"],\"ownTestBinaries\":{\"crates/alpha/tests/installed.rs\":null,\"crates/alpha/tests/gone.rs\":\"was here\"}",
+            ),
         ),
     ]);
     hold("c37-binary-odd", "C37", tree(&odd).path());
@@ -116,14 +120,19 @@ fn c37_a_workspace_step_covers_every_member_unless_it_excludes_one_or_the_worksp
     let strict = workspace(&[(".gitea/workflows/ci.yml", ci(&step("cargo nextest run --workspace --profile ci")))]);
     hold("c37-strict", "C37", tree(&strict).path());
     let excluded = workspace(&[
-        (".gitea/workflows/ci.yml", ci(&step("cargo nextest run --workspace --exclude beta --profile ci"))),
+        (
+            ".gitea/workflows/ci.yml",
+            ci(&step("cargo nextest run --workspace --exclude beta --profile ci")),
+        ),
         ("paddock.conformance.json", config("")),
     ]);
     hold("c37-excluded", "C37", tree(&excluded).path());
     let spelled = workspace(&[
         (
             ".gitea/workflows/ci.yml",
-            ci(&(step("cargo test --package=alpha") + &step("cargo +nightly llvm-cov -p beta\r") + &step("cargo nextest run --workspace --exclude=zeta"))),
+            ci(&(step("cargo test --package=alpha")
+                + &step("cargo +nightly llvm-cov -p beta\r")
+                + &step("cargo nextest run --workspace --exclude=zeta"))),
         ),
         ("paddock.conformance.json", config("")),
     ]);
@@ -140,7 +149,10 @@ fn c37_globbed_members_a_workspace_without_hakari_and_a_single_crate_at_the_root
     ];
     let d = tree_of(&glob.iter().map(|(p, t)| (*p, t.as_str())).collect::<Vec<_>>());
     hold("c37-glob", "C37", d.path());
-    let single = [("Cargo.toml", pkg("solo", "")), ("tests/one.rs", "#[test]\nfn t() {}\n".to_string())];
+    let single = [
+        ("Cargo.toml", pkg("solo", "")),
+        ("tests/one.rs", "#[test]\nfn t() {}\n".to_string()),
+    ];
     let d = tree_of(&single.iter().map(|(p, t)| (*p, t.as_str())).collect::<Vec<_>>());
     hold("c37-single", "C37", d.path());
     let manifest_only = [
@@ -167,7 +179,12 @@ fn c37_the_crate_coverage_query_decides_for_crates_and_the_text_rule_for_the_res
     let found = said["findings"].as_array().unwrap();
     assert_eq!(found.len(), 1, "{said}");
     assert_eq!(found[0]["file"], "crates/beta/Cargo.toml");
-    assert!(found[0]["message"].as_str().unwrap().contains("beta is a workspace member that no workflow tests"));
+    assert!(
+        found[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("beta is a workspace member that no workflow tests")
+    );
     // Positive control: the query naming nobody passes.
     assert!(run(&[])["findings"].as_array().unwrap().is_empty());
 }
@@ -184,5 +201,11 @@ fn live_c37_tree_run_is_sound() {
 fn c37_an_unreadable_manifest_is_not_measured_where_the_javascript_passed_over_it() {
     let files = workspace(&[]);
     let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
-    crate::ported::blind("c37-blind-manifest", "C37", &refs, "crates/alpha/Cargo.toml", "JS: tree.read is null, the crate is skipped, clean");
+    crate::ported::blind(
+        "c37-blind-manifest",
+        "C37",
+        &refs,
+        "crates/alpha/Cargo.toml",
+        "JS: tree.read is null, the crate is skipped, clean",
+    );
 }

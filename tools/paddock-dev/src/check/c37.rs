@@ -74,6 +74,17 @@ pub fn workspace_tests(command: &str, name: &str) -> bool {
     !re.find_iter(command).any(|m| name_ends(command, m.end()))
 }
 
+/// The query for the members of the crates workspace that no gated nextest command with `--all-features` covers (member names, or the
+/// first line of why it failed), set once by the developer tool; a library run without it reads the workflow text (a fixture).
+pub type CrateCoverage = fn(&std::path::Path) -> Result<Vec<String>, String>;
+
+static CRATE_COVERAGE: std::sync::OnceLock<CrateCoverage> = std::sync::OnceLock::new();
+
+/// Registers the crate-coverage query (the first call wins; later calls are ignored).
+pub fn set_crate_coverage(ask: CrateCoverage) {
+    let _ = CRATE_COVERAGE.set(ask);
+}
+
 /// The members of the crates workspace that no gated nextest command with `--all-features` covers, from the one query that answers it, or
 /// `None` when it cannot be asked: the tree has no developer tool (a fixture), or the tool failed (the reason is the second element, never
 /// silently ignored: ER-33). The config key `crateCoverage` replaces the query in tests.
@@ -84,17 +95,11 @@ fn crate_coverage(ctx: &Ctx) -> (Option<HashSet<String>>, Option<String>) {
     if !ctx.exists("tools/paddock-dev/Cargo.toml") || !ctx.exists("dev") {
         return (None, None);
     }
-    let asked = || -> Result<HashSet<String>, String> {
-        let (_, list) = crate::packages::workspace(&mut crate::packages::io::RealProcs, ctx.root())?;
-        let names: Vec<String> = list.iter().map(|c| c.name.clone()).collect();
-        let lines = crate::packages::coverage_lines(ctx.root())?;
-        Ok(paddock_ci_config::jobs::crate_coverage(&lines, &names)
-            .gaps
-            .into_iter()
-            .filter(|g| g.no_nextest)
-            .map(|g| g.member)
-            .collect())
+    // The query itself lives in a later layer (`packages`, layers.toml): the developer tool registers it at start (`set_crate_coverage`).
+    let Some(ask) = CRATE_COVERAGE.get() else {
+        return (None, None);
     };
+    let asked = || -> Result<HashSet<String>, String> { Ok(ask(ctx.root())?.into_iter().collect()) };
     match asked() {
         Ok(names) => (Some(names), None),
         Err(e) => (None, Some(e.lines().next().unwrap_or("").to_string())),
@@ -136,7 +141,10 @@ impl Check for C37 {
                 ("crates/alpha/Cargo.toml", "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\n"),
                 ("crates/alpha/tests/it/main.rs", "mod one;\n"),
                 ("crates/alpha/tests/loose.rs", "#[test]\nfn t() {}\n"),
-                (".gitea/workflows/ci.yml", "jobs:\n  crate:\n    steps:\n      - run: cargo nextest run -p alpha\n"),
+                (
+                    ".gitea/workflows/ci.yml",
+                    "jobs:\n  crate:\n    steps:\n      - run: cargo nextest run -p alpha\n",
+                ),
             ],
             expect: vec![("crates/alpha/tests/loose.rs", 1)],
         }
@@ -206,7 +214,10 @@ impl Check for C37 {
 
         // (b) workspace members: a CI step, the workspace-hack dependency.
         let workflows = ctx.workflows();
-        let commands: Vec<&str> = workflows.iter().flat_map(|w| TEST_COMMAND.find_iter(&w.text).map(|m| m.as_str())).collect();
+        let commands: Vec<&str> = workflows
+            .iter()
+            .flat_map(|w| TEST_COMMAND.find_iter(&w.text).map(|m| m.as_str()))
+            .collect();
         let per_crate: HashSet<String> = ctx.config().strings("perCrateSteps").into_iter().collect();
         let (coverage, why) = if manifests.iter().any(|m| m.as_str() == "crates/Cargo.toml") {
             crate_coverage(ctx)
@@ -239,7 +250,11 @@ impl Check for C37 {
                     let full = join(ws_dir, p);
                     match full.strip_suffix("/*") {
                         None => vec![full],
-                        Some(base) => manifests.iter().filter(|x| dir_of(dir_of(x)) == base).map(|x| dir_of(x).to_string()).collect(),
+                        Some(base) => manifests
+                            .iter()
+                            .filter(|x| dir_of(dir_of(x)) == base)
+                            .map(|x| dir_of(x).to_string())
+                            .collect(),
                     }
                 })
                 .collect();
@@ -259,7 +274,9 @@ impl Check for C37 {
                 // crates/ asks the query (one definition of "tested": gated, branch level, --all-features); every other workspace reads the text.
                 let tested = match (&coverage, ws_dir) {
                     (Some(gaps), "crates") => !gaps.contains(&name),
-                    _ => commands.iter().any(|c| names_package(c, &name) || (whole_workspace && workspace_tests(c, &name))),
+                    _ => commands
+                        .iter()
+                        .any(|c| names_package(c, &name) || (whole_workspace && workspace_tests(c, &name))),
                 };
                 if !tested {
                     out.push(Finding::error(

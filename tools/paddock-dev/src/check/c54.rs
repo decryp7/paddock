@@ -37,42 +37,115 @@ static BARE_WAIVER: LazyLock<Regex> = LazyLock::new(|| rx(r"conformance:\s*backg
 
 /// The starvable levels, by identifier, with the OS and what the level does.
 pub const STARVABLE: [(&str, &str); 13] = [
-    ("QOS_CLASS_BACKGROUND", "macOS QoS BACKGROUND (efficiency cores only, after all other work, throttled I/O)"),
-    ("PRIO_DARWIN_BG", "macOS process background (taskpolicy -b: efficiency cores only, throttled I/O and GPU)"),
+    (
+        "QOS_CLASS_BACKGROUND",
+        "macOS QoS BACKGROUND (efficiency cores only, after all other work, throttled I/O)",
+    ),
+    (
+        "PRIO_DARWIN_BG",
+        "macOS process background (taskpolicy -b: efficiency cores only, throttled I/O and GPU)",
+    ),
     ("IOPOL_THROTTLE", "macOS throttled I/O policy (disk access after all other I/O)"),
-    ("THREAD_MODE_BACKGROUND_BEGIN", "Windows thread background mode (lowest CPU, I/O and memory priority)"),
-    ("PROCESS_MODE_BACKGROUND_BEGIN", "Windows process background mode (lowest CPU, I/O and memory priority)"),
-    ("IDLE_PRIORITY_CLASS", "Windows idle priority class (runs only when nothing else does)"),
-    ("THREAD_PRIORITY_IDLE", "Windows idle thread priority (runs only when nothing else does)"),
-    ("ProcessPowerThrottling", "Windows EcoQoS for a process (efficiency cores, lowest clock)"),
-    ("ThreadPowerThrottling", "Windows EcoQoS for a thread (efficiency cores, lowest clock)"),
-    ("PROCESS_POWER_THROTTLING_EXECUTION_SPEED", "Windows EcoQoS (efficiency cores, lowest clock)"),
-    ("THREAD_POWER_THROTTLING_EXECUTION_SPEED", "Windows EcoQoS (efficiency cores, lowest clock)"),
+    (
+        "THREAD_MODE_BACKGROUND_BEGIN",
+        "Windows thread background mode (lowest CPU, I/O and memory priority)",
+    ),
+    (
+        "PROCESS_MODE_BACKGROUND_BEGIN",
+        "Windows process background mode (lowest CPU, I/O and memory priority)",
+    ),
+    (
+        "IDLE_PRIORITY_CLASS",
+        "Windows idle priority class (runs only when nothing else does)",
+    ),
+    (
+        "THREAD_PRIORITY_IDLE",
+        "Windows idle thread priority (runs only when nothing else does)",
+    ),
+    (
+        "ProcessPowerThrottling",
+        "Windows EcoQoS for a process (efficiency cores, lowest clock)",
+    ),
+    (
+        "ThreadPowerThrottling",
+        "Windows EcoQoS for a thread (efficiency cores, lowest clock)",
+    ),
+    (
+        "PROCESS_POWER_THROTTLING_EXECUTION_SPEED",
+        "Windows EcoQoS (efficiency cores, lowest clock)",
+    ),
+    (
+        "THREAD_POWER_THROTTLING_EXECUTION_SPEED",
+        "Windows EcoQoS (efficiency cores, lowest clock)",
+    ),
     ("SCHED_IDLE", "Linux SCHED_IDLE (runs only when nothing else does)"),
-    ("IOPRIO_CLASS_IDLE", "Linux idle I/O class (disk access only when nothing else uses it)"),
+    (
+        "IOPRIO_CLASS_IDLE",
+        "Linux idle I/O class (disk access only when nothing else uses it)",
+    ),
 ];
 
 fn starvable(name: &str) -> Option<&'static str> {
     STARVABLE.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
 }
 
+#[rustfmt::skip]
 const OTHER: [(&str, &str); 16] = [
-    ("taskpolicy -b", "macOS taskpolicy -b (the process in background: efficiency cores only, throttled I/O and GPU)"),
-    ("taskpolicy -c background", "macOS taskpolicy -c background (QoS BACKGROUND for the process)"),
-    ("taskpolicy -c maintenance", "macOS taskpolicy -c maintenance (QoS MAINTENANCE: at the background level)"),
-    ("taskpolicy -d throttle", "macOS taskpolicy -d throttle (disk I/O after all other I/O)"),
-    ("ionice -c3", "Linux ionice idle class (disk access only when nothing else uses it)"),
-    ("chrt --idle", "Linux chrt SCHED_IDLE (runs only when nothing else does)"),
-    ("thread-priority NormalThreadSchedulePolicy::Idle", "Linux SCHED_IDLE through the thread-priority crate"),
-    ("thread-priority WinAPIThreadPriority::Idle", "Windows idle thread priority through the thread-priority crate"),
-    ("thread-priority WinAPIThreadPriority::BackgroundModeBegin", "Windows thread background mode through the thread-priority crate"),
-    ("launchd ProcessType Background", "launchd throttles the whole service like QoS BACKGROUND"),
-    ("launchd ProcessType Adaptive without XPC", "with no XPC request to raise it, an Adaptive service stays throttled like Background"),
+    (
+        "taskpolicy -b", // conformance: background-qos — a name this check reports, never started
+        "macOS taskpolicy -b (the process in background: efficiency cores only, throttled I/O and GPU)", // conformance: background-qos — a name this check reports, never started
+    ),
+    (
+        "taskpolicy -c background", // conformance: background-qos — a name this check reports, never started
+        "macOS taskpolicy -c background (QoS BACKGROUND for the process)", // conformance: background-qos — a name this check reports, never started
+    ),
+    (
+        "taskpolicy -c maintenance", // conformance: background-qos — a name this check reports, never started
+        "macOS taskpolicy -c maintenance (QoS MAINTENANCE: at the background level)", // conformance: background-qos — a name this check reports, never started
+    ),
+    (
+        "taskpolicy -d throttle", // conformance: background-qos — a name this check reports, never started
+        "macOS taskpolicy -d throttle (disk I/O after all other I/O)", // conformance: background-qos — a name this check reports, never started
+    ),
+    ("ionice -c3", "Linux ionice idle class (disk access only when nothing else uses it)"), // conformance: background-qos — a name this check reports, never started
+    ("chrt --idle", "Linux chrt SCHED_IDLE (runs only when nothing else does)"), // conformance: background-qos — a name this check reports, never started
+    (
+        "thread-priority NormalThreadSchedulePolicy::Idle",
+        "Linux SCHED_IDLE through the thread-priority crate",
+    ),
+    (
+        "thread-priority WinAPIThreadPriority::Idle",
+        "Windows idle thread priority through the thread-priority crate",
+    ),
+    (
+        "thread-priority WinAPIThreadPriority::BackgroundModeBegin",
+        "Windows thread background mode through the thread-priority crate",
+    ),
+    (
+        "launchd ProcessType Background",
+        "launchd throttles the whole service like QoS BACKGROUND",
+    ),
+    (
+        "launchd ProcessType Adaptive without XPC",
+        "with no XPC request to raise it, an Adaptive service stays throttled like Background",
+    ),
     ("launchd LowPriorityIO", "launchd throttles all of the service's disk I/O"),
-    ("launchd LowPriorityBackgroundIO", "launchd throttles the service's disk I/O while it is in the background"),
-    ("systemd IOSchedulingClass=idle", "the service reads and writes the disk only when nothing else does"),
-    ("systemd CPUSchedulingPolicy=idle", "the service runs only when nothing else does (SCHED_IDLE)"),
-    ("paddock-service ProcessType::Background", "renders launchd ProcessType Background (and LowPriorityIO, idle I/O with low_priority)"),
+    (
+        "launchd LowPriorityBackgroundIO",
+        "launchd throttles the service's disk I/O while it is in the background",
+    ),
+    (
+        "systemd IOSchedulingClass=idle",
+        "the service reads and writes the disk only when nothing else does",
+    ),
+    (
+        "systemd CPUSchedulingPolicy=idle",
+        "the service runs only when nothing else does (SCHED_IDLE)",
+    ),
+    (
+        "paddock-service ProcessType::Background",
+        "renders launchd ProcessType Background (and LowPriorityIO, idle I/O with low_priority)",
+    ),
 ];
 
 /// What a finding's name means.
@@ -83,7 +156,10 @@ pub fn describe(name: &str) -> String {
     if let Some((_, d)) = OTHER.iter().find(|(k, _)| *k == name) {
         return d.to_string();
     }
-    name.split(' ').next().and_then(starvable).map_or_else(|| name.to_string(), str::to_string)
+    name.split(' ')
+        .next()
+        .and_then(starvable)
+        .map_or_else(|| name.to_string(), str::to_string)
 }
 
 /// What the scans count: every character lexed, every tag, token and line visited.
@@ -334,7 +410,11 @@ fn lex_plist(text: &str, stats: &mut Stats) -> Lexed {
                 in_comment = false;
                 rest = &rest[3..];
             } else {
-                if in_comment { k.push(ch) } else { c.push(ch) }
+                if in_comment {
+                    k.push(ch)
+                } else {
+                    c.push(ch)
+                }
                 rest = &rest[ch.len_utf8()..];
             }
         }
@@ -378,10 +458,7 @@ fn cfg_test_lines(code: &[String], stats: &mut Stats) -> HashSet<usize> {
         *line
     };
     let marker: Vec<char> = "#[cfg(test)]".chars().collect();
-    loop {
-        let Some(at) = (from..joined.len()).find(|&p| joined[p..].starts_with(&marker)) else {
-            break;
-        };
+    while let Some(at) = (from..joined.len()).find(|&p| joined[p..].starts_with(&marker)) {
         from = at + 12;
         let window: String = joined[from..(from + 200).min(joined.len())].iter().collect();
         let Some(m) = CFG_TEST_MOD.find(&window) else {
@@ -477,7 +554,8 @@ fn numbers(s: &str) -> Vec<f64> {
         let neg = t[p] == '-';
         let s0 = if neg { p + 1 } else { p };
         let mut e = s0;
-        let hex = t.get(s0) == Some(&'0') && t.get(s0 + 1) == Some(&'x') && t.get(s0 + 2).is_some_and(|c| c.is_ascii_hexdigit() || *c == '_');
+        let hex =
+            t.get(s0) == Some(&'0') && t.get(s0 + 1) == Some(&'x') && t.get(s0 + 2).is_some_and(|c| c.is_ascii_hexdigit() || *c == '_');
         if hex {
             e = s0 + 2;
             while t.get(e).is_some_and(|c| c.is_ascii_hexdigit() || *c == '_') {
@@ -496,7 +574,11 @@ fn numbers(s: &str) -> Vec<f64> {
         let digits: String = t[s0..e].iter().filter(|c| **c != '_').collect();
         let v = if hex {
             let h = &digits[2..];
-            if h.is_empty() { f64::NAN } else { u128::from_str_radix(h, 16).map_or(f64::NAN, |v| v as f64) }
+            if h.is_empty() {
+                f64::NAN
+            } else {
+                u128::from_str_radix(h, 16).map_or(f64::NAN, |v| v as f64)
+            }
         } else {
             digits.parse::<f64>().unwrap_or(f64::NAN)
         };
@@ -530,13 +612,13 @@ fn to_int32(v: f64) -> i32 {
 fn raw_name(call: &str, v: f64) -> Option<&'static str> {
     match call {
         "creation_flags" | "PROCESS_CREATION_FLAGS" => match v {
-            x if x == 64.0 => Some("IDLE_PRIORITY_CLASS (0x40)"),
-            x if x == 1_048_576.0 => Some("PROCESS_MODE_BACKGROUND_BEGIN (0x100000)"),
+            64.0 => Some("IDLE_PRIORITY_CLASS (0x40)"),
+            1_048_576.0 => Some("PROCESS_MODE_BACKGROUND_BEGIN (0x100000)"),
             _ => None,
         },
         "THREAD_PRIORITY" => match v {
-            x if x == 65_536.0 => Some("THREAD_MODE_BACKGROUND_BEGIN (0x10000)"),
-            x if x == -15.0 => Some("THREAD_PRIORITY_IDLE (-15)"),
+            65_536.0 => Some("THREAD_MODE_BACKGROUND_BEGIN (0x10000)"),
+            -15.0 => Some("THREAD_PRIORITY_IDLE (-15)"),
             _ => None,
         },
         _ => (v >= 0.0 && to_int32(v) >> 13 == 3).then_some("IOPRIO_CLASS_IDLE (3 << 13)"),
@@ -552,10 +634,7 @@ fn scan_raw_numbers(code: &[String], consts: &HashMap<String, Vec<f64>>, stats: 
         for call in RAW_CALLS {
             let needle: Vec<char> = format!("{call}(").chars().collect();
             let mut from = 0;
-            loop {
-                let Some(at) = (from..chars.len()).find(|&p| chars[p..].starts_with(&needle)) else {
-                    break;
-                };
+            while let Some(at) = (from..chars.len()).find(|&p| chars[p..].starts_with(&needle)) {
                 let mut j = at + needle.len();
                 if at > 0 && is_word(chars[at - 1]) {
                     from = j;
@@ -691,6 +770,7 @@ fn is_separator(t: &str) -> bool {
     matches!(t, ";" | "&&" | "||" | "|" | "&")
 }
 
+#[rustfmt::skip]
 fn scan_commands(tokens: &[Token], sink: &mut Sink) {
     static IONICE_IDLE: LazyLock<Regex> = LazyLock::new(|| rx(r"^(?:-c3|-cidle|--class=(?:3|idle))$"));
     for (i, tok) in tokens.iter().enumerate() {
@@ -714,22 +794,22 @@ fn scan_commands(tokens: &[Token], sink: &mut Sink) {
         let name = match prog {
             "taskpolicy" => {
                 if has("-b") {
-                    Some("taskpolicy -b")
+                    Some("taskpolicy -b") // conformance: background-qos — a name this check reports, never started
                 } else if pair("-c", "background") || has("-cbackground") {
-                    Some("taskpolicy -c background")
+                    Some("taskpolicy -c background") // conformance: background-qos — a name this check reports, never started
                 } else if pair("-c", "maintenance") || has("-cmaintenance") {
-                    Some("taskpolicy -c maintenance")
+                    Some("taskpolicy -c maintenance") // conformance: background-qos — a name this check reports, never started
                 } else if pair("-d", "throttle") || has("-dthrottle") {
-                    Some("taskpolicy -d throttle")
+                    Some("taskpolicy -d throttle") // conformance: background-qos — a name this check reports, never started
                 } else {
                     None
                 }
             }
             "ionice" => {
                 let idle = next.iter().any(|t| IONICE_IDLE.is_match(t));
-                (idle || pair("-c", "3") || pair("-c", "idle") || pair("--class", "3") || pair("--class", "idle")).then_some("ionice -c3")
+                (idle || pair("-c", "3") || pair("-c", "idle") || pair("--class", "3") || pair("--class", "idle")).then_some("ionice -c3") // conformance: background-qos — a name this check reports, never started
             }
-            _ => (has("--idle") || has("-i")).then_some("chrt --idle"),
+            _ => (has("--idle") || has("-i")).then_some("chrt --idle"), // conformance: background-qos — a name this check reports, never started
         };
         if let Some(name) = name {
             sink.push(tok.line, name);
@@ -804,6 +884,7 @@ fn plist_tags(kind: Kind, lexed: &Lexed, stats: &mut Stats) -> Vec<Tag> {
 
 /// Each key with the value tag right after it (in Rust, within two lines; a value farther away belongs to code this cannot follow);
 /// `Adaptive` counts only in a plist (from `<plist`) without `MachServices`.
+#[rustfmt::skip]
 fn scan_plist(kind: Kind, tags: &[Tag], sink: &mut Sink) {
     struct Block {
         xpc: bool,
@@ -838,7 +919,7 @@ fn scan_plist(kind: Kind, tags: &[Tag], sink: &mut Sink) {
             }
         } else if let Some(k) = key.filter(|_| !t.close) {
             let near = kind != Kind::Rust || t.line as i64 - k.line as i64 <= 2;
-            if near && k.content == "ProcessType" && t.name == "string" {
+            if near && k.content == "ProcessType" && t.name == "string" { // conformance: background-qos — a name this check reports, never started
                 if t.content == "Background" {
                     sink.push(k.line, "launchd ProcessType Background");
                 } else if t.content == "Adaptive" {
@@ -891,9 +972,8 @@ fn unit_lines(kind: Kind, lexed: &Lexed) -> Vec<(usize, String)> {
 }
 
 fn scan_unit(lines: &[(usize, String)], stats: &mut Stats, sink: &mut Sink) {
-    static SETTING: LazyLock<Regex> = LazyLock::new(|| {
-        rx(r"^(?:\s|\\t){0,8}(IOSchedulingClass|CPUSchedulingPolicy)[ \t]{0,8}=[ \t]{0,8}([A-Za-z0-9-]{1,20})")
-    });
+    static SETTING: LazyLock<Regex> =
+        LazyLock::new(|| rx(r"^(?:\s|\\t){0,8}(IOSchedulingClass|CPUSchedulingPolicy)[ \t]{0,8}=[ \t]{0,8}([A-Za-z0-9-]{1,20})"));
     for (line, text) in lines {
         stats.steps += 1;
         let Some(m) = SETTING.captures(text) else { continue };
@@ -969,7 +1049,11 @@ pub fn starvable_uses(text: &str, file: &str, stats: &mut Stats) -> (Vec<Use>, V
         Kind::Plist => lex_plist(text, stats),
         Kind::Unit => lex_unit(text, stats),
     };
-    let tests = if kind == Kind::Rust { cfg_test_lines(&lexed.code, stats) } else { HashSet::new() };
+    let tests = if kind == Kind::Rust {
+        cfg_test_lines(&lexed.code, stats)
+    } else {
+        HashSet::new()
+    };
     let mut sink = Sink {
         tests: &tests,
         seen: HashSet::new(),
@@ -1009,7 +1093,11 @@ pub fn starvable_uses(text: &str, file: &str, stats: &mut Stats) -> (Vec<Use>, V
             Some(a) if has_reason(comment(a), &WAIVER_MARK) => Waived::Reason,
             Some(_) => Waived::NoReason,
         };
-        uses.push(Use { line: line + 1, name, waived });
+        uses.push(Use {
+            line: line + 1,
+            name,
+            waived,
+        });
     }
     let unused = lexed
         .comments
@@ -1107,7 +1195,11 @@ impl Check for C54 {
                         52,
                         f,
                         u.line,
-                        format!("{}: {}; a caller waiting for this work waits as long as the machine is busy", u.name, describe(&u.name)),
+                        format!(
+                            "{}: {}; a caller waiting for this work waits as long as the machine is busy",
+                            u.name,
+                            describe(&u.name)
+                        ),
                         FIX,
                     )),
                 }
@@ -1141,7 +1233,11 @@ mod tests {
     use super::*;
 
     fn names(text: &str, file: &str) -> Vec<(usize, String)> {
-        starvable_uses(text, file, &mut Stats::default()).0.into_iter().map(|u| (u.line, u.name)).collect()
+        starvable_uses(text, file, &mut Stats::default())
+            .0
+            .into_iter()
+            .map(|u| (u.line, u.name))
+            .collect()
     }
 
     fn rs(text: &str) -> Vec<(usize, String)> {
@@ -1152,15 +1248,29 @@ mod tests {
     fn a_waiver_with_a_reason_without_one_and_in_a_string() {
         let bg = "unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0) };";
         let waived = |text: &str| starvable_uses(text, "src/x.rs", &mut Stats::default()).0[0].waived;
-        assert_eq!(waived(&format!("// conformance: background-qos — cache sweeps nobody waits on\n{bg}")), Waived::Reason);
+        assert_eq!(
+            waived(&format!("// conformance: background-qos — cache sweeps nobody waits on\n{bg}")),
+            Waived::Reason
+        );
         assert_eq!(waived(&format!("{bg} // conformance: background-qos")), Waived::NoReason);
-        assert_eq!(waived(&format!("let s = \"// conformance: background-qos — nobody waits\";\n{bg}")), Waived::No);
-        assert_eq!(waived(&format!("set(QOS_CLASS_UTILITY); // conformance: background-qos — idle sweep\n{bg}")), Waived::No);
+        assert_eq!(
+            waived(&format!("let s = \"// conformance: background-qos — nobody waits\";\n{bg}")),
+            Waived::No
+        );
+        assert_eq!(
+            waived(&format!(
+                "set(QOS_CLASS_UTILITY); // conformance: background-qos — idle sweep\n{bg}"
+            )),
+            Waived::No
+        );
     }
 
     #[test]
     fn commands_are_read_by_their_own_argument_list() {
-        assert_eq!(rs("let c = Command::new(\"taskpolicy\").arg(\"-b\").arg(exe).spawn()?;\n"), [(1, "taskpolicy -b".to_string())]);
+        assert_eq!(
+            rs("let c = Command::new(\"taskpolicy\").arg(\"-b\").arg(exe).spawn()?;\n"),
+            [(1, "taskpolicy -b".to_string())]
+        );
         assert!(rs("Command::new(\"taskpolicy\").args([\"-c\", \"utility\", exe]).spawn()?;\nlet ls = [\"-b\"];\n").is_empty());
         assert!(rs("sh(\"taskpolicy -c utility make; ls -b\");\n").is_empty());
     }
@@ -1172,7 +1282,12 @@ mod tests {
         starvable_uses(&text.repeat(10), "src/x.rs", &mut few);
         let mut many = Stats::default();
         starvable_uses(&text.repeat(100), "src/x.rs", &mut many);
-        assert!(many.steps <= 15 * few.steps, "{} steps for 10 copies, {} for 100", few.steps, many.steps);
+        assert!(
+            many.steps <= 15 * few.steps,
+            "{} steps for 10 copies, {} for 100",
+            few.steps,
+            many.steps
+        );
     }
 
     #[test]

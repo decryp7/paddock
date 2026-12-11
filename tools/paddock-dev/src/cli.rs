@@ -906,6 +906,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     }
     if let Command::Conformance { args } = &cli.command {
         // The conformance host's contract: its own text or JSON on standard output, `::error::` lines, exit 0, 1, 2, 6 or 7.
+        check::c37::set_crate_coverage(crate_coverage_gaps);
         return check::conformance::run(args, out, err, &|k| std::env::var(k).ok());
     }
     if let Command::Ci {
@@ -1389,6 +1390,21 @@ fn dev_command_paths() -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
     walk(&Cli::command(), "", &mut out);
     out
+}
+
+/// The members of `crates/` that no gated nextest command covers with `--all-features`: C37's query, from the one definition of "tested"
+/// (`paddock_ci_config::jobs::crate_coverage`, ADR 0123 section 6), registered with the check at start because its layer cannot reach
+/// `packages`.
+fn crate_coverage_gaps(root: &std::path::Path) -> Result<Vec<String>, String> {
+    let (_, list) = crate::packages::workspace(&mut crate::packages::io::RealProcs, root)?;
+    let names: Vec<String> = list.iter().map(|c| c.name.clone()).collect();
+    let lines = crate::packages::coverage_lines(root)?;
+    Ok(paddock_ci_config::jobs::crate_coverage(&lines, &names)
+        .gaps
+        .into_iter()
+        .filter(|g| g.no_nextest)
+        .map(|g| g.member)
+        .collect())
 }
 
 #[cfg(test)]

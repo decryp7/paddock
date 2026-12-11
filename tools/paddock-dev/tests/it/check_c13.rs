@@ -1,7 +1,7 @@
 //! C13 (the Rust lint preset), ported from the JavaScript host (decision 371): the Rust check against the JavaScript check's answers, on
 //! fixture trees (the cases of the retired `c13-rust-lints.test.mjs`) with a Paddock checkout of their own, and on every app of this tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use crate::check::{repo_root, has_node};
+use crate::check::{has_node, repo_root};
 use crate::ported::{hold, hold_with, js_answer_with, js_module_present, rust_answer_with, tree_of};
 
 fn preset(f: &str) -> String {
@@ -28,7 +28,10 @@ fn good_root() -> String {
 const MEMBER: &str = "[package]\nname = \"a-core\"\n\n[lints]\nworkspace = true\n";
 
 fn good_clippy() -> String {
-    preset("clippy.toml").replace("use the app's process helper (paddock-proc)", "use pitcrew_service::process::command")
+    preset("clippy.toml").replace(
+        "use the app's process helper (paddock-proc)",
+        "use pitcrew_service::process::command",
+    )
 }
 
 /// The good tree's files with `over` replacing or adding; `None` removes a path.
@@ -62,27 +65,49 @@ fn c13_good_the_preset_itself_reworded_reasons_extra_lints_stricter_levels_and_a
     let p = paddock("");
     hold_with("c13-good", "C13", tree(&files(&[])).path(), p.path());
     let stricter = good_root().replace("unsafe_code = \"deny\"", "unsafe_code = \"forbid\"") + "\n[workspace.lints.clippy.extra]\n";
-    let stricter = stricter.replace("expect_used = \"warn\"", "expect_used = { level = \"deny\", priority = 1 }\ndbg_macro = \"warn\"");
-    let d = tree(&files(&[("Cargo.toml", Some(stricter)), ("clippy.toml", Some(good_clippy() + "\n# own\n"))]));
+    let stricter = stricter.replace(
+        "expect_used = \"warn\"",
+        "expect_used = { level = \"deny\", priority = 1 }\ndbg_macro = \"warn\"",
+    );
+    let d = tree(&files(&[
+        ("Cargo.toml", Some(stricter)),
+        ("clippy.toml", Some(good_clippy() + "\n# own\n")),
+    ]));
     hold_with("c13-stricter", "C13", d.path(), p.path());
 }
 
 #[test]
 fn c13_bad_a_missing_lint_a_weaker_level_a_member_that_does_not_opt_in_and_dropped_paths() {
     let p = paddock("");
-    let root = good_root().replace("unwrap_used = \"warn\"\n", "").replace("unsafe_code = \"deny\"", "unsafe_code = \"warn\"");
+    let root = good_root()
+        .replace("unwrap_used = \"warn\"\n", "")
+        .replace("unsafe_code = \"deny\"", "unsafe_code = \"warn\"");
     let d = tree(&files(&[
         ("Cargo.toml", Some(root)),
         ("crates/b/Cargo.toml", some("[package]\nname = \"b\"\n")),
         ("crates/c/Cargo.toml", some("[package]\nname = \"c\"\nlints.workspace = true\n")),
-        ("crates/d/Cargo.toml", some("[package]\nname = \"d\"\n\n[lints]\nworkspace = false\n")),
+        (
+            "crates/d/Cargo.toml",
+            some("[package]\nname = \"d\"\n\n[lints]\nworkspace = false\n"),
+        ),
         ("crates/e/Cargo.toml", some("[workspace]\n[package]\nname = \"e\"\n")),
-        ("crates/g/Cargo.toml", some("[package] # the crate\nname = \"g\"\n\n[lints] # opt in\nworkspace = true # yes\n")),
-        ("clippy.toml", some("disallowed-methods = [\n    { path = \"std::process::Command::new\", reason = \"x\" },\n]\n")),
+        (
+            "crates/g/Cargo.toml",
+            some("[package] # the crate\nname = \"g\"\n\n[lints] # opt in\nworkspace = true # yes\n"),
+        ),
+        (
+            "clippy.toml",
+            some("disallowed-methods = [\n    { path = \"std::process::Command::new\", reason = \"x\" },\n]\n"),
+        ),
     ]));
     hold_with("c13-bad", "C13", d.path(), p.path());
     let unknown = good_root().replace("unsafe_code = \"deny\"", "unsafe_code = \"loud\"");
-    hold_with("c13-unknown-level", "C13", tree(&files(&[("Cargo.toml", Some(unknown))])).path(), p.path());
+    hold_with(
+        "c13-unknown-level",
+        "C13",
+        tree(&files(&[("Cargo.toml", Some(unknown))])).path(),
+        p.path(),
+    );
 }
 
 #[test]
@@ -90,13 +115,41 @@ fn c13_bad_an_app_that_drops_a_keychain_method_or_type_or_the_env_clear_ban() {
     let p = paddock("");
     let no_types = preset("clippy.toml");
     let no_types = no_types.split("\ndisallowed-types").next().unwrap().to_string();
-    hold_with("c13-no-types", "C13", tree(&files(&[("clippy.toml", Some(no_types))])).path(), p.path());
-    let no_method: String = good_clippy().lines().filter(|l| !l.contains("security_framework::passwords::get_generic_password")).collect::<Vec<_>>().join("\n");
-    hold_with("c13-no-method", "C13", tree(&files(&[("clippy.toml", Some(no_method))])).path(), p.path());
-    let no_clear: String = good_clippy().lines().filter(|l| !l.contains("std::process::Command::env_clear")).collect::<Vec<_>>().join("\n");
-    hold_with("c13-no-env-clear", "C13", tree(&files(&[("clippy.toml", Some(no_clear))])).path(), p.path());
+    hold_with(
+        "c13-no-types",
+        "C13",
+        tree(&files(&[("clippy.toml", Some(no_types))])).path(),
+        p.path(),
+    );
+    let no_method: String = good_clippy()
+        .lines()
+        .filter(|l| !l.contains("security_framework::passwords::get_generic_password"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    hold_with(
+        "c13-no-method",
+        "C13",
+        tree(&files(&[("clippy.toml", Some(no_method))])).path(),
+        p.path(),
+    );
+    let no_clear: String = good_clippy()
+        .lines()
+        .filter(|l| !l.contains("std::process::Command::env_clear"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    hold_with(
+        "c13-no-env-clear",
+        "C13",
+        tree(&files(&[("clippy.toml", Some(no_clear))])).path(),
+        p.path(),
+    );
     let hidden = good_clippy();
-    hold_with("c13-dot-clippy", "C13", tree(&files(&[("clippy.toml", None), (".clippy.toml", Some(hidden))])).path(), p.path());
+    hold_with(
+        "c13-dot-clippy",
+        "C13",
+        tree(&files(&[("clippy.toml", None), (".clippy.toml", Some(hidden))])).path(),
+        p.path(),
+    );
 }
 
 #[test]
@@ -121,7 +174,12 @@ fn c13_the_workspace_is_the_one_the_contract_declares() {
         Some(c) => format!("{{\"cargo\":\"{c}\"}}"),
     };
     // An app without Rust: no finding, not "no workspace Cargo.toml".
-    hold_with("c13-no-rust", "C13", tree_of(&[("paddock.ci.json", &ci(None)), ("README.md", "x")]).path(), p.path());
+    hold_with(
+        "c13-no-rust",
+        "C13",
+        tree_of(&[("paddock.ci.json", &ci(None)), ("README.md", "x")]).path(),
+        p.path(),
+    );
     // An app whose workspace is src-tauri is read there, and a member that does not opt in names the file below it.
     let mut nested: Vec<(String, String)> = files(&[]).into_iter().map(|(p, t)| (format!("src-tauri/{p}"), t)).collect();
     nested.push(("paddock.ci.json".into(), ci(Some("src-tauri"))));
@@ -129,7 +187,12 @@ fn c13_the_workspace_is_the_one_the_contract_declares() {
     nested.push(("src-tauri/crates/b/Cargo.toml".into(), "[package]\nname = \"b\"\n".into()));
     hold_with("c13-src-tauri-bad", "C13", tree(&nested).path(), p.path());
     // A declared Cargo workspace whose manifest is not there is still a finding.
-    hold_with("c13-declared-missing", "C13", tree_of(&[("paddock.ci.json", &ci(Some("src-tauri"))), ("README.md", "x")]).path(), p.path());
+    hold_with(
+        "c13-declared-missing",
+        "C13",
+        tree_of(&[("paddock.ci.json", &ci(Some("src-tauri"))), ("README.md", "x")]).path(),
+        p.path(),
+    );
     // The spellings of the folder: "./x/", "." and a contract that is not JSON (the old reading: the root).
     let mut dotted: Vec<(String, String)> = files(&[]).into_iter().map(|(p, t)| (format!("x/{p}"), t)).collect();
     dotted.push(("paddock.ci.json".into(), ci(Some("./x/"))));
@@ -160,12 +223,27 @@ fn c13_the_ratchet_exempts_the_members_and_clippy_paths_the_register_lists() {
     let other_check = register.replace("id = \"C13\"", "id = \"C99\"");
     hold_with("c13-ratchet-other-check", "C13", tree(&base).path(), paddock(&other_check).path());
 
-    let clippy: String = preset("clippy.toml").lines().filter(|l| !l.contains("std::env::temp_dir") && !l.contains("reqwest::Client::new")).collect::<Vec<_>>().join("\n");
+    let clippy: String = preset("clippy.toml")
+        .lines()
+        .filter(|l| !l.contains("std::env::temp_dir") && !l.contains("reqwest::Client::new"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let app = files(&[("clippy.toml", Some(clippy))]);
-    let reg = |list: &str| format!("[[ratchet]]\nid = \"C13\"\napp = \"fixture\"\nnot_yet = []\nclippy_not_yet = [{list}]\nowner = \"o\"\n");
+    let reg =
+        |list: &str| format!("[[ratchet]]\nid = \"C13\"\napp = \"fixture\"\nnot_yet = []\nclippy_not_yet = [{list}]\nowner = \"o\"\n");
     hold_with("c13-clippy-none", "C13", tree(&app).path(), paddock(&reg("")).path());
-    hold_with("c13-clippy-exempt", "C13", tree(&app).path(), paddock(&reg("\"std::env::temp_dir\", \"reqwest::Client::new\"")).path());
-    hold_with("c13-clippy-partial", "C13", tree(&app).path(), paddock(&reg("\"std::env::temp_dir\"")).path());
+    hold_with(
+        "c13-clippy-exempt",
+        "C13",
+        tree(&app).path(),
+        paddock(&reg("\"std::env::temp_dir\", \"reqwest::Client::new\"")).path(),
+    );
+    hold_with(
+        "c13-clippy-partial",
+        "C13",
+        tree(&app).path(),
+        paddock(&reg("\"std::env::temp_dir\"")).path(),
+    );
 }
 
 #[test]
@@ -196,7 +274,11 @@ fn live_c13_every_app_of_this_tree_gets_the_javascript_answer() {
         let got = rust_answer_with("C13", &app_root, app, &root);
         assert_eq!(got["errors"], 0, "{app}: {got}");
         if js_module_present("C13") && has_node() {
-            assert_eq!(got, js_answer_with("C13", &app_root, app, Some(&root)), "{app}: the Rust and JavaScript checks differ");
+            assert_eq!(
+                got,
+                js_answer_with("C13", &app_root, app, Some(&root)),
+                "{app}: the Rust and JavaScript checks differ"
+            );
         }
     }
 }
@@ -208,7 +290,14 @@ fn live_c13_every_app_of_this_tree_gets_the_javascript_answer() {
 fn c13_an_unreadable_member_or_register_is_not_measured_where_the_javascript_passed_or_crashed() {
     use std::os::unix::fs::PermissionsExt;
     let p = paddock("");
-    crate::ported::blind_in("c13-blind-member", "C13", &tree(&files(&[])), "crates/a-core/Cargo.toml", "JS: empty text, member skipped, clean", Some(p.path()));
+    crate::ported::blind_in(
+        "c13-blind-member",
+        "C13",
+        &tree(&files(&[])),
+        "crates/a-core/Cargo.toml",
+        "JS: empty text, member skipped, clean",
+        Some(p.path()),
+    );
     let p = paddock("");
     let register = p.path().join("docs/gates.toml");
     std::fs::set_permissions(&register, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -218,9 +307,26 @@ fn c13_an_unreadable_member_or_register_is_not_measured_where_the_javascript_pas
     let root = tree(&files(&[]));
     let mut opts = crate::ported::options("C13", root.path(), "fixture");
     opts.config = opts.config.with("paddock", serde_json::json!(p.path().display().to_string()));
-    let report = paddock_dev::check::run_checks(&opts, &paddock_dev::check::registry()).unwrap().json();
+    let report = paddock_dev::check::run_checks(&opts, &paddock_dev::check::registry())
+        .unwrap()
+        .json();
     assert!(
-        report["findings"].as_array().unwrap().iter().any(|f| f["check"] == "C13" && f["outcome"] == "not-measured"),
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["check"] == "C13" && f["outcome"] == "not-measured"),
         "an unreadable register must be not measured, got {report}"
     );
+}
+
+/// Paddock's own root is off by configuration (the JavaScript `conformance.skip` kept): not applicable, never an error for having no
+/// workspace manifest at the root.
+#[test]
+fn c13_paddocks_own_root_is_not_applicable() {
+    let d = tree_of(&[("README.md", "x")]);
+    let p = paddock("");
+    let got = rust_answer_with("C13", d.path(), "paddock", p.path());
+    assert_eq!(got["errors"], 0, "{got}");
+    assert!(got["findings"].as_array().unwrap().is_empty(), "{got}");
 }

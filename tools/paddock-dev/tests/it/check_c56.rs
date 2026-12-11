@@ -42,13 +42,19 @@ fn c56_comments_strings_and_test_items_are_not_looked_at() {
             "apps/a/src-tauri/src/a.rs",
             "// .build_info(option_env!(\"X\"), option_env!(\"Y\"))\n/* .build_info(option_env!(\"X\"), option_env!(\"Y\")) */\nlet s = \"// .build_info(a)\";\n",
         ),
-        ("apps/b/src-tauri/src/b.rs", &format!("{GOOD}#[cfg(test)]\nmod t {{ fn f() {{ x.build_info(None, None); }} }}\n")),
+        (
+            "apps/b/src-tauri/src/b.rs",
+            &format!("{GOOD}#[cfg(test)]\nmod t {{ fn f() {{ x.build_info(None, None); }} }}\n"),
+        ),
         ("apps/c/src-tauri/src/c.rs", &format!("#[cfg(test)]\nuse x::y;\n{DYNO}")),
         (
             "apps/d/src-tauri/src/d.rs",
             &format!("{GOOD}#[cfg(test)]\nmod t {{ fn f() {{ if a {{ x.build_info(None, None); }} }} }}\n"),
         ),
-        ("apps/e/src-tauri/src/e.rs", "let s = \"é😀\"; x.build_info(None, None);\nlet t = \"é😀\"; AppInfo::new(a)\n"),
+        (
+            "apps/e/src-tauri/src/e.rs",
+            "let s = \"é😀\"; x.build_info(None, None);\nlet t = \"é😀\"; AppInfo::new(a)\n",
+        ),
     ]);
     hold("c56-masked", "C56", d.path());
 }

@@ -83,7 +83,10 @@ pub(crate) fn hold_with(case: &str, id: &str, root: &Path, paddock: &Path) {
     let got = crate::recorded::scrub(rust_answer_with(id, root, "fixture", paddock));
     if js_module_present(id) {
         let js = crate::recorded::scrub(js_answer_with(id, root, "fixture", Some(paddock)));
-        assert_eq!(got["findings"], js["findings"], "{id} on {case}: the Rust and JavaScript checks differ");
+        assert_eq!(
+            got["findings"], js["findings"],
+            "{id} on {case}: the Rust and JavaScript checks differ"
+        );
         assert_eq!(got, js, "{id} on {case}: the Rust and JavaScript checks differ");
     }
     let want = crate::recorded::expect(case, &got);
@@ -185,7 +188,10 @@ pub(crate) fn blind_in(case: &str, id: &str, d: &tempfile::TempDir, unreadable: 
         .unwrap()
         .iter()
         .any(|f| f["check"] == id && f["outcome"] == "not-measured");
-    assert!(measured, "{id} on {case} ({reason}): a file it cannot read must make the run not measured, got {report}");
+    assert!(
+        measured,
+        "{id} on {case} ({reason}): a file it cannot read must make the run not measured, got {report}"
+    );
     let got = crate::recorded::scrub(shared_part(&report));
     let want = crate::recorded::expect(case, &got);
     assert_eq!(got, want, "{id} on {case}");

@@ -7,7 +7,7 @@
 #   PADDOCK_UPDATE_GOLDEN=1 cargo nextest run --lib --no-capture ci_run::tests::tree_the_contracts_run_exactly_the_commands_in_the_golden   # in tools/paddock-dev
 # kind<TAB>job or app<TAB>os<TAB>folder<TAB>command
 app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
-app	dyno	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app dyno --root apps/dyno --only C13 --paddock .
+app	dyno	ubuntu-latest		./dev conformance --app dyno --root apps/dyno --only C13 --paddock .
 app	dyno	ubuntu-latest		npm run build -w ui
 app	dyno	ubuntu-latest		npm run build:e2e -w ui
 app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
@@ -36,15 +36,16 @@ app	dyno	ubuntu-latest	apps/dyno/app	npm run lint:report
 app	dyno	ubuntu-latest	apps/dyno/app	npx ng build
 app	dyno	ubuntu-latest	apps/dyno/app	npx ng test --watch=false --coverage
 app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
-app	pitcrew	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitcrew --root apps/pitcrew --only C13 --paddock .
+app	pitcrew	ubuntu-latest		./dev conformance --app pitcrew --root apps/pitcrew --only C13 --paddock .
 app	pitcrew	ubuntu-latest		npm run build -w ui
 app	pitcrew	ubuntu-latest	apps/pitcrew/app	node ../../../scripts/npm-audit.mjs
 app	pitcrew	ubuntu-latest	apps/pitcrew/app	npm run lint
 app	pitcrew	ubuntu-latest	apps/pitcrew/app	npm run lint:report
 app	pitcrew	ubuntu-latest	apps/pitcrew/app	npx ng build
 app	pitcrew	ubuntu-latest	apps/pitcrew/app	npx ng test --watch=false --coverage
+app	pitwall	ubuntu-latest		./dev conformance --app pitwall --root apps/pitwall --only C13 --paddock .
 app	pitwall	ubuntu-latest		git fetch --no-tags --depth=1 origin '+refs/tags/pitwall-v*:refs/tags/pitwall-v*'
-app	pitwall	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C13,C85 --paddock .
+app	pitwall	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C85 --paddock .
 app	pitwall	ubuntu-latest		npm run build -w ui
 app	pitwall	ubuntu-latest		npm run build:e2e -w ui
 app	pitwall	ubuntu-latest	apps/pitwall	TZ=Pacific/Auckland cargo nextest run -p pitwall-core -p pitwall-server --profile ci
@@ -66,7 +67,7 @@ app	shell-demo	ubuntu-latest		node scripts/demo-release.mjs shell-demo icons
 app	shell-demo	ubuntu-latest		node scripts/demo-release.mjs shell-demo notes "$RUNNER_TEMP/notes.md"
 app	shell-demo	ubuntu-latest		node scripts/demo-release.mjs shell-demo version
 app	shell-demo	ubuntu-latest		npm run shell-demo:build -w ui
-app	spotter	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app spotter --root apps/spotter --only C13 --paddock .
+app	spotter	ubuntu-latest		./dev conformance --app spotter --root apps/spotter --only C13 --paddock .
 app	spotter	ubuntu-latest		npm run build -w ui
 app	spotter	ubuntu-latest	apps/spotter	node --test scripts/pin-chromium.test.mjs scripts/install-test-browser.test.mjs scripts/style-guard.test.mjs scripts/ci/check-icons.test.mjs
 app	spotter	ubuntu-latest	apps/spotter	node scripts/ci/check-icons.mjs

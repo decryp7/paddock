@@ -56,7 +56,10 @@ impl Check for C59 {
         Control {
             files: vec![
                 ("apps/a/src-tauri/src/lib.rs", "fn a() {}\nlet u = UpdatesBuilder::new(app, key);\n"),
-                ("apps/b/src-tauri/src/lib.rs", "let u = UpdatesBuilder::new(app, key).no_install();\n"),
+                (
+                    "apps/b/src-tauri/src/lib.rs",
+                    "let u = UpdatesBuilder::new(app, key).no_install();\n",
+                ),
                 ("apps/c/src-tauri/tests/it.rs", "let u = UpdatesBuilder::new(app, key);\n"),
             ],
             expect: vec![("apps/a/src-tauri/src/lib.rs", 2)],
@@ -109,8 +112,14 @@ mod tests {
 
     #[test]
     fn a_declaration_in_a_comment_or_a_test_item_does_not_count() {
-        assert_eq!(updater_installer_problem("let u = UpdatesBuilder::new(a);\n// .installer(x)\n"), Some(1));
-        assert_eq!(updater_installer_problem("let u = UpdatesBuilder::new(a);\n#[cfg(test)]\nmod t { fn f() { b.no_install(); } }\n"), Some(1));
+        assert_eq!(
+            updater_installer_problem("let u = UpdatesBuilder::new(a);\n// .installer(x)\n"),
+            Some(1)
+        );
+        assert_eq!(
+            updater_installer_problem("let u = UpdatesBuilder::new(a);\n#[cfg(test)]\nmod t { fn f() { b.no_install(); } }\n"),
+            Some(1)
+        );
         assert_eq!(updater_installer_problem("let u = UpdatesBuilder::new(a).no_install();\n"), None);
     }
 }

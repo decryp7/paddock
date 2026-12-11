@@ -3,7 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use crate::ported::{hold, live_tree_sound, tree_of};
 
-const PITCREW: &str = "fn updater() -> UpdatesBuilder {\n    UpdatesBuilder::new(APP_NAME)\n        .public_key(option_env!(\"TAURI_UPDATER_PUBKEY\"))\n}\n";
+const PITCREW: &str =
+    "fn updater() -> UpdatesBuilder {\n    UpdatesBuilder::new(APP_NAME)\n        .public_key(option_env!(\"TAURI_UPDATER_PUBKEY\"))\n}\n";
 const DEMO: &str = "fn u() -> UpdatesBuilder { UpdatesBuilder::new(APP_NAME).no_install() }\n";
 
 fn dyno() -> String {
@@ -30,10 +31,22 @@ fn c59_an_app_that_wires_the_updater_without_an_installer_is_reported_the_rest_p
 #[test]
 fn c59_comments_strings_and_test_items_say_nothing_either_way() {
     let d = tree_of(&[
-        ("apps/a/src-tauri/src/a.rs", "// UpdatesBuilder::new(N)\n/* UpdatesBuilder::new(N) */\nlet s = \"UpdatesBuilder::new(N)\";\n"),
-        ("apps/b/src-tauri/src/b.rs", &format!("{PITCREW}// .installer(x)\nlet s = \".no_install(\";\n")),
-        ("apps/c/src-tauri/src/c.rs", "#[cfg(test)]\nmod t { fn f() { UpdatesBuilder::new(N); } }\n"),
-        ("apps/d/src-tauri/src/d.rs", &format!("{PITCREW}#[cfg(test)]\nmod t {{ fn f() {{ x.no_install(); }} }}\n")),
+        (
+            "apps/a/src-tauri/src/a.rs",
+            "// UpdatesBuilder::new(N)\n/* UpdatesBuilder::new(N) */\nlet s = \"UpdatesBuilder::new(N)\";\n",
+        ),
+        (
+            "apps/b/src-tauri/src/b.rs",
+            &format!("{PITCREW}// .installer(x)\nlet s = \".no_install(\";\n"),
+        ),
+        (
+            "apps/c/src-tauri/src/c.rs",
+            "#[cfg(test)]\nmod t { fn f() { UpdatesBuilder::new(N); } }\n",
+        ),
+        (
+            "apps/d/src-tauri/src/d.rs",
+            &format!("{PITCREW}#[cfg(test)]\nmod t {{ fn f() {{ x.no_install(); }} }}\n"),
+        ),
     ]);
     hold("c59-masked", "C59", d.path());
 }

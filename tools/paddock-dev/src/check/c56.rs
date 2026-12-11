@@ -1,7 +1,7 @@
 //! C56: every app that shows the build's commit and date reads the names the build-env action sets (ER-21). Dyno 1.0 called
 //! `.build_info(option_env!("DYNO_COMMIT"), option_env!("DYNO_BUILT"))` while build-env sets `PADDOCK_BUILD_COMMIT` and
 //! `PADDOCK_BUILD_DATE`, so its About page showed no commit and no date; the shell-demo's `AppInfo::new` commit had the same bug. The
-//! names come from the code that sets them ([`crate::ci_build_env::build_env`], in order commit, date).
+//! names come from the code that sets them ([`crate::build_env_names`], in order commit, date).
 //! Checked in the production Rust of an app's `src-tauri/`: `.build_info(` must pass `option_env!` of exactly those two names, and
 //! `AppInfo::new(` must read exactly the commit name. Not looked at: comments, strings, `tests/`, benches and every `#[cfg(test)]` item.
 //!
@@ -23,10 +23,7 @@ static OPTION_ENV: LazyLock<Regex> = LazyLock::new(|| rx(r#"option_env!\s*\(\s*"
 
 /// The names build-env sets, in order: commit, date.
 pub fn build_env_names() -> Vec<String> {
-    crate::ci_build_env::build_env(&std::collections::HashMap::new(), &|| None, std::time::UNIX_EPOCH)
-        .iter()
-        .map(|(k, _)| k.to_string())
-        .collect()
+    vec![crate::build_env_names::COMMIT.to_string(), crate::build_env_names::DATE.to_string()]
 }
 
 /// A problem in the production part of a Rust source.
@@ -70,8 +67,16 @@ pub fn build_info_problems(source: &str, names: &[String]) -> Vec<Problem> {
         };
         if !ok {
             let what = if info { ".build_info" } else { "AppInfo::new" };
-            let got = if read.is_empty() { "no option_env! names".to_string() } else { read.join(" and ") };
-            let want = if info { names.join(" and ") } else { format!("exactly {}", names[0]) };
+            let got = if read.is_empty() {
+                "no option_env! names".to_string()
+            } else {
+                read.join(" and ")
+            };
+            let want = if info {
+                names.join(" and ")
+            } else {
+                format!("exactly {}", names[0])
+            };
             out.push(Problem {
                 line: lines.line(m.start()),
                 message: format!(
@@ -186,6 +191,9 @@ mod tests {
         assert!(build_info_problems("// .build_info(option_env!(\"X\"), option_env!(\"Y\"))\n", &n).is_empty());
         assert!(build_info_problems("let s = \"// .build_info(a)\";\n", &n).is_empty());
         assert!(build_info_problems("#[cfg(test)]\nmod t { fn f() { x.build_info(None, None); } }\n", &n).is_empty());
-        assert_eq!(build_info_problems("#[cfg(test)]\nuse x::y;\nx.build_info(None, None);\n", &n).len(), 1);
+        assert_eq!(
+            build_info_problems("#[cfg(test)]\nuse x::y;\nx.build_info(None, None);\n", &n).len(),
+            1
+        );
     }
 }

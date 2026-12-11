@@ -17,7 +17,10 @@ fn join(lines: &[&str]) -> String {
 fn c54_identifiers_in_code_and_the_good_levels() {
     let d = tree_of(&[
         ("src/a_bad.rs", &format!("fn lower() {{\n    {BG}\n}}\n")),
-        ("src/b_bad.rs", "use libc::qos_class_t::QOS_CLASS_BACKGROUND;\nfn f() { set(QOS_CLASS_BACKGROUND) }\n"),
+        (
+            "src/b_bad.rs",
+            "use libc::qos_class_t::QOS_CLASS_BACKGROUND;\nfn f() { set(QOS_CLASS_BACKGROUND) }\n",
+        ),
         ("src/c_good.rs", "fn lower() { set(QOS_CLASS_UTILITY) }\n"),
         (
             "src/d_good.rs",
@@ -67,7 +70,10 @@ fn c54_raw_numbers_constants_and_the_thread_priority_crate() {
                 "unsafe { SetPriorityClass(child, PROCESS_CREATION_FLAGS(64)) };",
             ]),
         ),
-        ("src/b_good.rs", "cmd.creation_flags(0x0001_0000);\ncmd.creation_flags(0x4000 | 0x0800_0000);\nTHREAD_PRIORITY(-1)\n"),
+        (
+            "src/b_good.rs",
+            "cmd.creation_flags(0x0001_0000);\ncmd.creation_flags(0x4000 | 0x0800_0000);\nTHREAD_PRIORITY(-1)\n",
+        ),
         (
             "src/c_bad.rs",
             &join(&[
@@ -82,7 +88,10 @@ fn c54_raw_numbers_constants_and_the_thread_priority_crate() {
                 "set_winapi_thread_priority(h, WinAPIThreadPriority::BackgroundModeBegin)?;",
             ]),
         ),
-        ("src/d_good.rs", "const GENTLE: u32 = 0x4000;\ncmd.creation_flags(GENTLE);\nlet x = 2 << 13;\n"),
+        (
+            "src/d_good.rs",
+            "const GENTLE: u32 = 0x4000;\ncmd.creation_flags(GENTLE);\nlet x = 2 << 13;\n",
+        ),
         ("src/e_good.rs", "set_current_thread_priority(ThreadPriority::Min)?;\n"),
         (
             "src/f_edge.rs",
@@ -154,10 +163,15 @@ fn c54_commands_by_basename_and_their_own_argument_lists() {
 fn c54_service_settings_in_plists_units_and_the_rust_that_renders_them() {
     let d = tree_of(&[
         ("a_bg.plist", &plist("    <key>ProcessType</key>\n    <string>Background</string>")),
-        ("a_adaptive.plist", &plist("    <key>ProcessType</key>\n    <string>Adaptive</string>")),
+        (
+            "a_adaptive.plist",
+            &plist("    <key>ProcessType</key>\n    <string>Adaptive</string>"),
+        ),
         (
             "a_xpc.plist",
-            &plist("    <key>MachServices</key>\n    <dict><key>net.x</key><true/></dict>\n    <key>ProcessType</key>\n    <string>Adaptive</string>"),
+            &plist(
+                "    <key>MachServices</key>\n    <dict><key>net.x</key><true/></dict>\n    <key>ProcessType</key>\n    <string>Adaptive</string>",
+            ),
         ),
         ("a_lowio.plist", &plist("    <key>LowPriorityIO</key>\n    <true/>")),
         ("a_lowbg.plist", &plist("    <key>LowPriorityBackgroundIO</key>\n    <true/>")),
@@ -166,12 +180,23 @@ fn c54_service_settings_in_plists_units_and_the_rust_that_renders_them() {
             "a_comment.plist",
             &plist("    <!-- <key>LowPriorityIO</key><true/> -->\n    <key>ProcessType</key>\n    <string>Standard</string>"),
         ),
-        ("a_args.plist", &plist("    <key>ProgramArguments</key>\n    <array>\n      <string>/usr/sbin/taskpolicy</string>\n      <string>-b</string>\n      <string>/bin/x</string>\n    </array>")),
+        (
+            "a_args.plist",
+            &plist(
+                "    <key>ProgramArguments</key>\n    <array>\n      <string>/usr/sbin/taskpolicy</string>\n      <string>-b</string>\n      <string>/bin/x</string>\n    </array>",
+            ),
+        ),
         ("a_shell.plist", &plist("    <string>taskpolicy -b /bin/x; ionice -c3 y</string>")),
         ("b_io.service", "[Service]\nNice=10\nIOSchedulingClass=idle\n"),
         ("b_both.service", "[Service]\nIOSchedulingClass = 3\nCPUSchedulingPolicy=idle\n"),
-        ("b_good.service", "[Service]\n# IOSchedulingClass=idle\nIOSchedulingClass=best-effort\nCPUSchedulingPolicy=batch\n"),
-        ("b_exec.timer", "[Service]\nExecStart=-@/usr/bin/ionice ionice-alias -c3 /x\nExecStop=!!/usr/bin/chrt --idle 0 /y\nExecReload=\n"),
+        (
+            "b_good.service",
+            "[Service]\n# IOSchedulingClass=idle\nIOSchedulingClass=best-effort\nCPUSchedulingPolicy=batch\n",
+        ),
+        (
+            "b_exec.timer",
+            "[Service]\nExecStart=-@/usr/bin/ionice ionice-alias -c3 /x\nExecStop=!!/usr/bin/chrt --idle 0 /y\nExecReload=\n",
+        ),
         ("c/systemd/x.conf", "[Service]\nIOSchedulingClass=idle\n"),
         ("c/other.conf", "[Service]\nIOSchedulingClass=idle\n"),
     ]);
@@ -188,7 +213,10 @@ fn c54_service_settings_from_rust_sources() {
 }
 "#,
         ),
-        ("src/b.rs", "const P: &str = \"\\t<key>ProcessType</key>\\n\\t<string>Background</string>\\n\";\n"),
+        (
+            "src/b.rs",
+            "const P: &str = \"\\t<key>ProcessType</key>\\n\\t<string>Background</string>\\n\";\n",
+        ),
         (
             "src/c.rs",
             "fn f(o: &mut String) {\n    key(o, \"LowPriorityIO\");\n    o.push_str(\"    <true/>\\n\");\n}\n",
@@ -198,8 +226,14 @@ fn c54_service_settings_from_rust_sources() {
             "fn f(o: &mut String) {\n    key(o, \"LowPriorityIO\");\n    o.push_str(\"    <false/>\\n\");\n}\n",
         ),
         ("src/e.rs", "fn parse(t: &str) -> bool { t.contains(\"LowPriorityIO\") }\n"),
-        ("src/f.rs", "// writes IOSchedulingClass=idle and <key>LowPriorityIO</key>\nfn f() {}\n"),
-        ("src/g.rs", "let spec = ServiceSpec::builder(\"x\")\n    .process_type(ProcessType::Background)\n    .build();\n"),
+        (
+            "src/f.rs",
+            "// writes IOSchedulingClass=idle and <key>LowPriorityIO</key>\nfn f() {}\n",
+        ),
+        (
+            "src/g.rs",
+            "let spec = ServiceSpec::builder(\"x\")\n    .process_type(ProcessType::Background)\n    .build();\n",
+        ),
         ("src/h.rs", "    .process_type(ProcessType::Interactive)\n"),
         (
             "src/i.rs",
@@ -248,22 +282,52 @@ fn c54_tests_match_arms_waivers_and_unused_waivers() {
         ("src/a_code_and_tests.rs", &format!("{code}{tests}")),
         ("crates/a/tests/golden/a.service", "[Service]\nIOSchedulingClass=idle\n"),
         ("crates/a/tests/it/render.rs", code),
-        ("src/b_tests_mod.rs", "fn f() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_ne!(class(), QOS_CLASS_BACKGROUND); }\n}\n"),
+        (
+            "src/b_tests_mod.rs",
+            "fn f() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_ne!(class(), QOS_CLASS_BACKGROUND); }\n}\n",
+        ),
         (
             "src/c_arms.rs",
             "match class {\n    QOS_CLASS_BACKGROUND => \"background\",\n    Some(SCHED_IDLE) => \"idle\",\n    _ => \"other\",\n}\nmatch self {\n    ProcessType::Background => \"Background\",\n}\n",
         ),
-        ("src/d_reason.rs", &format!("// conformance: background-qos — cache sweeps nobody waits on\n{BG}\n")),
+        (
+            "src/d_reason.rs",
+            &format!("// conformance: background-qos — cache sweeps nobody waits on\n{BG}\n"),
+        ),
         ("src/e_no_reason.rs", &format!("{BG} // conformance: background-qos\n")),
-        ("src/f_other_line.rs", &format!("set(QOS_CLASS_UTILITY); // conformance: background-qos — idle sweep\n{BG}\n")),
-        ("src/g_in_string.rs", &format!("let s = \"// conformance: background-qos — nobody waits\";\n{BG}\n")),
-        ("src/h_same_line_string.rs", &format!("{BG} let s = \"conformance: background-qos — nobody waits\";\n")),
-        ("src/i_stale.rs", "// conformance: background-qos — the old idle sweep\nset(QOS_CLASS_UTILITY);\n"),
+        (
+            "src/f_other_line.rs",
+            &format!("set(QOS_CLASS_UTILITY); // conformance: background-qos — idle sweep\n{BG}\n"),
+        ),
+        (
+            "src/g_in_string.rs",
+            &format!("let s = \"// conformance: background-qos — nobody waits\";\n{BG}\n"),
+        ),
+        (
+            "src/h_same_line_string.rs",
+            &format!("{BG} let s = \"conformance: background-qos — nobody waits\";\n"),
+        ),
+        (
+            "src/i_stale.rs",
+            "// conformance: background-qos — the old idle sweep\nset(QOS_CLASS_UTILITY);\n",
+        ),
         ("src/j_short_reason.rs", &format!("// conformance: background-qos — ab\n{BG}\n")),
-        ("src/k_dashes.rs", &format!("// conformance: background-qos -- two dashes then a reason\n{BG}\n")),
-        ("linux/agent.service", "[Service]\n# conformance: background-qos — nightly cache sweep nobody waits on\nIOSchedulingClass=idle\n"),
-        ("macos/agent.plist", &plist("    <key>ProcessType</key>\n    <string>Background</string>")),
-        ("win/w.rs", "fn lower() {\n    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };\n}\n"),
+        (
+            "src/k_dashes.rs",
+            &format!("// conformance: background-qos -- two dashes then a reason\n{BG}\n"),
+        ),
+        (
+            "linux/agent.service",
+            "[Service]\n# conformance: background-qos — nightly cache sweep nobody waits on\nIOSchedulingClass=idle\n",
+        ),
+        (
+            "macos/agent.plist",
+            &plist("    <key>ProcessType</key>\n    <string>Background</string>"),
+        ),
+        (
+            "win/w.rs",
+            "fn lower() {\n    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };\n}\n",
+        ),
         ("crates/a/src/bad.rs", &format!("fn lower() {{\n    {BG}\n}}\n")),
         ("crates/a/src/bare.rs", &format!("// conformance: background-qos\n{BG}\n")),
     ]);
@@ -286,11 +350,20 @@ fn c54_the_lexer_reads_comments_strings_raw_strings_chars_and_lifetimes() {
                 "let cs = cr\"SCHED_IDLE\"; let m = SCHED_IDLE;",
             ]),
         ),
-        ("src/b.rs", "let open = \"never closed QOS_CLASS_BACKGROUND\nlet next = QOS_CLASS_BACKGROUND;\n"),
+        (
+            "src/b.rs",
+            "let open = \"never closed QOS_CLASS_BACKGROUND\nlet next = QOS_CLASS_BACKGROUND;\n",
+        ),
         ("src/c.rs", "/* never closed QOS_CLASS_BACKGROUND\nlet next = SCHED_IDLE;\n"),
         ("src/d.rs", "let é = SCHED_IDLE; // é SCHED_IDLE\nlet 😀x = SCHED_IDLE;\n"),
-        ("src/e.rs", "#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod t {\n    fn f() { SCHED_IDLE }\n}\nfn after() { SCHED_IDLE }\n"),
-        ("src/f.rs", "#[cfg(test)]\nuse x::y;\nfn after() { SCHED_IDLE }\n#[cfg(test)] mod inline { fn g() { SCHED_IDLE } }\nfn z() { SCHED_IDLE }\n"),
+        (
+            "src/e.rs",
+            "#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod t {\n    fn f() { SCHED_IDLE }\n}\nfn after() { SCHED_IDLE }\n",
+        ),
+        (
+            "src/f.rs",
+            "#[cfg(test)]\nuse x::y;\nfn after() { SCHED_IDLE }\n#[cfg(test)] mod inline { fn g() { SCHED_IDLE } }\nfn z() { SCHED_IDLE }\n",
+        ),
     ]);
     hold("c54-lexer", "C54", d.path());
 }
