@@ -66,6 +66,10 @@ fn repo() -> Fixture {
         std::fs::remove_file(b.join("gone.txt")).unwrap();
         commit(b, &[("a.txt", "1\nY\n3\n")], "feat: main moves on");
         git(b, &["update-ref", "refs/remotes/origin/main", "main"]);
+        // Every branch is pushed: a member's commit is origin's head (decision 364).
+        for name in ["old", "clean", "conflict", "broken"] {
+            git(b, &["update-ref", &format!("refs/remotes/origin/{name}"), name]);
+        }
     });
     let dir = tempfile::tempdir().unwrap();
     copy_tree(&t, dir.path());
@@ -242,6 +246,7 @@ fn needs_ui_branch(r: &Fixture) {
         ],
         "feat: needs ui",
     );
+    git(r.path(), &["update-ref", "refs/remotes/origin/needs-ui", "needs-ui"]);
     git(r.path(), &["checkout", "-q", "main"]);
 }
 
@@ -389,6 +394,39 @@ fn a_clean_branch_reports_ok() {
     assert_eq!(report.data["all_ok"], true);
 }
 
+/// Decision 364, the replay of trains bh and bi: `chore/gates-review-deletions` was measured at the main checkout's stale local branch
+/// (behind origin), whose old head conflicts with main, while origin's head (which had merged main) is clean. Here `stale` is local at
+/// its old head (`a.txt` line 2 is `X`: conflicts with main's `Y`) and origin's head has merged main. Ready-check measures origin's head,
+/// says `ok`, and names the local copy with both commits and the fix. Red on the old resolver (local first): `conflict: a.txt`.
+#[test]
+fn a_stale_local_branch_behind_origin_is_not_measured_origins_head_is_and_the_line_names_both() {
+    let r = repo();
+    let d = r.path();
+    git(d, &["checkout", "-q", "-b", "stale", "old"]);
+    commit(d, &[("a.txt", "1\nX\n3\n")], "feat: stale's first head");
+    let old = git(d, &["rev-parse", "HEAD"]);
+    git(d, &["merge", "-q", "-X", "theirs", "--no-edit", "main"]);
+    commit(d, &[("stale.txt", "s\n")], "feat: after merging main");
+    let new = git(d, &["rev-parse", "HEAD"]);
+    git(d, &["update-ref", "refs/remotes/origin/stale", &new]);
+    git(d, &["checkout", "-q", "main"]);
+    git(d, &["branch", "-f", "stale", &old]);
+    // The shape: the local branch is an ancestor of origin's, its head conflicts with main and origin's does not.
+    assert!(crate::git::Git::new(d).is_ancestor(&old, &new).unwrap());
+    let (report, _) = check(&r, &["stale"], &Fake(compiles), 1);
+    assert_eq!(verdicts(&report), [("stale".to_string(), "ok".to_string())], "{}", report.text);
+    assert_eq!(report.data["branches"][0]["sha"], json!(new));
+    let line = report.text.lines().find(|l| l.starts_with("stale")).unwrap();
+    assert!(
+        line.contains(&old[..9]) && line.contains(&new[..9]) && line.contains("git branch -f stale origin/stale"),
+        "{line}"
+    );
+    // Control: once the local copy is put right, nothing is noted.
+    git(d, &["branch", "-f", "stale", &new]);
+    let (fixed, _) = check(&r, &["stale"], &Fake(compiles), 1);
+    assert!(!fixed.text.contains("git branch -f"), "{}", fixed.text);
+}
+
 #[test]
 fn a_conflicting_branch_reports_conflict_with_its_paths() {
     let r = repo();
@@ -439,7 +477,7 @@ fn rows_that_cannot_look_and_unknown_branches_are_not_measured_never_ok() {
         ]
     );
     assert!(
-        flat(&report.text).contains("nope not measured: no branch or ref named nope"),
+        flat(&report.text).contains("nope not measured: nope has no pushed copy"),
         "{}",
         report.text
     );

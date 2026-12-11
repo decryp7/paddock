@@ -5418,6 +5418,16 @@ report-only), and nothing at the landing asked about it, so a red night could st
 per red job with its failing step's first error. A nightly that cannot be read, or none whose commit carries the rule, is not held. The hold
 starts report-only (one `::warning::` line) and blocks once its first green use is recorded (`./dev ci guard-record --guard red-nightly`).
 
+## ready-check measured a stale local branch (2026-12-10, fix/member-commit-resolver, ER-21, ER-22, ER-33, decision 364)
+
+In trains bh and bi `merge ready-check` reported `chore/gates-review-deletions` as a conflict; the integrator's `git merge-tree` of origin's
+head was clean. The tool looked the name up as a local branch first, and the main checkout still had the branch at e88784ad7, two days
+behind origin's a4fbfd272 (before it merged main for decision 339), whose old head does conflict. `merge member` and sync-member each had
+their own lookup too (train ak's wrong `Paddock-Member` from a flat local branch was the first instance of the class). **Rule:** a member's
+commit is read in one place, as origin's pushed head; a differing local copy is named with both commits and the fix, and a name with no
+pushed copy is not measured. Tests: `a_stale_local_branch_behind_origin_is_not_measured_origins_head_is_and_the_line_names_both` (the replay,
+red on the old resolver with `conflict`) and `the_three_tools_resolve_a_member_only_through_this_module`.
+
 ## Two holds of one tool got one name and the first drop took the second's binary (2026-12-11, fix/tool-hold-unique-name, ER-51)
 
 On train bi every slow row after the first was NOT MEASURED ("throttle ... is not installed"): two slow rows held throttle at the same
