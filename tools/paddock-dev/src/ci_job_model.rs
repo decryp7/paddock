@@ -77,6 +77,8 @@ pub enum Part {
     Conventions,
     /// The result record of the jobs and the `job-record` action.
     Record,
+    /// The artifact uploads of ci.yml: a diagnostic record is bounded and never fatal, a result stays fatal.
+    Upload,
     /// The rendered job names.
     Names,
     /// The bridge to `plan_gitea::CI_JOBS`, while that table exists.
@@ -337,6 +339,7 @@ pub fn findings(workflow: &str, inputs: &str, actions: &BTreeMap<String, String>
     };
     conventions(&model, &mut out);
     record_action(actions, &mut out);
+    uploads(workflow, &mut out);
     names(&model, &mut out);
     bridge(&model, &mut out);
     out
@@ -378,6 +381,79 @@ fn record_action(actions: &BTreeMap<String, String>, out: &mut Vec<Finding>) {
         }
         if step.get_text("timeout-minutes").is_none() {
             out.push(finding(Part::Record,None, format!("the `job-record` action's step `uses: {uses}` must have a `timeout-minutes`: a dead artifact service must cost seconds, not minutes")));
+        }
+    }
+}
+
+/// The v4 fork every artifact upload of ci.yml goes through.
+const UPLOAD_ACTION: &str = "ChristopherHX/gitea-upload-artifact@";
+
+/// What an upload of ci.yml carries (user decision 362, 2026-12-10; nightly runs 9772, 9851 and 9945: five lost attempts of `plan-record`
+/// ended its step in exit 1 and skipped every job after the plan). A **diagnostic** record helps to read a run and decides nothing: its step is
+/// `continue-on-error: true`, has a `timeout-minutes` and is followed by a step that says `record not uploaded`. A **result** (what a test
+/// run or a release produced, which a person or a later job reads as the answer) stays fatal: it has no `continue-on-error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadKind {
+    /// The plan's selection record, the coverage file, the Windows Chrome logs.
+    Diagnostic,
+    /// The browser tests' failure reports.
+    Result,
+}
+
+/// The kind of the artifact named `name` (a template with `${{ }}` parts keeps its literal start or middle); `None` for one not declared here:
+/// a new upload is classified when it is added, never by default (ER-52: an unresolved case fails closed).
+pub fn upload_kind(name: &str) -> Option<UploadKind> {
+    let diagnostic = ["plan-record", "crates-lcov", "chrome-logs-"];
+    let result = ["e2e-webkit-results"];
+    if diagnostic.iter().any(|d| name.starts_with(d)) {
+        Some(UploadKind::Diagnostic)
+    } else if result.contains(&name) || name.contains("-results-") {
+        Some(UploadKind::Result)
+    } else {
+        None
+    }
+}
+
+/// Every upload step of `workflow` is declared ([`upload_kind`]) and keeps its kind's conventions (ER-42: read through the YAML reader).
+fn uploads(workflow: &str, out: &mut Vec<Finding>) {
+    let Ok(doc) = paddock_ci_config::yaml::parse(workflow) else {
+        return;
+    };
+    let Some(jobs) = doc.get("jobs") else { return };
+    for (job, node) in jobs.entries() {
+        let steps = node.get("steps").map(|s| s.items()).unwrap_or_default();
+        for (i, step) in steps.iter().enumerate() {
+            if !step.get_text("uses").is_some_and(|u| u.starts_with(UPLOAD_ACTION)) {
+                continue;
+            }
+            let name = step.get("with").and_then(|w| w.get_text("name")).unwrap_or_default();
+            let at = |what: String| finding(Part::Upload, Some(job), format!("the upload of `{name}`: {what}"));
+            match upload_kind(name) {
+                None => out.push(at("is not declared as a diagnostic record or a result in `ci_job_model::upload_kind`: say which, so its failure is judged the right way".into())),
+                Some(UploadKind::Result) => {
+                    if step.get_text("continue-on-error") == Some("true") {
+                        out.push(at("carries a test result and must stay fatal: remove `continue-on-error`".into()));
+                    }
+                }
+                Some(UploadKind::Diagnostic) => {
+                    if step.get_text("continue-on-error") != Some("true") {
+                        out.push(at("is a diagnostic record and must be `continue-on-error: true`: a lost record never fails the job".into()));
+                    }
+                    if step.get_text("timeout-minutes").is_none() {
+                        out.push(at("is a diagnostic record and must have a `timeout-minutes`: a dead artifact service must cost seconds, not minutes".into()));
+                    }
+                    let says = |id: &str| {
+                        steps[i + 1..].iter().any(|n| {
+                            n.get_text("if").is_some_and(|c| c.contains(&format!("steps.{id}.outcome")) && c.contains("failure"))
+                                && n.get_text("run").is_some_and(|r| r.contains("not uploaded"))
+                        })
+                    };
+                    match step.get_text("id") {
+                        Some(id) if says(id) => {}
+                        _ => out.push(at("is a diagnostic record and needs an `id` and a later step `if: steps.<id>.outcome == 'failure'` whose `run` says `record not uploaded`".into())),
+                    }
+                }
+            }
         }
     }
 }
@@ -528,6 +604,53 @@ mod tests {
             .into_iter()
             .filter(|f| f.part != Part::Bridge)
             .collect()
+    }
+
+    /// A workflow of one job whose steps are `steps`.
+    fn one_job(steps: &str) -> String {
+        format!("name: ci\njobs:\n  plan:\n    steps:\n{steps}")
+    }
+
+    const GOOD_RECORD: &str = "      - id: save\n        continue-on-error: true\n        timeout-minutes: 2\n        uses: ChristopherHX/gitea-upload-artifact@abc\n        with:\n          name: plan-record\n      - if: steps.save.outcome == 'failure'\n        run: echo \"::warning::record not uploaded\"\n";
+
+    fn upload_findings(workflow: &str) -> Vec<Finding> {
+        let mut out = Vec::new();
+        uploads(workflow, &mut out);
+        out
+    }
+
+    /// User decision 362: nightly 9945's `plan-record` upload failed five times and ended its step in exit 1, which skipped ci.yml's every job.
+    #[test]
+    fn a_diagnostic_upload_that_is_fatal_or_unbounded_or_silent_is_a_finding() {
+        assert_eq!(upload_findings(&one_job(GOOD_RECORD)), Vec::<Finding>::new());
+        for (broken, why) in [
+            (GOOD_RECORD.replace("        continue-on-error: true\n", ""), "continue-on-error"),
+            (GOOD_RECORD.replace("        timeout-minutes: 2\n", ""), "timeout-minutes"),
+            (GOOD_RECORD.replace("record not uploaded", "done"), "record not uploaded"),
+            (
+                GOOD_RECORD.replace("steps.save.outcome", "steps.other.outcome"),
+                "record not uploaded",
+            ),
+        ] {
+            let found = upload_findings(&one_job(&broken));
+            assert!(
+                found.len() == 1 && found[0].part == Part::Upload && found[0].message.contains(why),
+                "{why}: {found:?}"
+            );
+        }
+    }
+
+    /// A result stays fatal and an upload nobody declared fails closed (ER-52, ER-33).
+    #[test]
+    fn a_result_upload_stays_fatal_and_an_undeclared_upload_is_a_finding() {
+        let result = "      - uses: ChristopherHX/gitea-upload-artifact@abc\n        with:\n          name: e2e-webkit-results\n";
+        assert_eq!(upload_findings(&one_job(result)), Vec::<Finding>::new());
+        let loosened = result.replace("        with:", "        continue-on-error: true\n        with:");
+        assert!(upload_findings(&one_job(&loosened))[0].message.contains("must stay fatal"));
+        let unknown = result.replace("e2e-webkit-results", "something-new");
+        assert!(upload_findings(&one_job(&unknown))[0].message.contains("not declared"));
+        // Positive control: a step that is not an upload is not looked at.
+        assert!(upload_findings(&one_job("      - run: echo hi\n")).is_empty());
     }
 
     #[test]

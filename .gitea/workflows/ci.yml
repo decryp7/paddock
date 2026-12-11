@@ -230,13 +230,23 @@ jobs:
       # nothing to the repository (`permissions: contents: read`). The nightly reads it through the Actions API, which lists only v4
       # artifacts (Gitea 28: routers/api/v1/repo/action.go), so this is the Gitea fork of the v4 action (docs/research/2026-11-ci-artifacts-v4.md). `retention-days` is escape::RETENTION_DAYS (a paddock-dev test ties them). A missing file is a warning: the commit is
       # then `not measured` at night, never clean.
+      # A diagnostic record, bounded and never fatal (user decision 362, 2026-12-10; ci_job_model `uploads`): nightlies 9772, 9851 and 9945 lost
+      # it five times (each try ends about 5 s after it starts, the back-off adds about 3, 5.5, 9 and 12.5 s) and the failed step skipped every job
+      # after the plan. `timeout-minutes: 2` is the fork's own retries (about 60 s, measured in those logs) plus margin; a healthy upload of
+      # this file takes under 1 s.
       - name: Save the selection record
+        id: save-plan-record
+        continue-on-error: true
+        timeout-minutes: 2
         uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: plan-record
           path: ${{ runner.temp }}/plan-record/record.json
           retention-days: 14
           if-no-files-found: warn
+      - name: Say that the selection record was not uploaded
+        if: ${{ !cancelled() && steps.save-plan-record.outcome == 'failure' }}
+        run: echo "::warning::selection record not uploaded (the artifact service failed or timed out, see the step above); the nightly counts this commit as not measured, never clean."
 
       # ADR 0123 §7: the one check at the source of the job layout (the model builds, every job keeps the conventions, `render` is
       # injective over the legs the planner emits). Every run, whatever the change (ER-41); the member gate runs it too (`job-model`
@@ -1027,12 +1037,18 @@ jobs:
         env:
           PADDOCK_REQUIRE_TEST_BROWSER: "1"
         run: ./dev ci run crates coverage
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      - id: save-crates-lcov
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         if: failure()
+        continue-on-error: true
+        timeout-minutes: 2
         with:
           name: crates-lcov
           path: crates/lcov.info
           if-no-files-found: ignore
+      - if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.save-crates-lcov.outcome == 'failure' }}
+        shell: bash
+        run: echo "::warning::crates-lcov record not uploaded (the artifact service failed or timed out); the coverage file is lost for this run."
       # The container runs as root and the orphan guardian is off for root: run its acting tests as an unprivileged user
       # (ADR 0076 amendment 2026-11-09; ./dev ci guardian-as-user prints one ::error:: per failure; the shell stays behind conformance/ci/kit.sh for tag runs).
       - name: Orphan guardian as a user (Linux)
@@ -1277,12 +1293,18 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (steps.cache_check.outputs.held == 'false' || steps.cache_record.outputs.held == 'false') }}
         run: echo "::notice::test cache not held on this job (store check or record); its tests ran, so the run is not blocked (user decision 287)"
 
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      - id: save-chrome-logs
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         if: failure() && runner.os == 'Windows'
+        continue-on-error: true
+        timeout-minutes: 2
         with:
           name: chrome-logs-${{ runner.os }}
           path: ${{ runner.temp }}/chrome-logs
           if-no-files-found: ignore
+      - if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.save-chrome-logs.outcome == 'failure' }}
+        shell: bash
+        run: echo "::warning::chrome-logs record not uploaded (the artifact service failed or timed out); the browser logs are lost for this run."
 
       # The crates whose code changes with an optional feature off (cfg(not(feature)) paths, a default feature that can be
       # turned off) also run without it. Cargo unifies features across the packages of one run, so a crate that another
