@@ -779,8 +779,10 @@ pub fn run_checks_with_threads(
         &selected,
         threads.map_or_else(|| check_threads(selected.len()), |n| n.max(1)),
         |check| {
+            UNREAD.with(|u| u.borrow_mut().clear());
             let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))).map_err(|p| panic_text(p.as_ref()));
-            (attempt, control_holds(check.as_ref()))
+            let unread = UNREAD.with(|u| std::mem::take(&mut *u.borrow_mut()));
+            (attempt, control_holds(check.as_ref()), unread)
         },
     );
     lex::rust::forget_memo();
