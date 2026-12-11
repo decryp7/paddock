@@ -1283,69 +1283,81 @@ fn train_ij_line() -> Line {
 /// future, so a walk from the tip meets all of them before main's own commit `x`: a train of many members, as on 2026-11-26 (train
 /// r's push found `x` 222 commits down the history, past the 200 the candidate line used to read).
 fn train_ij_line_with(members: usize) -> Line {
-    let dir = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let out = crate::git_env::git()
-            .arg("-C")
-            .arg(dir.path())
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    };
-    let commit = |file: &str, msg: &str| {
-        std::fs::write(dir.path().join(file), format!("{msg}\n")).unwrap();
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", msg]);
-        git(&["rev-parse", "HEAD"])
-    };
-    git(&["init", "-q", "-b", "main"]);
-    let b = commit("base.txt", "b");
-    if members <= 1 {
-        git(&["checkout", "-q", "-b", "train-i"]);
-        commit("member-i.txt", "member i");
-    } else {
-        use std::io::Write;
-        let mut script = format!("reset refs/heads/train-i\nfrom {b}\n");
-        for n in 0..members {
-            let msg = format!("member {n}");
-            script.push_str(&format!(
-                "commit refs/heads/train-i\ncommitter t <t@example.invalid> {} +0000\ndata {}\n{msg}\n",
-                4_102_444_800u64 + n as u64,
-                msg.len()
-            ));
+    // Built once per machine and recipe (rule 102, ER-20) for each member count; the ids are in the template's `shas` file.
+    let name = format!("line-{members}");
+    let t = paddock_testkit::git_fixture::template(&name, include_str!("tests.rs"), |build, _| {
+        let repo = build.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let root = repo.as_path();
+        let git = |args: &[&str]| {
+            let out = crate::git_env::git()
+                .arg("-C")
+                .arg(root)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let commit = |file: &str, msg: &str| {
+            std::fs::write(root.join(file), format!("{msg}\n")).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", msg]);
+            git(&["rev-parse", "HEAD"])
+        };
+        git(&["init", "-q", "-b", "main"]);
+        let b = commit("base.txt", "b");
+        if members <= 1 {
+            git(&["checkout", "-q", "-b", "train-i"]);
+            commit("member-i.txt", "member i");
+        } else {
+            use std::io::Write;
+            let mut script = format!("reset refs/heads/train-i\nfrom {b}\n");
+            for n in 0..members {
+                let msg = format!("member {n}");
+                script.push_str(&format!(
+                    "commit refs/heads/train-i\ncommitter t <t@example.invalid> {} +0000\ndata {}\n{msg}\n",
+                    4_102_444_800u64 + n as u64,
+                    msg.len()
+                ));
+            }
+            let mut child = crate::git_env::git()
+                .arg("-C")
+                .arg(root)
+                .args(["fast-import", "--quiet"])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+            assert!(child.wait().unwrap().success(), "fast-import");
+            git(&["checkout", "-q", "train-i"]);
         }
-        let mut child = crate::git_env::git()
-            .arg("-C")
-            .arg(dir.path())
-            .args(["fast-import", "--quiet"])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
-        assert!(child.wait().unwrap().success(), "fast-import");
+        git(&["checkout", "-q", "main"]);
+        let x = commit("x.txt", "x");
         git(&["checkout", "-q", "train-i"]);
-    }
-    git(&["checkout", "-q", "main"]);
-    let x = commit("x.txt", "x");
-    git(&["checkout", "-q", "train-i"]);
-    git(&["merge", "-q", "--no-ff", "-m", "merge main into train i", "main"]);
-    let t = git(&["rev-parse", "HEAD"]);
-    git(&["checkout", "-q", "main"]);
-    git(&["merge", "-q", "--ff-only", "train-i"]);
-    git(&["checkout", "-q", "-b", "train-j"]);
-    let y = commit("y.txt", "y");
-    git(&["checkout", "-q", "main"]);
-    git(&["merge", "-q", "--ff-only", "train-j"]);
+        git(&["merge", "-q", "--no-ff", "-m", "merge main into train i", "main"]);
+        let t = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "main"]);
+        git(&["merge", "-q", "--ff-only", "train-i"]);
+        git(&["checkout", "-q", "-b", "train-j"]);
+        let y = commit("y.txt", "y");
+        git(&["checkout", "-q", "main"]);
+        git(&["merge", "-q", "--ff-only", "train-j"]);
+        std::fs::write(build.join("shas"), format!("{b}\n{x}\n{t}\n{y}\n")).unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    paddock_testkit::git_fixture::copy_tree(&t.join("repo"), dir.path());
+    let shas = std::fs::read_to_string(t.join("shas")).unwrap();
+    let mut it = shas.lines().map(str::to_string);
+    let (b, x, t, y) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
     Line { dir, b, x, t, y }
 }
 

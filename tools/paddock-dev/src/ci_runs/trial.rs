@@ -528,7 +528,11 @@ mod tests {
     /// A private copy of the template, made with no git start: both folders are copied and the working copy's `origin` url, the one
     /// absolute path in it, is pointed at the copy of the origin.
     fn world() -> World {
-        let t = template();
+        world_from(&template())
+    }
+
+    /// [`world`] of another template with the same layout (`origin.git`, `work`), such as a scenario built on top of the world's.
+    fn world_from(t: &Path) -> World {
         let (torigin, twork) = (t.join("origin.git"), t.join("work"));
         let dir = tempfile::tempdir().unwrap();
         let origin = dir.path().join("origin.git");
@@ -913,40 +917,67 @@ mod tests {
     }
 
     /// A merge made by hand on a stale tree: the member forked before the target gave `f.txt` its four lines, and the merge result is
-    /// the file without them (the target changed the file since the fork, so the member's diff does not explain the loss).
-    fn stale_merge(w: &World, member_message: &str) -> String {
-        commit(w, "main", "f.txt", OLD, "main");
-        git_in(&w.work, &["checkout", "-q", "-B", "feat/stale", "main"]);
-        std::fs::write(w.work.join("f.txt"), format!("{OLD}own\n")).unwrap();
-        git_in(&w.work, &["add", "-A"]);
-        git_in(&w.work, &["commit", "-q", "-m", member_message]);
-        commit(w, "main", "f.txt", &format!("{OLD}{ADDED}"), "main");
-        git_in(&w.work, &["checkout", "-q", "-B", "stale-result", "main"]);
-        std::fs::write(w.work.join("f.txt"), OLD).unwrap();
-        git_in(&w.work, &["add", "-A"]);
-        git_in(&w.work, &["commit", "-q", "-m", "tree of the stale merge"]);
-        let tree = git_in(&w.work, &["rev-parse", "stale-result^{tree}"]);
-        git_in(
-            &w.work,
-            &[
-                "commit-tree",
-                &tree,
-                "-p",
-                "main",
-                "-p",
-                "feat/stale",
-                "-m",
-                "Merge feat/stale into main",
-            ],
-        )
+    /// the file without them (the target changed the file since the fork, so the member's diff does not explain the loss). The history
+    /// is built once per machine and recipe on top of the world's template (rule 102, ER-20), one template per member message; the
+    /// merge's id is stored beside it. Returns the test's private copy and the merge.
+    fn stale_merge(member_message: &str) -> (World, String) {
+        let name = if member_message.contains("Reverted:") {
+            "trial-stale-answered"
+        } else {
+            "trial-stale"
+        };
+        let t = paddock_testkit::git_fixture::template(name, include_str!("trial.rs"), |build, ready| {
+            let base = template();
+            let (origin, work) = (build.join("origin.git"), build.join("work"));
+            paddock_testkit::git_fixture::copy_tree(&base.join("origin.git"), &origin);
+            paddock_testkit::git_fixture::copy_tree(&base.join("work"), &work);
+            // While it is built the working copy pushes to the scratch origin; the url names the template's final place afterwards.
+            let cfg = work.join(".git").join("config");
+            let text = std::fs::read_to_string(&cfg).unwrap();
+            std::fs::write(&cfg, text.replace(&escaped(&base.join("origin.git")), &escaped(&origin))).unwrap();
+            let w = World {
+                _dir: tempfile::tempdir().unwrap(),
+                origin: origin.clone(),
+                work: work.clone(),
+                clone: build.join("clone"),
+            };
+            commit(&w, "main", "f.txt", OLD, "main");
+            git_in(&w.work, &["checkout", "-q", "-B", "feat/stale", "main"]);
+            std::fs::write(w.work.join("f.txt"), format!("{OLD}own\n")).unwrap();
+            git_in(&w.work, &["add", "-A"]);
+            git_in(&w.work, &["commit", "-q", "-m", member_message]);
+            commit(&w, "main", "f.txt", &format!("{OLD}{ADDED}"), "main");
+            git_in(&w.work, &["checkout", "-q", "-B", "stale-result", "main"]);
+            std::fs::write(w.work.join("f.txt"), OLD).unwrap();
+            git_in(&w.work, &["add", "-A"]);
+            git_in(&w.work, &["commit", "-q", "-m", "tree of the stale merge"]);
+            let tree = git_in(&w.work, &["rev-parse", "stale-result^{tree}"]);
+            let merge = git_in(
+                &w.work,
+                &[
+                    "commit-tree",
+                    &tree,
+                    "-p",
+                    "main",
+                    "-p",
+                    "feat/stale",
+                    "-m",
+                    "Merge feat/stale into main",
+                ],
+            );
+            std::fs::write(build.join("merge"), &merge).unwrap();
+            let text = std::fs::read_to_string(&cfg).unwrap();
+            std::fs::write(&cfg, text.replace(&escaped(&origin), &escaped(&ready.join("origin.git")))).unwrap();
+        });
+        let merge = std::fs::read_to_string(t.join("merge")).unwrap();
+        (world_from(&t), merge)
     }
 
     /// The positive control: a stale revert (the target changed the file after the fork, the member did not delete those lines) is not
     /// answered by anything generated, and the real check still refuses it.
     #[test]
     fn a_stale_revert_gets_no_generated_answer_and_stays_refused() {
-        let w = world();
-        let merge = stale_merge(&w, "feat: own line");
+        let (w, merge) = stale_merge("feat: own line");
         assert_eq!(crate::merge_check::answer_lines(&w.work, &merge).unwrap(), Vec::<String>::new());
         let e = crate::merge_check::check_synthetic(&w.work, &merge).unwrap_err();
         assert!(e.contains("[backwards] f.txt"), "{e}");
@@ -955,8 +986,7 @@ mod tests {
     /// An answer the member's own commit message gives (`Reverted: <path>: <reason>`) is carried even where nothing is generated.
     #[test]
     fn an_answer_in_a_member_commit_message_is_carried() {
-        let w = world();
-        let merge = stale_merge(&w, "feat: own line\n\nReverted: f.txt: the member rewrites the file");
+        let (w, merge) = stale_merge("feat: own line\n\nReverted: f.txt: the member rewrites the file");
         assert_eq!(
             crate::merge_check::answer_lines(&w.work, &merge).unwrap(),
             ["Reverted: f.txt: the member rewrites the file"]
