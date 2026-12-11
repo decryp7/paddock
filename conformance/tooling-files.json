@@ -2106,6 +2106,601 @@
       "path": "tools/verify-installed.sh",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
+    },
+    {
+      "path": ".claude/hooks/docker-guard.py",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/docker-guard.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/docker-guard.test.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/kill-guard.py",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/kill-guard.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/kill-guard.test.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/lib/paddockpaths.py",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/lib/shell-forms.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/lib/shellscan.py",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/no-force-push.py",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/no-force-push.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/no-force-push.test.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/no-local-installs.py",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/no-local-installs.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/no-local-installs.test.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/no-pgrep-wait.py",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/no-pgrep-wait.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/no-pgrep-wait.test.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/paddockpaths-parity.test.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/recurring-guard.py",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/recurring-guard.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/recurring-guard.test.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/run-tests.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/scratch-root-guard.py",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/scratch-root-guard.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/scratch-root-guard.test.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/shellscan.test.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/worktree-guard.py",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/worktree-guard.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": ".claude/hooks/worktree-guard.test.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): agent guard hook: Rust rule in `paddock-dev hook` (WP-30)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/build-info.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/build-info.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/build-sidecars.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/build-sidecars.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/check-dialog-commands.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/check-dialog-commands.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/dialog-commands-analysis.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/i18n/build-locales.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/i18n/locales.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/i18n/locales.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/libduckdb.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/libduckdb.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/lint-effects.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/lint-effects.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/lint-styles.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/lint-styles.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/screenshots/capture.ts",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/visual-qa/layout-check.ts",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/visual-qa/sweep.ts",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/whats-new.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/whats-new.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/window-weight.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "apps/debrief/app/scripts/window-weight.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): app build script: ported (WP-29 or WP-28b)"
+    },
+    {
+      "path": "diagrams/scripts/export-diagrams.sh",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): diagram kit: ported as paddock-drawio (WP-31b)"
+    },
+    {
+      "path": "diagrams/tools/apply-accent.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): diagram kit: ported as paddock-drawio (WP-31b)"
+    },
+    {
+      "path": "diagrams/tools/build-kit.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): diagram kit: ported as paddock-drawio (WP-31b)"
+    },
+    {
+      "path": "diagrams/tools/code-check.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): diagram kit: ported as paddock-drawio (WP-31b)"
+    },
+    {
+      "path": "diagrams/tools/lib.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): diagram kit: ported as paddock-drawio (WP-31b)"
+    },
+    {
+      "path": "diagrams/tools/overview.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): diagram kit: ported as paddock-drawio (WP-31b)"
+    },
+    {
+      "path": "diagrams/tools/themes.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): diagram kit: ported as paddock-drawio (WP-31b)"
+    },
+    {
+      "path": "diagrams/tools/uml.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): diagram kit: ported as paddock-drawio (WP-31b)"
+    },
+    {
+      "path": "docs/images/src/app-poster.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/apps/debrief.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/apps/dyno.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/apps/pacenotes.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/apps/pitcrew.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/apps/pitwall.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/apps/recce.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/apps/sighter.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/apps/spotter.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/chrome.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/dialog-kinds.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/ecosystem.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/family.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/glyphs.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/integrations.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/mocks.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/rename-codebase-tool.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/shots.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "docs/images/src/version-links.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): poster and drawing generator: ported (WP-31c)"
+    },
+    {
+      "path": "icons/tools/art-direct.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/art-scene.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/build.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/cvd.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/design.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/icns.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/ico.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/install.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/installed-sheet.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/iso-family.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/iso-family.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/iso-kit.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/iso.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/paddock-family.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/paddock-iso-sheet.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/paddock-iso.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/paddock-pit-sheet.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/paddock-symbols.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/paddock-variants.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/placeholder-art.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/placeholder-icons.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/preview.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/scan.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/scan.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/sheet.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/shoot.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/small-flat.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/small-sheet.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/umbrella-sheet.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "icons/tools/zoom.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): icon generator: ported as `./dev icons` (WP-31a) or deleted"
+    },
+    {
+      "path": "ui/scripts/add-entry-mains.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): UI build script: ported (WP-29)"
+    },
+    {
+      "path": "ui/scripts/build-css.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): UI build script: ported (WP-29)"
+    },
+    {
+      "path": "ui/scripts/build-e2e.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): UI build script: ported (WP-29)"
+    },
+    {
+      "path": "ui/scripts/entry-mains.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): UI build script: ported (WP-29)"
+    },
+    {
+      "path": "ui/scripts/entry-mains.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): UI build script: ported (WP-29)"
+    },
+    {
+      "path": "ui/scripts/first-paint-weight.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): UI build script: ported (WP-29)"
+    },
+    {
+      "path": "ui/scripts/light-entries.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): UI build script: ported (WP-29)"
+    },
+    {
+      "path": "ui/scripts/pure-entries.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): UI build script: ported (WP-29)"
+    },
+    {
+      "path": "ui/scripts/stamp-dist.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-12-11 (rule NEW-port-deletes-twin): UI build script: ported (WP-29)"
     }
   ]
 }

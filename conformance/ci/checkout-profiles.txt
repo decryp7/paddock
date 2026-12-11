@@ -64,6 +64,9 @@ mention apps/spotter/app/ the screenshots project writes the folder (SCREENSHOTS
 mention apps/sighter/docs/diagrams/ the diagram script, run by hand
 mention conformance/test/c24-reviewed-images.test.mjs fixture strings of the C24 test (the conformance job, Linux)
 mention docs/images/src/ the diagram generators, run by hand
+mention conformance/tooling-files.json C173's baseline names the poster generators under docs/images/src as tooling files (a list of paths, read from no folder)
+mention tools/paddock-dev/src/check/c173.rs C173's tooling folders name docs/images/src (a string matched against the tracked list, read from no folder)
+mention tools/paddock-dev/tests/it/check_c173.rs C173's tests plant a file under docs/images/src in a scratch tree of their own
 mention scripts/svg-drift.mjs the SVG drift check names docs/images as the committed export of the two family drawings; it runs in the tools job (Linux, full checkout)
 mention scripts/svg-drift.test.mjs fixture strings of the drift check's test (the tools job, Linux)
 mention docs/gates.toml a glob in the register's docs.exclude list; the register is read as text, the review folder itself is not needed
