@@ -479,6 +479,55 @@ pub fn sunset(r: &Register, today: Date) -> Vec<Due> {
         .collect()
 }
 
+/// What a check found on the real tree, for [`land_at_zero`] (user decision 375, 2026-12-11, rule NEW-checks-land-at-zero).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Count {
+    /// It ran and reported this many findings (errors and warnings, after waivers).
+    Findings(usize),
+    /// The id names no check of either host (a report-only register or port): nothing to count.
+    NotACheck,
+    /// It could not be run; never a pass (ER-33).
+    NotMeasured(String),
+}
+
+/// The ids of the `[[report_only]]` entries `r` has and the base register lacks (by the entry's own key), in register order. With no
+/// base register nothing is new: the base unreadable is judged elsewhere, and running every old check here would cost minutes.
+pub fn new_report_only_ids(r: &Register, base: Option<&Register>) -> Vec<String> {
+    let Some(base) = base else { return Vec::new() };
+    let have: BTreeSet<String> = base.report_only.iter().map(entry_key).collect();
+    r.report_only
+        .iter()
+        .filter(|e| !have.contains(&entry_key(e)))
+        .map(|e| e.id.clone())
+        .collect()
+}
+
+/// Rule NEW-checks-land-at-zero (user decision 375, 2026-12-11): C172, C176/C177, C179 and C174/C175 each reached the end of their report-only
+/// phase with their findings untouched. A `[[report_only]]` entry the base register lacks is refused when its check has findings on the real
+/// tree: report-only stays allowed with none (ER-41's first green run), and the fixes land in the same branch or before it. `counts` holds
+/// what [`new_report_only_ids`] named, run by the one reader of check findings; an id with no count is not judged here, and one that could
+/// not be measured is refused (ER-33).
+pub fn land_at_zero(r: &Register, base: Option<&Register>, counts: &BTreeMap<String, Count>) -> Vec<Problem> {
+    new_report_only_ids(r, base)
+        .into_iter()
+        .filter_map(|id| {
+            let message = match counts.get(&id)? {
+                Count::Findings(0) | Count::NotACheck => return None,
+                Count::Findings(n) => format!(
+                    "[[report_only]] {id}: a new check lands with zero findings on the real tree, and {id} reports {n} (rule NEW-checks-land-at-zero)"
+                ),
+                Count::NotMeasured(why) => format!(
+                    "[[report_only]] {id}: its findings on the real tree could not be counted ({why}), so it cannot be shown to land at zero (rule NEW-checks-land-at-zero)"
+                ),
+            };
+            Some(Problem {
+                message,
+                fix: format!("Fix the {id} findings in this branch (or land the fixes first), then add the entry; or add the check as mode gate with no entry when it has none."),
+            })
+        })
+        .collect()
+}
+
 /// The sunset rule's limit for new entries: a `[[report_only]]` entry made on or after [`SUNSET_FROM`] expires at most [`SUNSET_DAYS`]
 /// after its `since`, and one the register at the base lacks (new on this branch, whatever its `since` says) at most [`SUNSET_DAYS`]
 /// after today. `base` is None when the base register could not be read: then only the first half is judged.
@@ -1157,6 +1206,53 @@ approved = "user"
 
     fn d(s: &str) -> Date {
         Date::parse(s).unwrap()
+    }
+
+    /// Rule NEW-checks-land-at-zero (user decision 375): a new report-only entry with findings on the real tree is refused; the positive
+    /// controls are the same entry with zero findings, the same entry already on the base, and an id that is no check.
+    #[test]
+    fn a_new_report_only_entry_with_findings_is_refused_and_the_same_entry_at_zero_or_on_the_base_is_not() {
+        let with = |ids: &[&str]| {
+            let text: String = ids
+                .iter()
+                .map(|id| {
+                    report_only(id, "", "2026-12-11", "2026-12-25")
+                        .trim_start_matches("version = 1\n")
+                        .to_string()
+                })
+                .collect();
+            parse(&format!("version = 1\n{text}")).0
+        };
+        let base = with(&["C100"]);
+        let new = with(&["C100", "C900"]);
+        let counts = |n: Count| BTreeMap::from([("C900".to_string(), n)]);
+        assert_eq!(
+            new_report_only_ids(&new, Some(&base)),
+            vec!["C900".to_string()],
+            "only the entry the base lacks is new"
+        );
+        let refused = land_at_zero(&new, Some(&base), &counts(Count::Findings(3)));
+        assert_eq!(refused.len(), 1);
+        assert!(
+            refused[0].message.contains("C900") && refused[0].message.contains('3'),
+            "{}",
+            refused[0].message
+        );
+        // Positive controls: zero findings lands (ER-41's first green run), a check that never ran is refused (ER-33), a non-check is
+        // not judged, and an entry the base already had is not new however many findings its check has.
+        assert!(land_at_zero(&new, Some(&base), &counts(Count::Findings(0))).is_empty());
+        assert_eq!(
+            land_at_zero(&new, Some(&base), &counts(Count::NotMeasured("node missing".into()))).len(),
+            1
+        );
+        assert!(land_at_zero(&new, Some(&base), &counts(Count::NotACheck)).is_empty());
+        let old = BTreeMap::from([("C100".to_string(), Count::Findings(9))]);
+        assert!(
+            land_at_zero(&new, Some(&base), &old).is_empty(),
+            "an entry that existed on the base is not judged"
+        );
+        // No base register: nothing is new (the unreadable base is judged elsewhere), so nothing is run or refused.
+        assert!(new_report_only_ids(&new, None).is_empty());
     }
 
     /// The sunset rule's limit, with its positive control: a new entry may stay report-only 14 days, one day more is a problem; an
