@@ -151,7 +151,8 @@ export default {
     const rulesRepo = rulesRead ? dirname(rulesMd) : null;
     const present = (rel) => ctx.exists(rel) || (rulesRepo !== null && existsExact(rulesRepo, rel, rulesDirs));
     const missing = [];
-    const named = [{ file: 'AGENTS.md', text: ctx.read('AGENTS.md') }, { file: 'docs/rules.md', text: ctx.read('docs/rules.md') }];
+    // docs/integration.md holds the integrator's part of AGENTS.md (moved 2026-12-12): its named mechanisms are checked as AGENTS.md's were.
+    const named = ['AGENTS.md', 'docs/integration.md', 'docs/rules.md'].map((file) => ({ file, text: ctx.read(file) }));
     if (rulesRead) named.push({ file: 'RULES.md', text: safeRead(rulesMd) });
     for (const n of named) {
       if (n.text == null) continue;

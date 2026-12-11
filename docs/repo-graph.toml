@@ -322,7 +322,7 @@ except = ["**/target/**", "**/node_modules/**", "**/tests/**", "**/benches/**", 
 
 [[input]]
 name = "c100-reads"
-files = ["docs/gates.toml", "apps/*/paddock.ci.json", "package.json", "/lefthook.yml", "/AGENTS.md", "apps/*/AGENTS.md", "apps/*/docs/performance.md", "README.md", "docs/wiki/**/*.md", "conformance/src/checks/**", "conformance/src/cli.mjs", "tools/paddock-dev/src/gates/**", "scripts/**/check-*.mjs", "scripts/**/check-*.sh", "scripts/**/check-*.ps1", "scripts/**/*.test.mjs", "conformance/**/check-*.mjs", "conformance/**/check-*.sh", "conformance/**/check-*.ps1", "conformance/**/*.test.mjs", "tools/**/check-*.mjs", "tools/**/check-*.sh", "tools/**/check-*.ps1", "tools/**/*.test.mjs", "apps/*/scripts/**/check-*.mjs", "apps/*/scripts/**/check-*.sh", "apps/*/scripts/**/check-*.ps1", "apps/*/scripts/**/*.test.mjs"]
+files = ["docs/gates.toml", "apps/*/paddock.ci.json", "package.json", "/lefthook.yml", "/AGENTS.md", "/docs/integration.md", "apps/*/AGENTS.md", "apps/*/docs/performance.md", "README.md", "docs/wiki/**/*.md", "conformance/src/checks/**", "conformance/src/cli.mjs", "tools/paddock-dev/src/gates/**", "scripts/**/check-*.mjs", "scripts/**/check-*.sh", "scripts/**/check-*.ps1", "scripts/**/*.test.mjs", "conformance/**/check-*.mjs", "conformance/**/check-*.sh", "conformance/**/check-*.ps1", "conformance/**/*.test.mjs", "tools/**/check-*.mjs", "tools/**/check-*.sh", "tools/**/check-*.ps1", "tools/**/*.test.mjs", "apps/*/scripts/**/check-*.mjs", "apps/*/scripts/**/check-*.sh", "apps/*/scripts/**/check-*.ps1", "apps/*/scripts/**/*.test.mjs"]
 reaches = ["project:conformance"]
 adds = true
 

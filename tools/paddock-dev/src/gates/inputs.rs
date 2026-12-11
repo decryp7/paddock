@@ -10,6 +10,7 @@ pub const GLOBS: &[&str] = &[
     "**/package.json",
     "lefthook.yml",
     "AGENTS.md",
+    "docs/integration.md",
     "apps/*/AGENTS.md",
     "docs/rules.md",
     "docs/design-guide.md",
