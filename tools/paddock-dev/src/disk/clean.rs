@@ -14,6 +14,7 @@ use super::scan::{Found, Sizes, context, discover, scan};
 use super::state::{State, inspect};
 use crate::safe_remove;
 use clap::Args;
+use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::Path;
@@ -193,7 +194,7 @@ pub fn run_with(
     if a.apply
         && let Some(root) = s.roots.iter().find(|r| r.is_dir())
     {
-        let df = env("PADDOCK_DF").filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
+        let df = env(PADDOCK_DF.name).filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
         match super::check::used_percent(root, &df) {
             Ok(p) if p > super::check::TARGET_USED_PERCENT => {
                 let line = format!(

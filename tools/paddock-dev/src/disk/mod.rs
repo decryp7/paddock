@@ -24,6 +24,7 @@ pub mod state;
 pub mod temp;
 
 use clap::{Args, Subcommand};
+use paddock_ci_config::settings::PADDOCK_AGENT_ID;
 use paddock_cli::{CliError, Report};
 use std::path::PathBuf;
 
@@ -162,7 +163,7 @@ fn record_command(a: &RecordArgs) -> Result<Report, CliError> {
             let owner = a
                 .owner
                 .clone()
-                .or_else(|| env("PADDOCK_AGENT_ID"))
+                .or_else(|| env(PADDOCK_AGENT_ID.name))
                 .unwrap_or_else(|| "unknown".to_string());
             let mut r = record::Record::new(kind, &owner);
             r.branch.clone_from(&a.branch);

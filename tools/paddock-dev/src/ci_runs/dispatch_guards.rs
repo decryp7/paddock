@@ -26,6 +26,7 @@ use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::read_marker;
 use crate::registers::DISPATCH_GUARDS;
+use paddock_ci_config::settings::PADDOCK_DISPATCH_AUDITS;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A guard of `ci dispatch`.
@@ -292,7 +293,7 @@ pub fn checkout(root: &std::path::Path) -> Result<Checkout, String> {
 /// Runs the audit rows in `root` through this program (or `PADDOCK_DISPATCH_AUDITS`, a test's stand-in): its exit code and the last
 /// lines it printed. Bounded like the member gate (each row has its own cap; this bound only ends a hang of the gate itself).
 pub fn run_audits(root: &std::path::Path) -> AuditRun {
-    let program = match std::env::var_os("PADDOCK_DISPATCH_AUDITS") {
+    let program = match std::env::var_os(PADDOCK_DISPATCH_AUDITS.name) {
         Some(p) => std::path::PathBuf::from(p),
         None => crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}"))?,
     };
