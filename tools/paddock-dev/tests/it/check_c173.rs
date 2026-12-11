@@ -35,13 +35,24 @@ fn allow_text(paths: &[&str]) -> String {
     format!("{{\"allow\": [{}]}}", list.join(", "))
 }
 
-fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
+fn write_files(root: &Path, files: &[(&str, &str)]) {
     for (rel, text) in files {
-        let to = d.path().join(rel);
+        let to = root.join(rel);
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::write(to, text).unwrap();
     }
+}
+
+fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    write_files(d.path(), files);
+    d
+}
+
+/// A private copy of a template folder (rule 102, ER-20).
+fn copy_of(template: &Path) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    paddock_testkit::git_fixture::copy_tree(template, d.path());
     d
 }
 
@@ -162,18 +173,20 @@ fn run_with(root: &Path, spec: &'static Spec) -> paddock_dev::check::CheckOutput
 
 /// A repository whose merge base `main` names one file, and whose branch adds an entry that hides a new file.
 fn grown_repo() -> tempfile::TempDir {
-    let base = allow_text(&["scripts/old.sh"]);
-    let d = tree_of(&[(ALLOW, &base), ("scripts/old.sh", "x\n")]);
-    git(d.path(), &["init", "-q", "-b", "main"]);
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "base"]);
-    git(d.path(), &["checkout", "-q", "-b", "topic"]);
-    let grown = allow_text(&["scripts/old.sh", "scripts/hidden.sh"]);
-    std::fs::write(d.path().join(ALLOW), grown).unwrap();
-    std::fs::write(d.path().join("scripts/hidden.sh"), "x\n").unwrap();
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "hide a new file in the list"]);
-    d
+    let t = paddock_testkit::git_fixture::template("c173-grown-repo", include_str!("check_c173.rs"), |b, _| {
+        let base = allow_text(&["scripts/old.sh"]);
+        write_files(b, &[(ALLOW, &base), ("scripts/old.sh", "x\n")]);
+        git(b, &["init", "-q", "-b", "main"]);
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "base"]);
+        git(b, &["checkout", "-q", "-b", "topic"]);
+        let grown = allow_text(&["scripts/old.sh", "scripts/hidden.sh"]);
+        std::fs::write(b.join(ALLOW), grown).unwrap();
+        std::fs::write(b.join("scripts/hidden.sh"), "x\n").unwrap();
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "hide a new file in the list"]);
+    });
+    copy_of(&t)
 }
 
 /// ER-46: an entry the merge base lacks is growth. Blocking, it is an unwaivable error at the list; as shipped (`growth_blocks` false until
@@ -200,16 +213,19 @@ fn c173_baseline_growth_is_red_when_blocking_and_a_warning_until_then() {
 /// Shrinking is fine: a list that dropped an entry and its file has no finding at all.
 #[test]
 fn c173_a_shrunk_baseline_is_clean() {
-    let base = allow_text(&["scripts/old.sh", "scripts/gone.sh"]);
-    let d = tree_of(&[(ALLOW, &base), ("scripts/old.sh", "x\n"), ("scripts/gone.sh", "x\n")]);
-    git(d.path(), &["init", "-q", "-b", "main"]);
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "base"]);
-    git(d.path(), &["checkout", "-q", "-b", "topic"]);
-    std::fs::write(d.path().join(ALLOW), allow_text(&["scripts/old.sh"])).unwrap();
-    git(d.path(), &["rm", "-q", "scripts/gone.sh"]);
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "port gone.sh"]);
+    let t = paddock_testkit::git_fixture::template("c173-shrunk-repo", include_str!("check_c173.rs"), |b, _| {
+        let base = allow_text(&["scripts/old.sh", "scripts/gone.sh"]);
+        write_files(b, &[(ALLOW, &base), ("scripts/old.sh", "x\n"), ("scripts/gone.sh", "x\n")]);
+        git(b, &["init", "-q", "-b", "main"]);
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "base"]);
+        git(b, &["checkout", "-q", "-b", "topic"]);
+        std::fs::write(b.join(ALLOW), allow_text(&["scripts/old.sh"])).unwrap();
+        git(b, &["rm", "-q", "scripts/gone.sh"]);
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "port gone.sh"]);
+    });
+    let d = copy_of(&t);
     let out = run_with(d.path(), &BLOCKING);
     assert!(out.findings.is_empty(), "{:?}", out.findings);
 }

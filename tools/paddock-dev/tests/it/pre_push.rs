@@ -267,26 +267,33 @@ fn a_push_of_a_commit_that_is_not_head_plans_that_commit_even_with_git_dir_set_a
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
+    // `main` with its base and the pushed commit, built once per machine and recipe (rule 102, ER-20); the two ids are stored in it.
+    let t = paddock_testkit::git_fixture::template("pre-push-hook-main", include_str!("pre_push.rs"), |main, _| {
+        git(main, &["init", "-q", "-b", "base"]);
+        std::fs::write(main.join("a.txt"), "1\n").unwrap();
+        // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy.
+        std::fs::create_dir(main.join("docs")).unwrap();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture/docs/repo-graph.toml"),
+            main.join("docs/repo-graph.toml"),
+        )
+        .unwrap();
+        git(main, &["add", "a.txt", "docs/repo-graph.toml"]);
+        git(main, &["commit", "-q", "-m", "base"]);
+        let base = git(main, &["rev-parse", "HEAD"]);
+        // The pushed commit: one more plain file.
+        git(main, &["checkout", "-q", "-b", "pushed"]);
+        std::fs::write(main.join("b.txt"), "2\n").unwrap();
+        git(main, &["add", "b.txt"]);
+        git(main, &["commit", "-q", "-m", "pushed"]);
+        let pushed = git(main, &["rev-parse", "HEAD"]);
+        std::fs::write(main.join(".git").join("ids"), format!("{base}\n{pushed}\n")).unwrap();
+    });
     let main = d.path().join("main");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "base"]);
-    std::fs::write(main.join("a.txt"), "1\n").unwrap();
-    // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy.
-    std::fs::create_dir(main.join("docs")).unwrap();
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture/docs/repo-graph.toml"),
-        main.join("docs/repo-graph.toml"),
-    )
-    .unwrap();
-    git(&main, &["add", "a.txt", "docs/repo-graph.toml"]);
-    git(&main, &["commit", "-q", "-m", "base"]);
-    let base = git(&main, &["rev-parse", "HEAD"]);
-    // The pushed commit: one more plain file.
-    git(&main, &["checkout", "-q", "-b", "pushed"]);
-    std::fs::write(main.join("b.txt"), "2\n").unwrap();
-    git(&main, &["add", "b.txt"]);
-    git(&main, &["commit", "-q", "-m", "pushed"]);
-    let pushed = git(&main, &["rev-parse", "HEAD"]);
+    paddock_testkit::git_fixture::copy_tree(&t, &main);
+    let ids = std::fs::read_to_string(main.join(".git").join("ids")).unwrap();
+    let mut ids = ids.lines().map(str::to_string);
+    let (base, pushed) = (ids.next().unwrap(), ids.next().unwrap());
     // The pushing worktree: HEAD is another commit, with a package.json that the pushed commit lacks.
     let wt = d.path().join("wt");
     git(&main, &["worktree", "add", "-q", "-b", "other", wt.to_str().unwrap(), &base]);
