@@ -14,6 +14,7 @@
 
 pub mod allow_list;
 pub mod baseline;
+pub mod baseline_tool;
 pub mod c53_liveness;
 pub mod c53_parents;
 pub mod config;
@@ -29,7 +30,6 @@ pub mod outcome;
 pub mod record;
 pub mod report;
 pub mod scan;
-pub mod baseline_tool;
 pub mod site_baseline;
 pub mod tree;
 pub mod util;
@@ -584,7 +584,10 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 fn control_holds(check: &dyn Check) -> bool {
     let c = check.control();
     let tree = Tree::in_memory(&c.files);
-    let config = check.control_config().into_iter().fold(Config::bare("paddock"), |c, (k, v)| c.with(k, v));
+    let config = check
+        .control_config()
+        .into_iter()
+        .fold(Config::bare("paddock"), |c, (k, v)| c.with(k, v));
     let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
     let Ok(out) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))) else {
         return false;

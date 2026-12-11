@@ -545,7 +545,10 @@ fn the_conformance_list_has_one_copy_the_contract() {
     assert!(args.iter().any(|a| a.starts_with("C06,")), "{args:?}");
     // A strict id goes to the host that runs it: C36 runs on the Rust host.
     let rust = contract::conformance_rust_args_at(&root).unwrap();
-    assert!(!args.contains(&"--strict".to_string()) && rust.contains(&"--strict".to_string()), "{args:?} {rust:?}");
+    assert!(
+        !args.contains(&"--strict".to_string()) && rust.contains(&"--strict".to_string()),
+        "{args:?} {rust:?}"
+    );
     let ci = std::fs::read_to_string(root.join(".gitea/workflows/ci.yml")).unwrap();
     assert!(!ci.contains("--only C06"), "ci.yml holds no copy of the list");
     assert!(!ci.contains("PADDOCK_CONFORMANCE_ARGS:"), "ci.yml sets no copy of the list");

@@ -42,7 +42,10 @@ pub enum Mode {
 }
 
 fn entries_json(entries: &[Entry]) -> Vec<Value> {
-    entries.iter().map(|e| json!({"file": e.file, "line": e.line, "hash": e.hash})).collect()
+    entries
+        .iter()
+        .map(|e| json!({"file": e.file, "line": e.line, "hash": e.hash}))
+        .collect()
 }
 
 /// `value` as JavaScript's `JSON.stringify(value, null, 1)` writes it: one space per level (serde_json's pretty form uses two, and a
@@ -83,19 +86,30 @@ pub fn command(list: &str, mode: Mode, root: Option<PathBuf>) -> Result<Report, 
             (c115::BASELINE_PATH, C115_COMMENT, all.sites, shown)
         }
         other => {
-            return Err(CliError::usage(format!("check baseline: unknown list `{other}`.")).with_hint(format!("Use one of {}.", LISTS.join(", "))));
+            return Err(
+                CliError::usage(format!("check baseline: unknown list `{other}`.")).with_hint(format!("Use one of {}.", LISTS.join(", ")))
+            );
         }
     };
     let file = root.join(path);
     let old: Option<Vec<Entry>> = std::fs::read_to_string(&file).ok().and_then(|t| entries_of(&t));
-    let now: Vec<Entry> = sites.iter().map(|s| Entry { file: s.file.clone(), line: Some(s.line), hash: s.hash.clone() }).collect();
+    let now: Vec<Entry> = sites
+        .iter()
+        .map(|s| Entry {
+            file: s.file.clone(),
+            line: Some(s.line),
+            hash: s.hash.clone(),
+        })
+        .collect();
     let against = |old: &[Entry]| reconcile(&now, old, &exact_key, Some(&loose_key), &|_, _| true);
     let write = |entries: Vec<Entry>, what: &str| -> Result<String, CliError> {
         if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| CliError::failure(format!("::error::check baseline: cannot create {}: {e}.", dir.display())))?;
+            std::fs::create_dir_all(dir)
+                .map_err(|e| CliError::failure(format!("::error::check baseline: cannot create {}: {e}.", dir.display())))?;
         }
         let doc = json!({"_comment": comment, "sites": entries_json(&entries)});
-        std::fs::write(&file, pretty(&doc)).map_err(|e| CliError::failure(format!("::error::check baseline: cannot write {path}: {e}.")))?;
+        std::fs::write(&file, pretty(&doc))
+            .map_err(|e| CliError::failure(format!("::error::check baseline: cannot write {path}: {e}.")))?;
         Ok(format!("wrote {} {what} to {path}", entries.len()))
     };
     match mode {
@@ -117,11 +131,24 @@ pub fn command(list: &str, mode: Mode, root: Option<PathBuf>) -> Result<Report, 
             let mut lines: Vec<String> = r
                 .moved
                 .iter()
-                .map(|&(n, i)| format!("moved: {} -> {}  (same text; the entry's file is rewritten, not counted as growth)", old[i].file, sites[n].file))
+                .map(|&(n, i)| {
+                    format!(
+                        "moved: {} -> {}  (same text; the entry's file is rewritten, not counted as growth)",
+                        old[i].file, sites[n].file
+                    )
+                })
                 .collect();
-            let kept: Vec<Entry> = now.iter().enumerate().filter(|(n, _)| !r.fresh.contains(n)).map(|(_, e)| e.clone()).collect();
+            let kept: Vec<Entry> = now
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| !r.fresh.contains(n))
+                .map(|(_, e)| e.clone())
+                .collect();
             let removed = old.len() - kept.len();
-            let what = format!("known sites ({removed} removed; {} sites are not in the baseline and were not added)", r.fresh.len());
+            let what = format!(
+                "known sites ({removed} removed; {} sites are not in the baseline and were not added)",
+                r.fresh.len()
+            );
             lines.push(write(kept, &what)?);
             Ok(Report::new(json!({"removed": removed}), lines.join("\n")))
         }

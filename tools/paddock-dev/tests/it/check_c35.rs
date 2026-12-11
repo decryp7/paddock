@@ -8,7 +8,10 @@ const CONFIG: &str = "paddock.conformance.json";
 #[test]
 fn c35_declared_untimed_commands_and_other_files_pass() {
     let d = tree_of(&[
-        (CONFIG, "{\"app\":\"fixture\",\"untimedCommands\":{\"start_job\":\"it starts a job\",\"wait.user\":\"it waits for the user\"}}"),
+        (
+            CONFIG,
+            "{\"app\":\"fixture\",\"untimedCommands\":{\"start_job\":\"it starts a job\",\"wait.user\":\"it waits for the user\"}}",
+        ),
         (
             "app/src/ipc.ts",
             "export const c = withCallTimeout<Api>(base, { untimed: ['start_job', \"wait.user\"], limits: {} });\nconst d = withCallTimeout(base, { limits: { a: 1 } });\n",

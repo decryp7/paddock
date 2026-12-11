@@ -52,8 +52,7 @@ const MIN_BOUND_SECONDS: f64 = 10.0;
 const GUARD_SECONDS: f64 = 40.0;
 
 static WAIVER: LazyLock<Regex> = LazyLock::new(|| rx(r"conformance:\s*hang-guard\s*([—–-]+)"));
-static BOUND: LazyLock<Regex> =
-    LazyLock::new(|| rx(r"(\d+(?:\.\d+)?)\s*(ms|milliseconds?|min|mins|minutes?|s|secs?|seconds?)\b"));
+static BOUND: LazyLock<Regex> = LazyLock::new(|| rx(r"(\d+(?:\.\d+)?)\s*(ms|milliseconds?|min|mins|minutes?|s|secs?|seconds?)\b"));
 static FAKE_SEAM: LazyLock<Regex> = LazyLock::new(|| rx(r"\b(?:FakeClock|ManualPace|TestSeams)\b"));
 static TS_CLOCK: LazyLock<Regex> = LazyLock::new(|| rx(r"\b(?:useTestClock|frozenClock)\s*\("));
 static TS_TEST: LazyLock<Regex> = LazyLock::new(|| {
@@ -66,19 +65,20 @@ static SKIP_PATH: LazyLock<Regex> = LazyLock::new(|| {
     rx(r"^conformance/test/|(?:^|/)(?:node_modules|dist|target|fixtures)/|^apps/[^/]+/vendor/|(?:^|/)crates/paddock-testkit(?:-start)?/")
 });
 static RUST_TEST_FILE: LazyLock<Regex> = LazyLock::new(|| {
-    rx(&format!(r"(?:^|/)(?:tests|benches)/{}+\.rs$|(?:^|/)tests\.rs$|_tests?\.rs$", super::jsre::DOT))
+    rx(&format!(
+        r"(?:^|/)(?:tests|benches)/{}+\.rs$|(?:^|/)tests\.rs$|_tests?\.rs$",
+        super::jsre::DOT
+    ))
 });
 static SLEEP_FN: LazyLock<Regex> = LazyLock::new(|| rx(r"\b(?:std::)?thread::sleep\s*\(|\b(?:tokio::)?time::sleep\s*\("));
-static BARE_SLEEP_USE: LazyLock<Regex> =
-    LazyLock::new(|| rx(r"\buse\s+(?:std::thread|tokio::time)::(?:\{[^}]*\bsleep\b[^}]*\}|sleep)\b"));
+static BARE_SLEEP_USE: LazyLock<Regex> = LazyLock::new(|| rx(r"\buse\s+(?:std::thread|tokio::time)::(?:\{[^}]*\bsleep\b[^}]*\}|sleep)\b"));
 static BARE_SLEEP: LazyLock<Regex> = LazyLock::new(|| rx(r"sleep\s*\("));
 static WAIT_FOR_TIMEOUT: LazyLock<Regex> = LazyLock::new(|| rx(r"\bwaitForTimeout\s*\("));
 static SET_TIMEOUT: LazyLock<Regex> = LazyLock::new(|| rx(r"\bsetTimeout\s*\("));
 static AWAITING: LazyLock<Regex> = LazyLock::new(|| rx(r"\b(?:await|Promise|resolve)\b"));
 static AWAIT_SLEEP: LazyLock<Regex> = LazyLock::new(|| rx(r"\bawait\s+(?:sleep|delay|wait)\s*\(\s*\d"));
 static RAF: LazyLock<Regex> = LazyLock::new(|| rx(r"\brequestAnimationFrame\s*\("));
-static COUNT_READ: LazyLock<Regex> =
-    LazyLock::new(|| rx(r"\b(?:const|let|var)\s+(\w+)\s*=\s*await\s+[^;]*\.count\(\)"));
+static COUNT_READ: LazyLock<Regex> = LazyLock::new(|| rx(r"\b(?:const|let|var)\s+(\w+)\s*=\s*await\s+[^;]*\.count\(\)"));
 static NTH: LazyLock<Regex> = LazyLock::new(|| rx(r"\.nth\(([^)]*)\)"));
 static ONE_WORD: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*\w+\s*$"));
 static CFG_TEST: LazyLock<Regex> = LazyLock::new(|| rx(r"#\[cfg\(test\)\]"));
@@ -88,9 +88,8 @@ static WAIT_HELPER: LazyLock<Regex> =
 static START_SETTING: LazyLock<Regex> = LazyLock::new(|| {
     rx(r"\b(?:\w*(?:connect|hello|start|ready|spawn|launch|load)\w*_(?:window|timeout|deadline|limit|budget)|ready|start)\s*[:=]")
 });
-static DURATION_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r"\bDuration::from_(secs|millis|micros|nanos|secs_f32|secs_f64)\s*\(\s*([\d_]+(?:\.\d+)?)\s*\)")
-});
+static DURATION_LITERAL: LazyLock<Regex> =
+    LazyLock::new(|| rx(r"\bDuration::from_(secs|millis|micros|nanos|secs_f32|secs_f64)\s*\(\s*([\d_]+(?:\.\d+)?)\s*\)"));
 static EXPIRY_WAIVER: LazyLock<Regex> = LazyLock::new(|| rx(r"conformance:\s*expiry-under-test\s*([—–-]+)"));
 static RACE_WAIT: LazyLock<Regex> = LazyLock::new(|| rx(r"\b(?:wait_until|wait_for|poll_for)\s*\("));
 static FIELD: LazyLock<Regex> = LazyLock::new(|| rx(r"\.([A-Za-z_]\w*)\b"));
@@ -100,16 +99,13 @@ static ORDERED_WAIVER: LazyLock<Regex> = LazyLock::new(|| rx(r"conformance:\s*or
 static ASSERT_STMT: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*assert(?:_eq|_ne)?!\s*\("));
 static NONE_READ: LazyLock<Regex> = LazyLock::new(|| rx(r"\bNone\b|\bis_none\s*\("));
 static LET_BOUND: LazyLock<Regex> = LazyLock::new(|| rx(r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=]+)?="));
-static TS_SPREAD: LazyLock<Regex> =
-    LazyLock::new(|| rx(r"\.\.\.\s*([\w.$!?]+)\.(?:status|snapshot|state|current)\s*\(\s*\)"));
-static TS_TIMER_WAIT: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r"\bawait\s+(?:vi\.advanceTimers\w*|vi\.runAllTimers\w*|vi\.runOnlyPendingTimers\w*|settle|flush\w*|tick)\s*\(")
-});
+static TS_SPREAD: LazyLock<Regex> = LazyLock::new(|| rx(r"\.\.\.\s*([\w.$!?]+)\.(?:status|snapshot|state|current)\s*\(\s*\)"));
+static TS_TIMER_WAIT: LazyLock<Regex> =
+    LazyLock::new(|| rx(r"\bawait\s+(?:vi\.advanceTimers\w*|vi\.runAllTimers\w*|vi\.runOnlyPendingTimers\w*|settle|flush\w*|tick)\s*\("));
 static STATEMENT_END: LazyLock<Regex> = LazyLock::new(|| rx(r"[;{]\s*$"));
 static TS_WAIT: LazyLock<Regex> = LazyLock::new(|| rx(r"\b(?:vi\.waitFor|waitFor|waitUntil|expect\.poll|toPass)\s*\("));
 static TS_TIMEOUT: LazyLock<Regex> = LazyLock::new(|| rx(r"\btimeout\s*:\s*([\d_]+)\b"));
-static PW_CONFIG: LazyLock<Regex> =
-    LazyLock::new(|| rx(r"(?:^|/)playwright[^/]*\.config\.(?:ts|mts|cts|js|mjs|cjs)$"));
+static PW_CONFIG: LazyLock<Regex> = LazyLock::new(|| rx(r"(?:^|/)playwright[^/]*\.config\.(?:ts|mts|cts|js|mjs|cjs)$"));
 static RETRIES: LazyLock<Regex> = LazyLock::new(|| rx(r"\bretries\s*:"));
 static RETRIES_ZERO: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*0\s*(?:[,}\n]|$)"));
 static FAIL_ON_FLAKY: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfailOnFlakyTests\s*:\s*"));
@@ -306,7 +302,10 @@ pub struct Found {
 }
 
 fn found(line: usize, what: &str) -> Found {
-    Found { line, what: what.to_string() }
+    Found {
+        line,
+        what: what.to_string(),
+    }
 }
 
 /// The byte offset of the start of each line of `text` (split on `\n`).
@@ -359,7 +358,10 @@ pub fn ts_timing_sites(source: &str) -> Vec<Found> {
                     code[*at..i].iter().any(|x| looped.is_match(x))
                 };
                 if uses || via_loop {
-                    let what = format!("`.nth()` indexed with the count read at line {}: the count can change in between (use `.last()`, `.first()` or assert the count)", at + 1);
+                    let what = format!(
+                        "`.nth()` indexed with the count read at line {}: the count can change in between (use `.last()`, `.first()` or assert the count)",
+                        at + 1
+                    );
                     if !waived(&lines, i) && !clock_installed(&masked, starts[i]) {
                         out.push(Found { line: i + 1, what });
                     }
@@ -378,7 +380,9 @@ pub fn rust_test_ranges(masked: &str) -> Vec<(usize, usize)> {
     for m in CFG_TEST.find_iter(masked) {
         let mut k = m.end();
         loop {
-            let Some(rest) = ATTR_START.find(slice_units(masked, k, 40)) else { break };
+            let Some(rest) = ATTR_START.find(slice_units(masked, k, 40)) else {
+                break;
+            };
             let Some(close) = masked[k + rest.end()..].find(']') else { break };
             k = k + rest.end() + close + 1;
         }
@@ -425,7 +429,11 @@ fn call_args(masked: &str, open: usize) -> &str {
 
 /// The test regions of a Rust file as byte ranges, or none when the file has none.
 fn regions(masked: &str, whole_file_is_test: bool) -> Vec<(usize, usize)> {
-    if whole_file_is_test { vec![(0, masked.len())] } else { rust_test_ranges(masked) }
+    if whole_file_is_test {
+        vec![(0, masked.len())]
+    } else {
+        rust_test_ranges(masked)
+    }
 }
 
 /// The sleeps in the test code of one Rust file.
@@ -457,7 +465,10 @@ pub fn rust_timing_sites(source: &str, whole_file_is_test: bool) -> Vec<Found> {
             continue;
         }
         let _ = s;
-        out.push(found(i + 1, "a sleep in a test is a settle: wait on the event, a channel or the FakeClock"));
+        out.push(found(
+            i + 1,
+            "a sleep in a test is a settle: wait on the event, a channel or the FakeClock",
+        ));
     }
     out
 }
@@ -516,7 +527,10 @@ pub fn rust_wait_sites(source: &str, whole_file_is_test: bool) -> Vec<Found> {
         if FAKE_SEAM.is_match(region) || expiry_waived(&lines, i) {
             continue;
         }
-        out.push(found(i + 1, "a fixed Duration under 40 s given to a wait or a start setting: the host sets how long the thing needs"));
+        out.push(found(
+            i + 1,
+            "a fixed Duration under 40 s given to a wait or a start setting: the host sets how long the thing needs",
+        ));
     }
     out
 }
@@ -530,7 +544,10 @@ fn fields_of(text: &str, outside_calls: bool) -> HashSet<String> {
             let mut last = 0;
             for m in CALL_GROUP.find_iter(&t) {
                 // `(?<=\w)\([^()]*\)`: only the arguments of a call (a `(` right after a word character).
-                let after_word = t[..m.start()].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                let after_word = t[..m.start()]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
                 if after_word {
                     next.push_str(&t[last..m.start()]);
                     next.push_str("()");
@@ -571,15 +588,26 @@ pub fn rust_race_sites(source: &str, whole_file_is_test: bool) -> Vec<Found> {
         }
         let open = m.end() - 1;
         let args = call_args(&masked, open);
-        let Some(end) = masked[(open + args.len() + 1).min(masked.len())..].find(';').map(|p| p + open + args.len() + 1) else { continue };
-        let Some(stmt_end) = masked[end + 1..].find(';').map(|p| p + end + 1) else { continue };
+        let Some(end) = masked[(open + args.len() + 1).min(masked.len())..]
+            .find(';')
+            .map(|p| p + open + args.len() + 1)
+        else {
+            continue;
+        };
+        let Some(stmt_end) = masked[end + 1..].find(';').map(|p| p + end + 1) else {
+            continue;
+        };
         let stmt = &masked[end + 1..stmt_end];
         if !ASSERT_STMT.is_match(stmt) || NONE_READ.is_match(stmt) {
             continue;
         }
         // The wait's own statement: what it is called on and the name it is bound to: an assertion on that name reads what the wait
         // returned, not state a thread may still write.
-        let stmt_start = [b';', b'{', b'}'].iter().filter_map(|c| masked.as_bytes()[..=m.start()].iter().rposition(|b| b == c)).max().map_or(0, |p| p + 1);
+        let stmt_start = [b';', b'{', b'}']
+            .iter()
+            .filter_map(|c| masked.as_bytes()[..=m.start()].iter().rposition(|b| b == c))
+            .max()
+            .map_or(0, |p| p + 1);
         let head = &masked[stmt_start..m.start()];
         let mut read = fields_of(args, false);
         read.extend(fields_of(head, false));
@@ -601,7 +629,10 @@ pub fn rust_race_sites(source: &str, whole_file_is_test: bool) -> Vec<Found> {
         if ordered {
             continue;
         }
-        out.push(found(at, "an assertion on a field the wait before it did not read: the writer may not have written it yet"));
+        out.push(found(
+            at,
+            "an assertion on a field the wait before it did not read: the writer may not have written it yet",
+        ));
     }
     out
 }
@@ -630,7 +661,10 @@ pub fn ts_race_sites(source: &str) -> Vec<Found> {
         if !TS_TIMER_WAIT.is_match(&prev) || prev.contains(&format!("{}.", &sp[1])) {
             continue;
         }
-        out.push(found(i + 1, "a copy of the current status right after a timer or settle wait: it is whichever state the race left"));
+        out.push(found(
+            i + 1,
+            "a copy of the current status right after a timer or settle wait: it is whichever state the race left",
+        ));
     }
     out
 }
@@ -651,7 +685,10 @@ pub fn ts_wait_sites(source: &str) -> Vec<Found> {
         if expiry_waived(&lines, i) || clock_installed(&masked, at) {
             continue;
         }
-        out.push(found(i + 1, "a fixed `timeout` under 40 s given to a wait: the host sets how long the thing needs"));
+        out.push(found(
+            i + 1,
+            "a fixed `timeout` under 40 s given to a wait: the host sets how long the thing needs",
+        ));
     }
     out
 }
@@ -670,8 +707,14 @@ fn sites_with(files: &[String], read: &dyn Fn(&str) -> Option<Rc<String>>, ts: T
         if !is_ts && !file.ends_with(".rs") {
             continue;
         }
-        let Some(text) = read(file).filter(|t| !t.is_empty()) else { continue };
-        let found = if is_ts { ts(&text) } else { rust(&text, RUST_TEST_FILE.is_match(file)) };
+        let Some(text) = read(file).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let found = if is_ts {
+            ts(&text)
+        } else {
+            rust(&text, RUST_TEST_FILE.is_match(file))
+        };
         let lines: Vec<&str> = text.split('\n').collect();
         for s in found {
             out.push(Site::new(file, s.line, &s.what, lines.get(s.line - 1).copied().unwrap_or("")));
@@ -743,9 +786,15 @@ fn spec_for(path: &'static str) -> Spec<'static> {
 
 fn fix_for(path: &str) -> &'static str {
     match path {
-        BASELINE_PATH => "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line.",
-        RACES_BASELINE_PATH => "Wait for the field the assertion reads (a second `wait_until` on it), or force the order the test needs; build a pushed status from scratch instead of copying the current one (lessons: \"A test that copies the current status inherits whichever state the race left\").",
-        _ => "Wait for the condition, ready or exit (ADR 0071: `wait_ready_or_exit`, `wait_until`), or pass the kit's `HANG_GUARD`/`UNTIL_CONNECTED`; a fixed budget under 40 s is a verdict the host speed decides. If the test examines that window, add `// conformance: expiry-under-test — <why>`.",
+        BASELINE_PATH => {
+            "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+        }
+        RACES_BASELINE_PATH => {
+            "Wait for the field the assertion reads (a second `wait_until` on it), or force the order the test needs; build a pushed status from scratch instead of copying the current one (lessons: \"A test that copies the current status inherits whichever state the race left\")."
+        }
+        _ => {
+            "Wait for the condition, ready or exit (ADR 0071: `wait_ready_or_exit`, `wait_until`), or pass the kit's `HANG_GUARD`/`UNTIL_CONNECTED`; a fixed budget under 40 s is a verdict the host speed decides. If the test examines that window, add `// conformance: expiry-under-test — <why>`."
+        }
     }
 }
 
@@ -768,8 +817,14 @@ impl Check for C71 {
     fn control(&self) -> Control {
         Control {
             files: vec![
-                ("app/e2e/a.spec.ts", "await page.waitForTimeout(500);\n// await page.waitForTimeout(500);\n"),
-                ("app/e2e/b.spec.ts", "await page.waitForTimeout(500); // conformance: hang-guard — a 20 s bound\nawait page.locator('x').click();\n"),
+                (
+                    "app/e2e/a.spec.ts",
+                    "await page.waitForTimeout(500);\n// await page.waitForTimeout(500);\n",
+                ),
+                (
+                    "app/e2e/b.spec.ts",
+                    "await page.waitForTimeout(500); // conformance: hang-guard — a 20 s bound\nawait page.locator('x').click();\n",
+                ),
                 ("crates/c/tests/s.rs", "fn t() {\n    std::thread::sleep(d);\n}\n"),
                 ("crates/c/src/lib.rs", "fn p() { std::thread::sleep(d); }\n"),
             ],
@@ -840,7 +895,8 @@ impl Check for C71 {
         let (met, detail) = if stale_unmeasured {
             (
                 false,
-                "a C71 baseline is in a scoped run, which cannot tell which of its entries are stale: run the whole tree (no --files)".to_string(),
+                "a C71 baseline is in a scoped run, which cannot tell which of its entries are stale: run the whole tree (no --files)"
+                    .to_string(),
             )
         } else {
             (true, format!("{} Playwright configs and {readable} baselines read", probes))
@@ -871,22 +927,40 @@ mod tests {
     fn the_mask_blanks_comments_strings_and_templates_but_keeps_substitutions() {
         let m = mask_ts("a // x\n'b{' /* c\n d */ `t${ f(1) }u` /re/g.test(y)");
         assert_eq!(m.matches('\n').count(), 2);
-        assert!(!m.contains('x') && !m.contains("t$") && !m.contains("u`") && m.contains("f(1)"), "{m}");
+        assert!(
+            !m.contains('x') && !m.contains("t$") && !m.contains("u`") && m.contains("f(1)"),
+            "{m}"
+        );
     }
 
     #[test]
     fn a_site_is_a_sleep_a_wait_or_a_race_in_test_code_only() {
         assert_eq!(rust_timing_sites("fn p() { thread::sleep(d); }\n", false), []);
-        assert_eq!(rust_timing_sites("#[cfg(test)]\nmod t {\n    fn a() { thread::sleep(d); }\n}\n", false).len(), 1);
-        assert_eq!(rust_wait_sites("fn a() { wait_until(Duration::from_secs(5), || x); }\n", true).len(), 1);
-        assert_eq!(rust_wait_sites("fn a() { wait_until(Duration::from_secs(60), || x); }\n", true).len(), 0);
+        assert_eq!(
+            rust_timing_sites("#[cfg(test)]\nmod t {\n    fn a() { thread::sleep(d); }\n}\n", false).len(),
+            1
+        );
+        assert_eq!(
+            rust_wait_sites("fn a() { wait_until(Duration::from_secs(5), || x); }\n", true).len(),
+            1
+        );
+        assert_eq!(
+            rust_wait_sites("fn a() { wait_until(Duration::from_secs(60), || x); }\n", true).len(),
+            0
+        );
     }
 
     #[test]
     fn retries_need_failonflakytests_unless_zero() {
         assert_eq!(retries_without_flaky_failure("export default { retries: 0 };"), 0);
         assert_eq!(retries_without_flaky_failure("export default {\n  retries: 2,\n};"), 2);
-        assert_eq!(retries_without_flaky_failure("export default { retries: 2, failOnFlakyTests: true };"), 0);
-        assert_eq!(retries_without_flaky_failure("export default { retries: 2, failOnFlakyTests: false };"), 1);
+        assert_eq!(
+            retries_without_flaky_failure("export default { retries: 2, failOnFlakyTests: true };"),
+            0
+        );
+        assert_eq!(
+            retries_without_flaky_failure("export default { retries: 2, failOnFlakyTests: false };"),
+            1
+        );
     }
 }

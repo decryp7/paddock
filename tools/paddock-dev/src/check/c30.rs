@@ -63,7 +63,9 @@ static FROM_LIMIT: LazyLock<Regex> = LazyLock::new(|| rx(r"from_(secs|millis)\s*
 static GRACE_CALL: LazyLock<Regex> = LazyLock::new(|| rx(r"\.close\s*\(\s*\)|\.close_gracefully\s*\("));
 static NEGATED: LazyLock<Regex> = LazyLock::new(|| rx(r"^\(\s*!"));
 static THREADED: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r"\bthread::(?:spawn|scope)\b|\.spawn\s*\(|\.join\s*\(\)|\bmpsc\b|\bchannel\s*\(|\.recv(?:_timeout)?\s*\(|\bAtomic\w+|\bArc::|\bMutex\b|\bCondvar\b")
+    rx(
+        r"\bthread::(?:spawn|scope)\b|\.spawn\s*\(|\.join\s*\(\)|\bmpsc\b|\bchannel\s*\(|\.recv(?:_timeout)?\s*\(|\bAtomic\w+|\bArc::|\bMutex\b|\bCondvar\b",
+    )
 });
 static SLEEP: LazyLock<Regex> = LazyLock::new(|| rx(r"\b(?:thread::)?sleep\s*\("));
 static SLEEP_THREAD: LazyLock<Regex> = LazyLock::new(|| rx(r"thread::sleep|std::thread"));
@@ -71,12 +73,10 @@ static USE_SLEEP: LazyLock<Regex> = LazyLock::new(|| rx(r"\buse\s+std::thread::s
 static FAKE_TIMERS: LazyLock<Regex> = LazyLock::new(|| rx(r"\buseFakeTimers\b|\bsetSystemTime\b|\bpage\.clock\b|\bjasmine\.clock\b"));
 const NOW: &str = r"\b(?:Date|performance)\.now\s*\(\)";
 static NOW_RE: LazyLock<Regex> = LazyLock::new(|| rx(NOW));
-static READING: LazyLock<Regex> =
-    LazyLock::new(|| rx(r"\b(?:const|let|var)\s+(\w+)\s*=\s*(?:Date|performance)\.now\s*\(\)\s*;"));
+static READING: LazyLock<Regex> = LazyLock::new(|| rx(r"\b(?:const|let|var)\s+(\w+)\s*=\s*(?:Date|performance)\.now\s*\(\)\s*;"));
 static ASSIGN: LazyLock<Regex> = LazyLock::new(|| rx(r"\b(?:const|let|var)\s+(\w+)\s*=\s*([^;]*);"));
 static EXPECT: LazyLock<Regex> = LazyLock::new(|| rx(r"\bexpect\s*\("));
-static TO_BE: LazyLock<Regex> =
-    LazyLock::new(|| rx(r"\.(?:not\.)?toBe(?:Less|Greater)Than(?:OrEqual)?\s*\(|\.toBeCloseTo\s*\("));
+static TO_BE: LazyLock<Regex> = LazyLock::new(|| rx(r"\.(?:not\.)?toBe(?:Less|Greater)Than(?:OrEqual)?\s*\(|\.toBeCloseTo\s*\("));
 static TO_BE_LIMIT: LazyLock<Regex> = LazyLock::new(|| rx(r"toBe(?:Less|Greater)Than(?:OrEqual)?\s*\(\s*([\d_]+)"));
 static SPEC_FILE: LazyLock<Regex> =
     LazyLock::new(|| rx(r"\.(?:spec|test|e2e|shot)\.[mc]?[jt]sx?$|(?:^|/)(?:e2e|tests?)/[^/]*\.[mc]?[jt]sx?$"));
@@ -130,7 +130,10 @@ fn raw_line<'a>(raw: &[&'a str], n: isize) -> &'a str {
 }
 
 fn near(raw: &[&str], line: usize) -> [String; 2] {
-    [raw_line(raw, line as isize).to_string(), raw_line(raw, line as isize - 1).to_string()]
+    [
+        raw_line(raw, line as isize).to_string(),
+        raw_line(raw, line as isize - 1).to_string(),
+    ]
 }
 
 fn site_text(raw: &[&str], line: usize) -> String {
@@ -290,8 +293,19 @@ pub fn thread_sleeps(source: &str) -> Vec<ThreadSleep> {
 /// `names` as a regular expression matching a use of any of them, built the way the JavaScript builds it.
 fn diff_regex(readings: &[String]) -> Regex {
     let names: Vec<String> = readings.iter().map(|n| format!(r"\b{n}\b")).collect();
-    let operand = format!("(?:{})", [NOW.to_string(), names.join("|"), "[0-9A-Za-z_.]+".to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("|"));
-    let head = if names.is_empty() { NOW.to_string() } else { format!("{NOW}|{}", names.join("|")) };
+    let operand = format!(
+        "(?:{})",
+        [NOW.to_string(), names.join("|"), "[0-9A-Za-z_.]+".to_string()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    let head = if names.is_empty() {
+        NOW.to_string()
+    } else {
+        format!("{NOW}|{}", names.join("|"))
+    };
     rx(&format!(r"(?:{head})\s*-\s*{operand}|{operand}\s*-\s*(?:{head})"))
 }
 
@@ -322,7 +336,9 @@ pub fn ts_wall_clock_asserts(source: &str) -> Vec<WallClock> {
         }
         let line = line_of(&clean, start);
         let guarded = near(&raw, line).iter().any(|l| HANG_GUARD.is_match(l));
-        let limit = TO_BE_LIMIT.captures(rest).map(|c| c[1].replace('_', "").parse::<f64>().unwrap_or(0.0));
+        let limit = TO_BE_LIMIT
+            .captures(rest)
+            .map(|c| c[1].replace('_', "").parse::<f64>().unwrap_or(0.0));
         out.push(WallClock {
             line,
             text: site_text(&raw, line),
@@ -366,9 +382,18 @@ pub fn findings_in(f: &str, text: &str) -> Vec<Site> {
         }
         for a in wall_clock_asserts(text) {
             match a.guard {
-                None => add(report(f, a.line, format!("asserts on the wall clock: {}", a.text), fix), &a.text, true),
+                None => add(
+                    report(f, a.line, format!("asserts on the wall clock: {}", a.text), fix),
+                    &a.text,
+                    true,
+                ),
                 Some(g) if g < MIN_GUARD_MS => add(
-                    report(f, a.line, format!("a hang guard of {g} ms is too tight to be one: {}", a.text), "Raise the limit to at least 10 s, or replace it with a FakeClock."),
+                    report(
+                        f,
+                        a.line,
+                        format!("a hang guard of {g} ms is too tight to be one: {}", a.text),
+                        "Raise the limit to at least 10 s, or replace it with a FakeClock.",
+                    ),
                     &a.text,
                     true,
                 ),
@@ -380,11 +405,18 @@ pub fn findings_in(f: &str, text: &str) -> Vec<Site> {
             match (a.waiver, a.limit_ms) {
                 (Some("grace-free"), _) => continue,
                 (Some(_), Some(l)) if l < MIN_GUARD_MS => add(
-                    report(f, a.line, format!("a hang guard of {l} ms is too tight to be one: {}", a.text), "Raise the grace to at least 10 s (the exit is waited for on the condition, so a long guard costs nothing), or assert the mechanism instead."),
+                    report(
+                        f,
+                        a.line,
+                        format!("a hang guard of {l} ms is too tight to be one: {}", a.text),
+                        "Raise the grace to at least 10 s (the exit is waited for on the condition, so a long guard costs nothing), or assert the mechanism instead.",
+                    ),
                     &a.text,
                     true,
                 ),
-                (Some(_), Some(l)) if l >= CI_TEST_BUDGET_MS => add(report(f, a.line, over_budget(l, &a.text), OVER_BUDGET_FIX), &a.text, true),
+                (Some(_), Some(l)) if l >= CI_TEST_BUDGET_MS => {
+                    add(report(f, a.line, over_budget(l, &a.text), OVER_BUDGET_FIX), &a.text, true)
+                }
                 (Some(_), _) => continue,
                 (None, _) => add(
                     // An error, not a warning (ER-21): this kind failed CI again while it was only a warning (fix/flaky-browser-close). No list covers it.
@@ -404,12 +436,22 @@ pub fn findings_in(f: &str, text: &str) -> Vec<Site> {
         for t in thread_sleeps(text) {
             match t.waived {
                 Some("no-reason") => add(
-                    report(f, t.line, format!("the sleep's waiver gives no reason: {}", t.text), "Write `// conformance: hang-guard — <why this sleep is needed>`."),
+                    report(
+                        f,
+                        t.line,
+                        format!("the sleep's waiver gives no reason: {}", t.text),
+                        "Write `// conformance: hang-guard — <why this sleep is needed>`.",
+                    ),
                     &t.text,
                     true,
                 ),
                 None => add(
-                    report(f, t.line, format!("sleeps in a test that uses threads: {}", t.text), "Wait for the event (a channel, a gate, `FakeClock::wait_for_waiters`) instead of a sleep; a deliberate sleep carries `// conformance: hang-guard — <why>`."),
+                    report(
+                        f,
+                        t.line,
+                        format!("sleeps in a test that uses threads: {}", t.text),
+                        "Wait for the event (a channel, a gate, `FakeClock::wait_for_waiters`) instead of a sleep; a deliberate sleep carries `// conformance: hang-guard — <why>`.",
+                    ),
                     &t.text,
                     true,
                 ),
@@ -423,12 +465,22 @@ pub fn findings_in(f: &str, text: &str) -> Vec<Site> {
         for a in ts_wall_clock_asserts(text) {
             match a.guard {
                 None => add(
-                    report(f, a.line, format!("asserts on the wall clock: {}", a.text), "Use fake timers (vi.useFakeTimers, page.clock) or assert on events; a hang guard of at least 10 s may carry `// conformance: hang-guard`."),
+                    report(
+                        f,
+                        a.line,
+                        format!("asserts on the wall clock: {}", a.text),
+                        "Use fake timers (vi.useFakeTimers, page.clock) or assert on events; a hang guard of at least 10 s may carry `// conformance: hang-guard`.",
+                    ),
                     &a.text,
                     true,
                 ),
                 Some(g) if g < MIN_GUARD_MS => add(
-                    report(f, a.line, format!("a hang guard of {g} ms is too tight to be one: {}", a.text), "Raise the limit to at least 10 s, or use fake timers."),
+                    report(
+                        f,
+                        a.line,
+                        format!("a hang guard of {g} ms is too tight to be one: {}", a.text),
+                        "Raise the limit to at least 10 s, or use fake timers.",
+                    ),
                     &a.text,
                     true,
                 ),
@@ -466,7 +518,10 @@ impl Check for C30 {
     fn control(&self) -> Control {
         Control {
             files: vec![
-                (ALLOW, "{\"allow\":[{\"path\":\"x/listed.rs\",\"site\":\"assert!(t.elapsed() < Duration::from_secs(1));\",\"reason\":\"a listed site\"}]}"),
+                (
+                    ALLOW,
+                    "{\"allow\":[{\"path\":\"x/listed.rs\",\"site\":\"assert!(t.elapsed() < Duration::from_secs(1));\",\"reason\":\"a listed site\"}]}",
+                ),
                 (
                     "x/slow.rs",
                     "#[test]\nfn a() {\n    let t = Instant::now();\n    assert!(t.elapsed() < Duration::from_secs(1));\n}\n",

@@ -48,8 +48,10 @@ const RM_FIX: &str = "Delete a path built from an owned prefix (`rm -rf \"$OWN_D
 
 const WHAT_PRUNE: &str = "`git worktree prune` drops the record of every worktree whose folder is missing right now, also a live agent's";
 const WHAT_FORCE: &str = "`git worktree remove --force` in a loop removes every worktree it lists, also a live agent's";
-const WHAT_DOCKER: &str = "a container-engine `prune` or a removal of every listed object reaches objects of other agents and of the user, not only this task's";
-const WHAT_CLEAN: &str = "`git clean` with `-d`, `-x` or `-X` and no pathspec removes files across the whole checkout, also other tasks' folders";
+const WHAT_DOCKER: &str =
+    "a container-engine `prune` or a removal of every listed object reaches objects of other agents and of the user, not only this task's";
+const WHAT_CLEAN: &str =
+    "`git clean` with `-d`, `-x` or `-X` and no pathspec removes files across the whole checkout, also other tasks' folders";
 const WHAT_RM: &str = "`rm -r` on a bare variable, `~`, `.` or a glob deletes whatever it holds, an empty variable the parent";
 const WHAT_RM_PS: &str = "`Remove-Item -Recurse` on a bare variable or glob deletes whatever the variable holds";
 
@@ -60,10 +62,13 @@ static CODE: LazyLock<Regex> = LazyLock::new(|| rx(r"\.(?:rs|js|mjs|cjs)$"));
 static EXTENSION: LazyLock<Regex> = LazyLock::new(|| rx(r"\.[^/]+$"));
 static SHEBANG: LazyLock<Regex> = LazyLock::new(|| rx(&format!(r"^#!{DOT}*\b(?:ba|z)?sh\b")));
 static SKIP_PATH: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r"^conformance/(?:test/|fixtures/)|(?:^|/)(?:node_modules|dist|target)/|(?:^|/)tests/fixtures/|^apps/[^/]+/vendor/|^tools/paddock-dev/(?:tests/fixtures/|src/check/c115\.rs$|src/hook/rules/no_unscoped_cleanup\.rs$)|^\.claude/hooks/[^/]+\.test\.sh$")
+    rx(
+        r"^conformance/(?:test/|fixtures/)|(?:^|/)(?:node_modules|dist|target)/|(?:^|/)tests/fixtures/|^apps/[^/]+/vendor/|^tools/paddock-dev/(?:tests/fixtures/|src/check/c115\.rs$|src/hook/rules/no_unscoped_cleanup\.rs$)|^\.claude/hooks/[^/]+\.test\.sh$",
+    )
 });
 static GATE: LazyLock<Regex> = LazyLock::new(|| rx(r"prune|\bclean\b|\brm\b|Remove-Item|docker|podman|worktree"));
-static RUNS: LazyLock<Regex> = LazyLock::new(|| rx(r"\bCommand::new\b|\b(?:exec(?:Sync|File|FileSync)?|spawn(?:Sync)?|system)\s*\(|\.args?\("));
+static RUNS: LazyLock<Regex> =
+    LazyLock::new(|| rx(r"\bCommand::new\b|\b(?:exec(?:Sync|File|FileSync)?|spawn(?:Sync)?|system)\s*\(|\.args?\("));
 static STRING: LazyLock<Regex> = LazyLock::new(|| rx(&format!(r#""(?:[^"\\]|\\{DOT})*"|'(?:[^'\\]|\\{DOT})*'|`[^`]*`"#)));
 static FILTERED: LazyLock<Regex> = LazyLock::new(|| rx(r"(?:^|\s)(?:-f|--filter)(?:[=\s]|$)"));
 static DRY_RUN: LazyLock<Regex> = LazyLock::new(|| rx(r"(?:^|\s)(?:-n|--dry-run)\b"));
@@ -81,22 +86,18 @@ static MASS: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static GIT_CLEAN: LazyLock<Regex> = LazyLock::new(|| rx(r"\bgit\b[^\n;|&]*?\bclean\b[ \t]+([^\n;|&)]*)"));
-static CLEAN_ARRAY: LazyLock<Regex> =
-    LazyLock::new(|| rx(&format!(r#"{Q}clean{Q}\s*,\s*((?:{Q}[^"'`\n]*{Q}\s*,?\s*)+)\]"#)));
+static CLEAN_ARRAY: LazyLock<Regex> = LazyLock::new(|| rx(&format!(r#"{Q}clean{Q}\s*,\s*((?:{Q}[^"'`\n]*{Q}\s*,?\s*)+)\]"#)));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| rx(r#"["'`]([^"'`\n]*)["'`]"#));
 static RM: LazyLock<Regex> = LazyLock::new(|| rx(r"\brm[ \t]+([^\n;&|)#]*)"));
 static REMOVE_ITEM: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)\bRemove-Item\b[^\n;|]*"));
 static PS_RECURSE: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)^-Recurse$"));
 static PS_PATH: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)^-(?:Path|LiteralPath)$"));
 static PS_TAKES_VALUE: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)^-(?:Filter|Include|Exclude|Credential|Stream)$"));
-static PS_BARE: LazyLock<Regex> =
-    LazyLock::new(|| rx(r#"^"?(?:\$\w+(?::\w+)?|\$\{[^}]+\}|\*)(?:[\\/]\*)?"?$"#));
-static TEMP_MKTEMP: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r#"(?:^|[\s;&(])(?:(?:local|export|declare|readonly)\s+)?(\w+)=["']?(?:\$\(|`)\s*mktemp\b"#)
-});
-static TEMP_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r#"(?:^|[\s;&(])(?:(?:local|export|declare|readonly)\s+)?(\w+)=["']?([^\s"';&|)]*)"#)
-});
+static PS_BARE: LazyLock<Regex> = LazyLock::new(|| rx(r#"^"?(?:\$\w+(?::\w+)?|\$\{[^}]+\}|\*)(?:[\\/]\*)?"?$"#));
+static TEMP_MKTEMP: LazyLock<Regex> =
+    LazyLock::new(|| rx(r#"(?:^|[\s;&(])(?:(?:local|export|declare|readonly)\s+)?(\w+)=["']?(?:\$\(|`)\s*mktemp\b"#));
+static TEMP_ASSIGN: LazyLock<Regex> =
+    LazyLock::new(|| rx(r#"(?:^|[\s;&(])(?:(?:local|export|declare|readonly)\s+)?(\w+)=["']?([^\s"';&|)]*)"#));
 static LITERAL_PART: LazyLock<Regex> = LazyLock::new(|| rx(r"\$\{?\w+\}?/[A-Za-z0-9._-]+"));
 static DOTS: LazyLock<Regex> = LazyLock::new(|| rx(r"^\.+$"));
 static BARE_TARGET: LazyLock<Regex> = LazyLock::new(|| rx(r"^(?:\./?|\.\./?|~(?:/\*?)?|\*|\./\*|/\*)$"));
@@ -241,10 +242,13 @@ pub fn unscoped_cleanups(text: &str, file: &str) -> Vec<Cleanup> {
     let mut hits: Vec<Hit> = Vec::new();
     let mut add = |index: usize, what: &'static str, fix: &'static str| hits.push(Hit { index, what, fix });
     // Text forms in Rust and JS count only on a line that runs a command; array forms always.
-    let text_ok = |index: usize| !is_code || RUNS.is_match(&STRING.replace_all(line_of(&code, index).1, |c: &regex::Captures| {
-        let q = c[0].chars().next().unwrap_or('"');
-        format!("{q}{q}")
-    }));
+    let text_ok = |index: usize| {
+        !is_code
+            || RUNS.is_match(&STRING.replace_all(line_of(&code, index).1, |c: &regex::Captures| {
+                let q = c[0].chars().next().unwrap_or('"');
+                format!("{q}{q}")
+            }))
+    };
     let near = |index: usize| before_units(&code, index, 160);
 
     for m in WORKTREE_PRUNE.captures_iter(&code) {
@@ -264,7 +268,11 @@ pub fn unscoped_cleanups(text: &str, file: &str) -> Vec<Cleanup> {
         }
         let (a, _) = line_of(&code, start);
         let under_xargs = XARGS.is_match(&code[a..start]);
-        let in_loop = if is_code { LOOP_WORDS.is_match(near(start)) } else { in_shell_loop(&code, start) };
+        let in_loop = if is_code {
+            LOOP_WORDS.is_match(near(start))
+        } else {
+            in_shell_loop(&code, start)
+        };
         if under_xargs || in_loop {
             add(start, WHAT_FORCE, PRUNE_FIX);
         }
@@ -391,7 +399,9 @@ pub fn sites_of(ctx: &Ctx) -> (Sites, usize) {
         if SKIP_PATH.is_match(f) {
             continue;
         }
-        let Some(text) = ctx.read(f).filter(|t| !t.is_empty()) else { continue };
+        let Some(text) = ctx.read(f).filter(|t| !t.is_empty()) else {
+            continue;
+        };
         if !is_cleanup_source(f, slice_units(&text, 0, 80)) {
             continue;
         }
@@ -452,7 +462,10 @@ impl Check for C115 {
         Control {
             files: vec![
                 ("x/bad.sh", "#!/bin/sh\nrm -rf \"$DIR\"\n"),
-                ("x/good.sh", "#!/bin/sh\nrm -rf \"${DIR:?}\"\nrm -rf \"$OWN/build\"\n# rm -rf \"$X\"\n"),
+                (
+                    "x/good.sh",
+                    "#!/bin/sh\nrm -rf \"${DIR:?}\"\nrm -rf \"$OWN/build\"\n# rm -rf \"$X\"\n",
+                ),
                 ("x/own.sh", "#!/bin/sh\nT=$(mktemp -d)\nrm -rf \"$T\"\n"),
                 ("x/node_modules/skipped.sh", "rm -rf \"$DIR\"\n"),
             ],
@@ -523,7 +536,9 @@ impl Check for C115 {
         let (met, detail) = if j.stale_unmeasured {
             (
                 false,
-                format!("{BASELINE_PATH} is in a scoped run, which cannot tell which of its entries are stale: run the whole tree (no --files)"),
+                format!(
+                    "{BASELINE_PATH} is in a scoped run, which cannot tell which of its entries are stale: run the whole tree (no --files)"
+                ),
             )
         } else {
             (true, format!("{probes} scripts and sources read"))

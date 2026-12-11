@@ -155,7 +155,15 @@ pub fn judge(ctx: &Ctx, spec: &Spec, entries: &[Entry], sites: &[Site], fresh_fi
 
 fn growth_findings(ctx: &Ctx, spec: &Spec, entries: &[Entry]) -> Vec<Finding> {
     let Spec { id, rule, path, .. } = *spec;
-    let g = baseline::growth(ctx.root(), &ctx.base_ref(), path, entries, &entries_of, &exact_key, Some(&loose_key));
+    let g = baseline::growth(
+        ctx.root(),
+        &ctx.base_ref(),
+        path,
+        entries,
+        &entries_of,
+        &exact_key,
+        Some(&loose_key),
+    );
     let mut out = Vec::new();
     match g {
         Growth::Unmeasured(why) => out.push(baseline::unmeasured_finding(ctx.in_ci(), id, rule, path, "the baseline", &why)),

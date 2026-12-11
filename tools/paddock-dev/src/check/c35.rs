@@ -68,7 +68,10 @@ pub fn untimed_policies(source: &str) -> Vec<Policy> {
         let Some(args) = balanced(source, open) else { continue };
         let line = source.as_bytes()[..m.start()].iter().filter(|b| **b == b'\n').count() + 1;
         let Some(key) = KEY.find(args) else {
-            out.push(Policy { line, untimed: Some(Vec::new()) });
+            out.push(Policy {
+                line,
+                untimed: Some(Vec::new()),
+            });
             continue;
         };
         let at = key.end();
@@ -77,12 +80,7 @@ pub fn untimed_policies(source: &str) -> Vec<Policy> {
             continue;
         }
         let list = balanced(args, at).unwrap_or("");
-        let names: Option<Vec<String>> = list
-            .split(',')
-            .map(trim)
-            .filter(|s| !s.is_empty())
-            .map(literal_name)
-            .collect();
+        let names: Option<Vec<String>> = list.split(',').map(trim).filter(|s| !s.is_empty()).map(literal_name).collect();
         out.push(Policy { line, untimed: names });
     }
     out
@@ -202,7 +200,9 @@ mod tests {
 
     #[test]
     fn a_literal_list_is_read_and_anything_else_is_not() {
-        let p = untimed_policies("withCallTimeout<X>(b, { untimed: ['a', \"b.c\", `d` ] });\nwithCallTimeout(b, {});\nwithCallTimeout(b, { untimed: x });\nwithCallTimeout(b, { untimed: ['a', y] });");
+        let p = untimed_policies(
+            "withCallTimeout<X>(b, { untimed: ['a', \"b.c\", `d` ] });\nwithCallTimeout(b, {});\nwithCallTimeout(b, { untimed: x });\nwithCallTimeout(b, { untimed: ['a', y] });",
+        );
         let got: Vec<_> = p.iter().map(|p| (p.line, p.untimed.clone())).collect();
         assert_eq!(
             got,

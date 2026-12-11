@@ -10,13 +10,19 @@ fn c36_a_parser_crate_with_hardening_or_no_parser_passes() {
     let d = tree_of(&[
         ("a/Cargo.toml", "[package]\nname = \"a-lib\"\n"),
         ("a/src/lib.rs", PARSER),
-        ("a/tests/never.rs", "fn t() { assert!(never_panics(&corpus(1), a_lib::parse).is_empty()); }\n"),
+        (
+            "a/tests/never.rs",
+            "fn t() { assert!(never_panics(&corpus(1), a_lib::parse).is_empty()); }\n",
+        ),
         ("b/Cargo.toml", "[package]\nname = \"b\"\n"),
         ("b/src/lib.rs", "pub fn parse(n: u32) -> u32 { n }\nfn parse_private(a: &str) {}\n"),
         ("c/Cargo.toml", "[package]\nname = \"c\"\n"),
         ("c/src/lib.rs", PARSER),
         ("c/fuzz/Cargo.toml", "[package]\nname = \"c-fuzz\"\n"),
-        ("c/fuzz/fuzz_targets/p.rs", "fuzz_target!(|d: &[u8]| { let _ = c::parse(\"\"); });\n"),
+        (
+            "c/fuzz/fuzz_targets/p.rs",
+            "fuzz_target!(|d: &[u8]| { let _ = c::parse(\"\"); });\n",
+        ),
     ]);
     hold("c36-good", "C36", d.path());
 }
@@ -38,7 +44,10 @@ fn c36_an_unhardened_parser_is_a_warning_at_its_first_function_and_a_named_crate
         ("crates/other/src/lib.rs", PARSER),
         ("crates/other/src/tests.rs", "pub fn parse(a: &str) {}\n"),
         ("crates/other/tests/t.rs", "use proptest::prelude::*;\nproptest! { fn p() {} }\n"),
-        ("paddock.conformance.json", "{\"app\":\"fixture\",\"parserCrates\":[\"named\"],\"parserSkip\":[\"skipped\"]}"),
+        (
+            "paddock.conformance.json",
+            "{\"app\":\"fixture\",\"parserCrates\":[\"named\"],\"parserSkip\":[\"skipped\"]}",
+        ),
     ]);
     hold("c36-bad", "C36", d.path());
 }

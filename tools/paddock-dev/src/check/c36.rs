@@ -98,7 +98,9 @@ impl Check for C36 {
         for f in files.iter().filter(|f| f.ends_with("Cargo.toml")) {
             probes += 1;
             let text = ctx.read(f).map(|t| t.to_string()).unwrap_or_default();
-            let Some(name) = CRATE_NAME.captures(&text).map(|c| c[1].to_string()) else { continue };
+            let Some(name) = CRATE_NAME.captures(&text).map(|c| c[1].to_string()) else {
+                continue;
+            };
             if FUZZ_DIR.is_match(f) {
                 continue;
             }
@@ -147,7 +149,10 @@ impl Check for C36 {
             }
             let (file, line) = match found.first() {
                 Some((f, p)) => (f.clone(), p.line),
-                None => (format!("{}Cargo.toml", if c.dir.is_empty() { String::new() } else { format!("{}/", c.dir) }), 1),
+                None => (
+                    format!("{}Cargo.toml", if c.dir.is_empty() { String::new() } else { format!("{}/", c.dir) }),
+                    1,
+                ),
             };
             let detail = found
                 .first()
