@@ -316,6 +316,15 @@ struct ReadyCheckArgs {
     /// What the branches are merged into.
     #[arg(long, default_value = "origin/main")]
     base: String,
+    /// Who the rows are for: `train` when an integrator runs it (the rows go before normal waiters in the queue; decision 386).
+    #[arg(long, value_enum, default_value_t = crate::priority::Priority::Normal)]
+    priority: crate::priority::Priority,
+    /// The longest a lane is waited for when every one is held by another run (decision 386); the wait always ends.
+    #[arg(long, default_value = "1h", value_name = "DURATION")]
+    max: String,
+    /// The longest the dispatch of a branch's apps-on trial waits for a busy runner (decision 387).
+    #[arg(long, default_value = "30m", value_name = "DURATION")]
+    trial_max: String,
     /// The repository (default: the folder containing .git, found from the current folder).
     #[arg(long)]
     root: Option<PathBuf>,
@@ -1307,6 +1316,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
                 branches: &a.branches,
                 list: a.list.as_deref(),
                 base: &a.base,
+                priority: a.priority,
+                max: &a.max,
+                trial_max: &a.trial_max,
             },
         ),
         Command::Merge {

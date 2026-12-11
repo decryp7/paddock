@@ -38,7 +38,9 @@ pub enum MemberState {
     Missing(BTreeSet<String>),
     /// The trial is red (the required apps).
     Red(Vec<String>),
-    /// Nothing is held: the trial is still running or was not measured, or the plan or the walk could not be read (why).
+    /// The trial of the head is started and still running (its run, when the reader named one): not a pass, and no second one is started.
+    Running(Option<u64>),
+    /// Nothing is held: the trial was not measured, or the plan or the walk could not be read (why).
     NotHeld(String),
 }
 
