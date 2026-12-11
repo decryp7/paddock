@@ -301,6 +301,7 @@ impl OwnerStore {
             .write(true)
             .open(&lock_path)
             .map_err(|e| OwnerError::Io(format!("Opening {}", lock_path.display()), e))?;
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let started = Instant::now();
         loop {
             match lock.try_lock() {

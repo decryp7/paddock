@@ -39,6 +39,7 @@ pub fn unique_dir(parent: &Path, label: &str) -> io::Result<PathBuf> {
         let mut h = RandomState::new().build_hasher();
         h.write_u32(attempt);
         h.write_u32(std::process::id());
+        // conformance: clock — a unique name from the wall clock; its value is never compared
         if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
             h.write_u128(d.as_nanos());
         }
@@ -58,6 +59,7 @@ pub fn unique_dir(parent: &Path, label: &str) -> io::Result<PathBuf> {
 
 /// Nanoseconds since the epoch now.
 pub fn now_ns() -> i128 {
+    // conformance: clock — a stamp written for a log or a record; no test needs to set it
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX))

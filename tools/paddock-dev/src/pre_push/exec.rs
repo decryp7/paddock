@@ -451,6 +451,7 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
             "fix the build error above and re-run `./dev check --pre-push`; an agent reports this (ER-24, ER-33)",
         );
     }
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let result = exec.run(gate, limits);
     if let Ok(done) = &result {
@@ -1184,6 +1185,7 @@ pub fn prune_run_logs(root: &Path, keep: usize) {
         // conformance: pid-liveness — the process table alone is the point: the recorded start is what a clock step breaks; a reused pid only keeps a record up to a week
         &|pid| paddock_proc::presence(pid),
         cfg!(target_os = "linux"),
+        // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
         std::time::SystemTime::now(),
     );
 }
@@ -1243,6 +1245,7 @@ pub fn claim_run_logs(dir: &Path) {
 
 /// A token no other run has: process id and clock.
 pub fn run_token() -> String {
+    // conformance: clock — a unique name from the wall clock; its value is never compared
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -1363,6 +1366,7 @@ impl Exec for RealExec {
         // When each queued child of this row was first seen gone: one map for the watcher and the timing read below, so both count the
         // same wait.
         let seen_gone: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         if ours {
             self.set_slot(Slot::Queued { since: began });
@@ -1377,11 +1381,13 @@ impl Exec for RealExec {
                         if seen.seen(&log) {
                             self.set_slot(Slot::Taken {
                                 since: began,
+                                // conformance: clock — start of a monotonic timer kept in this value; no test needs to set it
                                 at: Instant::now(),
                             });
                             build_lock.restamp(&gate.id, unix_now());
                             return;
                         }
+                        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                         if Instant::now() >= said {
                             said += WAITING_SAY;
                             let status = std::fs::read_to_string(&log).ok().and_then(|t| wait_status(&t));
@@ -1556,6 +1562,7 @@ fn read_queue(path: &Path, seen_gone: &Mutex<BTreeMap<String, u64>>) -> Option<p
 
 /// Milliseconds since the Unix epoch: the clock the status file's `at_ms` is on.
 fn unix_ms() -> u64 {
+    // conformance: clock — a stamp written for a log or a record; no test needs to set it
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -1563,6 +1570,7 @@ fn unix_ms() -> u64 {
 
 /// Seconds since the Unix epoch.
 fn unix_now() -> u64 {
+    // conformance: clock — a stamp written for a log or a record; no test needs to set it
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -1655,6 +1663,7 @@ impl RealExec {
             );
             return Ok((BuildLock { held: None }, Duration::ZERO));
         };
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         let mut clock = paddock_proc::queue_stall::StallClock::new(stall, 0);
         let mut said = false;
@@ -1726,12 +1735,14 @@ impl RealExec {
         progress: Progress,
     ) -> Option<Box<dyn StepWatch>> {
         let mut counter = Counter::new(progress);
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let mut last_check = Instant::now();
         while !done.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(100));
             if last_check.elapsed() < WATCH_POLL {
                 continue;
             }
+            // conformance: clock — monotonic stamp of the last activity, compared with a limit; no test needs to set it
             last_check = Instant::now();
             let active_since = active_since(ours, heavy, self.slot(), began);
             let (Some((since, judged)), Some(id)) = (active_since, root.lock().ok().and_then(|r| *r)) else {
@@ -1742,6 +1753,7 @@ impl RealExec {
             }
             let tail = crate::ci_tool::read_tail(log, 4096);
             let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+            // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
             let now = Instant::now();
             // What the row's children say about their queue ([`paddock_throttle::status`]): time queued for a slot is waiting for others,
             // never run time (the row cap does not count it) and never silence (the watch does not judge it). A file that cannot be
@@ -2674,6 +2686,7 @@ exit $rc
             let seen = |f: &str| d.path().join(f).is_file();
             let until = |what: &dyn Fn() -> bool| {
                 let t = Instant::now();
+                // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
                 while !what() && t.elapsed() < Duration::from_secs(20) {
                     std::thread::yield_now();
                 }

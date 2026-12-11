@@ -244,12 +244,14 @@ impl CloneHold {
             .truncate(false)
             .open(&path)
             .map_err(|e| format!("cannot open the clone lock {}: {e}", path.display()))?;
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = std::time::Instant::now();
         let mut said = false;
         loop {
             match file.try_lock() {
                 Ok(()) => {
                     use std::io::Write;
+                    // conformance: clock — a stamp written for a log or a record; no test needs to set it
                     let started = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs());

@@ -125,6 +125,7 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
 /// Every folder at or below `dir` that holds a `.git` entry. Symlinks are not followed and `.git` folders are not entered; a
 /// walk that runs out of time or entries is a refusal.
 fn find_repos(dir: &Path, limit: Duration, max_entries: u64) -> Result<Vec<PathBuf>, Refusal> {
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let deadline = Instant::now() + limit;
     let mut seen = 0u64;
     let mut repos = Vec::new();
@@ -134,6 +135,7 @@ fn find_repos(dir: &Path, limit: Duration, max_entries: u64) -> Result<Vec<PathB
         for entry in entries {
             let entry = entry.map_err(|e| format!("{} cannot be listed ({e})", d.display()))?;
             seen += 1;
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             if seen > max_entries || (seen.is_multiple_of(512) && Instant::now() >= deadline) {
                 return Err("looking for git repositories inside took too long, so none can be ruled out".into());
             }

@@ -59,6 +59,7 @@ pub struct CheckArgs {
 /// module never imports `cli`, which imports every command (conformance C155 follows import edges).
 pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>) -> Result<Report, CliError> {
     let root = repo_root(a.root.as_deref())?;
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     // First, so that a sparse checkout is named by one line before anything reads the tree.
     if let Some(line) = edge::sparse_problem(&root) {

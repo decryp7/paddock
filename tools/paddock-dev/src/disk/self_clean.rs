@@ -308,6 +308,7 @@ pub fn run_scheduled(
         }
         Err(LockError::Io(e)) => return Err(CliError::failure(format!("disk clean (scheduled): the lock cannot be taken: {e}"))),
     };
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let began = std::time::Instant::now();
     let now = crate::worktree::note::now_secs();
     let (opened, notes) = Index::open_or_recover(&index, now);
@@ -638,6 +639,7 @@ mod tests {
         cmd.arg("20");
         let mut child = start_detached(&mut cmd).unwrap();
         assert!(
+            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
             started.elapsed() < std::time::Duration::from_secs(2),
             "start_detached returned only after {:?}",
             started.elapsed()

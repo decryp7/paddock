@@ -149,6 +149,7 @@ pub fn capture(
 ) -> Capture {
     let file = dir.join(format!("{name}.stacks.txt"));
     let mut text = format!("# {why}\n# processes: {pids:?}\n# stacks: {}\n", stack_tool(os, have));
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     for look in looks(os, pids, dir, have) {
         if started.elapsed() > STACK_CAPTURE_LIMIT {

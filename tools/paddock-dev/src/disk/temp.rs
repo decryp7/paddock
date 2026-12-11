@@ -254,6 +254,7 @@ pub fn run_with(
         (Err(_), false) => Vec::new(),
     };
     let listing = std::fs::read_dir(&root).map_err(|e| CliError::failure(format!("{} cannot be read: {e}.", root.display())))?;
+    // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
     let now = SystemTime::now();
     let mut total = 0u64;
     let mut ours: Vec<Vec<Entry>> = vec![Vec::new(); decl.prefix.len()];

@@ -1049,6 +1049,7 @@ fn scratch_parent(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<P
 pub fn command_gate(root: Option<PathBuf>, base: &str, shard: Option<&str>) -> Result<Report, CliError> {
     let shard = shard.map(parse_shard).transpose().map_err(CliError::usage)?;
     let root = crate::repo_root::repo_root(root.as_deref())?;
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     let head = crate::git::git_text(&root, &["rev-parse", "HEAD"])
         .map(|t| t.trim().to_string())
@@ -1096,6 +1097,7 @@ fn remove_scratch(parent: &Path, scratch: &Path) {
 }
 
 fn started_stamp() -> u64 {
+    // conformance: clock — a stamp written for a log or a record; no test needs to set it
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())

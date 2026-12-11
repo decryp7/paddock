@@ -39,6 +39,7 @@ fn link_id(_: &std::fs::Metadata) -> Option<(u64, u64)> {
 
 /// The size of `dir`, not following symlinks, giving up after `limit`.
 pub fn folder_size(dir: &Path, limit: Duration) -> Size {
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let deadline = Instant::now() + limit;
     let mut total = 0u64;
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
@@ -48,6 +49,7 @@ pub fn folder_size(dir: &Path, limit: Duration) -> Size {
         let Ok(entries) = std::fs::read_dir(&d) else { continue };
         for entry in entries.flatten() {
             n = n.wrapping_add(1);
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             if n.is_multiple_of(256) && Instant::now() >= deadline {
                 return Size {
                     bytes: total,

@@ -85,6 +85,7 @@ pub fn ensure(root: &Path, env: &HashMap<String, String>, left: Duration) -> Res
         Some(d) => PathBuf::from(d),
         None => root.join("tools/throttle/target"),
     };
+    // conformance: clock — a unique name from the wall clock; its value is never compared
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -93,6 +94,7 @@ pub fn ensure(root: &Path, env: &HashMap<String, String>, left: Duration) -> Res
     let recorded = std::fs::create_dir_all(&target)
         .map_err(|e| format!("cannot make the build folder {}: {e}", target.display()))
         .and_then(|()| record::write(&target, &Record::new(Kind::Build, "dev:pre-push-heavy")));
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     let result = recorded.and_then(|()| build(root, env, &target, &key, left.min(BUILD_LIMIT)));
     eprintln!(

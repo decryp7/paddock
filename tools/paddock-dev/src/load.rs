@@ -282,6 +282,7 @@ fn output_of(program: &str, args: &[&str]) -> Result<String, String> {
         let _ = stdout.read_to_string(&mut s);
         s
     });
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {

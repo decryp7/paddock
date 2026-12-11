@@ -141,6 +141,7 @@ pub fn ready(reg: &Registry, ids: &[String], host: &dyn Host, log: &dyn Fn(&str)
             .find(|r| lines.iter().any(|l| &l.id == *r && !l.verdict.is_ready()))
             .map(String::as_str);
         log(&format!("ready: {} starting ({})", e.id, e.setup));
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let started = Instant::now();
         let verdict = one(e, blocked, host);
         let took = started.elapsed();

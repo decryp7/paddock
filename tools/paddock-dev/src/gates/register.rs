@@ -29,6 +29,7 @@ impl Date {
 
     /// Today by the system clock (the edge passes it in; the core never reads a clock).
     pub fn today() -> Date {
+        // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());

@@ -480,6 +480,7 @@ pub fn command_guard(root: Option<PathBuf>, write: bool) -> Result<Report, CliEr
 /// [`command_guard`] with the tools and the mode given.
 pub fn run(runner: &dyn Runner, meta: &dyn Metadata, root: &Path, write: bool, mode: Mode) -> Result<Report, CliError> {
     let files = tracked(root)?;
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     if write {
         return write_pins(meta, root, &files);
