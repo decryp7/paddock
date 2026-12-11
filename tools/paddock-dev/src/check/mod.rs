@@ -50,6 +50,11 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use tree::Tree;
 
+thread_local! {
+    /// The inputs the check running on this thread could not read ([`Ctx::read_needed`]); the host empties it around each check.
+    static UNREAD: std::cell::RefCell<Vec<outcome::NotMeasured>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// What a check sees: the tree, narrowed to the run's files, and the run's inputs.
 pub struct Ctx<'a> {
     tree: &'a Tree,
@@ -178,6 +183,20 @@ impl<'a> Ctx<'a> {
     /// A file's text, or `None` when it cannot be read.
     pub fn read(&self, rel: &str) -> Option<Arc<String>> {
         self.tree.read(rel)
+    }
+
+    /// The text of a file the check needs. A file that cannot be read is a [`outcome::NotMeasured`] the host remembers for this check:
+    /// whatever the check returns next, its run is `not measured` (an error no waiver covers), never a pass. Read what a verdict depends
+    /// on through this, and what is optional through [`Ctx::read`].
+    pub fn read_needed(&self, rel: &str) -> Result<Arc<String>, outcome::NotMeasured> {
+        self.read(rel).ok_or_else(|| {
+            let missing = outcome::NotMeasured {
+                cause: format!("{rel} could not be read (it is missing, not a file, or not readable)"),
+                next_step: format!("restore {rel} or fix its permissions, then run the check again"),
+            };
+            UNREAD.with(|u| u.borrow_mut().push(missing.clone()));
+            missing
+        })
     }
 
     /// Whether the path exists in the tree.
@@ -765,7 +784,7 @@ pub fn run_checks_with_threads(
         },
     );
     lex::rust::forget_memo();
-    for (check, (attempt, control)) in selected.iter().zip(outcomes) {
+    for (check, (attempt, control, unread)) in selected.iter().zip(outcomes) {
         let mut record = RunRecord {
             check: check.id().into(),
             ran: true,
@@ -787,6 +806,14 @@ pub fn run_checks_with_threads(
                 record.completed = out.completed;
                 record.precondition = out.precondition;
                 record.probes = out.probes;
+                // ER-33: a needed input that could not be read decides the run, whatever the check went on to return.
+                if !unread.is_empty() {
+                    record.completed = false;
+                    record.precondition = Precondition {
+                        met: false,
+                        detail: unread.iter().map(|u| u.to_string()).collect::<Vec<_>>().join("; "),
+                    };
+                }
                 out.findings
             }
             Err(text) => {

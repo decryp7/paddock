@@ -8,6 +8,7 @@ mod build_jobs;
 mod build_jobs_golden;
 mod cargo_target_lint;
 mod check;
+mod check_outcomes;
 mod check_parallel;
 mod check_allow_list;
 // `mod check_c<n>;` for every tests/it/check_c<n>.rs: written by build.rs from the file names (user decision 2026-11-28, ER-40), so a new
