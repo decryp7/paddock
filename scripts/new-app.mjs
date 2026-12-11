@@ -26,6 +26,12 @@ import { isMain } from '../conformance/src/util/is-main.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
+/** An app's AGENTS.md links the family rules, never copies them (ADR 0014 §9); tools/paddock-dev/tests/it/contracts.rs holds every app to it. */
+export const RULES_LINK = `## Paddock rules (binding)
+
+The family's binding rules are [docs/rules.md](../../docs/rules.md), the one source (ADR 0014 §9: included by link, never copied).
+Read them, and the root [AGENTS.md](../../AGENTS.md), before any change. Where an older rule in this file disagrees, they win.`;
+
 /**
  * What is never copied: build output, installed packages, Tauri's generated schemas and the demo's own lock file.
  */
@@ -452,7 +458,7 @@ export function writeRepoRoot(dest, { id, name }) {
   }
   const registry = loadBlocks(root);
   for (const [file, names] of Object.entries(registry.defaultTargets)) {
-    let text = file === 'AGENTS.md' ? `# ${name}: engineering rules for coding agents and contributors\n` : '';
+    let text = file === 'AGENTS.md' ? `# ${name}: engineering rules for coding agents and contributors\n\n${RULES_LINK}\n` : '';
     for (const n of names) text = inspectBlock(text, registry.blocks.find((b) => b.name === n), config).desired;
     put(file, text);
   }

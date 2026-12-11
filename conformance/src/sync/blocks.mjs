@@ -12,29 +12,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fill, normalise } from './fill.mjs';
 
-const DOCS_URL = 'https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/';
-const RULES_INTRO = `The family's binding rules, copied from [paddock/docs/rules.md](${DOCS_URL}rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.`;
-
-/** The `rules` block source from docs/rules.md: every section demoted one level, relative links made absolute. */
-export function renderRules(rulesMd) {
-  const lines = normalise(rulesMd).split('\n');
-  const first = lines.findIndex((l) => l.startsWith('## '));
-  if (first < 0) throw new Error('docs/rules.md has no "## " section');
-  let fence = false;
-  const body = lines.slice(first).map((l) => {
-    if (l.startsWith('```')) fence = !fence;
-    const line = fence ? l : l.replace(/^(#{2,}) /, '#$1 ');
-    return line.replace(/\]\((?!https?:|#|mailto:)([^)\s]+)\)/g, (_, p) => `](${DOCS_URL}${p})`);
-  });
-  return `## Paddock rules (binding)\n\n${RULES_INTRO}\n\n${body.join('\n').replace(/\n+$/, '')}\n`;
-}
-
 /** The registry (docs/blocks/blocks.json) with every block's text loaded: [{ name, heading, whole, text }]. */
 export function loadBlocks(paddock) {
   const dir = join(paddock, 'docs', 'blocks');
   const registry = JSON.parse(readFileSync(join(dir, 'blocks.json'), 'utf8'));
   const blocks = registry.blocks.map((b) => {
-    const text = b.source === 'rules' ? renderRules(readFileSync(join(paddock, 'docs', 'rules.md'), 'utf8')) : normalise(readFileSync(join(dir, b.file), 'utf8'));
+    const text = normalise(readFileSync(join(dir, b.file), 'utf8'));
     return { name: b.name, heading: b.heading ?? null, whole: !!b.whole, text };
   });
   return { ...registry, blocks };
