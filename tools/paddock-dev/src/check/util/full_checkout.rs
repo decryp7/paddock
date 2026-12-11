@@ -2,6 +2,7 @@
 //! by one. This says it once, with the folders and the fix (ER-27). It compares the tracked folders (the top level, and the
 //! children of `apps/`) with the disk, so it needs no list of what the gates read. The port of `util/full-checkout.mjs`.
 
+use paddock_ci_config::settings::PADDOCK_ALLOW_SPARSE;
 use paddock_proc::{Limits, run_bounded};
 use std::path::Path;
 use std::time::Duration;
@@ -16,7 +17,7 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
 /// `None` when `root` is not a sparse checkout or has every tracked folder, else the `::error::` line to print. A workflow run
 /// (`GITHUB_ACTIONS=true`) is never judged (CI checks out sparse on purpose); `PADDOCK_ALLOW_SPARSE` skips the check elsewhere.
 pub fn problem(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    if env("GITHUB_ACTIONS").as_deref() == Some("true") || env("PADDOCK_ALLOW_SPARSE").is_some_and(|v| !v.is_empty()) {
+    if env("GITHUB_ACTIONS").as_deref() == Some("true") || env(PADDOCK_ALLOW_SPARSE.name).is_some_and(|v| !v.is_empty()) {
         return None;
     }
     if git(root, &["config", "--get", "core.sparseCheckout"])?.trim() != "true" {
