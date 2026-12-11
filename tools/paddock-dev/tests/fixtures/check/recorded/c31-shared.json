@@ -1,0 +1,74 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C31"
+ ],
+ "findings": [
+  {
+   "check": "C31",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/adr/00012-c.md",
+   "line": 1,
+   "message": "the number 00012 is not four digits",
+   "fix": "Name ADRs NNNN-title.md with a four-digit number."
+  },
+  {
+   "check": "C31",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/adr/7-b.md",
+   "line": 1,
+   "message": "the number 7 is not four digits",
+   "fix": "Name ADRs NNNN-title.md with a four-digit number."
+  },
+  {
+   "check": "C31",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/adr/0007-notifier.md",
+   "line": 1,
+   "message": "ADR number 0007 is used by 3 files: docs/adr/0007-notifier.md, docs/adr/0007-queue.md, docs/adr/7-b.md",
+   "fix": "Renumber the later one to the next free number (merge the branches first, then take the number)."
+  },
+  {
+   "check": "C31",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/adr/0007-queue.md",
+   "line": 1,
+   "message": "ADR number 0007 is used by 3 files: docs/adr/0007-notifier.md, docs/adr/0007-queue.md, docs/adr/7-b.md",
+   "fix": "Renumber the later one to the next free number (merge the branches first, then take the number)."
+  },
+  {
+   "check": "C31",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/adr/7-b.md",
+   "line": 1,
+   "message": "ADR number 0007 is used by 3 files: docs/adr/0007-notifier.md, docs/adr/0007-queue.md, docs/adr/7-b.md",
+   "fix": "Renumber the later one to the next free number (merge the branches first, then take the number)."
+  },
+  {
+   "check": "C31",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/adr/00012-c.md",
+   "line": 1,
+   "message": "ADR number 0012 is used by 2 files: docs/adr/00012-c.md, docs/adr/0012-d.md",
+   "fix": "Renumber the later one to the next free number (merge the branches first, then take the number)."
+  },
+  {
+   "check": "C31",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/adr/0012-d.md",
+   "line": 1,
+   "message": "ADR number 0012 is used by 2 files: docs/adr/00012-c.md, docs/adr/0012-d.md",
+   "fix": "Renumber the later one to the next free number (merge the branches first, then take the number)."
+  }
+ ],
+ "waived": [],
+ "errors": 7,
+ "warnings": 0
+}
