@@ -1,0 +1,9 @@
+2026-12-09T21:04:59.3326747Z Job: bundle
+2026-12-09T21:22:18.8442140Z Success - Post actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-09T21:22:18.8841179Z Success - Post ./.gitea/actions/tauri-bundle
+2026-12-09T21:22:19.7398182Z Success - Post Angular build cache
+2026-12-09T21:22:20.0397438Z Success - Post npm download cache
+2026-12-09T21:22:20.0800284Z Success - Post ./.gitea/actions/node-caches
+2026-12-09T21:22:20.3495370Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:22:20.3922194Z Cleaning up container for job bundle (ubuntu-latest)
+2026-12-09T21:22:21.9095372Z Job succeeded
