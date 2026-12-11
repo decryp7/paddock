@@ -20,9 +20,3 @@ test('C03: the conformance action counts as the icon check', async () => {
   const icons = await findingsOf('C03', makeApp({ [W]: wf('uses: decryp7/paddock/.gitea/actions/conformance@v0.3.0') }));
   assert.doesNotMatch(messages(icons), /no CI step checks the icons/);
 });
-
-test('C15: the install-test-browser action sets the require variable itself', async () => {
-  const files = { 'app/playwright.config.ts': 'export default {};\n' };
-  assert.match(messages(await findingsOf('C15', makeApp({ ...files, [W]: wf('uses: actions/checkout@v4') }))), /REQUIRE_TEST_BROWSER/);
-  assert.doesNotMatch(messages(await findingsOf('C15', makeApp({ ...files, [W]: wf('uses: decryp7/paddock/.gitea/actions/install-test-browser@v0.3.0') }))), /REQUIRE_TEST_BROWSER/);
-});

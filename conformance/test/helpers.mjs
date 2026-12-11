@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
+import { error } from '../src/finding.mjs';
 import { runChecks } from '../src/runner.mjs';
 
 let fixtures;
@@ -62,6 +63,27 @@ export async function findingsOf(id, root, { app = 'demo', options = {} } = {}) 
   const r = await runChecks({ root, app, only: [id], options });
   return r.findings;
 }
+
+/**
+ * A stand-in check for the tests of the engine itself (runner, waivers, report, cli): an error at every line that holds `FLAGGED`.
+ * The engine's tests use it instead of a real check, so a check moving to the Rust host (decision 371) does not change them.
+ */
+export const STAND_IN = {
+  id: 'C998',
+  scope: 'both',
+  mode: 'gate',
+  title: 'Stand-in for the engine tests',
+  rule: 1,
+  run(ctx) {
+    const out = [];
+    for (const f of ctx.files()) {
+      (ctx.read(f) ?? '').split('\n').forEach((l, i) => {
+        if (l.includes('FLAGGED')) out.push(error('C998', 1, f, i + 1, `flagged: ${l.trim()}`, 'Remove the word.'));
+      });
+    }
+    return out;
+  },
+};
 
 export const ids = (findings) => findings.map((f) => f.check);
 export const messages = (findings) => findings.map((f) => f.message).join('\n');
