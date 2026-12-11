@@ -11,7 +11,7 @@
 //! and the secret flag.
 //!
 //! No baseline file (ER-46): the report is the list. Errors, blocking (mode gate) since its first green run on the real tree
-//! (ER-41): FIRST_GREEN_RUN. The 187 sites of tools/paddock-dev (2026-12-11) were migrated to `declared::PADDOCK_*.name` in the branches
+//! (ER-41): ci.yml trial run 10157 on trial/chore/c175-blocking (2026-12-12). The 187 sites of tools/paddock-dev (2026-12-11) were migrated to `declared::PADDOCK_*.name` in the branches
 //! chore/c175-declare, -ci-host, -isolation, -checks and -rest (decision 373). Rust host only: born in Rust.
 
 use super::finding::Finding;
