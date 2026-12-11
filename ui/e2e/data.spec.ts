@@ -298,7 +298,8 @@ test('chart: the donut total is drawn in the middle of the ring, wide, narrow an
   }
 });
 
-test('chart: switching the theme draws the charts again with the new colours', async ({ page }) => {
+// Stability run (temporary, removed after the trial): the same test 25 times, WebKit, one worker.
+for (let run = 0; run < 25; run++) test(`chart: switching the theme draws the charts again with the new colours (run ${run})`, async ({ page }) => {
   // Diagnostic (removed with the fix): page-side times of the click, of every DOM change (an Angular tick), of the html attribute and of timer and frame callbacks.
   await page.addInitScript(() => {
     const w = window as unknown as { pdLog: string[] };
