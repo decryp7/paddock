@@ -1,6 +1,7 @@
 # Rule 54's register, read only through tools/paddock-dev/src/ci_runs/rule54.rs (`./dev ci rule54`, user decision 271, 2026-12-05).
 #
-# `last` is the order of the apps dispatched after all others (one run at a time, ER-24): Pitcrew's installers build last.
+# `last` is the order of the apps dispatched after all others: Pitcrew's dispatch goes last. Since user decision 381 every reached app's run is
+# dispatched at once and each held run id is then waited on (one integration branch, ER-24).
 #
 # `[[accepted]]` is the list of reds the user accepted. An app whose failed jobs are all named here reads `accepted: <reason>` in the
 # command's answer, never `green`; any other red stays red. An entry is matched on the failing TEST read from the job's nextest log,

@@ -9,8 +9,9 @@
 //! token, the run found by that token: the handle held, ER-51), the wait is [`crate::wait::CiRunProbe`] and the jobs and logs are
 //! read through [`super::client::Client`].
 //!
-//! One run at a time, in the declared order (`last` in the register; Pitcrew), so one integration CI holds a runner class at a time
-//! (ER-24). A run that fails only in jobs [`super::infra::classify`] calls infra (the artifact upload timing out, or the runner stalling
+//! Every reached app's run at once (user decision 381): all are dispatched in the declared order (`last` in the register; Pitcrew),
+//! each run id held, then each is waited on; the runs of the one throwaway ref are one integration branch's CI, so ER-24 holds and the
+//! dispatcher counts them as one reservation. A run that fails only in jobs [`super::infra::classify`] calls infra (the artifact upload timing out, or the runner stalling
 //! in its teardown, user decision 289) is an infra fault: its failed jobs are rerun once (`rerun-failed-jobs` on the same run), never more. Every other red stays red. A red the register accepts
 //! ([`REGISTER`], ER-46) reads `accepted:` with its user decision. One line per app: `green`, `red: <job>: <first error>`,
 //! `accepted: <reason>`, `not measured: <why>` (never a pass, ER-33). Exit 5 on a red, 6 on a not-measured, else 0. The throwaway ref
@@ -728,7 +729,10 @@ pub trait Ports {
     fn rerun_failed(&mut self, run: u64, after_attempt: u64) -> Result<(), String>;
 }
 
-/// Runs the targets one after the other: dispatch, hold the run id, wait, read, and at most one rerun of an infra fault.
+/// Runs the targets at once (user decision 381): every target is dispatched first, in the declared order (`last`: Pitcrew), and its run
+/// id held; then each held run is waited on, read, and rerun at most once for an infra fault. The runs of one throwaway ref are one
+/// integration branch's CI (ER-24): the dispatcher counts them as one reservation ([`super::dispatch::train_identity`]), so a later
+/// dispatch never waits for an earlier app's run. The slowest app, not the sum, sets the time. Rows keep the targets' order.
 pub fn execute(
     targets: &[Target],
     git_ref: &str,
@@ -739,7 +743,7 @@ pub fn execute(
     log: &mut dyn Write,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
-    // per-item: one release run per reached app, one at a time (ER-24); that is the command's job
+    // Phase 1. per-item: one release run per reached app is the command's job; each dispatch asks the window right before it.
     for t in targets {
         let mut row = Row::new(&t.app, Some(&t.workflow), Verdict::NotMeasured("not started".into()));
         row.gates = t.gates_on(gates);
@@ -757,26 +761,22 @@ pub fn execute(
             }
         }
         let _ = writeln!(log, "rule54: {}: dispatching {} on {git_ref}", t.app, t.workflow);
-        let run = match ports.dispatch(t, git_ref, gates && t.takes_gates) {
-            Sent::Yes { run } => run,
-            Sent::Busy(why) => {
-                row.verdict = Verdict::NotMeasured(format!("not dispatched: the runner stayed busy ({why})"));
-                rows.push(row);
-                continue;
+        match ports.dispatch(t, git_ref, gates && t.takes_gates) {
+            Sent::Yes { run } => {
+                row.run = Some(run);
+                let _ = writeln!(log, "rule54: {}: run {run}", t.app);
             }
-            Sent::Refused { why, .. } => {
-                row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}"));
-                rows.push(row);
-                continue;
-            }
+            Sent::Busy(why) => row.verdict = Verdict::NotMeasured(format!("not dispatched: the runner stayed busy ({why})")),
+            Sent::Refused { why, .. } => row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}")),
             Sent::Lost(why) => {
-                row.verdict = Verdict::NotMeasured(format!("dispatched but its run was not found ({why}); do not dispatch it again"));
-                rows.push(row);
-                continue;
+                row.verdict = Verdict::NotMeasured(format!("dispatched but its run was not found ({why}); do not dispatch it again"))
             }
-        };
-        row.run = Some(run);
-        let _ = writeln!(log, "rule54: {}: run {run}", t.app);
+        }
+        rows.push(row);
+    }
+    // Phase 2. per-item: each held run id is waited on through its handle (ER-51); the runs already run side by side.
+    for (row, t) in rows.iter_mut().zip(targets) {
+        let Some(run) = row.run else { continue };
         let mut rerun_done = false;
         row.verdict = loop {
             if let Waited::Unfinished(last) = ports.wait(run) {
@@ -813,7 +813,9 @@ pub fn execute(
             break verdict;
         };
         let _ = writeln!(log, "rule54: {}", row.line());
-        rows.push(row);
+    }
+    for row in rows.iter().filter(|r| r.run.is_none()) {
+        let _ = writeln!(log, "rule54: {}", row.line());
     }
     rows
 }
@@ -990,7 +992,8 @@ pub fn throwaway_ref(train: &str, tip: &str, apps: &[String]) -> String {
     set.dedup();
     let set = set.iter().map(|a| slug(a)).collect::<Vec<_>>().join("_");
     format!(
-        "throwaway/rule54-{}-{}-{set}",
+        "{}{}-{}-{set}",
+        super::dispatch::RULE54_PREFIX,
         slug(name).trim_matches('-'),
         tip.get(..9).unwrap_or(tip)
     )

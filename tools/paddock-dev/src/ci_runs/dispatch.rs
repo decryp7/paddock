@@ -498,9 +498,10 @@ pub fn run(
             );
             return send(http, target, req, waited, log);
         }
-        // A train's workflow does not wait for its own train's other workflows: its identity is the ref's head commit, read
+        // A train's workflow (or a rule-54 throwaway's) does not wait for its own branch's other workflows: its identity is the ref's head commit, read
         // from the branch on every look and again right before sending (unreadable: strict, it waits for every run).
-        let train_branch = is_train(&req.git_ref).then(|| req.git_ref.strip_prefix("refs/heads/").unwrap_or(&req.git_ref).to_string());
+        let train_branch =
+            shares_reservation(&req.git_ref).then(|| req.git_ref.strip_prefix("refs/heads/").unwrap_or(&req.git_ref).to_string());
         let mut client = Client::new(http, server, repo, token);
         let mut probe = BusyProbe {
             client: &mut client,
@@ -716,17 +717,27 @@ impl Probe for WaitersProbe<'_, '_> {
 /// The composite action a workflow's first job runs to wait for its single-machine runner inside the run.
 pub const RUNNER_WAIT_ACTION: &str = "./.gitea/actions/runner-wait";
 
-/// The train a run belongs to: its `train/*` ref and head commit. Two runs with the same identity are one reservation of the
-/// runners (ER-24 allows one train's CI at a time; its workflows run together). Read from the run record the Gitea API
-/// gives, never from workflow names. `None` for a run that is not a dispatched train run, or whose commit is unknown (then it
-/// is never taken for a sibling: unknown waits).
+/// The integration branch a run belongs to: its `train/*` ref (or a rule-54 throwaway ref, [`RULE54_PREFIX`]) and head commit. Two runs
+/// with the same identity are one reservation of the runners (ER-24 allows one integration branch's CI at a time; its workflows run
+/// together: a train's ci.yml and app workflows, or every reached app's release run of `./dev ci rule54`, user decision 381). Read
+/// from the run record the Gitea API gives, never from workflow names. `None` for a run that is not a dispatched run of such a ref, or
+/// whose commit is unknown (then it is never taken for a sibling: unknown waits).
 pub fn train_identity(r: &RunInfo) -> Option<(String, String)> {
     let git_ref = r.git_ref();
     let branch = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
     // The record's own branch must agree with the workflow path's ref; a disagreement is not a train run we can name.
     let agrees = r.head_branch.is_empty() || r.head_branch == branch;
-    (r.event == "workflow_dispatch" && is_train(git_ref) && !r.head_sha.is_empty() && agrees)
+    (r.event == "workflow_dispatch" && shares_reservation(git_ref) && !r.head_sha.is_empty() && agrees)
         .then(|| (branch.to_string(), r.head_sha.clone()))
+}
+
+/// The branch prefix of `./dev ci rule54`'s throwaway refs (`throwaway/rule54-<train>-<tip>-<apps>`, [`super::rule54::throwaway_ref`]).
+pub const RULE54_PREFIX: &str = "throwaway/rule54-";
+
+/// Whether a ref's runs share one reservation of the runners: a train's (`train/...`) or a rule-54 throwaway's. Only this sharing is
+/// widened; everything else that asks [`is_train`] (yielding to trains, the waiter cap, the train guards) is unchanged.
+pub fn shares_reservation(git_ref: &str) -> bool {
+    is_train(git_ref) || git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with(RULE54_PREFIX)
 }
 
 /// Whether a ref is a train's (`train/...`, also spelled `refs/heads/train/...`).
@@ -1853,6 +1864,42 @@ mod tests {
                 "{sibling_ref} {branch_sha}: {log}"
             );
         }
+    }
+
+    /// User decision 381 (WP-A): `./dev ci rule54` dispatches every reached app's release workflow on one throwaway ref at once; those
+    /// runs are one reservation, as a train's are, so the second app's dispatch does not wait for the first app's Mac job. A foreign
+    /// ref still holds it up.
+    #[test]
+    fn a_rule54_throwaway_dispatch_does_not_wait_for_its_own_refs_other_release_runs_but_does_for_a_foreign_one() {
+        let own = "throwaway/rule54-2026-12-11-bj-abc123456-dyno_pitcrew";
+        let jobs_mac = || vec![jobs(&[("bundle (macos-latest)", "macos-latest", "in_progress")])];
+        let page = |sibling_ref: &str| runs_full(&[(8372, "mac2.yml", sibling_ref, "workflow_dispatch", "aaa")]);
+        let full = format!("refs/heads/{own}");
+        let mut http = Script::new(vec![page(&full), page(&full)]);
+        http.branch_sha = "aaa".into();
+        http.jobs = vec![(8372, jobs_mac().into())];
+        let (r, log) = go_ref(&mut http, "mac.yml", own);
+        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        // Controls: another throwaway ref, a throwaway that is not rule 54's, and the same ref at another head: all wait.
+        for (sibling_ref, branch_sha) in [
+            ("refs/heads/throwaway/rule54-other-def456789-dyno", "aaa"),
+            ("refs/heads/throwaway/x", "aaa"),
+            (full.as_str(), "bbb"),
+        ] {
+            let mut http = Script::new(vec![page(sibling_ref), page(sibling_ref)]);
+            http.branch_sha = branch_sha.into();
+            http.jobs = vec![(8372, jobs_mac().into())];
+            let (r, log) = go_ref(&mut http, "mac.yml", own);
+            assert!(
+                matches!(r.unwrap(), Dispatched::StillBusy { .. }),
+                "{sibling_ref} {branch_sha}: {log}"
+            );
+        }
+        assert!(shares_reservation(own) && shares_reservation("refs/heads/train/x") && !shares_reservation("throwaway/x"));
+        assert!(
+            !is_train(own),
+            "a throwaway is not a train: it still yields to trains and takes no train guard"
+        );
     }
 
     #[test]
