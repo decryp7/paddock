@@ -5437,3 +5437,43 @@ must never share comes from a counter or a create-new, never from a clock readin
 - **Fix (user decision 333, option 2).** `./dev merge member` runs the rows the row table marks `join` (conformance) on the new train
   commit right after its merge check (`merge_check/join_rows.rs`); a finding stops the join with the merge in place and names the
   member, the row and its log, and a row that did not answer is NOT MEASURED, never a pass.
+
+## Gitea's state disagreed with the job's log, and one such job had been ruled a real failure (2026-12-12, fix/ci-gitea-state-mismatch, ER-33, user decision 388 over 137)
+
+- **What happened.** Run 10149's `crate (ubuntu-latest, 1/3)` was marked failed although its log ran every step and ended `Job succeeded`
+  with no failure line: the server recorded the running step and the three after it as `failure` at 17:26:06, 8.5 minutes after the log's
+  last line. Run 10144's `app dyno (ubuntu-latest, e2e-1)` was marked failed with no log and every step "failed" in the same second:
+  nothing ran. The readers called the first red (the server's records showed failing steps, so no result record was asked) and the
+  second an anonymous "no result record".
+- **The reversal.** Run 9280's `crates` job (the replay shape `failing-step-rerun`) has the same shape: a clean log to `Job succeeded` at
+  15:31:19 and failing steps closed by the server at 15:37:18. Decision 137 had ruled that failure real, and nothing in the records tells
+  the two apart. The user ruled (decision 388, option a) that this shape is Gitea's state disagreeing with the log, 9280 included.
+- **Fix.** One shape in `ci_runs::infra::classify` (`state_mismatch`, "infra: Gitea state disagrees with the log"): a log with no failure
+  line that ends `Job succeeded` beside at least one passed step, or no log and every step zero seconds long. The readers keep decision 172:
+  a result record that shows every step passed is green with no rerun; without one the job is not measured (ER-33) and the next step is
+  one rerun of that job alone. The readers stay read-only (ER-45); rule 54 reruns a sole such job through Gitea's per-job rerun (it starts
+  the next attempt and reruns the jobs that need it: Gitea's `services/actions/rerun.go`), and `read_earlier` accepts an earlier
+  attempt's mismatch once that job passed in the deciding attempt. Triage shows it as one INFRA row, a job that never ran included.
+  Recorded as the replay shapes `gitea-state-log-succeeded` (10149) and `gitea-state-no-log` (10144).
+- **Lesson.** A ruling that a red is real is evidence about one run; when a later run of the same shape is plainly the server's, the
+  earlier ruling is re-read against the records, not kept by default.
+
+## A hang detector ended a stub look on a slow Windows runner, and the test read "no answer" (2026-12-12, fix/health-tests-deterministic, ER-12, ER-27)
+
+- **What happened.** Train bk's full run 10153 marked two paddock-dev tests FLAKY on Windows (job 67771):
+  `health::tests::a_push_of_the_train_tools_is_never_sent_while_gitea_answers_502` (the push hold named "no answer", not HTTP 502) and
+  `a_real_outage_then_recovery_holds_and_goes_on_through_the_stub_server` (`Done` after 45 s, where three looks give 30 s).
+- **Cause.** Each test started real `curl` at a local stub server and assumed every look returns. On the loaded runner one look outlived
+  its 15 s hang detector (`run_bounded`'s limit, above curl's own `--max-time 8`), so its tree was ended: `Outcome::TimedOut`, no exit
+  code, no stderr, which `classify` reads as the anonymous "no answer". The failing try took 19.8 s against 3.0 s for a pass. Ruled out:
+  a reset from the stub (curl would print `curl: (56)`) and a wrong URL or proxy (the first look of the same test read 502). Reproduced on
+  the Mac with a stub that loses one answer: both old bodies failed with the CI symptoms.
+- **Fix.** The push test runs the hold on a scripted look and a fake clock through a seam (`GitTrain::gitea_look`, a fn pointer like
+  `planner`; `real_gitea_look` outside the tests). The outage test counts the looks real curl made and asserts the mechanism (held while
+  down, on at the first answer, elapsed = interval x holds, the inner probe asked once) over stubs that lose an answer in different
+  places. `read_look` names an ended look ("curl did not finish within 15s and was ended ...") instead of "no answer" (ER-27). No limit
+  was raised; the product has no fixed bound against the real Gitea (the hold is the caller's `--max`). Stress: 30 of 30 at load 18
+  (macOS); trial 10162 green on Windows.
+- **Class.** ER-12: a test whose outcome depends on how fast a real process starts on a busy machine, through a wall-time bound (here
+  inside the product's hang detector). User decisions 358 and 363 add the clock and elapsed check that flags such bounds in tests. Assert
+  the mechanism on a fake clock; keep one real-process test per probe, whose only bound is the hang detector.
