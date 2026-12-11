@@ -11,7 +11,7 @@ use paddock_dev::check::tree::Tree;
 use paddock_dev::check::util::{md_tables, scope, version, windows_bash, workflows};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 fn repo() -> PathBuf {
     crate::full_tree(&paddock_env::winpath::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap())
@@ -166,7 +166,7 @@ process.stdout.write(JSON.stringify(ver.versionSources(ctx)));
     );
     let config = Config::load(d.path(), None).unwrap();
     let tree = Tree::open(d.path());
-    let ctx = Ctx::new(&tree, Rc::new(Vec::new()), None, &config, None, String::new());
+    let ctx = Ctx::new(&tree, Arc::new(Vec::new()), None, &config, None, String::new());
     let rust: Vec<Value> = version::version_sources(&ctx)
         .iter()
         .map(|s| json!({"file": s.file, "version": s.version}))
@@ -347,7 +347,7 @@ process.stdout.write(JSON.stringify({
     let rust_config: Vec<Value> = keys.iter().map(|k| json!([k, config.get(k)])).collect();
     assert_eq!(json!(rust_config), js["config"]);
     let tree = Tree::open(d.path());
-    let ctx = Ctx::new(&tree, Rc::new(Vec::new()), None, &config, None, String::new());
+    let ctx = Ctx::new(&tree, Arc::new(Vec::new()), None, &config, None, String::new());
     let sources: Vec<Value> = version::version_sources(&ctx)
         .iter()
         .map(|s| json!({"file": s.file, "version": s.version}))
