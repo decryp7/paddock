@@ -3,7 +3,7 @@
 //! `docs/rules.md` (`N. **Title.**` lines) use a number once. A branch writes a new rule as `NEW-<slug>. **...` and the train integrator
 //! numbers it at landing (user, 2026-11-25), so a placeholder is a warning here, never an error.
 //!
-//! Ported from the JavaScript host (`conformance/src/checks/C31-adr-numbers.mjs`, decision 371): its answers are recorded in
+//! Ported from the JavaScript host (`conformance/src/checks/C31-adr-numbers.mjs`, retired with decision 371): its answers are recorded in
 //! `tests/fixtures/check/recorded/c31-*.json` and `tests/it/check_c31.rs` holds this check to them.
 
 use super::finding::Finding;

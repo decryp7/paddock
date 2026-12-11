@@ -1,12 +1,12 @@
 //! C15: no test or script uses the installed Google Chrome; CI requires the pinned test browser, so a skip is a failure. Catches T02,
 //! T12 (441 GB of Chrome clones).
 //!
-//! Reads the test and script files ([`is_test_or_script`]); a line that names the installed Chrome is an error. When a Playwright
-//! config is in the tree and no workflow sets `<APP>_REQUIRE_TEST_BROWSER` or uses the `install-test-browser` action, a missing
-//! browser would skip instead of failing: a warning.
+//! Reads the test and script files ([`is_test_or_script`]; not the checks' own recorded answers, [`CHECK_FIXTURES`]); a line that names
+//! the installed Chrome is an error. When a Playwright config is in the tree and no workflow sets `<APP>_REQUIRE_TEST_BROWSER` or uses
+//! the `install-test-browser` action, a missing browser would skip instead of failing: a warning.
 //!
-//! Ported from the JavaScript host (`conformance/src/checks/C15-installed-chrome.mjs`, decision 371): its answers are recorded in
-//! `tests/fixtures/check/recorded/c15-*.json` and `tests/it/check_c15.rs` holds this check to them.
+//! Ported from the JavaScript host (`conformance/src/checks/C15-installed-chrome.mjs`, retired with decision 371): its answers are
+//! recorded in `tests/fixtures/check/recorded/c15-*.json` and `tests/it/check_c15.rs` holds this check to them.
 
 use super::finding::Finding;
 use super::jsre::{head_units, rx, trim};
@@ -28,9 +28,13 @@ static PLAYWRIGHT: LazyLock<Regex> = LazyLock::new(|| rx(r"playwright\.config\."
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*(?://|#|\*)"));
 static REQUIRED: LazyLock<Regex> = LazyLock::new(|| rx(r"[A-Z_]*REQUIRE_TEST_BROWSER|\.gitea/actions/install-test-browser"));
 
+/// The checks' own test data: the answers recorded for the checks' fixtures quote the sites they flag. They moved here from
+/// `conformance/` (also not read) when the checks were ported (decision 371).
+pub const CHECK_FIXTURES: &str = "tools/paddock-dev/tests/fixtures/check/";
+
 /// Test and script files: specs, e2e folders, test folders, scripts, Playwright config, workflows.
 pub fn is_test_or_script(f: &str) -> bool {
-    if f.starts_with("conformance/") || DOCS.is_match(f) || f.ends_with(".md") {
+    if f.starts_with("conformance/") || f.starts_with(CHECK_FIXTURES) || DOCS.is_match(f) || f.ends_with(".md") {
         return false;
     }
     if !EXTENSION.is_match(f) {

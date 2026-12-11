@@ -4,8 +4,8 @@
 //! mocks under the app's `appDir` and `tauriDir`. A spec is flagged for a mention next to app info, about or update status, or written
 //! as `Version x`; a mock for an assignment to an app-version key, or to `version` next to app info or update status.
 //!
-//! Ported from the JavaScript host (`conformance/src/checks/C16-hardcoded-version.mjs`, decision 371): its answers are recorded in
-//! `tests/fixtures/check/recorded/c16-*.json` and `tests/it/check_c16.rs` holds this check to them.
+//! Ported from the JavaScript host (`conformance/src/checks/C16-hardcoded-version.mjs`, retired with decision 371): its answers are
+//! recorded in `tests/fixtures/check/recorded/c16-*.json` and `tests/it/check_c16.rs` holds this check to them.
 
 use super::finding::Finding;
 use super::jsre::{head_units, rx, trim};

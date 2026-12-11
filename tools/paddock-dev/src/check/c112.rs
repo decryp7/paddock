@@ -5,8 +5,8 @@
 //! Reads `git ls-files -z -- '*.md'` in the checked root; not a git checkout: nothing to check. Fenced code is skipped. A tree of memory
 //! (the check's own control) lists its own `.md` files.
 //!
-//! Ported from the JavaScript host (`conformance/src/checks/C112-markdown-tables.mjs`, decision 371): its answers are recorded in
-//! `tests/fixtures/check/recorded/c112-*.json` and `tests/it/check_c112.rs` holds this check to them.
+//! Ported from the JavaScript host (`conformance/src/checks/C112-markdown-tables.mjs`, retired with decision 371): its answers are
+//! recorded in `tests/fixtures/check/recorded/c112-*.json` and `tests/it/check_c112.rs` holds this check to them.
 
 use super::baseline;
 use super::finding::Finding;

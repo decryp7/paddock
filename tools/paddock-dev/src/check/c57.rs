@@ -6,8 +6,8 @@
 //! not a git checkout (an export): nothing to check. A tree of memory (the check's own control) has no git index: the text of
 //! [`INDEX_STAND_IN`] is its `git ls-files -s` listing.
 //!
-//! Ported from the JavaScript host (`conformance/src/checks/C57-tracked-symlinks.mjs`, decision 371): its answers are recorded in
-//! `tests/fixtures/check/recorded/c57-*.json` and `tests/it/check_c57.rs` holds this check to them.
+//! Ported from the JavaScript host (`conformance/src/checks/C57-tracked-symlinks.mjs`, retired with decision 371): its answers are
+//! recorded in `tests/fixtures/check/recorded/c57-*.json` and `tests/it/check_c57.rs` holds this check to them.
 
 use super::baseline;
 use super::finding::Finding;
