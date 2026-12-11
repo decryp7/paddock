@@ -579,16 +579,20 @@ pub(super) struct Script {
     pub(super) rerun_fails: bool,
     pub(super) calls: usize,
     pub(super) window: Option<String>,
+    /// Every dispatch and wait in the order made: `dispatch <app>`, `wait <run>`.
+    pub(super) order: Vec<String>,
 }
 
 impl Ports for Script {
     fn dispatch(&mut self, t: &Target, _git_ref: &str, gates: bool) -> Sent {
         self.calls += 1;
         self.dispatched.push((t.app.clone(), gates));
+        self.order.push(format!("dispatch {}", t.app));
         self.sent.pop_front().expect("a scripted dispatch")
     }
-    fn wait(&mut self, _run: u64) -> Waited {
+    fn wait(&mut self, run: u64) -> Waited {
         self.calls += 1;
+        self.order.push(format!("wait {run}"));
         self.waits.pop_front().unwrap_or(Waited::Finished)
     }
     fn read(&mut self, _run: u64) -> Result<RunRead, String> {
@@ -667,6 +671,37 @@ fn every_app_is_dispatched_waited_and_read_in_order_one_at_a_time_and_a_green_ru
     assert_eq!(s.calls, 6);
     assert_eq!(exit_of(&rows), Exit::Ok);
     assert_eq!(rows[0].line(), "dyno: green [run 11]");
+}
+
+#[test]
+fn every_reached_app_is_dispatched_before_the_first_wait_and_each_held_run_is_then_waited_on() {
+    // User decision 381 (WP-A): the release runs of one train run at once (one integration branch, ER-24), so the slowest app, not
+    // the sum, sets the time. Each run id is held from its dispatch and waited on through it (ER-51).
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 31 }, Sent::Yes { run: 32 }, Sent::Yes { run: 33 }]),
+        reads: VecDeque::from([
+            read_of(31, 1, "success", vec![], true),
+            read_of(32, 1, "success", vec![], true),
+            read_of(33, 1, "success", vec![], true),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "spotter", "pitcrew"]);
+    assert_eq!(
+        s.order,
+        [
+            "dispatch dyno",
+            "dispatch spotter",
+            "dispatch pitcrew",
+            "wait 31",
+            "wait 32",
+            "wait 33"
+        ],
+        "all dispatched (in the declared order, Pitcrew last) before any wait"
+    );
+    assert_eq!(rows.iter().map(|r| r.run).collect::<Vec<_>>(), [Some(31), Some(32), Some(33)]);
+    assert!(rows.iter().all(|r| r.verdict == Verdict::Green));
+    assert_eq!(s.calls, 9, "per app one dispatch, one wait, one read (rule 85)");
 }
 
 #[test]
