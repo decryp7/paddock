@@ -434,6 +434,45 @@ fn a_403_on_the_nightly_runs_is_not_measured_with_the_missing_scope_and_the_next
     }
 }
 
+/// Nightly 10038 ("Escape monitor"): none of the last 50 scheduled runs was green, so there is no span to measure, and the step ended in
+/// exit 7 (a crash of the check). Nothing was measured: `not measured: no green nightly yet` (exit 6, never a pass, never a crash) with
+/// the next step. An unreadable list is still a crash of the check.
+#[test]
+fn no_green_nightly_in_the_last_fifty_is_not_measured_with_the_next_step() {
+    struct Runs(Value);
+    impl Http for Runs {
+        fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
+            Ok(self.0.clone())
+        }
+    }
+    let env = |k: &str| (k == "GITHUB_SERVER_URL").then(|| "https://gitea.invalid".to_string());
+    let red = serde_json::json!({"workflow_runs": [
+        {"id": 1, "run_number": 1, "path": "nightly.yml@refs/heads/main", "conclusion": "failure", "head_sha": "a"},
+        {"id": 2, "run_number": 2, "path": "nightly.yml@refs/heads/main", "conclusion": "cancelled", "head_sha": "b"},
+    ]});
+    let err = super::cmd::previous_green(&mut Runs(red), &env, 9).unwrap_err();
+    let (data, text, seen) = super::cmd::no_green_not_measured(&err).expect("no green run is not measured");
+    assert!(text.contains("not measured: no green nightly yet"), "{text}");
+    assert!(text.contains("Next step:") && text.contains("--since"), "{text}");
+    assert_eq!(data["clean"], false);
+    let r = super::cmd::report_of(Ok((data, text, seen))).unwrap();
+    assert_eq!(r.exit, paddock_cli::Exit::NotMeasured);
+    assert!(r.text.starts_with("::warning::escape: not measured"), "{}", r.text);
+    // Positive control: a green run is found, and an unreadable list is not taken for "no green nightly".
+    let green = serde_json::json!({"workflow_runs": [
+        {"id": 1, "run_number": 1, "path": "nightly.yml@refs/heads/main", "conclusion": "success", "head_sha": "g"},
+    ]});
+    assert_eq!(super::cmd::previous_green(&mut Runs(green), &env, 9).as_deref(), Ok("g"));
+    struct Broken;
+    impl Http for Broken {
+        fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
+            Err("curl exited with exit status: 7: connection refused".into())
+        }
+    }
+    let err = super::cmd::previous_green(&mut Broken, &env, 9).unwrap_err();
+    assert!(super::cmd::no_green_not_measured(&err).is_none(), "{err}");
+}
+
 // Rule 113 (user decision 288): the monitor's exit comes from `Mode::exit`, so a finding is green with a warning, a
 // broken or crashed monitor is red (7), and one that could read nothing is not measured (6).
 mod exit_codes {

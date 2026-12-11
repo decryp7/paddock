@@ -87,6 +87,8 @@ pub struct AddRequest<'a> {
     pub owner: &'a str,
     /// Folders for a sparse cone checkout.
     pub sparse: &'a [String],
+    /// The owner's session process, by identity, for the lock note ([`super::expiry`]); `None` names none.
+    pub session: Option<paddock_proc::ProcessId>,
 }
 
 /// What a requested branch name refers to: nothing yet, a local branch, or a branch only a remote has.
@@ -331,6 +333,7 @@ pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn 
         base: base_sha.clone(),
         created: Some(now_secs()),
         by: caller.by(),
+        session: req.session,
     }
     .render();
     let store = OwnerStore::open(&repo.common_dir);

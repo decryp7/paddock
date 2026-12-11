@@ -6,6 +6,10 @@
 //! so a plain trial of the same head, which never ran the apps, does not count. The refusal names the exact command to run.
 //! `--no-rule54 "<reason>"` skips the check and logs the reason, like `--no-trial`.
 //!
+//! A green apps-on trial of the member's own branch counts for a sync commit that differs from that head only by merges of main (or of
+//! the train): [`state_over_chain`], over the one walk `rule54::member::chain` that the plan and the slow rows use (train bi: `fix/lettre-advisories`,
+//! trial 10062, needed `--no-trial` and `--no-rule54`). A sync commit with a change of its own needs its own trial.
+//!
 //! The full installer run of `ci rule54` stays once per train; it is no longer asked of a member.
 
 use super::generator_step::Step;
@@ -128,14 +132,15 @@ impl Look for Real {
             Ok(r) => r,
             Err(e) => return MemberState::NotHeld(format!("rule 54: {e}")),
         };
-        state_of_required(root, head, synced, &required)
+        state_of_required(root, head, synced, &required, bases)
     }
 }
 
 /// The state of `head`'s apps-on trial (the ref `synced`) for a member that must run `required`, read through the one trial reader. The
 /// part of [`Real`]'s read that follows the plan, shared with the push gate (`check --pre-push`, which has the plan already) and
-/// `merge ready-check` (user decision 340; ER-22).
-pub fn state_of_required(root: &Path, head: &str, synced: Option<&str>, required: &BTreeSet<String>) -> MemberState {
+/// `merge ready-check` (user decision 340; ER-22). `bases` are the refs whose merges do not make the head another head
+/// ([`state_over_chain`]).
+pub fn state_of_required(root: &Path, head: &str, synced: Option<&str>, required: &BTreeSet<String>, bases: &[String]) -> MemberState {
     if required.is_empty() {
         return MemberState::NotApplicable;
     }
@@ -147,7 +152,49 @@ pub fn state_of_required(root: &Path, head: &str, synced: Option<&str>, required
         Ok(n) => n.into_iter().collect(),
         Err(e) => return MemberState::NotHeld(format!("rule 54: {e}")),
     };
-    state_from_trial(member_trial::Real.read(root, synced, head, &needs), required)
+    let read = |branch: &str, sha: &str| member_trial::Real.read(root, branch, sha, &needs);
+    let first = state_from_trial(read(synced, head), required);
+    if !matches!(first, MemberState::Missing(_)) {
+        return first;
+    }
+    // No trial of the sync commit: the member's own trial of a head that the sync commit differs from only by merges of main counts.
+    let git = crate::git::Git::new(root);
+    match crate::ci_runs::rule54::member::chain(&git, head, bases) {
+        Ok(chain) => state_over_chain(&read, synced, &chain, required, first),
+        Err(_) => first,
+    }
+}
+
+/// How many commits of the chain are asked for a trial of the member's own branch: a member is a few commits plus its merges of main
+/// (`chain` ends at the first commit that is not one), so the cap is never reached by a real member; past it the answer stays `Missing`,
+/// which asks for a new trial and is never a false pass.
+const MAX_CHAIN_READS: usize = 8;
+
+/// `first`, the answer for the sync ref's own trial (`Missing`: none was made), improved by the member's own trial: `chain` is the sync
+/// commit and the commits it differs from only by merges of main, newest first ([`crate::ci_runs::rule54::member::chain`], the one walk
+/// the slow rows and the plan also use). A green apps-on trial of `trial/<member branch>` for one of them counts, since the sync commit
+/// is that commit plus merges of main; a sync commit with a change of its own has a chain of one and so still needs its own trial.
+/// `read(branch, sha)` is the trial reader.
+pub fn state_over_chain(
+    read: &dyn Fn(&str, &str) -> Result<GateRun, String>,
+    synced: &str,
+    chain: &[String],
+    required: &BTreeSet<String>,
+    first: MemberState,
+) -> MemberState {
+    let own = crate::trailers::split_sync_ref(synced).map_or(synced, |(member, _)| member);
+    let mut best = first;
+    // per-item: one trial lookup per commit of the chain (the reader matches a trial by its member commit); at most MAX_CHAIN_READS
+    for sha in chain.iter().take(MAX_CHAIN_READS) {
+        match state_from_trial(read(own, sha), required) {
+            held @ MemberState::Held { .. } => return held,
+            // A trial of that commit that is still running or unreadable is said, rather than "no trial".
+            hold @ MemberState::NotHeld(_) if matches!(best, MemberState::Missing(_)) => best = hold,
+            // A red or missing trial of an older commit says nothing about the sync commit.
+            _ => {}
+        }
+    }
+    best
 }
 
 /// What a developer's push or `merge ready-check` says about rule 54 for a branch (user decision 340, 2026-12-09; ER-21, third instance:
@@ -232,7 +279,8 @@ pub fn reach_with(
 /// ([`crate::ci_runs::rule54::member::required_in_plan`]) and the trial of `head` is read through the one trial reader.
 pub fn reach_in_plan(root: &Path, head: &str, branch: Option<&str>, plan: &serde_json::Value) -> Reach {
     let required = crate::ci_runs::rule54::member::required_in_plan(root, head, plan);
-    reach_with(required, branch, &|b, req| state_of_required(root, head, Some(b), req))
+    let bases = ["origin/main".to_string()];
+    reach_with(required, branch, &|b, req| state_of_required(root, head, Some(b), req, &bases))
 }
 
 impl Reach {
@@ -345,6 +393,16 @@ pub fn step(
     }
 }
 
+/// A trial reader's answer for a test of another module (`ci_runs::rule54::tests` builds real histories and cannot name `GateRun`).
+#[cfg(test)]
+pub(crate) fn trial_answer_for_test(state: &str, code: i32, run: u64) -> Result<GateRun, String> {
+    Ok(GateRun {
+        code: Some(code),
+        text: format!("trial: {state}"),
+        wire: Some(json!({"ok": true, "state": state, "run": run})),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,6 +477,79 @@ mod tests {
         ] {
             assert!(matches!(state_from_trial(bad, &req), MemberState::NotHeld(_)));
         }
+    }
+
+    /// The trial reader's answer for one `(branch, sha)`: the green apps-on trial is of the member's own branch and one commit only.
+    fn reader_with_own_trial<'a>(
+        own_branch: &'a str,
+        own_sha: &'a str,
+        state: &'a str,
+        code: i32,
+    ) -> impl Fn(&str, &str) -> Result<GateRun, String> + 'a {
+        move |branch, sha| {
+            if branch == own_branch && sha == own_sha {
+                answer(state, code, 10062)
+            } else {
+                answer("no-run", 6, 0)
+            }
+        }
+    }
+
+    /// The coordinator's ER-44 bug (train bi, `fix/lettre-advisories`, trial 10062): a member whose own head has a green apps-on trial and
+    /// whose sync commit adds only a merge of main is held without an escape.
+    #[test]
+    fn a_green_apps_on_trial_of_the_members_head_holds_a_sync_commit_that_only_merged_main() {
+        let req = need(&["pitwall"]);
+        let synced = "sync/fix/lettre-advisories/bbbbbbbbb";
+        // The chain is the sync commit, then the member's own head (a merge of main sits between).
+        let chain = vec!["bbbb".to_string(), "aaaa".to_string()];
+        let read = reader_with_own_trial("fix/lettre-advisories", "aaaa", "green", 0);
+        let first = state_from_trial(answer("no-run", 6, 0), &req);
+        assert_eq!(
+            state_over_chain(&read, synced, &chain, &req, first),
+            MemberState::Held {
+                run: Some(10062),
+                required: req.clone()
+            }
+        );
+    }
+
+    /// A sync commit with a change of its own has a chain of one (the walk stops at a commit that is not a merge of main), so the member's
+    /// older trial does not count: it needs a new trial.
+    #[test]
+    fn a_sync_commit_with_its_own_change_still_needs_a_new_trial() {
+        let req = need(&["pitwall"]);
+        let synced = "sync/fix/lettre-advisories/bbbbbbbbb";
+        let read = reader_with_own_trial("fix/lettre-advisories", "aaaa", "green", 0);
+        let first = state_from_trial(answer("no-run", 6, 0), &req);
+        assert_eq!(
+            state_over_chain(&read, synced, &["bbbb".to_string()], &req, first),
+            MemberState::Missing(req.clone())
+        );
+    }
+
+    /// An own trial that is red, still running, or of a plain trial (no apps on: the reader says `not-measured`) never turns into a pass.
+    #[test]
+    fn an_own_trial_that_is_not_green_is_never_a_pass() {
+        let req = need(&["pitwall"]);
+        let synced = "sync/m/bbbbbbbbb";
+        let chain = vec!["bbbb".to_string(), "aaaa".to_string()];
+        let first = || state_from_trial(answer("no-run", 6, 0), &req);
+        let red = reader_with_own_trial("m", "aaaa", "red", 5);
+        assert_eq!(
+            state_over_chain(&red, synced, &chain, &req, first()),
+            MemberState::Missing(req.clone())
+        );
+        let running = reader_with_own_trial("m", "aaaa", "running", 6);
+        assert!(matches!(
+            state_over_chain(&running, synced, &chain, &req, first()),
+            MemberState::NotHeld(_)
+        ));
+        let plain = reader_with_own_trial("m", "aaaa", "not-measured", 6);
+        assert!(matches!(
+            state_over_chain(&plain, synced, &chain, &req, first()),
+            MemberState::NotHeld(_)
+        ));
     }
 
     #[test]

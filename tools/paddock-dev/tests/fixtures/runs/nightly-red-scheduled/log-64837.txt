@@ -1,0 +1,4 @@
+2026-12-09T21:32:18.0208712Z Job: gitleaks
+2026-12-09T21:33:02.6637210Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:33:02.6638218Z Cleaning up container for job gitleaks (secret scan)
+2026-12-09T21:33:07.0209671Z Job succeeded
