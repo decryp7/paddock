@@ -47,6 +47,10 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   ids; its NOT MEASURED line says `./dev worktree ready --needs <ids>`. **A check never prepares anything (ER-45):** no install, download or build runs
   inside `gen check` or a push row. npm and `ui/dist` go through `./dev deps install` and `./dev deps ui`, never a bare `npm ci`; a machine tool
   (cargo-about) is checked and named, never installed. A new prerequisite is one entry there, not a `setup` string in a check.
+  **The entry prepares, before its rows (user decision 356):** every entry that runs gate rows (`./dev check --pre-push`, which the member gate,
+  `merge check --gates` and `merge member` start, and `merge sync-member` and `merge ready-check` on their trees) makes the eager prerequisites and
+  the `needs` of the generators its change makes due ready through the one function `prerequisites::before_rows::prepare`. A prerequisite it
+  cannot make is named by its id with `./dev worktree ready --needs <ids>`, and no row runs (each NOT MEASURED, never "the code does not compile").
 - **A landed train drops its worktrees (user decision 235, 2026-12-03).** 267 of 280 worktrees were locked and never dropped, and
   their build folders filled the disk (72%, about 520 GiB dropped by hand). The last step of landing a train is
   `./dev worktree clean --landed <train> --member <branch>...` (land-train step 14), run by the integrator **from outside the train's

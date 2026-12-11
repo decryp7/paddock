@@ -376,7 +376,13 @@ fn tail(text: &str) -> String {
 /// What a tool says when it could not run at all (a missing module, command, subcommand or test target, a build that does not
 /// compile), which is not drift: the check did not look.
 pub fn broken_tool(text: &str) -> Option<&'static str> {
+    // Ordered: the first sign found wins. A missing prerequisite comes before "could not compile", because cargo prints both when the
+    // link of a crate fails for want of it (decision 356: ts-debrief-wire said "does not compile" when libduckdb was missing).
     const SIGNS: [(&str, &str); 11] = [
+        (
+            "library 'duckdb' not found",
+            "libduckdb is not set up; run `./dev worktree ready --needs libduckdb`",
+        ),
         ("ERR_MODULE_NOT_FOUND", "a Node module is missing; run `npm ci`"),
         ("Cannot find module", "a Node module is missing; run `npm ci`"),
         ("command not found", "a program is not installed"),
@@ -386,10 +392,6 @@ pub fn broken_tool(text: &str) -> Option<&'static str> {
         ("could not compile", "the code does not compile"),
         ("no test target named", "the test target does not exist"),
         ("did not match any packages", "the package does not exist"),
-        (
-            "library 'duckdb' not found",
-            "libduckdb is not set up; run `./dev worktree ready --needs libduckdb`",
-        ),
         ("error: unexpected argument", "the command line is wrong"),
     ];
     SIGNS.iter().find(|(sign, _)| text.contains(sign)).map(|(_, why)| *why)
@@ -625,6 +627,17 @@ mod tests {
         assert!(broken_tool("error: no test target named `shell`").is_some());
         assert!(broken_tool("error: no such command: `hakari`").is_some());
         assert_eq!(broken_tool("messages.xlf is stale"), None);
+    }
+
+    /// Decision 356: a link that fails for a missing libduckdb also prints `could not compile`; the answer names the prerequisite and the
+    /// command that makes it, never "the code does not compile" (seen: ts-debrief-wire in a worktree without libduckdb).
+    #[test]
+    fn a_missing_libduckdb_is_named_as_the_prerequisite_even_when_cargo_says_it_could_not_compile() {
+        let cargo = "  = note: ld: library 'duckdb' not found\nerror: could not compile `debrief-store` (lib) due to 1 previous error";
+        assert_eq!(
+            broken_tool(cargo),
+            Some("libduckdb is not set up; run `./dev worktree ready --needs libduckdb`")
+        );
     }
 
     #[test]
