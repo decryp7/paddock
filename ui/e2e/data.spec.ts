@@ -299,6 +299,23 @@ test('chart: the donut total is drawn in the middle of the ring, wide, narrow an
 });
 
 test('chart: switching the theme draws the charts again with the new colours', async ({ page }) => {
+  // Diagnostic (removed with the fix): page-side times of the click, of every DOM change (an Angular tick), of the html attribute and of timer and frame callbacks.
+  await page.addInitScript(() => {
+    const w = window as unknown as { pdLog: string[] };
+    w.pdLog = [];
+    const log = (m: string) => w.pdLog.push(`${Math.round(performance.now())} ${m}`);
+    document.addEventListener('click', (e) => log(`click on ${(e.target as HTMLElement).tagName} vis=${document.visibilityState} focus=${document.hasFocus()}`), true);
+    let last = performance.now();
+    setInterval(() => { const n = performance.now(); if (n - last > 300) log(`timer gap ${Math.round(n - last)}`); last = n; }, 100);
+    const raf = (window as unknown as Record<string, (cb: () => void) => number>)['request' + 'AnimationFrame']!.bind(window);
+    let lastF = performance.now();
+    const beat = () => { const n = performance.now(); if (n - lastF > 300) log(`frame gap ${Math.round(n - lastF)}`); lastF = n; raf(beat); };
+    raf(beat);
+    document.addEventListener('DOMContentLoaded', () => {
+      new MutationObserver((l) => log(`html attr ${l.map((r) => r.attributeName + '=' + document.documentElement.getAttribute(r.attributeName!)).join(',')}`)).observe(document.documentElement, { attributes: true });
+      new MutationObserver((l) => log(`dom change ${l.length} (${(l[0]!.target as HTMLElement).className || l[0]!.target.nodeName})`)).observe(document.body, { attributes: true, childList: true, subtree: true });
+    });
+  });
   await open(page, 'dark');
   const canvas = page.locator('section[data-testid="chart"] pd-chart').first().locator('canvas');
   // The picture and the count of its inked pixels (an empty canvas has none: two blank reads agree and are not a drawn chart).
@@ -332,7 +349,11 @@ test('chart: switching the theme draws the charts again with the new colours', a
   console.log(`diag: click returned at ${await since()} ms`);
   // 1. The click switched the theme (the radio and the app's attribute), 2. the host's tokens are the light ones, 3. the chart was created
   // again (a new canvas), 4. and what it drew differs from before: each step says which of them failed (ER-27, ER-28).
-  await expect(page.locator('html'), 'step 1: the click set data-theme=light on <html>').toHaveAttribute('data-theme', 'light');
+  try {
+    await expect(page.locator('html'), 'step 1: the click set data-theme=light on <html>').toHaveAttribute('data-theme', 'light');
+  } finally {
+    console.log(`diag: page log\n${(await page.evaluate(() => (window as unknown as { pdLog: string[] }).pdLog.slice(Math.max(0, (window as unknown as { pdLog: string[] }).pdLog.findLastIndex((m) => m.includes(' click on')))).slice(0, 40))).join('\n')}`);
+  }
   console.log(`diag: step 1 at ${await since()} ms`);
   await expect.poll(surface, { message: `step 2: the pd-chart host reads the light tokens (--pd-surface-1 was ${surfaceBefore})` }).not.toBe(surfaceBefore);
   console.log(`diag: step 2 at ${await since()} ms`);
