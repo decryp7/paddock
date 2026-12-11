@@ -1653,23 +1653,34 @@ fn the_override_names_full_row_ids_and_is_announced() {
     assert_eq!(ids, ["a b", "x", "y"]);
 }
 
+/// A folder `main` with one commit (`a.txt`), copied from a template built once per machine and recipe (rule 102, ER-20); the commit's
+/// id is stored beside it. Returns the test's folder, the repository and the id.
+fn one_commit_main() -> (tempfile::TempDir, std::path::PathBuf, String) {
+    use crate::git::git_text;
+    let t = paddock_testkit::git_fixture::template("pre-push-one-commit", include_str!("tests.rs"), |b, _| {
+        let git = |args: &[&str]| git_text(b, args).unwrap_or_else(|| panic!("git {args:?}"));
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        // The tests are about which commit is checked out, not line endings: a Windows machine's `core.autocrlf=true` would give CRLF.
+        git(&["config", "core.autocrlf", "false"]);
+        std::fs::write(b.join("a.txt"), "pushed\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "one"]);
+        let sha = git(&["rev-parse", "HEAD"]).trim().to_string();
+        std::fs::write(b.join(".git").join("sha"), sha).unwrap();
+    });
+    let d = tempfile::tempdir().unwrap();
+    let main = d.path().join("main");
+    paddock_testkit::git_fixture::copy_tree(&t, &main);
+    let sha = std::fs::read_to_string(main.join(".git").join("sha")).unwrap();
+    (d, main, sha)
+}
+
 /// A pushed commit is checked out on its own and removed after: a dirty main tree cannot change what is checked.
 #[test]
 fn a_pushed_commit_is_checked_out_in_a_throw_away_worktree_that_is_removed() {
-    use crate::git::git_text;
-    let d = tempfile::tempdir().unwrap();
-    let main = d.path().join("main");
-    std::fs::create_dir(&main).unwrap();
-    let git = |args: &[&str]| git_text(&main, args).unwrap_or_else(|| panic!("git {args:?}"));
-    git(&["init", "-q", "-b", "main"]);
-    git(&["config", "user.email", "t@t"]);
-    git(&["config", "user.name", "t"]);
-    // The test is about which commit is checked out, not line endings: a Windows machine's `core.autocrlf=true` would give CRLF.
-    git(&["config", "core.autocrlf", "false"]);
-    std::fs::write(main.join("a.txt"), "pushed\n").unwrap();
-    git(&["add", "a.txt"]);
-    git(&["commit", "-q", "-m", "one"]);
-    let sha = git(&["rev-parse", "HEAD"]).trim().to_string();
+    let (d, main, sha) = one_commit_main();
     std::fs::write(main.join("a.txt"), "dirty\n").unwrap();
     let path;
     {
@@ -1742,17 +1753,8 @@ fn the_pre_push_folder_is_never_in_the_home_folder() {
 #[test]
 fn a_leftover_locked_worktree_of_an_ended_run_is_swept_and_a_live_ones_is_kept() {
     use crate::git::git_text;
-    let d = tempfile::tempdir().unwrap();
-    let main = d.path().join("main");
-    std::fs::create_dir(&main).unwrap();
+    let (d, main, sha) = one_commit_main();
     let git = |args: &[&str]| git_text(&main, args).unwrap_or_else(|| panic!("git {args:?}"));
-    git(&["init", "-q", "-b", "main"]);
-    git(&["config", "user.email", "t@t"]);
-    git(&["config", "user.name", "t"]);
-    std::fs::write(main.join("a.txt"), "x\n").unwrap();
-    git(&["add", "a.txt"]);
-    git(&["commit", "-q", "-m", "one"]);
-    let sha = git(&["rev-parse", "HEAD"]).trim().to_string();
     let trees = d.path().join("trees");
     let crashed = super::Detached::new(&main, &trees, &sha).unwrap();
     let path = crashed.path.clone();
@@ -1789,17 +1791,8 @@ fn extra_pushed_refs_are_not_measured_rows_and_never_passes() {
 #[test]
 fn the_sweep_never_drops_a_foreign_worktree_whose_folder_is_missing() {
     use crate::git::git_text;
-    let d = tempfile::tempdir().unwrap();
-    let main = d.path().join("main");
-    std::fs::create_dir(&main).unwrap();
+    let (d, main, sha) = one_commit_main();
     let git = |args: &[&str]| git_text(&main, args).unwrap_or_else(|| panic!("git {args:?}"));
-    git(&["init", "-q", "-b", "main"]);
-    git(&["config", "user.email", "t@t"]);
-    git(&["config", "user.name", "t"]);
-    std::fs::write(main.join("a.txt"), "x\n").unwrap();
-    git(&["add", "a.txt"]);
-    git(&["commit", "-q", "-m", "one"]);
-    let sha = git(&["rev-parse", "HEAD"]).trim().to_string();
     // Somebody else's worktree, unlocked, on a drive that is not mounted now.
     let foreign = d.path().join("other-drive").join("agent-wt");
     git(&["worktree", "add", "--detach", foreign.to_str().unwrap(), &sha]);
@@ -1900,31 +1893,38 @@ mod known_commit {
         }
     }
 
-    /// A repository with two commits; main is at the first, origin/train at the second (the 2026-11-13 shape).
+    /// A repository with two commits; main is at the first, origin/train at the second (the 2026-11-13 shape). Built once per machine
+    /// and recipe (rule 102, ER-20); the two ids are stored beside it.
     fn repo() -> (tempfile::TempDir, PathBuf, String, String) {
+        let t = paddock_testkit::git_fixture::template("pre-push-known-repo", include_str!("tests.rs"), |b, _| {
+            let git = |a: &[&str]| git_text(b, a).unwrap_or_else(|| panic!("git {a:?}"));
+            git(&["init", "-q", "-b", "main"]);
+            git(&["config", "user.email", "t@t"]);
+            git(&["config", "user.name", "t"]);
+            std::fs::write(b.join("a.txt"), "1\n").unwrap();
+            // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy.
+            std::fs::create_dir(b.join("docs")).unwrap();
+            std::fs::write(
+                b.join("docs/repo-graph.toml"),
+                include_str!("../../tests/golden/fixture/docs/repo-graph.toml"),
+            )
+            .unwrap();
+            git(&["add", "a.txt", "docs/repo-graph.toml"]);
+            git(&["commit", "-q", "-m", "one"]);
+            let one = git(&["rev-parse", "HEAD"]).trim().to_string();
+            git(&["update-ref", "refs/remotes/origin/main", &one]);
+            std::fs::write(b.join("a.txt"), "2\n").unwrap();
+            git(&["commit", "-q", "-am", "two"]);
+            let two = git(&["rev-parse", "HEAD"]).trim().to_string();
+            git(&["update-ref", "refs/remotes/origin/train", &two]);
+            std::fs::write(b.join(".git").join("ids"), format!("{one}\n{two}\n")).unwrap();
+        });
         let d = tempfile::tempdir().unwrap();
         let r = d.path().join("r");
-        std::fs::create_dir(&r).unwrap();
-        let git = |a: &[&str]| git_text(&r, a).unwrap_or_else(|| panic!("git {a:?}"));
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.email", "t@t"]);
-        git(&["config", "user.name", "t"]);
-        std::fs::write(r.join("a.txt"), "1\n").unwrap();
-        // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy.
-        std::fs::create_dir(r.join("docs")).unwrap();
-        std::fs::write(
-            r.join("docs/repo-graph.toml"),
-            include_str!("../../tests/golden/fixture/docs/repo-graph.toml"),
-        )
-        .unwrap();
-        git(&["add", "a.txt", "docs/repo-graph.toml"]);
-        git(&["commit", "-q", "-m", "one"]);
-        let one = git(&["rev-parse", "HEAD"]).trim().to_string();
-        git(&["update-ref", "refs/remotes/origin/main", &one]);
-        std::fs::write(r.join("a.txt"), "2\n").unwrap();
-        git(&["commit", "-q", "-am", "two"]);
-        let two = git(&["rev-parse", "HEAD"]).trim().to_string();
-        git(&["update-ref", "refs/remotes/origin/train", &two]);
+        paddock_testkit::git_fixture::copy_tree(&t, &r);
+        let ids = std::fs::read_to_string(r.join(".git").join("ids")).unwrap();
+        let mut ids = ids.lines().map(str::to_string);
+        let (one, two) = (ids.next().unwrap(), ids.next().unwrap());
         (d, r, one, two)
     }
 

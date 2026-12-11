@@ -125,25 +125,32 @@ mod tests {
         }
     }
 
-    /// main: one-two; `side` forks from one (so two is not its ancestor).
+    /// main: one-two; `side` forks from one (so two is not its ancestor). Built once per machine and recipe (rule 102, ER-20); the
+    /// three ids are stored beside the repository.
     fn repo() -> (tempfile::TempDir, PathBuf, String, String, String) {
+        let t = paddock_testkit::git_fixture::template("main-guard-repo", include_str!("main_guard.rs"), |b, _| {
+            let git = |a: &[&str]| git_text(b, a).unwrap_or_else(|| panic!("git {a:?}"));
+            git(&["init", "-q", "-b", "main"]);
+            git(&["config", "user.email", "t@t"]);
+            git(&["config", "user.name", "t"]);
+            let commit = |f: &str| {
+                std::fs::write(b.join(f), f).unwrap();
+                git(&["add", f]);
+                git(&["commit", "-q", "-m", f]);
+                git(&["rev-parse", "HEAD"]).trim().to_string()
+            };
+            let one = commit("one");
+            let two = commit("two");
+            git(&["checkout", "-q", "-b", "side", &one]);
+            let side = commit("side");
+            std::fs::write(b.join(".git").join("ids"), format!("{one}\n{two}\n{side}\n")).unwrap();
+        });
         let d = tempfile::tempdir().unwrap();
         let r = d.path().join("r");
-        std::fs::create_dir(&r).unwrap();
-        let git = |a: &[&str]| git_text(&r, a).unwrap_or_else(|| panic!("git {a:?}"));
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.email", "t@t"]);
-        git(&["config", "user.name", "t"]);
-        let commit = |f: &str| {
-            std::fs::write(r.join(f), f).unwrap();
-            git(&["add", f]);
-            git(&["commit", "-q", "-m", f]);
-            git(&["rev-parse", "HEAD"]).trim().to_string()
-        };
-        let one = commit("one");
-        let two = commit("two");
-        git(&["checkout", "-q", "-b", "side", &one]);
-        let side = commit("side");
+        paddock_testkit::git_fixture::copy_tree(&t, &r);
+        let ids = std::fs::read_to_string(r.join(".git").join("ids")).unwrap();
+        let mut ids = ids.lines().map(str::to_string);
+        let (one, two, side) = (ids.next().unwrap(), ids.next().unwrap(), ids.next().unwrap());
         (d, r, one, two, side)
     }
 

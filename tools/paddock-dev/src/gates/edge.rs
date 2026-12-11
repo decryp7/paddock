@@ -702,63 +702,72 @@ mod tests {
         );
     }
 
+    /// `main` moved on after `topic` was cut, an orphan `bare` without the register, and `topic` with two commits (the second carries a
+    /// `Gates-date` trailer), checked out. Built once per machine and recipe (rule 102, ER-20), copied per test.
+    fn gates_history_repo() -> tempfile::TempDir {
+        let t = paddock_testkit::git_fixture::template("gates-edge-history", include_str!("edge.rs"), |root, _| {
+            let init = [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            let commit = |msg: &str| git(root, &[&init[..], &["commit", "-q", "-am", msg]].concat());
+            git(root, &["init", "-q", "-b", "main"]);
+            std::fs::create_dir_all(root.join("docs")).unwrap();
+            std::fs::write(root.join("docs/gates.toml"), "version = 1\n# base\n").unwrap();
+            git(root, &["add", "."]);
+            commit("base");
+            git(root, &["checkout", "-q", "-b", "topic"]);
+            // main moves on after the branch was cut
+            git(root, &["checkout", "-q", "main"]);
+            std::fs::write(root.join("docs/gates.toml"), "version = 1\n# main moved\n").unwrap();
+            commit("main moves");
+            // a revision without a register (the branch creates it): an empty register, nothing could have grown
+            git(root, &["checkout", "-q", "--orphan", "bare"]);
+            git(root, &["rm", "-rfq", "."]);
+            std::fs::write(root.join("x"), "x").unwrap();
+            git(root, &["add", "x"]);
+            git(root, &[&init[..], &["commit", "-q", "-m", "bare"]].concat());
+            git(root, &["checkout", "-q", "topic"]);
+            // the history: the base's commits one by one, then HEAD with the messages of the branch's commits together
+            std::fs::write(root.join("docs/gates.toml"), "version = 1\n# topic one\n").unwrap();
+            commit("first move");
+            std::fs::write(root.join("docs/gates.toml"), "version = 1\n# topic two\n").unwrap();
+            git(
+                root,
+                &[
+                    &init[..],
+                    &[
+                        "commit",
+                        "-q",
+                        "-am",
+                        "second move",
+                        "-m",
+                        "Gates-date: x 2026-01-01 -> 2026-02-01; approved: coordinator",
+                    ],
+                ]
+                .concat(),
+            );
+        });
+        let dir = tempfile::tempdir().unwrap();
+        paddock_testkit::git_fixture::copy_tree(&t, dir.path());
+        dir
+    }
+
     #[test]
     fn a_branch_is_compared_with_its_merge_base_not_with_the_moved_target() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = gates_history_repo();
         let root = dir.path();
-        let init = [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ];
-        let commit = |msg: &str| git(root, &[&init[..], &["commit", "-q", "-am", msg]].concat());
-        git(root, &["init", "-q", "-b", "main"]);
-        std::fs::create_dir_all(root.join("docs")).unwrap();
-        std::fs::write(root.join("docs/gates.toml"), "version = 1\n# base\n").unwrap();
-        git(root, &["add", "."]);
-        commit("base");
-        git(root, &["checkout", "-q", "-b", "topic"]);
-        // main moves on after the branch was cut
-        git(root, &["checkout", "-q", "main"]);
-        std::fs::write(root.join("docs/gates.toml"), "version = 1\n# main moved\n").unwrap();
-        commit("main moves");
-        git(root, &["checkout", "-q", "topic"]);
         // good: the merge base is the commit the branch started from
         assert_eq!(base_register(root, "main").unwrap(), "version = 1\n# base\n");
         // bad (what the plain base would give): main's later text
         assert_eq!(register_at(root, "main").unwrap(), "version = 1\n# main moved\n");
         // no such revision: nothing to compare with, the caller reports "not measured"
         assert!(base_register(root, "nope").is_none());
-        // a revision without a register (the branch creates it): an empty register, nothing could have grown
-        git(root, &["checkout", "-q", "--orphan", "bare"]);
-        git(root, &["rm", "-rfq", "."]);
-        std::fs::write(root.join("x"), "x").unwrap();
-        git(root, &["add", "x"]);
-        git(root, &[&init[..], &["commit", "-q", "-m", "bare"]].concat());
         assert_eq!(base_register(root, "bare").as_deref(), Some("version = 1\n"));
-        git(root, &["checkout", "-q", "topic"]);
-        // the history: the base's commits one by one, then HEAD with the messages of the branch's commits together
-        std::fs::write(root.join("docs/gates.toml"), "version = 1\n# topic one\n").unwrap();
-        commit("first move");
-        std::fs::write(root.join("docs/gates.toml"), "version = 1\n# topic two\n").unwrap();
-        git(
-            root,
-            &[
-                &init[..],
-                &[
-                    "commit",
-                    "-q",
-                    "-am",
-                    "second move",
-                    "-m",
-                    "Gates-date: x 2026-01-01 -> 2026-02-01; approved: coordinator",
-                ],
-            ]
-            .concat(),
-        );
         let h = register_history(root, "main").unwrap();
         assert_eq!(h.len(), 2, "{h:?}");
         assert_eq!(h[0].text, "version = 1\n# base\n");

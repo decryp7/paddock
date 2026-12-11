@@ -294,42 +294,51 @@ fn the_bulk_reader_keeps_absent_and_failed_apart() {
     assert!(matches!(got[0], Ok(Some(_))) && got[1] == Ok(None), "{got:?}");
 }
 
-/// A throw-away repository with `docs/repo-graph.toml`, a workflow, and `n` source files changed by its second commit.
+/// A throw-away repository with `docs/repo-graph.toml`, a workflow, and `n` source files changed by its second commit. Built once per
+/// machine and recipe, one template per `n` (rule 102, ER-20); the recipe includes the graph file it copies. The two ids are stored
+/// beside it.
 fn two_commits(n: usize) -> (tempfile::TempDir, String, String) {
+    let recipe = format!("{}{}", include_str!("tests.rs"), include_str!("../../../../docs/repo-graph.toml"));
+    let t = paddock_testkit::git_fixture::template(&format!("repo-model-two-commits-{n}"), &recipe, |b, _| {
+        let git_in = |args: &[&str]| {
+            let mut c = crate::git_env::git();
+            c.arg("-C")
+                .arg(b)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args);
+            let out = c.output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git_in(&["init", "-q"]);
+        std::fs::create_dir_all(b.join("docs")).unwrap();
+        std::fs::create_dir_all(b.join(".gitea/workflows")).unwrap();
+        std::fs::create_dir_all(b.join("tools/src")).unwrap();
+        std::fs::write(b.join("docs/repo-graph.toml"), include_str!("../../../../docs/repo-graph.toml")).unwrap();
+        std::fs::write(
+            b.join(".gitea/workflows/ci.yml"),
+            "name: ci\non: [push]\njobs:\n  a:\n    steps:\n      - run: echo 1\n",
+        )
+        .unwrap();
+        for i in 0..n {
+            std::fs::write(b.join(format!("tools/src/f{i}.txt")), "one").unwrap();
+        }
+        git_in(&["add", "-A"]);
+        git_in(&["commit", "-q", "-m", "one"]);
+        let base = git_in(&["rev-parse", "HEAD"]);
+        for i in 0..n {
+            std::fs::write(b.join(format!("tools/src/f{i}.txt")), "two").unwrap();
+        }
+        git_in(&["add", "-A"]);
+        git_in(&["commit", "-q", "-m", "two"]);
+        let head = git_in(&["rev-parse", "HEAD"]);
+        std::fs::write(b.join(".git").join("ids"), format!("{base}\n{head}\n")).unwrap();
+    });
     let d = tempfile::tempdir().unwrap();
-    let git_in = |args: &[&str]| {
-        let mut c = crate::git_env::git();
-        c.arg("-C")
-            .arg(d.path())
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
-            .args(args);
-        let out = c.output().unwrap();
-        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    };
-    git_in(&["init", "-q"]);
-    std::fs::create_dir_all(d.path().join("docs")).unwrap();
-    std::fs::create_dir_all(d.path().join(".gitea/workflows")).unwrap();
-    std::fs::create_dir_all(d.path().join("tools/src")).unwrap();
-    std::fs::copy(repo_root().join("docs/repo-graph.toml"), d.path().join("docs/repo-graph.toml")).unwrap();
-    std::fs::write(
-        d.path().join(".gitea/workflows/ci.yml"),
-        "name: ci\non: [push]\njobs:\n  a:\n    steps:\n      - run: echo 1\n",
-    )
-    .unwrap();
-    for i in 0..n {
-        std::fs::write(d.path().join(format!("tools/src/f{i}.txt")), "one").unwrap();
-    }
-    git_in(&["add", "-A"]);
-    git_in(&["commit", "-q", "-m", "one"]);
-    let base = git_in(&["rev-parse", "HEAD"]);
-    for i in 0..n {
-        std::fs::write(d.path().join(format!("tools/src/f{i}.txt")), "two").unwrap();
-    }
-    git_in(&["add", "-A"]);
-    git_in(&["commit", "-q", "-m", "two"]);
-    let head = git_in(&["rev-parse", "HEAD"]);
-    (d, base, head)
+    paddock_testkit::git_fixture::copy_tree(&t, d.path());
+    let ids = std::fs::read_to_string(d.path().join(".git").join("ids")).unwrap();
+    let mut ids = ids.lines().map(str::to_string);
+    (d, ids.next().unwrap(), ids.next().unwrap())
 }
 
 fn request(base: &str, head: &str) -> Request {
