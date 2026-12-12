@@ -670,13 +670,23 @@ const TRACE_SHAPE: &str = "e2e-trace-artifact";
 
 #[test]
 fn the_trace_reader_finds_the_results_artifacts_in_the_servers_list_shape() {
-    let mut f = serve(TRACE_SHAPE);
+    // No run list in this shape (the reader asks for one run's artifacts only), so not `serve`, which reads it.
+    let mut f = Fake::from_dir(&dir_of(TRACE_SHAPE), "example/paddock");
     let list = client(&mut f).all_run_artifacts(9300).unwrap().unwrap();
     let names: Vec<(&str, bool)> = list.iter().map(|a| (a.name.as_str(), a.expired)).collect();
     assert!(names.contains(&("dyno-e2e-results-0", false)), "{names:?}");
-    assert!(names.contains(&("dyno-e2e-results-1", true)), "an expired artifact is listed as expired: {names:?}");
+    assert!(
+        names.contains(&("dyno-e2e-results-1", true)),
+        "an expired artifact is listed as expired: {names:?}"
+    );
     let out = tempfile::tempdir().unwrap();
-    let done = super::trace::fetch(&mut client(&mut f), 9300, "the tray dropdown renders the chosen widgets", out.path()).unwrap();
+    let done = super::trace::fetch(
+        &mut client(&mut f),
+        9300,
+        "the tray dropdown renders the chosen widgets",
+        out.path(),
+    )
+    .unwrap();
     assert!(matches!(done, super::trace::Outcome::Fetched { .. }), "{done:?}");
 }
 
