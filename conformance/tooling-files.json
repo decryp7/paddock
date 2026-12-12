@@ -473,11 +473,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/bin/paddock-cleanup-baseline.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/bin/paddock-conformance.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
@@ -489,11 +484,6 @@
     },
     {
       "path": "conformance/bin/paddock-sidecar.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/bin/paddock-timing-baseline.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -718,12 +708,27 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/src/checks/C114-nextest-hang-bound.mjs",
+      "path": "conformance/src/checks/C104-doc-links.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/src/checks/C115-scoped-cleanup.mjs",
+      "path": "conformance/src/checks/C110-fixture-identity.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
+    },
+    {
+      "path": "conformance/src/checks/C111-workflow-yaml.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
+    },
+    {
+      "path": "conformance/src/checks/C113-timing-jobs.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
+    },
+    {
+      "path": "conformance/src/checks/C114-nextest-hang-bound.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -739,11 +744,6 @@
     },
     {
       "path": "conformance/src/checks/C128-recorded-pid.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C13-rust-lints.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -813,32 +813,12 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/src/checks/C30-wall-clock.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/src/checks/C33-a11y-coverage.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
       "path": "conformance/src/checks/C34-sidecar-self-test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C35-untimed-calls.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C36-parser-hardening.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C37-test-binaries.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -868,27 +848,7 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/src/checks/C54-background-qos.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C56-build-env-names.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C59-updater-installer.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/src/checks/C61-material-bridge.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C71-test-timing.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -1138,12 +1098,27 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/c114-nextest-hang-bound.test.mjs",
+      "path": "conformance/test/c104-doc-links.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/c115-scoped-cleanup.test.mjs",
+      "path": "conformance/test/c110-fixture-identity.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
+    },
+    {
+      "path": "conformance/test/c111-workflow-yaml.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
+    },
+    {
+      "path": "conformance/test/c113-timing-jobs.test.mjs",
+      "site": "tooling file",
+      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
+    },
+    {
+      "path": "conformance/test/c114-nextest-hang-bound.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -1159,11 +1134,6 @@
     },
     {
       "path": "conformance/test/c128-recorded-pid.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c13-rust-lints.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -1238,32 +1208,12 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/c30-wall-clock.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/test/c33-a11y-coverage.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
       "path": "conformance/test/c34-sidecar-self-test.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c35-untimed-calls.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c36-parser-hardening.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c37-test-binaries.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -1293,27 +1243,7 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/c54-background-qos.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c56-build-env-names.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c59-updater-installer.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/test/c61-material-bridge.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c71-test-timing.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },

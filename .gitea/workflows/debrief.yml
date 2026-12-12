@@ -262,7 +262,7 @@ jobs:
       # reads the preset in lint/ and the register in docs/.
       - name: Lint preset (C13)
         working-directory: .
-        run: node conformance/bin/paddock-conformance.mjs --app debrief --root apps/debrief --only C13 --paddock .
+        run: ./dev conformance --app debrief --root apps/debrief --only C13 --paddock .
 
       # The store crates link the official prebuilt libduckdb (ADR 0014): the image's when it has the pinned version, else
       # the pinned, SHA-256-checked download (every job that builds the workspace links it).

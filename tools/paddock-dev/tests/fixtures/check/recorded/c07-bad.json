@@ -15,7 +15,7 @@
   },
   {
    "check": "C07",
-   "severity": "warn",
+   "severity": "error",
    "rule": 25,
    "file": ".gitea/workflows/release.yml",
    "line": 6,
@@ -24,7 +24,7 @@
   },
   {
    "check": "C07",
-   "severity": "warn",
+   "severity": "error",
    "rule": 25,
    "file": ".gitea/workflows/release.yml",
    "line": 8,
@@ -33,7 +33,7 @@
   },
   {
    "check": "C07",
-   "severity": "warn",
+   "severity": "error",
    "rule": 25,
    "file": ".gitea/workflows/release.yml",
    "line": 12,
@@ -42,6 +42,6 @@
   }
  ],
  "waived": [],
- "errors": 1,
- "warnings": 3
+ "errors": 4,
+ "warnings": 0
 }

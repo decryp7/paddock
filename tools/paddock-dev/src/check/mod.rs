@@ -17,6 +17,7 @@
 
 pub mod allow_list;
 pub mod baseline;
+pub mod baseline_tool;
 pub mod c53_liveness;
 pub mod c53_parents;
 pub mod config;
@@ -32,6 +33,7 @@ pub mod outcome;
 pub mod record;
 pub mod report;
 pub mod scan;
+pub mod site_baseline;
 pub mod tree;
 pub mod util;
 pub mod waivers;
@@ -347,6 +349,35 @@ impl CheckOutput {
             },
         }
     }
+
+    /// The answer of a check that could not read everything it meant to (ER-33): the findings it did reach stay, but the run is not
+    /// complete and its precondition is not met, so the host reports "not measured", never a pass. `unread` names the files it could not
+    /// read; none leaves the output as it is.
+    #[must_use]
+    pub fn unless_unread(self, unread: &[String]) -> CheckOutput {
+        if unread.is_empty() {
+            return self;
+        }
+        let mut names: Vec<&str> = unread.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        names.dedup();
+        let shown: Vec<&str> = names.iter().take(5).copied().collect();
+        self.not_measured(format!(
+            "{} listed file(s) could not be read ({}{}); next step: fix their access and run again",
+            names.len(),
+            shown.join(", "),
+            if names.len() > shown.len() { ", ..." } else { "" }
+        ))
+    }
+
+    /// The findings stay, the run is not complete and its precondition is not met with `detail` (the cause and the next step): the
+    /// host reports "not measured" (ER-33).
+    #[must_use]
+    pub fn not_measured(mut self, detail: String) -> CheckOutput {
+        self.completed = false;
+        self.precondition = Precondition { met: false, detail };
+        self
+    }
 }
 
 /// A check's positive control (ER-33): a small tree and the findings the check must report on it, as `(file, line)`. The host runs
@@ -368,8 +399,23 @@ pub trait Check: Sync {
     fn title(&self) -> &'static str;
     /// Runs over the context.
     fn run(&self, ctx: &Ctx) -> CheckOutput;
+    /// The file of this check's own source, `tools/paddock-dev/src/check/c<n>.rs`.
+    fn own_source(&self) -> String {
+        format!("tools/paddock-dev/src/check/{}.rs", self.id().to_ascii_lowercase())
+    }
+    /// Whether the engine leaves out the findings the check makes in [`Check::own_source`]. A check whose source names the very patterns
+    /// it reports (a table of command names, a lexer's tokens) says so here, once, instead of an inline waiver at each name; the engine
+    /// counts what it left out in the run's record. Off by default: a check that reports its own file on purpose (C183's registers) keeps it.
+    fn own_source_is_not_judged(&self) -> bool {
+        false
+    }
     /// Its positive control.
     fn control(&self) -> Control;
+    /// The settings its positive control runs with, over the bare defaults (a check that is off unless the repository opts in names the
+    /// opt-in here, so its control can see what it is built to see).
+    fn control_config(&self) -> Vec<(&'static str, serde_json::Value)> {
+        Vec::new()
+    }
     /// Where it runs: the repository root, the apps, or both (`scope` of `listChecks`).
     fn scope(&self) -> CheckScope {
         CheckScope::Both
@@ -688,14 +734,20 @@ fn parallel_map<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) ->
 fn control_holds(check: &dyn Check) -> bool {
     let c = check.control();
     let tree = Tree::in_memory(&c.files);
-    let config = Config::bare("paddock");
+    let config = check
+        .control_config()
+        .into_iter()
+        .fold(Config::bare("paddock"), |c, (k, v)| c.with(k, v));
     let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
     let Ok(out) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))) else {
         return false;
     };
+    let own = check.own_source();
+    let leave_out = check.own_source_is_not_judged();
     let mut got: Vec<(String, usize)> = out
         .findings
         .iter()
+        .filter(|f| !(leave_out && f.file == own) || f.unwaivable)
         .filter(|f| f.inline_waiver.is_none() || f.unwaivable)
         .map(|f| (f.file.clone(), f.line))
         .collect();
@@ -703,6 +755,49 @@ fn control_holds(check: &dyn Check) -> bool {
     let mut want: Vec<(String, usize)> = c.expect.iter().map(|(f, l)| (f.to_string(), *l)).collect();
     want.sort();
     out.completed && out.precondition.met && out.probes > 0 && got == want
+}
+
+/// What a run is: the monorepo's own root, or an app (or a fixture) checked as its own tree. The app name `paddock` is the root
+/// ([`Config::app`], the same name the report carries).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RunKind {
+    /// Paddock's own root: only the checks whose scope is [`CheckScope::Root`] or [`CheckScope::Both`] run.
+    Root,
+    /// An app or any other tree.
+    App,
+}
+
+impl RunKind {
+    /// The kind of the run `config` describes.
+    pub fn of(config: &Config) -> RunKind {
+        if config.app() == "paddock" { RunKind::Root } else { RunKind::App }
+    }
+}
+
+/// The checks `conformance.skip` of the Paddock contract names, with their reasons (config key `skip`, an object of id to reason; the
+/// host reads it from `conformance/paddock.ci.json` for the root run).
+fn skipped_by_config(config: &Config) -> std::collections::BTreeMap<String, String> {
+    config
+        .get("skip")
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(id, why)| (id.clone(), why.as_str().unwrap_or("").to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Why the engine leaves `check` out of a run, or `None` when it runs: the one place that applies a check's declared `scope` and the
+/// contract's `skip` to the Rust host (a check no longer returns "not applicable" for where it runs).
+fn excluded(check: &dyn Check, kind: RunKind, skipped: &std::collections::BTreeMap<String, String>) -> Option<String> {
+    if let Some(why) = skipped.get(check.id()) {
+        return Some(format!("skipped here (conformance.skip): {why}"));
+    }
+    if kind == RunKind::Root && check.scope() == CheckScope::Apps {
+        return Some("an apps check does not run on Paddock's own root (its scope is `apps`)".to_string());
+    }
+    None
 }
 
 /// Runs the selected checks of `registry` over the tree. A check that panics, did not complete, failed its control, had no
@@ -813,6 +908,8 @@ pub fn run_checks_with_threads(
     }));
     let mut runs = Vec::new();
     let mut inline_waived: Vec<Waived> = Vec::new();
+    let kind = RunKind::of(&opts.config);
+    let skipped = skipped_by_config(&opts.config);
     // The checks run at once over the one tree and context (ER-20), their results kept in the order of `selected`, so the report is
     // what a sequential run would print. `unlisted` is read after the first listing, which `tree.files()` above has made.
     let outcomes = parallel_map(
@@ -820,7 +917,11 @@ pub fn run_checks_with_threads(
         threads.map_or_else(|| check_threads(selected.len()), |n| n.max(1)),
         |check| {
             UNREAD.with(|u| u.borrow_mut().clear());
-            let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))).map_err(|p| panic_text(p.as_ref()));
+            let attempt = match excluded(check.as_ref(), kind, &skipped) {
+                // Not run, and said so: a check the engine leaves out answers "not applicable" with its reason, never silence (ER-33).
+                Some(why) => Ok(CheckOutput::not_applicable(&why)),
+                None => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))).map_err(|p| panic_text(p.as_ref())),
+            };
             let unread = UNREAD.with(|u| std::mem::take(&mut *u.borrow_mut()));
             (attempt, control_holds(check.as_ref()), unread)
         },
@@ -861,7 +962,18 @@ pub fn run_checks_with_threads(
                         detail: unread.iter().map(|u| u.to_string()).collect::<Vec<_>>().join("; "),
                     };
                 }
-                out.findings
+                let own = check.own_source();
+                let leave_out = check.own_source_is_not_judged();
+                let (mine, rest): (Vec<Finding>, Vec<Finding>) =
+                    out.findings.into_iter().partition(|f| leave_out && f.file == own && !f.unwaivable);
+                if !mine.is_empty() {
+                    record.precondition.detail = format!(
+                        "{} ({} finding(s) in the check's own source {own} left out: it names what it reports)",
+                        record.precondition.detail,
+                        mine.len()
+                    );
+                }
+                rest
             }
             Err(text) => {
                 record.crash = Some(text);

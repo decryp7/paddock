@@ -6,7 +6,7 @@
  "findings": [
   {
    "check": "C08",
-   "severity": "warn",
+   "severity": "error",
    "rule": 25,
    "file": "apps/c/release/publish.mjs",
    "line": 1,
@@ -15,7 +15,7 @@
   },
   {
    "check": "C08",
-   "severity": "warn",
+   "severity": "error",
    "rule": 25,
    "file": "apps/c/release/latest-json.mjs",
    "line": 1,
@@ -24,6 +24,6 @@
   }
  ],
  "waived": [],
- "errors": 0,
- "warnings": 2
+ "errors": 2,
+ "warnings": 0
 }

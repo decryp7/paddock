@@ -222,6 +222,25 @@ enum CheckCommand {
         #[arg(long)]
         root: Option<PathBuf>,
     },
+    /// Lists, shrinks or writes the baseline of a site check: `c71` (sleeps), `c71-waits` (fixed budgets), `c71-races` or `c115` (cleanups).
+    /// No flag prints the sites; `--shrink` drops the entries no site matches any more; `--write` rewrites from every site and refuses
+    /// to add an entry unless `--init` (the user's approval: a baseline only shrinks).
+    Baseline {
+        /// The list: c71, c71-waits, c71-races or c115.
+        list: String,
+        /// Remove stale entries; nothing is added.
+        #[arg(long, conflicts_with = "write")]
+        shrink: bool,
+        /// Rewrite from every site (refused when it would add an entry).
+        #[arg(long)]
+        write: bool,
+        /// With `--write`: allow adding entries (first run or an approved reset).
+        #[arg(long, requires = "write")]
+        init: bool,
+        /// The repository root (default: the folder containing .git, found from the current folder).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
     /// C102 (ADR 0072): every listen site is in docs/ipc-endpoints.toml with an ending test or a reason, and the ratchet of
     /// connection endings is well formed. With `--tag`, also refuses a release tag that a ratchet entry blocks.
     IpcEndpoints {
@@ -887,6 +906,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     }
     if let Command::Conformance { args } = &cli.command {
         // The conformance host's contract: its own text or JSON on standard output, `::error::` lines, exit 0, 1, 2, 6 or 7.
+        check::c37::set_crate_coverage(crate_coverage_gaps);
         return check::conformance::run(args, out, err, &|k| std::env::var(k).ok());
     }
     if let Command::Ci {
@@ -1231,6 +1251,18 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             command: CheckCommand::Lists { check: only_check, root },
         } => check::lists::command(root, only_check),
         Command::Check {
+            command: CheckCommand::Baseline { list, shrink, write, init, root },
+        } => {
+            let mode = if shrink {
+                check::baseline_tool::Mode::Shrink
+            } else if write {
+                check::baseline_tool::Mode::Write { init }
+            } else {
+                check::baseline_tool::Mode::List
+            };
+            check::baseline_tool::command(&list, mode, root)
+        }
+        Command::Check {
             command: CheckCommand::IpcEndpoints { tag, root },
         } => ipc_endpoints::command(root, tag),
         Command::Check {
@@ -1358,6 +1390,21 @@ fn dev_command_paths() -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
     walk(&Cli::command(), "", &mut out);
     out
+}
+
+/// The members of `crates/` that no gated nextest command covers with `--all-features`: C37's query, from the one definition of "tested"
+/// (`paddock_ci_config::jobs::crate_coverage`, ADR 0123 section 6), registered with the check at start because its layer cannot reach
+/// `packages`.
+fn crate_coverage_gaps(root: &std::path::Path) -> Result<Vec<String>, String> {
+    let (_, list) = crate::packages::workspace(&mut crate::packages::io::RealProcs, root)?;
+    let names: Vec<String> = list.iter().map(|c| c.name.clone()).collect();
+    let lines = crate::packages::coverage_lines(root)?;
+    Ok(paddock_ci_config::jobs::crate_coverage(&lines, &names)
+        .gaps
+        .into_iter()
+        .filter(|g| g.no_nextest)
+        .map(|g| g.member)
+        .collect())
 }
 
 #[cfg(test)]
