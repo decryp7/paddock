@@ -101,12 +101,15 @@ pub fn state_from_trial(answer: Result<GateRun, String>, required: &BTreeSet<Str
             required: required.clone(),
         },
         ("red", Some(5)) => MemberState::Red(required.iter().cloned().collect()),
-        ("running", Some(6)) => MemberState::NotHeld(format!(
-            "the trial{} is still running",
-            id.map_or(String::new(), |r| format!(" (run {r})"))
-        )),
+        ("running", Some(6)) => MemberState::Running(id),
         ("no-run", Some(6)) => MemberState::Missing(required.clone()),
-        ("not-measured", Some(6)) => MemberState::NotHeld(format!("the trial was not measured: {}", run.text.trim())),
+        ("not-measured", Some(6)) => MemberState::NotHeld(format!(
+            "the trial was not measured: {}",
+            run.wire
+                .as_ref()
+                .and_then(|w| w["why"].as_str())
+                .map_or_else(|| run.text.trim().to_string(), str::to_string)
+        )),
         (other, code) => MemberState::NotHeld(format!(
             "the trial's state ({other:?}) and its exit code ({code:?}) disagree or are unknown"
         )),
@@ -188,7 +191,7 @@ pub fn state_over_chain(
         match state_from_trial(read(own, sha), required) {
             held @ MemberState::Held { .. } => return held,
             // A trial of that commit that is still running or unreadable is said, rather than "no trial".
-            hold @ MemberState::NotHeld(_) if matches!(best, MemberState::Missing(_)) => best = hold,
+            hold @ (MemberState::NotHeld(_) | MemberState::Running(_)) if matches!(best, MemberState::Missing(_)) => best = hold,
             // A red or missing trial of an older commit says nothing about the sync commit.
             _ => {}
         }
@@ -204,7 +207,25 @@ pub enum Reach {
     NotApplicable,
     /// A green apps-on trial of the head is held (its run, when the reader named one).
     Held(Option<u64>),
-    /// The branch reaches these apps and no green apps-on trial of its head is held: NOT MEASURED, never a pass (ER-33).
+    /// The branch reaches these apps and no trial of its head ran with them on: the one case in which `merge ready-check` starts it
+    /// (decision 387: one dispatch per head; a red, running or unreadable trial never starts a second). NOT MEASURED until it is green.
+    Unstarted {
+        /// The apps the branch reaches (what `--activate` must name).
+        apps: Vec<String>,
+        /// Why it is needed.
+        why: String,
+        /// The command that makes the trial.
+        next: String,
+    },
+    /// The apps-on trial of the head is started and still running (its run, when named): waiting, never a pass, nothing is started.
+    Running {
+        /// The trial run.
+        run: Option<u64>,
+        /// The apps the branch reaches.
+        apps: Vec<String>,
+    },
+    /// The branch reaches these apps and no green apps-on trial of its head is held (it is red, or could not be read): NOT MEASURED,
+    /// never a pass (ER-33).
     Needed {
         /// The apps the branch reaches (what `--activate` must name).
         apps: Vec<String>,
@@ -237,7 +258,11 @@ pub fn reach_of(state: MemberState, required: &BTreeSet<String>, branch: &str) -
     match state {
         MemberState::NotApplicable => Reach::NotApplicable,
         MemberState::Held { run, .. } => Reach::Held(run),
-        MemberState::Missing(_) => needed("no trial of this head ran with them switched on".into()),
+        MemberState::Running(run) => Reach::Running { run, apps },
+        MemberState::Missing(_) => match needed("no trial of this head ran with them switched on".into()) {
+            Reach::Needed { apps, why, next } => Reach::Unstarted { apps, why, next },
+            other => other,
+        },
         MemberState::Red(_) => needed("the trial of this head with them switched on is red".into()),
         MemberState::NotHeld(why) => needed(why),
     }
@@ -382,6 +407,14 @@ pub fn step(
             data: json!({"outcome": "red", "apps": apps}),
             exit: Exit::Findings,
         },
+        MemberState::Running(run) => Step {
+            text: vec![format!(
+                "::warning::merge check: the rule 54 trial of {branch} ({short}) is still running{}. Next step: wait for it (`./dev wait --ci-run <id> --max <duration>`), then run this again; a running trial is not a pass.",
+                run.map_or(String::new(), |r| format!(" (run {r})"))
+            )],
+            data: json!({"outcome": "running", "run": run}),
+            exit: Exit::NotMeasured,
+        },
         MemberState::NotHeld(why) => Step {
             text: vec![format!(
                 "::warning::merge check: the rule 54 trial of {branch} ({short}) is NOT HELD: {why}. Next step: wait for the trial (`./dev wait --ci-run <id> --max <duration>`) or run `./dev merge sync-member <train>`; a member whose rule 54 was not read is not a member that passed."
@@ -458,12 +491,13 @@ mod tests {
             MemberState::Red(vec!["pitwall".into()])
         );
         assert_eq!(state_from_trial(answer("no-run", 6, 0), &req), MemberState::Missing(req.clone()));
-        for (state, code) in [("running", 6), ("not-measured", 6)] {
-            assert!(
-                matches!(state_from_trial(answer(state, code, 5), &req), MemberState::NotHeld(_)),
-                "{state}"
-            );
-        }
+        // A trial that is still running is its own state (decision 387: a later `merge ready-check` says `waiting: trial <id>` and starts
+        // no second one); not measured stays NotHeld.
+        assert_eq!(state_from_trial(answer("running", 6, 5), &req), MemberState::Running(Some(5)));
+        assert!(matches!(
+            state_from_trial(answer("not-measured", 6, 5), &req),
+            MemberState::NotHeld(_)
+        ));
         // Never a pass (ER-33): a state that disagrees with its exit code, no state at all, a reader that did not run.
         for bad in [
             answer("green", 6, 5),
@@ -540,10 +574,10 @@ mod tests {
             MemberState::Missing(req.clone())
         );
         let running = reader_with_own_trial("m", "aaaa", "running", 6);
-        assert!(matches!(
+        assert_eq!(
             state_over_chain(&running, synced, &chain, &req, first()),
-            MemberState::NotHeld(_)
-        ));
+            MemberState::Running(Some(10062))
+        );
         let plain = reader_with_own_trial("m", "aaaa", "not-measured", 6);
         assert!(matches!(
             state_over_chain(&plain, synced, &chain, &req, first()),
@@ -573,10 +607,10 @@ mod tests {
         for (state, why) in [
             (MemberState::Missing(req.clone()), "no trial of this head ran with them switched on"),
             (MemberState::Red(vec!["dyno".into()]), "is red"),
-            (MemberState::NotHeld("the trial (run 9) is still running".into()), "still running"),
+            (MemberState::NotHeld("the trial was not measured".into()), "not measured"),
         ] {
             match reach_with(Ok(req.clone()), Some("feat/x"), &|_, _| state.clone()) {
-                Reach::Needed { apps, why: got, next } => {
+                Reach::Needed { apps, why: got, next } | Reach::Unstarted { apps, why: got, next } => {
                     assert_eq!(apps, ["dyno", "pitwall"]);
                     assert!(got.contains(why), "{got}");
                     // the next step is the apps-on trial of the branch itself, never a bare trial
@@ -592,6 +626,51 @@ mod tests {
             Reach::needed_line(&["dyno".into(), "pitwall".into()], "x"),
             "rule54: needed (dyno, pitwall): x"
         );
+    }
+
+    /// Train bk: three branches read "the trial was not measured: {"state":"not-measured","run":null,...}" because the reader's `why` (the
+    /// token was not set) was in its text and not in its JSON; the reason is now in the wire and is what the state says.
+    #[test]
+    fn a_trial_that_was_not_measured_says_why_from_the_wire() {
+        let req = need(&["pitwall"]);
+        let got = state_from_trial(
+            Ok(GateRun {
+                code: Some(6),
+                text: r#"{"state":"not-measured","run":null}"#.into(),
+                wire: Some(
+                    serde_json::json!({"state": "not-measured", "run": null, "why": "GITEA_TOKEN is not set, so the runs cannot be read"}),
+                ),
+            }),
+            &req,
+        );
+        match got {
+            MemberState::NotHeld(why) => assert!(why.contains("GITEA_TOKEN is not set"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Decision 387: only a head with no trial at all is `Unstarted` (the one case in which `merge ready-check` starts one); a running trial
+    /// is `Running` (waiting, never a second dispatch); a red or unreadable one is `Needed` (a new trial of the same head is not the cure).
+    #[test]
+    fn only_a_head_with_no_trial_is_unstarted_and_a_running_trial_is_waiting() {
+        let req = need(&["pitwall", "dyno"]);
+        let reach = |state: MemberState| reach_with(Ok(req.clone()), Some("feat/x"), &|_, _| state.clone());
+        match reach(MemberState::Missing(req.clone())) {
+            Reach::Unstarted { apps, next, .. } => {
+                assert_eq!(apps, ["dyno", "pitwall"]);
+                assert!(next.contains("--trial feat/x --onto origin/main --activate dyno,pitwall"), "{next}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            reach(MemberState::Running(Some(9))),
+            Reach::Running {
+                run: Some(9),
+                apps: vec!["dyno".into(), "pitwall".into()]
+            }
+        );
+        assert!(matches!(reach(MemberState::Red(vec!["dyno".into()])), Reach::Needed { .. }));
+        assert!(matches!(reach(MemberState::NotHeld("x".into())), Reach::Needed { .. }));
     }
 
     #[test]

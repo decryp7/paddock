@@ -300,6 +300,13 @@ pub fn run_id(text: &str) -> Option<u64> {
         .find_map(|n| n.trim().parse().ok())
 }
 
+/// Starts the trial of `member` on `train` and says what came of it: the one function every caller dispatches through (`merge sync-member`
+/// for a member's sync ref, `merge ready-check` for a queued branch, decision 387), so a trial made by either is the same command with the
+/// same `--activate` apps, held by the same dispatch token and the same runner-busy wait.
+pub fn start(dispatcher: &dyn Dispatcher, root: &Path, trial_dir: &Path, member: &str, train: &str, max: &str, extra: &Extra<'_>) -> Step {
+    interpret(dispatcher.dispatch(root, trial_dir, member, train, max, extra), member, train)
+}
+
 /// The step for what the dispatch answered: the run id on a dispatch that exited 0 and printed one; anything else is not a started trial.
 pub fn interpret(answer: Result<GateRun, String>, member: &str, train: &str) -> Step {
     let fail = |why: String, tail: &str| Step {

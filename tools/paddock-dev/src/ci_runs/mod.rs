@@ -602,7 +602,13 @@ pub fn trial_report(t: &verdict::Trial, branch: &str) -> Report {
             Exit::NotMeasured,
         ),
     };
-    Report::new(serde_json::json!({"state": state, "run": run, "branch": branch}), text).with_exit(exit)
+    let mut data = serde_json::json!({"state": state, "run": run, "branch": branch});
+    // The reason a trial was not measured travels in the JSON too: a caller that reads only the wire (`merge ready-check`) must not be left
+    // with a bare `not-measured` and no cause (train bk: the token was not set).
+    if let Trial::NotMeasured(why) = t {
+        data["why"] = serde_json::json!(why);
+    }
+    Report::new(data, text).with_exit(exit)
 }
 
 /// Arguments of `ci fix-items`.
