@@ -760,6 +760,7 @@ fn an_earlier_tips_pass_is_kept_for_an_app_the_change_since_does_not_reach_and_f
     record::finish(dir.path(), &tip, &[row("pitcrew", Verdict::Green)]).unwrap();
     let hist = |between: &'static (dyn Fn(&str, &str) -> Result<serde_json::Value, String> + 'static)| History {
         earlier: vec![early.clone()],
+        tested: BTreeSet::new(),
         between,
     };
     let none_reached: &'static dyn Fn(&str, &str) -> Result<serde_json::Value, String> =
