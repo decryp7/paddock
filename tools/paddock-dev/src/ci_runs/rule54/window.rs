@@ -53,6 +53,18 @@ pub fn refusal(now: u32, expected: u32) -> Option<String> {
     })
 }
 
+/// When the window ends, `HH:MM` (UTC): the time a start that waits for it goes on.
+pub fn ends_at() -> String {
+    clock(minutes(QUIET_WINDOW_UTC.1))
+}
+
+/// Whether a run expected to take `expected` minutes can start at any time outside the window (it fits between the window's end and
+/// its next opening). One that cannot (a whole day) is refused, never waited for: waiting would never end.
+pub fn fits_outside(expected: u32) -> bool {
+    let (from, to) = (minutes(QUIET_WINDOW_UTC.0), minutes(QUIET_WINDOW_UTC.1));
+    expected <= from + DAY - to
+}
+
 /// The source of "now" as a UTC minute-of-day: the port the window is asked through, so a test sets the time (ER-12: no test reads the
 /// real clock; the nightly's own run of the tests at 21:08 UTC met the window).
 pub type NowUtc = fn() -> u32;
