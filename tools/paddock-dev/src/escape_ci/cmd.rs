@@ -173,12 +173,32 @@ pub fn scope_not_measured(error: &str) -> Option<(Value, String, crate::locks_gu
                 Next step: give the step PLAN_TOKEN: ${{ github.token }} (the workflow's own token, as ci.yml's run-reading steps do), \
                 not a token that holds only read:package"
             .to_string();
+    Some(nothing_measured(text))
+}
+
+/// The answer of a monitor that could read nothing to measure against: exit 6 in either mode.
+fn nothing_measured(text: String) -> (Value, String, crate::locks_guard::Seen) {
     let data = serde_json::json!({"commits": [], "escapes": 0, "notMeasured": 1, "unreadable": 0, "clean": false, "runsUsed": 0});
     let seen = crate::locks_guard::Seen {
         nothing_measured: true,
         ..Default::default()
     };
-    Some((data, text, seen))
+    (data, text, seen)
+}
+
+/// What [`previous_green`] answers when none of the last 50 scheduled runs of the nightly is green (nightly 10038: the monitor ended in exit 7).
+pub const NO_GREEN_NIGHTLY: &str = "no earlier green nightly run was found in the last 50 scheduled runs; pass --since <commit>";
+
+/// A night with no green nightly in the last 50 has no span to measure: `not measured: no green nightly yet`, exit 6 in either mode
+/// (ER-33), with the next step (ER-27). `None` for every other error, which stays a crash of the check.
+pub fn no_green_not_measured(error: &str) -> Option<(Value, String, crate::locks_guard::Seen)> {
+    (error == NO_GREEN_NIGHTLY).then(|| {
+        nothing_measured(
+            "::error::escape: not measured: no green nightly yet, so there is no span of commits to check (none of the last 50 scheduled runs is green). \
+             Next step: get one nightly green (the monitor then measures from it), or pass --since <a commit known to be good> by hand"
+                .to_string(),
+        )
+    })
 }
 
 /// The commit of the newest finished, green run of the nightly workflow other than `current` (ADR 0117 §8: the span runs from the last
@@ -194,8 +214,7 @@ pub fn previous_green(http: &mut dyn crate::http::Http, env: &dyn Fn(&str) -> Op
     let body = http
         .get_json(&url, &token)
         .map_err(|e| format!("the nightly runs could not be read ({e}); pass --since <the previous green nightly's commit>"))?;
-    pick_green(&body, current)
-        .ok_or_else(|| "no earlier green nightly run was found in the last 50 scheduled runs; pass --since <commit>".to_string())
+    pick_green(&body, current).ok_or_else(|| NO_GREEN_NIGHTLY.to_string())
 }
 
 /// The head commit of the newest green nightly run in an API answer, apart from `current`.
@@ -240,7 +259,7 @@ pub fn command(
             let mut http = crate::wait::CurlHttp;
             match previous_green(&mut http, env, id) {
                 Ok(s) => s,
-                Err(e) => return scope_not_measured(&e).ok_or(e),
+                Err(e) => return scope_not_measured(&e).or_else(|| no_green_not_measured(&e)).ok_or(e),
             }
         }
         (None, None) => return Err("--since <the previous green nightly's commit> is needed".into()),

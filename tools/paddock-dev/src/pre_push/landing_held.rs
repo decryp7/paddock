@@ -2,7 +2,8 @@
 //! (gates layer) because it needs both: the verdict reader of `ci_runs` and the slow record this gate writes.
 
 use super::train_split::{Ci, Landing, SlowState, landing_with, read};
-use crate::ci_runs::{SERVER, find_root, landing_verdict, verdict};
+use crate::ci_runs::nightly_hold::Hold;
+use crate::ci_runs::{SERVER, dispatch_guards, find_root, landing_verdict, verdict};
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
 use std::path::PathBuf;
@@ -10,14 +11,48 @@ use std::path::PathBuf;
 /// The one answer to "may `sha` land": the CI half ([`landing_verdict`]) joined with the slow-row record of `root`'s state folder
 /// ([`landing`]). `ci landing-held` and the pre-push guard of pushes to main ([`super::main_guard`]) both read it here (ER-22).
 pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &std::path::Path) -> Landing {
+    let mut tested = std::collections::BTreeSet::new();
     let ci = match landing_verdict(server, repo, workflow, sha, root) {
-        verdict::Verdict::Green { .. } | verdict::Verdict::GreenWithFixItems { .. } => Ci::Green,
+        verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => {
+            // The counting run tested the apps the train reaches (user decision 382): an installer-only rule 54 run of them is held.
+            tested = crate::ci_runs::tested_apps(server, repo, workflow, run);
+            Ci::Green
+        }
         verdict::Verdict::Red { reason, .. } => Ci::Red(reason),
         verdict::Verdict::NotMeasured(why) => Ci::NotMeasured(why),
     };
     let slow: SlowState = read(&crate::git::state_dir(root), sha);
     // Rule 54 (user decision 271): when the train reaches an app with a release workflow, `./dev ci rule54` must have recorded it green or accepted.
-    landing_with(&ci, &slow, &crate::ci_runs::rule54::landing_state(root, sha))
+    let landing = landing_with(&ci, &slow, &crate::ci_runs::rule54::landing_state(root, sha, &tested));
+    // A red nightly holds trains (user decision 359): report-only until its first green use is recorded (ER-41).
+    let hold = crate::ci_runs::landing_nightly_hold(server, repo, root);
+    let register = std::fs::read_to_string(root.join(crate::registers::DISPATCH_GUARDS)).map_err(|e| e.to_string());
+    let mode = dispatch_guards::mode_of(register.as_deref().map_err(String::as_str), dispatch_guards::Guard::RedNightly);
+    with_nightly(landing, &hold, &mode, &mut |l| eprintln!("{l}"))
+}
+
+/// The landing with the nightly hold applied (user decision 359). Report-only (ER-41): a hold that is not clear is one `::warning::` line
+/// and the landing is unchanged. Blocking: a red job with no fix branch refuses a landing the rest allows, and a nightly that could not be
+/// read (or none that ran with the rule) leaves it not held (ER-33); a refusal for another reason stays that refusal.
+pub fn with_nightly(landing: Landing, hold: &Hold, mode: &dispatch_guards::Mode, warn: &mut dyn FnMut(&str)) -> Landing {
+    if matches!(hold, Hold::Clear(_)) {
+        return landing;
+    }
+    match mode {
+        dispatch_guards::Mode::ReportOnly(why) => {
+            warn(&format!(
+                "::warning::landing hold red-nightly (report-only, ER-41: {why}; it holds nothing yet) would hold: {}",
+                hold.line()
+            ));
+            landing
+        }
+        dispatch_guards::Mode::Blocking { .. } => match (landing, hold) {
+            (Landing::Refused(why), _) => Landing::Refused(why),
+            (_, Hold::Held { .. }) => Landing::Refused(hold.line()),
+            (Landing::Landable, _) => Landing::NotHeld(hold.line()),
+            (other, _) => other,
+        },
+    }
 }
 
 /// Arguments of `ci landing-held`.
@@ -52,7 +87,7 @@ pub fn landing_held(a: &LandingHeldArgs) -> Result<Report, CliError> {
         Landing::Landable => (
             Exit::Ok,
             format!(
-                "{} may land: the complete green CI run, the green slow rows and (when it applies) rule 54 hold on it",
+                "{} may land: the complete green CI run, the green slow rows, (when it applies) rule 54 and the nightly hold hold on it",
                 a.sha
             ),
         ),
@@ -60,4 +95,84 @@ pub fn landing_held(a: &LandingHeldArgs) -> Result<Report, CliError> {
         Landing::NotHeld(why) => (Exit::NotMeasured, format!("{} is not held for landing: {why}", a.sha)),
     };
     Ok(Report::new(serde_json::json!({ "sha": a.sha, "landable": exit == Exit::Ok }), text).with_exit(exit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dispatch_guards::Mode;
+
+    fn held() -> Hold {
+        Hold::Held {
+            run: 10023,
+            sha: "cc52afb2c08a2c941ef24c95b392ebca52ca8a41".into(),
+            jobs: vec![crate::ci_runs::nightly_hold::RedJob {
+                job: "crate (windows-latest)".into(),
+                error: "error[E0599]: no method named `x`".into(),
+            }],
+        }
+    }
+
+    fn blocking() -> Mode {
+        Mode::Blocking { first_green: 1 }
+    }
+
+    /// User decision 359: once blocking, a red nightly with a red job that has no fix branch refuses a landing the rest allows, and
+    /// names the job, its first error and the commands that release it.
+    #[test]
+    fn a_red_nightly_with_an_unclaimed_job_refuses_the_landing_once_blocking() {
+        let mut lines = Vec::new();
+        match with_nightly(Landing::Landable, &held(), &blocking(), &mut |l| lines.push(l.to_string())) {
+            Landing::Refused(why) => {
+                assert!(
+                    why.contains("run 10023") && why.contains("crate (windows-latest)") && why.contains("E0599"),
+                    "{why}"
+                );
+                assert!(
+                    why.contains("./dev ci nightly-ack") && why.contains("./dev ci fix-items --nightly"),
+                    "{why}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(lines.is_empty(), "{lines:?}");
+        // Positive control: a clear hold changes nothing.
+        let clear = Hold::Clear("green".into());
+        assert_eq!(with_nightly(Landing::Landable, &clear, &blocking(), &mut |_| {}), Landing::Landable);
+    }
+
+    /// Report-only (ER-41): the would-be hold is one warning line and the landing is what the rest says.
+    #[test]
+    fn report_only_warns_and_holds_nothing() {
+        let mut lines = Vec::new();
+        let mode = Mode::ReportOnly("no first green use is recorded".into());
+        assert_eq!(
+            with_nightly(Landing::Landable, &held(), &mode, &mut |l| lines.push(l.to_string())),
+            Landing::Landable
+        );
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("::warning::landing hold red-nightly (report-only") && lines[0].contains("run 10023"),
+            "{lines:?}"
+        );
+    }
+
+    /// An unreadable nightly, or none since the rule landed, is not held once blocking (ER-33), never landable; another refusal stays.
+    #[test]
+    fn a_nightly_that_cannot_be_read_is_not_held_and_another_refusal_stays() {
+        let unread = Hold::NotMeasured("the nightly runs on main cannot be read (HTTP 500)".into());
+        match with_nightly(Landing::Landable, &unread, &blocking(), &mut |_| {}) {
+            Landing::NotHeld(why) => assert!(why.contains("not measured") && why.contains("HTTP 500"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        let red_ci = Landing::Refused("CI is red".into());
+        assert_eq!(with_nightly(red_ci.clone(), &held(), &blocking(), &mut |_| {}), red_ci);
+        let not_held = Landing::NotHeld("slow rows unfinished".into());
+        assert_eq!(with_nightly(not_held.clone(), &unread, &blocking(), &mut |_| {}), not_held);
+        // A red nightly refuses even a landing that is only not held yet: the refusal is the stronger answer.
+        assert!(matches!(
+            with_nightly(not_held, &held(), &blocking(), &mut |_| {}),
+            Landing::Refused(_)
+        ));
+    }
 }

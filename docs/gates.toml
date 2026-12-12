@@ -8,6 +8,7 @@
 # `Gates-date: <id> <old> -> <new>; approved: user` trailer (user decision 335, 2026-12-08). On that date it is flipped to
 # blocking (remove the entry), switched over (the old side deleted) or removed. C100 warns a week before; an overdue entry is a warning on any other push and blocks only a release tag
 # (`./dev gates ratchet --release-tag`) and a change that touches the entry (ER-41's time rule).
+# Rule NEW-checks-land-at-zero (user decision 375, 2026-12-11): a [[report_only]] entry the base register lacks is refused while its check reports any finding on the real tree.
 # ER-41 checklist for a new check with a list (an allow list, a baseline, ESLint bulk suppressions): the list lands on main while the check is still report-only,
 # because a list that does not exist at the merge base is an empty base and every entry of a list created on a branch is growth (ER-46).
 
@@ -66,33 +67,6 @@ review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
-id = "C28"
-apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "shell-demo", "sighter", "spotter", "workbench-demo"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2027-01-07
-approved = "coordinator"
-
-[[not_gated]]
-id = "C32"
-apps = ["dyno", "pitcrew", "pitwall", "spotter"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[not_gated]]
-id = "C33"
-apps = ["dyno", "pitcrew", "pitwall", "spotter"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[not_gated]]
 id = "C34"
 apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
@@ -105,22 +79,6 @@ approved = "coordinator"
 id = "C50"
 reason = "fails on the current tree: apps/dyno/app/src-tauri/Cargo.toml opens its own main window (ADR 0029); fix Dyno, then add C50 to the conformance line; user approved 2026-11-23; Dyno shell-start fix (ADR 0029) queued after ADR 0117 lands"
 owner = "Dyno shell start (ADR 0029)"
-since = 2026-11-08
-review_by = 2027-01-07
-approved = "coordinator"
-
-[[not_gated]]
-id = "C51"
-reason = "report-only by design (ADR 0031 section 8), 41 warnings today; not run in CI"
-owner = "ADR 0031 section 8"
-since = 2026-11-08
-review_by = 2027-01-07
-approved = "coordinator"
-
-[[not_gated]]
-id = "C61"
-reason = "report-only by design (warnings only), 0 warnings today; not run in CI"
-owner = "Material bridge (rule 47)"
 since = 2026-11-08
 review_by = 2027-01-07
 approved = "coordinator"
@@ -996,14 +954,6 @@ since = 2026-11-08
 review_by = 2026-12-20
 approved = "coordinator"
 
-[[not_gated]]
-id = "C62"
-reason = "warnings only until the Debrief limit list is reasoned (ADR 0019 phases it); no CI line runs it"
-owner = "Debrief 1.2 (ADR 0019 limits)"
-since = 2026-11-08
-review_by = 2027-01-07
-approved = "coordinator"
-
 [[ignored]]
 path = "apps/debrief/crates/debrief-store-duck/tests/import_ready.rs"
 tests = ["import_until_search_is_ready"]
@@ -1054,6 +1004,36 @@ approved = "user"
 # Retired check ids (ADR 0060 section 5): an id that existed, the commit that removed it and where its job went. Docs may still name
 # them, and `./dev check new-id` never hands them out again. Dropped on 2026-11-24 (user): report-only checks whose standing warnings
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
+
+[[retired]]
+id = "C28"
+commit = "4c18ea5c1"
+moved_to = "nothing: no CI line ran it for any app; the baseline files stay a review rule and `paddock-conformance sync` still shows and repairs them until WP-16 ports it"
+
+[[retired]]
+id = "C32"
+commit = "4c18ea5c1"
+moved_to = "nothing: no CI line ran it; `paddock-i18n build --check --no-extract` is the command, run by the apps' own ui jobs where they want it"
+
+[[retired]]
+id = "C33"
+commit = "4c18ea5c1"
+moved_to = "nothing: no CI line ran it; the axe and keyboard specs themselves are the gate in each app's e2e job"
+
+[[retired]]
+id = "C51"
+commit = "4c18ea5c1"
+moved_to = "nothing: report-only by design and never run in CI; ADR 0031's start judge and rule 53 stay review rules"
+
+[[retired]]
+id = "C61"
+commit = "4c18ea5c1"
+moved_to = "nothing: report-only, 0 warnings, never run in CI; rule 47 (Material first) stays a review rule"
+
+[[retired]]
+id = "C62"
+commit = "4c18ea5c1"
+moved_to = "nothing: warnings only and no CI line ran it; ADR 0019's limit list stays a review rule"
 
 [[retired]]
 id = "C03"

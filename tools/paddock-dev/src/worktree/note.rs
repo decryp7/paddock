@@ -3,9 +3,12 @@
 //! `git worktree add --lock --reason <note>` stores the note; `list` reads it back. The note says what
 //! the worktree is for (`owner=<role>:<task>`); the owner map says which agent may write in it (ADR 0083 §1).
 
+use paddock_proc::{ProcessId, StartTime};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// What a lock note says: `owner=<role>:<task>; branch=<name|detached>; base=<sha>; created=<UTC>; by=<coordinator|agent:<id>>`.
+/// What a lock note says: `owner=<role>:<task>; branch=<name|detached>; base=<sha>; created=<UTC>; by=<coordinator|agent:<id>>`, and
+/// when the owner's session is known `; session=<pid>@<start in microseconds>` (user decision 380: a lock whose session is proven gone
+/// can be released, [`super::expiry`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
     /// The owner's role (`implementer`, `integrator`, `reviewer`).
@@ -20,6 +23,9 @@ pub struct Note {
     pub created: Option<u64>,
     /// `coordinator` or `agent:<id>`.
     pub by: String,
+    /// The owner's long-lived session process, by identity (rule 53: pid plus start time, never a bare pid); `None` for a note made
+    /// before this field existed or by a caller with no session to name.
+    pub session: Option<ProcessId>,
 }
 
 /// Why `<role>:<task>` was refused.
@@ -43,8 +49,11 @@ pub fn check_owner(owner: &str) -> Result<(String, String), String> {
 impl Note {
     /// The text stored as the lock reason.
     pub fn render(&self) -> String {
+        let session = self
+            .session
+            .map_or(String::new(), |s| format!("; session={}@{}", s.pid(), s.started().as_micros()));
         format!(
-            "owner={}:{}; branch={}; base={}; created={}; by={}",
+            "owner={}:{}; branch={}; base={}; created={}; by={}{session}",
             self.role,
             self.task,
             self.branch,
@@ -70,6 +79,7 @@ impl Note {
             base: String::new(),
             created: None,
             by: String::new(),
+            session: None,
         })
     }
 
@@ -87,8 +97,15 @@ impl Note {
             base: fields.get("base").copied().unwrap_or("").to_string(),
             created: Some(parse_utc(fields.get("created")?)?),
             by: fields.get("by")?.to_string(),
+            session: fields.get("session").and_then(|v| parse_session(v)),
         })
     }
+}
+
+/// `<pid>@<micros>` as [`Note::render`] writes it; `None` for any other text (the note then has no session: an unknown owner).
+fn parse_session(text: &str) -> Option<ProcessId> {
+    let (pid, started) = text.split_once('@')?;
+    Some(ProcessId::new(pid.parse().ok()?, StartTime::from_micros(started.parse().ok()?)))
 }
 
 /// Seconds since the Unix epoch now.
@@ -159,10 +176,33 @@ mod tests {
             base: "abc123".into(),
             created: Some(1_793_372_163),
             by: "agent:a-1".into(),
+            session: None,
         };
         assert_eq!(Note::parse(&n.render()), Some(n));
         assert_eq!(Note::parse(""), None);
         assert_eq!(Note::parse("added with --lock"), None);
+    }
+
+    #[test]
+    fn a_session_identity_round_trips_and_a_bad_one_is_an_unknown_owner() {
+        let id = ProcessId::new(4242, StartTime::from_micros(1_793_372_163_000_001));
+        let n = Note {
+            role: "implementer".into(),
+            task: "RT-3".into(),
+            branch: "b".into(),
+            base: "abc".into(),
+            created: Some(1_793_372_163),
+            by: "coordinator".into(),
+            session: Some(id),
+        };
+        let text = n.render();
+        assert!(text.ends_with("; session=4242@1793372163000001"), "{text}");
+        assert_eq!(Note::parse(&text), Some(n));
+        let bad = Note::parse(&text.replace("4242@1793372163000001", "not-a-session")).unwrap();
+        assert_eq!(bad.session, None, "an unreadable session is no identity, never a guess");
+        // An old note (before the field) still reads, with no session.
+        let old = "owner=implementer:RT-3; branch=b; base=abc; created=2026-11-10T14:56:03Z; by=coordinator";
+        assert_eq!(Note::parse(old).unwrap().session, None);
     }
 
     #[test]

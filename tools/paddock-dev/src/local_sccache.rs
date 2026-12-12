@@ -26,6 +26,7 @@ use paddock_ci_config::settings::declared::{
 };
 use paddock_ci_config::settings::sccache::{CI_KEY_ENV, basedir_vars, ci_prefix, multilevel_settings, s3_endpoint, survival_vars};
 use paddock_ci_config::settings::{EnvMap, Layered, Settings};
+use paddock_ci_config::settings::{PADDOCK_SCCACHE, PADDOCK_SCCACHE_BACKEND, PADDOCK_SCCACHE_ENV_FILE, PADDOCK_SCCACHE_RELEASES};
 use paddock_env::MapVars;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -125,7 +126,7 @@ fn off(reason: impl Into<String>, warn: bool) -> Outcome {
 /// A choice that turns the wrapper off before anything is touched: CI, `PADDOCK_SCCACHE=off`, a wrapper the caller set.
 pub fn declined(env: &HashMap<String, String>) -> Option<String> {
     let set = |k: &str| env.get(k).is_some_and(|v| !v.is_empty());
-    if env.get("PADDOCK_SCCACHE").is_some_and(|v| v == "off") {
+    if env.get(PADDOCK_SCCACHE.name).is_some_and(|v| v == "off") {
         Some("PADDOCK_SCCACHE=off".into())
     } else if set("CI") || set("GITHUB_ACTIONS") {
         Some("this is a CI run (CI keeps its own setup-rust)".into())
@@ -309,7 +310,7 @@ fn chain_on(stats: &str, plain_dir: &str) -> bool {
 /// The backend the environment asks for, or the cause and next step.
 pub fn backend(env: &HashMap<String, String>) -> Result<Backend, String> {
     let get = |k: &str| env.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
-    match get("PADDOCK_SCCACHE_BACKEND").unwrap_or("local") {
+    match get(PADDOCK_SCCACHE_BACKEND.name).unwrap_or("local") {
         "local" => Ok(Backend::Local {
             dir: cache_dir(env)?,
             size: cache_size(env),
@@ -355,7 +356,7 @@ pub fn s3_alive(s3: &S3, env: &HashMap<String, String>) -> Result<(), String> {
 /// local disk with a warning that names where to set it.
 pub fn choose(env: &HashMap<String, String>, probe: &dyn Fn(&S3) -> Result<(), String>) -> Result<(Backend, Option<Fallback>), String> {
     let get = |k: &str| env.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
-    if get("PADDOCK_SCCACHE_BACKEND").is_some_and(|b| b != "auto") {
+    if get(PADDOCK_SCCACHE_BACKEND.name).is_some_and(|b| b != "auto") {
         return backend(env).map(|b| (b, None));
     }
     let (dir, size) = (cache_dir(env)?, cache_size(env));
@@ -453,7 +454,7 @@ impl Creds {
 /// `~/.config/paddock/sccache-s3.env` (mode 600; two lines, `AWS_ACCESS_KEY_ID=...` and `AWS_SECRET_ACCESS_KEY=...`).
 pub fn env_file(env: &HashMap<String, String>) -> Result<PathBuf, String> {
     let get = |k: &str| env.get(k).filter(|v| !v.is_empty());
-    if let Some(f) = get("PADDOCK_SCCACHE_ENV_FILE") {
+    if let Some(f) = get(PADDOCK_SCCACHE_ENV_FILE.name) {
         return Ok(PathBuf::from(f));
     }
     let base = match (get("XDG_CONFIG_HOME"), get("HOME")) {
@@ -1004,7 +1005,7 @@ fn ensure_binary(env: &HashMap<String, String>, install: Install) -> Result<Path
     let pin = pin_for(os, arch).ok_or_else(|| format!("there is no pinned sccache {SCCACHE_VERSION} for {os} {arch}"))?;
     std::fs::create_dir_all(bin.parent().unwrap_or(Path::new("."))).map_err(|e| format!("cannot make the tool folder: {e}"))?;
     let base = env
-        .get("PADDOCK_SCCACHE_RELEASES")
+        .get(PADDOCK_SCCACHE_RELEASES.name)
         .cloned()
         .unwrap_or_else(|| "https://github.com/mozilla/sccache/releases/download".into());
     install_from(&bin, &base, pin.target, pin.ext, pin.sha256, env)?;
