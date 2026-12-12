@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { UNIT_SPEC_LIMIT_MS } from '../../vitest-preset.mts';
+import { UNIT_SPEC_LIMIT_MS, limitRegister } from '../../vitest-preset.mts';
 
 const repo = resolve(__dirname, '../../..');
 
@@ -30,6 +30,18 @@ function unitTestTargets(): Target[] {
   }
   return out;
 }
+
+describe('the register of test time limits', () => {
+  it('gives every class its value and the measurement it rests on', () => {
+    const classes = Object.entries(limitRegister());
+    expect(classes.map(([name]) => name).sort()).toEqual(['script-phase', 'stand-in-tool', 'unit-spec']);
+    for (const [name, c] of classes) {
+      expect(c.ms, name).toBeGreaterThan(5000);
+      expect(c.measured, name).not.toBe('');
+      expect(c.basis, name).toMatch(/^docs\/benchmarks\.md, /);
+    }
+  });
+});
 
 describe('the unit-test limit', () => {
   const targets = unitTestTargets();

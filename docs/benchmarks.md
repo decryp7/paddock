@@ -107,6 +107,14 @@ uses it, results in
   the slowest other stand-in test of the run took 2.3 s.
 - **Value:** `TEST_TOOL_TIMEOUT` = 30 s in `dyno-platform::hardware` (compiled only for tests; the product's `TOOL_TIMEOUT` stays 10 s and a
   test asserts both): 2.5 times the 12 s stall seen, 13 times the slowest normal run.
+- **`script-phase` (conformance, `stable-workspace.sh` under a fake `mv` that never returns):** the test set `PADDOCK_STABLE_WORKSPACE_TIMEOUT` to
+  2 s, which bounds every phase, not only the hung one; the phases before it logged `done in 0 s` and `1 s` (whole seconds, so up to just
+  under 2 s) in three local runs on the loaded Mac, and a busy runner ended one of them first (train bl). The limit is now 20 s from the
+  register, ten times the slowest healthy phase seen; the test no longer asserts elapsed time (the one `::error::` line naming the
+  phase proves the step ended by its limit).
+- **Register:** `docs/test-time-limits.json` lists the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
+  the measurement and where it is read; `ui/vitest-preset.mts` and the conformance test read it, and a spec fails when a class lacks its
+  value or basis. The next limit adds a class there with its measurement here.
 - **Not measured:** Debrief's vitest times; a Windows run of the four tests with the new value (Windows tests are CI's; this change's trial shows whether the stall repeats).
 
 ### 2026-12-05, the first TestCommand of a test process on Windows (exp/testcommand-first-cost, fix/testkit-toolchain-lookup-once)
