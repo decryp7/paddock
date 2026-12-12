@@ -915,6 +915,9 @@ export async function applyControl(page: Page, selector: string, control: Layout
 
 /** Applies `control` to the charts under `selector` ({@link applyControl}) and reads their layout again. */
 export async function controlProblems(page: Page, selector: string, control: LayoutControl, o: ChartFilter = {}): Promise<ChartsReport> {
+  // The charts first settle as the app drew them: a control applied to a chart the app is about to draw again (its first data arriving after the
+  // first frame, as on the production build) is gone with the old drawing, and the read then shows the unchanged chart.
+  await waitChartsSettled(page);
   await applyControl(page, selector, control);
   await waitChartsSettled(page);
   return chartLayoutProblems(page, selector, o);
