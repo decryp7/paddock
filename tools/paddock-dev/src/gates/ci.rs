@@ -9,6 +9,7 @@
 use super::expr::{self, Lookup, Tri, Val};
 use super::shell;
 use super::yaml::{self, Node};
+use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1153,9 +1154,9 @@ impl Walker<'_> {
                     if project == "conformance"
                         && let Some(a) = contract.and_then(|c| crate::ci_run::contract::conformance_args(c).ok())
                     {
-                        env.insert("PADDOCK_CONFORMANCE_ARGS".into(), a[1..].join(" "));
+                        env.insert(PADDOCK_CONFORMANCE_ARGS.name.into(), a[1..].join(" "));
                         if let Some(r) = contract.and_then(|c| crate::ci_run::contract::conformance_rust_args(c).ok()) {
-                            env.insert("PADDOCK_CONFORMANCE_RUST_ARGS".into(), r.join(" "));
+                            env.insert(PADDOCK_CONFORMANCE_RUST_ARGS.name.into(), r.join(" "));
                         }
                     }
                     for c in shell::commands(&list.join("\n"), Some(String::new())) {

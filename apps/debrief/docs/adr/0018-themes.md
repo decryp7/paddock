@@ -1,6 +1,8 @@
 # 18. Themes: token sets plus traits, three built-in themes
 
-- Status: accepted (2026-10-20)
+- Status: accepted (2026-10-20); fonts amended by user decision 354 (2026-12-09): no theme sets a font any more. Every Paddock
+  app uses the family's bundled Inter and JetBrains Mono (`--pd-font-sans`, `--pd-font-mono` from @decryp7/paddock-ui), so the
+  themes' Geist and IBM Plex pairs and their `font-sans`/`font-mono` tokens are removed; a pack's font token is dropped.
 - Related: the three design directions that were prototyped as mockups (Calm IDE, Observability console, Precision
   instrument; the mockups were removed once the themes shipped), the 2026-10 redesign plan (R6), AGENTS.md (CSS custom properties for theme tokens, WCAG 2.2 AA)
 

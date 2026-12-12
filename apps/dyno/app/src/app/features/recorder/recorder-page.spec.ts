@@ -5,19 +5,23 @@ import { BACKEND } from '../../core/backend';
 import { MockBackend } from '../../core/mock-backend';
 import { RecorderStore } from '../../state/recorder.store';
 import { SettingsStore } from '../../state/settings.store';
-import { Chart } from '../../shared/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { RecorderPage } from './recorder-page';
 import { reasonText } from './snapshot-list';
 import { TimelinePanel } from './timeline-panel';
 
 /** jsdom has no canvas: the chart is replaced by an element with the same selector, inputs and outputs. */
-@Component({ selector: 'dy-chart', template: '', host: { '[attr.aria-label]': 'label()' } })
+// eslint-disable-next-line @angular-eslint/component-selector -- stands in for pd-chart, whose selector belongs to the shared UI
+@Component({ selector: 'pd-chart', template: '', host: { '[attr.aria-label]': 'label()' } })
 class StubChart {
-  readonly options = input<unknown>(null);
+  readonly option = input<unknown>(null);
+  readonly showTitle = input(true);
+  readonly animation = input('always');
+  readonly height = input<number | null>(240);
   readonly label = input('');
-  readonly itemClick = output<unknown>();
+  readonly chartClick = output<unknown>();
 }
-const stubChart = () => TestBed.overrideComponent(TimelinePanel, { remove: { imports: [Chart] }, add: { imports: [StubChart] } });
+const stubChart = () => TestBed.overrideComponent(TimelinePanel, { remove: { imports: [PdChart] }, add: { imports: [StubChart] } });
 
 
 function render(setup: (m: MockBackend) => void = () => undefined) {
@@ -58,7 +62,7 @@ describe('dy-recorder-page', () => {
     expect(rows(el)).toHaveLength(3);
     expect(rows(el)[0]!.getAttribute('aria-selected')).toBe('true');
     expect(rows(el)[1]!.textContent).toContain('Manual');
-    expect(el.querySelector('dy-chart')?.getAttribute('aria-label')).toContain('one-second samples');
+    expect(el.querySelector('pd-chart')?.getAttribute('aria-label')).toContain('one-second samples');
     expect(el.querySelectorAll('[aria-label="Who was busiest"] pd-table [role="row"][data-key]').length).toBe(3);
     expect(el.querySelectorAll('button[matButton="filled"]')).toHaveLength(1);
   });

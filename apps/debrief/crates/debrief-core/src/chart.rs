@@ -181,12 +181,22 @@ pub struct Buckets {
 }
 
 impl Buckets {
-    /// Buckets of `def` (its fixed bucket, kept to at most 5,000 buckets, or a nice one for `buckets`).
+    /// Buckets of `def`: a nice one for at most `buckets`, or its fixed bucket widened to the next multiple of itself that keeps to
+    /// `buckets` (the UI asks for no more than keep every bar 4 px wide, user decision 272) and to 5,000.
     pub fn of(def: &ChartDef, from: i64, to: i64, buckets: usize) -> Result<Buckets> {
         let span = (to - from).max(1);
+        let most = buckets.clamp(10, 2000) as i64;
         let bucket_ms = match parse_bucket(&def.bucket)? {
-            Some(b) => b.max(span / 5000),
-            None => nice_bucket(span, buckets.clamp(10, 2000)),
+            Some(b) => {
+                let b = b.max(span / 5000).max(1);
+                let fits = (span + most - 1) / most;
+                if b >= fits {
+                    b
+                } else {
+                    b * ((fits + b - 1) / b)
+                }
+            }
+            None => nice_bucket(span, most as usize),
         };
         let start = from - from.rem_euclid(bucket_ms);
         Ok(Buckets {
@@ -329,6 +339,24 @@ mod tests {
         assert_eq!(series.len(), 1, "series that only had out-of-range values do not exist: {series:?}");
         assert_eq!(series[0].key, "web");
         assert_eq!(series[0].points.iter().map(|p| p.1).collect::<Vec<_>>(), [None, Some(13.0), None]);
+    }
+
+    #[test]
+    fn a_fixed_bucket_widens_to_the_next_multiple_that_fits_the_bucket_count() {
+        // User decision 272: the UI asks for at most as many buckets as keep every bar 4 px wide; a fixed 30 s bucket over an hour
+        // in 60 buckets becomes 60 s (two of it), and a fixed bucket that already fits is kept.
+        let def = |bucket: &str| ChartDef {
+            id: "c".into(),
+            title: "t".into(),
+            y: "count()".into(),
+            bucket: bucket.into(),
+            split_by: vec![],
+            kind: "stacked".into(),
+            unit: String::new(),
+        };
+        assert_eq!(Buckets::of(&def("30s"), 0, 3_600_000, 60).unwrap().bucket_ms, 60_000);
+        assert_eq!(Buckets::of(&def("30s"), 0, 3_600_000, 50).unwrap().bucket_ms, 90_000);
+        assert_eq!(Buckets::of(&def("5m"), 0, 3_600_000, 60).unwrap().bucket_ms, 300_000);
     }
 
     #[test]

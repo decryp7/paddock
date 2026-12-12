@@ -13,6 +13,7 @@ use super::gates::{GateRun, run_pre_push_with};
 use super::static_rows::program_for_tip;
 use crate::gate_rows as rows;
 use crate::priority::Priority;
+use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_GATES;
 use paddock_cli::Exit;
 use std::path::Path;
 
@@ -37,7 +38,7 @@ pub fn extra_args() -> Vec<String> {
 
 impl JoinRows for Real {
     fn run(&self, root: &Path, base: &str) -> Result<GateRun, String> {
-        let program = program_for_tip(root, std::env::var_os("PADDOCK_MERGE_CHECK_GATES"));
+        let program = program_for_tip(root, std::env::var_os(PADDOCK_MERGE_CHECK_GATES.name));
         let extra = extra_args();
         run_pre_push_with(&program, root, base, &extra.iter().map(String::as_str).collect::<Vec<_>>())
     }

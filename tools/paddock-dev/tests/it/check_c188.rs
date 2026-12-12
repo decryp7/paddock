@@ -35,14 +35,14 @@ fn bare() -> String {
     format!("#[test]\nfn t() {{\n    eprintln!(\"{WORD}: no browser\");\n    return;\n}}\n")
 }
 
-/// Reported, never blocking (report-only, ER-41): a warning, no error, and the exit does not fail.
+/// Blocking: an error at the print.
 #[test]
-fn c188_reports_a_bare_not_measured_print_in_a_test_as_a_warning() {
+fn c188_reports_a_bare_not_measured_print_in_a_test_as_an_error() {
     let tree = tree_of(&[("crates/x/tests/it/a.rs", &bare()), ("crates/x/src/lib.rs", "pub fn f() {}\n")]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
     assert_eq!(got, vec![("crates/x/tests/it/a.rs", 3)], "{:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 1));
+    assert_eq!((r.errors(), r.warnings()), (1, 0));
 }
 
 /// The same test written through the kit is clean.
@@ -77,7 +77,7 @@ fn c188_without_a_rust_file_is_not_measured() {
     );
 }
 
-/// This working tree: the check runs over every source file and never fails the run (report-only); the count is what the register records.
+/// This working tree: the check runs over every source file and finds nothing: each test that cannot look goes through the kit's not_measured.
 #[test]
 fn live_c188_the_real_tree_runs_and_blocks_nothing() {
     let root = repo_root();
@@ -88,5 +88,5 @@ fn live_c188_the_real_tree_runs_and_blocks_nothing() {
             run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
 }

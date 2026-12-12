@@ -58,18 +58,15 @@ describe('ThemeService', () => {
     expect(root.getAttribute('data-lane-fill')).toBe('neutral');
     expect(theme.traits().laneFill).toBe('neutral');
 
-    // Precision: barcode lanes and bracket runs; the interface font is the system one unless the user keeps the theme's.
+    // Precision: barcode lanes and bracket runs; no theme sets a font (user decision 354: the family's Inter and JetBrains Mono).
     prefs.setTheme('precision');
     TestBed.inject(SettingsStore).setSourceColors('source');
     await settle();
     expect(root.getAttribute('data-theme')).toBe('precision');
     expect(root.getAttribute('data-runs')).toBe('bracket');
     expect(root.getAttribute('data-lane-fill')).toBe('barcode');
-    expect(root.style.getPropertyValue('--font-sans')).toContain('Segoe UI');
-    expect(root.style.getPropertyValue('--font-mono')).toContain('IBM Plex Mono');
-    prefs.setUiFont('theme');
-    await settle();
-    expect(root.style.getPropertyValue('--font-sans')).toContain('IBM Plex Sans');
+    expect(root.style.getPropertyValue('--font-sans')).toBe('');
+    expect(root.style.getPropertyValue('--font-mono')).toBe('');
   });
 
   it('follows prefers-contrast live while the theme is "follow system", and ignores it once a theme is chosen', async () => {

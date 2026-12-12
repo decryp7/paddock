@@ -1,0 +1,65 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C16"
+ ],
+ "findings": [
+  {
+   "check": "C16",
+   "severity": "error",
+   "rule": 6,
+   "file": "app/e2e/about.ts",
+   "line": 2,
+   "message": "hard-codes the app version 0.4.2: expect(appVersion).toBe('0.4.2'); x/* é😀é😀é😀é😀é😀é😀é😀é😀é😀é😀é😀é😀é😀é😀é😀é😀é😀é",
+   "fix": "Read the version from its single source (tauri.conf.json / package.json) and assert only its shape."
+  },
+  {
+   "check": "C16",
+   "severity": "error",
+   "rule": 6,
+   "file": "app/src-tauri/tests/c.mjs",
+   "line": 2,
+   "message": "hard-codes the app version 0.4.2: const s = `0.4.2`; // about",
+   "fix": "Read the version from its single source (tauri.conf.json / package.json) and assert only its shape."
+  },
+  {
+   "check": "C16",
+   "severity": "error",
+   "rule": 6,
+   "file": "app/src/app/core/mock-backend.ts",
+   "line": 1,
+   "message": "hard-codes the app version 0.4.2: reply('appInfo', () => ({ version: '0.4.2', os: 'mac' }));",
+   "fix": "Read the version from its single source (tauri.conf.json / package.json) and assert only its shape."
+  },
+  {
+   "check": "C16",
+   "severity": "error",
+   "rule": 6,
+   "file": "app/src/app/core/mock-backend.ts",
+   "line": 2,
+   "message": "hard-codes the app version 0.4.2: const x = { currentVersion: \"v0.4.2\" };",
+   "fix": "Read the version from its single source (tauri.conf.json / package.json) and assert only its shape."
+  },
+  {
+   "check": "C16",
+   "severity": "error",
+   "rule": 6,
+   "file": "app/src/app/settings.spec.ts",
+   "line": 1,
+   "message": "hard-codes the app version 0.4.2: expect(el.textContent).toContain('Version 0.4.2');",
+   "fix": "Read the version from its single source (tauri.conf.json / package.json) and assert only its shape."
+  },
+  {
+   "check": "C16",
+   "severity": "error",
+   "rule": 6,
+   "file": "app/src/mocks/d.ts",
+   "line": 2,
+   "message": "hard-codes the app version 0.4.2: const a = { version: '0.4.2' };",
+   "fix": "Read the version from its single source (tauri.conf.json / package.json) and assert only its shape."
+  }
+ ],
+ "waived": [],
+ "errors": 6,
+ "warnings": 0
+}

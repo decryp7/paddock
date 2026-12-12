@@ -205,7 +205,7 @@ export function fieldOf(message: string | undefined): { field: FormField; messag
     .empty span { font-size: var(--fs-sm); max-width: 52ch; }
     .nm { font-weight: var(--fw-medium); }
     .chip { margin-left: var(--sp-2); padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 999px; font-size: 12px; color: var(--text-2); }
-    .mono { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--fs-sm); }
+    .mono { font-family: var(--font-mono); font-size: var(--fs-sm); }
     .sel { user-select: text; cursor: text; }
     .last { display: inline-flex; gap: var(--sp-1); align-items: center; font-size: var(--fs-sm); color: var(--text-2); }
     .last[data-tone='ok'] dy-icon { color: var(--ok); }

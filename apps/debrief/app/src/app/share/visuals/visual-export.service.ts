@@ -1,5 +1,6 @@
 import { inject, Injectable, InjectionToken } from '@angular/core';
 import type { ECharts, EChartsCoreOption } from 'echarts/core';
+import { chartFontReady, layOutAndCrisp, marksBeneath } from '@decryp7/paddock-ui/chart';
 import { WorkspaceStore } from '../../core/workspace.store';
 import { ThemeService } from '../../core/workspace/theme.service';
 import { Platform } from '../../core/platform';
@@ -45,6 +46,7 @@ function rasterize(svg: string, width: number, height: number, scale: number): P
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(width * scale);
       canvas.height = Math.round(height * scale);
+      // canvas-font: draws the finished SVG image (its text laid out after chartFontReady), no text of its own
       const ctx = canvas.getContext('2d');
       if (!ctx) return reject(new Error($localize`:@@share.visualExport.noCanvas:This browser cannot draw images.`));
       ctx.scale(scale, scale);
@@ -96,35 +98,55 @@ export class VisualExportService {
     return this.themes.scheme();
   }
 
-  /** The option without animation or interaction (brushing, toolbox): a still image. */
+  /** The option without animation or interaction (brushing, toolbox): a still image, its marks beneath the data as on screen (decision 329). */
   static staticOption(option: EChartsCoreOption): EChartsCoreOption {
     const rest: Record<string, unknown> = { ...option, animation: false };
     delete rest['brush'];
     delete rest['toolbox'];
-    return rest as EChartsCoreOption;
+    return marksBeneath(rest) as EChartsCoreOption;
   }
 
+  /**
+   * pd-chart's own lay-out pass (`layOutAndCrisp`, shared with the screen, ER-22): the stacks' layout options (decision 278) and the
+   * vertical crisping (decision 279; without it the export's quiet levels touched). With the card's size and pixel ratio the export
+   * draws what the card draws. A stand-in chart without a model is left as it is.
+   */
+  private static layOut(chart: ECharts, dpr: number): void {
+    const laid = chart as unknown as Parameters<typeof layOutAndCrisp>[0];
+    if (typeof laid.getModel !== 'function') return;
+    layOutAndCrisp(laid, dpr);
+  }
+
+
   /** The chart as SVG markup (server-side rendering, nothing attached to the page). */
-  async chartSvg(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE): Promise<string> {
-    const chart = (await this.loadECharts())(null, undefined, { renderer: 'svg', ssr: true, ...size });
+  async chartSvg(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE, dpr = 1): Promise<string> {
+    // ECharts measures every label as it lays the chart out, the SVG renderer too: the fonts first (decision 326).
+    const [init] = await Promise.all([this.loadECharts(), chartFontReady(document.documentElement, option)]);
+    const chart = init(null, undefined, { renderer: 'svg', ssr: true, ...size });
     try {
       chart.setOption(VisualExportService.staticOption(option));
+      VisualExportService.layOut(chart, dpr);
       return chart.renderToSVGString();
     } finally {
       chart.dispose();
     }
   }
 
-  /** The chart as a PNG data URL (twice the size, for sharp images), on the theme's background. */
-  async chartPng(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE): Promise<string> {
-    const init = await this.loadECharts();
+  /**
+   * The chart as a PNG data URL on the theme's background, at the screen's ratio `dpr` from a card but never under 2 (review of
+   * ea05e5867, P2-4: a PNG at ratio 1 was blurry when scaled in a document); its stacks are laid out for the ratio it is drawn at.
+   */
+  async chartPng(option: EChartsCoreOption, size: { width: number; height: number } = CHART_SIZE, dpr = 2): Promise<string> {
+    const [init] = await Promise.all([this.loadECharts(), chartFontReady(document.documentElement, option)]);
     const host = document.createElement('div');
     host.style.cssText = `position:fixed;left:-10000px;top:0;width:${size.width}px;height:${size.height}px;`;
     document.body.appendChild(host);
     const chart = init(host, undefined, { renderer: 'canvas', ...size });
     try {
+      const ratio = Math.max(2, dpr);
       chart.setOption(VisualExportService.staticOption(option));
-      return chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: SVG_PALETTES[this.theme()].background });
+      VisualExportService.layOut(chart, ratio);
+      return chart.getDataURL({ type: 'png', pixelRatio: ratio, backgroundColor: SVG_PALETTES[this.theme()].background });
     } finally {
       chart.dispose();
       host.remove();
@@ -166,8 +188,12 @@ export class VisualExportService {
     }
   }
 
-  exportChart(option: EChartsCoreOption, title: string, kind: VisualFormat): Promise<string | null> {
-    return this.save(kind, title, () => (kind === 'svg' ? this.chartSvg(option) : this.chartPng(option)));
+  /**
+   * Exports a chart as the card draws it: at the card's `size` and the screen's pixel ratio (`dpr`), so its buckets, bar widths and gap
+   * are the card's (user decision 278). Without a size it is the default 1000 x 360.
+   */
+  exportChart(option: EChartsCoreOption, title: string, kind: VisualFormat, size: { width: number; height: number } = CHART_SIZE, dpr = 2): Promise<string | null> {
+    return this.save(kind, title, () => (kind === 'svg' ? this.chartSvg(option, size, dpr) : this.chartPng(option, size, dpr)));
   }
 
   exportTimeline(kind: VisualFormat): Promise<string | null> {

@@ -1,0 +1,27 @@
+{
+  "policy": "The one case list of what the repository planner (repo_model/ts.rs, specifiers) counts as an import with a computed specifier, and of what the ESLint rule paddock/planner-resolvable-import (eslint/src/rules/planner-resolvable-import.cjs, its copy; docs/known-copies.toml, computed-specifier) reports. Both run every case (user decision 365). `computed` is how many imports in `code` the planner cannot read.",
+  "cases": [
+    { "code": "const d = await import('./d');", "computed": 0 },
+    { "code": "const e = await import(`./e`);", "computed": 0 },
+    { "code": "const j = await import('./' + 'joined');", "computed": 0 },
+    { "code": "const f = await import(['node', 'fs'].join(':'));", "computed": 0 },
+    { "code": "const g = await import(['a', 'b'].join());", "computed": 0 },
+    { "code": "const p = await import(('./paren'));", "computed": 0 },
+    { "code": "const r = require('./r');", "computed": 0 },
+    { "code": "const t = require(`./t`);", "computed": 0 },
+    { "code": "const c = require('playwright-core/lib/coreBundle');", "computed": 0 },
+    { "code": "import { a } from './a'; export * from './b';", "computed": 0 },
+    { "code": "const dyn = await import(name);", "computed": 1 },
+    { "code": "const tpl = await import(`./${name}`);", "computed": 1 },
+    { "code": "const sum = await import('./' + name);", "computed": 1 },
+    { "code": "const j2 = await import(['a', name].join('/'));", "computed": 1 },
+    { "code": "const j3 = await import(['a', 'b'].join(sep));", "computed": 1 },
+    { "code": "const u = await import(pathToFileURL(file).href);", "computed": 1 },
+    { "code": "const x = require(join(pw, 'lib/coreBundle.js'));", "computed": 1 },
+    { "code": "const y = require('./' + 'r');", "computed": 1 },
+    { "code": "const z = require(`./${name}`);", "computed": 1 },
+    { "code": "const k = require(name);", "computed": 1 },
+    { "code": "const two = [await import(a), require(b)];", "computed": 2 },
+    { "code": "const ok = require('a', 'b'); const other = load(name);", "computed": 0 }
+  ]
+}

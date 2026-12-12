@@ -1,6 +1,6 @@
-import { afterNextRender, ChangeDetectionStrategy, Component, DestroyRef, effect, ElementRef, inject, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, input, output } from '@angular/core';
+import { PdChart, type PdChartInstance } from '@decryp7/paddock-ui/chart';
 import type { ECharts, EChartsCoreOption } from 'echarts/core';
-import { ECHARTS_INIT } from './echarts-init';
 import { spreadLabels } from './label-spread';
 
 interface BrushEndEvent {
@@ -35,22 +35,58 @@ export interface ChartPointMenu {
   value: number | null;
 }
 
-/** `[x, y]` of a series item's value (line and bar data are `[ts, value]` pairs); null when it is not one. */
+/**
+ * `[x, y]` of a series item's value (line data are `[ts, value]` pairs; bar data `[middle, value, bucket start]`, placed across their
+ * bucket); null when it is not one. `at` is the bucket's start where the item carries one.
+ */
 export function pointOf(value: unknown): { at: number; value: number | null } | null {
   if (!Array.isArray(value) || typeof value[0] !== 'number' || !Number.isFinite(value[0])) return null;
   const y: unknown = value[1];
-  return { at: value[0], value: typeof y === 'number' && Number.isFinite(y) ? y : null };
+  const start: unknown = value[2];
+  return { at: typeof start === 'number' && Number.isFinite(start) ? start : value[0], value: typeof y === 'number' && Number.isFinite(y) ? y : null };
 }
 
-/** Thin ECharts host: owns the instance, resizes with its box, reports x-range brushes and right-clicks on the plot. */
+/**
+ * Debrief's grid insets are the plot box, as in ECharts' default (`containLabel: false`): the axis labels sit in the insets, and
+ * code that places things over the plot (the chart card's overlays, the buckets per plot width) reads the same insets. The
+ * paddock theme `pd-chart` draws with sets `grid.containLabel: true`, which turns the insets into an outer box and fits the plot
+ * to whatever labels the axes draw: on a time axis whose window ends between two ticks, ECharts 6 also labels that end
+ * (`scale/Time.js` adds a tick at the extent's max) and the plot shrank to fit it, so the plot moved as the window moved and a
+ * pointer near its right end fell outside it (no tooltip). A grid that says `containLabel` itself keeps it.
+ */
+export function plotBoxGrids(option: EChartsCoreOption): EChartsCoreOption {
+  const grid = (option as { grid?: unknown }).grid;
+  if (grid === undefined || grid === null) return option;
+  const box = (g: unknown) => (g && typeof g === 'object' && !('containLabel' in g) ? { ...g, containLabel: false } : g);
+  return { ...option, grid: Array.isArray(grid) ? grid.map(box) : box(grid) };
+}
+
+/**
+ * The chart host of Debrief: `pd-chart` owns the ECharts instance (theme, resize, option, failure and Retry); this adds what only
+ * Debrief's time charts do on that instance: x-range brushing, right-clicks and clicks on the plot, and spreading the end labels.
+ */
 @Component({
   selector: 'debrief-echart',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  template: '',
-  styles: `:host { display: block; position: relative; min-height: 120px; }`,
+  imports: [PdChart],
+  template: `<pd-chart
+    [showTitle]="false"
+    [height]="null"
+    [option]="chartOption()"
+    [label]="label()"
+    [merge]="merge()"
+    (chartReady)="attach($event)"
+    (chartDrawn)="drawn()"
+  />`,
+  styles: `
+    :host { display: flex; flex-direction: column; position: relative; min-height: 120px; }
+    pd-chart { flex: 1; min-height: 0; }
+  `,
 })
 export class EChart {
   readonly options = input.required<EChartsCoreOption>();
+  /** What the chart shows, in words, for assistive technology. */
+  readonly label = input.required<string>();
   /**
    * Merge updates into the existing chart (`notMerge: false`, series replaced by name) instead of rebuilding it:
    * live charts update in place without flicker.
@@ -63,8 +99,6 @@ export class EChart {
   /** A left click on the plot: the x-axis value under the pointer (epoch ms on time charts). */
   readonly plotClick = output<number>();
 
-  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
-  private readonly init = inject(ECHARTS_INIT);
   private chart: ECharts | null = null;
   private lastOptions: EChartsCoreOption | null = null;
   private lastMerge = false;
@@ -72,84 +106,84 @@ export class EChart {
   /** The offsets last applied to the end labels; a re-render that computes the same ones is left alone (no loop). */
   private labelSig = '';
 
+  /** `options` with Debrief's plot-box grids. Edges are ECharts' own borders: nothing here depends on the width or the legend. */
+  protected readonly chartOption = computed(() => plotBoxGrids(this.options()));
+
   constructor() {
-    const destroyRef = inject(DestroyRef);
-
-    effect(() => {
-      const options = this.options();
-      const merge = this.merge();
-      if (this.chart) this.apply(options, merge);
-    });
-
-    afterNextRender(() => {
-      const chart = this.init(this.host.nativeElement, undefined, { renderer: 'canvas' });
-      this.chart = chart;
-      chart.on('brushEnd', (e) => {
-        const range = (e as BrushEndEvent).areas?.[0]?.coordRange;
-        chart.dispatchAction({ type: 'brush', areas: [] });
-        if (range && range[1] - range[0] > 0) this.brushed.emit([Math.floor(range[0]), Math.ceil(range[1])]);
-      });
-      // A right-click on a point names it. zrender reports every right-click, after the item's: the same click is
-      // taken once (by its native event); one on the empty plot gives the x under the pointer.
-      let itemClick: MouseEvent | null = null;
-      chart.on('contextmenu', (e) => {
-        const p = e as ItemMenuEvent;
-        const point = p.componentType === 'series' ? pointOf(p.value) : null;
-        const native = p.event?.event;
-        if (!point || !native) return;
-        itemClick = native;
-        native.preventDefault();
-        this.pointMenu.emit({ x: native.clientX, y: native.clientY, at: point.at, series: p.seriesName ?? null, value: point.value });
-      });
-      chart.getZr().on('contextmenu', (e) => {
-        const z = e as unknown as ZrMenuEvent;
-        if (z.event && z.event === itemClick) return;
-        const pixel = [z.offsetX, z.offsetY];
-        if (!z.event || !chart.containPixel({ gridIndex: 0 }, pixel)) return;
-        const at: unknown = (chart.convertFromPixel({ gridIndex: 0 }, pixel) as unknown as unknown[] | undefined)?.[0];
-        if (typeof at !== 'number' || !Number.isFinite(at)) return;
-        z.event.preventDefault();
-        this.pointMenu.emit({ x: z.event.clientX, y: z.event.clientY, at: Math.round(at), series: null, value: null });
-      });
-      chart.getZr().on('click', (e) => {
-        const z = e as unknown as ZrMenuEvent;
-        const pixel = [z.offsetX, z.offsetY];
-        if (!chart.containPixel({ gridIndex: 0 }, pixel)) return;
-        const at: unknown = (chart.convertFromPixel({ gridIndex: 0 }, pixel) as unknown as unknown[] | undefined)?.[0];
-        if (typeof at === 'number' && Number.isFinite(at)) this.plotClick.emit(Math.round(at));
-      });
-      // ECharts does not lay end labels out against each other (labelLayout does not reach them): spread them after each render.
-      // ECharts refuses setOption while it is still rendering ("main process"), so the re-apply runs on the next task.
-      chart.on('finished', () => {
-        if (this.spreadTimer !== undefined) return;
-        this.spreadTimer = setTimeout(() => {
-          this.spreadTimer = undefined;
-          this.spreadEndLabels();
-        });
-      });
-      const ro = new ResizeObserver(() => chart.resize());
-      ro.observe(this.host.nativeElement);
-      destroyRef.onDestroy(() => {
-        ro.disconnect();
-        clearTimeout(this.spreadTimer);
-        chart.dispose();
-        this.chart = null;
-      });
-      this.apply(this.options(), false);
+    inject(DestroyRef).onDestroy(() => {
+      clearTimeout(this.spreadTimer);
+      this.chart = null;
     });
   }
 
-  private apply(options: EChartsCoreOption, merge: boolean, keepSig = false): void {
+  /** `pd-chart` made its instance: Debrief's own interaction goes onto it. */
+  protected attach(instance: PdChartInstance): void {
+    const chart = instance as unknown as ECharts;
+    this.chart = chart;
+    chart.on('brushEnd', (e) => {
+      const range = (e as BrushEndEvent).areas?.[0]?.coordRange;
+      chart.dispatchAction({ type: 'brush', areas: [] });
+      if (range && range[1] - range[0] > 0) this.brushed.emit([Math.floor(range[0]), Math.ceil(range[1])]);
+    });
+    // A right-click on a point names it. zrender reports every right-click, after the item's: the same click is
+    // taken once (by its native event); one on the empty plot gives the x under the pointer.
+    let itemClick: MouseEvent | null = null;
+    chart.on('contextmenu', (e) => {
+      const p = e as ItemMenuEvent;
+      const point = p.componentType === 'series' ? pointOf(p.value) : null;
+      const native = p.event?.event;
+      if (!point || !native) return;
+      itemClick = native;
+      native.preventDefault();
+      this.pointMenu.emit({ x: native.clientX, y: native.clientY, at: point.at, series: p.seriesName ?? null, value: point.value });
+    });
+    chart.getZr().on('contextmenu', (e) => {
+      const z = e as unknown as ZrMenuEvent;
+      if (z.event && z.event === itemClick) return;
+      const pixel = [z.offsetX, z.offsetY];
+      if (!z.event || !chart.containPixel({ gridIndex: 0 }, pixel)) return;
+      const at: unknown = (chart.convertFromPixel({ gridIndex: 0 }, pixel) as unknown as unknown[] | undefined)?.[0];
+      if (typeof at !== 'number' || !Number.isFinite(at)) return;
+      z.event.preventDefault();
+      this.pointMenu.emit({ x: z.event.clientX, y: z.event.clientY, at: Math.round(at), series: null, value: null });
+    });
+    chart.getZr().on('click', (e) => {
+      const z = e as unknown as ZrMenuEvent;
+      const pixel = [z.offsetX, z.offsetY];
+      if (!chart.containPixel({ gridIndex: 0 }, pixel)) return;
+      const at: unknown = (chart.convertFromPixel({ gridIndex: 0 }, pixel) as unknown as unknown[] | undefined)?.[0];
+      if (typeof at === 'number' && Number.isFinite(at)) this.plotClick.emit(Math.round(at));
+    });
+    // ECharts does not lay end labels out against each other (labelLayout does not reach them): spread them after each render.
+    // ECharts refuses setOption while it is still rendering ("main process"), so the re-apply runs on the next task.
+    chart.on('finished', () => {
+      if (this.spreadTimer !== undefined) return;
+      this.spreadTimer = setTimeout(() => {
+        this.spreadTimer = undefined;
+        this.spreadEndLabels();
+      });
+    });
+  }
+
+  /** `pd-chart` drew the option (or took a new theme): arm brushing again and forget the label layout of the previous draw. */
+  protected drawn(): void {
+    this.lastOptions = this.chartOption();
+    this.lastMerge = this.merge();
+    this.labelSig = '';
+    this.arm();
+  }
+
+  /** Arm x-range brushing without a toolbox: drag anywhere on the plot to select a time range. */
+  private arm(): void {
+    this.chart?.dispatchAction({ type: 'takeGlobalCursor', key: 'brush', brushOption: { brushType: 'lineX', brushMode: 'single' } });
+  }
+
+  /** Puts the spread end labels onto the live chart (the option `pd-chart` drew stays the app's: the next draw replaces this). */
+  private applySpread(options: EChartsCoreOption, merge: boolean): void {
     const chart = this.chart;
     if (!chart) return;
-    if (!keepSig) {
-      this.lastOptions = options;
-      this.lastMerge = merge;
-      this.labelSig = '';
-    }
     chart.setOption(options, merge ? { notMerge: false, replaceMerge: ['series'], lazyUpdate: true } : { notMerge: true });
-    // Arm x-range brushing without a toolbox: drag anywhere on the plot to select a time range.
-    chart.dispatchAction({ type: 'takeGlobalCursor', key: 'brush', brushOption: { brushType: 'lineX', brushMode: 'single' } });
+    this.arm();
   }
 
   /**
@@ -185,17 +219,19 @@ export class EChart {
     labelled.forEach((l, i) => {
       const s = series[l.index];
       const e = s?.endLabel;
-      if (!s || !e) return;
+      // A label without its font is left to the series (ECharts draws it in the chart's text style): no fallback family here, so the
+      // label is drawn only in the font the option names (user decision 350; round 11 F6: a fallback no chart reached could name any face).
+      if (!s || !e || !e.fontFamily) return;
       patched[l.index] = { ...s, endLabel: { ...e, show: false } };
       elements.push({
         type: 'text',
         silent: true,
         x: l.x + (e.distance ?? 8),
         y: l.y + (offsets[i] ?? 0),
-        style: { text: !e.formatter || e.formatter === '{a}' ? s.name : e.formatter, fill: e.color, font: `${e.fontSize ?? 10.5}px ${e.fontFamily ?? 'monospace'}`, textVerticalAlign: 'middle', verticalAlign: 'middle' },
+        style: { text: !e.formatter || e.formatter === '{a}' ? s.name : e.formatter, fill: e.color, font: `${e.fontSize ?? 10.5}px ${e.fontFamily}`, textVerticalAlign: 'middle', verticalAlign: 'middle' },
       });
     });
-    this.apply({ ...options, series: patched, graphic: { elements } } as EChartsCoreOption, this.lastMerge, true);
+    this.applySpread({ ...options, series: patched, graphic: { elements } } as EChartsCoreOption, this.lastMerge);
   }
 }
 

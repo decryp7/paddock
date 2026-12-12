@@ -13,6 +13,7 @@
 //! The prune lives in `./dev` (it runs before this tool exists); a cached binary that fails its probe is never removed, only
 //! replaced by an atomic rename.
 
+use paddock_ci_config::settings::PADDOCK_DEV_HOME;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -21,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The cache folder: `PADDOCK_DEV_HOME`, else `~/.paddock-dev` (what `./dev` uses).
 pub fn home(env: &HashMap<String, String>) -> Result<PathBuf, String> {
-    match (env.get("PADDOCK_DEV_HOME"), env.get("HOME")) {
+    match (env.get(PADDOCK_DEV_HOME.name), env.get("HOME")) {
         (Some(h), _) if !h.is_empty() => Ok(PathBuf::from(h)),
         (_, Some(h)) if !h.is_empty() => Ok(Path::new(h).join(".paddock-dev")),
         _ => Err("neither PADDOCK_DEV_HOME nor HOME is set, so there is no cache folder for the tools".into()),

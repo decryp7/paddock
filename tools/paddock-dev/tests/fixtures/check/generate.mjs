@@ -6,11 +6,11 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '../../../../..');
-const { maskRust } = await import(pathToFileURL(join(repo, 'conformance/src/util/mask-rust.mjs')).href);
+const { maskRust } = await import('../../../../../conformance/src/util/mask-rust.mjs');
 
 const root = mkdtempSync(join(tmpdir(), 'rt5-fixture-'));
 const masked = {};

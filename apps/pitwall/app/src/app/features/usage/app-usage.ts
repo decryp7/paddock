@@ -5,7 +5,7 @@ import type { EChartsCoreOption } from 'echarts/core';
 import type { AppPermissions, LimitStatus, RequestRecord } from '../../core/api.types';
 import { ThemeService } from '../../core/theme';
 import { usageChart, type UsageMetric } from '../../shared/charts/chart-options';
-import { EChart } from '../../shared/charts/echart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { bytes, clock, compact, int, varies } from '../../shared/format';
 import { LiveStore } from '../../core/live.store';
 import { shortModel } from '../dashboard/dashboard';
@@ -27,7 +27,7 @@ const METRICS: { id: UsageMetric; label: string }[] = [
 /** One app's usage over time, where each of its limits stands, and its latest requests (metadata only). */
 @Component({
   selector: 'pw-app-usage',
-  imports: [Panel, EChart, SuEmptyState, SuSegmentedControl, MatIcon, CacheTiles, MatTableModule, MatTooltipModule],
+  imports: [Panel, PdChart, SuEmptyState, SuSegmentedControl, MatIcon, CacheTiles, MatTableModule, MatTooltipModule],
   providers: [UsageStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -45,7 +45,7 @@ const METRICS: { id: UsageMetric; label: string }[] = [
           <div><dt>Peak memory</dt><dd class="num">{{ s.totals.peakMemoryBytes ? size(s.totals.peakMemoryBytes) : '—' }}</dd></div>
         </dl>
         <pw-cache-tiles class="cache" [totals]="s.totals" />
-        <pw-echart [option]="option()" [themeKey]="chartKey()" height="240px" [label]="chartLabel()" />
+        <pd-chart [showTitle]="false" [option]="option()" [height]="240" [label]="chartLabel()" />
         <p class="note faint">Peak memory is the footprint of the largest model that served this app in each period. The server keeps hourly figures for 7 days and daily figures for 90 days, on this machine only.</p>
       }
     </pw-panel>
@@ -304,7 +304,6 @@ export class AppUsage {
     return this.live.models().find((m) => m.modelId === id)?.name ?? shortModel(id);
   }
   protected readonly byId = (_: number, r: RequestRecord) => r.id;
-  protected readonly chartKey = computed(() => `${this.theme.resolved()}:${this.store.range()}:${this.metric()}`);
   protected readonly option = computed<EChartsCoreOption>(() => {
     const s = this.store.series();
     return s ? usageChart(s, this.metric(), 'kind', this.theme.tokens()) : {};

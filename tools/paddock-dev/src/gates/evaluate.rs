@@ -81,7 +81,7 @@ pub struct Input<'a> {
     /// Where the check runs: what a missing approval counts as ([`paddock_approvals::severity`]).
     pub stage: paddock_approvals::Stage,
     /// What the checks of the register's NEW `[[report_only]]` entries find on the real tree ([`register::new_report_only_ids`], counted by
-    /// [`edge::new_entry_findings`]): the input of rule NEW-checks-land-at-zero.
+    /// [`edge::new_entry_findings`]): the input of rule 127.
     pub new_entry_findings: BTreeMap<String, register::Count>,
 }
 
