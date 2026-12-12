@@ -48,6 +48,7 @@ pub(crate) fn install() {
 /// Waits until a captured line matches `found` and returns it, or `None` once `guard` has passed (a hang guard: the line is
 /// one that must come, and the wait ends as soon as it does).
 pub(crate) fn wait_for_line(found: impl Fn(&str) -> bool, guard: Duration) -> Option<String> {
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let until = Instant::now() + guard;
     let mut lines = LOGGED
         .lock()
@@ -56,6 +57,7 @@ pub(crate) fn wait_for_line(found: impl Fn(&str) -> bool, guard: Duration) -> Op
         if let Some(line) = lines.iter().find(|l| found(l)) {
             return Some(line.clone());
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return None;

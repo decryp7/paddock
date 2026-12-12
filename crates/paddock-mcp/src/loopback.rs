@@ -109,6 +109,7 @@ impl Read for Watched {
             // storm of signals cannot stretch it.
             let slice = match self.deadline {
                 Some(d) => {
+                    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                     let left = d.saturating_duration_since(Instant::now());
                     if left.is_zero() {
                         return Err(io::ErrorKind::TimedOut.into());
@@ -234,6 +235,7 @@ impl Latch {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         while !*set {
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
@@ -344,6 +346,7 @@ impl Serving {
         let Some(accept) = self.accept.take() else {
             return;
         };
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         let until = began + self.stop_bound;
         self.stop.store(true, Ordering::SeqCst);
@@ -607,6 +610,7 @@ fn handshake(
     timeout: Duration,
 ) -> Result<String, Refused> {
     const SEND: &str = "send {\"key\": \"...\"} as the first line";
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     reader.get_mut().deadline = Some(Instant::now() + timeout);
     let (why, cause, end) = match read_line(reader, HANDSHAKE_MAX) {
         Ok(Line::Text(t)) => {
@@ -679,6 +683,7 @@ fn serve_connection(
     place: Place,
     bounds: &Bounds,
 ) {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let began = Instant::now();
     let read_half = match read_half(stream, stop.clone()) {
         Ok(r) => r,
@@ -731,6 +736,7 @@ fn serve_connection(
                 Some(draining) => {
                     log_drain(
                         refusing,
+                        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                         drain(&mut reader, Instant::now() + bounds.drain_time),
                     );
                     drop(draining);
@@ -788,6 +794,7 @@ fn drain_unread(refusing: Refusing, read_half: Result<Watched, Setup>, bounds: &
             refusing,
             drain(
                 &mut BufReader::new(read_half),
+                // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                 Instant::now() + bounds.drain_time,
             ),
         ),
@@ -1004,7 +1011,7 @@ impl Accepting {
                                 let id = endlog::next_accept_number();
                                 log_end(
                                     id,
-                                    Instant::now(),
+                                    paddock_env::clock::SystemClock.instant(),
                                     EndCode::Internal,
                                     Phase::Hello,
                                     ReasonOutcome::Unsent,
@@ -1036,6 +1043,7 @@ impl Accepting {
         if let Some(gate) = &self.bounds.act_gate {
             gate(&stream);
         }
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let accepted = Instant::now();
         let id = endlog::next_accept_number();
         if !stream.peer_addr().is_ok_and(|p| p.ip().is_loopback()) {
