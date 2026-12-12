@@ -1172,6 +1172,7 @@ pub fn dispatch_held(
     match sent {
         dispatch::Dispatched::Yes { .. } => {}
         dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last } => return Ok(Sent::Busy(last)),
+        dispatch::Dispatched::RunnerOffline { runners } => return Ok(Sent::Busy(format!("runner offline: {runners}"))),
     }
     Ok(
         match dispatch::find_run(http, &d.target, workflow, &id, clock, d.find_max, d.find_interval, log) {

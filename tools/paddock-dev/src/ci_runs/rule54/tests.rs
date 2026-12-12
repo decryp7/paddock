@@ -289,6 +289,55 @@ fn a_teardown_stall_of_the_runner_is_an_infra_fault_that_is_rerunnable() {
     );
 }
 
+/// User decision 393: run 10237's `app spotter (windows-latest)` lost its runner (no end line in its log, no result record, the server lists
+/// the runner offline). Read through the fake runners API of the recording, the failed job is `infra: runner runner-3 lost`, so the red
+/// is worth its one rerun; the same job with the runner online is an unknown red and never rerun.
+#[test]
+fn a_job_that_lost_its_runner_is_an_infra_fault_that_is_rerunnable() {
+    let read = read_recorded("runner-lost", 10237);
+    assert_eq!(read.failed.len(), 1, "{:?}", read.failed);
+    assert_eq!(read.failed[0].name, "app spotter (windows-latest)");
+    assert_eq!(read.failed[0].fault, Fault::RunnerLost("runner-3".into()));
+    assert_eq!(read.failed[0].fault.to_string(), "infra: runner runner-3 lost");
+    assert!(infra_only(&read, "spotter", &register()));
+}
+
+/// Positive control (ER-33): without the runners list (or with the runner online) the same recording is an unknown red: never rerun.
+#[test]
+fn a_job_cut_short_with_its_runner_unknown_is_never_rerun() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    fake.remove_json("https://gitea.invalid/api/v1/admin/actions/runners?limit=50");
+    let read = read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), 10237).unwrap();
+    assert_eq!(read.failed[0].fault, Fault::Real, "{:?}", read.failed);
+    assert!(!infra_only(&read, "spotter", &register()));
+}
+
+#[test]
+fn a_lost_runner_is_rerun_once_and_the_second_attempt_decides() {
+    let lost = Fault::RunnerLost("win-1".into());
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 61 }]),
+        reads: VecDeque::from([
+            read_of(61, 1, "failure", vec![failed("app (windows-latest)", lost.clone())], false),
+            read_of(61, 2, "failure", vec![failed("app (windows-latest)", lost)], false),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["pitwall"]);
+    assert_eq!(s.reruns, [(61, 1)], "the failed job's run, once");
+    assert!(
+        matches!(rows[0].verdict, Verdict::Red { .. }),
+        "never a pass without the rerun passing: {:?}",
+        rows[0]
+    );
+    assert!(
+        rows[0].reran.as_deref().is_some_and(|w| w.contains("infra: runner win-1 lost")),
+        "{:?}",
+        rows[0].reran
+    );
+}
+
 /// Positive control: a green run in which no bundle job passed built nothing (an inactive app's plan job ends green); it is not green.
 #[test]
 fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {

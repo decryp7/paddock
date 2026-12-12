@@ -22,7 +22,7 @@
 //! module reads it through that function too, never a copy. Their step proof is stricter (every step `success`, decision 137); a
 //! teardown stall only asks for a rerun, so a skipped conditional step does not stop it.
 
-use super::client::TimedJob;
+use super::client::{RunnerInfo, TimedJob};
 use super::job_record::{LogShows, log_shows};
 use crate::log_text::plain;
 
@@ -56,8 +56,28 @@ pub const TEARDOWN_STALL_WHAT: &str =
 pub enum Fault {
     /// The infrastructure, not the code. Holds what was seen.
     Infra(&'static str),
+    /// The job's runner went away mid-run (user decision 393): the job has no end line and no result record, and the server lists its
+    /// runner as offline. Holds the runner's name. Reads "infra: runner <name> lost".
+    RunnerLost(String),
     /// Anything else, or nothing recognised: a real red.
     Real,
+}
+
+impl Fault {
+    /// Whether the fault is the infrastructure's: what a rerun of the failed job alone applies to (once, `ci rule54`).
+    pub fn is_infra(&self) -> bool {
+        matches!(self, Fault::Infra(_) | Fault::RunnerLost(_))
+    }
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fault::Infra(what) => write!(f, "infra: {what}"),
+            Fault::RunnerLost(runner) => write!(f, "infra: runner {runner} lost"),
+            Fault::Real => f.write_str("real"),
+        }
+    }
 }
 
 /// The one classification of a failed `job` from its `log` (`None`: the server has none).
@@ -69,6 +89,40 @@ pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
     } else {
         Fault::Real
     }
+}
+
+/// [`classify`], and a job the shapes above do not explain is asked once more: whether its runner went away ([`runner_lost`]). `runners`
+/// is the server's list (`None`: it could not be read, so nothing is taken as lost).
+pub fn classify_with(job: &TimedJob, log: Option<&str>, runners: Option<&[RunnerInfo]>) -> Fault {
+    match classify(job, log) {
+        Fault::Real => runner_lost(job, log, runners).map_or(Fault::Real, Fault::RunnerLost),
+        other => other,
+    }
+}
+
+/// The part of [`runner_lost`] that needs no server: the job had a runner, its log has no end line and no result record was uploaded.
+/// A caller asks for the runners only when this holds.
+pub fn runner_lost_shape(job: &TimedJob, log: Option<&str>) -> bool {
+    if job.runner_id == 0 || !matches!(log_shows(log), LogShows::Missing | LogShows::Unfinished(_)) {
+        return false;
+    }
+    !job.steps
+        .iter()
+        .any(|(name, _)| name.contains("job-record") && !job.unpassed_steps.contains(name))
+}
+
+/// The name of the runner a failed `job` lost (user decision 393), or `None`. All of these hold: the job had a runner; its log has no end
+/// line (none at all, empty, or it stops before the job's container clean-up, and shows no failure line); its own result record was
+/// not uploaded (no `job-record` step passed); and the server lists that runner, by id, as offline now. The runners API has no time of
+/// the last contact, so "offline now" is the whole evidence of the runner: a runner back online reads as an unknown red (ER-33).
+pub fn runner_lost(job: &TimedJob, log: Option<&str>, runners: Option<&[RunnerInfo]>) -> Option<String> {
+    if !runner_lost_shape(job, log) {
+        return None;
+    }
+    runners?
+        .iter()
+        .find(|r| r.id == job.runner_id && r.offline())
+        .map(|r| r.name.clone())
 }
 
 /// Whether the failed `job` only reports another job's failure: every failed step is the `release-verdict` action's, and the log's
@@ -209,6 +263,84 @@ mod tests {
     fn a_skipped_conditional_step_beside_passed_ones_is_still_a_teardown_stall() {
         let j = with_skips(&["Install", "Windows only", "Lint"], &[], &["Windows only"]);
         assert!(teardown_stall(&j, Some(&stalled())));
+    }
+
+    /// A failed job as run 10237's `app spotter (windows-latest)`: the runner went away mid-run, every step after the one it died in is
+    /// `failure`, the log stops in the middle of a step and no result record was uploaded.
+    fn lost_job() -> TimedJob {
+        let mut j = job(
+            &["Install", "Run ./.gitea/actions/app-gates", "Run ./.gitea/actions/job-record"],
+            &[],
+        );
+        j.name = "app spotter (windows-latest)".into();
+        j.runner_id = 33;
+        j.runner = Some("runner-3".into());
+        j.failed_steps = vec!["Run ./.gitea/actions/app-gates".into(), "Run ./.gitea/actions/job-record".into()];
+        j.unpassed_steps = j.failed_steps.clone();
+        j
+    }
+
+    const CUT_LOG: &str = "2026-12-12T17:55:56.7Z Job: app\n2026-12-12T17:58:08.1Z Starting 351 tests across 22 binaries\n";
+
+    fn runners(offline: bool) -> Vec<super::super::client::RunnerInfo> {
+        vec![
+            super::super::client::RunnerInfo {
+                id: 31,
+                name: "linux".into(),
+                status: "online".into(),
+                labels: Vec::new(),
+            },
+            super::super::client::RunnerInfo {
+                id: 33,
+                name: "runner-3".into(),
+                status: if offline { "offline" } else { "online" }.into(),
+                labels: Vec::new(),
+            },
+        ]
+    }
+
+    /// User decision 393: a failed job with no end line and no job record whose runner is offline reads "infra: runner <name> lost".
+    #[test]
+    fn a_failed_job_cut_short_on_a_runner_that_is_offline_is_infra_runner_lost() {
+        let j = lost_job();
+        for log in [Some(CUT_LOG), None, Some("")] {
+            assert_eq!(
+                classify_with(&j, log, Some(&runners(true))),
+                Fault::RunnerLost("runner-3".into()),
+                "{log:?}"
+            );
+        }
+        assert_eq!(Fault::RunnerLost("runner-3".into()).to_string(), "infra: runner runner-3 lost");
+        assert!(Fault::RunnerLost("runner-3".into()).is_infra());
+    }
+
+    /// Positive control (ER-33): everything that is not that shape stays an unknown red.
+    #[test]
+    fn a_runner_that_is_online_unknown_or_another_one_never_makes_it_infra() {
+        let j = lost_job();
+        // Online now: the job failed some other way.
+        assert_eq!(classify_with(&j, Some(CUT_LOG), Some(&runners(false))), Fault::Real);
+        // The runners could not be read: not known, so not infra.
+        assert_eq!(classify_with(&j, Some(CUT_LOG), None), Fault::Real);
+        // The offline runner is another one.
+        let mut other = lost_job();
+        other.runner_id = 31;
+        assert_eq!(classify_with(&other, Some(CUT_LOG), Some(&runners(true))), Fault::Real);
+        // A job that was never given a runner.
+        let mut none = lost_job();
+        none.runner_id = 0;
+        assert_eq!(classify_with(&none, Some(CUT_LOG), Some(&runners(true))), Fault::Real);
+        // A log that shows a failure line is a real failure, whatever the runner did later.
+        let failed = format!("{CUT_LOG}2026-12-12T17:58:09.0Z Failure - Main Run tests\n");
+        assert_eq!(classify_with(&j, Some(&failed), Some(&runners(true))), Fault::Real);
+        // A log that runs to the job's clean-up has an end line.
+        let ended = format!("{CUT_LOG}2026-12-12T17:58:10.0Z Cleaning up container for job app\n");
+        assert_eq!(classify_with(&j, Some(&ended), Some(&runners(true))), Fault::Real);
+        // A job whose result record was uploaded (its job-record step passed) has a record: the record readers decide.
+        let mut recorded = lost_job();
+        recorded.failed_steps = vec!["Run ./.gitea/actions/app-gates".into()];
+        recorded.unpassed_steps = recorded.failed_steps.clone();
+        assert_eq!(classify_with(&recorded, Some(CUT_LOG), Some(&runners(true))), Fault::Real);
     }
 
     #[test]

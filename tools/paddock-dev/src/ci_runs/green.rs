@@ -537,6 +537,8 @@ pub fn read_failures(
 ) -> GradedResult {
     let attempt = run.run_attempt.max(1);
     let (mut failed, mut red, mut unread, mut lost) = (Vec::new(), Vec::new(), Vec::new(), 0usize);
+    // The server's runners, asked at most once and only for a failed job cut short with no record (user decision 393).
+    let mut runners: Option<Option<Vec<super::client::RunnerInfo>>> = None;
     for j in jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()) {
         let read = client.log(j.id);
         // A log that could not be read is not a missing one: no record is asked for it (ER-33).
@@ -551,6 +553,22 @@ pub fn read_failures(
             }
             Some(Lost::Failing(why)) => red.push(why),
             Some(Lost::NotMeasured(why)) => unread.push(why),
+            // A job cut short on a runner the server lists as offline: the red says so, "infra: runner <name> lost" (it is still red;
+            // the train tools rerun it alone once, `ci rule54`).
+            None if read.as_ref().is_ok_and(|log| super::infra::runner_lost_shape(j, log.as_deref())) => {
+                let log = read.as_ref().ok().and_then(|l| l.as_deref());
+                let list = runners.get_or_insert_with(|| client.runners().ok().flatten());
+                match super::infra::classify_with(j, log, list.as_deref()) {
+                    fault @ super::infra::Fault::RunnerLost(_) => red.push(format!("job {:?}: {fault}", j.name)),
+                    _ => failed.push(FailedJob {
+                        name: j.name.clone(),
+                        id: j.id,
+                        url: j.html_url.clone(),
+                        failed_steps: j.failed_steps.clone(),
+                        log: read.ok().flatten(),
+                    }),
+                }
+            }
             None => failed.push(FailedJob {
                 name: j.name.clone(),
                 id: j.id,

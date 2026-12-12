@@ -443,6 +443,19 @@ const SHAPES: &[Shape] = &[
         trial: Some(T::Green),
         why: "the same stall in the `ui` job of fix/no-exec-via-shared-hard-link's trial (all 19 steps success, the log ends at the container clean-up, closed as failed 5.5 minutes later); its job record proves a lost report, so the trial is green",
     },
+    Shape {
+        name: "runner-lost",
+        workflow: "ci.yml",
+        run: 10237,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(Some(10237), "infra: runner runner-3 lost"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Red(Some(10237), "infra: runner runner-3 lost"),
+        reuse: None,
+        trial: None,
+        why: "a train's full run whose `app spotter (windows-latest)` job lost its runner mid-run (user decision 393): the log stops inside the test step, every later step is `failure`, no result record was uploaded, and the server lists the runner as offline; the red names the runner (`runners.json` is the fake runners API)",
+    },
 ];
 
 /// A recorded artifact reader shape: what the real server answered for a run's artifacts (the list, the redirect of the download, the

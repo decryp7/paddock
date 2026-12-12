@@ -5437,3 +5437,18 @@ must never share comes from a counter or a create-new, never from a clock readin
 - **Fix (user decision 333, option 2).** `./dev merge member` runs the rows the row table marks `join` (conformance) on the new train
   commit right after its merge check (`merge_check/join_rows.rs`); a finding stops the join with the merge in place and names the
   member, the row and its log, and a row that did not answer is NOT MEASURED, never a pass.
+
+## A job whose runner went away read as an unknown red or "not measured", and a dispatch waited silently for an offline runner (2026-12-13)
+
+- **What happened.** Run 10237 (a train's full run) lost the Windows runner in the middle of `app spotter (windows-latest)`: the log stops
+  inside the test step, every later step is `failure`, no result record was uploaded. The readers could say only "not a test step" or "log
+  cannot be read", the train tools did not rerun it, and the next dispatches waited behind the queued Windows jobs for hours with nothing
+  naming the offline runner.
+- **Fix (user decision 393).** `infra::runner_lost` (the one classifier, ER-22): a failed job with a runner, no end line, no result record
+  and a runner the server lists as offline is `infra: runner <name> lost` (`Fault::RunnerLost`); the verdict reader's red says so and
+  `ci rule54` reruns the failed job once, never counting it as a pass without that rerun. The runners come from the read-only
+  `GET /api/v1/admin/actions/runners` (the repository's own list is empty on this server; the answer has the status now, no time of the
+  last contact, so a runner that came back reads as an unknown red, ER-33). `./dev ci dispatch` asks the same list up front and ends with
+  `runner offline: <name>`, sending nothing, when every runner of a class the workflow needs is offline. Replay shape `runner-lost`
+  (run 10237, with `runners.json` as the fake API).
+
