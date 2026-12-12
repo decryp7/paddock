@@ -27,6 +27,7 @@ use crate::git::Git;
 pub use crate::kept_folders::lanes::{Hold, build_folders, hold, info_path, kept_builds, lane_index, lane_name, lock_path};
 use crate::worktree::git::Repo;
 use crate::worktree::ops::{self, Agent, Caller};
+use paddock_ci_config::settings::PADDOCK_PRUNE_UNIT;
 use paddock_proc::{Claim, InstanceLock};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -137,8 +138,8 @@ impl Lane {
     /// the push gates' and the CI runners' cap). Run while this value holds the lane, when its rows are done, so no build is in it. The
     /// lines it printed, and a warning per folder it could not cut.
     pub fn cap_builds(&self, cap: u64, dev_targets: Option<&Path>) -> Vec<String> {
-        // The cap in KiB (`PADDOCK_PRUNE_UNIT=kb`) and the home folder the removal guard refuses.
-        let mut env: HashMap<String, String> = HashMap::from([("PADDOCK_PRUNE_UNIT".to_string(), "kb".to_string())]);
+        // The cap in KiB (the prune unit setting set to `kb`) and the home folder the removal guard refuses.
+        let mut env: HashMap<String, String> = HashMap::from([(PADDOCK_PRUNE_UNIT.name.to_string(), "kb".to_string())]);
         if let Ok(home) = std::env::var("HOME") {
             env.insert("HOME".to_string(), home);
         }
