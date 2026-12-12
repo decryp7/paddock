@@ -258,8 +258,8 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - **A test that cannot look calls `paddock_testkit::not_measured!` (rule 109, build decision 255, 2026-12-04; ER-33).** nextest has no "not measured" state, so a test that
   prints `NOT MEASURED` and returns passes. The macro prints the line and records the test (name, package, reason, next step) in the file named by `PADDOCK_NOT_MEASURED_FILE`
   (`paddock_env::not_measured`, the one format and reader); the push gate's and member gate's `tests <ws>` and `overlap-tests <ws>` rows set it, read it after nextest and are
-  `not measured: <n> tests (<names>)`, never passed, and `ci test-cache run` stores no pass for the package of a recorded test. Unset, the call only prints. C188 (report-only,
-  review 2026-12-18; `./dev conformance --only C188`) flags a bare `NOT MEASURED` print in test code. CI's own nextest steps do not read the file yet.
+  `not measured: <n> tests (<names>)`, never passed, and `ci test-cache run` stores no pass for the package of a recorded test. Unset, the call only prints. C188 (a gate, first green run ci.yml trial run 10163 on trial/chore/c188-blocking (2026-12-12);
+  `./dev conformance --only C188`) flags a bare `NOT MEASURED` print in test code. CI's own nextest steps do not read the file yet.
 - **C187 reads the owned-records class (rule 105, user decision 194, 2026-12-01; blocking since its first green run, ci.yml trial run 9973, 2026-12-09; the age-only acceptance is user decision 217, 2026-12-02, in chat).** In production Rust, one function
   that calls `remove_dir_all`, `remove_file` or `safe_remove` and also judges a bare pid or a recorded start (`process`, `is_alive`, `start_time`, `look`, `presence`,
   `recorded_presence`, a `process_start` field) with no `Gone` anywhere is a finding at the delete, and `create_new(true)` beside a name ending `.lock` or `.take` is a finding
