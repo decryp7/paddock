@@ -479,7 +479,7 @@ pub fn sunset(r: &Register, today: Date) -> Vec<Due> {
         .collect()
 }
 
-/// What a check found on the real tree, for [`land_at_zero`] (user decision 375, 2026-12-11, rule NEW-checks-land-at-zero).
+/// What a check found on the real tree, for [`land_at_zero`] (user decision 375, 2026-12-11, rule 127).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Count {
     /// It ran and reported this many findings (errors and warnings, after waivers).
@@ -502,7 +502,7 @@ pub fn new_report_only_ids(r: &Register, base: Option<&Register>) -> Vec<String>
         .collect()
 }
 
-/// Rule NEW-checks-land-at-zero (user decision 375, 2026-12-11): C172, C176/C177, C179 and C174/C175 each reached the end of their report-only
+/// Rule 127 (user decision 375, 2026-12-11): C172, C176/C177, C179 and C174/C175 each reached the end of their report-only
 /// phase with their findings untouched. A `[[report_only]]` entry the base register lacks is refused when its check has findings on the real
 /// tree: report-only stays allowed with none (ER-41's first green run), and the fixes land in the same branch or before it. `counts` holds
 /// what [`new_report_only_ids`] named, run by the one reader of check findings; an id with no count is not judged here, and one that could
@@ -514,10 +514,10 @@ pub fn land_at_zero(r: &Register, base: Option<&Register>, counts: &BTreeMap<Str
             let message = match counts.get(&id)? {
                 Count::Findings(0) | Count::NotACheck => return None,
                 Count::Findings(n) => format!(
-                    "[[report_only]] {id}: a new check lands with zero findings on the real tree, and {id} reports {n} (rule NEW-checks-land-at-zero)"
+                    "[[report_only]] {id}: a new check lands with zero findings on the real tree, and {id} reports {n} (rule 127)"
                 ),
                 Count::NotMeasured(why) => format!(
-                    "[[report_only]] {id}: its findings on the real tree could not be counted ({why}), so it cannot be shown to land at zero (rule NEW-checks-land-at-zero)"
+                    "[[report_only]] {id}: its findings on the real tree could not be counted ({why}), so it cannot be shown to land at zero (rule 127)"
                 ),
             };
             Some(Problem {
@@ -1208,7 +1208,7 @@ approved = "user"
         Date::parse(s).unwrap()
     }
 
-    /// Rule NEW-checks-land-at-zero (user decision 375): a new report-only entry with findings on the real tree is refused; the positive
+    /// Rule 127 (user decision 375): a new report-only entry with findings on the real tree is refused; the positive
     /// controls are the same entry with zero findings, the same entry already on the base, and an id that is no check.
     #[test]
     fn a_new_report_only_entry_with_findings_is_refused_and_the_same_entry_at_zero_or_on_the_base_is_not() {

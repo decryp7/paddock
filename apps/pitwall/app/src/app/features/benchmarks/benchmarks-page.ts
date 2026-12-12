@@ -6,7 +6,7 @@ import { MatTableModule } from '@angular/material/table';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { ThemeService } from '../../core/theme';
 import { benchmarkChart, latestPerRun } from '../../shared/charts/benchmark-chart';
-import { EChart } from '../../shared/charts/echart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { date, int, rate } from '../../shared/format';
 import { Panel } from '../../shared/ui/panel';
 import { BenchmarksStore } from './benchmarks.store';
@@ -15,7 +15,7 @@ import { SuEmptyState } from '@decryp7/paddock-ui';
 /** How fast each model runs on this hardware: run per model, compare tokens per second and time to first token. */
 @Component({
   selector: 'pw-benchmarks-page',
-  imports: [MatButton, MatIconButton, MatProgressSpinner, MatIconModule, MatTooltipModule, MatTableModule, Panel, EChart, SuEmptyState],
+  imports: [MatButton, MatIconButton, MatProgressSpinner, MatIconModule, MatTooltipModule, MatTableModule, Panel, PdChart, SuEmptyState],
   providers: [BenchmarksStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -69,7 +69,7 @@ import { SuEmptyState } from '@decryp7/paddock-ui';
           @if (rows().length === 0) {
             <pd-empty-state heading="No results yet" description="Run a benchmark to see tokens per second and time to first token."><mat-icon slot="icon" svgIcon="pw:benchmarks" aria-hidden="true" /></pd-empty-state>
           } @else {
-            <pw-echart [option]="option()" [themeKey]="theme.resolved()" [height]="chartHeight()" label="Generation tokens per second and time to first token per model and build" />
+            <pd-chart [showTitle]="false" [option]="option()" [height]="chartHeight()" label="Generation tokens per second and time to first token per model and build" />
           }
         </pw-panel>
       </div>
@@ -253,7 +253,7 @@ export class BenchmarksPage implements OnInit {
   protected readonly columns = computed(() => ['model', 'gen', 'prompt', 'ttft', ...(this.contextVaries() ? ['context'] : []), 'when']);
   protected readonly rows = computed(() => latestPerRun(this.store.results(), (id) => this.store.names().get(id) ?? id));
   protected readonly option = computed(() => benchmarkChart(this.rows(), this.theme.tokens()));
-  protected readonly chartHeight = computed(() => `${Math.max(200, 82 + this.rows().length * 40)}px`);
+  protected readonly chartHeight = computed(() => Math.max(200, 82 + this.rows().length * 40));
 
   ngOnInit(): void {
     void this.store.load();

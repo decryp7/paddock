@@ -9,6 +9,7 @@ export const PD_MEASURE_TEXT = new InjectionToken<PdMeasureText>('PD_MEASURE_TEX
   factory: () => {
     let context: CanvasRenderingContext2D | null | undefined;
     return (text, font) => {
+      // canvas-font: measures cell text the DOM shows itself; nothing is drawn on it
       if (context === undefined) context = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
       if (!context) return null;
       context.font = font;

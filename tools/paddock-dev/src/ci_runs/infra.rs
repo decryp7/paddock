@@ -1,6 +1,6 @@
 //! Whether a failed CI job failed because of the infrastructure, not the code: the one classifier (ER-22) that `ci rule54` reruns
 //! on (once, never more) and `ci triage` names. Anything it does not recognise is [`Fault::Real`]: an unrecognised red is never rerun
-//! and never green (ER-33). Two shapes, each read from the job's own step records and its own log:
+//! and never green (ER-33). Three shapes, each read from the job's own step records and its own log:
 //!
 //! - **The artifact upload timed out** ([`upload_timeout`]): every failed step is an upload step and the log shows both parts of the
 //!   upload's timeout (`Failed to CreateArtifact`, `Request timeout`).
@@ -10,6 +10,12 @@
 //!   minutes later. d-gtr9's act_runner, runs 9501 (`ui`), 9795 (`paddock-dev (ubuntu-latest, 2/3)`) and 9837 (`ui`): recorded as the
 //!   replay shapes `lost-report-ui-failed` and `teardown-stall`. A green-steps job whose log ends otherwise (`Job succeeded`, the network
 //!   clean-up, a step) is not this shape.
+//!
+//! - **Gitea's state disagrees with the log** ([`state_mismatch`], user decision 388, 2026-12-12): the job is marked failed, but its log
+//!   ends `Job succeeded` with no failed step (run 10149), or it has no log and no step that ran (runs 10144 and 9502). The readers keep
+//!   decision 172: a result record that shows every step passed proves the job green, with no rerun. Without one they report
+//!   [`STATE_MISMATCH_WHAT`] as not measured, never a pass (ER-33), with one rerun of that job alone as the next step; the actors (rule 54,
+//!   the train's dispatch and landing) rerun it, and the readers judge the rerun's attempt.
 //!
 //! - **A follow-on of an infra fault** ([`follows`], user decision 305, run 9859): a job that fails only to report that another job of the
 //!   run failed. A release workflow's last job (`installers verdict`, the `release-verdict` action) ends its run with
@@ -51,6 +57,39 @@ pub const FOLLOW_ON_WHAT: &str =
 pub const TEARDOWN_STALL_WHAT: &str =
     "the runner stalled in its teardown: every step passed and the log ends at the container clean-up (user decision 289)";
 
+/// What a job Gitea marked failed against its own log is called in a report (user decision 388): the readers report it as not measured
+/// when no result record proves the job passed, with one rerun of that job alone as the next step.
+pub const STATE_MISMATCH_WHAT: &str = "infra: Gitea state disagrees with the log";
+
+/// The runner's last line when it finished a job and reported it green.
+pub const SUCCEEDED_LINE: &str = "Job succeeded";
+
+/// A job Gitea marked failed that its own log and step records say otherwise about (user decision 388): either
+///
+/// - the log has no failure line, runs to the clean-up and ends `Job succeeded`, and at least one step passed in the server's records,
+///   whatever failed steps those records also list: the server closed the job minutes after its log ended (run 10149's
+///   `crate (ubuntu-latest, 1/3)`, its steps `failure` 8.5 minutes after `Job succeeded`; run 9280's `crates`, 6 minutes; user decision
+///   388 (2026-12-12) over 137, which had called 9280 a real failure); or
+/// - the server has no log and lists steps of which none took any time (each started and completed in the same second): nothing ran, run 10144's
+///   `app dyno (ubuntu-latest, e2e-1)` and run 9502's `quick checks`.
+///
+/// A failure line in the log, a log that stops elsewhere, no step that passed, a step that took time with no log, or no steps at all is
+/// not this shape.
+pub fn state_mismatch(job: &TimedJob, log: Option<&str>) -> bool {
+    match log {
+        Some(log) => {
+            let passed = job.steps.len() > job.unpassed_steps.len();
+            if !passed || log_shows(Some(log)) != LogShows::Passed {
+                return false;
+            }
+            let last = log.lines().map(|l| plain(l).trim().to_string()).rfind(|l| !l.is_empty());
+            last.is_some_and(|l| l.starts_with(SUCCEEDED_LINE))
+        }
+        // A step with no duration is one the server gave no times for: unknown, never "did not run".
+        None => !job.steps.is_empty() && job.steps.iter().all(|(_, d)| d.is_some_and(|d| d <= 0.0)),
+    }
+}
+
 /// Why a failed job failed, as far as its own records and log say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
@@ -70,9 +109,56 @@ impl Fault {
     }
 }
 
+impl Fault {
+    /// Whether the rerun of a run with this one failed job applies to that job alone (Gitea's per-job rerun): the job's own state or runner
+    /// was at fault (users decisions 388 and 393), not something the whole run's failed jobs share.
+    pub fn reruns_alone(&self) -> bool {
+        matches!(self, Fault::Infra(STATE_MISMATCH_WHAT) | Fault::RunnerLost(_))
+    }
+
+    /// The report line of an infra fault and the next step it names, `None` for [`Fault::Real`]: the one wording every reader (triage, the
+    /// train tools) prints, so they agree on what is rerun.
+    pub fn next_step(&self) -> Option<String> {
+        match self {
+            Fault::Real => None,
+            Fault::Infra(STATE_MISMATCH_WHAT) => Some(format!(
+                "{STATE_MISMATCH_WHAT}; next step: rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
+            )),
+            Fault::RunnerLost(_) => Some(format!(
+                "{self}; next step: rerun that job alone once, when its runner is back online (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
+            )),
+            Fault::Infra(_) => Some(format!(
+                "{self}; next step: rerun the run's failed jobs once (`./dev ci rule54` does this itself)"
+            )),
+        }
+    }
+}
+
+/// The classification of the failed jobs of one read: [`classify`], and the server's runners asked at most once, and only for a job
+/// [`runner_lost_shape`] holds for (read-only, ER-45). Every reader that classifies a run's jobs holds one of these (ER-22).
+#[derive(Default)]
+pub struct Classifier {
+    runners: Option<Option<Vec<RunnerInfo>>>,
+}
+
+impl Classifier {
+    /// The fault of the failed `job` from its `log` (`None`: the server has none).
+    pub fn classify(&mut self, client: &mut super::client::Client, job: &TimedJob, log: Option<&str>) -> Fault {
+        match classify(job, log) {
+            Fault::Real if runner_lost_shape(job, log) => {
+                let list = self.runners.get_or_insert_with(|| client.runners().ok().flatten());
+                classify_with(job, log, list.as_deref())
+            }
+            other => other,
+        }
+    }
+}
+
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            // Some shapes carry their own `infra:` prefix (`STATE_MISMATCH_WHAT`): never printed twice.
+            Fault::Infra(what) if what.starts_with("infra:") => f.write_str(what),
             Fault::Infra(what) => write!(f, "infra: {what}"),
             Fault::RunnerLost(runner) => write!(f, "infra: runner {runner} lost"),
             Fault::Real => f.write_str("real"),
@@ -86,6 +172,8 @@ pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
         Fault::Infra(UPLOAD_TIMEOUT_WHAT)
     } else if teardown_stall(job, log) {
         Fault::Infra(TEARDOWN_STALL_WHAT)
+    } else if state_mismatch(job, log) {
+        Fault::Infra(STATE_MISMATCH_WHAT)
     } else {
         Fault::Real
     }
@@ -229,11 +317,6 @@ mod tests {
     fn green_steps_with_another_ending_of_the_log_are_not_infra() {
         let j = job(&["Install", "Lint"], &[]);
         let endings = [
-            // The runner finished and said so: the failure is the server's to explain, not this shape.
-            format!(
-                "{}2026-12-06T02:30:36.0Z Cleaning up network for job ui\n2026-12-06T02:30:36.1Z Job succeeded\n",
-                stalled()
-            ),
             // It stalled one step later, in the network clean-up.
             format!("{}2026-12-06T02:30:36.0Z Cleaning up network for job ui\n", stalled()),
             // It never reached the clean-up.
@@ -248,6 +331,63 @@ mod tests {
             assert_eq!(classify(&j, Some(log)), Fault::Real, "{log:?}");
         }
         assert_eq!(classify(&j, None), Fault::Real, "no log, no classification");
+    }
+
+    fn succeeded() -> String {
+        format!(
+            "{}2026-12-06T02:30:36.0Z Cleaning up network for job ui\n2026-12-06T02:30:36.1Z Job succeeded\n",
+            stalled()
+        )
+    }
+
+    /// Run 10149's `crate (ubuntu-latest, 1/3)` (user decision 388): every step passed or was skipped, the log has no failure and ends
+    /// `Job succeeded`, and Gitea marked the job failed.
+    #[test]
+    fn a_failed_job_whose_log_ends_job_succeeded_with_no_failed_step_is_a_state_mismatch() {
+        let j = with_skips(&["Install", "Windows only", "Lint"], &[], &["Windows only"]);
+        assert!(state_mismatch(&j, Some(&succeeded())));
+        assert_eq!(classify(&j, Some(&succeeded())), Fault::Infra(STATE_MISMATCH_WHAT));
+        assert!(STATE_MISMATCH_WHAT.starts_with("infra: Gitea state disagrees with the log"));
+    }
+
+    /// Run 10144's `app dyno (ubuntu-latest, e2e-1)`: no log, and every step the server lists took no time at all (nothing ran).
+    #[test]
+    fn a_failed_job_with_no_log_and_no_step_that_ran_is_a_state_mismatch() {
+        let mut j = job(&["Checkout", "Test"], &["Checkout", "Test"]);
+        j.steps = vec![("Checkout".into(), Some(0.0)), ("Test".into(), Some(0.0))];
+        assert!(state_mismatch(&j, None));
+        assert_eq!(classify(&j, None), Fault::Infra(STATE_MISMATCH_WHAT));
+    }
+
+    /// Positive control (ER-33): a real failure stays real, whatever else the job looks like.
+    #[test]
+    fn a_real_failure_is_never_a_state_mismatch() {
+        // A failure line in the log, with the `Job succeeded` ending a later post step can still print.
+        let failed_log = format!(
+            "{BODY}2026-12-06T02:30:35.4Z Failure - Main Lint\n2026-12-06T02:30:35.5Z Cleaning up container for job ui\n2026-12-06T02:30:36.1Z Job succeeded\n"
+        );
+        let green = job(&["Install", "Lint"], &[]);
+        assert!(!state_mismatch(&green, Some(&failed_log)));
+        assert_eq!(classify(&green, Some(&failed_log)), Fault::Real);
+        // The server's records name failed steps the log ran clean to `Job succeeded` (runs 10149 and 9280): that IS the shape (user
+        // decision 388 (2026-12-12) over 137); the same steps with a failure line in the log are not.
+        let failing = job(&["Install", "Lint"], &["Lint"]);
+        assert!(state_mismatch(&failing, Some(&succeeded())));
+        assert!(!state_mismatch(&failing, Some(&failed_log)));
+        // Every step skipped: nothing passed, so nothing shows the job did its work.
+        assert!(!state_mismatch(&with_skips(&["Install"], &[], &["Install"]), Some(&succeeded())));
+        // No log, but a step took time: it ran, and its log is lost, not a job that never started.
+        let mut ran = job(&["Checkout", "Test"], &["Test"]);
+        ran.steps = vec![("Checkout".into(), Some(0.0)), ("Test".into(), Some(42.0))];
+        assert!(!state_mismatch(&ran, None));
+        assert_eq!(classify(&ran, None), Fault::Real);
+        // No log and steps the server gave no times for: unknown, not "nothing ran".
+        assert!(!state_mismatch(&job(&["Checkout", "Test"], &["Test"]), None));
+        // No log and no steps at all (a reusable workflow's caller, a job never given a runner): not this shape.
+        assert!(!state_mismatch(&job(&[], &[]), None));
+        // An empty log, or one that never reached the clean-up.
+        assert!(!state_mismatch(&green, Some("")));
+        assert!(!state_mismatch(&green, Some(BODY)));
     }
 
     #[test]
@@ -315,6 +455,23 @@ mod tests {
     }
 
     /// Positive control (ER-33): everything that is not that shape stays an unknown red.
+    #[test]
+    fn every_infra_fault_says_infra_once_and_one_job_of_a_mismatch_or_lost_runner_is_rerun_alone() {
+        let mismatch = Fault::Infra(STATE_MISMATCH_WHAT);
+        let lost = Fault::RunnerLost("runner-3".into());
+        let stall = Fault::Infra(TEARDOWN_STALL_WHAT);
+        assert_eq!(mismatch.to_string(), STATE_MISMATCH_WHAT);
+        assert_eq!(lost.to_string(), "infra: runner runner-3 lost");
+        assert!(stall.to_string().starts_with("infra: ") && !stall.to_string().starts_with("infra: infra:"));
+        assert!(mismatch.reruns_alone() && lost.reruns_alone() && !stall.reruns_alone() && !Fault::Real.reruns_alone());
+        assert!(mismatch.is_infra() && lost.is_infra() && stall.is_infra() && !Fault::Real.is_infra());
+        assert_eq!(Fault::Real.next_step(), None);
+        for f in [&mismatch, &lost] {
+            assert!(f.next_step().unwrap().contains("rerun that job alone once"), "{f}");
+        }
+        assert!(stall.next_step().unwrap().contains("rerun the run's failed jobs once"));
+    }
+
     #[test]
     fn a_runner_that_is_online_unknown_or_another_one_never_makes_it_infra() {
         let j = lost_job();

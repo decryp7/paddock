@@ -3,7 +3,7 @@ import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@a
 import type { AppTally, Issue, IssueKind, KindTally } from '../../core/api.types';
 import { ThemeService } from '../../core/theme';
 import { AsyncState } from '../../shared/async-state';
-import { Chart } from '../../shared/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { formatClock, formatDate, formatRelative, plural } from '../../shared/format';
 import { Icon } from '../../shared/icon';
 import { ISSUE_KIND_LABEL, ISSUE_SOURCE_LABEL, type Tone } from '../../shared/labels';
@@ -28,7 +28,7 @@ interface IssueLine extends Issue {
  */
 @Component({
   selector: 'dy-issues-view',
-  imports: [AsyncState, Chart, Icon, PdTable, PdCell, MatMenuModule, MatIconButton, SearchField, MatTooltip, SuSegmentedControl, MatButton],
+  imports: [AsyncState, PdChart, Icon, PdTable, PdCell, MatMenuModule, MatIconButton, SearchField, MatTooltip, SuSegmentedControl, MatButton],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <dy-async [loaded]="!!store.overview()" [error]="store.error()" what="issues" [rows]="5" (retry)="store.load()">
@@ -42,7 +42,7 @@ interface IssueLine extends Issue {
             </div>
           </div>
           @if (o.daily.length) {
-            <dy-chart class="spark" [options]="option()" [label]="'Stability score per day over the last ' + o.days + ' days, 0 to 100'" />
+            <pd-chart class="dy-fit spark" [showTitle]="false" [height]="null" animation="first" [option]="option()" [label]="'Stability score per day over the last ' + o.days + ' days, 0 to 100'" />
           }
           <p class="trend">{{ trend() }}</p>
         </section>

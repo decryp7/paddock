@@ -147,10 +147,10 @@
                 }
                 @if (usagePeak()) {
                   <div class="chart cpu">
-                    <pc-usage-chart style="color: var(--chart-4)" [values]="usageCpu()" [max]="1000" [peak]="cpuPeak()" [peakLabel]="cpuPeakLabel()" topLabel="100%" />
+                    <pc-usage-chart style="color: var(--pd-chart-2)" [values]="usageCpu()" [max]="1000" [peak]="cpuPeak()" [peakLabel]="cpuPeakLabel()" topLabel="100%" />
                   </div>
                   <div class="chart mem">
-                    <pc-usage-chart style="color: var(--chart-1)" [values]="usageMem()" [max]="memPeak() ?? 1" [peak]="memPeak()" [peakLabel]="memPeakLabel()" [topLabel]="memTop()" />
+                    <pc-usage-chart style="color: var(--pd-chart-1)" [values]="usageMem()" [max]="memPeak() ?? 1" [peak]="memPeak()" [peakLabel]="memPeakLabel()" [topLabel]="memTop()" />
                   </div>
                 }
               </div>
