@@ -532,6 +532,9 @@ pub struct TrialVerdictArgs {
     /// A green trial that has no leg of one of them is not measured.
     #[arg(long, value_name = "APPS", value_delimiter = ',')]
     needs_apps: Vec<String>,
+    /// Read this run of the trial instead of the newest one (it must be a trial merge of `--member-sha`).
+    #[arg(long, value_name = "RUN")]
+    run: Option<u64>,
     /// The repository.
     #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
@@ -555,7 +558,7 @@ pub fn trial_verdict(a: &TrialVerdictArgs) -> Result<Report, CliError> {
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
-            verdict::trial_needing(&mut client, &a.workflow, &a.branch, &a.member_sha, &a.needs_apps)
+            verdict::trial_run(&mut client, &a.workflow, &a.branch, &a.member_sha, &a.needs_apps, a.run)
         }
     };
     Ok(trial_report(&t, &a.branch))
