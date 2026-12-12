@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C33"
+ ],
+ "findings": [
+  {
+   "check": "C33",
+   "severity": "error",
+   "rule": 40,
+   "file": "app/e2e",
+   "line": 1,
+   "message": "no e2e spec runs axe: nothing checks the windows for accessibility",
+   "fix": "Use axeViolations / axeEveryDialog of @decryp7/paddock-e2e in the app's specs, in both themes."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C43"
+ ],
+ "findings": [
+  {
+   "check": "C43",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/one/app/src/app/alerts.ts",
+   "line": 2,
+   "message": "`th` is a sticky header or footer row without a z-index: later positioned cells paint over it",
+   "fix": "Give a header or footer row `z-index: var(--pd-z-table-header)` (3; an app without the --pd tokens writes the number), a sticky column's header cell `var(--pd-z-table-corner)` (4), sticky columns `var(--pd-z-table-sticky-column)` (2), and an opaque background; mark a sticky element that is not a table row with `/* conformance: not-a-header */`."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}
