@@ -13,3 +13,12 @@ repository's node_modules linked in:
 
 The answers in `result` can be re-recorded from the Rust host with PADDOCK_GOLDEN_BLESS=1 (refused in CI): a reviewed edit, never by hand.
 These scripts are kept so the inputs can be re-harvested; they are not run by any gate.
+
+After a port (user decision 379: a port deletes its twin), in the port's branch, once the JavaScript modules and tests are deleted and
+the golden is written:
+
+  node retire.mjs <repo> --golden tools/paddock-dev/tests/fixtures/check/<golden>.json <check id>...
+
+It drops the conformance/tooling-files.json entries of each retired check's module and test (C173 calls a kept one stale) and adds the
+conformance/ci/checkout-profiles.txt `mention` a golden needs when its text names a path the lean checkout leaves out
+(conformance/test/kept-clone.test.mjs fails without it). WP-14 and WP-13 each missed both; tests/it/harvest_retire.rs holds it.

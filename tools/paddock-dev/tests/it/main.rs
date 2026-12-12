@@ -39,6 +39,7 @@ mod folder_time_lint;
 mod gates_planner;
 mod generators;
 mod golden;
+mod harvest_retire;
 mod heavy_install;
 mod host_steps;
 mod host_steps_golden;
