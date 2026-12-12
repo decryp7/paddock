@@ -71,9 +71,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |f: &str| args.iter().position(|a| a == f);
     if flag("--first").is_some() {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t = Instant::now();
         let c = TestCommand::new("git");
         let built = ms(t);
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t = Instant::now();
         drop(c);
         println!(
@@ -110,6 +112,7 @@ fn main() {
         // The two ways a link can be made: a hard link and a copy, seven each, as one command makes them.
         let probe = dir.join("probe");
         std::fs::create_dir_all(&probe).unwrap();
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t = Instant::now();
         let mut linked = 0;
         for p in PROXIES.iter().chain(["rustup"].iter()) {
@@ -119,6 +122,7 @@ fn main() {
             }
         }
         println!("hard links x7: {:.1} ms ({linked} made)", ms(t));
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t = Instant::now();
         for p in PROXIES.iter().chain(["rustup"].iter()) {
             std::fs::copy(&rustup, probe.join(format!("c-{}", exe(p)))).unwrap();
@@ -127,6 +131,7 @@ fn main() {
         std::fs::remove_dir_all(&probe).unwrap();
     }
     let git = if cfg!(windows) { "git.exe" } else { "git" };
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let t = Instant::now();
     #[expect(
         clippy::disallowed_methods,
@@ -140,6 +145,7 @@ fn main() {
     let mut times = Vec::new();
     let mut held = Vec::new();
     for _ in 0..runs {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t = Instant::now();
         let c = TestCommand::new(if cfg!(windows) { "cmd" } else { "sh" });
         times.push(ms(t));
@@ -154,6 +160,7 @@ fn main() {
         rest.len(),
         rest.last().copied().unwrap_or(first)
     );
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let t = Instant::now();
     let report = held[0].path_report();
     println!(
@@ -189,6 +196,7 @@ fn main() {
                 let (mut ta, mut tb) = (0.0, 0.0);
                 for _ in 0..n {
                     for (g, total) in [(&a, &mut ta), (&b, &mut tb)] {
+                        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
                         let t = Instant::now();
                         #[expect(
                             clippy::disallowed_methods,
@@ -234,6 +242,7 @@ fn main() {
                 println!("git on the {label}: none");
                 continue;
             };
+            // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
             let t = Instant::now();
             for _ in 0..n {
                 #[expect(

@@ -74,6 +74,7 @@ pub fn run_cases_report(cases: Vec<Case<'_>>) -> Vec<CaseResult> {
                     let Some((at, (name, case))) = next else {
                         return;
                     };
+                    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
                     let began = Instant::now();
                     let failed = catch_unwind(AssertUnwindSafe(case))
                         .err()

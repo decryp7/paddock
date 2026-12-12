@@ -23,6 +23,7 @@ pub fn read_pid_file_or(
     what: &str,
     mut stop: impl FnMut() -> bool,
 ) -> Result<Recorded, String> {
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let end = std::time::Instant::now() + HANG_GUARD;
     let mut pause = paddock_testkit::wait::FIRST;
     loop {
