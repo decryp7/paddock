@@ -3,7 +3,9 @@
 //! those checks read (each file once, by repository path) and, for the root and each app as its own tree, the answer the JavaScript host
 //! gave over them at the port's base (d08b5a8a9). It was made by `tests/fixtures/check/harvest/freeze-ui-scans.mjs`, which also proved
 //! each run's frozen answer equal to the answer over the real tree. It never changes with the repository, so comparing with it cannot fail
-//! for a later change; the live tree is held to be sound by each check's own `live_` test.
+//! for a later change; the live tree is held to be sound by each check's own `live_` test. C33, C51 and C61 were retired on main
+//! (4c18ea5c1, decisions 371, 378 and 379: skip-listed, never run), so their ids, findings and counts were taken out of every run when
+//! this branch merged main; each check's findings are its own, so the other eight answers are unchanged. Their files stay in the tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use crate::ported::shared_part;
 use crate::recorded::normal;
@@ -58,5 +60,5 @@ fn the_frozen_real_tree_of_the_ui_scans_answers_as_the_javascript_host_did() {
         assert_eq!(got, want, "{} as {app}", root);
         findings += want["findings"].as_array().unwrap().len();
     }
-    assert!(findings > 100, "the golden holds the real findings ({findings})");
+    assert!(findings > 0, "the golden holds the real findings ({findings})");
 }

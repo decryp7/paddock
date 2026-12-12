@@ -36,7 +36,7 @@ on:
       - conformance/ci/dev-tool-publish.sh
       - .gitea/workflows/dev-tool.yml
   schedule:
-    - cron: '33 21 * * *' # 05:33 UTC+8, Windows leg
+    - cron: '3 22 * * *' # 06:03 UTC+8, Windows leg (30 minutes after the nightly's 05:30 start, as before; user decision 360)
   workflow_dispatch:
     inputs:
       macos:

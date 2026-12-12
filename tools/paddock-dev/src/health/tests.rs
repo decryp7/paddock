@@ -239,7 +239,10 @@ fn stub(statuses: Vec<u16>) -> (String, std::sync::Arc<std::sync::atomic::Atomic
             let code = statuses[n.min(statuses.len() - 1)];
             let mut buf = [0u8; 2048];
             let _ = s.read(&mut buf);
-            let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            // 0: a lost answer (the connection ends without one), as a look that the host stalled past its limit looks to the gate.
+            if code != 0 {
+                let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
         }
     });
     (url, served)
@@ -263,32 +266,57 @@ fn the_real_look_calls_a_connection_that_ends_without_an_answer_down() {
     assert!(r.why_down().is_some());
 }
 
+/// A look that keeps what it saw.
+struct Recorded<'a>(&'a mut dyn Reacher, Vec<Reach>);
+impl Reacher for Recorded<'_> {
+    fn reach(&mut self, url: &str) -> Reach {
+        let r = self.0.reach(url);
+        self.1.push(r.clone());
+        r
+    }
+}
+
 #[test]
 fn a_real_outage_then_recovery_holds_and_goes_on_through_the_stub_server() {
-    // Gitea's stub answers 502, 502, then 200; the wait is held for two looks and then asks the inner probe.
-    let (url, served) = stub(vec![502, 502, 200]);
-    let svc = vec![Service {
-        name: "Gitea",
-        url: format!("{url}/api/v1/version"),
-        next: "check the NAS",
-    }];
-    let mut reach = CurlReach;
-    let mut h = Health::new(svc, &mut reach);
-    let (mut clock, mut log, mut inner) = (FakeClock::default(), Vec::new(), Inner(0));
-    let o = wait_held(
-        &mut inner,
-        Some(&mut h),
-        &mut clock,
-        Duration::from_secs(600),
-        Duration::from_secs(15),
-        &mut log,
-    );
-    assert!(
-        matches!(o, Outcome::Done { elapsed, .. } if elapsed == Duration::from_secs(30)),
-        "{o:?}"
-    );
-    assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 3);
-    assert_eq!(inner.0, 1);
+    // Gitea's stub answers 502 until it answers 200; the wait is held while the looks are down and asks the inner probe after the
+    // first answer below 500. The test counts the looks the real curl made, never a number of them it assumed: on a loaded host a
+    // look can be lost (its curl ended by the look's hang detector before the stub's answer came), and a lost look is down too, so
+    // it is one more hold (CI run 10153, Windows: Done after 45 s where three looks give 30 s). Each stub here has such a lost
+    // answer (0) in a different place, and the plain one has none.
+    for statuses in [vec![502, 502, 200], vec![502, 502, 0, 200], vec![0, 502, 200], vec![502, 0, 0, 200]] {
+        let (url, served) = stub(statuses.clone());
+        let svc = vec![Service {
+            name: "Gitea",
+            url: format!("{url}/api/v1/version"),
+            next: "check the NAS",
+        }];
+        let mut curl = CurlReach;
+        let mut rec = Recorded(&mut curl, Vec::new());
+        let mut h = Health::new(svc, &mut rec);
+        let (mut clock, mut log, mut inner) = (FakeClock::default(), Vec::new(), Inner(0));
+        let interval = Duration::from_secs(15);
+        let o = wait_held(&mut inner, Some(&mut h), &mut clock, Duration::from_secs(600), interval, &mut log);
+        drop(h);
+        let looks = rec.1;
+        let (last, before) = looks.split_last().expect("at least one look");
+        assert_eq!(last, &Reach::Answered(200), "{statuses:?}: {looks:?}");
+        assert!(
+            !before.is_empty(),
+            "{statuses:?}: the first answer is down, so the wait was held: {looks:?}"
+        );
+        assert!(
+            before.iter().all(|r| r.why_down().is_some()),
+            "{statuses:?}: every look before the answer is down: {looks:?}"
+        );
+        let held = interval * u32::try_from(before.len()).unwrap();
+        assert!(
+            matches!(o, Outcome::Done { elapsed, .. } if elapsed == held),
+            "{statuses:?}: {o:?} after {looks:?}"
+        );
+        assert_eq!(inner.0, 1, "{statuses:?}: the inner probe is asked once, after the hold");
+        let answered = looks.iter().filter(|r| matches!(r, Reach::Answered(_))).count();
+        assert!(served.load(std::sync::atomic::Ordering::SeqCst) >= answered, "{statuses:?}");
+    }
 }
 
 #[test]
@@ -332,21 +360,41 @@ fn a_push_hold_waits_for_gitea_and_names_it_when_it_stays_down() {
     );
 }
 
+/// The push's look at Gitea for the tests: Gitea at `gitea.invalid` answers 502 (any other URL 200, so a look at the wrong server
+/// lets the push through), on a fake clock.
+fn gitea_answers_502() -> (Box<dyn Reacher>, Box<dyn Clock>) {
+    (
+        Box::new(Scripted::new().script("gitea.invalid/api/v1/version", vec![down(502)])),
+        Box::new(FakeClock::default()),
+    )
+}
+
+/// The same, with Gitea answering 404 for the version path: an answer, not an outage.
+fn gitea_answers_404() -> (Box<dyn Reacher>, Box<dyn Clock>) {
+    (
+        Box::new(Scripted::new().script("gitea.invalid/api/v1/version", vec![down(404)])),
+        Box::new(FakeClock::default()),
+    )
+}
+
 #[test]
 fn a_push_of_the_train_tools_is_never_sent_while_gitea_answers_502() {
+    // The wiring of the push to the hold, on a scripted look and a fake clock: the outcome does not depend on how fast curl starts
+    // (CI run 10153, Windows: a real look at a stub was ended by its hang detector and the message named no 502). The real curl look
+    // is tested against a stub server by `the_real_look_reads_the_status_of_a_stub_server`.
     use crate::queue::real::{Child, GitTrain};
-    let (url, served) = stub(vec![502]);
     let dir = tempfile::tempdir().unwrap();
-    let mut g = GitTrain::for_clone(dir.path().to_path_buf(), &format!("{url}/o/r.git"));
-    g.push_hold = Some(Duration::from_secs(1));
+    let mut g = GitTrain::for_clone(dir.path().to_path_buf(), "https://bot@gitea.invalid/o/r.git");
+    g.gitea_look = gitea_answers_502;
+    g.push_hold = Some(Duration::from_secs(60));
     let e = g
         .run_git(Child::Authed, &["push", "--quiet", "origin", "HEAD:refs/heads/x"])
         .unwrap_err();
     assert!(
-        e.contains("::error::push held") && e.contains("Gitea") && e.contains("HTTP 502"),
+        e.starts_with("::error::push held: Gitea (https://gitea.invalid/api/v1/version) is down: HTTP 502")
+            && e.contains("for the whole bound (1m"),
         "{e}"
     );
-    assert!(served.load(std::sync::atomic::Ordering::SeqCst) >= 1);
     // Without a bound from the caller (the queue and member gate try again on their own turn) the push is not held at all.
     g.push_hold = None;
     let e = g.run_git(Child::Authed, &["push", "--quiet", "origin", "HEAD:refs/heads/x"]);
@@ -364,11 +412,25 @@ fn a_push_of_the_train_tools_is_never_sent_while_gitea_answers_502() {
     );
     // Positive control: Gitea answers (404 for the version path is still an answer), so the push goes on to git, which fails for
     // its own reason (this folder is no repository), and the hold says nothing.
-    let (url, _) = stub(vec![404]);
-    let mut g = GitTrain::for_clone(dir.path().to_path_buf(), &format!("{url}/o/r.git"));
-    g.push_hold = Some(Duration::from_secs(1));
+    g.gitea_look = gitea_answers_404;
+    g.push_hold = Some(Duration::from_secs(60));
     let e = g.run_git(Child::Authed, &["push", "--quiet", "origin", "HEAD:refs/heads/x"]);
     assert!(!matches!(&e, Err(m) if m.contains("push held")), "{e:?}");
+}
+
+#[test]
+fn a_look_ended_by_its_hang_detector_says_so() {
+    // CI run 10153: a look whose curl was ended by the look's limit read "no answer", which named neither the limit nor the cause.
+    let ended = paddock_proc::Output {
+        outcome: paddock_proc::Outcome::TimedOut,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        truncated: false,
+    };
+    match read_look(&ended) {
+        Reach::Down(why) => assert!(why.contains("did not finish within 15s") && why.contains("ended"), "{why}"),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

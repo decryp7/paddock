@@ -56,7 +56,6 @@ The Rust checks (generated from each check's `impl Check`):
 | C16 | No test or mock hard-codes the current app version | both | gate | all | ported |
 | C30 | Rust tests do not assert on the wall clock | root | gate | all | ported |
 | C31 | ADR and rule numbers are unique | root | gate | all | ported |
-| C33 | Every window is checked with axe; keyboard flows and the accent are tested | apps | gate | ui | ported |
 | C35 | Untimed calls are declared job-starting or user-waiting commands | both | gate | all | ported |
 | C36 | Parser crates have a fuzz target or a never-panics test | both | report-only | all | ported |
 | C37 | One integration-test binary per crate; every workspace member tested in CI and on the workspace hack | root | gate | all | ported |
@@ -65,13 +64,11 @@ The Rust checks (generated from each check's `impl Check`):
 | C45 | Dialog contracts use the dialog_callable markers, never the hidden constructors | both | gate | all | ported |
 | C48 | Apps on the shared shell grant their dialog windows paddock-shell:dialog | both | gate | all | ported |
 | C50 | Every app on the shell lets the shell open its start, and tests it | both | gate | all | ported |
-| C51 | Starts are judged on run state, not on a fixed wait (report-only) | both | report-only | all | ported |
 | C53 | Nothing is ended by a bare pid | both | gate | all | ported |
 | C54 | Work a person waits for never runs at an OS starvable background level | both | gate | all | ported |
 | C56 | Every app reads the build commit and date under the names build-env sets | both | gate | all | ported |
 | C57 | No tracked file is a symlink | root | gate | all | ported |
 | C59 | Every app that wires the shared updater says how it installs | both | gate | all | ported |
-| C61 | The app loads the family Material bridge and has no Material theme of its own | both | report-only | all | ported |
 | C71 | Tests do not settle on real time | both | gate | all | ported |
 | C112 | Markdown tables render as tables | root | gate | all | ported |
 | C114 | Every Cargo workspace bounds every test in nextest | root | gate | all | ported |
@@ -84,6 +81,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C136 | A unit test that starts a live mock feed runs it on a clock the test moves | root | gate | all | ported |
 | C137 | An app e2e spec imports the kit by package name only when its CI job builds it | root | gate | all | ported |
 | C138 | Scrollers our code positions make no scroll moves of their own | both | gate | all | ported |
+| C139 | the exceptions to paddock/e2e-ready-reads (eslint-suppressions.json) only shrink | root | gate | all | ported |
 | C141 | every setup-rust use passes the S3 cache key in its own with:, and nothing else names it | root | gate | all | ported |
 | C145 | docs/lessons.md keeps its format: a blank line before every heading, one title, no repeated heading | root | gate | all | born in Rust |
 | C154 | specs wait on a condition, not a fixed time, and put the real timers back after faking them | root | gate | all | ported |
@@ -121,10 +119,7 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C08 | Shared release scripts used; release artifacts consistent | apps | gate | rust |
 | C23 | Commit messages: Conventional Commits, no co-author or AI attribution | apps | gate | all |
 | C24 | Documentation images are reviewed, and the review matches the current image | both | gate | all |
-| C28 | The repo baseline files equal the Paddock templates | apps | gate | all |
-| C32 | The translation catalogs are current | apps | gate | ui |
 | C34 | Sidecars implement --self-test and CI starts them from the bundle | apps | gate | rust |
-| C62 | Every limit row has a case, and limit-shaped constants are in a registry | both | report-only | all |
 | C79 | Binaries that start supervised children call the orphan guardian | root | gate | all |
 | C85 | Every feature has a row with its real-engine test and VM steps (features.toml, report-only) | apps | report-only | all |
 | C91 | Per-machine installers use the shared include | apps | gate | rust |
@@ -136,7 +131,6 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C113 | Timing jobs never overlap heavy jobs on a runner class | both | gate | all |
 | C128 | Tests take a recorded pid's identity through the kit, never ProcessId::of | root | gate | all |
 | C135 | The test leak detector is switched off only where listed | root | gate | all |
-| C139 | the exceptions to paddock/e2e-ready-reads (eslint-suppressions.json) only shrink | root | gate | all |
 | C140 | Every per-item opt-out of the bulk-call lint is counted in a list that only shrinks | root | gate | all |
 | C143 | A spawned program is never a join with a relative first part | root | gate | all |
 | C169 | A file is written whole through paddock_env::write_atomic, never a hand-written temporary file and rename | root | gate | all |
@@ -152,7 +146,6 @@ Notes per check (written by hand; the index above is the complete list):
 | C13 | Rust lint preset (`lint/`): `[workspace.lints]` at least as strict, every member crate `[lints] workspace = true`, `clippy.toml` keeps every `disallowed-methods` path | `--paddock` |
 | C23 | commit messages (no Co-Authored-By, no AI attribution); `commit-lint` CLI. With `--paddock`: the shared doc blocks of `AGENTS.md` (rules and the common sections), `docs/suite-lessons.md`, `docs/releasing.md` equal `docs/blocks` | a git checkout; `--paddock` for the blocks |
 | C24 | every image under `docs/screenshots` matches its `hashes.json` entry (written by `captureDocScreens`) and has a `REVIEWED.md` row (`\| image \| sha256 \| reviewer \| date \|`) with the current hash; images under `docs/images` need the row in `docs/images/REVIEWED.md`. A regenerated image that changed fails until it is reviewed again (rule 22) | |
-| C28 | the repo baseline (`.editorconfig`, `rustfmt.toml`, licences, `deny.toml` tables, `cliff.toml`, `lefthook.yml`, Renovate preset, tsconfig, Cargo profiles, ...) equals `templates/repo` | `--paddock` |
 | C30 | Rust tests do not assert on the wall clock: in a `#[test]` fn an assertion comparing `elapsed()`, `Instant::now()`, `SystemTime::now()` (or a variable assigned from one) with a `Duration` is a warning; a hang guard of at least 10 s carries `// conformance: hang-guard`. Also a `thread::sleep` in a test that starts threads or uses channels, atomics or locks (the comment alone waives a deliberate one), and `Date.now()`/`performance.now()` differences under `expect` in TypeScript specs (not when the spec uses fake timers or `page.clock`). An `assert!` over a browser's `.close()` / `.close_gracefully(..)` (a product grace period measured against a loaded machine) is an error, not a warning: wait with a hang guard of at least 10 s (`// conformance: hang-guard`), or `// conformance: grace-free — <why>` when it ended already. A literal hang guard at or above CI's 60 s test budget is a warning (nextest kills the test first, so the guard never reports; 40 s is the family's guard). Today's sites are the allow list `conformance/c30-allow.json` (path, the flagged line's text as `site`, reason, count; the shared allow-list reader, JavaScript only): a listed site passes, an unlisted one is a finding, a stale entry is a warning, and an entry the merge base's list lacks is growth that needs the user's approval; the list may only shrink. Warnings until the list is on main, then blocking (`BLOCKING` in the check; the run id is recorded then). Known limits: only `assert!(..)` directly over the call is seen, not a result bound with `let` and asserted later or an `assert_eq!` form; a guard given as a constant (`CLOSE_GUARD`) is not length-checked. Use a `FakeClock` | |
 | C34 | every `bundle.externalBin` sidecar is listed in `sidecars` of `paddock.conformance.json` (the shared `macos-verify-bundle.sh` starts it from the bundle with `--self-test`) and its crate handles `--self-test` (`paddock_proc::self_test::handle`) (rule 23) | |
 | C35 | every `untimed` entry of a `withCallTimeout` policy (`@decryp7/paddock-ui/ipc`) is declared in `untimedCommands` of `paddock.conformance.json` with a reason (it starts a job / waits for the user, rule 12); stale declarations warn | |
@@ -166,7 +159,6 @@ Notes per check (written by hand; the index above is the complete list):
 | C71 | tests do not settle on real time (opt-in: `"timingLint": true` in `paddock.conformance.json`; the Paddock repo scans every app). Errors on `waitForTimeout(`, a `setTimeout`/`sleep`/`delay` wait, a wait on `requestAnimationFrame` turns and a locator `.count()` read once then used to `.nth(..)` later, in spec, test and e2e files; and on `thread::sleep` / `tokio::time::sleep` in the `#[cfg(test)]` items and test files of Rust. Exempt per call: `// conformance: hang-guard — <why>` naming a bound of at least 10 s, a TypeScript call under `useTestClock()` / `frozenClock(`, a Rust call that takes a `FakeClock` / `ManualPace` / `TestSeams`. Today's sites are in `conformance/baselines/C71.json` (file + hash of the line; no expiry; may only shrink, and the check errors on any entry the merge base's baseline lacks; `./dev check baseline c71` lists (`c71-waits`, `c71-races` for the other two), `--shrink` removes stale entries). ADR 0041 (first slice: see its amendment) | |
 | C115 | a cleanup touches only its own items (ER-2, ER-14): in tracked Rust, shell, PowerShell, JS/MJS and workflow YAML errors on `git worktree prune` (a dry run is fine) and `git worktree remove --force` in a loop or under `xargs`; `docker`/`podman` `... prune` and a mass removal of every listed object (`docker rm -f $(docker ps -aq)`, `docker volume rm $(docker volume ls -q)`, `docker rmi $(docker images -q)`, `... \| xargs docker stop`) unless the listing has `-f`/`--filter`; `git clean` with `-d`/`-x`/`-X` and no pathspec (`.`, `./`, `:/` count as none; `-e` values are not pathspecs); `rm -r` (any flag order, `--recursive`) or `Remove-Item -Recurse` with a bare variable, `~`, `.`, `*` or `/*` target (guarded `"${VAR:?}"` and a variable assigned from `$(mktemp ...)` in the file are fine). Rust and JS are read only as commands (argument arrays, command-running lines), not message strings. Accepted gaps: `xargs rm -rf`, `find <root> -delete`. A justified site carries `// conformance: scoped-cleanup — <why it only touches its own items>` (or `#`); waived sites are listed in one warning. Existing sites are in `conformance/baselines/C115.json` (as C71's; may only shrink; `./dev check baseline c115` lists, `--shrink` removes stale entries). The hook rule `no-unscoped-cleanup` answers the same rows of `tools/paddock-dev/tests/fixtures/cleanup-corpus.tsv` | |
 | C140 | blocking since its first green run, ci.yml 8869 (ER-41): every `// per-item: <reason>` opt-out of the ESLint rule `paddock/no-backend-call-in-loop` (PRINCIPLES, Bulk APIs) in the TypeScript of `apps/` and `ui/` (specs and e2e skipped) has an entry in `conformance/c140-allow.json` (path, site `per-item`, reason, count; the shared allow list, shrink-only against the merge base as C135), and its reason has at least three words. A positive control on in-memory text runs in its test (ER-33); 0 opt-outs on the train at the time of writing | |
-| C32 | the translation catalogs are current: `paddock-i18n build --check --no-extract` over the app's `paddock-i18n.json` (every catalog equals its sources, every runtime JSON equals its catalog); a missing config warns | `npm ci` (the app's installed `@decryp7/paddock-ui`) |
 | C98 | a temporary opt-out of the read retry ends on time (ADR 0058, rule 30): in `ui/projects/paddock-ui` (specs skipped), each `withRequestStatus({ retry: false, kind: 'temporary', ... })` names `until: 'YYYY-MM-DD'`; a missing date or one before today is an error. The declaration itself is checked by the unit spec `request-status-stores.spec.ts`; the calendar is here so the unit suite never turns red by date. Adopt `retry: true`, or move the date with the reason in the commit | |
 | C59 | every app that wires the shared updater says how it installs (rule 40; Pitcrew 1.1 downloaded updates it could never install): in the production Rust of an app's `src-tauri/` (comments, strings, `tests/` and `#[cfg(test)]` items ignored) a **whole file** that calls `UpdatesBuilder::new(` must also call `.installer(` (the `PluginInstaller`) or `.no_install()`. Known limits: a file with two builders passes when either declares; a builder finished in another file or helper is judged only where `UpdatesBuilder::new(` is; macros and `use … as` renames are not followed. The net under them: `tauri::install` refuses a builder that says neither (`InstallError::InstallerUndeclared`), at the app's start with or without a key | |
 | C99 | no shipped process uses the macOS Keychain (rule 72, ADR 0057 §3). Layers 1 and 2 scan manifests and sources; layers 3 and 4 probe the macOS dependency graph (`cargo tree` on both Apple triples, `--all-features`) of every workspace a `paddock.ci.json` names and of `crates/`, and read the dependencies' sources for the SecItem/SecKeychain symbols; layer 5 is the Clippy preset (C13). Every graph finding has its own path `<dir>/Cargo.lock#<key>` so a waiver names exactly it. "Check broken" and "not measured" are unwaivable errors; an unreviewed prebuilt binary is an error (`#bin:<name>@<version>`); a workspace with no clippy.toml (the demos) is a warning "Clippy on macOS: not measured". `--no-graph` skips layers 3 and 4 for offline local runs (a warning says so; CI never uses it). | |
@@ -183,7 +175,7 @@ Notes per check (written by hand; the index above is the complete list):
 paddock-conformance sync --app pitcrew [--root <app>] [--paddock <paddock checkout>] [--write]
 ```
 
-Shows what differs from Paddock's `templates/repo` (C28) and `docs/blocks` (C23); `--write` repairs it. A doc block sits
+Shows what differs from Paddock's `templates/repo` (the retired check C28's baseline) and `docs/blocks` (C23); `--write` repairs it. A doc block sits
 between `<!-- paddock:block NAME rev=XXXXXXXX -->` and `<!-- /paddock:block NAME -->`; the section an app had under the
 same heading is replaced the first time, text outside the markers is never touched. The `rules` block is derived from
 `docs/rules.md`. Change the text in Paddock first. Not every app section moves: put what is specific to the app in its

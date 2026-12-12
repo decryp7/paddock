@@ -1194,8 +1194,6 @@
     "C45",
     "C48",
     "C50",
-    "C51",
-    "C61",
     "C136",
     "C137",
     "C138",
@@ -1208,8 +1206,6 @@
      "C45",
      "C48",
      "C50",
-     "C51",
-     "C61",
      "C136",
      "C137",
      "C138",
@@ -1226,402 +1222,6 @@
       "fix": "Compose the app in one function (`pub fn app(builder, shell, launch, tray_backend)` with `shell.tray(..).launch(launch).add_to(builder)`), use it in `run`, and test it with `paddock_shell::testing::start` and a `HeadlessTray` (see templates/repo)."
      },
      {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/debrief/app/src-tauri/src/ai/folder_setup.rs",
-      "line": 30,
-      "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/debrief/app/src-tauri/src/opener.rs",
-      "line": 236,
-      "message": "a fixed wait inside `spawn_detached`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/debrief/app/src-tauri/src/query_cancel.rs",
-      "line": 45,
-      "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/debrief/app/src-tauri/src/startup_watchdog.rs",
-      "line": 23,
-      "message": "`READY_TIMEOUT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/debrief/crates/chromium-driver/src/launch.rs",
-      "line": 19,
-      "message": "`START_PAGE_WAIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/debrief/crates/chromium-driver/src/launch.rs",
-      "line": 21,
-      "message": "`START_PAGE_WAIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/debrief/crates/chromium-driver/src/launch.rs",
-      "line": 429,
-      "message": "a fixed wait inside `start_page`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/debrief/crates/debrief-core/src/workspace/tail/watch.rs",
-      "line": 269,
-      "message": "a fixed wait inside `start_with`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/debrief/crates/debrief-core/src/workspace/tail/watch.rs",
-      "line": 273,
-      "message": "a fixed wait inside `start_with`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/debrief/crates/debrief-store-duck/src/console/mod.rs",
-      "line": 216,
-      "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/dyno/app/src-tauri/src/link/launchd.rs",
-      "line": 276,
-      "message": "a fixed wait inside `boot_out`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/dyno/app/src-tauri/src/tray_host.rs",
-      "line": 17,
-      "message": "`START_GRACE` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/dyno/app/src-tauri/src/tray_host.rs",
-      "line": 368,
-      "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/pitcrew/app/src-tauri/src/service_repair.rs",
-      "line": 29,
-      "message": "`START_WAIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/pitwall/app/src-tauri/src/jobs.rs",
-      "line": 407,
-      "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/pitwall/crates/pitwall-server/src/engines.rs",
-      "line": 734,
-      "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/spotter/crates/spotter-render/src/adapter.rs",
-      "line": 22,
-      "message": "`start_limit` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/spotter/crates/spotter-render/src/launch.rs",
-      "line": 48,
-      "message": "`start_limit` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/spotter/crates/spotter-render/src/launch.rs",
-      "line": 202,
-      "message": "`START_LIMIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "apps/spotter/crates/spotter-render/src/launch.rs",
-      "line": 210,
-      "message": "`start_limit` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-chromium/src/launch.rs",
-      "line": 79,
-      "message": "`START_PAGE_WAIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-chromium/src/launch.rs",
-      "line": 792,
-      "message": "a fixed wait inside `start_page`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-chromium/src/launch/tests.rs",
-      "line": 532,
-      "message": "a fixed wait inside `start_page_answered_late`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-files/src/open.rs",
-      "line": 345,
-      "message": "a fixed wait inside `spawn_detached`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-ipc/src/launch.rs",
-      "line": 77,
-      "message": "`start_timeout` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-ipc/src/launch.rs",
-      "line": 103,
-      "message": "`start_timeout` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-ipc/src/link/client.rs",
-      "line": 84,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-ipc/src/link/client.rs",
-      "line": 113,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-plugin-host/src/config.rs",
-      "line": 28,
-      "message": "`start_timeout` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-plugin-host/src/config.rs",
-      "line": 50,
-      "message": "`DEFAULT_START_TIMEOUT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-service/src/repair.rs",
-      "line": 27,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-service/src/repair.rs",
-      "line": 46,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-service/src/repair.rs",
-      "line": 60,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-service/src/resume_tests.rs",
-      "line": 194,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-service/src/resume_tests.rs",
-      "line": 701,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-service/src/resume_tests.rs",
-      "line": 1343,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-service/src/resume_tests.rs",
-      "line": 1435,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-service/src/resume_tests.rs",
-      "line": 1498,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-service/src/resume_tests.rs",
-      "line": 1563,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-service/src/resume_tests.rs",
-      "line": 1596,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-service/src/resume_tests.rs",
-      "line": 1848,
-      "message": "`start_wait` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-shell/src/testing.rs",
-      "line": 44,
-      "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-startup/src/config.rs",
-      "line": 11,
-      "message": "`ready_timeout` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/paddock-startup/src/config.rs",
-      "line": 43,
-      "message": "`ready_timeout` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
       "check": "C138",
       "severity": "warn",
       "rule": 40,
@@ -1633,20 +1233,17 @@
     ],
     "waived": [],
     "errors": 1,
-    "warnings": 45
+    "warnings": 1
    }
   },
   {
    "root": "apps/debrief",
    "app": "debrief",
    "only": [
-    "C33",
     "C43",
     "C45",
     "C48",
     "C50",
-    "C51",
-    "C61",
     "C136",
     "C137",
     "C138",
@@ -1655,540 +1252,29 @@
    "js": {
     "app": "debrief",
     "checks": [
-     "C33",
      "C43",
      "C45",
      "C48",
      "C50",
-     "C51",
-     "C61",
      "C136",
      "C137",
      "C138",
      "C156"
     ],
-    "findings": [
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog add-tile is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name add-tile in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog ai-narrative is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name ai-narrative in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog ai-proposal-result is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name ai-proposal-result in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog ai-propose is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name ai-propose in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog ai-query is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name ai-query in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog ai-regex is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name ai-regex in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog alert-rules is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name alert-rules in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog cheat-sheet is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name cheat-sheet in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog clock is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name clock in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog close-prompt is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name close-prompt in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog collector is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name collector in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog drop is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name drop in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog encoding is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name encoding in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog extract is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name extract in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog folder-setup is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name folder-setup in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog format-wizard is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name format-wizard in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog import-range is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name import-range in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog incident-summary is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name incident-summary in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog infer is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name infer in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog knowledge-editor is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name knowledge-editor in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog manage-layouts is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name manage-layouts in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog mark is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name mark in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog marker-override is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name marker-override in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog mask is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name mask in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog note-editor is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name note-editor in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog open-ask is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name open-ask in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog open-live is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name open-live in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog package-review is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name package-review in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog parser-editor is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name parser-editor in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog parser-import-confirm is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name parser-import-confirm in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog paste is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name paste in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog plugin-permissions is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name plugin-permissions in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog profile-dotnet is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name profile-dotnet in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog profile-etl is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name profile-etl in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog profile-native is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name profile-native in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog recent-projects is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name recent-projects in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog redacted-copy is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name redacted-copy in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog redaction is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name redaction in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog report-export is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name report-export in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog report-problem is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name report-problem in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog research is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name research in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog save-layout is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name save-layout in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog search-web is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name search-web in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog settings is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name settings in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog unsaved-changes is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name unsaved-changes in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/src-tauri/dialog-contracts.json",
-      "line": 1,
-      "message": "the dialog updates is not checked with axe",
-      "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name updates in a spec that runs axe."
-     },
-     {
-      "check": "C33",
-      "severity": "warn",
-      "rule": 40,
-      "file": "app/e2e",
-      "line": 1,
-      "message": "no spec walks the keyboard-only flow (Tab order, reachability, Escape returns focus)",
-      "fix": "Use expectTabOrder / expectReachableByKeyboard / expectEscapeReturnsFocus of @decryp7/paddock-e2e (WCAG 2.1.1, 2.1.2)."
-     },
-     {
-      "check": "C33",
-      "severity": "warn",
-      "rule": 40,
-      "file": "app",
-      "line": 1,
-      "message": "no test runs accentProblems on the app's accent colour",
-      "fix": "Add a unit test: expect(accentProblems(cssRules(tokensCss), '<accent>')).toEqual([]) (@decryp7/paddock-ui/shell)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/chromium-driver/src/launch.rs",
-      "line": 19,
-      "message": "`START_PAGE_WAIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/chromium-driver/src/launch.rs",
-      "line": 21,
-      "message": "`START_PAGE_WAIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/chromium-driver/src/launch.rs",
-      "line": 429,
-      "message": "a fixed wait inside `start_page`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/debrief-core/src/workspace/tail/watch.rs",
-      "line": 269,
-      "message": "a fixed wait inside `start_with`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/debrief-core/src/workspace/tail/watch.rs",
-      "line": 273,
-      "message": "a fixed wait inside `start_with`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/debrief-store-duck/src/console/mod.rs",
-      "line": 216,
-      "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C61",
-      "severity": "warn",
-      "rule": 47,
-      "file": "app/angular.json",
-      "line": 1,
-      "message": "app/angular.json loads no paddock-ui css/material.css: Material draws with its own sizes (56px fields, large type, pill buttons)",
-      "fix": "Add \"../../../ui/dist/paddock-ui/css/material.css\" (after paddock.css and controls.css) to the build styles, as Dyno does."
-     },
-     {
-      "check": "C61",
-      "severity": "warn",
-      "rule": 47,
-      "file": "app/src/styles.scss",
-      "line": 1,
-      "message": "app/src/styles.scss declares a Material theme of its own (mat.theme or another mat.* theme mixin): it competes with the family bridge",
-      "fix": "Remove it and load paddock-ui css/material.css, which is the one Material theme (Material 3 mapped to the --pd-* tokens)."
-     }
-    ],
+    "findings": [],
     "waived": [],
-    "errors": 46,
-    "warnings": 10
+    "errors": 0,
+    "warnings": 0
    }
   },
   {
    "root": "apps/dyno",
    "app": "dyno",
    "only": [
-    "C33",
     "C43",
     "C45",
     "C48",
     "C50",
-    "C51",
-    "C61",
     "C136",
     "C137",
     "C138",
@@ -2197,28 +1283,16 @@
    "js": {
     "app": "dyno",
     "checks": [
-     "C33",
      "C43",
      "C45",
      "C48",
      "C50",
-     "C51",
-     "C61",
      "C136",
      "C137",
      "C138",
      "C156"
     ],
     "findings": [
-     {
-      "check": "C33",
-      "severity": "warn",
-      "rule": 40,
-      "file": "app/e2e",
-      "line": 1,
-      "message": "no spec walks the keyboard-only flow (Tab order, reachability, Escape returns focus)",
-      "fix": "Use expectTabOrder / expectReachableByKeyboard / expectEscapeReturnsFocus of @decryp7/paddock-e2e (WCAG 2.1.1, 2.1.2)."
-     },
      {
       "check": "C50",
       "severity": "error",
@@ -2231,20 +1305,17 @@
     ],
     "waived": [],
     "errors": 1,
-    "warnings": 1
+    "warnings": 0
    }
   },
   {
    "root": "apps/pacenotes",
    "app": "pacenotes",
    "only": [
-    "C33",
     "C43",
     "C45",
     "C48",
     "C50",
-    "C51",
-    "C61",
     "C136",
     "C137",
     "C138",
@@ -2253,31 +1324,18 @@
    "js": {
     "app": "pacenotes",
     "checks": [
-     "C33",
      "C43",
      "C45",
      "C48",
      "C50",
-     "C51",
-     "C61",
      "C136",
      "C137",
      "C138",
      "C156"
     ],
-    "findings": [
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/e2e",
-      "line": 1,
-      "message": "no e2e spec runs axe: nothing checks the windows for accessibility",
-      "fix": "Use axeViolations / axeEveryDialog of @decryp7/paddock-e2e in the app's specs, in both themes."
-     }
-    ],
+    "findings": [],
     "waived": [],
-    "errors": 1,
+    "errors": 0,
     "warnings": 0
    }
   },
@@ -2285,13 +1343,10 @@
    "root": "apps/pitcrew",
    "app": "pitcrew",
    "only": [
-    "C33",
     "C43",
     "C45",
     "C48",
     "C50",
-    "C51",
-    "C61",
     "C136",
     "C137",
     "C138",
@@ -2300,63 +1355,29 @@
    "js": {
     "app": "pitcrew",
     "checks": [
-     "C33",
      "C43",
      "C45",
      "C48",
      "C50",
-     "C51",
-     "C61",
      "C136",
      "C137",
      "C138",
      "C156"
     ],
-    "findings": [
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/e2e",
-      "line": 1,
-      "message": "no e2e spec runs axe: nothing checks the windows for accessibility",
-      "fix": "Use axeViolations / axeEveryDialog of @decryp7/paddock-e2e in the app's specs, in both themes."
-     },
-     {
-      "check": "C61",
-      "severity": "warn",
-      "rule": 47,
-      "file": "app/angular.json",
-      "line": 1,
-      "message": "app/angular.json loads no paddock-ui css/material.css: Material draws with its own sizes (56px fields, large type, pill buttons)",
-      "fix": "Add \"../../../ui/dist/paddock-ui/css/material.css\" (after paddock.css and controls.css) to the build styles, as Dyno does."
-     },
-     {
-      "check": "C61",
-      "severity": "warn",
-      "rule": 47,
-      "file": "app/src/styles.scss",
-      "line": 1,
-      "message": "app/src/styles.scss declares a Material theme of its own (mat.theme or another mat.* theme mixin): it competes with the family bridge",
-      "fix": "Remove it and load paddock-ui css/material.css, which is the one Material theme (Material 3 mapped to the --pd-* tokens)."
-     }
-    ],
+    "findings": [],
     "waived": [],
-    "errors": 1,
-    "warnings": 2
+    "errors": 0,
+    "warnings": 0
    }
   },
   {
    "root": "apps/pitwall",
    "app": "pitwall",
    "only": [
-    "C33",
     "C43",
     "C45",
     "C48",
     "C50",
-    "C51",
-    "C61",
     "C136",
     "C137",
     "C138",
@@ -2365,45 +1386,29 @@
    "js": {
     "app": "pitwall",
     "checks": [
-     "C33",
      "C43",
      "C45",
      "C48",
      "C50",
-     "C51",
-     "C61",
      "C136",
      "C137",
      "C138",
      "C156"
     ],
-    "findings": [
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/pitwall-server/src/engines.rs",
-      "line": 734,
-      "message": "a fixed wait inside `start`: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     }
-    ],
+    "findings": [],
     "waived": [],
     "errors": 0,
-    "warnings": 1
+    "warnings": 0
    }
   },
   {
    "root": "apps/shell-demo",
    "app": "shell-demo",
    "only": [
-    "C33",
     "C43",
     "C45",
     "C48",
     "C50",
-    "C51",
-    "C61",
     "C136",
     "C137",
     "C138",
@@ -2412,31 +1417,18 @@
    "js": {
     "app": "shell-demo",
     "checks": [
-     "C33",
      "C43",
      "C45",
      "C48",
      "C50",
-     "C51",
-     "C61",
      "C136",
      "C137",
      "C138",
      "C156"
     ],
-    "findings": [
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/e2e",
-      "line": 1,
-      "message": "no e2e spec runs axe: nothing checks the windows for accessibility",
-      "fix": "Use axeViolations / axeEveryDialog of @decryp7/paddock-e2e in the app's specs, in both themes."
-     }
-    ],
+    "findings": [],
     "waived": [],
-    "errors": 1,
+    "errors": 0,
     "warnings": 0
    }
   },
@@ -2444,13 +1436,10 @@
    "root": "apps/sighter",
    "app": "sighter",
    "only": [
-    "C33",
     "C43",
     "C45",
     "C48",
     "C50",
-    "C51",
-    "C61",
     "C136",
     "C137",
     "C138",
@@ -2459,31 +1448,18 @@
    "js": {
     "app": "sighter",
     "checks": [
-     "C33",
      "C43",
      "C45",
      "C48",
      "C50",
-     "C51",
-     "C61",
      "C136",
      "C137",
      "C138",
      "C156"
     ],
-    "findings": [
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/e2e",
-      "line": 1,
-      "message": "no e2e spec runs axe: nothing checks the windows for accessibility",
-      "fix": "Use axeViolations / axeEveryDialog of @decryp7/paddock-e2e in the app's specs, in both themes."
-     }
-    ],
+    "findings": [],
     "waived": [],
-    "errors": 1,
+    "errors": 0,
     "warnings": 0
    }
   },
@@ -2491,13 +1467,10 @@
    "root": "apps/spotter",
    "app": "spotter",
    "only": [
-    "C33",
     "C43",
     "C45",
     "C48",
     "C50",
-    "C51",
-    "C61",
     "C136",
     "C137",
     "C138",
@@ -2506,81 +1479,29 @@
    "js": {
     "app": "spotter",
     "checks": [
-     "C33",
      "C43",
      "C45",
      "C48",
      "C50",
-     "C51",
-     "C61",
      "C136",
      "C137",
      "C138",
      "C156"
     ],
-    "findings": [
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/e2e",
-      "line": 1,
-      "message": "no e2e spec runs axe: nothing checks the windows for accessibility",
-      "fix": "Use axeViolations / axeEveryDialog of @decryp7/paddock-e2e in the app's specs, in both themes."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/spotter-render/src/adapter.rs",
-      "line": 22,
-      "message": "`start_limit` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/spotter-render/src/launch.rs",
-      "line": 48,
-      "message": "`start_limit` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/spotter-render/src/launch.rs",
-      "line": 202,
-      "message": "`START_LIMIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     },
-     {
-      "check": "C51",
-      "severity": "warn",
-      "rule": 40,
-      "file": "crates/spotter-render/src/launch.rs",
-      "line": 210,
-      "message": "`start_limit` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
-      "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
-     }
-    ],
+    "findings": [],
     "waived": [],
-    "errors": 1,
-    "warnings": 4
+    "errors": 0,
+    "warnings": 0
    }
   },
   {
    "root": "apps/workbench-demo",
    "app": "workbench-demo",
    "only": [
-    "C33",
     "C43",
     "C45",
     "C48",
     "C50",
-    "C51",
-    "C61",
     "C136",
     "C137",
     "C138",
@@ -2589,31 +1510,18 @@
    "js": {
     "app": "workbench-demo",
     "checks": [
-     "C33",
      "C43",
      "C45",
      "C48",
      "C50",
-     "C51",
-     "C61",
      "C136",
      "C137",
      "C138",
      "C156"
     ],
-    "findings": [
-     {
-      "check": "C33",
-      "severity": "error",
-      "rule": 40,
-      "file": "app/e2e",
-      "line": 1,
-      "message": "no e2e spec runs axe: nothing checks the windows for accessibility",
-      "fix": "Use axeViolations / axeEveryDialog of @decryp7/paddock-e2e in the app's specs, in both themes."
-     }
-    ],
+    "findings": [],
     "waived": [],
-    "errors": 1,
+    "errors": 0,
     "warnings": 0
    }
   }

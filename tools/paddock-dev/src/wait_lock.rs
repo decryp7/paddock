@@ -6,6 +6,7 @@
 //! looked at counts as running, so a lock is never taken from a process that might still wait. The takeover itself is guarded
 //! by a kernel lock on a second file (rule 105 (2)), never by that file's existence or age.
 
+use paddock_ci_config::settings::PADDOCK_WAIT_STATE;
 use paddock_proc::{Claim, InstanceLock, Presence, ProcessId, StartTime};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -268,7 +269,7 @@ impl Drop for WorktreeLock {
 
 /// The lock folder of the repository the current folder is in, if any.
 pub fn dir_for(common_dir: &Path) -> PathBuf {
-    crate::git::state_override("PADDOCK_WAIT_STATE").unwrap_or_else(|| common_dir.join("paddock").join("waits"))
+    crate::git::state_override(PADDOCK_WAIT_STATE.name).unwrap_or_else(|| common_dir.join("paddock").join("waits"))
 }
 
 #[cfg(test)]

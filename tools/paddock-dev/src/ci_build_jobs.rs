@@ -39,6 +39,11 @@ use crate::ci_isolation::home;
 use crate::ci_tool::ToolCall;
 use crate::log_text::error_line;
 use clap::Args;
+use paddock_ci_config::settings::{
+    PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_BUILD_JOBS, PADDOCK_CI_CORES, PADDOCK_CI_JOBS_PER_HOST, PADDOCK_CI_RAM_MB,
+    PADDOCK_CI_RESERVED_CORES, PADDOCK_CI_RESERVED_RAM_MB, PADDOCK_CI_RUSTC_MB, PADDOCK_CI_TEST_THREADS, PADDOCK_CI_TEST_WORKERS,
+    PADDOCK_E2E_WORKERS,
+};
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::Duration;
@@ -74,7 +79,7 @@ fn probe(env: &HashMap<String, String>, program: &str, args: &[&str]) -> Option<
 
 impl Host for Probes {
     fn cores(&self, env: &HashMap<String, String>) -> String {
-        if let Some(v) = env.get("PADDOCK_CI_CORES").filter(|v| !v.is_empty()) {
+        if let Some(v) = env.get(PADDOCK_CI_CORES.name).filter(|v| !v.is_empty()) {
             return v.clone();
         }
         let mut n = probe(env, "nproc", &[]).unwrap_or_default();
@@ -91,7 +96,7 @@ impl Host for Probes {
     }
 
     fn ram_mb(&self, env: &HashMap<String, String>) -> String {
-        if let Some(v) = env.get("PADDOCK_CI_RAM_MB").filter(|v| !v.is_empty()) {
+        if let Some(v) = env.get(PADDOCK_CI_RAM_MB.name).filter(|v| !v.is_empty()) {
             return v.clone();
         }
         // Native Windows has none of the files below (the script ran under Git bash, which emulates /proc): ask the system.
@@ -222,7 +227,7 @@ impl Step<'_> {
     fn put_threads(&mut self, threads: i64, why: &str, split: i64, class: Option<i64>) -> Result<(), i32> {
         let os = var(self.env, "RUNNER_OS").unwrap_or("").to_string();
         let (mut t, mut why) = (threads, why.to_string());
-        if let Some(runner) = var(self.env, "PADDOCK_CI_TEST_THREADS") {
+        if let Some(runner) = var(self.env, PADDOCK_CI_TEST_THREADS.name) {
             t = number(runner) / split;
             why = format!("the runner's PADDOCK_CI_TEST_THREADS / {split} test runs at once");
         } else if let Some(class) = class {
@@ -241,7 +246,7 @@ impl Step<'_> {
     /// `(host cores, jobs the host runs at once)` when known: the runner's number is then checked against them (ER-48).
     fn put_workers(&mut self, share: i64, why: &str, lanes: Option<(i64, i64)>) -> Result<(), i32> {
         let (mut w, mut why) = (share, why.to_string());
-        if let Some(runner) = var(self.env, "PADDOCK_CI_TEST_WORKERS") {
+        if let Some(runner) = var(self.env, PADDOCK_CI_TEST_WORKERS.name) {
             w = number(runner);
             why = "the runner's PADDOCK_CI_TEST_WORKERS".to_string();
             if let Some((cores, jobs)) = lanes
@@ -255,7 +260,7 @@ impl Step<'_> {
             }
         }
         let w = w.max(1).to_string();
-        self.put("PADDOCK_E2E_WORKERS", &w, &why)?;
+        self.put(PADDOCK_E2E_WORKERS.name, &w, &why)?;
         self.put("VITEST_MAX_WORKERS", &w, &why)
     }
 }
@@ -268,7 +273,7 @@ fn number(s: &str) -> i64 {
 /// The command over this process's environment.
 pub fn run(args: &BuildJobsArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let windows = cfg!(windows) || var(&env, "PADDOCK_CI_ASSUME_WINDOWS") == Some("1");
+    let windows = cfg!(windows) || var(&env, PADDOCK_CI_ASSUME_WINDOWS.name) == Some("1");
     run_with(&env, &Fleet::load_here(), &Probes, windows, args, out, err)
 }
 
@@ -298,7 +303,7 @@ fn decide(step: &mut Step<'_>, fleet: &Result<Fleet, String>, host: &dyn Host, s
         ));
     }
     let split = number(split_text);
-    if let Some(t) = var(env, "PADDOCK_CI_TEST_THREADS")
+    if let Some(t) = var(env, PADDOCK_CI_TEST_THREADS.name)
         && !is_count(t)
     {
         return Err(step.fail(
@@ -306,7 +311,7 @@ fn decide(step: &mut Step<'_>, fleet: &Result<Fleet, String>, host: &dyn Host, s
             "fix the variable in the runner's runner.envs.",
         ));
     }
-    if let Some(t) = var(env, "PADDOCK_CI_TEST_WORKERS")
+    if let Some(t) = var(env, PADDOCK_CI_TEST_WORKERS.name)
         && !is_count(t)
     {
         return Err(step.fail(
@@ -324,7 +329,7 @@ fn decide(step: &mut Step<'_>, fleet: &Result<Fleet, String>, host: &dyn Host, s
         or_unknown(&os, "unknown")
     ));
 
-    if let Some(bj) = var(env, "PADDOCK_CI_BUILD_JOBS") {
+    if let Some(bj) = var(env, PADDOCK_CI_BUILD_JOBS.name) {
         if !is_count(bj) {
             return Err(step.fail(
                 &format!("PADDOCK_CI_BUILD_JOBS must be a whole number >= 1, not '{bj}'"),
@@ -368,8 +373,8 @@ fn decide(step: &mut Step<'_>, fleet: &Result<Fleet, String>, host: &dyn Host, s
             return Ok(());
         }
     };
-    let share = setting(env, "PADDOCK_CI_JOBS_PER_HOST", &layout.jobs_per_host.to_string());
-    let share_src = if var(env, "PADDOCK_CI_JOBS_PER_HOST").is_some() {
+    let share = setting(env, PADDOCK_CI_JOBS_PER_HOST.name, &layout.jobs_per_host.to_string());
+    let share_src = if var(env, PADDOCK_CI_JOBS_PER_HOST.name).is_some() {
         "the runner's PADDOCK_CI_JOBS_PER_HOST".to_string()
     } else {
         let shown = if os.is_empty() { "unknown" } else { &os };
@@ -386,21 +391,21 @@ fn decide(step: &mut Step<'_>, fleet: &Result<Fleet, String>, host: &dyn Host, s
             "fix the variable in the runner's runner.envs.",
         ));
     }
-    let reserved = setting(env, "PADDOCK_CI_RESERVED_CORES", &layout.reserved_cores.to_string());
+    let reserved = setting(env, PADDOCK_CI_RESERVED_CORES.name, &layout.reserved_cores.to_string());
     if !is_amount(&reserved) {
         return Err(step.fail(
             &format!("PADDOCK_CI_RESERVED_CORES must be a whole number >= 0 without leading zeros, not '{reserved}'"),
             "fix the variable in the runner's runner.envs.",
         ));
     }
-    let ram_kept = setting(env, "PADDOCK_CI_RESERVED_RAM_MB", &layout.reserved_ram_mb.to_string());
+    let ram_kept = setting(env, PADDOCK_CI_RESERVED_RAM_MB.name, &layout.reserved_ram_mb.to_string());
     if !is_amount(&ram_kept) {
         return Err(step.fail(
             &format!("PADDOCK_CI_RESERVED_RAM_MB must be a whole number >= 0 without leading zeros, not '{ram_kept}'"),
             "fix the variable in the runner's runner.envs.",
         ));
     }
-    let per_rustc = setting(env, "PADDOCK_CI_RUSTC_MB", &layout.rustc_mb.to_string());
+    let per_rustc = setting(env, PADDOCK_CI_RUSTC_MB.name, &layout.rustc_mb.to_string());
     if !is_count(&per_rustc) {
         return Err(step.fail(
             &format!("PADDOCK_CI_RUSTC_MB must be a whole number >= 1, not '{per_rustc}'"),
@@ -414,7 +419,7 @@ fn decide(step: &mut Step<'_>, fleet: &Result<Fleet, String>, host: &dyn Host, s
         return Ok(());
     }
     let (cores, reserved_n, share_n) = (number(&n), number(&reserved), number(&share));
-    if var(env, "PADDOCK_CI_JOBS_PER_HOST").is_none()
+    if var(env, PADDOCK_CI_JOBS_PER_HOST.name).is_none()
         && let Some(documented) = layout.cores
         && documented != cores
     {

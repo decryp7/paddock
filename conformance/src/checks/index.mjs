@@ -4,10 +4,7 @@ import C07 from './C07-release-preflight.mjs';
 import C08 from './C08-release-artifacts.mjs';
 import C23 from './C23-process.mjs';
 import C24 from './C24-reviewed-images.mjs';
-import C28 from './C28-baseline.mjs';
-import C32 from './C32-i18n-catalogs.mjs';
 import C34 from './C34-sidecar-self-test.mjs';
-import C62 from './C62-limit-completeness.mjs';
 import C79 from './C79-orphan-guard-hooks.mjs';
 import C85 from './C85-features-register.mjs';
 import C91 from './C91-per-machine.mjs';
@@ -19,11 +16,10 @@ import C111 from './C111-workflow-yaml.mjs';
 import C113 from './C113-timing-jobs.mjs';
 import C128 from './C128-recorded-pid.mjs';
 import C135 from './C135-leak-detector-opt-outs.mjs';
-import C139 from './C139-e2e-ready-directives.mjs';
 import C140 from './C140-per-item-opt-outs.mjs';
 import C143 from './C143-spawn-joined-path.mjs';
 import C169 from './C169-write-atomic.mjs';
 import C171 from './C171-abs-path-literals.mjs';
 
 /** Every check, in id order. A check is { id, title, rule, run(ctx) -> findings[] | Promise<findings[]> }. */
-export const checks = [C07, C08, C23, C24, C28, C32, C34, C62, C79, C85, C91, C98, C99, C104, C110, C111, C113, C128, C135, C139, C140, C143, C169, C171];
+export const checks = [C07, C08, C23, C24, C34, C79, C85, C91, C98, C99, C104, C110, C111, C113, C128, C135, C140, C143, C169, C171];
