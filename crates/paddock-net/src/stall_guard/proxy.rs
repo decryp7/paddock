@@ -155,8 +155,7 @@ fn handle(client: TcpStream, shared: &Shared) {
         ));
         return;
     };
-    // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
-    let watch = Mutex::new(Watch::new(Instant::now()));
+    let watch = Mutex::new(Watch::new(paddock_env::clock::SystemClock.instant()));
     let done = AtomicBool::new(false);
     let (Ok(client2), Ok(upstream2)) = (client.try_clone(), upstream.try_clone()) else {
         return;
@@ -187,18 +186,16 @@ fn pump(
                 {
                     let mut w = lock(watch);
                     if from_client {
-                        // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
-                        w.client_bytes(Instant::now());
+                        w.client_bytes(paddock_env::clock::SystemClock.instant());
                     } else {
-                        // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
-                        w.upstream_bytes(Instant::now());
+                        w.upstream_bytes(paddock_env::clock::SystemClock.instant());
                     }
                 }
                 if to.write_all(&buf[..n]).is_err() {
                     if from_client {
                         // The store did not take the request within a stall: it hangs.
-                        // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
-                        lock(&shared.breaker).trip(Instant::now(), limits.cooldown);
+                        lock(&shared.breaker)
+                            .trip(paddock_env::clock::SystemClock.instant(), limits.cooldown);
                     }
                     break;
                 }

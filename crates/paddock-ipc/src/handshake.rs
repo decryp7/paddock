@@ -211,8 +211,7 @@ impl Authenticator {
         self.refuse(&mut stream, codes::BUSY, message, &sent);
         crate::endlog::log_handshake_end(
             &self.name,
-            // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
-            std::time::Instant::now(),
+            paddock_env::clock::SystemClock.instant(),
             &IpcError::Spawn(message.to_string()),
             sent.get(),
         );

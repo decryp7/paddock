@@ -452,8 +452,7 @@ impl Peer {
         let peer = Peer {
             inner: Arc::new(Inner {
                 id: NEXT_PEER.fetch_add(1, Ordering::Relaxed),
-                // conformance: clock — start of a monotonic timer kept in this value; no test needs to set it
-                started: std::time::Instant::now(),
+                started: paddock_env::clock::SystemClock.instant(),
                 opts,
                 limit: conn.limit,
                 peer_pid,

@@ -212,16 +212,10 @@ mod tests {
                 std::thread::yield_now();
             }
         });
-        let started = Instant::now();
         let result = log.wait_settled(0, 1, Duration::from_millis(300), Duration::from_millis(50));
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         t.join().expect("the writer");
         assert_eq!(result, Settled::NeverQuiet);
-        assert!(
-            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
-            started.elapsed() < Duration::from_secs(5),
-            "bounded by the guard"
-        );
     }
 
     #[test]

@@ -1011,8 +1011,7 @@ impl Accepting {
                                 let id = endlog::next_accept_number();
                                 log_end(
                                     id,
-                                    // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
-                                    Instant::now(),
+                                    paddock_env::clock::SystemClock.instant(),
                                     EndCode::Internal,
                                     Phase::Hello,
                                     ReasonOutcome::Unsent,
