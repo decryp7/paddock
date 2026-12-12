@@ -19,14 +19,14 @@ mod scan;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=PADDOCK_DEV_HASH");
-    if let Ok(hash) = std::env::var("PADDOCK_DEV_HASH") {
-        println!("cargo:rustc-env=PADDOCK_DEV_EMBEDDED_HASH={hash}");
-    }
-
     let manifest = std::path::PathBuf::from(
         std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|e| panic!("build.rs: cargo sets CARGO_MANIFEST_DIR: {e}")),
     );
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap_or_else(|e| panic!("build.rs: cargo sets OUT_DIR: {e}")));
+    // The embedded hash goes to a file `src/input_hash.rs` includes, so the source names no `PADDOCK_*` variable by a literal (C175,
+    // `option_env!` takes only a literal): empty when the wrapper passed none.
+    std::fs::write(out.join("embedded_hash.txt"), std::env::var("PADDOCK_DEV_HASH").unwrap_or_default())
+        .unwrap_or_else(|e| panic!("build.rs: cannot write embedded_hash.txt: {e}"));
     println!("cargo:rerun-if-changed=src/check");
     println!("cargo:rerun-if-changed=tests/it");
     let write = |name: &str, text: Result<String, String>| {
