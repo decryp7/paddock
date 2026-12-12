@@ -285,3 +285,26 @@ fn c24_an_unreadable_review_list_is_not_measured_not_missing() {
 fn live_c24_tree_run_is_sound() {
     live_tree_sound("C24");
 }
+
+/// ER-27: a hash mismatch on a text image that holds CRLF names it. A checkout writes LF everywhere (`.gitattributes`), so a CRLF
+/// copy is the checkout's doing, not an edit; the message says whether the review matches once the line endings are LF. This case has
+/// no JavaScript twin (the JavaScript check only said "changed").
+#[test]
+fn c24_a_changed_hash_names_crlf_line_endings_and_whether_lf_matches_the_review() {
+    let lf = "<svg>\n<g/>\n</svg>\n";
+    let crlf = lf.replace('\n', "\r\n");
+    let review = reviewed(&[row("a.svg", lf, "Ada", "2026-10-25")]);
+    let message = |image: &str| {
+        let d = tree_of(&[("docs/images/a.svg", image), ("docs/images/REVIEWED.md", &review)]);
+        let a = rust_answer("C24", d.path(), "fixture");
+        let findings = a["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{a}");
+        findings[0]["message"].as_str().unwrap().to_string()
+    };
+    let m = message(&crlf);
+    assert!(m.contains("CRLF") && m.contains("matches the review with LF"), "{m}");
+    let edited = message("<svg>\r\n<g id='x'/>\r\n</svg>\r\n");
+    assert!(edited.contains("CRLF") && !edited.contains("matches the review"), "{edited}");
+    let plain = message("<svg>\n<g id='x'/>\n</svg>\n");
+    assert!(!plain.contains("CRLF"), "{plain}");
+}

@@ -121,6 +121,26 @@ fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// What a hash mismatch says about line endings (ER-27). A checkout writes LF everywhere (`.gitattributes`), so a file with CRLF came
+/// from a checkout that did not apply it, not from an edit: the note names that and whether the review matches once they are LF.
+fn crlf_note(bytes: &[u8], reviewed: &str) -> String {
+    if !bytes.windows(2).any(|w| w == b"\r\n") {
+        return String::new();
+    }
+    let lf: Vec<u8> = bytes
+        .iter()
+        .enumerate()
+        .filter(|&(i, &b)| !(b == b'\r' && bytes.get(i + 1) == Some(&b'\n')))
+        .map(|(_, &b)| b)
+        .collect();
+    if sha256_hex(&lf) == reviewed {
+        "; the file has CRLF line endings and matches the review with LF: the checkout did not write LF (.gitattributes says LF)"
+            .to_string()
+    } else {
+        "; the file has CRLF line endings".to_string()
+    }
+}
+
 /// The check.
 pub struct C24;
 
@@ -273,9 +293,10 @@ impl Check for C24 {
                         &reviewed_file,
                         row.line,
                         format!(
-                            "{name} changed since it was reviewed (reviewed {}, now {})",
+                            "{name} changed since it was reviewed (reviewed {}, now {}){}",
                             &row.hash[..12],
-                            &actual[..12]
+                            &actual[..12],
+                            crlf_note(&bytes, &row.hash)
                         ),
                         "Review the new image and update its row.",
                     )),
