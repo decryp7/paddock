@@ -85,8 +85,8 @@ pub fn ensure(root: &Path, env: &HashMap<String, String>, left: Duration) -> Res
         Some(d) => PathBuf::from(d),
         None => root.join("tools/throttle/target"),
     };
-    // conformance: clock — a unique name from the wall clock; its value is never compared
-    let nanos = std::time::SystemTime::now()
+    let nanos = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let target = base.join(format!("heavy-{}-{}-{nanos:x}", &key[..key.len().min(12)], std::process::id()));

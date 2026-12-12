@@ -36,8 +36,7 @@ pub fn exe(name: &str) -> String {
 /// Marks a cache entry `dir` as used now (its modification time), so `./dev`'s prune keeps it for a day. A failure is not fatal (a
 /// miss costs a rebuild) but is printed with its cause, since the prune then ages the entry out (ER-27).
 pub fn touch(dir: &Path) {
-    // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
-    if let Err(e) = paddock_env::file_time::set_modified(dir, SystemTime::now()) {
+    if let Err(e) = paddock_env::file_time::set_modified(dir, paddock_env::clock::SystemClock.system_time()) {
         eprintln!(
             "::warning::tool cache: cannot mark {} as used ({e}); the prune may remove it and the tool is built again. Next step: check the folder's permissions",
             dir.display()
@@ -81,8 +80,12 @@ fn link(tool: &str, bin: &Path, env: &HashMap<String, String>) -> Result<Held, S
         .map_err(|e| format!("cannot hold {tool}: cannot make {}: {e}. Next: make it writable", held.display()))?;
     sweep_holds(&held);
     let dir = held.join(entry_of(&home, bin).unwrap_or_default());
-    // conformance: clock — a unique name from the wall clock; its value is never compared
-    let nanos = next_stamp(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    let nanos = next_stamp(
+        paddock_env::clock::SystemClock
+            .system_time()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
     let path = dir.join(exe(&format!("{tool}-{}-{nanos:x}.{}", std::process::id(), own_namespace())));
     // A file of its own on macOS, a hard link elsewhere (rule 112): either keeps the binary whatever
     // happens to the cache's name. The entry's folder is made again once if the prune removed it in between (it removes only an
@@ -264,8 +267,7 @@ pub fn sweep_holds(dir: &Path) -> SweepReport {
         // conformance: pid-liveness — the process table alone is the point: the recorded start is what a clock step breaks; a reused pid only keeps a record up to a week
         &|pid| paddock_proc::presence(pid),
         cfg!(target_os = "linux"),
-        // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
-        SystemTime::now(),
+        paddock_env::clock::SystemClock.system_time(),
     )
 }
 

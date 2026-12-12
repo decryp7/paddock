@@ -39,8 +39,7 @@ pub fn unique_dir(parent: &Path, label: &str) -> io::Result<PathBuf> {
         let mut h = RandomState::new().build_hasher();
         h.write_u32(attempt);
         h.write_u32(std::process::id());
-        // conformance: clock — a unique name from the wall clock; its value is never compared
-        if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        if let Ok(d) = paddock_env::clock::SystemClock.system_time().duration_since(std::time::UNIX_EPOCH) {
             h.write_u128(d.as_nanos());
         }
         let candidate = parent.join(format!("{label}-{:012x}", h.finish() & 0xffff_ffff_ffff));

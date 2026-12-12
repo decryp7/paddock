@@ -783,8 +783,7 @@ fn command_in(
     // holds is skipped.
     if let Some(targets) = &facts.kept_targets {
         let mut said = Vec::new();
-        // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
-        kept::prune_all(&env, Path::new(targets), std::time::SystemTime::now(), &mut said);
+        kept::prune_all(&env, Path::new(targets), paddock_env::clock::SystemClock.system_time(), &mut said);
         for line in String::from_utf8_lossy(&said).lines() {
             eprintln!("pre-push: {line}");
         }

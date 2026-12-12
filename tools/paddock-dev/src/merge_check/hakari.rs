@@ -57,8 +57,8 @@ impl Scratch {
     /// `.cargo/config.toml` and toolchain file of whichever checkout (the main one, another worktree) is above it.
     #[allow(clippy::disallowed_methods)] // conformance: scratch outside every checkout, see above
     fn new() -> Result<Scratch, String> {
-        // conformance: clock — a unique name from the wall clock; its value is never compared
-        let nanos = std::time::SystemTime::now()
+        let nanos = paddock_env::clock::SystemClock
+            .system_time()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);

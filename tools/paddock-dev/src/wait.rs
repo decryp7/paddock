@@ -56,8 +56,7 @@ pub struct SystemClock(Instant);
 impl SystemClock {
     /// A clock that starts now.
     pub fn new() -> SystemClock {
-        // conformance: clock — this is the crate's own clock adapter
-        SystemClock(Instant::now())
+        SystemClock(paddock_env::clock::SystemClock.instant())
     }
 }
 
@@ -1018,8 +1017,8 @@ fn real_worktree_locks<'a>(presence: &'a dyn Fn(ProcessId) -> Presence) -> Optio
         dir: crate::wait_lock::dir_for(&repo.common_dir),
         root: crate::worktree::git::canonical(Path::new(root.trim())),
         me: ProcessId::of(std::process::id())?,
-        // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
-        now_unix: std::time::SystemTime::now()
+        now_unix: paddock_env::clock::SystemClock
+            .system_time()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
         presence,

@@ -220,8 +220,7 @@ fn sweep(dir: &Path) {
         // conformance: pid-liveness — the process table alone is the point: the recorded start is what a clock step breaks; a reused pid only keeps a record up to a week
         &|pid| paddock_proc::presence(pid),
         cfg!(target_os = "linux"),
-        // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
-        std::time::SystemTime::now(),
+        paddock_env::clock::SystemClock.system_time(),
     );
 }
 

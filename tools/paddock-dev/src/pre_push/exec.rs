@@ -1185,8 +1185,7 @@ pub fn prune_run_logs(root: &Path, keep: usize) {
         // conformance: pid-liveness — the process table alone is the point: the recorded start is what a clock step breaks; a reused pid only keeps a record up to a week
         &|pid| paddock_proc::presence(pid),
         cfg!(target_os = "linux"),
-        // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
-        std::time::SystemTime::now(),
+        paddock_env::clock::SystemClock.system_time(),
     );
 }
 
@@ -1245,8 +1244,8 @@ pub fn claim_run_logs(dir: &Path) {
 
 /// A token no other run has: process id and clock.
 pub fn run_token() -> String {
-    // conformance: clock — a unique name from the wall clock; its value is never compared
-    let nanos = std::time::SystemTime::now()
+    let nanos = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!("{:x}-{nanos:x}", std::process::id())
@@ -1381,8 +1380,7 @@ impl Exec for RealExec {
                         if seen.seen(&log) {
                             self.set_slot(Slot::Taken {
                                 since: began,
-                                // conformance: clock — start of a monotonic timer kept in this value; no test needs to set it
-                                at: Instant::now(),
+                                at: paddock_env::clock::SystemClock.instant(),
                             });
                             build_lock.restamp(&gate.id, unix_now());
                             return;
@@ -2686,7 +2684,7 @@ exit $rc
             let seen = |f: &str| d.path().join(f).is_file();
             let until = |what: &dyn Fn() -> bool| {
                 let t = Instant::now();
-                // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
+                // conformance: clock — hang guard: a condition wait on the log with a 20 s limit; the test ran 0.53 s (nextest, 2026-12-12, host 1-minute load 30 to 46), 37x margin
                 while !what() && t.elapsed() < Duration::from_secs(20) {
                     std::thread::yield_now();
                 }

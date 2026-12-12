@@ -15,7 +15,7 @@ use clap::Args;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 /// The declaration, compiled in (the one copy; tests read it through [`declared`]).
 const DECLARED: &str = include_str!("temp-prefixes.toml");
@@ -254,8 +254,7 @@ pub fn run_with(
         (Err(_), false) => Vec::new(),
     };
     let listing = std::fs::read_dir(&root).map_err(|e| CliError::failure(format!("{} cannot be read: {e}.", root.display())))?;
-    // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
-    let now = SystemTime::now();
+    let now = paddock_env::clock::SystemClock.system_time();
     let mut total = 0u64;
     let mut ours: Vec<Vec<Entry>> = vec![Vec::new(); decl.prefix.len()];
     for item in listing.flatten() {
@@ -329,6 +328,7 @@ pub fn run_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
 
     fn decl(max_count: usize, max_gib: u64, min_age_hours: u64) -> Decl {
         Decl {

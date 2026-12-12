@@ -226,8 +226,8 @@ struct Scratch {
 impl Scratch {
     /// A new file name under `base` (an explicit folder of the run: `ui/dist`, git-ignored), one per run; nothing is created yet.
     fn new(base: &Path) -> Result<Scratch, String> {
-        // conformance: clock — a unique name from the wall clock; its value is never compared
-        let nanos = std::time::SystemTime::now()
+        let nanos = paddock_env::clock::SystemClock
+            .system_time()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         std::fs::create_dir_all(base).map_err(|e| format!("cannot make {}: {e}", base.display()))?;

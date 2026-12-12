@@ -578,8 +578,7 @@ impl Reuse {
 
     /// Drops records older than [`MAX_AGE`] and all but the newest [`KEEP`]; returns how many went.
     pub fn evict(&self) -> usize {
-        // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
-        evict(&self.store, std::time::SystemTime::now(), MAX_AGE, KEEP)
+        evict(&self.store, paddock_env::clock::SystemClock.system_time(), MAX_AGE, KEEP)
     }
 }
 
