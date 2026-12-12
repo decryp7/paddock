@@ -21,8 +21,8 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_micros(&self) -> u64 {
-        // conformance: clock — this is the crate's own clock adapter
-        std::time::SystemTime::now()
+        paddock_env::clock::SystemClock
+            .system_time()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
     }

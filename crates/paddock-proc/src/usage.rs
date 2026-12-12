@@ -700,7 +700,7 @@ mod tests {
         while os
             .cpu_micros(id.pid())
             .is_some_and(|now| now <= first + 20_000)
-            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
+            // conformance: clock — hang guard: a condition wait (the OS has charged some CPU) with a 60 s limit; the test ran 0.14 s (nextest, 2026-12-12, host 1-minute load 30 to 46), 420x margin
             && t.elapsed() < std::time::Duration::from_secs(60)
         {
             std::thread::yield_now();
@@ -917,7 +917,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         let mut x = 0u64;
         // Busy until the OS has charged some CPU (a condition, not a sleep); bounded by the clock only as a safety net.
         while tree_cpu_time(me).is_some_and(|now| now <= before)
-            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
+            // conformance: clock — hang guard: a condition wait (the OS has charged some CPU) with a 60 s limit; the test ran 0.04 s (nextest, 2026-12-12, host 1-minute load 30 to 46), 1400x margin
             && t.elapsed() < std::time::Duration::from_secs(60)
         {
             for i in 0..2_000_000u64 {

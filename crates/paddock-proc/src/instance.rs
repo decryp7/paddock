@@ -333,7 +333,7 @@ mod tests {
     /// lock's) until it execs, so a lock can look held for a moment after its holder let go. Bounded only as a safety net.
     fn until(cond: impl Fn() -> bool) {
         let t = std::time::Instant::now();
-        // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
+        // conformance: clock — hang guard: a safety net of a condition wait with a 30 s limit; the slowest of the 10 tests of this module ran 0.9 s (nextest, 2026-12-12, host 1-minute load 30 to 46), 33x margin
         while t.elapsed() < std::time::Duration::from_secs(30) {
             if cond() {
                 return;

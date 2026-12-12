@@ -46,8 +46,7 @@ impl Default for SysLoad {
         SysLoad {
             cpu: Mutex::new(Cpu {
                 sys,
-                // conformance: clock — start of a monotonic timer kept in this value; no test needs to set it
-                at: std::time::Instant::now(),
+                at: paddock_env::clock::SystemClock.instant(),
                 idle: None,
             }),
         }
