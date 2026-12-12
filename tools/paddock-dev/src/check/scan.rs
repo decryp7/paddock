@@ -5,21 +5,22 @@
 
 use std::path::Path;
 
-/// The numbers of the files `<prefix><n>.rs` in `dir`, ascending; an unreadable folder is an error that names it.
-pub fn numbered(dir: &Path, prefix: &str) -> Result<Vec<u32>, String> {
+/// The numbers of the files `<prefix><n>.rs` in `dir` as the file names write them (`06` for `c06.rs`: the check id `C06` keeps its
+/// leading zero, so its module is `c06` and its struct `C06`), ascending by value; an unreadable folder is an error that names it.
+pub fn numbered(dir: &Path, prefix: &str) -> Result<Vec<String>, String> {
     let rd = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-    let mut out: Vec<u32> = rd
+    let mut out: Vec<(u32, String)> = rd
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter_map(|f| {
             let n = f.strip_prefix(prefix)?.strip_suffix(".rs")?;
             if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            n.parse().ok()
+            Some((n.parse().ok()?, n.to_string()))
         })
         .collect();
     out.sort_unstable();
-    Ok(out)
+    Ok(out.into_iter().map(|(_, n)| n).collect())
 }
 
 /// A Rust string literal for a path (escaped, so a Windows path is one too).
