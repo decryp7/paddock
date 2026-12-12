@@ -22,6 +22,7 @@
 use super::Step;
 use crate::safe_remove::{self, RemoveError};
 use clap::Args as ClapArgs;
+use paddock_ci_config::settings::{PADDOCK_BUILD_FOLDER, PADDOCK_CI_SLOT, PADDOCK_PRUNE_UNIT};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -152,7 +153,7 @@ pub fn size_in_units(dir: &Path, kb: bool) -> u64 {
 }
 
 fn cap_in_units(env: &HashMap<String, String>) -> bool {
-    env.get("PADDOCK_PRUNE_UNIT").is_some_and(|u| u == "kb")
+    env.get(PADDOCK_PRUNE_UNIT.name).is_some_and(|u| u == "kb")
 }
 
 fn home_of(env: &HashMap<String, String>) -> Option<PathBuf> {
@@ -239,7 +240,7 @@ pub fn run_ci(env: &HashMap<String, String>, windows: bool, a: &CiArgs, out: &mu
         windows,
         name: "prune",
     };
-    let Some(dir) = step.var("PADDOCK_BUILD_FOLDER").map(str::to_string) else {
+    let Some(dir) = step.var(PADDOCK_BUILD_FOLDER.name).map(str::to_string) else {
         step.say("prune: no build folder was set in this job; nothing to prune");
         return 0;
     };
@@ -254,7 +255,7 @@ pub fn run_ci(env: &HashMap<String, String>, windows: bool, a: &CiArgs, out: &mu
         }
     };
     if step.isolation(&["owns", &dir, "target"]).is_err() {
-        let slot = step.var("PADDOCK_CI_SLOT").unwrap_or("<slot>").to_string();
+        let slot = step.var(PADDOCK_CI_SLOT.name).unwrap_or("<slot>").to_string();
         step.say(format!(
             "prune: {dir} is not a kept build folder of this job's slot (target-<name>-{slot} in the CI home); leaving it alone"
         ));

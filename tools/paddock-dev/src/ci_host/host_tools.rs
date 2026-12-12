@@ -14,6 +14,7 @@ use crate::ci_isolation::home;
 use crate::ci_tool::{NETWORK_ENV, ToolCall};
 use crate::pathfind::on_path;
 use crate::safe_remove;
+use paddock_ci_config::settings::{PADDOCK_OUT, PADDOCK_ZIP};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
@@ -284,8 +285,8 @@ fn unzip_call(env: &HashMap<String, String>, file: &Path, into: &Path) -> ToolCa
             "-Command",
             "Expand-Archive -Path $env:PADDOCK_ZIP -DestinationPath $env:PADDOCK_OUT",
         ])
-        .env("PADDOCK_ZIP", home::native(&file.display().to_string()))
-        .env("PADDOCK_OUT", home::native(&into.display().to_string()))
+        .env(PADDOCK_ZIP.name, home::native(&file.display().to_string()))
+        .env(PADDOCK_OUT.name, home::native(&into.display().to_string()))
         .timeout(TOOL_TIMEOUT)
 }
 

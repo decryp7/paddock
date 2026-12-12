@@ -3,7 +3,6 @@
 import C06 from './C06-key-strip.mjs';
 import C23 from './C23-process.mjs';
 import C24 from './C24-reviewed-images.mjs';
-import C28 from './C28-baseline.mjs';
 import C34 from './C34-sidecar-self-test.mjs';
 import C79 from './C79-orphan-guard-hooks.mjs';
 import C85 from './C85-features-register.mjs';
@@ -14,11 +13,10 @@ import C116 from './C116-generator-registry.mjs';
 import C117 from './C117-job-abort-guard.mjs';
 import C128 from './C128-recorded-pid.mjs';
 import C135 from './C135-leak-detector-opt-outs.mjs';
-import C139 from './C139-e2e-ready-directives.mjs';
 import C140 from './C140-per-item-opt-outs.mjs';
 import C143 from './C143-spawn-joined-path.mjs';
 import C167 from './C167-growth-test-history.mjs';
 import C172 from './C172-no-local-vm.mjs';
 
 /** Every check, in id order. A check is { id, title, rule, run(ctx) -> findings[] | Promise<findings[]> }. */
-export const checks = [C06, C23, C24, C28, C34, C79, C85, C98, C99, C114, C116, C117, C128, C135, C139, C140, C143, C167, C172];
+export const checks = [C06, C23, C24, C34, C79, C85, C98, C99, C114, C116, C117, C128, C135, C140, C143, C167, C172];

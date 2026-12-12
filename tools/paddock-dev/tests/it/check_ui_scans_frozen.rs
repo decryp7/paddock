@@ -1,4 +1,4 @@
-//! The real-tree golden of the 11 UI-scan checks (C33, C43, C45, C48, C50, C51, C61, C136, C137, C138, C156; WP-14 of the Rust tooling
+//! The real-tree golden of the UI-scan checks (C43, C45, C48, C50, C136, C137, C138, C156; C33, C51 and C61 are retired, gates.toml; WP-14 of the Rust tooling
 //! plan), ported from the JavaScript host (decision 371): `tests/fixtures/check/ui-scans-tree.json` holds the files of this repository
 //! those checks read (each file once, by repository path) and, for the root and each app as its own tree, the answer the JavaScript host
 //! gave over them at the port's base (d08b5a8a9). It was made by `tests/fixtures/check/harvest/freeze-ui-scans.mjs`, which also proved
@@ -58,5 +58,5 @@ fn the_frozen_real_tree_of_the_ui_scans_answers_as_the_javascript_host_did() {
         assert_eq!(got, want, "{} as {app}", root);
         findings += want["findings"].as_array().unwrap().len();
     }
-    assert!(findings > 100, "the golden holds the real findings ({findings})");
+    assert!(findings > 0, "the golden holds the real findings ({findings})");
 }

@@ -14,6 +14,7 @@ use crate::input_hash::{self, Real};
 use crate::throttle;
 pub use crate::tool_cache::Held;
 use crate::tool_cache::{exe, home, touch};
+use paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -81,7 +82,7 @@ pub fn ensure(root: &Path, env: &HashMap<String, String>, left: Duration) -> Res
             "the push gate's budget was spent before heavy ({key}) could be built. Next: re-run `./dev check --pre-push`"
         ));
     }
-    let base = match env.get("PADDOCK_DEV_TARGET_DIR").filter(|d| !d.is_empty()) {
+    let base = match env.get(PADDOCK_DEV_TARGET_DIR.name).filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => root.join("tools/throttle/target"),
     };

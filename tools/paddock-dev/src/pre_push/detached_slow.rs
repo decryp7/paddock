@@ -25,13 +25,14 @@
 //! The decision is pure ([`decide`]); the process work is behind [`Starter`] so a test never starts a process (ER-14, ER-45).
 
 use super::train_split::SlowState;
+use paddock_ci_config::settings::PADDOCK_DETACHED_SLOW_ENTRY;
 use paddock_proc::{Presence, ProcessId, StartTime};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// The environment variable that names the registry entry file of a detached run: set by the starter on the child, read by the child
 /// to remove its entry at its end ([`EntryGuard`]).
-pub const ENTRY_VAR: &str = "PADDOCK_DETACHED_SLOW_ENTRY";
+pub const ENTRY_VAR: &str = PADDOCK_DETACHED_SLOW_ENTRY.name;
 
 /// The command the hook starts, after the program: what the detached run is.
 pub const COMMAND: &[&str] = &["check", "--pre-push", "--refs-from-stdin", "--set", "slow"];
