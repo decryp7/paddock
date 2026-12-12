@@ -235,7 +235,7 @@ pub fn try_wait_ready_or_exit<S: Started, T>(
     what: &str,
     probe: impl FnMut() -> Option<T>,
 ) -> Result<StartOutcome<T>, HangGuardExpired> {
-    let clock = RealClock(Instant::now());
+    let clock = RealClock(paddock_env::clock::SystemClock.instant());
     wait_on(child, what, HANG_GUARD, &clock, probe)
 }
 

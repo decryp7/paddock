@@ -4165,6 +4165,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "paddock-commands",
+ "paddock-env",
  "paddock-workspace-hack",
  "proptest",
  "serde",
@@ -4885,6 +4886,7 @@ name = "paddock-testkit-start"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "paddock-env",
  "paddock-proc",
  "paddock-testkit",
  "paddock-workspace-hack",

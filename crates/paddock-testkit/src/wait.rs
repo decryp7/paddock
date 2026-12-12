@@ -20,12 +20,14 @@ pub const LAST: Duration = Duration::from_millis(20);
 /// Polls `f` until it returns `Some(value)`; `None` after `guard`. The last poll happens after the bound too, so a value that arrived
 /// while the thread slept is not lost.
 pub fn poll_for<T>(guard: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let end = Instant::now() + guard;
     let mut pause = FIRST;
     loop {
         if let Some(v) = f() {
             return Some(v);
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if Instant::now() >= end {
             return f();
         }
@@ -46,11 +48,13 @@ pub fn poll_until_within(guard: Duration, mut f: impl FnMut() -> bool) -> bool {
 /// where [`poll_until_within`]'s fast poll would run them back to back.
 #[must_use]
 pub fn retry_within(guard: Duration, every: Duration, mut f: impl FnMut() -> bool) -> bool {
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let end = Instant::now() + guard;
     loop {
         if f() {
             return true;
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if Instant::now() >= end {
             return false;
         }
@@ -200,6 +204,7 @@ pub fn guarded<T: Send + 'static>(
             ))),
         );
     });
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let began = Instant::now();
     let mut guard = StallGuard::new(stall_limit, Duration::ZERO, progress.get());
     loop {
@@ -238,6 +243,7 @@ pub enum Look<T> {
 ///
 /// The bound of the whole test stays nextest's: keep `no_progress` well under it, so a stall fails here with this message first.
 pub fn wait_progressing<T>(what: &str, no_progress: Duration, look: impl FnMut() -> Look<T>) -> T {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let began = Instant::now();
     wait_progressing_on(
         what,

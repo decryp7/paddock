@@ -111,7 +111,13 @@ impl PathGrants {
         access: Access,
         source: GrantSource,
     ) -> Result<GrantedPath> {
-        self.grant_at(window, path, access, source, Instant::now())
+        self.grant_at(
+            window,
+            path,
+            access,
+            source,
+            paddock_env::clock::SystemClock.instant(),
+        )
     }
 
     pub(crate) fn grant_at(
@@ -178,7 +184,13 @@ impl PathGrants {
         access: Access,
         extensions: &[&str],
     ) -> Result<GrantedPath> {
-        self.check_at(window, raw, access, extensions, Instant::now())
+        self.check_at(
+            window,
+            raw,
+            access,
+            extensions,
+            paddock_env::clock::SystemClock.instant(),
+        )
     }
 
     pub(crate) fn check_at(

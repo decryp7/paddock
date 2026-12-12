@@ -286,6 +286,7 @@ mod tests {
             "{text}"
         );
         assert!(
+            // conformance: clock — a lower bound on the gaps the server sleeps: a busy machine only makes it larger
             started.elapsed() >= Duration::from_millis(100),
             "the three bytes took their gaps"
         );

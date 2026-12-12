@@ -2437,6 +2437,7 @@ dependencies = [
 name = "paddock-testkit-start"
 version = "0.1.0"
 dependencies = [
+ "paddock-env",
  "paddock-proc",
  "paddock-testkit",
  "paddock-workspace-hack",

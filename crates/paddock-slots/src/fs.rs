@@ -253,11 +253,13 @@ fn lock_within(
     pause: std::time::Duration,
     mut attempt: impl FnMut() -> Result<bool, std::io::Error>,
 ) -> Result<bool, std::io::Error> {
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let deadline = std::time::Instant::now() + grace;
     loop {
         if attempt()? {
             return Ok(true);
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if std::time::Instant::now() >= deadline {
             return Ok(false);
         }

@@ -133,6 +133,7 @@ fn sequence(
 ) -> f64 {
     let repo = tempfile::tempdir_in(root).unwrap();
     let shared = tempfile::tempdir_in(root).unwrap();
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let t = Instant::now();
     for (i, args) in STEPS.iter().enumerate() {
         if i == 1 {
