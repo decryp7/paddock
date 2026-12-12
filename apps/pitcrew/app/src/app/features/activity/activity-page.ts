@@ -3,7 +3,7 @@ import { Router, RouterLink } from '@angular/router';
 import type { ActivityReply, JobConclusion } from '../../core/api.types';
 import { ClockService } from '../../core/clock.service';
 import { ThemeService } from '../../core/theme.service';
-import { Chart } from '../../shared/charts/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { jobsPerDayOption, sumJobDays } from '../../shared/charts/chart-options';
 import { MatTooltip } from '@angular/material/tooltip';
 import { formatBytes, formatCount, formatDateTime, formatDuration, formatPermille, formatRelative } from '../../shared/format';
@@ -43,7 +43,7 @@ export function withJobsAxis(option: Record<string, unknown>): Record<string, un
 /** History per runner or for all: per-runner table, uptime timeline, jobs per day, updates and recent jobs. */
 @Component({
   selector: 'pc-activity-page',
-  imports: [RouterLink, DebriefButton, Chart, Timeline, LoadState, EmptyState, MatTooltip, TrendBars],
+  imports: [RouterLink, DebriefButton, PdChart, Timeline, LoadState, EmptyState, MatTooltip, TrendBars],
   providers: [ActivityStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './activity-page.html',

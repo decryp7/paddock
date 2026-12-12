@@ -7,6 +7,7 @@
 //! runs both on one repository. When an input has uncommitted changes (`git status --porcelain --untracked-files=all`), the
 //! hash cannot describe the files and the wrapper builds.
 
+use paddock_ci_config::settings::PADDOCK_DEV_WRAPPER_HASH;
 use paddock_cli::{CliError, Report};
 use paddock_proc::{Limits, command as proc_command, run_bounded};
 use serde_json::json;
@@ -15,7 +16,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The hash the binary was built from, when the wrapper passed it (`PADDOCK_DEV_HASH`).
-pub const EMBEDDED: Option<&str> = option_env!("PADDOCK_DEV_EMBEDDED_HASH");
+pub const EMBEDDED: Option<&str> = embedded_from(include_str!(concat!(env!("OUT_DIR"), "/embedded_hash.txt")));
+
+/// The hash in the file build.rs writes to OUT_DIR from `PADDOCK_DEV_HASH`: empty when the wrapper passed none (`option_env!` takes
+/// only a literal, so the source names no variable, C175).
+pub const fn embedded_from(file: &str) -> Option<&str> {
+    if file.is_empty() { None } else { Some(file) }
+}
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -393,7 +400,7 @@ pub fn command() -> Result<Report, CliError> {
         .map_err(|e| e.with_hint("Run ./dev inside the Paddock repository."))?;
     let vars: Vec<(String, String)> = crate::process_env::vars().collect();
     let h = compute(&Real, &env, &vars, Path::new(root.trim()))?;
-    let wrapper = env("PADDOCK_DEV_WRAPPER_HASH");
+    let wrapper = env(PADDOCK_DEV_WRAPPER_HASH.name);
     let text = format!(
         "hash     {}\nwrapper  {}\nembedded {}\ndirty    {}",
         h.hash,
@@ -427,6 +434,26 @@ pub fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    /// The binary embeds the `PADDOCK_DEV_HASH` the build ran with (cargo gives rustc the same environment, and build.rs keeps
+    /// `rerun-if-env-changed` for it), and nothing when none was passed.
+    #[test]
+    fn the_embedded_hash_is_the_build_time_hash_variable() {
+        let built = option_env!("PADDOCK_DEV_HASH").filter(|h| !h.is_empty());
+        assert_eq!(EMBEDDED, built);
+    }
+
+    /// Case: the wrapper passed no hash, the file is empty, nothing is embedded.
+    #[test]
+    fn an_empty_hash_file_embeds_nothing() {
+        assert_eq!(embedded_from(""), None);
+    }
+
+    /// Case: the wrapper passed `PADDOCK_DEV_HASH=abc123`, the file holds it, and it is the embedded hash.
+    #[test]
+    fn a_hash_in_the_file_is_the_embedded_hash() {
+        assert_eq!(embedded_from("abc123"), Some("abc123"));
+    }
 
     /// The child echoes more than a pipe holds: its output must be read while it runs, or it blocks until the limit.
     #[cfg(unix)]

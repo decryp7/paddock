@@ -23,6 +23,7 @@ use super::gates::GateRun;
 use crate::git::Git;
 use crate::queue::real::{Child, GitTrain};
 use crate::trailers::split_sync_ref;
+use paddock_ci_config::settings::{PADDOCK_SYNC_TRIAL_DISPATCH, PADDOCK_TRIAL_DIR};
 use paddock_cli::Exit;
 use paddock_proc::{Limits, command, run_bounded};
 use serde_json::json;
@@ -135,7 +136,7 @@ pub struct Real;
 
 impl Dispatcher for Real {
     fn dispatch(&self, root: &Path, trial_dir: &Path, member: &str, train: &str, max: &str, extra: &Extra<'_>) -> Result<GateRun, String> {
-        let program = match std::env::var_os("PADDOCK_SYNC_TRIAL_DISPATCH") {
+        let program = match std::env::var_os(PADDOCK_SYNC_TRIAL_DISPATCH.name) {
             Some(p) => p.into(),
             None => crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}"))?,
         };
@@ -150,7 +151,7 @@ impl Dispatcher for Real {
         if !extra.activate.is_empty() {
             cmd.args(["--activate", &extra.activate.join(",")]);
         }
-        cmd.env("PADDOCK_TRIAL_DIR", trial_dir).current_dir(root);
+        cmd.env(PADDOCK_TRIAL_DIR.name, trial_dir).current_dir(root);
         let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("`ci dispatch` could not run: {e}"))?;
         let code = match out.outcome {
             paddock_proc::Outcome::Exited(st) => st.code(),
@@ -298,6 +299,13 @@ pub fn run_id(text: &str) -> Option<u64> {
         .rev()
         .filter_map(|l| l.trim().strip_prefix("run "))
         .find_map(|n| n.trim().parse().ok())
+}
+
+/// Starts the trial of `member` on `train` and says what came of it: the one function every caller dispatches through (`merge sync-member`
+/// for a member's sync ref, `merge ready-check` for a queued branch, decision 387), so a trial made by either is the same command with the
+/// same `--activate` apps, held by the same dispatch token and the same runner-busy wait.
+pub fn start(dispatcher: &dyn Dispatcher, root: &Path, trial_dir: &Path, member: &str, train: &str, max: &str, extra: &Extra<'_>) -> Step {
+    interpret(dispatcher.dispatch(root, trial_dir, member, train, max, extra), member, train)
 }
 
 /// The step for what the dispatch answered: the run id on a dispatch that exited 0 and printed one; anything else is not a started trial.

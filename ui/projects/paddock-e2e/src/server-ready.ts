@@ -12,6 +12,8 @@ import { isAbsolute, resolve } from 'node:path';
 
 /** One server a run needs. */
 export interface ServerSpec {
+  /** The server's name, which `PADDOCK_E2E_SERVERS` selects by (`paddockServers`); usually the app it serves. */
+  readonly name?: string;
   /** The shell command that serves the app. */
   readonly command: string;
   /** The URL that answers once the app is up. */

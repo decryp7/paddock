@@ -5,7 +5,7 @@ import type { UsageCounters } from '../../core/api.types';
 import { LiveStore } from '../../core/live.store';
 import { ThemeService } from '../../core/theme';
 import { usageChart, type UsageMetric } from '../../shared/charts/chart-options';
-import { EChart } from '../../shared/charts/echart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { bytesIn, bytesUnit, compact, int } from '../../shared/format';
 import { MatTableModule } from '@angular/material/table';
 import { MatTooltipModule } from '@angular/material/tooltip';
@@ -22,7 +22,7 @@ import { SuEmptyState, SuSegmentedControl, type SuSegment } from '@decryp7/paddo
 /** The dashboard's compact usage chart: tokens or requests per app over 24 h, 7 d or 30 d, with a legend of totals. */
 @Component({
   selector: 'pw-usage-card',
-  imports: [MatButton, MatIcon, SuEmptyState, SuSegmentedControl, Panel, EChart, RouterLink, CacheTiles, MatTableModule, MatTooltipModule],
+  imports: [MatButton, MatIcon, SuEmptyState, SuSegmentedControl, Panel, PdChart, RouterLink, CacheTiles, MatTableModule, MatTooltipModule],
   providers: [UsageStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -38,7 +38,7 @@ import { SuEmptyState, SuSegmentedControl, type SuSegment } from '@decryp7/paddo
             <a slot="action" matButton="outlined" routerLink="/apps">Apps & keys</a>
           </pd-empty-state>
         } @else {
-          <pw-echart [option]="option()" [themeKey]="chartKey()" height="170px" [label]="chartLabel()" />
+          <pd-chart [showTitle]="false" [option]="option()" [height]="170" [label]="chartLabel()" />
           <pw-cache-tiles class="cache" [totals]="s.totals" />
           <!-- One row per app, units in the headers (UI review 2 rule 5): never "tokens", "requests" and "peak" on every row. -->
           <table mat-table class="totals" [dataSource]="s.apps" [trackBy]="byApp" [fixedLayout]="true" aria-label="Usage per app">
@@ -148,7 +148,6 @@ export class UsageCard implements OnInit {
   }
   protected readonly rangeText = computed(() => USAGE_RANGE_TEXT[this.store.range()]);
   private readonly names = computed(() => new Map(this.live.apps().map((a) => [a.id, a.name])));
-  protected readonly chartKey = computed(() => `${this.theme.resolved()}:${this.store.range()}:${this.metric()}`);
   protected readonly option = computed<EChartsCoreOption>(() => {
     const s = this.store.series();
     return s ? usageChart(s, this.metric(), 'app', this.theme.tokens(), (id) => this.name(id)) : {};

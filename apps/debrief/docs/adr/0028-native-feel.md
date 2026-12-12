@@ -2,7 +2,8 @@
 
 - Status: accepted (2026-10-21), amended by [ADR 0034](0034-native-window-capture.md) (the picture in an error snapshot is
   taken by the platform webview, not by rasterising the page) and [ADR 0035](0035-view-areas-and-perspectives.md) (`Alt+←`/`Alt+→`
-  and the mouse's back/forward buttons are Debrief's own history, not browser navigation)
+  and the mouse's back/forward buttons are Debrief's own history, not browser navigation); the interface font amended by user
+  decision 354 (2026-12-09): the family's bundled Inter on every OS, not the OS font, and the "Interface font" setting is removed
 - Related: ADR 0018 (themes), ADR 0024 (docked browser), `app/src/app/core/native-feel.ts`,
   `app/src-tauri/src/native_feel.rs`
 

@@ -21,8 +21,8 @@ describe('AppUsage', () => {
   it('shows the range totals, a chart and the limits with progress and words', async () => {
     const { el } = await mount();
     expect(text(el.querySelector('.figures')!)).toContain('Requests');
-    expect(el.querySelectorAll('pw-echart').length).toBe(1);
-    expect(el.querySelector('pw-echart')!.getAttribute('aria-label')).toContain('Spotter over the last 24 hours');
+    expect(el.querySelectorAll('pd-chart').length).toBe(1);
+    expect(el.querySelector('pd-chart [role=img]')!.getAttribute('aria-label')).toContain('Spotter over the last 24 hours');
     const limits = Array.from(el.querySelectorAll('.limits li'));
     expect(limits.map((l) => l.querySelector('.name')!.textContent)).toEqual(['Requests per minute', 'Requests per day', 'Tokens per day', 'Tokens per month']);
     const bar = limits[2]!.querySelector('[role="progressbar"]')!;
@@ -50,14 +50,14 @@ describe('AppUsage', () => {
     (Array.from(el.querySelectorAll('[aria-label="Usage range"] button')).find((b) => b.textContent!.trim() === '30d') as HTMLButtonElement).click();
     await settle(fixture);
     expect(spy).toHaveBeenCalledWith('30d', 'spotter');
-    expect(el.querySelector('pw-echart')!.getAttribute('aria-label')).toContain('the last 30 days');
+    expect(el.querySelector('pd-chart [role=img]')!.getAttribute('aria-label')).toContain('the last 30 days');
     const metrics = Array.from(el.querySelectorAll('[aria-label="Metric"] button')) as HTMLButtonElement[];
     expect(metrics.map((m) => m.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
     metrics[2]!.click();
     await settle(fixture);
     await new Promise((r) => requestAnimationFrame(() => r(null)));
     expect(metrics[2]!.getAttribute('aria-checked')).toBe('true');
-    expect(el.querySelector('pw-echart')!.getAttribute('aria-label')).toContain('Peak memory');
+    expect(el.querySelector('pd-chart [role=img]')!.getAttribute('aria-label')).toContain('Peak memory');
     const last = FakeChart.all[0]!.options.at(-1)!.option as { series: { name: string }[] };
     expect(last.series.map((s) => s.name)).toEqual(['Peak memory']);
   });

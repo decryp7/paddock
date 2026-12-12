@@ -95,3 +95,9 @@ pub fn hold(dir: &Path) -> Result<Hold, String> {
 pub fn lock_path(repo: &Repo, k: usize) -> PathBuf {
     repo.common_dir.join("paddock").join("ready-check").join(format!("lane-{k}.lock"))
 }
+
+/// The file beside lane `k`'s lock in which its holder says who it is (`lane-<k>.info`, decision 386): written after the claim, removed with
+/// the lane, read only to name the holder. The lock decides, never this file.
+pub fn info_path(repo: &Repo, k: usize) -> PathBuf {
+    lock_path(repo, k).with_extension("info")
+}
