@@ -123,10 +123,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// What a hash mismatch says about line endings (ER-27). A checkout writes LF everywhere (`.gitattributes`), so a file with CRLF came
 /// from a checkout that did not apply it, not from an edit: the note names that and whether the review matches once they are LF.
-fn crlf_note(bytes: &[u8], reviewed: &str) -> String {
+fn crlf_note(bytes: &[u8], reviewed: &str, git_says: impl FnOnce() -> String) -> String {
     if !bytes.windows(2).any(|w| w == b"\r\n") {
         return String::new();
     }
+    let git = git_says();
     let lf: Vec<u8> = bytes
         .iter()
         .enumerate()
@@ -134,11 +135,33 @@ fn crlf_note(bytes: &[u8], reviewed: &str) -> String {
         .map(|(_, &b)| b)
         .collect();
     if sha256_hex(&lf) == reviewed {
-        "; the file has CRLF line endings and matches the review with LF: the checkout did not write LF (.gitattributes says LF)"
-            .to_string()
+        format!(
+            "; the file has CRLF line endings and matches the review with LF: the checkout did not write LF (.gitattributes says LF){git}"
+        )
     } else {
-        "; the file has CRLF line endings".to_string()
+        format!("; the file has CRLF line endings{git}")
     }
+}
+
+/// What git says about the line endings of one image and the settings that decide them (ER-27: C24 on Windows, run 10230, had CRLF
+/// images in a checkout whose .gitattributes says LF). Read once per run, for the first image that has CRLF, and only for that one
+/// file: `git ls-files --eol` over a whole partial clone fetches every missing blob (measured: 15 minutes in kept-clone, run 10236).
+fn git_line_endings(ctx: &Ctx, file: &str, said: &mut bool) -> String {
+    if *said || ctx.is_in_memory() {
+        return String::new();
+    }
+    *said = true;
+    let ask = |args: &[&str]| {
+        super::baseline::git(ctx.root(), args)
+            .map(|s| s.trim().replace('\t', " "))
+            .unwrap_or_else(|(m, _)| m)
+    };
+    let eol = ask(&["ls-files", "--eol", "--", file]);
+    let config = ask(&["config", "--show-origin", "--get-regexp", r"^core\.(autocrlf|eol|safecrlf)$"]).replace('\n', "; ");
+    format!(
+        "; git says `{eol}`; settings: {}",
+        if config.is_empty() { "none".into() } else { config }
+    )
 }
 
 /// The check.
@@ -176,6 +199,7 @@ impl Check for C24 {
         let mut out = Vec::new();
         let mut probes = 0;
         let mut unread: Vec<String> = Vec::new();
+        let mut said_git = false;
         let captured = outside(ctx);
         for (dir, hashes) in roots(ctx) {
             let mut images: Vec<String> = ctx
@@ -296,7 +320,7 @@ impl Check for C24 {
                             "{name} changed since it was reviewed (reviewed {}, now {}){}",
                             &row.hash[..12],
                             &actual[..12],
-                            crlf_note(&bytes, &row.hash)
+                            crlf_note(&bytes, &row.hash, || git_line_endings(ctx, f, &mut said_git))
                         ),
                         "Review the new image and update its row.",
                     )),

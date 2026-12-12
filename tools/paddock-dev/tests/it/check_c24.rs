@@ -308,3 +308,20 @@ fn c24_a_changed_hash_names_crlf_line_endings_and_whether_lf_matches_the_review(
     let plain = message("<svg>\n<g id='x'/>\n</svg>\n");
     assert!(!plain.contains("CRLF"), "{plain}");
 }
+
+/// ER-27: in a git work tree the CRLF note also says what git reports for the image and the settings that decide line endings, read for
+/// that one file only (a whole-tree `--eol` over a partial clone fetches every missing blob).
+#[test]
+fn c24_a_crlf_image_in_a_work_tree_gets_gits_own_words_and_settings() {
+    let lf = "<svg>\n<g/>\n</svg>\n";
+    let review = reviewed(&[row("a.svg", lf, "Ada", "2026-10-25")]);
+    let d = tree_of(&[("docs/images/a.svg", lf), ("docs/images/REVIEWED.md", &review)]);
+    crate::ported::git(d.path(), &["init", "-q"]);
+    crate::ported::git(d.path(), &["add", "-A"]);
+    crate::ported::git(d.path(), &["commit", "-q", "-m", "x"]);
+    std::fs::write(d.path().join("docs/images/a.svg"), lf.replace('\n', "\r\n")).unwrap();
+    let a = rust_answer("C24", d.path(), "fixture");
+    let message = a["findings"][0]["message"].as_str().unwrap().to_string();
+    assert!(message.contains("git says `i/lf") && message.contains("w/crlf"), "{message}");
+    assert!(message.contains("settings:"), "{message}");
+}
