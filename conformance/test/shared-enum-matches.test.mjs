@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { RUST_TEST_FILE } from '../src/checks/C71-test-timing.mjs';
+import { RUST_TEST_FILE } from '../src/util/mask-rust.mjs';
 import { enumMatches } from '../src/util/shared-enum-matches.mjs';
 import { enforceShrinkOnly } from '../src/util/baseline.mjs';
 import { openTree } from '../src/util/fs.mjs';
