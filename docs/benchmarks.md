@@ -4270,3 +4270,46 @@ read-only, one run, 2026-12-11; sizes are on-disk blocks, so a guide and not a c
   | Debrief | 177.2 | 12.7 |
 
 - **Notes:** Dyno's earlier cold run was 139.9 s (2026-12-02 entry above). Both rows are heavy rows that run beside the others (rank 3), so a push adds about the warm figure, and the cold figure once per worktree. Findings raised by the first Clippy of all four apps with all targets on the current tree: none (exit 0 for Pitcrew, Dyno, Debrief and Pitwall).
+
+## Rule 54's `./dev` step: before and after WP-C (2026-12-12, decision 383)
+
+Measured from the Actions job logs and step timings through the runs API (`/usr/bin/python3 -I`; the token is read from the environment
+and printed nowhere). The step is "Run ./.gitea/actions/build-jobs": it runs `dev-tool-cache`, then `kit.sh`, which gets `./dev` for the job
+(a composite step, so its time includes making the tool). Runner `d-gtr9` (Linux), the Mac and Windows runners.
+
+**The train bk measurement (median 195 s over 21 Linux jobs, no gain over the old 175 s) was taken on code without WP-C.**
+`ci/rule54-not-a-release` (299d15ea8, d1d7dc01e) was moved to train bl and is not in `origin/main` (a9648be8e; `git merge-base
+--is-ancestor` says no), so the seven rule-54 runs of bk (10189, 10194, 10201, 10209, 10217, 10219, 10220, tree = bk's tip plus the
+activation commit) ran the pre-WP-C workflows. 26 of the 32 Linux jobs that run the step (all but Debrief's six non-bundle jobs) log
+`kit: shell (PADDOCK_DEV_DOWNLOAD=0 (a release or rule 54 run))` and `dev-tool-cache: this job builds ./dev from source (PADDOCK_DEV_DOWNLOAD=0 ...)`,
+and the compile cache was off: `sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run)`, sccache stats of
+the bundle, quick-check and app jobs 0 to 2 hits in 643 to 1494 compile requests (0.00 to 0.31 %).
+
+**What the prebuilt tool does and does not do.** A rule-54 run tests a train tip before it lands, and `paddock-dev` is published to the main
+store only from `main` after a landing. For a train tip the store answers `HTTP 404` (`paddock-dev-x86_64-unknown-linux-gnu.sha256`, also for
+macOS and Windows), so the tool is never fetched in a rule-54 run; the gain comes from the runner's compile cache of the self-build
+(`/sccache/paddock-dev-build-cache`) and the runner's tool store, not from a download.
+
+Same-run evidence of that path in bk's Debrief run 10189 (its non-bundle jobs were not forced to `0`): `dev: built paddock-dev ... in 25 s (not
+downloaded)` with `compile cache of the self-build: 325 hits, 0 misses`, then the other jobs of the run 9 to 15 s; the step 10 to 41 s. In an
+ordinary ci.yml run (10164, the train's own full run) the step is 0 to 3 s because `dev-tool-cache` restores the tool.
+
+**After: one dispatch of `workbench-demo-release.yml` on `ci/rule54-not-a-release` itself (run 10226, green, 16 min)**, not a throwaway ref and not a
+train tip (the branch's base is older: rustc 1.99.1 where main has 1.100.0), against the same workflow in bk's run 10219:
+
+| job | step before (10219) | step after (10226) | whole job before | whole job after |
+|---|---|---|---|---|
+| gates (Linux, first job of the run) | 179 s | 87 s (built in 84 s, 6 hits, 319 misses: another compiler than the cache holds) | 450 s | 363 s |
+| bundle (Linux) | 147 s | 9 s (built in 7 s, 325 hits, 0 misses) | 463 s | 352 s |
+| bundle (macOS) | 0 s | 70 s (built in 68 s) | 287 s | 409 s |
+| bundle (Windows) | 4 s | 177 s (built in 163 s) | 485 s | 618 s |
+
+So WP-C does take effect: the Linux jobs stop building the tool from source (-90 to -110 s a job here; 195 s to about 10 s once the cache has
+the compiler's objects, 80 s when it has not). **But it makes the macOS and Windows installer jobs slower**: their `build-jobs` step was 0 and 4 s
+because the shell path never made `./dev` there, and now builds it (68 s, 163 s) on the two single-machine runners that rule 54 waits for
+(12.5 h in bk, almost all of it waiting for runners). Whole job +122 s and +133 s. One run each; no repeat, so these are single readings (load not
+controlled; nothing else ran on those runners in 10226).
+
+Not measured: a rule-54 dispatch of a train tip with WP-C (`./dev ci rule54 --member ci/rule54-not-a-release`), the Linux gain on a branch whose
+compiler matches the runner's compile cache, and the macOS and Windows cost over repeats. Next step: keep the shell path (`PADDOCK_DEV_DOWNLOAD: '0'`)
+for the macOS and Windows legs of the bundle matrix in WP-C, or make `./dev` available there some cheaper way, then repeat the dispatch above.
