@@ -835,6 +835,9 @@ pub fn execute(
 pub struct History<'a> {
     /// Earlier commits of the train that have a record, nearest first.
     pub earlier: Vec<String>,
+    /// The apps whose tests ran green in the tip's counting `ci.yml` run (user decision 382): a pass of one of them with the gates off
+    /// holds, because its tests are that run's. Empty when the run is unknown or tested none of them.
+    pub tested: BTreeSet<String>,
     /// `plan(from, to)`: the planner's answer for `from..to`.
     pub between: &'a dyn Fn(&str, &str) -> Result<Value, String>,
 }
@@ -880,6 +883,12 @@ pub fn landing_state_with(
         Ok(e) => e.unwrap_or_default(),
         Err(e) => return Rule54State::NotHeld(e),
     };
+    // An installer-only run (gates off) of an app the counting run tested lacks nothing: its tests are that run's (decision 382).
+    for entry in all.iter_mut().filter(|(a, _)| history.tested.contains(*a)).map(|(_, e)| e) {
+        if matches!(entry.verdict.as_str(), "green" | "accepted") {
+            entry.gates = true;
+        }
+    }
     let mut between: BTreeMap<&str, Result<Value, String>> = BTreeMap::new();
     for app in &required {
         if all.get(app).is_some_and(|e| e.holds() || e.verdict == "red") {
@@ -922,8 +931,8 @@ fn earlier_tips(root: &std::path::Path, state: &std::path::Path, tip: &str) -> V
 pub const MAX_HISTORY: usize = 200;
 
 /// [`landing_state_with`] for the checkout at `root`: the planner is run for `origin/main..tip`, the workflows are read at `tip`, and
-/// the record read from the state folder.
-pub fn landing_state(root: &std::path::Path, tip: &str) -> record::Rule54State {
+/// the record read from the state folder. `tested` are the apps the tip's counting `ci.yml` run tested ([`History::tested`]).
+pub fn landing_state(root: &std::path::Path, tip: &str, tested: &BTreeSet<String>) -> record::Rule54State {
     let git = crate::git::Git::new(root);
     let release = match release_workflows(&AtRev {
         git: &git,
@@ -937,6 +946,7 @@ pub fn landing_state(root: &std::path::Path, tip: &str) -> record::Rule54State {
     let between = |from: &str, to: &str| crate::queue::real::run_planner(root, from, to);
     let history = History {
         earlier: earlier_tips(root, &state, tip),
+        tested: tested.clone(),
         between: &between,
     };
     landing_state_with(&state, tip, &release, plan, &history)
@@ -958,10 +968,15 @@ pub struct Rule54Args {
     /// Every app that has a release workflow.
     #[arg(long)]
     all: bool,
-    /// Dispatch with `gates=false` (rule 54 (a3): only for an ACTIVE app, whose full `ci.yml` run is green on that exact commit; an inactive
-    /// app's gates have no other run, so it is refused). A record of such a run is not held by a landing. Default: gates on.
-    #[arg(long)]
+    /// Dispatch with `gates=false` (rule 54 (a3): only for an app whose tests a full `ci.yml` run of that exact commit ran: an active one, or
+    /// one the landing run switched on (decision 382); otherwise it is refused). Default: gates off for the apps the tip's counting run
+    /// tested, on for the others.
+    #[arg(long, conflicts_with = "gates")]
     no_gates: bool,
+    /// Dispatch with the gates on although the counting `ci.yml` run of the tip tested every app (the default is gates off then, user
+    /// decision 382).
+    #[arg(long)]
+    gates: bool,
     /// The longest each wait takes (for a busy runner, and for each run to finish), for example 3h; default 3h. The wait always ends.
     #[arg(long, value_name = "DURATION", default_value = "3h")]
     max: String,
@@ -1035,6 +1050,18 @@ pub fn no_gates_refused(targets: &[Target], active: &BTreeSet<String>) -> Vec<St
     targets.iter().filter(|t| !active.contains(&t.app)).map(|t| t.app.clone()).collect()
 }
 
+/// Whether the run dispatches with the gates on (user decision 382): `--gates` forces them on, `--no-gates` off; by default they are on
+/// unless every target's tests already ran in the tip's counting `ci.yml` run (`tested`), when only the installers need building.
+pub fn gates_on(targets: &[Target], tested: &BTreeSet<String>, force_gates: bool, no_gates: bool) -> bool {
+    if force_gates {
+        return true;
+    }
+    if no_gates {
+        return false;
+    }
+    targets.is_empty() || !targets.iter().all(|t| tested.contains(&t.app))
+}
+
 /// The JSON of an answer (`--json`, dry run or real): the one shape both build, so a real run says each app's `verdict` as a dry run does.
 #[allow(clippy::too_many_arguments)]
 pub fn result_data(
@@ -1103,7 +1130,17 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
         return Err(usage(format!("{bad} is not an app (no apps/{bad}/paddock.ci.json).")));
     }
     let (targets, skipped) = select(&reached, &release, &register);
+    // The apps the tip's counting `ci.yml` run tested (read only when it could change the answer): their gates are that run's.
+    let tested = if a.gates {
+        BTreeSet::new()
+    } else {
+        super::landing_verdict(super::SERVER, crate::ci_server::REPO, "ci.yml", &tip, &root)
+            .counting_run()
+            .map(|run| super::tested_apps(super::SERVER, crate::ci_server::REPO, "ci.yml", run))
+            .unwrap_or_default()
+    };
     if a.no_gates {
+        let active: BTreeSet<String> = active.union(&tested).cloned().collect();
         let inactive = no_gates_refused(&targets, &active);
         if !inactive.is_empty() {
             return Err(usage(format!(
@@ -1116,7 +1153,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     }
     let apps: Vec<String> = targets.iter().map(|t| t.app.clone()).collect();
     let git_ref = throwaway_ref(&a.train, &tip, &apps);
-    let gates = !a.no_gates;
+    let gates = gates_on(&targets, &tested, a.gates, a.no_gates);
     let plan = plan_text(&a.train, &tip, &git_ref, &targets, &skipped, gates);
     let data = |rows: &[Row], pushed: Option<&str>| result_data(&a.train, &tip, &git_ref, pushed, gates, a.dry_run, rows, &register.policy);
     let skipped_rows: Vec<Row> = skipped

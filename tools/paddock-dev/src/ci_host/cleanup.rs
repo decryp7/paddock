@@ -31,6 +31,7 @@ use super::Step;
 use crate::ci_tool::ToolCall;
 use crate::safe_remove;
 use clap::Args as ClapArgs;
+use paddock_ci_config::settings::{PADDOCK_JOB_TEMP, PADDOCK_PS};
 use paddock_proc::{ProcessId, StartTime};
 use regex::Regex;
 use std::collections::HashMap;
@@ -92,7 +93,7 @@ impl Procs for OsProcs<'_> {
     fn list(&self) -> Vec<Proc> {
         // A test hook: a program that prints `ps -axo pid=,command=` lines instead of the real table. Its processes get a start time
         // no real process has, so ending one is always refused by the identity check and the real table is never touched (ER-14).
-        if let Some(ps) = self.env.get("PADDOCK_PS").filter(|v| !v.is_empty()) {
+        if let Some(ps) = self.env.get(PADDOCK_PS.name).filter(|v| !v.is_empty()) {
             let call = ToolCall::new(ps).args(["-axo", "pid=,command="]).timeout(LIST_TIMEOUT);
             let Ok(ran) = call.run(self.env, &mut std::io::sink()) else {
                 return Vec::new();
@@ -223,7 +224,7 @@ pub fn run_with(
         }
     }
 
-    match step.var("PADDOCK_JOB_TEMP").map(PathBuf::from).filter(|t| t.is_dir()) {
+    match step.var(PADDOCK_JOB_TEMP.name).map(PathBuf::from).filter(|t| t.is_dir()) {
         Some(tmp) => sweep_temp(&mut step, &tmp, &prefix, home.as_deref()),
         None => step.say("host-cleanup: no temp folder of this job (PADDOCK_JOB_TEMP); temp folders are left to the runner"),
     }
