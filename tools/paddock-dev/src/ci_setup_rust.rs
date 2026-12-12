@@ -1205,8 +1205,8 @@ pub fn run_with(ctx: Ctx, args: &SetupRustArgs, out: &mut dyn Write, err: &mut d
 }
 
 fn nanos() -> u128 {
-    // conformance: clock — a unique name from the wall clock; its value is never compared
-    std::time::SystemTime::now()
+    paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0)

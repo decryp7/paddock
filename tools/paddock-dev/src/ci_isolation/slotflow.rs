@@ -8,7 +8,7 @@ use super::table::Kept;
 use super::{Ctx, R, Sinks, Stop, tmpdir};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 /// The most slots one host hands out.
 pub fn max_slots(ctx: &Ctx) -> R<u32> {
@@ -172,8 +172,14 @@ pub fn sweep_slot(ctx: &Ctx, mode: Option<&str>, io: &mut Sinks<'_>) -> R<()> {
     }
     let home = ci_home(ctx)?;
     let kept = ctx.kept()?;
-    // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
-    for (f, why) in due(ctx, &kept, Path::new(&home), slot_number(s), mode == Some("all"), SystemTime::now())? {
+    for (f, why) in due(
+        ctx,
+        &kept,
+        Path::new(&home),
+        slot_number(s),
+        mode == Some("all"),
+        paddock_env::clock::SystemClock.system_time(),
+    )? {
         let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         match std::fs::remove_dir_all(&f) {
             Ok(()) => io.say(format!("job-isolation: removed {name} ({why})")),
@@ -213,8 +219,7 @@ fn idle_sweep(ctx: &Ctx, home: &str, n: u32, all: bool) -> R<bool> {
 /// touched (its lock is held). With `all`, from the highest slot down, stopping once the free disk is back above `floor`.
 fn sweep(ctx: &Ctx, kept: &Kept, home: &str, all: bool, floor: Option<u64>, io: &mut Sinks<'_>) -> R<()> {
     let max = max_slots(ctx)?;
-    // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
-    let now = SystemTime::now();
+    let now = paddock_env::clock::SystemClock.system_time();
     let native_home = native(home);
     for n in (1..=max).rev() {
         // Nothing due: never take the slot's lock (an acquirer meeting it locked would move to a colder slot).

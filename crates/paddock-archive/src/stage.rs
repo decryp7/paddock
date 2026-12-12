@@ -5,9 +5,10 @@ use crate::error::{ArchiveError, Result, io};
 use crate::options::Options;
 use crate::readers::{Format, read_into};
 use crate::writer::Report;
+use paddock_env::clock::Clock;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -102,8 +103,8 @@ fn swap(staging: &Path, dest: &Path) -> Result<()> {
 }
 
 /// Removes staging, expansion and moved-aside leftovers of `dest` that a crash left in its parent folder and that are older
-/// than `older_than` (so a run in another process is not touched). Returns how many were removed.
-pub fn sweep_stale(dest: &Path, older_than: Duration) -> usize {
+/// than `older_than` by `clock` (so a run in another process is not touched). Returns how many were removed.
+pub fn sweep_stale(dest: &Path, older_than: Duration, clock: &dyn Clock) -> usize {
     let name = dest
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -125,8 +126,7 @@ pub fn sweep_stale(dest: &Path, older_than: Duration) -> usize {
             .metadata()
             .and_then(|m| m.modified())
             .ok()
-            // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
-            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .and_then(|t| clock.system_time().duration_since(t).ok())
             .is_some_and(|age| age >= older_than);
         if old_enough {
             let p = entry.path();

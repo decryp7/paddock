@@ -65,8 +65,7 @@ impl Clock for SystemClock {
     }
 
     fn wall(&self) -> SystemTime {
-        // conformance: clock — this is the crate's own clock adapter
-        SystemTime::now()
+        paddock_env::clock::SystemClock.system_time()
     }
 
     fn wait(&self, d: Duration, cancel: &CancelToken) -> Result<(), Cancelled> {

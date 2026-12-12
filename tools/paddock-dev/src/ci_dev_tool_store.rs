@@ -21,6 +21,7 @@
 
 use crate::safe_remove;
 use clap::{Args, Subcommand};
+use paddock_env::clock::{Clock, SystemClock};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -121,10 +122,9 @@ fn size_of(dir: &Path) -> std::io::Result<u64> {
     Ok(n)
 }
 
-fn touch(dir: &Path) {
+fn touch(dir: &Path, clock: &dyn Clock) {
     // The eviction order reads this time: a failure costs a rebuild later, never a wrong binary, but it is printed with its cause.
-    // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
-    if let Err(e) = paddock_env::file_time::set_modified(dir, SystemTime::now()) {
+    if let Err(e) = paddock_env::file_time::set_modified(dir, clock.system_time()) {
         eprintln!(
             "::warning::dev-tool-store: cannot mark {} as used ({e}); it may be evicted early. Next step: check the folder's permissions",
             dir.display()
@@ -198,6 +198,19 @@ fn copy_entry(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Keeps the tool of `hash` from the folder `from` in `store` under the lock (the module docs). `owner` is the note the lock carries.
 pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Limits, owner: &str) -> Result<Published, String> {
+    publish_at(store, hash, from, replace, limits, owner, &SystemClock)
+}
+
+/// [`publish`] on a given clock: the time that marks an entry as used and that ages a temp folder (decision 358; a test passes `ManualClock`).
+pub fn publish_at(
+    store: &Path,
+    hash: &str,
+    from: &Path,
+    replace: bool,
+    limits: Limits,
+    owner: &str,
+    clock: &dyn Clock,
+) -> Result<Published, String> {
     if !is_hash(hash) {
         return Err(format!("{hash:?} is not an input hash (40 lowercase hex digits)"));
     }
@@ -220,7 +233,7 @@ pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Lim
     let _lock = WriterLock::take(store, limits.lock_wait, owner)?;
     let entry = store.join(hash);
     if entry.is_dir() && !replace {
-        touch(&entry);
+        touch(&entry, clock);
         return Ok(Published::Present);
     }
     let tmp = store.join(format!(".tmp-{hash}-{}", std::process::id()));
@@ -240,11 +253,11 @@ pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Lim
         format!("cannot put the entry {} in place: {e}", entry.display())
     })?;
     rm(store, &gone);
-    Ok(Published::Written(evict(store, &entry, limits)))
+    Ok(Published::Written(evict(store, &entry, limits, clock)))
 }
 
 /// Removes what the limits and the temp rule say, oldest use first, never `keep`; returns the evicted names.
-fn evict(store: &Path, keep: &Path, limits: Limits) -> Vec<String> {
+fn evict(store: &Path, keep: &Path, limits: Limits, clock: &dyn Clock) -> Vec<String> {
     let Ok(rd) = fs::read_dir(store) else { return Vec::new() };
     let mut entries: Vec<(SystemTime, String, u64)> = Vec::new();
     for e in rd.flatten() {
@@ -256,8 +269,7 @@ fn evict(store: &Path, keep: &Path, limits: Limits) -> Vec<String> {
         let when = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         if name.starts_with(".tmp-") || name.starts_with(".gone-") {
             // A temp folder of a writer that is gone (this command is the only writer, under the lock, so none is live).
-            // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
-            if SystemTime::now().duration_since(when).is_ok_and(|age| age >= STALE_TEMP) {
+            if clock.system_time().duration_since(when).is_ok_and(|age| age >= STALE_TEMP) {
                 rm(store, &e.path());
             }
         } else if is_hash(&name) {
@@ -339,6 +351,7 @@ pub fn run(a: &StoreArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Wr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_env::clock::ManualClock;
 
     const H1: &str = "1111111111111111111111111111111111111111";
     const H2: &str = "2222222222222222222222222222222222222222";
@@ -470,15 +483,17 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let store = t.path().join("tools");
         let from = tool(t.path(), b"b");
-        publish(&store, H1, &from, false, lim(), "o").unwrap();
+        let clock = ManualClock::at_unix(1_800_000_000);
+        publish_at(&store, H1, &from, false, lim(), "o", &clock).unwrap();
         fs::create_dir(store.join("someone-elses-folder")).unwrap();
         fs::create_dir(store.join(format!(".tmp-{H2}-1"))).unwrap();
         paddock_testkit::file_time::set_folder_time(
             &store.join(format!(".tmp-{H2}-1")),
-            SystemTime::now() - Duration::from_secs(2 * 24 * 3600),
+            clock.system_time() - Duration::from_secs(2 * 24 * 3600),
         );
         fs::create_dir(store.join(format!(".tmp-{H3}-1"))).unwrap();
-        publish(&store, H2, &from, false, lim(), "o").unwrap();
+        paddock_testkit::file_time::set_folder_time(&store.join(format!(".tmp-{H3}-1")), clock.system_time() - Duration::from_secs(60));
+        publish_at(&store, H2, &from, false, lim(), "o", &clock).unwrap();
         assert!(
             store.join("someone-elses-folder").exists(),
             "a folder this command did not make stays"
@@ -494,11 +509,20 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let store = t.path().join("tools");
         let from = tool(t.path(), b"binary");
-        publish(&store, H1, &from, false, lim(), "o").unwrap();
-        let old = SystemTime::now() - Duration::from_secs(3600);
+        let clock = ManualClock::at_unix(1_800_000_000);
+        publish_at(&store, H1, &from, false, lim(), "o", &clock).unwrap();
+        let old = clock.system_time() - Duration::from_secs(3600);
         paddock_testkit::file_time::set_folder_time(&store.join(H1), old);
-        assert!(matches!(publish(&store, H1, &from, false, lim(), "o").unwrap(), Published::Present));
+        assert!(matches!(
+            publish_at(&store, H1, &from, false, lim(), "o", &clock).unwrap(),
+            Published::Present
+        ));
         let renewed = fs::metadata(store.join(H1)).unwrap().modified().unwrap();
+        assert_eq!(
+            renewed,
+            clock.system_time(),
+            "the folder is marked with the clock's time, not the real one"
+        );
         assert!(
             renewed > old + Duration::from_secs(1800),
             "the folder keeps its old time: {renewed:?}"

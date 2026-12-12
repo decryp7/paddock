@@ -277,8 +277,10 @@ impl Cache {
     /// Stores the folders of `tree` as the entry `name`: clones them into a staging folder, writes `entry.json` last and renames the
     /// staging folder into place.
     fn store(&self, name: &str, roots: &[String], markers: Markers<'_>, tree: &Path) -> Result<(), String> {
-        // conformance: clock — a unique name from the wall clock; its value is never compared
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let nanos = paddock_env::clock::SystemClock
+            .system_time()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
         let staging = self.root.join(format!(".staging-{name}-{}-{nanos:x}", std::process::id()));
         let payload = staging.join("payload");
         let made = (|| {

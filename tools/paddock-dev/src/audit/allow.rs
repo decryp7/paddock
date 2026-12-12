@@ -130,8 +130,8 @@ pub fn load(root: &Path) -> Result<Vec<Exception>, String> {
 
 /// Today's date in UTC, `YYYY-MM-DD` (civil-from-days, Howard Hinnant's algorithm), as `npm-audit.mjs` reads it.
 pub fn today_utc() -> String {
-    // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
-    let secs = std::time::SystemTime::now()
+    let secs = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     day_of(i64::try_from(secs / 86_400).unwrap_or(0))

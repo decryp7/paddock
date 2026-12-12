@@ -154,8 +154,8 @@ struct Private(PathBuf);
 
 impl Private {
     fn make(base: &Path) -> std::io::Result<Private> {
-        // conformance: clock — a unique name from the wall clock; its value is never compared
-        let nanos = std::time::SystemTime::now()
+        let nanos = paddock_env::clock::SystemClock
+            .system_time()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
         let dir = base.join(format!("guardian-as-user.{}.{nanos}", std::process::id()));

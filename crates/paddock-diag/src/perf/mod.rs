@@ -236,8 +236,7 @@ pub struct Timer {
 
 /// Times `op` until the returned guard is dropped.
 pub fn time(op: &'static str) -> Timer {
-    // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
-    time_since(op, Instant::now())
+    time_since(op, paddock_env::clock::SystemClock.instant())
 }
 
 /// Times `op` from `since` (work that began before the guard could be made) until the returned guard is dropped.

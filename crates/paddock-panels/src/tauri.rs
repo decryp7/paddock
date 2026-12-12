@@ -159,8 +159,7 @@ impl PanelsBuilder {
             limiter: Limiter::default(),
             ghost: Mutex::new(State::default()),
             exiting: AtomicBool::new(false),
-            // conformance: clock — start of a monotonic timer kept in this value; no test needs to set it
-            started: Instant::now(),
+            started: paddock_env::clock::SystemClock.instant(),
             pointer: self.pointer,
         }
     }

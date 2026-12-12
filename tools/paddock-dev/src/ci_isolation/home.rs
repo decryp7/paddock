@@ -147,8 +147,7 @@ fn record_owner(ctx: &Ctx, dir: &Path) {
 /// Sets a folder's time stamp to now (the orphan sweep removes only folders no job asked for in the last days). A failure is printed
 /// with its cause: the sweep then ages the folder out.
 fn touch(dir: &Path) {
-    // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
-    if let Err(e) = paddock_env::file_time::set_modified(dir, std::time::SystemTime::now()) {
+    if let Err(e) = paddock_env::file_time::set_modified(dir, paddock_env::clock::SystemClock.system_time()) {
         eprintln!(
             "::warning::job-isolation: cannot mark {} as used ({e}); the orphan sweep may remove it. Next step: check the folder's permissions",
             dir.display()

@@ -34,6 +34,7 @@ name = "paddock-setup"
 path = "src/main.rs"
 
 [dependencies]
+paddock-env = { workspace = true }
 # The protected-folder rule's accounts (`is_trusted_sid`): one implementation (rule 55).
 paddock-service = { workspace = true }
 # `signature::verify_file`: the same check the app runs (rule 55).
@@ -61,7 +62,6 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 # The one constructor of a program's Command (the fake installer example).
-paddock-env = { workspace = true }
 tempfile = "3"
 paddock-testkit = { workspace = true }
 # The Windows tests' throw-away update key (examples/sign_update): Ed25519 from the family's crypto provider (already locked through rustls).

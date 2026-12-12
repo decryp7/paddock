@@ -675,7 +675,7 @@ fn a_tray_app_without_a_window_rebuilds_it_for_a_second_launch_the_dock_and_open
 fn eventually(f: impl Fn() -> bool) {
     let start = std::time::Instant::now();
     while !f() {
-        // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
+        // conformance: clock — hang guard: a condition wait with a 60 s limit; the one test that uses it ran 0.012 s (nextest, 2026-12-12, host 1-minute load 30 to 46), 5000x margin
         assert!(start.elapsed() < Duration::from_secs(60), "never reached");
         std::thread::yield_now();
     }
