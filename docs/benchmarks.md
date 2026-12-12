@@ -84,6 +84,31 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-12, hang-detector limits of the vitest specs and of the dyno-platform stand-in tests (chore/shared-vitest-limits, user decision 392)
+
+- **Question:** what limit does a healthy test never reach and a hung one reaches soon (ER-12), per test-cost class: the jsdom unit specs of
+  the seven Angular unit-test targets, and the four dyno-platform tests that start a stand-in `smartctl`.
+- **Method:** read the logs of CI trial 10210 (Linux runner, one vitest job per app, job ids 69210 dyno, 69214 pitwall, 69211 pitcrew,
+  69217 spotter; verbose reporter, tests listed with their time) and the failed run 10207 (dyno and pitwall specs under load) and run 10218
+  (job 69479, `crate (windows-latest)` of dyno). Nothing was re-run for this; the numbers are the runs' own.
+- **`unit-spec` (vitest, jsdom, mock backend):** the slowest single test with coverage off is 0.63 s (spotter), 1.46 s (pitwall), 1.25 to
+  1.44 s (dyno), 1.85 s (pitcrew); the median test is 0.2 to 0.4 s. In the coverage pass (dyno 69141, pitwall 69145) the slowest tests are
+  1.7 s (dyno) and 4.9 s (pitwall, a settings-page test that mounts the whole page). On a busy runner (run 10207) five healthy dyno and
+  pitwall tests took 5.05 to 5.83 s and were stopped by vitest's default 5 s. Debrief's own 20 s (its `vitest-base.config.mts`, written for
+  multi-step store tests with coverage on small runners) is replaced by the shared value; its specs were not in these runs (not measured).
+- **Value:** `UNIT_SPEC_LIMIT_MS` = 30 000 in `ui/vitest-preset.mts` (the measurement is in the comment beside it): six times the slowest
+  test measured, five times the slowest loaded one; a real hang still ends in half a minute. `hookTimeout` is the same value. Every target
+  names `vitest-base.config.mts` as its `runnerConfig`; `ui/test/limits/vitest-limits.spec.ts` fails when one does not.
+  Probe: a spec that waits 6.5 s passes under `ng test paddock-ui` with the preset (the 5 s default stopped such a test before).
+- **`stand-in` (Rust, dyno-platform, a stand-in `smartctl` started through `crate::process`):** on the Windows runner (run 10218) the four
+  tests `an_unreadable_usb_drive_...`, `a_copy_installed_after_...`, `a_drive_that_prints_nothing_...` and `apple_silicon_scan_...` all ended
+  at 11.87 to 11.92 s on their first try (the product's 10 s `TOOL_TIMEOUT` plus the kill), at the same moment as `fakes_answer_what_they_
+  were_given` (11.8 s, passed): one stall of the host of about 12 s, not four slow tests. The retry of each took 0.26, 0.32, 0.42 and 0.69 s;
+  the slowest other stand-in test of the run took 2.3 s.
+- **Value:** `TEST_TOOL_TIMEOUT` = 30 s in `dyno-platform::hardware` (compiled only for tests; the product's `TOOL_TIMEOUT` stays 10 s and a
+  test asserts both): 2.5 times the 12 s stall seen, 13 times the slowest normal run.
+- **Not measured:** Debrief's vitest times; a Windows run of the four tests with the new value (Windows tests are CI's; this change's trial shows whether the stall repeats).
+
 ### 2026-12-05, the first TestCommand of a test process on Windows (exp/testcommand-first-cost, fix/testkit-toolchain-lookup-once)
 
 - **Question:** why paddock-testkit's tests that make a `TestCommand` took 5 to 8 s (median) on the Windows runner and 0.01 s on macOS
