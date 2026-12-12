@@ -86,6 +86,14 @@ fn check_url(url: &str) -> Result<(), RenderError> {
     }
 }
 
+/// What a timeout while loading the page says: the wait that ran out is named, because "the page did not finish loading" was also what
+/// a browser command that went unanswered ("a command") or a tab that never reported its first page printed (run 10216, Windows).
+fn navigate_timeout(what: &str) -> RenderError {
+    RenderError::Failed(format!(
+        "the page did not finish loading in time (the browser did not answer {what})"
+    ))
+}
+
 fn blocking_render(
     exe: Browser,
     opts: LaunchOptions,
@@ -108,7 +116,7 @@ fn blocking_render(
         let page = browser.new_page().map_err(failed)?;
         match page.navigate(&url, left("loading")?) {
             Ok(()) => {}
-            Err(Error::Timeout(_)) => return Err(RenderError::Failed("the page did not finish loading in time".into())),
+            Err(Error::Timeout(what)) => return Err(navigate_timeout(what)),
             Err(e) => return Err(failed(e)),
         }
         let waited = match page.wait_ready(selector.as_deref(), &Rule::default(), left("waiting")?) {
@@ -174,6 +182,18 @@ impl PageRenderer for ChromiumRenderer {
 
 #[cfg(test)]
 mod tests {
+    /// A timeout while loading names the wait that ran out, so a log line tells a slow page from a browser that never answered.
+    #[test]
+    fn a_load_timeout_names_the_wait_that_ran_out() {
+        for what in ["the page load", "the tab's first page", "a command"] {
+            let RenderError::Failed(m) = navigate_timeout(what) else {
+                panic!("a timeout is a failure")
+            };
+            assert!(m.contains(what), "{what}: {m}");
+            assert!(m.contains("did not finish loading in time"), "{m}");
+        }
+    }
+
     use super::*;
 
     #[test]
