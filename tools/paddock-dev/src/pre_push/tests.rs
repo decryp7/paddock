@@ -1569,7 +1569,9 @@ fn a_named_not_measured_gate_may_pass_and_the_use_is_logged() {
     assert_eq!(report.exit, Exit::Ok);
     assert!(report.text.contains("ACCEPTED      clippy-windows crates") && report.text.contains("logged"));
     assert!(
-        report.text.contains("Pushed with 1 accepted not-measured row(s)") && !report.text.contains("Safe to push"),
+        report.text.contains("Cleared to push, with 1 accepted not-measured row(s)")
+            && !report.text.contains("Pushed")
+            && !report.text.contains("Safe to push"),
         "{}",
         report.text
     );
@@ -5487,4 +5489,21 @@ fn an_unmet_rule54_row_is_reported_but_does_not_stop_a_push_while_any_other_not_
     assert_eq!(render("h", &rows).exit, Exit::NotMeasured);
     // and the person's override is not what excused it: nothing is logged for the table's own rule
     assert_eq!(rows[0].1.excused_by.as_deref(), Some(super::ADVISORY));
+}
+
+/// A run that checks never says it pushed (user report 2026-12-12, ER-27): the verdict line says "cleared", and one more line says what this
+/// run did about the push, by the shape of the run and not by a guess about git.
+#[test]
+fn a_checking_run_says_whether_it_pushed_and_why_not() {
+    let by_hand = super::push_status_line(false, Exit::Ok).unwrap();
+    assert!(by_hand.contains("nothing was pushed") && by_hand.contains("git push"), "{by_hand}");
+    let hook = super::push_status_line(true, Exit::Ok).unwrap();
+    assert!(
+        hook.contains("git sends the push next") && !hook.contains("nothing was pushed"),
+        "{hook}"
+    );
+    // A verdict that is not a pass has no line: it already says "do not push".
+    for exit in [Exit::Findings, Exit::NotMeasured, Exit::CheckBroken, Exit::Interrupted] {
+        assert!(super::push_status_line(true, exit).is_none() && super::push_status_line(false, exit).is_none());
+    }
 }

@@ -802,6 +802,9 @@ fn command_in(
     );
     report.data["outcome"] = run_outcome.json();
     report.data["outcomes"] = shared.json();
+    if let Some(line) = push_status_line(args.refs_from_stdin, report.exit) {
+        report.text.push_str(&format!("\n{line}"));
+    }
     // A developer's push whose fast rows are green starts the slow rows detached on the exact pushed commit (decision 323).
     let starter = given.map_or(Some(&detached_slow::Real as &dyn detached_slow::Starter), |g| g.slow_starter());
     if let Some(started) = slow_after_fast(rule, args, report.exit, pushes.first(), starter, &root, stdin, &state) {
@@ -824,6 +827,21 @@ fn command_in(
         }
     }
     Ok(report)
+}
+
+/// What this run did about the push, for a passing verdict (ER-27; user report 2026-12-12: "Pushed" was printed by runs that sent nothing).
+/// The gate is a check: it never pushes, so it says only what it knows by the shape of the run. The hook (`refs_from_stdin`) runs before git
+/// sends the push, so git's own result follows it; a run by hand sent nothing and says so, with the next step. A verdict that is not a pass
+/// has no line (it says "do not push" itself).
+pub(crate) fn push_status_line(refs_from_stdin: bool, exit: Exit) -> Option<String> {
+    if exit != Exit::Ok {
+        return None;
+    }
+    Some(if refs_from_stdin {
+        "pre-push: cleared; git sends the push next (a refusal from the remote is git's own message after this line)".to_string()
+    } else {
+        "pre-push: nothing was pushed: this run only checks the working tree; `git push` runs the hook and sends the push".to_string()
+    })
 }
 
 /// Decision 323: after the fast rows of a developer's push, starts (or declines to start) the slow rows detached on the pushed commit.
@@ -1679,7 +1697,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         if fail + unmeasured + broken > 0 {
             "Not proven: do not push.".to_string()
         } else if accepted > 0 {
-            format!("Pushed with {accepted} accepted not-measured row(s): those are not proven.")
+            format!("Cleared to push, with {accepted} accepted not-measured row(s): those are not proven.")
         } else {
             "Safe to push.".to_string()
         }
