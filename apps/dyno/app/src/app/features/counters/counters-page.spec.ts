@@ -4,7 +4,8 @@ import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { BACKEND } from '../../core/backend';
-import { Chart } from '../../shared/chart';
+import { PD_ECHARTS, PdChart, fakeEchartsLoader } from '@decryp7/paddock-ui/chart';
+import { FakeECharts } from '@decryp7/paddock-ui/testing';
 import { MockBackend } from '../../core/mock-backend';
 import { CountersStore } from '../../state/counters.store';
 import { SettingsStore } from '../../state/settings.store';
@@ -14,16 +15,21 @@ import { CountersPage } from './counters-page';
 const NOW = 1_700_000_000_000;
 
 /** jsdom has no canvas, so ECharts cannot draw; the page's own logic is what is tested here (the chart option has its own spec). */
-@Component({ selector: 'dy-chart', template: '', changeDetection: ChangeDetectionStrategy.OnPush })
+// eslint-disable-next-line @angular-eslint/component-selector -- stands in for pd-chart, whose selector belongs to the shared UI
+@Component({ selector: 'pd-chart', template: '', changeDetection: ChangeDetectionStrategy.OnPush })
 class StubChart {
-  readonly options = input<unknown>(null);
+  readonly option = input<unknown>(null);
+  readonly showTitle = input(true);
+  readonly animation = input('always');
+  readonly height = input<number | null>(240);
   readonly label = input('');
 }
 
-async function open(fail: string[] = [], savedListsAgeMs?: number) {
+async function open(fail: string[] = [], savedListsAgeMs?: number, fake?: FakeECharts) {
   const mock = new MockBackend({ latencyMs: 0, now: () => NOW, os: 'windows', fail: new Set(fail), ...(savedListsAgeMs === undefined ? {} : { savedListsAgeMs }) });
   TestBed.configureTestingModule({ providers: [{ provide: BACKEND, useValue: mock }, provideRouter([])] });
-  TestBed.overrideComponent(CountersPage, { remove: { imports: [Chart] }, add: { imports: [StubChart] } });
+  if (fake) TestBed.configureTestingModule({ providers: [{ provide: PD_ECHARTS, useValue: fakeEchartsLoader(fake.init) }] });
+  else TestBed.overrideComponent(CountersPage, { remove: { imports: [PdChart] }, add: { imports: [StubChart] } });
   await TestBed.inject(SettingsStore).load();
   const f = TestBed.createComponent(CountersPage);
   const settle = async () => {
@@ -44,7 +50,24 @@ async function open(fail: string[] = [], savedListsAgeMs?: number) {
 }
 
 describe('CountersPage', () => {
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    document.documentElement.removeAttribute('data-theme');
+  });
+
+  it('re-themes the one chart when the theme switches: no chart is disposed and no new canvas is created', async () => {
+    const fake = new FakeECharts();
+    const { el, click, settle } = await open([], undefined, fake);
+    const memory = [...el.querySelectorAll('[aria-label="Objects"] button')].findIndex((b) => b.textContent!.includes('Memory'));
+    await click('[aria-label="Objects"] button', memory);
+    await click('button[aria-label="Chart Pages/sec"]');
+    expect(fake.instances).toHaveLength(1);
+    document.documentElement.setAttribute('data-theme', 'dark');
+    await settle();
+    expect(fake.instances).toHaveLength(1);
+    expect(fake.instances[0]!.disposed).toBe(false);
+    expect(fake.instances[0]!.themes.length).toBeGreaterThanOrEqual(1);
+  });
 
   it('lists the objects, opens one and charts a counter from it', async () => {
     const { el, click, store } = await open();

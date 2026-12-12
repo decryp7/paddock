@@ -7,12 +7,12 @@ import type { EChartsCoreOption } from 'echarts/core';
 import type { PitwallBackend } from '../app/core/backend';
 import { BACKEND } from '../app/core/backend';
 import { MockBackend } from '../app/core/mock-backend';
-import { CHART_FACTORY, type ChartInstance } from '../app/shared/charts/echart';
+import { PD_ECHARTS, fakeEchartsLoader, type PdChartInstance } from '@decryp7/paddock-ui/chart';
 import { registerIcons } from '../app/shared/icons';
 import { DialogService } from '@decryp7/paddock-ui/shell/dialogs';
 
 /** A chart instance that records what it was given (jsdom has no canvas). */
-export class FakeChart implements ChartInstance {
+export class FakeChart implements PdChartInstance {
   static all: FakeChart[] = [];
   options: { option: EChartsCoreOption; opts: unknown }[] = [];
   handlers = new Map<string, (p: unknown) => void>();
@@ -23,6 +23,10 @@ export class FakeChart implements ChartInstance {
   }
   setOption(option: EChartsCoreOption, opts?: unknown): void {
     this.options.push({ option, opts });
+  }
+  themes: unknown[] = [];
+  setTheme(theme: string | object): void {
+    this.themes.push(theme);
   }
   resize(): void {
     this.resized++;
@@ -35,7 +39,7 @@ export class FakeChart implements ChartInstance {
   }
 }
 
-export const fakeChartProvider = { provide: CHART_FACTORY, useValue: () => Promise.resolve(new FakeChart()) };
+export const fakeChartProvider = { provide: PD_ECHARTS, useValue: fakeEchartsLoader(() => new FakeChart()) };
 
 /** Lets promises, timers at 0 and change detection settle. */
 export async function settle(fixture?: ComponentFixture<unknown>, rounds = 4): Promise<void> {

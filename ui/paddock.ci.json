@@ -41,6 +41,10 @@
     "cd ui",
     "../dev packages publish --skip-build"
   ],
+  "chart-goldens": [
+    "cd ui",
+    "PADDOCK_E2E_SERVERS=gallery PW_PORT=4320 SHELL_DEMO_PORT=4321 WORKBENCH_DEMO_PORT=4322 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON projects/paddock-e2e/src/golden-run.ts e2e/chart-marks.spec.ts --project=gallery"
+  ],
   "e2e": [
     "cd ui",
     "npx playwright test --shard=$E2E_SHARD",

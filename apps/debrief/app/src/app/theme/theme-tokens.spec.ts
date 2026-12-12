@@ -1,4 +1,4 @@
-import { effectiveTraits, missingTokens, px, resolveTokens, SYSTEM_FONT_SANS, traitAttribute, traitAttributes, withUiFont } from './theme-tokens';
+import { effectiveTraits, missingTokens, px, resolveTokens, traitAttribute, traitAttributes } from './theme-tokens';
 import { BUILT_IN_THEMES, DEFAULT_THEME_ID, isThemeId, themeById } from './themes';
 import { CALM } from './themes/calm.theme';
 import { CONSOLE } from './themes/console.theme';
@@ -8,13 +8,13 @@ import { THEME_IDS, TRAIT_VALUES, TraitName } from './theme.types';
 describe('theme tokens', () => {
   it('resolve common, then scheme colours, then density sizes', () => {
     const dark = resolveTokens(CALM, 'dark', 'comfortable');
-    expect(dark['font-sans']).toContain('Inter');
     expect(dark['bg-1']).toBe('#17181b');
     expect(dark['row-h']).toBe('24px');
     const light = resolveTokens(CALM, 'light', 'compact');
     expect(light['bg-1']).toBe('#ffffff');
     expect(light['row-h']).toBe('22px');
-    expect(resolveTokens(CONSOLE, 'dark', 'comfortable')['font-sans']).toContain('Geist Sans');
+    // No theme sets a font (user decision 354), and a pack's font token is dropped.
+    expect(resolveTokens({ ...CONSOLE, common: { ...CONSOLE.common, 'font-sans': 'Comic Sans MS' } }, 'dark', 'comfortable')['font-sans']).toBeUndefined();
   });
 
   it('report what an incomplete theme is missing, per scheme and density', () => {
@@ -40,16 +40,6 @@ describe('theme tokens', () => {
     expect(Object.fromEntries(attrs)['data-runs']).toBe('pill');
   });
 
-  it('use the operating system font for the interface unless the user keeps the theme font; mono stays', () => {
-    const tokens = resolveTokens(PRECISION, 'light', 'compact');
-    const system = withUiFont(tokens, 'system');
-    expect(system['font-sans']).toBe(SYSTEM_FONT_SANS);
-    expect(system['font-mono']).toBe(tokens['font-mono']);
-    expect(withUiFont(tokens, 'theme')).toBe(tokens);
-    // Windows, macOS and Linux desktop faces, then the generic family.
-    for (const face of ["'Segoe UI Variable Text'", "'Segoe UI'", '-apple-system', 'system-ui', 'Cantarell', 'Ubuntu']) expect(SYSTEM_FONT_SANS).toContain(face);
-    expect(SYSTEM_FONT_SANS.endsWith('sans-serif')).toBe(true);
-  });
 
   it('read pixel tokens', () => {
     expect(px('24px')).toBe(24);
@@ -81,10 +71,7 @@ describe('built-in theme registry', () => {
   it('gives the themes different looks, not only different colours', () => {
     expect(CALM.traits.runs).not.toBe(CONSOLE.traits.runs);
     expect(CALM.traits.surface).not.toBe(CONSOLE.traits.surface);
-    expect(CALM.common['font-sans']).not.toBe(CONSOLE.common['font-sans']);
     expect(PRECISION.traits.runs).toBe('bracket');
     expect(PRECISION.traits.laneFill).toBe('barcode');
-    expect(PRECISION.common['font-sans']).toContain('IBM Plex Sans');
-    expect(PRECISION.common['font-mono']).toContain('IBM Plex Mono');
   });
 });

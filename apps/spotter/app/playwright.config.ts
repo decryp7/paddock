@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import { resolve } from 'node:path';
 import { appBuildGuard, reuseServer } from '../../../ui/projects/paddock-e2e/src/build-guard.ts';
 import { paddockTrace } from '../../../ui/projects/paddock-e2e/src/trace.ts';
-import { paddockServers } from '../../../ui/projects/paddock-e2e/src/servers.ts';
+import { ngServeArgs, paddockServers } from '../../../ui/projects/paddock-e2e/src/servers.ts';
 import { e2ePortOrCiDefault } from '../../../ui/projects/paddock-e2e/src/env.ts';
 
 // Fails fast, before any server starts, when what the app consumes of ui (ui/dist, the css) is stale (build-guard.ts).
@@ -41,7 +41,7 @@ export default defineConfig({
   ],
   ...paddockServers([
     {
-      command: `npx ng serve --port ${PORT}`,
+      command: `npx ng serve --port ${PORT}${ngServeArgs()}`,
       url: `http://localhost:${PORT}`,
       reuseExisting: reuseServer(),
       timeoutMs: 180_000,

@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, effect, inject, input, signal, untracked } from '@angular/core';
-import { prefersReducedMotion } from '../../shared/chart';
+import { reducedMotion } from '@decryp7/paddock-ui/chart';
 
 /** How many decimals a number string has (`23.90` → 2). */
 function decimals(s: string): number {
@@ -67,7 +67,7 @@ export class AnimatedNumber {
     const target = Number(text.replace(/,/g, ''));
     const from = this.current;
     this.current = Number.isFinite(target) ? target : null;
-    if (!Number.isFinite(target) || from === null || from === target || prefersReducedMotion()) {
+    if (!Number.isFinite(target) || from === null || from === target || reducedMotion()) {
       this.shown.set(text);
       return;
     }

@@ -700,3 +700,7 @@ kbd,
   text-align: start;
 }
 
+/* `pd-chart` boxes the panel sizes by CSS (`--chart-h`, or a calc of the widget's room): the chart fills them. */
+.dy-fit {
+  height: var(--chart-h, 240px);
+}

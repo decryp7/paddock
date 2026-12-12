@@ -94,7 +94,7 @@
                     <th scope="row" class="name">{{ r.repo }}</th>
                     <td class="num">{{ r.jobs }}</td>
                     <td class="num">{{ r.rate }}</td>
-                    <td class="spark"><pc-chart [option]="r.option" [label]="r.label" [height]="32" /></td>
+                    <td class="spark"><pd-chart [showTitle]="false" [option]="r.option" [label]="r.label" [height]="32" /></td>
                     <td>
                       @if (r.trend; as t) {
                         <span class="nowrap" [class.tone-danger]="t.direction === 'down'" [attr.aria-label]="t.text"><span aria-hidden="true">{{ t.direction === 'down' ? '↓' : '↑' }} {{ t.points }}</span></span>

@@ -1,4 +1,5 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
+import { AttemptRecords, type AttemptTest } from './attempt-records.ts';
 
 /*
  * A Playwright reporter that lists the tests that passed only after a retry (flaky), so a retry never hides a flake:
@@ -23,14 +24,13 @@ export function renderFlaky(flaky: readonly Flaky[]): string {
 }
 
 /** The parts of Playwright's `TestCase` the reporter reads. */
-interface TestLike {
-  readonly parent: { project(): { readonly name: string } | undefined };
+interface TestLike extends AttemptTest {
   readonly location: { readonly file: string };
-  titlePath(): string[];
 }
 
 export default class RetriedReporter {
-  readonly flaky: Flaky[] = [];
+  /** Every attempt as its own record (decision 365): a flaky copy is found per repeat, never merged across repeats. */
+  private readonly attempts = new AttemptRecords<Omit<Flaky, 'retries'>>();
   private readonly out: { readonly file?: string; readonly env?: Readonly<Record<string, string | undefined>> };
 
   /** `file`: where the Markdown goes (default `playwright-retried.md`); `env`: for tests. */
@@ -39,14 +39,18 @@ export default class RetriedReporter {
   }
 
   onTestEnd(test: TestLike, result: { readonly status: string; readonly retry: number }): void {
-    if (result.status !== 'passed' || result.retry === 0) return;
-    this.flaky.push({
+    const repeat = test.repeatEachIndex ?? 0;
+    this.attempts.add(test, result, {
       project: test.parent.project()?.name ?? '',
       file: test.location.file.replace(/^.*[\\/]e2e[\\/]/, ''),
-      // The title path is ['', project, file, ...describe, test].
-      title: test.titlePath().slice(3).join(' > '),
-      retries: result.retry,
+      // The title path is ['', project, file, ...describe, test]; a repeat after the first is named.
+      title: test.titlePath().slice(3).join(' > ') + (repeat > 0 ? ` [repeat ${repeat + 1}]` : ''),
     });
+  }
+
+  /** The tests that passed only after a retry, one entry per repeat. */
+  get flaky(): Flaky[] {
+    return this.attempts.flaky.map((r) => ({ ...r.data, retries: r.retry }));
   }
 
   onEnd(): void {

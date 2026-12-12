@@ -14,6 +14,7 @@ export { clickShape, hoverShape, pointInShape, type PagePoint } from './svg.ts';
 export { assertChromeForTesting, browserProblems, isInstalledBrowser, pinnedChrome, CHROME_ENV, CHROMIUM_TEST_ENV, INSTALLED_CHANNELS, type BrowserUse, type GuardedConfig } from './browser.ts';
 export { startServers, ServerNotReady, type ServerSpec, type RunningServers } from './server-ready.ts';
 export { paddockTrace, TRACE_WITHOUT_SCREENSHOTS } from './trace.ts';
+export { ngServeArgs, isWebkitRun, WEBKIT_SERVE_ARGS } from './servers.ts';
 export { paddockConfig, paddockServers, isOn, SCREENSHOT_SPECS, DOC_SCREEN_VIEWPORT, type PaddockConfigOptions } from './config.ts';
 export {
   captureDocScreens,
@@ -75,6 +76,7 @@ export {
 export { dialogFitProblems, openEveryDialog, measureDialogWindow, FIT_SCALES, FIT_WORK_AREAS, MAX_FOOTER_GAP, type DialogFitOptions, type DialogWindowMeasure } from './dialog-fits.ts';
 export { WorkbenchApp, WorkbenchFrame, WorkbenchActivityBar, WorkbenchExplorer, WorkbenchPalette } from './workbench.ts';
 export { renderFlaky, type Flaky } from './retried-reporter.ts';
+export { AttemptRecords, attemptKey, copyKey, isRed, type AttemptRecord, type AttemptResult, type AttemptTest } from './attempt-records.ts';
 export { readVersion, RELEASE_VERSION } from './version.ts';
 export {
   appBuildGuard,
@@ -95,3 +97,32 @@ export { settledLayout, layoutSettled, type LayoutReading, type SettledLayoutOpt
 export { expectListFiltered, expectMenuAnchoredTo, expectOverlayAlignedWith, expectWired, expectStreamDone, expectDockPlanned, DOCK_LOOP_STEPS, type DockWaitOptions, expectNotMoving, menuGap, overlayOffset, streamGrew, type StreamProgress } from './ready.ts';
 export { pauseLive, resumeLive, withLivePaused, clickWithLivePaused } from './live-page.ts';
 export { clickThatClosesItsPage, untilItsPageCloses } from './close-click.ts';
+export {
+  applyControl,
+  chartLayout,
+  chartLayoutProblems,
+  controlCue,
+  controlProblems,
+  defineChartChecks,
+  EXEMPTIONS,
+  expectChartGoldens,
+  gapFits,
+  gapFitsTall,
+  goldenSlug,
+  goldensSkipReason,
+  LAYOUT_CONTROLS,
+  layoutProblems,
+  MIN_BAR_PX,
+  STACK_GAP_PX,
+  waitChartsSettled,
+  type ChartFilter,
+  type ChartLayout,
+  type ChartsReport,
+  type ChartSuite,
+  type ChartView,
+  type Exempt,
+  type Exemption,
+  type LaidBar,
+  type LayoutControl,
+  type LayoutReport,
+} from './chart-checks.ts';

@@ -10,6 +10,200 @@ Conventional Commits; one semver tag for the whole repo.
 ### CI: C100 reads the exit-translation tools from `.gitea/exit-tools.toml` (user decision 352, ER-21; rule 113)
 - `cmd || code=$?` followed by `./dev ci <tool> --code "$code"` is a gate when the tool is declared in `.gitea/exit-tools.toml` (read with the toml parser, `gates::shell::ExitTools`); an undeclared tool in the same shape, or no register, still reads as report-only ("cannot fail the job"). A test holds the register to the real command line (`the_exit_tools_register_names_real_commands`) and a real-tree test reads Debrief's "Memory budget" step as gated.
 
+### Every attempt is its own record; imports the planner can read (user decision 365)
+- `@decryp7/paddock-e2e`: `AttemptRecords` (`attempt-records.ts`) keeps one record per test, project, `--repeat-each` copy and retry,
+  never replacing one, with `red` (any red record makes a check red) and `flaky` per copy. The retried reporter records through it, so
+  a flaky second repeat is listed as `[repeat 2]`; it still never changes Playwright's exit code (ER-12's FLAKY grading). A test fails
+  any file of the repository that defines `onTestEnd` without it. Debrief's own `e2e/retried-reporter.mjs` is gone: Debrief uses the shared one.
+- ESLint `paddock/planner-resolvable-import` (in the preset, every TypeScript and JavaScript file, blocking): an `import()` or
+  `require()` whose specifier the repository planner cannot read fails the file with the planner's reason; a `// planner-import:
+  <reason>` line before the call waives one. It copies the planner's rule, and both run one case list
+  (`tools/paddock-dev/src/repo_model/ts/computed-specifier-cases.json`). Two imports became literal; nine that load a path chosen at
+  run time carry their reason.
+
+### Breaking: charts are checked by layout and by reviewed goldens (user decision 318)
+- `@decryp7/paddock-e2e`: `chart-checks.ts` replaces `drawn-marks.ts`. `chartLayoutProblems` reads every bar from ECharts' layout and
+  drawn elements and asserts the bar count, `MIN_BAR_PX`, separated joins, tops true to their value (`convertToPixel`), equal sides
+  and stack edges on whole device pixels; what it cannot read fails unless a typed `Exemption` (267, 269, 276, 280, 319) names the
+  approving decision. `expectChartGoldens` compares each chart with its reviewed `toHaveScreenshot` golden (ratios 1 and 2, light and
+  dark, no tolerance; one reviewed set per OS, user decision 327: the gallery's Linux set compared in the `ui` CI job, the macOS sets on
+  the development Mac; Chromium only; elsewhere the golden test is skipped with its reason, never passed). `defineChartChecks` writes
+  an app's chart tests from its views, the goldens a test of their own (`ChartSuite.goldens`, `goldensSkipReason`), and the charts
+  shown must be exactly the goldens kept for the view. `LAYOUT_CONTROLS` (no gap, 3 px bars, inflated tops, sides off the grid, one
+  segment narrower, one bar hidden) and `OPT_IN_CONTROLS` (marks above, status cues lost) must turn the layout checks red. The layout
+  check also reads each status segment's drawn cue (`drawnCue`, `STATUS_CUES`, user decision 328) and each chart's marks (decision
+  329), and a bar outside the plot is counted unless its x lies outside the axis range. A `ChartView` may carry the `exempt` decision
+  of a goldens-only view (Debrief's timeline histogram, 319).
+  `drawnChartProblems`, `chartPixels`, `chartGround`, `repaintBars`, `greyAt`, `drawnContrast`, `seenBy`, `drawnDeltaE`, `VISIONS`
+  and `DRAWN_CONTROLS` are removed (no shims before v1); colours are the token tests'.
+- `chartFontReady`, `chartFonts`, `chartFontsLoaded` (user decision 326): pd-chart loads every font its option names (fontFamily and
+  canvas `font` values, and `--pd-font-sans` at 400 and 600) before ECharts measures its first label, which ECharts keeps, and draws
+  again when one arrives; Debrief's export and flame graph and the gallery's canvas wait through the same helper. Debrief's bundled
+  JetBrains Mono, Geist Mono and IBM Plex Mono (`@fontsource`, OFL-1.1) are now loaded before its charts measure (decision 330); before,
+  only the sans font was awaited and its labels were laid out in the fallback. The ESLint rule `paddock/canvas-after-fonts`
+  (report-only) flags a canvas or ECharts `init` in a file that never calls it.
+- `marksBeneath` and `MARK_Z` (user decision 329): pd-chart draws every `markLine` and `markArea` beneath the bars, without a shadow;
+  Debrief's lifecycle lines lose their surface-coloured halo, which washed out the bars they crossed.
+- Short status shapes (user decision 328): `OUTCOME_SHORT_CUE`, `shortCueStyle`, `SHORT_RHYTHM`. A status segment too short or narrow
+  for its pattern is drawn as its tall look collapsed to one row: Failed a row of dashes, Cancelled a row of dots, Unknown a 1 px
+  outline or ticks; a short Unknown was drawn solid in exactly Succeeded's grey. "Short" is now where the pattern fits (its edge and
+  one period), not the stack minimum. `outcomeItemStyle` carries `pdShort` (and `pdOutcome`); `pdShortHollow` and `pdLegend` are
+  removed: every legend key is its status's tall look. Pitcrew's sparklines no longer draw Failed plain red in narrow bars.
+- `crispStacks` puts a stack's sides on whole device pixels too (review of ea05e5867: a 1 px outline split across two columns at ratio 1).
+- `crispStacks` spans every segment of a stack over the same laid width, a gapped segment's ring outside it (round 9, P2-11: a mixed
+  stack was 4 device pixels narrower than its neighbours).
+
+### One bundled font family in every app (user decision 354)
+- Breaking: `@decryp7/paddock-ui` ships Inter (400, 500, 600, 700) and JetBrains Mono (400, 500) as local `@font-face` assets,
+  `css/fonts.css` and `css/fonts/` (Latin `@fontsource` faces, OFL-1.1, with their licence texts; 139,744 bytes of woff2), written by
+  `build-css.mjs`. `--pd-font-sans` is `Inter, system-ui` and `--pd-font-mono` is `'JetBrains Mono', monospace`; every app and demo
+  loads `fonts.css` first and only aliases the tokens. `readPaddockTokens` adds `fontMono`.
+- Debrief: the themes set no font (Geist and IBM Plex removed, with their packages) and the "Interface font" setting is gone; a
+  stored `uiFont` preference is ignored. Its charts and flame graph read the family fonts. Pitcrew and Spotter drop their own stacks,
+  Dyno and Pitwall their chart `FONT` constants; Pitwall keeps Inter through the shared import (decision 353 withdrawn).
+- `@decryp7/paddock-e2e`: the font check requires every drawn chart font to start with the bundled family font
+  (`drawnFontProblems(view, fonts, family)`, `readFamilyFonts`) and reads the fonts Chromium rendered the page's own text with
+  (`readUsedFonts`, `usedFontProblems`, `familyCoverage`): another font only for glyphs outside the family's Latin range and a space
+  beside one.
+- Breaking: `registerPaddockTheme` registers under the scheme's prefix (`PADDOCK_THEME_LIGHT`, `PADDOCK_THEME_DARK`) and a hash of
+  the theme, and returns that name. ECharts' theme registry is global: a chart whose host was not styled yet registered empty tokens
+  (no colours, `system-ui`) under the scheme's one name, and a chart created after it drew with them (Pitcrew's outcome chart).
+  `pd-chart` reads its tokens again when the ResizeObserver reports its host's layout (the first one, or a later resize) while its read found no styles, then re-themes once. Measured on Pitcrew: every such chart was created on a host not yet in the document and had its styles 1 to 4 frames later; no frame polling.
+
+### Charts round 12 fixes: exact goldens, stated check options (user decision 355)
+- Every chart check states its tool options in full, never an inherited default, and carries a negative control for the smallest change
+  it must catch (decision 355). `chart-check-options.json` registers them; `chart-check-options.test.ts` reads each check's real options
+  (the call sites through the TypeScript parser, Playwright's typed option names from its `.d.ts`) against it and runs the two controls:
+  one status recoloured to Succeeded's grey and one axis label moved 1 px must each fail the golden comparison.
+- `GOLDEN_SCREENSHOT_OPTIONS`: goldens compare at pixelmatch `threshold: 0` (it was Playwright's default 0.2, which passed a status
+  recoloured to a near grey), `maxDiffPixels: 0` and `maxDiffPixelRatio: 0`; Playwright's `includeAA` is fixed and cannot be set.
+  `golden-run.ts` states `--retries=0 --repeat-each=2` and refuses a caller's: each picture is drawn and compared twice in one run, so a
+  set that is not bit-stable on its OS fails; the golden reporter keeps each repeat as its own record. Its run guard compares real
+  paths as file URLs (a path with a space or through a symlink ran nothing and exited 0). `SETTLE_WAIT_OPTIONS` states the settle wait.
+- `shortRowBands`, `SHORT_ROW_CUT_PX`: a short status taller than one row of its cue draws as rows of its legend sample, cut by 1 px of
+  surface, so a 4 to 9 px segment no longer draws as a comb; the drawn-cue check reads the rows (`SHORT_ROWS`). The gallery's outcome
+  chart has a day with 6 to 9 px segments.
+- `pd-chart` re-reads its tokens when the ResizeObserver reports the host's layout (its first layout, or a later resize of a host first laid out unstyled) instead of polling frames.
+- The drag ghosts of Debrief and the workbench demo draw in `--pd-font-sans` from the app's `paddock-fonts.css` bundle;
+  `static-page-fonts.spec.ts` checks every static page. The canvas-after-fonts lint rule reports a waiver shared by two draws.
+
+### Charts round 11: cues checked in pixels, fonts bundled or generic, no golden run on nothing (user decisions 344 to 346)
+- `@decryp7/paddock-e2e`: the layout check reads each status segment's own pixels from the canvas, or the SVG rasterised (`pixelCue`,
+  decision 344): a hatch, dots or hollow inside an unbroken edge, a cut row that starts and ends in ink with its rhythm. Between two
+  stacked statuses it reads the drawn row: a surface gap, and different shapes or 3:1 in grey. `drawnCue` and `LaidBar.style`/`cue` are
+  removed (no shims before v1); `LaidBar` carries `ink`, `corners`, `grey` and `raised`.
+- `crispStacks` draws a short status's row as one image the bar's own width, starting at the bar (a pattern from the canvas origin cut
+  its ends at a different phase per bar), and raises a status too short for any cue to the height that shows it, the stack above
+  moving up by as much (`pdShortDraw`, `cutRowRuns`). A short Failed and Cancelled no longer touch at ratio 2; short shapes judge the
+  height drawn, so a short status starts where its cue stops fitting again.
+- `chartFontStack`, `bundledFontFamilies`, `GENERIC_FONT_FAMILIES` (decision 345): `readPaddockTokens().fontFamily` keeps only the
+  generic families and those the document bundles, up to the first generic one; Debrief's and Pitcrew's chart fonts go through it.
+  Pitwall imports `@fontsource/inter` 400 and 600, which its charts named but never loaded (its titles now ask for 600, not the
+  unbundled 500). The font check (`chart-fonts.ts`, decision 350) reads what the browser drew in every chart view of every app,
+  Debrief's flame graph included: `ctx.font` at each canvas text call and each SVG text's font, against `document.fonts`. The static
+  `chart-fonts.test.ts` and the layout check's read of option keys are removed. Debrief's spread end labels no longer carry a fallback
+  family of their own.
+- `golden-run.ts` and `judgeGoldenRun` (decisions 346 and 350): the one way to compare goldens, in CI and locally; it forces comparison
+  on (`--update-snapshots=none`), refuses `-u`, `--update-snapshots`, `--ignore-snapshots`, `--reporter`, `--grep` and `--list`, counts
+  the `toHaveScreenshot` steps Playwright reports (`golden-reporter.ts`), and is NOT MEASURED (exit 6) when it compared no picture or
+  Playwright resolved snapshots as updated or ignored. The `goldens compared` annotation is removed.
+- `PADDOCK_E2E_SERVERS` (`ServerSpec.name`): a run starts only the servers it names; the gallery's golden step starts the gallery alone.
+- `paddock/canvas-after-fonts` judges each draw: it needs an awaited `chartFontReady` for the same element (same root, or the whole
+  document) earlier in a block that holds the draw and not behind an `if`, `?:`, `&&`, loop or `try`, or the draw in the wait's `.then`;
+  a bare `init` imported from `echarts`, `echarts/core` or `@decryp7/...`, or destructured from an awaited ECharts loader, `init` on a
+  namespace or default import, a `require` or an awaited loader's result, and a `getContext` whose kind is not a literal are draws. It
+  blocks (`error`) since its first green run on the tree (CI run 9978, every app's lint report).
+- Status keys and short rows (decision 351): each status's legend key also shows its short row beside the name (Succeeded's solid);
+  a short row is at least 2 px tall (`SHORT_ROW_MIN_PX`); the short shapes are named by rhythm (`wide-cuts`, `sparse-cuts`; the
+  `SHORT_RHYTHM` keys `wide`, `sparse`, `fine`), as a row is as tall as its segment. `stackLayoutPatch` takes a `RowImage` and may
+  return a `legend` patch.
+- A legend above a plot keeps clear of it (`legendClearancePatch`, `LEGEND_CLEARANCE_PX`): pd-chart moves the plot's top down when its
+  legend wraps onto a second line (the status keys did in the gallery's narrow card) and back when it fits again. The layout check fails
+  a legend that overlaps a plot or an axis label, and `waitChartsSettled` waits for an SVG chart's pattern pictures (a Pitcrew golden
+  was written with its Failed hatch not yet drawn).
+- Dyno's event markers draw at full colour (ECharts drew the scatter at 0.8, the olive ring at 2.83:1); Pitwall's event lane puts
+  markers that would touch in a second row. The gallery's "Outcome per day" shows all four statuses and every short shape, and on Tue one Unknown alone on a plain Succeeded bar.
+
+### Breaking: the ECharts theme carries look only
+- `createEchartsTheme` (and so `registerPaddockTheme` and `pd-chart`) no longer sets a palette (`color`), a layout (`grid`, whose
+  `containLabel: true` turned an app's grid insets into an outer box), series defaults (`line`, `bar`, `scatter`) or mark styles
+  (`markLine`, `visualMap`, `brush` colours). It keeps fonts, axis and label ink, split lines, the legend and the tooltip. A chart states
+  its own layout and marks: `pd-chart`'s option builder now states the line and bar defaults the theme supplied (1.5 px lines, `lttb`,
+  no gap bridging, circle symbols, hover isolation; bars with a 25% gap, 4 px top corners and a hover fade), and an app's own option
+  states its grid's `containLabel` and its series' look. A theme default silently overrode an app's own value three times. A spec fails if
+  the theme sets `grid`, `series`, a series type, `color` or a mark style.
+- The theme also sets no layout of the legend or the tooltip: no legend position, orientation or gap, no tooltip trigger,
+  confinement or pointer type (it keeps the legend's icon and text and the tooltip's frame, text and crosshair ink). A chart states
+  them; `PD_AXIS_TOOLTIP` (`{ trigger: 'axis', confine: true, axisPointer: { type: 'cross' } }`) and `PD_LEGEND_LAYOUT`
+  (`{ left: 0, top: 0, itemGap: 12 }`) are the layouts the theme used to set, to spread first into an option's own.
+
+### `pd-chart`: stack corners, outcome series and the grid rule
+- `maxBucketsForWidth`, `MIN_BAR_PX`, `BUCKET_BAR_PX` and `PATTERN_BAR_PX` (user decisions 272 and 278): the most time buckets a plot
+  can show with every bar's share of its slot 6 px (drawn at least 5 px, room for the gap), or 9 px for a patterned chart (room for the
+  pattern inside its 2 px edge); every app's time-bucket choice reads it. `PdChart.plotWidth`: the plot's width from ECharts' grid
+  (undefined until laid out), for an app that chooses its buckets itself (Pitwall's request charts). `plotArea` reads it.
+- `stackLayoutPatch` (user decision 278) replaces the post-draw pixel snap: right after ECharts lays a chart out, pd-chart sets ECharts
+  options only, a whole-pixel `barWidth` from the slot (at least 1 px under it), the gap where that width fits, and a segment below
+  `stackMinSegmentPx` drawn without its gap border, an own edge kept (rule NEW-stack-top-true, true heights, as ECharts draws them). No setTimeout
+  after `finished`, no zrender internals; edges stay soft at a device pixel ratio of 2. `crispStacks` (user decision 279, partly
+  reversing 278): after each draw every horizontal edge of a stack lands on a whole device pixel, so a 1 px gap is one row and two
+  edged segments keep 1 px apart; a gapped top's fill starts at its value, and in a gapped stack a segment without the surface border
+  (edged, or short) is drawn 1 px in on each side. `layOutAndCrisp`: the one lay-out pass for the screen and an export. `snapStackBars`, `stackSegmentRects`,
+  `stackGapPatch` and `settleStackDrawing` are removed (no shims before v1).
+- `stackGapFits` counts the gap on both sides of the fill (`(w − 2 · STACK_GAP_PX) · dpr ≥ 3`); it was off by one.
+- The family ECharts theme no longer hides the dataZoom slider (`dataZoom: { show: false }` hid Pitwall's and Pitcrew's zoom sliders).
+- `CANCELLED_DECAL`: dots 2 px square, 2 in 6 (1 px dots blurred to 1.61:1 at a device pixel ratio of 1).
+- `withPatternEdge` and `PATTERN_EDGE_PX` (rule NEW-pattern-has-edge): a style with a decal gets a 2 px edge in its own colour; `outcomeItemStyle` (Failed,
+  Cancelled) and `withStackGap` apply it.
+- `stackTops` and `stackCorners` (and `PD_BAR_RADIUS`) in `@decryp7/paddock-ui/chart`: the one rule for stacked bars in every app. Only
+  the top segment of each stack has rounded top corners; a corner on every segment notched the joins (Spotter), one on the last
+  series alone left square tops where it was empty. `pd-chart`'s stacked bars use it.
+- `withStackGap`, `stackGap`, `stackGapFits` and `stackGapPatch` (`STACK_GAP_PX`, `STACK_GAP_MIN_FILL_DEVICE_PX`): touching stacked
+  segments get a 1 px border in the chart's background colour, ECharts' own `itemStyle` border (user decisions 267 and 269; no custom
+  series). After each draw `pd-chart` drops it on a stack whose narrowest bar would keep less than 3 device pixels of fill, and puts it
+  back when the bars widen. `pd-chart`'s stacked bars use it. `pd-chart` puts its ECharts instance on its `.pd-surface` (`pdEcharts`)
+  and exposes it as `echartsInstance`, so a drawn check reads the layout.
+- Cancelled is drawn with sparse surface-coloured dots (`CANCELLED_DECAL`) as well as its second neutral, and in a segment too short
+  for them as a row of dots (decision 328). A stacked series with its own edge (Failed, Unknown) keeps it; its neighbours' gap borders, drawn inside their bars as
+  ECharts draws every bar border, keep 1 px of surface at its joins.
+- A `pd-chart` series may name its outcome (`outcome: 'failed'`): it is drawn with `outcomeItemStyle` (the failure hatch on the bars
+  and the legend key, zeros as empty data), and its `color` is ignored. The gallery's "Outcome per day" uses it.
+- `gridLayoutProblems` and `plotBoxes` in `@decryp7/paddock-ui/testing` lay an option out with the real ECharts and check the family's
+  grid rule (design guide, section 7): every plot wider and taller than zero, no `containLabel` in a chart of several grids, and equal
+  left and right edges for grids whose x axes are drawn as one. Each app's specs run it on its multi-grid options.
+
+### `pd-chart`: one encoding for outcomes (`outcomeItemStyle`, `PD_OUTCOMES`, `FAILED_DECAL`, `failedDecal`)
+- `@decryp7/paddock-ui/chart` exports `outcomeItemStyle('succeeded' | 'failed' | 'cancelled' | 'unknown', colours)` and `FAILED_DECAL`
+  (moved from Spotter's chart options; Spotter and Pitcrew use them). Succeeded is the neutral bar colour, failed the danger colour with
+  a hatch of stripes in the surface colour (`failedDecal(surface)`; the stripes are 3:1 from the danger fill by construction, where a
+  translucent black hatch measured 2.1 to 2.7:1), cancelled a second neutral tone, unknown hollow (surface fill, neutral outline): never a green next to a red, never colour
+  alone, and every key shows on a 3 px segment and in the legend swatch. The default loader registers ECharts' aria component (decals).
+- The shared ECharts theme no longer sets a bar colour (`bar.itemStyle.color`, which was the neutral bar colour): it overrode every series' own `color`, so an app's coloured bars (Debrief's level bars) all turned grey. A theme supplies the palette and never a mark colour; a spec draws a bar and a line through the real renderer and checks the series colour survives.
+- Test kit: `legendKeyStyle(option, name)` and `seriesMarkStyle(option, name)` (`@decryp7/paddock-ui/testing`) give the look of a legend swatch and of a bar (fill, border, decal) as ECharts builds them, so a spec can assert that a legend key repeats the drawn mark; `outcome.spec.ts` does so for every outcome.
+- `outcomeCount(n)`: a zero count is empty data (`null`), so the hollow outline and bar borders never draw a zero-height bar as a line.
+- New token `--pd-chart-neutral-bar-alt` (and `PaddockChartTokens.neutralBarAlt`). `--pd-chart-neutral-bar` changes: dark #5e6775 to
+  #6b7482, light #868f9d to #7a8391, because the old values were under 3:1 on surface-2 (dark 2.92) and on Pitcrew's dark card (2.97).
+  `npm run test:tokens` now measures the neutral marks on surface-1 to 3 and every chart mark on Pitcrew's cards (the cards an app
+  draws on that are not the shared surfaces), and that the alt tone is 1.3:1 from the bar.
+- `durationAxisInterval(maxMs)`: tick steps for a duration axis on whole seconds, minutes (1, 2, 5, 10, 15, 30) or hours, so an axis
+  never lands on 500 s steps; Pitcrew's duration and queue charts use it.
+
+### `pd-chart`: what an app's own option needs (merge, first-draw animation, CSS height, events, contained failures)
+- New inputs: `merge` (live charts merge into the chart, series replaced by name; `replaceKey` makes the next draw replace when a range or dataset changes), `animation` (`'first'`: only the first draw with data
+  animates; an app's own option never animates with reduced motion) and `height` may be `null` (the app's CSS sizes the box).
+- New outputs: `chartZoom`, `chartReady` (the live ECharts instance, for an app's own brush or context menu) and `chartDrawn`.
+- A library that fails to load or a draw that throws shows the chart's error with Retry (Retry loads again) instead of an unhandled
+  rejection; a box with no size is not resized to. `optionHasData(option)` is exported. `PD_ECHARTS`' default is now a tree-shaken ECharts (the gallery's loader, moved here): the old default `import('echarts')` put the whole package, about 1 MB, into every app's build even when the app provided its own loader (Debrief's chunk went from 691 kB to 1.10 MB and failed its 1 MB budget). Needed so Dyno, Debrief, Pitcrew, Pitwall and
+  Spotter can replace their own wrappers (user decision 239).
+
+### `pd-chart`: a theme switch re-themes the live chart instead of creating it again
+- `pd-chart` keeps one ECharts instance for its life: an appearance change (`data-theme`, `data-accent`, `data-contrast`,
+  `data-motion`, `data-density`) reads the tokens once and the instance takes the new option without drawing (`lazyUpdate`), then
+  the new theme with ECharts 6's `setTheme`, which draws once. Before, every chart was disposed and created again (a new canvas and
+  context, the first-draw animation again) in one task, and the gallery's WebKit run on the Linux runner blocked for more than 4.8 s.
+- `PdChartInstance` gains `setTheme(theme)` (every ECharts 6 instance has it); the test kit's `FakeChart` records it in `themes`.
+- The gallery's own demo chart re-themes the same way. Measured: docs/benchmarks.md, "Chart theme switch".
+
 ### C187 blocks (rule 105)
 - C187 (a delete beside a bare-pid judgement, a lock file made by `create_new(true)`) is a gate: the four Debrief findings are fixed, its first green run is ci.yml trial run 9973, and its `[[report_only]]` entry is gone.
 

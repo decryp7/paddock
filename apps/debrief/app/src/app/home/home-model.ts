@@ -3,14 +3,19 @@
  * history bucket and the recent-activity feed. Every number comes from the engine (`HomeSummary`); these only lay it
  * out.
  */
+import { PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT } from '@decryp7/paddock-ui';
 import type { EChartsCoreOption } from 'echarts/core';
 import { HomeSummary, Level, LEVELS } from '../core/api.types';
 import { formatDateTime, formatNumber, TimeZoneMode } from '../core/format';
 import type { Breadcrumb } from '../core/activity/types';
 import type { ChartTokens } from '../metrics/chart-theme';
+import { LEVEL_STACK, levelOutline } from '../shared/colors';
+import { outcomeCount, stackCorners, stackTops, withStackGap } from '@decryp7/paddock-ui/chart';
 
-/** The history buckets Home asks for. */
+/** The history buckets Home asks for before its chart is measured; then it asks for as many as its plot keeps wide enough. */
 export const HOME_BUCKETS = 60;
+/** What the history chart's grid takes off its width (`left: 48, right: 16` in {@link historyOption}). */
+export const HOME_GRID_X_PX = 64;
 /** Least time between two refreshes pushed by imports, live tail or profile changes. */
 export const HOME_REFRESH_MS = 2000;
 /** Entries the recent activity feed shows. */
@@ -54,8 +59,8 @@ function markerSymbol(kind: string): string {
   return 'circle';
 }
 
-/** Levels in the history chart's stack, from the baseline: the most severe at the bottom, never hidden by info. */
-const STACK: readonly Level[] = ['Fatal', 'Error', 'Warning', 'Information', 'Debug', 'Verbose'];
+/** Levels in the history chart's stack, from the baseline: the one order of every level chart. */
+const STACK: readonly Level[] = LEVEL_STACK;
 
 export interface HistoryLabels {
   level: (level: Level) => string;
@@ -70,6 +75,18 @@ export interface HistoryLabels {
  * and anomalies as shaded ranges. One axis, a legend (≥ 2 series), an axis tooltip; drag across it to select a
  * range (`EChart` arms brushing).
  */
+/**
+ * The value axis of Home's short history plot: 2 or 3 intervals (review of ea05e5867, P2-2; ECharts takes `splitNumber` as a hint and
+ * drew 4 or 5 lines there). The interval is the nice step (1, 2 or 5 times a power of ten, at least 1: counts are whole) at or above a
+ * third of the tallest stack; the axis ends at the next step above it. Pure.
+ */
+export function historyTicks(peak: number): { max: number; interval: number } {
+  const third = Math.max(peak, 1) / 3;
+  const pow = 10 ** Math.floor(Math.log10(third));
+  const interval = Math.max(1, [1, 2, 5, 10].map((m) => m * pow).find((v) => v >= third - 1e-9) ?? 10 * pow);
+  return { interval, max: Math.max(interval, Math.ceil(Math.max(peak, 1) / interval - 1e-9) * interval) };
+}
+
 export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZoneMode, labels: HistoryLabels): EChartsCoreOption | null {
   if (summary.from === null || summary.to === null || !summary.histogram.length) return null;
   const from = summary.from;
@@ -81,17 +98,20 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     label: { show: false },
     data: summary.anomalies.map((a) => [{ xAxis: a.from, name: `${labels.anomaly}: ${a.message}` }, { xAxis: Math.max(a.to, a.from + 1) }]),
   };
+  const counts = present.map((level) => summary.histogram.map((b) => b[LEVELS.indexOf(level)] ?? 0));
+  const tops = stackTops(counts);
   const series = present.map((level, i) => ({
     name: labels.level(level),
     type: 'bar',
     stack: 'events',
     barCategoryGap: '20%',
     color: t.levels[level],
-    // Rounded data end on the top segment only.
-    itemStyle: { borderRadius: i === present.length - 1 ? [2, 2, 0, 0] : 0 },
-    emphasis: { focus: 'series' },
-    data: summary.histogram.map((b, x) => [mid(x), b[LEVELS.indexOf(level)] ?? 0]),
-    markArea: i === 0 ? markArea : undefined,
+    // Rounded data end on the top segment of each bucket only (stackCorners, the family rule): where Error is empty, Warning's.
+    // A quiet level's pale fill is edged in the quiet edge colour, as ECharts' own border.
+    itemStyle: levelOutline(level, t.quietEdge) ? { borderColor: t.quietEdge, borderWidth: 1 } : undefined,
+    emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
+    // A zero is empty data: an outline would draw a zero-height bar as a line.
+    data: summary.histogram.map((b, x) => ({ value: [mid(x), outcomeCount(b[LEVELS.indexOf(level)] ?? 0)], itemStyle: { borderRadius: stackCorners(tops, i, x, 2) } })),
   }));
   // Markers sit on their own lane under the plot, shape-coded, never as rules through the bars.
   const markers = {
@@ -100,7 +120,11 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     xAxisIndex: 1,
     yAxisIndex: 1,
     symbolSize: 9,
+    // A 1 px edge in the chart surface keeps touching markers apart (the paddock theme used to supply it).
+    itemStyle: { borderColor: t.surface, borderWidth: 1 },
     z: 4,
+    // Anomalies are a band on this lane, not a tint behind the bars: a bar on the tint lost its 3:1 (Error 2.62:1, decision 272).
+    markArea: summary.anomalies.length ? markArea : undefined,
     data: summary.markers.map((m) => ({
       value: [m.ts, 0],
       symbol: markerSymbol(m.kind),
@@ -108,17 +132,17 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
       tooltip: { formatter: `${labels.marker(m.kind)} · ${formatDateTime(m.ts, tz)}${m.count > 1 ? ` ×${m.count}` : ''}` },
     })),
   };
-  const laneH = summary.markers.length ? MARKER_LANE : 0;
+  const laneH = summary.markers.length || summary.anomalies.length ? MARKER_LANE : 0;
   return {
     animation: false,
     textStyle: { fontFamily: t.fontSans, color: t.muted },
     // The legend wraps (never pages): headroom for a row per four entries, so it cannot overlap the plot.
     grid: [
-      { left: 48, right: 16, top: 12 + Math.ceil(present.length / 4) * 20, bottom: 28 + laneH },
+      { left: 48, right: 16, top: 12 + Math.ceil(present.length / 4) * 20, bottom: 28 + laneH }, // HOME_GRID_X_PX
       { left: 48, right: 16, height: laneH, bottom: 4 },
     ],
-    legend: { type: 'plain', data: present.map((l) => labels.level(l)), left: 48, top: 0, right: 16, textStyle: { color: t.text, fontSize: 11 }, icon: 'rect', itemWidth: 12, itemHeight: 8 },
-    tooltip: {
+    legend: { ...PD_LEGEND_LAYOUT, type: 'plain', data: present.map((l) => labels.level(l)), left: 48, top: 0, right: 16, textStyle: { color: t.text, fontSize: 11 }, icon: 'rect', itemWidth: 12, itemHeight: 8 },
+    tooltip: { ...PD_AXIS_TOOLTIP,
       trigger: 'axis',
       backgroundColor: t.tooltipBg,
       borderColor: t.border,
@@ -140,12 +164,13 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
       { type: 'time', gridIndex: 1, min: from, max: summary.to, show: false },
     ],
     yAxis: [
-      { type: 'value', splitNumber: 3, axisLabel: { color: t.faint, fontSize: 11, formatter: (v: number) => formatNumber(v) }, splitLine: { lineStyle: { color: t.grid, type: 'dashed' } } },
+      { type: 'value', min: 0, ...historyTicks(Math.max(0, ...summary.histogram.map((b) => present.reduce((sum, level) => sum + (b[LEVELS.indexOf(level)] ?? 0), 0)))), axisLabel: { color: t.faint, fontSize: 11, formatter: (v: number) => formatNumber(v) }, splitLine: { lineStyle: { color: t.grid, type: 'dashed' } } },
       { type: 'value', gridIndex: 1, min: -1, max: 1, show: false },
     ],
     brush: { xAxisIndex: [0, 1], brushType: 'lineX', brushMode: 'single', throttleType: 'debounce', brushStyle: { color: t.accentSoft, borderColor: t.accent, borderWidth: 1 }, outOfBrush: { colorAlpha: 1 } },
     toolbox: { show: false },
-    series: summary.markers.length ? [...series, markers] : series,
+    // The level segments never touch: a 1 px border in the chart surface on each (withStackGap, user decisions 267 and 269).
+    series: [...withStackGap(series, t.surface), ...(laneH ? [markers] : [])],
   };
 }
 

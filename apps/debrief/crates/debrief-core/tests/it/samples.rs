@@ -252,7 +252,9 @@ fn extracted_metrics_chart() {
             buckets: 200,
         })
         .unwrap();
-    assert_eq!(chart.bucket_ms, 60_000);
+    // The profile's chart has a fixed 1 min bucket; 200 buckets do not hold the sample's span at 1 min, so it widens to the next
+    // multiple of itself that does (user decision 272: the UI asks for no more buckets than keep every bar 4 px wide).
+    assert_eq!(chart.bucket_ms, 120_000);
     let keys: Vec<&str> = chart.series.iter().map(|s| s.key.as_str()).collect();
     assert!(keys.contains(&"WORKER01 · 2208"), "{keys:?}");
     let web02 = chart.series.iter().find(|s| s.key == "WEB02 · 4120").unwrap();

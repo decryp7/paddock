@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, OnInit, computed, inject, isDevMode } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, computed, inject, isDevMode, viewChild } from '@angular/core';
 import { MatButton, MatIconButton } from '@angular/material/button';
 import { MatButtonToggle, MatButtonToggleGroup } from '@angular/material/button-toggle';
 import { MatIconModule } from '@angular/material/icon';
@@ -9,8 +9,8 @@ import type { EChartsCoreOption } from 'echarts/core';
 import type { HistoryRange, Preset } from '../../core/api.types';
 import { LiveStore } from '../../core/live.store';
 import { ThemeService } from '../../core/theme';
-import { latencyChart, memoryChart, stackedLegend, stackedRequestsChart, throughputChart } from '../../shared/charts/chart-options';
-import { EChart } from '../../shared/charts/echart';
+import { bucketSpan, latencyChart, memoryChart, requestBucketMs, stackedLegend, stackedRequestsChart, throughputChart } from '../../shared/charts/chart-options';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { duration } from '../../shared/format';
 import { PRESET_HINT, PRESET_LABEL } from '../../shared/labels';
 import { injectNow } from '../../shared/now';
@@ -55,7 +55,7 @@ export class PerfMeter {
 /** Home: everything Pitwall is doing right now, how it got here, and the actions you need most. */
 @Component({
   selector: 'pw-dashboard',
-  imports: [MatIconModule, MatTooltipModule, MatButton, MatIconButton, MatButtonToggleGroup, MatButtonToggle, MatMenuTrigger, SuSegmentedControl, ItemsMenu, Panel, EChart, StatTiles, HotModels, QueueCard, EngineIssues, EngineSetupBanner, EnginesCard, EventsFeed, AppsCard, PairingCard, UsageCard, UpdateBanner],
+  imports: [MatIconModule, MatTooltipModule, MatButton, MatIconButton, MatButtonToggleGroup, MatButtonToggle, MatMenuTrigger, SuSegmentedControl, ItemsMenu, Panel, PdChart, StatTiles, HotModels, QueueCard, EngineIssues, EngineSetupBanner, EnginesCard, EventsFeed, AppsCard, PairingCard, UsageCard, UpdateBanner],
   providers: [DashboardStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -138,7 +138,7 @@ export class PerfMeter {
             <span><i class="mk dia" [style.background]="tokens().bad"></i>Memory pressure</span>
             <span><i class="mk sq" [style.background]="tokens().bad"></i>Engine restart</span>
           </div>
-          <pw-echart [option]="memoryOption()" [themeKey]="chartKey()" height="300px" label="RAM, VRAM and Pitwall memory over time, with model loads and releases marked" />
+          <pd-chart [showTitle]="false" [option]="memoryOption()" [height]="300" [merge]="true" [replaceKey]="store.range()" label="RAM, VRAM and Pitwall memory over time, with model loads and releases marked" />
         </pw-panel>
         <pw-panel class="c4 events" heading="Events" icon="activity" [loading]="live.loading()" [ready]="!!live.overview()">
           <pw-events-feed [now]="now()" />
@@ -147,8 +147,8 @@ export class PerfMeter {
         <pw-panel class="c7" heading="Apps" icon="apps" sub="today" [loading]="live.loading()" [ready]="!!live.overview()">
           <pw-apps-card [series]="store.history()?.requestsByApp ?? []" />
         </pw-panel>
-        <pw-panel class="c5" heading="Requests by app" icon="requests" [loading]="store.loading()" [error]="store.error()" [ready]="!!store.history()" (retry)="store.select(store.range())">
-          <pw-echart [option]="byAppOption()" [themeKey]="chartKey()" height="196px" label="Requests per interval by app" />
+        <pw-panel class="c5" heading="Requests by app" [sub]="'per ' + byAppSpan()" icon="requests" [loading]="store.loading()" [error]="store.error()" [ready]="!!store.history()" (retry)="store.select(store.range())">
+          <pd-chart #byAppChart [showTitle]="false" [option]="byAppOption()" [height]="196" [merge]="true" [replaceKey]="store.range()" [label]="'Requests per ' + byAppSpan() + ' by app'" />
           <ul class="series-legend" aria-label="Apps in the chart">
             @for (e of byAppLegend(); track e.name) {
               <li><i [style.background]="e.color"></i>{{ e.name }}</li>
@@ -157,13 +157,13 @@ export class PerfMeter {
         </pw-panel>
 
         <pw-panel class="c4" heading="Tokens per second" icon="bolt" [loading]="store.loading()" [error]="store.error()" [ready]="!!store.history()" (retry)="store.select(store.range())">
-          <pw-echart [option]="tpsOption()" [themeKey]="chartKey()" height="220px" label="Generation and prompt tokens per second over time" />
+          <pd-chart [showTitle]="false" [option]="tpsOption()" [height]="220" [merge]="true" [replaceKey]="store.range()" label="Generation and prompt tokens per second over time" />
         </pw-panel>
         <pw-panel class="c4" heading="Time to first token" icon="clock" [loading]="store.loading()" [error]="store.error()" [ready]="!!store.history()" (retry)="store.select(store.range())">
-          <pw-echart [option]="latencyOption()" [themeKey]="chartKey()" height="220px" label="Time to first token, p50 and p95, over time" />
+          <pd-chart [showTitle]="false" [option]="latencyOption()" [height]="220" [merge]="true" [replaceKey]="store.range()" label="Time to first token, p50 and p95, over time" />
         </pw-panel>
-        <pw-panel class="c4" heading="Requests by model" icon="models" [loading]="store.loading()" [error]="store.error()" [ready]="!!store.history()" (retry)="store.select(store.range())">
-          <pw-echart [option]="byModelOption()" [themeKey]="chartKey()" height="190px" label="Requests per interval by model" />
+        <pw-panel class="c4" heading="Requests by model" [sub]="'per ' + byModelSpan()" icon="models" [loading]="store.loading()" [error]="store.error()" [ready]="!!store.history()" (retry)="store.select(store.range())">
+          <pd-chart #byModelChart [showTitle]="false" [option]="byModelOption()" [height]="190" [merge]="true" [replaceKey]="store.range()" [label]="'Requests per ' + byModelSpan() + ' by model'" />
           <ul class="series-legend" aria-label="Models in the chart">
             @for (e of byModelLegend(); track e.name) {
               <li><i [style.background]="e.color"></i>{{ e.name }}</li>
@@ -334,8 +334,12 @@ export class Dashboard implements OnInit {
   protected readonly perf = new PerfMeter();
   protected readonly showPerf = isDevMode() && typeof location !== 'undefined' && new URLSearchParams(location.search).has('perf');
 
-  /** Replaces the chart option on a theme or range switch; merges otherwise. */
-  protected readonly chartKey = computed(() => `${this.theme.resolved()}:${this.store.range()}`);
+  /** The two request charts, for their measured width: they choose their bars from it (decision 272). */
+  private readonly byAppChart = viewChild<PdChart>('byAppChart');
+  private readonly byModelChart = viewChild<PdChart>('byModelChart');
+  /** The span of one request bar, named in the charts' accessible names ("per 40 min"). */
+  protected readonly byAppSpan = computed(() => bucketSpan(requestBucketMs((this.store.history()?.points ?? []).map((p) => p.at), this.byAppChart()?.plotWidth())));
+  protected readonly byModelSpan = computed(() => bucketSpan(requestBucketMs((this.store.history()?.points ?? []).map((p) => p.at), this.byModelChart()?.plotWidth())));
 
   protected readonly memoryOption = computed<EChartsCoreOption>(() =>
     this.perf.measure(() => {
@@ -348,7 +352,7 @@ export class Dashboard implements OnInit {
   private readonly appNames = computed(() => new Map(this.live.apps().map((a) => [a.id, a.name])));
   protected readonly byAppOption = computed(() => {
     const h = this.store.history();
-    return stackedRequestsChart(h?.points ?? [], h?.requestsByApp ?? [], this.store.range(), this.tokens(), this.appName);
+    return stackedRequestsChart(h?.points ?? [], h?.requestsByApp ?? [], this.store.range(), this.tokens(), this.appName, this.byAppChart()?.plotWidth());
   });
   protected readonly byAppLegend = computed(() => stackedLegend(this.store.history()?.requestsByApp ?? [], this.tokens(), this.appName));
   private readonly appName = (k: string) => this.appNames().get(k) ?? k;
@@ -357,7 +361,7 @@ export class Dashboard implements OnInit {
   private readonly modelName = (k: string) => this.modelNames().get(k) ?? shortModel(k);
   protected readonly byModelOption = computed(() => {
     const h = this.store.history();
-    return stackedRequestsChart(h?.points ?? [], h?.requestsByModel ?? [], this.store.range(), this.tokens(), this.modelName);
+    return stackedRequestsChart(h?.points ?? [], h?.requestsByModel ?? [], this.store.range(), this.tokens(), this.modelName, this.byModelChart()?.plotWidth());
   });
   protected readonly byModelLegend = computed(() => stackedLegend(this.store.history()?.requestsByModel ?? [], this.tokens(), this.modelName));
 

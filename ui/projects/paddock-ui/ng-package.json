@@ -5,6 +5,7 @@
     { "input": "scss", "glob": "_*.scss", "output": "scss" },
     { "input": "scss", "glob": "entry-*.scss", "output": "scss" },
     { "input": "css", "glob": "*.css", "output": "css" },
+    { "input": "css/fonts", "glob": "*", "output": "css/fonts" },
     { "input": "bin", "glob": "*.mjs", "ignore": ["*.test.mjs"], "output": "bin" },
     { "input": "i18n", "glob": "*", "output": "i18n" }
   ],

@@ -1,7 +1,7 @@
 import { Injector } from '@angular/core';
 import { DateFormat, TimeZoneMode } from '../core/format';
 import { WorkspaceDataStore } from '../core/workspace/workspace-data.store';
-import { isSchemeMode, isUiFont, UiPrefsStore } from '../core/workspace/ui-prefs.store';
+import { isSchemeMode, UiPrefsStore } from '../core/workspace/ui-prefs.store';
 import { isThemeId } from '../theme/themes';
 import { GridDensity, SettingsStore, SOURCE_COLOR_MODES, SourceColorMode } from '../settings/settings.store';
 import type { SharedStateDef } from './shared-state';
@@ -21,7 +21,6 @@ function displayState(injector: Injector): SyncedValue[] {
   return [
     { key: 'theme', read: () => prefs.theme(), apply: (v) => (v === null || isThemeId(v)) && prefs.setTheme(v) },
     { key: 'scheme', read: () => prefs.scheme(), apply: (v) => isSchemeMode(v) && prefs.setScheme(v) },
-    { key: 'uiFont', read: () => prefs.uiFont(), apply: (v) => isUiFont(v) && prefs.setUiFont(v) },
     { key: 'timezone', read: () => prefs.timezone(), apply: (v) => ZONES.includes(v as TimeZoneMode) && prefs.setTimezone(v as TimeZoneMode) },
     { key: 'lifecycle', read: () => prefs.alwaysShowLifecycle(), apply: (v) => typeof v === 'boolean' && prefs.setAlwaysShowLifecycle(v) },
     { key: 'dateFormat', read: () => settings.dateFormat(), apply: (v) => DATE_FORMATS.includes(v as DateFormat) && settings.setDateFormat(v as DateFormat) },
