@@ -1,0 +1,47 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C51"
+ ],
+ "findings": [
+  {
+   "check": "C51",
+   "severity": "warn",
+   "rule": 40,
+   "file": "apps/x/app/src-tauri/src/l.rs",
+   "line": 1,
+   "message": "`START_LIMIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
+   "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
+  },
+  {
+   "check": "C51",
+   "severity": "warn",
+   "rule": 40,
+   "file": "apps/x/crates/y/src/lib.rs",
+   "line": 1,
+   "message": "`START_LIMIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
+   "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
+  },
+  {
+   "check": "C51",
+   "severity": "warn",
+   "rule": 40,
+   "file": "crates/a/src/lib.rs",
+   "line": 1,
+   "message": "`START_LIMIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
+   "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
+  },
+  {
+   "check": "C51",
+   "severity": "warn",
+   "rule": 40,
+   "file": "tools/t/src/main.rs",
+   "line": 1,
+   "message": "`START_LIMIT` is a fixed time for a start: a working start must not fail only because time passed (ADR 0031, ER-19)",
+   "fix": "Judge it with `paddock_proc::StartJudge` / `StartWatch`, or mark a real cap with `// cap: <why>` (also `external`, `shutdown`, `ui`, `pace`)."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 4
+}

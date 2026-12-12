@@ -1,0 +1,38 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C156"
+ ],
+ "findings": [
+  {
+   "check": "C156",
+   "severity": "error",
+   "rule": 21,
+   "file": "apps/debrief/app/e2e/a11y.e2e.ts",
+   "line": 2,
+   "message": "runs an axe scan without holding the page still: a transition or animation running during the scan reads as low contrast (Pitwall run 8134, Debrief runs 8297 to 8643)",
+   "fix": "Use `axeViolations(page, options)` from @decryp7/paddock-e2e, or wrap the scan: `withPageStill(page, () => builder.analyze())`; if the page must move during the scan, add `// conformance: axe-still — <why>`."
+  },
+  {
+   "check": "C156",
+   "severity": "error",
+   "rule": 21,
+   "file": "ui/e2e/gallery.spec.ts",
+   "line": 2,
+   "message": "runs an axe scan without holding the page still: a transition or animation running during the scan reads as low contrast (Pitwall run 8134, Debrief runs 8297 to 8643)",
+   "fix": "Use `axeViolations(page, options)` from @decryp7/paddock-e2e, or wrap the scan: `withPageStill(page, () => builder.analyze())`; if the page must move during the scan, add `// conformance: axe-still — <why>`."
+  },
+  {
+   "check": "C156",
+   "severity": "error",
+   "rule": 21,
+   "file": "ui/projects/paddock-e2e/src/other.ts",
+   "line": 2,
+   "message": "runs an axe scan without holding the page still: a transition or animation running during the scan reads as low contrast (Pitwall run 8134, Debrief runs 8297 to 8643)",
+   "fix": "Use `axeViolations(page, options)` from @decryp7/paddock-e2e, or wrap the scan: `withPageStill(page, () => builder.analyze())`; if the page must move during the scan, add `// conformance: axe-still — <why>`."
+  }
+ ],
+ "waived": [],
+ "errors": 3,
+ "warnings": 0
+}

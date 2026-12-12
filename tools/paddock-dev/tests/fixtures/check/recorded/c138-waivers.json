@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C138"
+ ],
+ "findings": [
+  {
+   "check": "C138",
+   "severity": "error",
+   "rule": 40,
+   "file": "ui/projects/lib/a/src/bare.ts",
+   "line": 2,
+   "message": "the `owned-scroll` waiver for this `scrollTop` has no reason",
+   "fix": "Put `pdOwnedScroll` (`@decryp7/paddock-ui/scroll`) on the scroller in the template (or the `pd-owned-scroll` class / `owned-scroll` mixin in its styles); a helper or a third-party element carries `// conformance: owned-scroll — <why>`."
+  },
+  {
+   "check": "C138",
+   "severity": "warn",
+   "rule": 40,
+   "file": "ui/projects/lib/a/src/one.ts",
+   "line": 3,
+   "message": "3 sites waived by an owned-scroll comment: ui/projects/lib/a/src/one.ts:3, ui/projects/lib/a/src/one.ts:7, ui/projects/lib/a/src/two.ts:3",
+   "fix": "Check that each reason still holds when the site changes."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 1
+}

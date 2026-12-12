@@ -286,3 +286,127 @@ export function rustComments(text) {
   for (const t of tokens) if (t.k === 'comment' || t.k === 'doc') for (let i = t.start; i < t.end; i++) keep[i] = true;
   return chars.map((ch, i) => (keep[i] || ch === '\n' ? ch : blankCp(ch))).join('');
 }
+
+// Test-code readers shared with C143, C156 and shared-enum-matches (they were part of C71's module; C71 runs on the Rust host now, in
+// tools/paddock-dev/src/check/c71.rs, which keeps its own copies).
+export const RUST_TEST_FILE = /(?:^|\/)(?:tests|benches)\/.+\.rs$|(?:^|\/)tests\.rs$|_tests?\.rs$/;
+
+/**
+ * `text` with comments and the contents of strings, template text and regular expressions blanked (same length, newlines kept), so
+ * commented-out code, a string that holds code and a `//` inside a string are not read as code. Code inside a template `${...}` stays.
+ */
+export function maskTs(text) {
+  const out = text.split('');
+  const blank = (a, b) => {
+    for (let k = a; k < b && k < out.length; k++) if (out[k] !== '\n') out[k] = ' ';
+  };
+  let i = 0;
+  const template = () => {
+    let start = i;
+    while (i < text.length) {
+      const c = text[i];
+      if (c === '\\') i += 2;
+      else if (c === '`') {
+        blank(start, i);
+        i++;
+        return;
+      } else if (c === '$' && text[i + 1] === '{') {
+        blank(start, i);
+        i += 2;
+        code(true);
+        start = i;
+      } else i++;
+    }
+    blank(start, text.length);
+  };
+  const code = (inSubstitution) => {
+    let depth = 0;
+    let prev = '';
+    while (i < text.length) {
+      const c = text[i];
+      const n = text[i + 1];
+      if (c === '/' && n === '/') {
+        const e = text.indexOf('\n', i);
+        const end = e < 0 ? text.length : e;
+        blank(i, end);
+        i = end;
+        continue;
+      }
+      if (c === '/' && n === '*') {
+        const e = text.indexOf('*/', i + 2);
+        const end = e < 0 ? text.length : e + 2;
+        blank(i, end);
+        i = end;
+        continue;
+      }
+      if (c === '"' || c === "'") {
+        let j = i + 1;
+        while (j < text.length && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
+        blank(i + 1, j);
+        i = j + 1;
+        prev = c;
+        continue;
+      }
+      if (c === '`') {
+        i++;
+        template();
+        prev = '`';
+        continue;
+      }
+      if (c === '/' && (prev === '' || '(,=:[!&|?{};'.includes(prev))) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < text.length && text[j] !== '\n') {
+          if (text[j] === '\\') j += 2;
+          else if (text[j] === '[') inClass = true;
+          else if (text[j] === ']') inClass = false;
+          else if (text[j] === '/' && !inClass) break;
+          if (text[j] !== '\\') j++;
+        }
+        blank(i + 1, j);
+        i = j + 1;
+        prev = '/';
+        continue;
+      }
+      if (c === '{') depth++;
+      else if (c === '}') {
+        if (inSubstitution && depth === 0) {
+          i++;
+          return;
+        }
+        depth--;
+      }
+      if (!/\s/.test(c)) prev = c;
+      i++;
+    }
+  };
+  code(false);
+  return out.join('');
+}
+
+
+/** Character ranges of the `#[cfg(test)]` items of masked Rust source: [start, end) from the attribute to the item's closing brace. */
+export function rustTestRanges(masked) {
+  const ranges = [];
+  for (const m of masked.matchAll(/#\[cfg\(test\)\]/g)) {
+    let k = m.index + m[0].length;
+    for (;;) {
+      const rest = /^\s*#\[/.exec(masked.slice(k, k + 40));
+      if (!rest) break;
+      const close = masked.indexOf(']', k + rest[0].length);
+      if (close < 0) break;
+      k = close + 1;
+    }
+    while (k < masked.length && masked[k] !== '{' && masked[k] !== ';') k++;
+    if (masked[k] !== '{') continue; // `#[cfg(test)] use ...;` or `mod tests;` is no region
+    let depth = 0;
+    let e = k;
+    for (; e < masked.length; e++) {
+      if (masked[e] === '{') depth++;
+      else if (masked[e] === '}' && --depth === 0) break;
+    }
+    ranges.push([m.index, e + 1]);
+  }
+  return ranges;
+}
+

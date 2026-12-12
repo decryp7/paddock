@@ -1,0 +1,38 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C33"
+ ],
+ "findings": [
+  {
+   "check": "C33",
+   "severity": "error",
+   "rule": 40,
+   "file": "app/src/app/generated/dialog-contracts.ts",
+   "line": 1,
+   "message": "the dialog db.rename is not checked with axe",
+   "fix": "Call axeEveryDialog(page, contractsPath) in an e2e spec (covers every dialog, both themes), or name db.rename in a spec that runs axe."
+  },
+  {
+   "check": "C33",
+   "severity": "warn",
+   "rule": 40,
+   "file": "app/e2e",
+   "line": 1,
+   "message": "no spec walks the keyboard-only flow (Tab order, reachability, Escape returns focus)",
+   "fix": "Use expectTabOrder / expectReachableByKeyboard / expectEscapeReturnsFocus of @decryp7/paddock-e2e (WCAG 2.1.1, 2.1.2)."
+  },
+  {
+   "check": "C33",
+   "severity": "warn",
+   "rule": 40,
+   "file": "app",
+   "line": 1,
+   "message": "no test runs accentProblems on the app's accent colour",
+   "fix": "Add a unit test: expect(accentProblems(cssRules(tokensCss), '<accent>')).toEqual([]) (@decryp7/paddock-ui/shell)."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 2
+}

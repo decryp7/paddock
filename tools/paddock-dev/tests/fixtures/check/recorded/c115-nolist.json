@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C115"
+ ],
+ "findings": [
+  {
+   "check": "C115",
+   "severity": "error",
+   "rule": 2,
+   "file": "scripts/a.sh",
+   "line": 1,
+   "message": "`rm -r` on a bare variable, `~`, `.` or a glob deletes whatever it holds, an empty variable the parent (ER-2, ER-14): rm -rf \"$DIR\"",
+   "fix": "Delete a path built from an owned prefix (`rm -rf \"$OWN_DIR/build\"`), a guarded variable (`rm -rf \"${DIR:?}\"`), or a folder this script made with `mktemp -d`. Never a bare unguarded variable, `~`, `.`, `*` or `/*`; otherwise `// conformance: scoped-cleanup — <why it only holds this task's files>`."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}
