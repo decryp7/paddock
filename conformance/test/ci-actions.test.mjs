@@ -2071,14 +2071,12 @@ test('every release workflow whose app imports @decryp7/paddock-ui builds the sh
 // Build parallelism (docs/benchmarks.md, 2026-10-30): the agents' local cap of two rustc (ER-24) once leaked into CI scripts, and
 // the Mac and Windows legs each spelled their own number. CI sets CARGO_BUILD_JOBS in one place, conformance/ci/build-jobs.sh:
 // the runner's share of its host's cores and memory.
-// The script reads each class's layout (docs/ci-fleet.toml, user decision 175) through `./dev ci fleet`, the one reader, so the tool is
-// the checkout's own binary (`./dev --print-binary`, found once); this test holds no copy of the numbers.
-let devBinary;
-const devTool = () => (devBinary ??= spawnSync('bash', [join(PADDOCK, 'dev'), '--print-binary'], { encoding: 'utf8' }).stdout.trim());
+// The script reads each class's layout from docs/ci-fleet.toml (build-jobs.sh fleet_read, user decision 175; tests/it/ci_fleet.rs holds it equal to
+// the Rust reader), with no tool at all; this test holds no copy of the numbers.
 const buildJobs = (env, args = []) =>
   spawnSync('bash', [join(PADDOCK, 'conformance/ci/build-jobs.sh'), ...args], {
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, PADDOCK_DEV: devTool(), ...env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
   });
 const jobsOf = (r) => /^CARGO_BUILD_JOBS=(\d+)$/m.exec(r.stdout)?.[1];
 // The hosts of 2026-10-30 (the RAM a host reports is a little under its nominal size).
@@ -2885,4 +2883,53 @@ test('the unreported-step finder sees a cache step with no report after it (posi
   assert.equal(unreportedCacheSteps([['x', [{ uses: 'actions/cache/save@abc' }, { uses: './.gitea/actions/cache-report' }]]]).length, 1, 'a step with no id cannot be reported');
   const ok = [steps[0], { uses: './.gitea/actions/cache-report', with: { hit: '${{ steps.c.outputs.cache-hit }}' } }];
   assert.deepEqual(unreportedCacheSteps([['x', ok]]), []);
+});
+
+// The build-jobs step runs on every release and tag leg of the hosts, where the tool may not be built. It once read the layout
+// through `bash ./dev ci fleet` with the error stream discarded, which built the tool from source in the step (+60 s on the Mac, +160 s on
+// Windows, run 10233 against 10219) and logged nothing about it (ER-27). The layout is now read by conformance/ci/build-jobs.sh (fleet_read) from the
+// file itself; this fixture's `dev` is a trap that records any start, and the step must never start it, with or without a rustc.
+function fleetFixture(t, { fleet = true, fleetText } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'paddock-fleet-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'conformance', 'ci'), { recursive: true });
+  copyFileSync(join(PADDOCK, 'conformance', 'ci', 'build-jobs.sh'), join(root, 'conformance', 'ci', 'build-jobs.sh'));
+  if (fleet) {
+    mkdirSync(join(root, 'docs'));
+    if (fleetText === undefined) copyFileSync(join(PADDOCK, 'docs', 'ci-fleet.toml'), join(root, 'docs', 'ci-fleet.toml'));
+    else writeFileSync(join(root, 'docs', 'ci-fleet.toml'), fleetText);
+  }
+  const marker = join(root, 'dev-was-started');
+  writeFileSync(join(root, 'dev'), `#!/bin/sh\necho "$@" >> "${marker}"\nexit 1\n`);
+  chmodSync(join(root, 'dev'), 0o755);
+  mkdirSync(join(root, 'bin'));
+  writeFileSync(join(root, 'bin', 'rustc'), '#!/bin/sh\nexit 0\n');
+  chmodSync(join(root, 'bin', 'rustc'), 0o755);
+  const run = (env) =>
+    spawnSync('bash', [join(root, 'conformance', 'ci', 'build-jobs.sh')], {
+      encoding: 'utf8',
+      env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, HOME: process.env.HOME, ...env },
+    });
+  return { root, marker, run };
+}
+
+test('build-jobs reads docs/ci-fleet.toml itself and never starts ./dev, so a release leg builds no tool in that step', (t) => {
+  const f = fleetFixture(t);
+  const r = f.run(MAC);
+  assert.equal(existsSync(f.marker), false, `build-jobs started ./dev (it builds the tool from source on a host without one): ${existsSync(f.marker) ? read(f.marker) : ''}`);
+  assert.equal(jobsOf(r), '3', `the Mac share comes from the file: ${r.stderr}`);
+  // ER-27: what was read, from where, and how long it took.
+  assert.match(r.stderr, /build-jobs: fleet layout of class macOS read from \S*docs\/ci-fleet\.toml in \d+ s/, r.stderr);
+});
+
+test('build-jobs says why the layout is not held: an unreadable file or a line it cannot read, never silence', (t) => {
+  const missing = fleetFixture(t, { fleet: false });
+  const a = missing.run(MAC);
+  assert.equal(existsSync(missing.marker), false, 'no ./dev start for a missing file either');
+  assert.equal(jobsOf(a), undefined, 'CARGO_BUILD_JOBS stays unset (ER-33)');
+  assert.match(a.stdout + a.stderr, /::warning::build-jobs: the fleet layout is not held \(.*docs\/ci-fleet\.toml cannot be read/, a.stdout + a.stderr);
+  const bad = fleetFixture(t, { fleetText: '[default]\njobs_per_host = 1\nreserved_cores = two\n' });
+  const b = bad.run(MAC);
+  assert.equal(jobsOf(b), undefined);
+  assert.match(b.stdout + b.stderr, /::warning::build-jobs: the fleet layout is not held \(.*ci-fleet\.toml:3: .*reserved_cores = two/, b.stdout + b.stderr);
 });

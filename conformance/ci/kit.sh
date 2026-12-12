@@ -41,7 +41,7 @@
 #
 # build-jobs: the tool's own first build needs a core limit before CARGO_BUILD_JOBS exists; it gets the default of 4 (the share of
 # a runner on the shared Mac; on Linux measured in docs/benchmarks.md, "Kit shim default"), and `./dev ci build-jobs` then writes
-# the job's real value. The shell script reads the layout through `./dev ci fleet`, so it gets the same set-up.
+# the job's real value. The shell script reads the layout from the file (build-jobs.sh, fleet_read), so it needs none of it.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -97,7 +97,7 @@ release_reason() {
 }
 
 # tool_missing: prints why `./dev` cannot run in this checkout and succeeds, or prints nothing and fails when it can. The kit choice below
-# and the shell build-jobs route (it asks `./dev ci fleet` for the layout, user decision 175) both ask it.
+# is the only asker now (the shell build-jobs route reads the layout from the file and starts no tool).
 tool_missing() {
   # ./dev runs the tool of the checkout it is started in (as setup-rust does): another repository using these actions, or a
   # sparse checkout without tools/, has none.
@@ -294,14 +294,8 @@ case "${1:-}" in
       first_build_jobs
       job_setup bash "$root/dev" ci build-jobs "$@"
     fi
-    # The script asks `./dev ci fleet` for the class's layout (docs/ci-fleet.toml, user decision 175), so where the tool can run it is set up
-    # as for the Rust route (its folder under the CI home, the core limit for its first build, no compiler wrapper), and the release
-    # steps later find the one build; where it cannot, the script says the layout is not held and leaves CARGO_BUILD_JOBS unset (ER-33).
-    if ! tool_missing >/dev/null; then
-      dev_env
-      tools_home
-      first_build_jobs
-    fi
+    # The script reads docs/ci-fleet.toml itself (build-jobs.sh, fleet_read) and starts no tool: the Mac and Windows release legs have none built,
+    # and asking `./dev ci fleet` built it from source in this step (run 10233: +60 s, +160 s).
     job_setup bash "$here/build-jobs.sh" "$@"
     ;;
   build-env)
