@@ -3,7 +3,7 @@
 //! entry `node_modules/` cannot match a symlink, so a `node_modules` link was committed (83d6437fe).
 //!
 //! Reads `git ls-files -s -- .` in the checked root (the repository or a folder inside it); a submodule (mode 160000) is not a symlink;
-//! not a git checkout (an export): nothing to check. A tree of memory (the check's own control) has no git index: the text of
+//! git failing (not a checkout, an export) is "not measured" with the cause (ER-33; the JavaScript said not applicable). A tree of memory (the check's own control) has no git index: the text of
 //! [`INDEX_STAND_IN`] is its `git ls-files -s` listing.
 //!
 //! Ported from the JavaScript host (`conformance/src/checks/C57-tracked-symlinks.mjs`, retired with decision 371): its answers are
@@ -79,12 +79,12 @@ impl Check for C57 {
         } else {
             // The repository may sit above the checked root (an app folder): `-- .` lists only the tracked files below it.
             let root = ctx.root();
-            if baseline::git(root, &["rev-parse", "--show-toplevel"]).is_err() {
-                return CheckOutput::not_applicable("not a git checkout (an export): nothing to check");
+            if let Err((cmd, why)) = baseline::git(root, &["rev-parse", "--show-toplevel"]) {
+                return CheckOutput::git_failed(&cmd, &why);
             }
             match baseline::git(root, &["ls-files", "-s", "--", "."]) {
                 Ok(t) => t,
-                Err(_) => return CheckOutput::not_applicable("not a git checkout (an export): nothing to check"),
+                Err((cmd, why)) => return CheckOutput::git_failed(&cmd, &why),
             }
         };
         let findings = tracked_symlinks(&listing, &ALLOWED_SYMLINKS)

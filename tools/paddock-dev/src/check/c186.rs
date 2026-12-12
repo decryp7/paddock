@@ -33,12 +33,8 @@ const RULE: u32 = 62;
 
 /// The allow file: the server's sites.
 pub const ALLOW: &str = "conformance/c186-allow.json";
-/// The check's own files: they name the patterns.
-pub const IMPLEMENTATION: [&str; 3] = [
-    "tools/paddock-dev/src/check/c186.rs",
-    "tools/paddock-dev/tests/it/check_c186.rs",
-    ALLOW,
-];
+/// The check's own files besides its source (which the engine leaves out, `own_source_is_not_judged`): they name the patterns.
+pub const IMPLEMENTATION: [&str; 2] = ["tools/paddock-dev/tests/it/check_c186.rs", ALLOW];
 
 const BROKEN_FIX: &str =
     "Restore conformance/c186-allow.json: {\"allow\": [{\"path\": \"...\", \"site\": \"...\", \"reason\": \"...\", \"count\": 1}]}.";
@@ -196,6 +192,11 @@ pub struct C186;
 impl Check for C186 {
     fn id(&self) -> &'static str {
         "C186"
+    }
+
+    /// Its source names the patterns it reports, so the engine does not judge that file (instead of a private list entry).
+    fn own_source_is_not_judged(&self) -> bool {
+        true
     }
 
     fn rule(&self) -> u32 {

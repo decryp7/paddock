@@ -3,8 +3,20 @@
  "checks": [
   "C57"
  ],
- "findings": [],
+ "findings": [
+  {
+   "check": "C57",
+   "severity": "error",
+   "rule": 40,
+   "file": "",
+   "line": 1,
+   "message": "not measured: C57 it did not complete (a file could not be read); its precondition failed: Command failed: git rev-parse --show-toplevel failed (fatal: not a git repository (or any parent up to mount point /Volumes)), so the tracked files cannot be listed; next step: run from a git checkout of the repository (an export has no tracked files to read)",
+   "fix": "Fix the check or its input; a run that did not look is not a pass.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
  "waived": [],
- "errors": 0,
+ "errors": 1,
  "warnings": 0
 }

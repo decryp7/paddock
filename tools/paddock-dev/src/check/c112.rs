@@ -2,7 +2,7 @@
 //! crates/README.md had a blank line inside its big table, so the 28 rows after it showed as plain text; other files had unescaped `|`
 //! inside code spans (an extra cell), short rows and rows glued to a paragraph. The rules are in [`super::util::md_tables`].
 //!
-//! Reads `git ls-files -z -- '*.md'` in the checked root; not a git checkout: nothing to check. Fenced code is skipped. A tree of memory
+//! Reads `git ls-files -z -- '*.md'` in the checked root; git failing (not a checkout) is "not measured" with the cause (ER-33; the JavaScript said not applicable). Fenced code is skipped. A tree of memory
 //! (the check's own control) lists its own `.md` files.
 //!
 //! Ported from the JavaScript host (`conformance/src/checks/C112-markdown-tables.mjs`, retired with decision 371): its answers are
@@ -54,11 +54,12 @@ impl Check for C112 {
             (files, Box::new(|p: &str| ctx.read(p).map(|t| t.to_string())))
         } else {
             let root = ctx.root().to_path_buf();
-            if baseline::git(&root, &["rev-parse", "--show-toplevel"]).is_err() {
-                return CheckOutput::not_applicable("not a git checkout (an export): nothing to check");
+            if let Err((cmd, why)) = baseline::git(&root, &["rev-parse", "--show-toplevel"]) {
+                return CheckOutput::git_failed(&cmd, &why);
             }
-            let Ok(out) = baseline::git(&root, &["ls-files", "-z", "--", "*.md"]) else {
-                return CheckOutput::not_applicable("not a git checkout (an export): nothing to check");
+            let out = match baseline::git(&root, &["ls-files", "-z", "--", "*.md"]) {
+                Ok(out) => out,
+                Err((cmd, why)) => return CheckOutput::git_failed(&cmd, &why),
             };
             let files = out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
             // Deleted in the working tree, or not readable: skipped. Bytes that are not UTF-8 read as U+FFFD, as the JavaScript host's `utf8`.

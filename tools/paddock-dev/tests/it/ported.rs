@@ -196,3 +196,24 @@ pub(crate) fn blind_in(case: &str, id: &str, d: &tempfile::TempDir, unreadable: 
     let want = crate::recorded::expect(case, &got);
     assert_eq!(got, want, "{id} on {case}");
 }
+
+/// A deliberate difference from the JavaScript check (ER-33): the check could not look (git failed on `root`), so the run is "not
+/// measured" with the cause and the next step; the JavaScript answered "not applicable" or clean. The Rust answer is recorded under
+/// `case`; `contains` is a part of the cause the detail must name.
+pub(crate) fn unmeasured(case: &str, id: &str, root: &Path, contains: &str) {
+    let report = run_checks(&options(id, root, "fixture"), &registry()).unwrap().json();
+    let finding = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["check"] == id && f["outcome"] == "not-measured")
+        .unwrap_or_else(|| panic!("{id} on {case}: a check that could not look must be not measured, got {report}"));
+    let message = finding["message"].as_str().unwrap();
+    assert!(
+        message.contains(contains),
+        "{id} on {case}: the cause is named ({contains}): {message}"
+    );
+    let got = crate::recorded::scrub(shared_part(&report));
+    let want = crate::recorded::expect(case, &got);
+    assert_eq!(got, want, "{id} on {case}");
+}

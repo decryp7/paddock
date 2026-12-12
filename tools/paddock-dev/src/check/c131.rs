@@ -20,12 +20,8 @@ use std::sync::LazyLock;
 
 /// The allow file both hosts read.
 pub const ALLOW: &str = "conformance/c131-allow.json";
-/// The check's own files: they name the patterns.
-pub const IMPLEMENTATION: [&str; 3] = [
-    "tools/paddock-dev/src/check/c131.rs",
-    "tools/paddock-dev/tests/it/check_c131.rs",
-    ALLOW,
-];
+/// The check's own files besides its source (which the engine leaves out, `own_source_is_not_judged`): they name the patterns.
+pub const IMPLEMENTATION: [&str; 2] = ["tools/paddock-dev/tests/it/check_c131.rs", ALLOW];
 
 static GOLDEN_PATH: LazyLock<Regex> = LazyLock::new(|| rx(r"(?:^|/)goldens?/|\.(?:golden|snap)$"));
 static BINARY: LazyLock<Regex> = LazyLock::new(|| {
@@ -108,6 +104,11 @@ pub struct C131;
 impl Check for C131 {
     fn id(&self) -> &'static str {
         "C131"
+    }
+
+    /// Its source names the patterns it reports, so the engine does not judge that file (instead of a private list entry).
+    fn own_source_is_not_judged(&self) -> bool {
+        true
     }
 
     fn rule(&self) -> u32 {
@@ -221,7 +222,13 @@ mod tests {
 
     #[test]
     fn golden_folders_and_files_only() {
-        for f in ["tools/x/tests/golden/a.json", "golden/a.txt", "crates/c/tests/goldens/b.plist", "a/b.golden", "a/b.snap"] {
+        for f in [
+            "tools/x/tests/golden/a.json",
+            "golden/a.txt",
+            "crates/c/tests/goldens/b.plist",
+            "a/b.golden",
+            "a/b.snap",
+        ] {
             assert!(is_golden(f), "{f}");
         }
         for f in ["tools/x/tests/golden/a.png", "src/golden.rs", "docs/goldenrod/a.md", ALLOW] {

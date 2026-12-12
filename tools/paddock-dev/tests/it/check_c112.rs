@@ -41,9 +41,15 @@ fn c112_tracked_md_files_only_one_error_per_finding_with_file_line_and_the_fix()
     hold("c112-repository", "C112", d.path());
 }
 
+/// ER-33: a folder git cannot read. The JavaScript check answered "not applicable (an export)"; the port is "not measured" with the cause.
 #[test]
-fn c112_a_folder_outside_git_has_nothing_to_check() {
-    hold("c112-not-git", "C112", tree_of(&[("a.md", "| a |\n\n| b |\n")]).path());
+fn c112_a_folder_git_cannot_read_is_not_measured_where_the_javascript_said_not_applicable() {
+    crate::ported::unmeasured(
+        "c112-not-git",
+        "C112",
+        tree_of(&[("a.md", "| a |\n\n| b |\n")]).path(),
+        "git rev-parse --show-toplevel",
+    );
 }
 
 #[test]

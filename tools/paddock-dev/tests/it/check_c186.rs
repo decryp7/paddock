@@ -284,3 +284,19 @@ fn c186_reads_the_files_git_tracks_and_not_an_ignored_or_untracked_one() {
     let got: Vec<(&str, usize)> = own.iter().map(|f| (f.file.as_str(), f.line)).collect();
     assert_eq!(got, vec![("tracked/bad.toml", 2)], "{:?}", r.findings);
 }
+
+/// The check's own source names the machines it reports; the engine leaves findings in it out (`own_source_is_not_judged`), and the same
+/// text in another file is still found.
+#[test]
+fn c186_its_own_source_is_not_judged_and_the_same_text_elsewhere_is() {
+    let text = "const R: &str = \"/Volumes/vault-dev/x\";\n";
+    let tree = tree_of(&[
+        ("conformance/c186-allow.json", ALLOW),
+        ("tools/paddock-dev/src/check/c186.rs", text),
+        ("x/other.rs", text),
+    ]);
+    let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
+    let got: Vec<&str> = r.findings.iter().map(|f| f.file.as_str()).filter(|f| !f.is_empty()).collect();
+    assert!(got.contains(&"x/other.rs"), "{:?}", r.findings);
+    assert!(!got.contains(&"tools/paddock-dev/src/check/c186.rs"), "{:?}", r.findings);
+}

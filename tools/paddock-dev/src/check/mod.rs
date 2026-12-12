@@ -277,6 +277,25 @@ pub struct CheckOutput {
 }
 
 impl CheckOutput {
+    /// [`CheckOutput::unmeasured`] for git failing to list the tracked files (`cmd` and its error line `why`): the cause and the next step.
+    pub fn git_failed(cmd: &str, why: &str) -> CheckOutput {
+        CheckOutput::unmeasured(format!(
+            "{cmd} failed ({}), so the tracked files cannot be listed; next step: run from a git checkout of the repository (an export has no tracked files to read)",
+            why.lines().next().unwrap_or("").trim()
+        ))
+    }
+
+    /// A check that could not look at all (git failed, a source is missing): no findings, nothing read, the run is "not measured" with
+    /// `detail` (the cause and the next step), never "not applicable" or a pass (ER-33).
+    pub fn unmeasured(detail: String) -> CheckOutput {
+        CheckOutput {
+            findings: Vec::new(),
+            probes: 0,
+            completed: false,
+            precondition: Precondition { met: false, detail },
+        }
+    }
+
     /// A check that does not apply to this run (a check that judges the Paddock repository only): no findings, and no error for having
     /// looked at nothing. It counts as one probe so the host does not call the run empty; the precondition says why it is empty.
     pub fn not_applicable(why: &str) -> CheckOutput {

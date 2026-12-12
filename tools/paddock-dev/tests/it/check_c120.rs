@@ -200,3 +200,30 @@ fn an_unwaivable_finding_is_never_waived_by_a_comment_and_an_inline_waived_one_c
     assert_eq!(r.findings[0].line, 2, "the unwaivable finding stays a finding");
     assert_eq!(r.errors(), 1);
 }
+
+/// The check's own source names the layouts it reports; the engine leaves findings in it out (`own_source_is_not_judged`), and the same
+/// text in another file is still found.
+#[test]
+fn c120_its_own_source_is_not_judged_and_the_same_text_elsewhere_is() {
+    // Built from two pieces, so this test file does not itself hold the pattern the check reports.
+    let text = [
+        "fn parents() {\n    let d = std::env::current_",
+        "exe().unwrap().parent().unwrap().parent().unwrap();\n}\n",
+    ]
+    .concat();
+    let d = tempfile::tempdir().unwrap();
+    for rel in ["tools/paddock-dev/src/check/c120.rs", "crates/a/src/other.rs"] {
+        let to = d.path().join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, &text).unwrap();
+    }
+    let r = full(d.path());
+    let files: Vec<&str> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["file"].as_str().unwrap())
+        .filter(|f| !f.is_empty())
+        .collect();
+    assert_eq!(files, ["crates/a/src/other.rs"], "{r}");
+}

@@ -50,12 +50,22 @@ fn c57_a_committed_symlink_is_an_error_and_plain_files_and_untracked_links_are_n
 }
 
 #[test]
-fn c57_a_clean_repository_and_a_folder_outside_git_have_no_finding() {
+fn c57_a_clean_repository_has_no_finding() {
     let clean = tree_of(&[("a.txt", "x\n")]);
     git(clean.path(), &["init", "-q"]);
     git(clean.path(), &["add", "a.txt"]);
     hold("c57-clean", "C57", clean.path());
-    hold("c57-not-git", "C57", tree_of(&[("a.txt", "x\n")]).path());
+}
+
+/// ER-33: a folder git cannot read. The JavaScript check answered "not applicable (an export)"; the port is "not measured" with the cause.
+#[test]
+fn c57_a_folder_git_cannot_read_is_not_measured_where_the_javascript_said_not_applicable() {
+    crate::ported::unmeasured(
+        "c57-not-git",
+        "C57",
+        tree_of(&[("a.txt", "x\n")]).path(),
+        "git rev-parse --show-toplevel",
+    );
 }
 
 #[test]
