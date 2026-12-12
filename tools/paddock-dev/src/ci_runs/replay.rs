@@ -327,6 +327,58 @@ const SHAPES: &[Shape] = &[
         why: "a trial whose `crates` job failed on attempt 1 with failing steps (the orphan guardian and cargo deny), rerun green: a rerun that hid a real failure stays red (decision 137 accepts only a proven lost report)",
     },
     Shape {
+        name: "trial-flaky-dyno-windows",
+        workflow: "ci.yml",
+        run: 10218,
+        asking: None,
+        touched: Touch::Everything,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::Red("a job of the run failed")),
+        why: "member m2's trial, 4 FLAKY dyno-platform tests on Windows (each failed once, passed its retry): the plan reaches the code, so the trial is red (ER-12, decision 96)",
+    },
+    Shape {
+        name: "trial-flaky-dyno-windows",
+        workflow: "ci.yml",
+        run: 10218,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::Green),
+        why: "the same run when the plan reaches nothing of dyno: FLAKY tests in untouched code are fix items, the trial is green, not red as before",
+    },
+    Shape {
+        name: "trial-flaky-spotter-render",
+        workflow: "ci.yml",
+        run: 10216,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::Green),
+        why: "member m2's trial, one FLAKY spotter-render real_browser test on Windows, the plan not reaching spotter: green with a fix item",
+    },
+    Shape {
+        name: "trial-flaky-spotter-render",
+        workflow: "ci.yml",
+        run: 10216,
+        asking: None,
+        touched: Touch::Unread,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::NotMeasured("")),
+        why: "the same run when the plan cannot be read: a FLAKY test is not measured, never untouched (ER-33)",
+    },
+    Shape {
         name: "lost-report-ui-failed",
         workflow: "ci.yml",
         run: 9501,
@@ -625,7 +677,9 @@ fn every_shape_is_answered_as_written_down() {
             let commit: Value = serde_json::from_slice(&commit).unwrap();
             let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
             let mut f = serve(s.name);
-            let got = verdict::trial(&mut client(&mut f), s.workflow, &branch, &member);
+            let got = verdict::trial_touching(&mut client(&mut f), s.workflow, &branch, &member, &[], None, &mut |_, _| {
+                s.touched.read()
+            });
             let ok = match (&got, want) {
                 (verdict::Trial::Green { run }, T::Green) => *run == s.run,
                 (verdict::Trial::Red { run, reason }, T::Red(phrase)) => *run == s.run && reason.contains(phrase),

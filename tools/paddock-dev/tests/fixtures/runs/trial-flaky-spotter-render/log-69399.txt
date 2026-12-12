@@ -1,0 +1,6 @@
+2026-12-12T09:46:53.7620546Z Job: paddock-dev
+2026-12-12T09:48:25.3602274Z [32;1m    Starting[0m [1m1274[0m tests across [1m3[0m binaries ([1m2707[0m tests [33;1mskipped[0m, including [1m115[0m tests via [1mprofile.ci.default-filter[0m)
+2026-12-12T09:51:50.9252808Z [32;1m     Summary[0m [ 205.565s] [1m1274[0m tests run: [1m1274[0m [32;1mpassed[0m ([1m1[0m [33;1mslow[0m), [1m2707[0m [33;1mskipped[0m
+2026-12-12T09:51:53.1927669Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T09:51:53.1929087Z Cleaning up container for job paddock-dev (ubuntu-latest, 2/3)
+2026-12-12T09:51:54.3319733Z Job succeeded

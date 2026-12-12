@@ -448,6 +448,31 @@ pub fn trial(client: &mut Client, workflow: &str, branch: &str, member_sha: &str
 /// [`trial`] for a member that reaches apps rule 54 builds (user decision 306): a green trial counts only when its declared scope
 /// holds a leg of each of `needs` ([`apps_in_scope`]), i.e. the trial ran with those apps switched on, never a plain trial of the same head.
 pub fn trial_needing(client: &mut Client, workflow: &str, branch: &str, member_sha: &str, needs: &[String]) -> Trial {
+    trial_run(client, workflow, branch, member_sha, needs, None)
+}
+
+/// [`trial_needing`] for one run (`only_run`) or the newest of this head, the change it carries read from the plan of its trial commit
+/// against that commit's first parent in the current clone: a commit this clone does not hold is not measured, never untouched.
+pub fn trial_run(client: &mut Client, workflow: &str, branch: &str, member_sha: &str, needs: &[String], only_run: Option<u64>) -> Trial {
+    let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    trial_touching(client, workflow, branch, member_sha, needs, only_run, &mut |client, run| {
+        let parents = client.commit_parents(&run.head_sha).ok().flatten()?;
+        green::plan_touched_range(&root, parents.first()?, &run.head_sha)
+    })
+}
+
+/// [`trial_needing`] reading one run (`only_run`, `ci trial-verdict --run`) or the newest of this head, with the change the trial
+/// carries given by `touched` (the plan of the trial commit against its first parent): a FLAKY test blocks only where the plan reaches
+/// it, the way the landing verdict grades (ER-12, [`green::read_failures`]); a test that fails every attempt always blocks.
+pub fn trial_touching(
+    client: &mut Client,
+    workflow: &str,
+    branch: &str,
+    member_sha: &str,
+    needs: &[String],
+    only_run: Option<u64>,
+    touched: &mut dyn FnMut(&mut Client, &RunInfo) -> Option<Touched>,
+) -> Trial {
     let want_branch = format!("trial/{branch}");
     for page in 1..=2u32 {
         let runs = match client.runs_page_where(page, "event=workflow_dispatch") {
@@ -457,10 +482,13 @@ pub fn trial_needing(client: &mut Client, workflow: &str, branch: &str, member_s
         if runs.is_empty() {
             break;
         }
-        for run in runs.iter().filter(|r| r.workflow() == workflow && r.head_branch == want_branch) {
+        for run in runs
+            .iter()
+            .filter(|r| r.workflow() == workflow && r.head_branch == want_branch && only_run.is_none_or(|id| r.id == id))
+        {
             match client.commit_parents(&run.head_sha) {
                 Err(e) => return Trial::NotMeasured(format!("the trial commit {} cannot be read: {e}", short(&run.head_sha))),
-                Ok(Some(parents)) if parents.get(1).is_some_and(|p| p == member_sha) => return state_of(client, run, needs),
+                Ok(Some(parents)) if parents.get(1).is_some_and(|p| p == member_sha) => return state_of(client, run, needs, touched),
                 // Another head of the branch, or a commit the server no longer has: look at the older runs.
                 Ok(_) => {}
             }
@@ -580,37 +608,41 @@ fn green_trial(client: &mut Client, run: &RunInfo, needs: &[String]) -> Trial {
     }
 }
 
-/// The notice lines of a failed trial run whose every failed job is a proven lost report ([`job_record::lost_report`]); otherwise the
-/// trial's answer: red when a failed job's log or record shows a failure (or the jobs cannot be listed), not measured when the record
-/// is missing or unreadable.
-fn only_lost_reports(client: &mut Client, run: &RunInfo) -> Result<Vec<String>, Trial> {
-    let red = |why: &str| Trial::Red {
-        run: run.id,
-        reason: why.to_string(),
-    };
+/// A failed trial run graded like the landing verdict ([`green::read_failures`]): `Ok` when every failed job is a proven lost report
+/// (user decision 172) or holds only FLAKY tests of code the trial's plan did not reach (each a fix item, shown as a notice); red when
+/// a job's log or record shows a failure that counts; not measured when a record is missing or the plan cannot be read (ER-33).
+fn graded_failures(
+    client: &mut Client,
+    run: &RunInfo,
+    touched: &mut dyn FnMut(&mut Client, &RunInfo) -> Option<Touched>,
+) -> Result<(), Trial> {
+    let red = |why: String| Trial::Red { run: run.id, reason: why };
     let Ok(Some(jobs)) = client.timed_jobs(run.id) else {
-        return Err(red("a job of the run failed"));
+        return Err(red("a job of the run failed".into()));
     };
-    let failed: Vec<&TimedJob> = jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()).collect();
-    if failed.is_empty() {
-        return Err(red("a job of the run failed"));
-    }
-    let mut notes = Vec::new();
-    for j in failed {
-        let Ok(log) = client.log(j.id) else {
-            return Err(red("a job of the run failed"));
-        };
-        match job_record::lost_report(client, run, run.run_attempt.max(1), j, log.as_deref()) {
-            Some(Lost::Proven(note)) => notes.push(note),
-            Some(Lost::Failing(why)) => return Err(red(&format!("a job of the run failed ({why})"))),
-            Some(Lost::NotMeasured(why)) => return Err(Trial::NotMeasured(format!("run {}: {why}", run.id))),
-            None => return Err(red("a job of the run failed")),
+    let expected = run_expected(client, &jobs);
+    match green::read_failures(client, run, &jobs, &expected, &mut |c| touched(c, run)) {
+        GradedResult::Green => Ok(()),
+        GradedResult::GreenWithFixItems(items) => {
+            items.iter().for_each(|i| {
+                green::notice(&format!(
+                    "run {}: a FLAKY test outside what the trial reaches, a fix item: {i:?}",
+                    run.id
+                ))
+            });
+            Ok(())
         }
+        GradedResult::Red(why) => Err(red(format!("a job of the run failed ({why})"))),
+        GradedResult::NotMeasured(why) => Err(Trial::NotMeasured(format!("run {}: {why}", run.id))),
     }
-    Ok(notes)
 }
 
-fn state_of(client: &mut Client, run: &RunInfo, needs: &[String]) -> Trial {
+fn state_of(
+    client: &mut Client,
+    run: &RunInfo,
+    needs: &[String],
+    touched: &mut dyn FnMut(&mut Client, &RunInfo) -> Option<Touched>,
+) -> Trial {
     if !run.finished() {
         return Trial::Running { run: run.id };
     }
@@ -618,11 +650,10 @@ fn state_of(client: &mut Client, run: &RunInfo, needs: &[String]) -> Trial {
         "success" => green_trial(client, run, needs),
         // A run the server marks failed is still green when every failed job is a proven lost report by its own result record (user
         // decision 172); a failure its log shows, or a record that shows one, is red; no proof is not measured.
-        "failure" => match only_lost_reports(client, run) {
-            Ok(notes) => {
-                notes.iter().for_each(|n| super::green::notice(n));
-                green_trial(client, run, needs)
-            }
+        // A FLAKY test (failed once, passed its retry) blocks only where the plan reaches its test or source, and a failure on every
+        // attempt always does: the grading of the landing verdict (ER-12, decision 96), through `green::read_failures`.
+        "failure" => match graded_failures(client, run, touched) {
+            Ok(()) => green_trial(client, run, needs),
             Err(t) => t,
         },
         other => Trial::NotMeasured(format!(
@@ -2296,6 +2327,63 @@ mod tests {
                  "steps": [{"name": "checks", "number": 1, "conclusion": "success"}]}]}),
         );
         f.log(run + 100, plan_log);
+    }
+
+    /// A trial run `9` of the 8610 shape (its real job records and flaky-only logs) that the server marks failed: the plan declares the
+    /// complete scope, so every job it expects is there, and the failed jobs hold only FLAKY tests (each failed once, passed its retry).
+    fn flaky_only_trial() -> Fake {
+        let mut f = trial_server(vec![trial_run(9, TRIAL_HEAD, "completed", "failure")], &[(TRIAL_HEAD, MEMBER)]);
+        f.json(
+            &format!("{API}/runs/9/jobs?limit=50&page=1"),
+            serde_json::from_str(JOBS_8610).unwrap(),
+        );
+        f.log(44709, &run_scope::test_complete_8610());
+        f.log(44761, CRATE_FLAKY);
+        f.log(44768, include_str!("../../tests/ci-runs/nextest-run8610-app-gates-flaky-only.log"));
+        f
+    }
+
+    fn grade_trial(f: &mut Fake, only_run: Option<u64>, t: Option<Touched>) -> Trial {
+        let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
+        trial_touching(&mut c, "ci.yml", "feat/x", MEMBER, &[], only_run, &mut |_, _| t.clone())
+    }
+
+    #[test]
+    fn a_trial_whose_only_failures_are_flaky_tests_blocks_only_where_the_plan_reaches_them() {
+        // ER-12 (decision 96): the trial grades like the landing verdict. A FLAKY test of a project the plan did not reach lands.
+        let mut f = flaky_only_trial();
+        let t = grade_trial(&mut f, None, Some(Touched::default()));
+        assert_eq!(
+            t,
+            Trial::Green { run: 9 },
+            "an untouched flaky test must not make the trial red: {t:?}"
+        );
+        // The same failures in a project the plan reached are the change's own: red.
+        let reached = Touched {
+            flags: ["crates", "ui"].iter().map(|a| a.to_string()).collect(),
+            all: true,
+            ..Touched::default()
+        };
+        let mut f = flaky_only_trial();
+        let t = grade_trial(&mut f, None, Some(reached));
+        assert!(matches!(t, Trial::Red { run: 9, .. }), "{t:?}");
+        // The plan cannot be read: a FLAKY test is not measured, never untouched (ER-33).
+        let mut f = flaky_only_trial();
+        let t = grade_trial(&mut f, None, None);
+        assert!(matches!(t, Trial::NotMeasured(_)), "{t:?}");
+    }
+
+    #[test]
+    fn a_trial_run_is_read_by_its_id_when_a_newer_one_exists() {
+        let mut f = trial_server(
+            vec![
+                trial_run(12, TRIAL_HEAD, "completed", "failure"),
+                trial_run(9, TRIAL_HEAD, "completed", "success"),
+            ],
+            &[(TRIAL_HEAD, MEMBER)],
+        );
+        trial_scope(&mut f, 9, run_scope::TEST_COMPLETE, "success");
+        assert_eq!(grade_trial(&mut f, Some(9), Some(Touched::default())), Trial::Green { run: 9 });
     }
 
     #[test]
