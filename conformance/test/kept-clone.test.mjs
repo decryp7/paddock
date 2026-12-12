@@ -603,7 +603,7 @@ test('the profile cross-check flags a bundle profile that leaves out a path the 
 function assertBundleJob(text) {
   const job = jobBlock(text, 'bundle');
   const steps = parseSteps(job);
-  assert.match(job, /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true\) && '0' \|\| '' \}\}/, 'a tag (or its rehearsal) builds the tool from source (ADR 0022); a rule-54 run does not (decision 383)');
+  assert.match(job, /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}/, 'a tag (or its rehearsal) builds the tool from source (ADR 0022), and so does every macOS or Windows leg; a rule-54 run of the Linux leg does not (decision 383)');
   assert.ok(!/actions\/stable-workspace/.test(job), 'the kept clone replaces stable-workspace');
   assert.ok(!/path: \.paddock|repository: decryp7\/paddock|\.paddock\//.test(job), 'no second checkout of the tree under .paddock: the kit is this commit');
   const checkouts = steps.filter((s) => /uses: actions\/checkout@[0-9a-f]{40}( # v[0-9.]+)?/.test(s.text));
