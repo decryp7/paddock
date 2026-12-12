@@ -1,0 +1,128 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C54"
+ ],
+ "findings": [
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/a_bad.rs",
+   "line": 2,
+   "message": "QOS_CLASS_BACKGROUND: macOS QoS BACKGROUND (efficiency cores only, after all other work, throttled I/O); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/b_bad.rs",
+   "line": 1,
+   "message": "QOS_CLASS_BACKGROUND: macOS QoS BACKGROUND (efficiency cores only, after all other work, throttled I/O); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/b_bad.rs",
+   "line": 2,
+   "message": "QOS_CLASS_BACKGROUND: macOS QoS BACKGROUND (efficiency cores only, after all other work, throttled I/O); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/e_bad.rs",
+   "line": 1,
+   "message": "THREAD_MODE_BACKGROUND_BEGIN: Windows thread background mode (lowest CPU, I/O and memory priority); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/e_bad.rs",
+   "line": 2,
+   "message": "PROCESS_MODE_BACKGROUND_BEGIN: Windows process background mode (lowest CPU, I/O and memory priority); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/e_bad.rs",
+   "line": 3,
+   "message": "IDLE_PRIORITY_CLASS: Windows idle priority class (runs only when nothing else does); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/e_bad.rs",
+   "line": 4,
+   "message": "THREAD_PRIORITY_IDLE: Windows idle thread priority (runs only when nothing else does); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/e_bad.rs",
+   "line": 5,
+   "message": "SCHED_IDLE: Linux SCHED_IDLE (runs only when nothing else does); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/e_bad.rs",
+   "line": 6,
+   "message": "IOPRIO_CLASS_IDLE: Linux idle I/O class (disk access only when nothing else uses it); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/e_bad.rs",
+   "line": 7,
+   "message": "PRIO_DARWIN_BG: macOS process background (taskpolicy -b: efficiency cores only, throttled I/O and GPU); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/e_bad.rs",
+   "line": 8,
+   "message": "IOPOL_THROTTLE: macOS throttled I/O policy (disk access after all other I/O); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/e_bad.rs",
+   "line": 9,
+   "message": "ProcessPowerThrottling: Windows EcoQoS for a process (efficiency cores, lowest clock); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/e_bad.rs",
+   "line": 10,
+   "message": "ThreadPowerThrottling: Windows EcoQoS for a thread (efficiency cores, lowest clock); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  }
+ ],
+ "waived": [],
+ "errors": 13,
+ "warnings": 0
+}

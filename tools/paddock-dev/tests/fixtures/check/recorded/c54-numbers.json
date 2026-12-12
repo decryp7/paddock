@@ -1,0 +1,146 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C54"
+ ],
+ "findings": [
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/a_bad.rs",
+   "line": 1,
+   "message": "IDLE_PRIORITY_CLASS (0x40): Windows idle priority class (runs only when nothing else does); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/a_bad.rs",
+   "line": 2,
+   "message": "PROCESS_MODE_BACKGROUND_BEGIN (0x100000): Windows process background mode (lowest CPU, I/O and memory priority); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/a_bad.rs",
+   "line": 3,
+   "message": "THREAD_MODE_BACKGROUND_BEGIN (0x10000): Windows thread background mode (lowest CPU, I/O and memory priority); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/a_bad.rs",
+   "line": 4,
+   "message": "THREAD_PRIORITY_IDLE (-15): Windows idle thread priority (runs only when nothing else does); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/a_bad.rs",
+   "line": 5,
+   "message": "IDLE_PRIORITY_CLASS (0x40): Windows idle priority class (runs only when nothing else does); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/c_bad.rs",
+   "line": 1,
+   "message": "taskpolicy -c maintenance: macOS taskpolicy -c maintenance (QoS MAINTENANCE: at the background level); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/c_bad.rs",
+   "line": 2,
+   "message": "taskpolicy -d throttle: macOS taskpolicy -d throttle (disk I/O after all other I/O); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/c_bad.rs",
+   "line": 4,
+   "message": "IDLE_PRIORITY_CLASS (0x40, through IDLE_FLAGS): Windows idle priority class (runs only when nothing else does); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/c_bad.rs",
+   "line": 6,
+   "message": "THREAD_MODE_BACKGROUND_BEGIN (0x10000, through BG): Windows thread background mode (lowest CPU, I/O and memory priority); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/c_bad.rs",
+   "line": 7,
+   "message": "IOPRIO_CLASS_IDLE (3 << 13): Linux idle I/O class (disk access only when nothing else uses it); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/c_bad.rs",
+   "line": 8,
+   "message": "thread-priority NormalThreadSchedulePolicy::Idle: Linux SCHED_IDLE through the thread-priority crate; a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/c_bad.rs",
+   "line": 9,
+   "message": "thread-priority WinAPIThreadPriority::BackgroundModeBegin: Windows thread background mode through the thread-priority crate; a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/f_edge.rs",
+   "line": 1,
+   "message": "IOPRIO_CLASS_IDLE (3 << 13): Linux idle I/O class (disk access only when nothing else uses it); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/f_edge.rs",
+   "line": 5,
+   "message": "IOPRIO_CLASS_IDLE (3 << 13): Linux idle I/O class (disk access only when nothing else uses it); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "src/f_edge.rs",
+   "line": 6,
+   "message": "IDLE_PRIORITY_CLASS (0x40): Windows idle priority class (runs only when nothing else does); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  }
+ ],
+ "waived": [],
+ "errors": 15,
+ "warnings": 0
+}

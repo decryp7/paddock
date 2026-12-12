@@ -17,11 +17,10 @@ use super::{Check, CheckOutput, Control, Ctx};
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// The files that read both layouts, and this file (its docs and tests name the patterns).
-const IMPLEMENTATION: [&str; 3] = [
+/// The files that read both layouts (this check's own source is left out by the engine: `own_source_is_not_judged`).
+const IMPLEMENTATION: [&str; 2] = [
     "crates/paddock-env/src/cargo_layout.rs",
     "crates/paddock-testkit/src/cargo_layout.rs",
-    "tools/paddock-dev/src/check/c120.rs",
 ];
 
 static SCOPE: LazyLock<Regex> = LazyLock::new(|| rx(r"^(?:crates|tools|apps|scripts)/"));
@@ -204,6 +203,11 @@ pub struct C120;
 impl Check for C120 {
     fn id(&self) -> &'static str {
         "C120"
+    }
+
+    /// Its source names the patterns it reports, so the engine does not judge that file (instead of a private list entry).
+    fn own_source_is_not_judged(&self) -> bool {
+        true
     }
 
     fn rule(&self) -> u32 {

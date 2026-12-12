@@ -1,0 +1,119 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C13"
+ ],
+ "findings": [
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks keyring::Entry",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks keyring_core::Entry",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks security_framework::os::macos::keychain::SecKeychain",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks security_framework::item::ItemSearchOptions",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks security_framework::item::ItemAddOptions",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks security_framework::item::Location",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks security_framework::passwords_options::PasswordOptions",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks security_framework::import_export::Pkcs12ImportOptions",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks security_framework::os::macos::import_export::ImportOptions",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks objc2_security::SecKeychain",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks objc2_security::SecKeychainItem",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "clippy.toml",
+   "line": 1,
+   "message": "disallowed-types lacks objc2_security::SecKeychainSearch",
+   "fix": "Add the entry from paddock/lint/clippy.toml (the reason may name this app's helper)."
+  }
+ ],
+ "waived": [],
+ "errors": 12,
+ "warnings": 0
+}

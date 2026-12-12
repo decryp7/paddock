@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C13"
+ ],
+ "findings": [
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "examples/x/Cargo.toml",
+   "line": 1,
+   "message": "examples/x/Cargo.toml does not opt in to the workspace lints",
+   "fix": "Add `[lints]` with `workspace = true`."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "xtask/Cargo.toml",
+   "line": 1,
+   "message": "xtask/Cargo.toml does not opt in to the workspace lints",
+   "fix": "Add `[lints]` with `workspace = true`."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

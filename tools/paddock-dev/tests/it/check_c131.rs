@@ -191,3 +191,22 @@ fn live_c131_tree_run_is_sound() {
 fn c131_hosts_agree_on_the_shared_parity_corpus() {
     super::parity_corpus::assert_no_divergence("C131", &[("x/tests/golden/first.json", "uid=1\n")]);
 }
+
+/// The check's source is one the engine does not judge (`own_source_is_not_judged`: it names the machine values it reports, and its old
+/// entry in a private list is gone); a planted value in a golden file is still found.
+#[test]
+fn c131_its_own_source_is_not_judged_and_a_planted_golden_value_still_is() {
+    let reg = registry();
+    let c = reg.iter().find(|c| c.id() == "C131").unwrap();
+    assert!(c.own_source_is_not_judged());
+    assert_eq!(c.own_source(), "tools/paddock-dev/src/check/c131.rs");
+    let text = "{\"uid\": 501}\n";
+    let tree = tree_of(&[
+        ("conformance/c131-allow.json", "{\"allow\": []}"),
+        ("tools/paddock-dev/src/check/c131.rs", text),
+        ("x/tests/golden/a.json", text),
+    ]);
+    let r = run_checks(&options(tree.path(), "fixture"), &reg).unwrap();
+    let got: Vec<&str> = r.findings.iter().map(|f| f.file.as_str()).filter(|f| !f.is_empty()).collect();
+    assert_eq!(got, ["x/tests/golden/a.json"], "{:?}", r.findings);
+}
