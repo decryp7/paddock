@@ -958,6 +958,7 @@ pub(super) fn required(apps: &[&str]) -> BTreeSet<String> {
 pub(super) fn no_history() -> History<'static> {
     History {
         earlier: Vec::new(),
+        tested: BTreeSet::new(),
         between: &|_, _| Err("no earlier tip".into()),
     }
 }
@@ -1069,6 +1070,70 @@ fn a_landing_asks_rule_54_only_when_the_train_reaches_an_app_with_a_release_work
         landing_state_with(dir.path(), TIP, &release, plan(&["dyno"]), &no_history()),
         S::Failed(_)
     ));
+}
+
+#[test]
+fn a_gates_off_pass_holds_for_an_app_the_counting_run_tested_and_for_no_other() {
+    use record::Rule54State as S;
+    // User decision 382: the train's counting ci.yml run tests the apps the train reaches, so an installer-only run (gates off) of such an
+    // app is held; an app whose tests did not run in it keeps needing its own gates-on run (ER-33).
+    let dir = tempfile::tempdir().unwrap();
+    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
+    let plan = Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
+    let off = |app: &str| {
+        let mut r = row(app, Verdict::Green);
+        r.gates = false;
+        r
+    };
+    record::finish(dir.path(), TIP, &[off("dyno"), off("pitcrew")]).unwrap();
+    let with = |tested: &[&str]| History {
+        tested: required(tested),
+        ..no_history()
+    };
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&[])), S::NotHeld(w) if w.contains("gates off")),
+        "no tested app: gates off is not held"
+    );
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&["dyno"])), S::NotHeld(w) if w.contains("pitcrew") && !w.contains("dyno")),
+        "Pitcrew's tests did not run in the counting run"
+    );
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&["dyno", "pitcrew"])),
+        S::Green
+    );
+    // A red or not-measured entry is never turned into a pass by the tested set.
+    record::finish(
+        dir.path(),
+        TIP,
+        &[off("dyno"), {
+            let mut r = row("pitcrew", Verdict::NotMeasured("x".into()));
+            r.gates = false;
+            r
+        }],
+    )
+    .unwrap();
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan, &with(&["dyno", "pitcrew"])), S::NotHeld(w) if w.contains("did not measure"))
+    );
+}
+
+#[test]
+fn the_gates_default_off_only_when_the_counting_run_tested_every_target() {
+    let targets: Vec<Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true).1).collect();
+    let tested = |apps: &[&str]| required(apps);
+    assert!(gates_on(&targets, &tested(&[]), false, false), "nothing tested: gates on");
+    assert!(gates_on(&targets, &tested(&["dyno"]), false, false), "one of two tested: gates on");
+    assert!(
+        !gates_on(&targets, &tested(&["dyno", "pitcrew", "x"]), false, false),
+        "every target tested: installers only"
+    );
+    assert!(
+        gates_on(&targets, &tested(&["dyno", "pitcrew"]), true, false),
+        "--gates forces them on"
+    );
+    assert!(!gates_on(&targets, &tested(&[]), false, true), "--no-gates forces them off");
+    assert!(gates_on(&[], &tested(&["dyno"]), false, false), "no target: unchanged default");
 }
 
 // ---- rule 54 for a member (decision 281) ----
