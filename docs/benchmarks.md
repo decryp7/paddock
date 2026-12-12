@@ -84,6 +84,27 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-12, Dyno's Chromium e2e leg on the dev server and on the production build (feat/e2e-prod-build-all, user decision 389)
+
+- **Commit:** 69bf9e835 plus the change (A/B: `ngServeArgs()` empty, the dev server, against `--configuration production --no-hmr --no-live-reload`; the dev side by a temporary local switch, reverted before the commit)
+- **Machine:** Mac mini M4 Pro, 14 cores, 64 GB, macOS 27.2
+- **Load:** 1-minute load 12.9 to 28.3 at the start of the four runs (A 14.5, B 28.3, dev 19.0, prod 12.9); the machine was shared (agents and CI), so the CPU time is the load-independent figure
+- **Build:** Angular 21 `ng serve` with the app's `development` (default) and `production` configurations; Playwright Chromium, the version the repository pins
+- **Corpus:** Dyno's mock backend (`?mock=`), the 248 specs of shard 1 of 2, 242 passed and 6 skipped in every run
+- **Command:** `cd apps/dyno/app && PW_PORT=4361 npx playwright test --project=chromium --workers=1 --fully-parallel --shard=1/2` (the `e2e` row of `apps/dyno/paddock.ci.json`), through `./dev throttle`; the second pair under `/usr/bin/time -l`
+- **Runs:** 2 pairs, prod then dev then dev then prod (A/B/B/A order, never rebuilt between runs); the leg's wall time and, for the second pair, user plus system CPU of the whole process tree
+- **Numbers:**
+
+  | Measure | Dev server | Production build | Change |
+  |---|---|---|---|
+  | Playwright test time, pair 1 | 10.4 min | 8.2 min | 21% less |
+  | Playwright test time, pair 2 | 10.2 min | 8.2 min | 20% less |
+  | Wall time of the command, pair 2 | 612 s | 492 s | 20% less |
+  | CPU time (user + sys), pair 2 | 916 s (788.6 + 127.7) | 614 s (525.8 + 88.4) | 33% less |
+
+- **CI reference (before only):** run 10161, job 68019 (`app dyno (ubuntu-latest, e2e-1)`, the same shard, the dev server), the Playwright phase 20:50:32 to 21:03:52, 13 min 20 s; one test (`flows.spec.ts:54`, the tray route) took 8.6 s on its first try and 0.5 s on its retry. The CI figure after needs a trial, which waits for train bk (the runners are the bottleneck).
+- **Notes:** the production build is compiled as a whole, where the dev server compiles a route's modules when a test first asks for it (the first-request wait the flake showed; this measurement shows the leg-level effect, not the per-request one). The e2e server printed \"ready after 4.9 s\" in both modes, so that line is not the build time. One server start per run is included in both columns. Not measured: Spotter, Pitcrew and the ui reference apps, the WebKit legs (decision 366's own numbers are in the rule NEW-e2e-wait-on-page-state), a Linux runner.
+
 ### 2026-12-05, the first TestCommand of a test process on Windows (exp/testcommand-first-cost, fix/testkit-toolchain-lookup-once)
 
 - **Question:** why paddock-testkit's tests that make a `TestCommand` took 5 to 8 s (median) on the Windows runner and 0.01 s on macOS

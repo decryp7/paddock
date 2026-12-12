@@ -942,9 +942,10 @@ Status: in force.
 
 NEW-e2e-wait-on-page-state. **An e2e test waits on a state the page exposes (an attribute, a count, an event's effect), never on a rendering update: no
 animation-frame count, no fixed number of ticks; the wait ends at a hang detector set from the leg's measured worst case, written next to it with its
-runs, workers and engine (ER-12); and a WebKit leg serves the production build, without hot reload** (user decision 366, 2026-12-11; ER-12, ER-28, ER-44;
-C71 refuses the frame wait in a spec). The one place is `@decryp7/paddock-e2e`'s `ngServeArgs` (`servers.ts`): a run whose every selected project is a WebKit
-one serves with `--configuration production --no-hmr --no-live-reload`; every other run keeps the dev server. *Why:* on the Linux WebKit leg the dev server
+runs, workers and engine (ER-12); and every e2e leg, Chromium and WebKit, serves the production build, without hot reload** (user decisions 366, 2026-12-11, for WebKit, and 389,
+2026-12-12, for every leg; ER-12, ER-28, ER-44; C71 refuses the frame wait in a spec). The one place is `@decryp7/paddock-e2e`'s `ngServeArgs` (`servers.ts`): every
+run serves with `--configuration production --no-hmr --no-live-reload`, so no module is compiled on its first request (Dyno's tray test took 8.6 s on its first try
+in trial 10161 and 0.5 s on the retry). A failed try keeps its Playwright trace in the leg's results artifact (ci.yml uploads it when the leg fails); `./dev ci trace <run> <test>` fetches it. *Why:* on the Linux WebKit leg the dev server
 applied a theme switch 3.4 to 6.8 s after its click (75 runs, trials 10090, 10098, 10099), so the chart spec's 5 s wait failed on the nightly; the production
 build applies it in 0.19 to 0.74 s (25 runs, trial 10102). The page then renders for about 4 s on Linux (software rendering, not proven) during which
 Playwright's reads wait, so the spec's wait is a measured 30 s detector, not the 5 s default. The earlier instances of waiting on a rendering update are the
