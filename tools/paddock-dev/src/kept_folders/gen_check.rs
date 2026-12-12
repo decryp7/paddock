@@ -6,9 +6,14 @@
 //! `gen check` moves), never one whose worktree is held (locked by a live owner, or a process works in it: [`held`]), until the total
 //! fits or nothing else may go. A held folder counts toward the total, so a container full of live folders is reported, not emptied.
 //! It runs inside `./dev disk clean`, which the disk's self-clean starts when the disk is above 70% (ER-24, ER-62).
+//!
+//! A `merge ready-check` lane goes as one unit (user decision 368): its folder here is removed only under the lane's own lock, taken
+//! without waiting (a run that holds it keeps everything), and the lane's build folders go with it (`<lane>/<workspace>/target`,
+//! [`crate::merge_check::ready_check::scratch::build_folders`]); the checkout stays, and the next run builds it again.
 
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind};
+use crate::merge_check::ready_check::scratch::{self, Hold};
 use crate::safe_remove::{self, ProcessFolders};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -28,6 +33,8 @@ const MEASURE_LIMIT: Duration = Duration::from_secs(120);
 pub struct Folder {
     /// The folder.
     pub path: PathBuf,
+    /// The worktree it serves (its record's link).
+    pub worktree: PathBuf,
     /// Its size in bytes.
     pub bytes: u64,
     /// The record's last use, seconds since the epoch.
@@ -92,6 +99,7 @@ pub fn gather(roots: &[PathBuf], processes: &ProcessFolders) -> Vec<Folder> {
                 last_used,
                 held: held(&worktree, processes),
                 path: e.path(),
+                worktree,
             });
         }
     }
@@ -109,21 +117,68 @@ pub fn enforce(roots: &[PathBuf], cap: u64, dry_run: bool, processes: &ProcessFo
     let mut left = out.total;
     for i in plan(&folders, cap) {
         let f = &folders[i];
+        // A lane is held for the whole removal (`_lane`), so no run starts in it meanwhile; one a run holds is kept whole.
+        let _lane = match scratch::hold(&f.worktree) {
+            Ok(Hold::Held) => {
+                out.kept.push((f.path.clone(), "a `merge ready-check` run holds its lane".into()));
+                continue;
+            }
+            Err(why) => {
+                out.kept.push((
+                    f.path.clone(),
+                    format!("whether a `merge ready-check` run holds its lane is not known ({why})"),
+                ));
+                continue;
+            }
+            Ok(h) => h,
+        };
+        let lane_builds = match &_lane {
+            Hold::Taken(_) => scratch::build_folders(&f.worktree),
+            _ => Vec::new(),
+        };
         if dry_run {
             out.removed.push((f.path.clone(), f.bytes));
             left -= f.bytes;
+            // per-item: one size walk per build folder of the lane (a handful)
+            out.removed.extend(lane_builds.into_iter().map(|b| {
+                let bytes = folder_size(&b, MEASURE_LIMIT).bytes;
+                (b, bytes)
+            }));
             continue;
         }
         match safe_remove::remove_with(&f.path, roots, processes.clone()) {
             Ok(_) => {
                 out.removed.push((f.path.clone(), f.bytes));
                 left -= f.bytes;
+                remove_lane_builds(&f.worktree, lane_builds, &mut out);
+                if matches!(_lane, Hold::Taken(_)) {
+                    // The rest of the lane's unit: its other recorded folders (its `worktree build-dir` folders, its test-tmp folder).
+                    // per-item: one eviction per configured root (one or two)
+                    for root in roots {
+                        let e = super::evict_with(root, &f.worktree, processes.clone());
+                        out.removed.extend(e.removed.into_iter().map(|r| (r.path, r.bytes)));
+                        out.kept.extend(e.kept);
+                    }
+                }
             }
             Err(why) => out.kept.push((f.path.clone(), why)),
         }
     }
     out.still_over = left > cap;
     out
+}
+
+/// The build folders of a lane whose lock the caller holds, with their size; a refusal of the guard is kept with its reason.
+fn remove_lane_builds(lane: &Path, builds: Vec<PathBuf>, out: &mut Outcome) {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    // per-item: one size walk and one removal per build folder of the lane (a handful)
+    for b in builds {
+        let bytes = folder_size(&b, MEASURE_LIMIT).bytes;
+        match safe_remove::remove_under(lane, &b, home.as_deref()) {
+            Ok(_) => out.removed.push((b, bytes)),
+            Err(e) => out.kept.push((b, e.to_string())),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -133,6 +188,7 @@ mod tests {
     fn folder(name: &str, gib: u64, last_used: u64, held: bool) -> Folder {
         Folder {
             path: PathBuf::from(name),
+            worktree: PathBuf::from(format!("wt/{name}")),
             bytes: gib << 30,
             last_used,
             held: held.then(|| "locked by a live owner".to_string()),

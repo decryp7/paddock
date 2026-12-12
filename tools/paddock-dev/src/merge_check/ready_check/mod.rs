@@ -29,7 +29,7 @@
 //! checkouts and merges in flight, not the CPU; the rows' own parallelism is throttle's. The refs and the base are read once for all
 //! branches ([`Spawns`]); each branch costs a fixed number of git starts of its own, plus the worktree tool's.
 
-mod scratch;
+pub mod scratch;
 #[cfg(test)]
 mod tests;
 
@@ -211,6 +211,48 @@ fn run(
     lanes: usize,
     stop: &AtomicBool,
 ) -> Result<(Report, Spawns), CliError> {
+    let repo_root = crate::repo_root::repo_root(root)?;
+    // The dev-targets folder through its one resolver: where the lanes' kept build folders are found to be capped. Unknown: only the
+    // folders inside the lanes are capped, and the run says so.
+    let dev_targets = match crate::places::dev_targets(&repo_root, &|n| std::env::var(n).ok()) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            eprintln!(
+                "::warning::merge ready-check: the dev-targets folder is unknown ({}), so the lanes' build folders outside their checkouts are not capped",
+                e.message
+            );
+            None
+        }
+    };
+    run_capped(
+        Some(&repo_root),
+        names,
+        base,
+        rows,
+        look,
+        ready,
+        lanes,
+        stop,
+        scratch::CAP_BYTES,
+        dev_targets.as_deref(),
+    )
+}
+
+/// [`run`] with the cap of each lane build folder and the dev-targets folder given (the tests'; [`scratch::CAP_BYTES`] and
+/// `places::dev_targets` in production).
+#[allow(clippy::too_many_arguments)]
+fn run_capped(
+    root: Option<&Path>,
+    names: &[String],
+    base: &str,
+    rows: &(dyn StaticGates + Sync),
+    look: &(dyn Look + Sync),
+    ready: &(dyn Readiness + Sync),
+    lanes: usize,
+    stop: &AtomicBool,
+    cap: u64,
+    dev_targets: Option<&Path>,
+) -> Result<(Report, Spawns), CliError> {
     let root = crate::repo_root::repo_root(root)?;
     let step = |why: String, next: &str| CliError::failure(format!("::error::merge ready-check: {why}. Next step: {next}"));
     let repo = Repo::discover(&root).map_err(|e| step(e.to_string(), "run it inside the repository"))?;
@@ -271,6 +313,10 @@ fn run(
                     if let Ok(mut all) = slots.lock() {
                         all[i] = Some(done);
                     }
+                }
+                // The lane is done and still ours: its build folders are cut to their cap before the lock goes (user decision 368).
+                for line in lane.cap_builds(cap, dev_targets) {
+                    eprintln!("{line}");
                 }
             });
         }
