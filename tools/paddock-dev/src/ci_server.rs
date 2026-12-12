@@ -6,6 +6,7 @@
 //! test 300 s and the member audits timed out for everyone). The same refusal stands at the one transport ([`check_url`], called by
 //! `wait::CurlOnce`), which also covers the command-line defaults ([`REAL`] as a clap default). A test sets `GITHUB_SERVER_URL` to
 //! `paddock_testkit::ci_server::url()`.
+use paddock_ci_config::settings::PADDOCK_TEST_RUN;
 
 /// The family's Gitea server.
 pub const REAL: &str = "https://dev.decryptology.net";
@@ -15,7 +16,7 @@ pub const REPO: &str = "decryp7/paddock";
 
 /// The variable `paddock_testkit::TestCommand` gives every child (its `TEST_RUN_VAR`; a unit test below checks they agree): the kit clears
 /// the environment, so the programs a test starts never inherit nextest's own marker.
-pub const TEST_RUN_VAR: &str = "PADDOCK_TEST_RUN";
+pub const TEST_RUN_VAR: &str = PADDOCK_TEST_RUN.name;
 
 /// Whether this process is a test run: a unit test of this crate is a `cfg(test)` build; nextest sets `NEXTEST_RUN_ID`; a plain
 /// `cargo test` sets `RUST_TEST_THREADS` when it is given one; a program a test starts through the kit carries [`TEST_RUN_VAR`].

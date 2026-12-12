@@ -58,7 +58,7 @@ export const COLOR_PRESETS = ['#f2545b', '#e9ae3f', '#3fbf7f', '#3987e5', '#9085
   styles: `
     :host { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; line-height: 0; }
     /* The text is drawn from an attribute so assistive tooling does not read it twice (it is decorative). */
-    .badge-text { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-family: var(--font-mono), monospace; font-weight: 700; line-height: 1; pointer-events: none; }
+    .badge-text { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-family: var(--font-mono), monospace; font-weight: 500; line-height: 1; pointer-events: none; }
     .badge-text::after { content: attr(data-t); }
     /* A ring in the surface colour separates the glyph from what it overlaps (density, runs, other glyphs). */
     .outline { stroke: var(--ring); stroke-width: 1.5; paint-order: stroke; }

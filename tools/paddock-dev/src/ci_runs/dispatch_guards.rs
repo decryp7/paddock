@@ -26,6 +26,7 @@ use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::read_marker;
 use crate::registers::DISPATCH_GUARDS;
+use paddock_ci_config::settings::PADDOCK_DISPATCH_AUDITS;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A guard of `ci dispatch`.
@@ -38,6 +39,9 @@ pub enum Guard {
     /// The repository-wide audits (the member audits and the conformance line) green on the train's head before a dispatch (user,
     /// 2026-11-25): 4 of 8 red train rounds were audits that failed only on the merged train.
     TrainAudits,
+    /// Not a dispatch guard but a landing's (user decision 359): `ci landing-held` holds a train while the newest scheduled nightly on
+    /// main is red and a red job has no fix branch ([`super::nightly_hold`]). Its mode is kept in the same register.
+    RedNightly,
 }
 
 impl Guard {
@@ -47,12 +51,13 @@ impl Guard {
             Guard::FailedFirst => "failed-first",
             Guard::GreenMain => "green-main",
             Guard::TrainAudits => "train-audits",
+            Guard::RedNightly => "red-nightly",
         }
     }
 
     /// The guard of a name.
     pub fn parse(name: &str) -> Option<Guard> {
-        [Guard::FailedFirst, Guard::GreenMain, Guard::TrainAudits]
+        [Guard::FailedFirst, Guard::GreenMain, Guard::TrainAudits, Guard::RedNightly]
             .into_iter()
             .find(|g| g.name() == name)
     }
@@ -63,6 +68,8 @@ impl Guard {
             Guard::FailedFirst => "--full-anyway",
             Guard::GreenMain => "--red-main-anyway",
             Guard::TrainAudits => "--audits-anyway",
+            // A landing has no override: a red job is released by its fix branch (`./dev ci nightly-ack`).
+            Guard::RedNightly => "(none: ./dev ci nightly-ack <job> --fix-branch <branch>)",
         }
     }
 }
@@ -89,7 +96,7 @@ pub fn recorded(text: &str, guard: Guard) -> Result<Option<u64>, String> {
         .ok_or_else(|| format!("{DISPATCH_GUARDS} has no [first_green] table"))?;
     if let Some(k) = table.keys().find(|k| Guard::parse(k).is_none()) {
         return Err(format!(
-            "{DISPATCH_GUARDS}: first_green.{k} is not a guard (failed-first, green-main, train-audits)"
+            "{DISPATCH_GUARDS}: first_green.{k} is not a guard (failed-first, green-main, train-audits, red-nightly)"
         ));
     }
     match table.get(guard.name()) {
@@ -292,7 +299,7 @@ pub fn checkout(root: &std::path::Path) -> Result<Checkout, String> {
 /// Runs the audit rows in `root` through this program (or `PADDOCK_DISPATCH_AUDITS`, a test's stand-in): its exit code and the last
 /// lines it printed. Bounded like the member gate (each row has its own cap; this bound only ends a hang of the gate itself).
 pub fn run_audits(root: &std::path::Path) -> AuditRun {
-    let program = match std::env::var_os("PADDOCK_DISPATCH_AUDITS") {
+    let program = match std::env::var_os(PADDOCK_DISPATCH_AUDITS.name) {
         Some(p) => std::path::PathBuf::from(p),
         None => crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}"))?,
     };
@@ -793,18 +800,18 @@ pub fn failed_jobs(jobs: &[TimedJob]) -> Vec<String> {
 
 /// Whether a finished nightly measured anything: a job other than its gates ran to a success or a failure (a night the gate skipped
 /// measured nothing: main unchanged since the last green nightly, or a train in CI).
-fn measured(jobs: &[TimedJob]) -> bool {
+pub(super) fn measured(jobs: &[TimedJob]) -> bool {
     jobs.iter()
         .filter(|j| !j.name.starts_with("gate") && !j.name.starts_with("installers gate"))
         .any(|j| matches!(j.outcome, JobOutcome::Passed | JobOutcome::Failed))
 }
 
 /// How many pages of 50 runs the readers look through at most.
-const PAGES: u32 = 4;
+pub(super) const PAGES: u32 = 4;
 /// How many finished nightlies that measured nothing are passed over at most.
-const SKIPPED_NIGHTS: usize = 10;
+pub(super) const SKIPPED_NIGHTS: usize = 10;
 
-fn on_branch(r: &RunInfo, branch: &str) -> bool {
+pub(super) fn on_branch(r: &RunInfo, branch: &str) -> bool {
     r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref()) == branch
 }
 

@@ -106,10 +106,11 @@ test.describe('native feel', () => {
     expect(dropped).toEqual([true, true, true]);
   });
 
-  test('uses the OS UI font and shows focus rings for the keyboard only', async ({ page }) => {
+  test('uses the family font and shows focus rings for the keyboard only', async ({ page }) => {
+    // The family's one bundled sans on every OS (user decision 354), loaded from @decryp7/paddock-ui's fonts.css.
     const font = await page.evaluate(() => getComputedStyle(document.body).fontFamily);
-    expect(font).toContain('system-ui');
-    expect(font).not.toContain('Inter');
+    expect(font).toMatch(/^Inter\b/);
+    expect(await page.evaluate(() => document.fonts.check('13px Inter'))).toBe(true);
     await page.getByRole('link', { name: /Models/ }).first().click();
     const mouseOutline = await page.getByRole('tab', { name: 'Library' }).evaluate((el) => getComputedStyle(el).outlineStyle);
     expect(mouseOutline).toBe('none');

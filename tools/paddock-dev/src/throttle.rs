@@ -4,6 +4,7 @@
 //! (`pre_push`), `./dev gen check`, `./dev ci run` and `./dev wait` share these, so all of them queue for the same slot. The part that
 //! builds the `throttle` binary when none is on PATH is [`crate::heavy_tool`].
 
+use paddock_ci_config::settings::{PADDOCK_HEAVY, PADDOCK_QUEUE_STALL, PADDOCK_TEST_THROTTLE_OFF, PADDOCK_THROTTLE};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -35,6 +36,15 @@ pub const CAP_GRACE: Duration = Duration::from_secs(STACK_CAPTURE_LIMIT.as_secs(
 /// longest gap seen; a holder that really runs longer is ended by its own row cap, which is the owner's guard, not this wait's.
 pub const QUEUE_STALL: Duration = Duration::from_secs(30 * 60);
 
+/// How long a step's wait for the heavy slot may go without the queue making progress: `PADDOCK_QUEUE_STALL` (seconds, at least 1) or
+/// [`QUEUE_STALL`]. The push gate and `./dev gen check` read it here.
+pub fn queue_stall(env: &HashMap<String, String>) -> Duration {
+    env.get(PADDOCK_QUEUE_STALL.name)
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|s| *s >= 1)
+        .map_or(QUEUE_STALL, Duration::from_secs)
+}
+
 /// The most steps seen waiting in heavy's queue at once: the longest queue in heavy's activity log, 2026-11-14 to 2026-11-21 ("position 7
 /// of 13"; docs/benchmarks.md, "Pre-push heavy queue progress gaps").
 const QUEUE_LENGTH_SEEN: u64 = 13;
@@ -52,11 +62,11 @@ pub const WAIT_BACKSTOP: Duration = Duration::from_secs(2 * QUEUE_LENGTH_SEEN * 
 pub const LOCK_TAKEN: &str = " holds the lock (pid ";
 
 /// The variable that, with `PADDOCK_THROTTLE=off`, lets a test run a heavy gate without the slot.
-pub const TEST_THROTTLE_OFF: &str = "PADDOCK_TEST_THROTTLE_OFF";
+pub const TEST_THROTTLE_OFF: &str = PADDOCK_TEST_THROTTLE_OFF.name;
 
 /// The value of `PADDOCK_THROTTLE`, else of the old name `PADDOCK_HEAVY` (accepted until the settings that set it are changed).
 pub fn throttle_override(env: &HashMap<String, String>) -> Option<&String> {
-    env.get("PADDOCK_THROTTLE").or_else(|| env.get("PADDOCK_HEAVY"))
+    env.get(PADDOCK_THROTTLE.name).or_else(|| env.get(PADDOCK_HEAVY.name))
 }
 
 /// The command that puts a heavy step through the machine-wide slot (ER-24): `PADDOCK_THROTTLE` as given, else `throttle` on PATH (the
@@ -90,6 +100,43 @@ pub fn with_priority(prefix: &[String], train: bool) -> Vec<String> {
     out.push("--high".into());
     out.extend_from_slice(&prefix[2..]);
     out
+}
+
+/// `prefix` (the `throttle run <agent> --` command) with the priority lane and the limits (`hang`: throttle's `--stall`, for a long row).
+/// Only our own `throttle` has them: a `PADDOCK_THROTTLE` of someone else's, or `heavy.sh`, is returned unchanged.
+pub fn with_throttle_flags(
+    prefix: &[String],
+    priority: bool,
+    queue_stall: Duration,
+    run_max: Duration,
+    hang: Option<Duration>,
+) -> Vec<String> {
+    let ours = crate::throttle::is_ours(prefix);
+    if !ours {
+        return prefix.to_vec();
+    }
+    let mut flags: Vec<String> = Vec::new();
+    if priority {
+        flags.push("--high".into());
+    }
+    flags.extend([
+        "--queue-stall".into(),
+        flag_secs(queue_stall),
+        "--run-max".into(),
+        flag_secs(run_max),
+    ]);
+    if let Some(h) = hang {
+        flags.extend(["--stall".into(), flag_secs(h)]);
+    }
+    let mut out = prefix[..2].to_vec();
+    out.extend(flags);
+    out.extend_from_slice(&prefix[2..]);
+    out
+}
+
+/// A limit as `throttle` takes it: whole seconds, at least 1.
+fn flag_secs(d: Duration) -> String {
+    format!("{}", d.as_secs().max(1))
 }
 
 /// `prefix` (our `throttle run <agent> --`) with `name` as the agent: a step's own name, so its lines in a log are told from any other

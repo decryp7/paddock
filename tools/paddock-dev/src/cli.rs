@@ -316,6 +316,15 @@ struct ReadyCheckArgs {
     /// What the branches are merged into.
     #[arg(long, default_value = "origin/main")]
     base: String,
+    /// Who the rows are for: `train` when an integrator runs it (the rows go before normal waiters in the queue; decision 386).
+    #[arg(long, value_enum, default_value_t = crate::priority::Priority::Normal)]
+    priority: crate::priority::Priority,
+    /// The longest a lane is waited for when every one is held by another run (decision 386); the wait always ends.
+    #[arg(long, default_value = "1h", value_name = "DURATION")]
+    max: String,
+    /// The longest the dispatch of a branch's apps-on trial waits for a busy runner (decision 387).
+    #[arg(long, default_value = "30m", value_name = "DURATION")]
+    trial_max: String,
     /// The repository (default: the folder containing .git, found from the current folder).
     #[arg(long)]
     root: Option<PathBuf>,
@@ -581,6 +590,7 @@ enum CiCommand {
     /// Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in
     /// docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, the queue's or an
     /// integrator's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured.
+    /// With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error.
     FixItems(ci_runs::FixItemsArgs),
     /// The cache keys of the last runs that no job ever saved, read from the `cache-report:` lines of the job logs (ADR 0115).
     /// Report-only (exit 0) unless `--fail-on-never-saved` (5); no report line in the window exits 6, check broken.
@@ -619,6 +629,10 @@ enum CiCommand {
     /// Records a dispatch guard's first green use (failed-first, green-main) in docs/ci-dispatch-guards.toml, which switches it from
     /// report-only to blocking (ER-41). Refuses a run that is not a green train run dispatched through `ci dispatch`.
     GuardRecord(ci_runs::GuardRecordArgs),
+    /// Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red
+    /// nightly holds trains' landings until each red job has one or a later nightly is green (user decision 359). The branch must be
+    /// pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read.
+    NightlyAck(ci_runs::NightlyAckArgs),
 }
 
 #[derive(Subcommand)]
@@ -1150,6 +1164,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::GuardRecord(a),
         } => ci_runs::guard_record(&a),
+        Command::Ci {
+            command: CiCommand::NightlyAck(a),
+        } => ci_runs::nightly_ack(&a),
         Command::Wait(a) => wait::command(&a),
         Command::Throttle(a) => heavy_cmd::command(&a),
         Command::ThrottleInstall(a) => heavy_install::command(&a),
@@ -1299,6 +1316,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
                 branches: &a.branches,
                 list: a.list.as_deref(),
                 base: &a.base,
+                priority: a.priority,
+                max: &a.max,
+                trial_max: &a.trial_max,
             },
         ),
         Command::Merge {

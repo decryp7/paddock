@@ -301,6 +301,23 @@ describe('FlameChart', () => {
     expect(all(f, '.frames tbody tr.sel')).toHaveLength(1);
   });
 
+  it('draws again when the page\'s fonts finish loading, so canvas text takes the theme\'s font', async () => {
+    const fonts = Object.assign(new EventTarget(), { ready: Promise.resolve() });
+    Object.defineProperty(document, 'fonts', { value: fonts, configurable: true });
+    try {
+      const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext);
+      const f = mount();
+      await f.whenStable();
+      const before = getContext.mock.calls.length;
+      fonts.dispatchEvent(new Event('loadingdone'));
+      f.detectChanges();
+      await f.whenStable();
+      expect(getContext.mock.calls.length).toBeGreaterThan(before);
+    } finally {
+      delete (document as { fonts?: unknown }).fonts;
+    }
+  });
+
   it('exposes the drawing width', () => {
     const f = mount();
     expect(f.componentInstance.widthPx()).toBe(800);

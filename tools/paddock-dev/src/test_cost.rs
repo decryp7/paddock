@@ -28,6 +28,7 @@
 //! records its first green CI run on the real tree by run id fills [`ENFORCED_PROFILES`].
 //! `ci test-cost` exits 0 unless `--fail-on-findings`.
 
+use paddock_ci_config::settings::PADDOCK_TEST_COST_REPORT;
 use std::path::{Path, PathBuf};
 
 /// A cost class.
@@ -145,7 +146,7 @@ pub fn judge_with(class: Class, get: &dyn Fn(&str) -> Option<String>, enforcing:
 
 /// The variable naming the report file a CI step reads (`ci test-cost --report`). Unset, the report goes under the cargo build folder
 /// of the nextest run: `<target>/nextest/test-cost/<NEXTEST_RUN_ID>.jsonl`, one file per nextest run, so runs never mix.
-pub const REPORT_ENV: &str = "PADDOCK_TEST_COST_REPORT";
+pub const REPORT_ENV: &str = PADDOCK_TEST_COST_REPORT.name;
 
 /// Where this process's charges are recorded: [`REPORT_ENV`], else the cargo build folder nextest ran from (the nearest ancestor of
 /// `NEXTEST_BIN_EXE_paddock-dev` with cargo's `CACHEDIR.TAG`), else nowhere.

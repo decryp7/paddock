@@ -9,24 +9,9 @@ const DEMO = `http://localhost:${e2ePort('SHELL_DEMO_PORT', 4301)}`;
 const OUT = `${process.cwd()}/docs/screenshots`;
 const common = { outDir: OUT, clock: 'paused' as const };
 
-/**
- * The documentation runs resolve the mono face to a real monospace: headless Chromium has no `ui-monospace` and falls back to
- * Courier, which is not what the product shows (the apps' WebViews resolve it to SF Mono, Cascadia or Consolas).
- */
-const mono = async (page: Page): Promise<void> => {
-  await page.addInitScript(() => {
-    document.addEventListener('DOMContentLoaded', () => {
-      const style = document.createElement('style');
-      style.textContent = ":root:root { --pd-font-mono: Menlo, 'DejaVu Sans Mono', 'Liberation Mono', monospace; }";
-      document.head.append(style);
-    });
-  });
-};
-
-/** `captureDocScreens` with the shared options and the mono face. */
-function doc(options: Omit<DocScreensOptions, 'outDir' | 'clock'> & { readonly clock?: DocScreensOptions['clock']; readonly monoFace?: boolean }): void {
-  const { monoFace, ...rest } = options;
-  captureDocScreens({ ...common, ...rest, prepare: async (page, theme) => { if (monoFace) await mono(page); await options.prepare?.(page, theme); } });
+/** `captureDocScreens` with the shared options. The mono face is the bundled JetBrains Mono (user decision 354), the same on every machine. */
+function doc(options: Omit<DocScreensOptions, 'outDir' | 'clock'> & { readonly clock?: DocScreensOptions['clock'] }): void {
+  captureDocScreens({ ...common, ...options });
 }
 
 // ---- the component gallery: each section of each accent, the two full pages, the density comparison --------------------
@@ -63,7 +48,7 @@ const sectionScreens = (sections: readonly string[]): DocScreen[] =>
 doc({ appSelector: 'pd-card', screens: sectionScreens(SECTIONS.filter((s) => s !== 'path-text')) });
 
 // The path-text sections need the real mono face (headless Chromium has none for ui-monospace and draws Courier).
-doc({ appSelector: 'pd-card', monoFace: true, screens: sectionScreens(['path-text']) });
+doc({ appSelector: 'pd-card', screens: sectionScreens(['path-text']) });
 
 doc({
   layout: 'flat',

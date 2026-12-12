@@ -26,7 +26,7 @@ key = "the folder name; git's worktree list and the owner map name the owner"
 lock = "git's worktree lock (the owner note) and the owner map's file lock, held while a worktree is added, claimed or dropped"
 owner = "./dev worktree (owner record kind worktree)"
 cap = "none per worktree; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB"
-eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); never --force"
+eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); a locked one too when its owner's session is proven gone (the lock note's `session=<pid>@<start>`, paddock_proc identity) or unknown for 7+ days AND its HEAD is on a remote, it is clean, has no stash and no process inside (user decision 380, 2026-12-11: 215 of 235 were locked); `./dev disk clean` runs the same release first; never --force"
 per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs", "tools/paddock-dev/src/merge_check/ready_check/mod.rs"]
 
@@ -37,10 +37,9 @@ shared_by = "one worktree (its `./dev gen check` and generator checks)"
 key = "the worktree: its folder name and a hash of its resolved path (kept_folders::worktree_key), so a tree of another age never meets this tree's build.rs outputs (cargo's mtime check, train ai)"
 lock = "cargo's own build lock for one build; one worktree runs its generators one at a time through throttle's heavy slot"
 owner = "dev:gen-check (owner record kind build, link = the worktree)"
-cap = ""
-eviction = "./dev worktree drop and clean remove it through the owner record; ./dev disk clean finds it once the worktree is gone (container gen-check)"
+cap = "200 GiB for the whole container (kept_folders::gen_check::CAP_BYTES; user decision 380, 2026-12-11: 654 GiB in 59 folders, median 5.5 GiB, largest 51 GiB; docs/benchmarks.md, \"gen-check cap\")"
+eviction = "./dev worktree drop and clean remove it through the owner record; ./dev disk clean finds it once the worktree is gone (container gen-check) and, above the cap, removes the least recently used folder (the record's last_used) first, never one whose worktree is locked by a live owner or has a process inside (gen_check::enforce)"
 per_worktree = true
-gap = "no size limit: the folder grows with the generators' crates until its worktree is dropped (measured in the commit that adds this entry)"
 sites = ["tools/paddock-dev/src/generators/run.rs"]
 
 [[entry]]

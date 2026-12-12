@@ -2,6 +2,7 @@
    Components keep only their own layout in their styles; anything reused lives in these partials. */
 
 @use '@angular/cdk' as cdk;
+@use 'sass:string';
 @use '@angular/material' as mat;
 @use 'styles/tokens';
 @use 'styles/base';
@@ -13,7 +14,7 @@
 
 /* Material's base tokens (shapes, sizes, typography) for the few Material components; colours follow color-scheme. */
 html {
-  @include mat.theme((color: (theme-type: color-scheme, primary: mat.$orange-palette), typography: system-ui, density: 0));
+  @include mat.theme((color: (theme-type: color-scheme, primary: mat.$orange-palette), typography: (plain-family: string.unquote('var(--pd-font-sans)'), brand-family: string.unquote('var(--pd-font-sans)')), density: 0));
 }
 
 /* Material's system tokens, mapped onto Pitcrew's so the few Material components follow both themes. */

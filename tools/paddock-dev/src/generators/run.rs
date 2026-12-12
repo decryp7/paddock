@@ -3,6 +3,7 @@
 //! entry requires, a timeout.
 
 use super::registry::{Cost, Generator};
+use paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR;
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, Unmeasured, measure};
 use paddock_proc::{Limits, command, run_bounded};
 use std::collections::HashMap;
@@ -78,7 +79,8 @@ pub struct Spec<'a> {
 
 /// Starts programs; faked in tests.
 pub trait Runner: Sync {
-    /// Runs `argv` in `dir`, ending it after `limit` (the wait for the slot counts).
+    /// Runs `argv` in `dir`, ending it after `limit` of run time: a heavy one's wait for the slot does not count (it is bounded by the
+    /// queue's own stall limit), except through a slot wrapper that is not our `throttle`, which cannot tell its wait from its run.
     fn run(&self, dir: &Path, argv: &[String], limit: Duration, spec: &Spec) -> Ran;
     /// Whether `path` exists (the `requires` of an entry).
     fn exists(&self, path: &Path) -> bool;
@@ -218,7 +220,11 @@ impl Real {
     /// The root the kept build folders live under: `PADDOCK_DEV_TARGET_DIR`, else the first of `./dev disk`'s configured roots that
     /// exists; refused under `$HOME` (ER-14).
     fn build_root(&self) -> Result<PathBuf, String> {
-        let configured = self.env.get("PADDOCK_DEV_TARGET_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
+        let configured = self
+            .env
+            .get(PADDOCK_DEV_TARGET_DIR.name)
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
         let base = configured
             .or_else(|| self.default_roots.iter().find(|r| r.is_dir()).cloned())
             .ok_or("there is no build-folder root: set PADDOCK_DEV_TARGET_DIR (generator builds never go inside the worktree or under ~, and not onto a disk that is not configured)")?;
@@ -243,6 +249,15 @@ pub(super) fn ran_from(o: &paddock_proc::Output, heavy: bool) -> Ran {
     let text = format!("{}\n{}", o.stderr_text(), o.stdout_text());
     match o.outcome {
         paddock_proc::Outcome::Exited(status) => {
+            if heavy && status.code() == Some(paddock_throttle::exit::RUN_LIMIT) && text.contains("run limit: ") {
+                return Ran::TimedOut;
+            }
+            if heavy
+                && status.code() == Some(paddock_throttle::exit::QUEUE_LIMIT)
+                && let Some(who) = crate::throttle::stall_line_holder(&text)
+            {
+                return Ran::SlotWait(format!("the queue made no progress, held by {who}"));
+            }
             if heavy && matches!(status.code(), Some(75 | 78)) && text.contains("throttle ") {
                 return Ran::Unavailable(format!(
                     "throttle gave no slot (status {}): {}",
@@ -271,11 +286,13 @@ impl Runner for Real {
             Err(why) => return Ran::Unavailable(why),
         };
         let mut full: Vec<String> = Vec::new();
+        // The outer bound of the process: the run's guard, plus the wait for the slot when our `throttle` bounds the two apart.
+        let mut outer = limit;
         if spec.heavy {
             // The same resolver as the push gate; a heavy built from the tree goes into the configured root, not the checkout.
             let mut env = self.env.clone();
             if let Ok(root) = self.build_root() {
-                env.entry("PADDOCK_DEV_TARGET_DIR".into())
+                env.entry(PADDOCK_DEV_TARGET_DIR.name.into())
                     .or_insert_with(|| root.display().to_string());
             }
             match crate::heavy_tool::throttle_command_for(
@@ -285,6 +302,22 @@ impl Runner for Real {
                 &self.built_throttle,
                 limit,
             ) {
+                // Our `throttle` gets the guard as its run limit (`--run-max`, counted from the slot taken) and bounds the wait apart
+                // (`--queue-stall`: a queue that makes no progress), as the push gate does: the guard is a hang detector for run time
+                // only (ER-12, ER-43). Counted from the start of the wait, it ended generators that queued past it and never ran
+                // (feat/charts-round-10: publish-dry-run waited 1850 s for the slot, then ran in 9 s). The process bound is then only
+                // the backstop of the wait ([`crate::throttle::WAIT_BACKSTOP`]). Another wrapper takes none of these flags: the guard
+                // bounds it from its start, as before.
+                Ok(prefix) if crate::throttle::is_ours(&prefix) => {
+                    full.extend(crate::throttle::with_throttle_flags(
+                        &prefix,
+                        self.priority.is_train(),
+                        crate::throttle::queue_stall(&self.env),
+                        limit,
+                        None,
+                    ));
+                    outer = limit + crate::throttle::WAIT_BACKSTOP + Duration::from_secs(60);
+                }
                 Ok(prefix) => full.extend(crate::throttle::with_priority(&prefix, self.priority.is_train())),
                 Err(why) => return Ran::Unavailable(format!("no machine-wide heavy slot: {why}")),
             }
@@ -324,7 +357,7 @@ impl Runner for Real {
         } else {
             cmd.env("CARGO_TARGET_DIR", &target);
         }
-        match run_bounded(cmd, Limits::new(limit).max_output(1 << 22).stop_on_cap()) {
+        match run_bounded(cmd, Limits::new(outer).max_output(1 << 22).stop_on_cap()) {
             Ok(o) => ran_from(&o, spec.heavy),
             Err(e) => Ran::Unavailable(e.to_string()),
         }
@@ -348,7 +381,13 @@ fn tail(text: &str) -> String {
 /// What a tool says when it could not run at all (a missing module, command, subcommand or test target, a build that does not
 /// compile), which is not drift: the check did not look.
 pub fn broken_tool(text: &str) -> Option<&'static str> {
+    // Ordered: the first sign found wins. A missing prerequisite comes before "could not compile", because cargo prints both when the
+    // link of a crate fails for want of it (decision 356: ts-debrief-wire said "does not compile" when libduckdb was missing).
     const SIGNS: [(&str, &str); 11] = [
+        (
+            "library 'duckdb' not found",
+            "libduckdb is not set up; run `./dev worktree ready --needs libduckdb`",
+        ),
         ("ERR_MODULE_NOT_FOUND", "a Node module is missing; run `npm ci`"),
         ("Cannot find module", "a Node module is missing; run `npm ci`"),
         ("command not found", "a program is not installed"),
@@ -358,10 +397,6 @@ pub fn broken_tool(text: &str) -> Option<&'static str> {
         ("could not compile", "the code does not compile"),
         ("no test target named", "the test target does not exist"),
         ("did not match any packages", "the package does not exist"),
-        (
-            "library 'duckdb' not found",
-            "libduckdb is not set up; run `./dev worktree ready --needs libduckdb`",
-        ),
         ("error: unexpected argument", "the command line is wrong"),
     ];
     SIGNS.iter().find(|(sign, _)| text.contains(sign)).map(|(_, why)| *why)
@@ -548,8 +583,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
                 Ran::Exited { code, tail, text } => classify_failure(g, code, &tail, &text),
                 Ran::Unavailable(why) => not(why),
                 Ran::SlotWait(who) => not(format!(
-                    "it waited {} s, the hang guard, for the machine-wide heavy slot and never started ({who}); run it again when the machine is quieter",
-                    limit(g.cost).as_secs()
+                    "it never got the machine-wide heavy slot ({who}); run it again when the machine is quieter"
                 )),
                 Ran::TimedOut => not(format!("it did not finish within {} s and was ended", limit(g.cost).as_secs())),
                 Ran::OutputCap => not("it wrote more output than the cap (4 MiB) and was ended".into()),
@@ -576,8 +610,7 @@ fn build_failed(ran: Ran) -> Option<String> {
         )),
         Ran::Unavailable(why) => Some(format!("the build phase could not start: {why}")),
         Ran::SlotWait(who) => Some(format!(
-            "the build phase waited {} s, its hang guard, for the machine-wide heavy slot and never started ({who}); run it again when the machine is quieter",
-            build_limit().as_secs()
+            "the build phase never got the machine-wide heavy slot ({who}); run it again when the machine is quieter"
         )),
         Ran::TimedOut => Some(format!(
             "the build phase did not finish within {} s, its own bound, and was ended. Next: build it once by hand to see why",
@@ -599,6 +632,17 @@ mod tests {
         assert!(broken_tool("error: no test target named `shell`").is_some());
         assert!(broken_tool("error: no such command: `hakari`").is_some());
         assert_eq!(broken_tool("messages.xlf is stale"), None);
+    }
+
+    /// Decision 356: a link that fails for a missing libduckdb also prints `could not compile`; the answer names the prerequisite and the
+    /// command that makes it, never "the code does not compile" (seen: ts-debrief-wire in a worktree without libduckdb).
+    #[test]
+    fn a_missing_libduckdb_is_named_as_the_prerequisite_even_when_cargo_says_it_could_not_compile() {
+        let cargo = "  = note: ld: library 'duckdb' not found\nerror: could not compile `debrief-store` (lib) due to 1 previous error";
+        assert_eq!(
+            broken_tool(cargo),
+            Some("libduckdb is not set up; run `./dev worktree ready --needs libduckdb`")
+        );
     }
 
     #[test]

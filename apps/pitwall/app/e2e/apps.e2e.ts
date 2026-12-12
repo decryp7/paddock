@@ -33,16 +33,16 @@ test.describe('apps and keys', () => {
     await page.getByRole('button', { name: /Spotter/ }).first().click();
     const usage = page.locator('pw-app-usage');
     await expect(usage.getByRole('heading', { name: 'Usage over time' })).toBeVisible();
-    await expect(usage.locator('pw-echart canvas').first()).toBeVisible();
+    await expect(usage.locator('pd-chart canvas').first()).toBeVisible();
     await expect(usage.getByRole('list', { name: 'Limits and how much of each is used' })).toContainText('Tokens per day');
     await expect(usage.getByRole('progressbar', { name: 'Tokens per day' })).toBeVisible();
     await expect(usage.locator('table.recent tbody tr').first()).toBeVisible();
 
     await usage.getByRole('radio', { name: '30d' }).click();
     await expect(usage.getByRole('radio', { name: '30d' })).toHaveAttribute('aria-checked', 'true');
-    await expect(usage.locator('pw-echart')).toHaveAttribute('aria-label', /the last 30 days/);
+    await expect(usage.locator('pd-chart [role=img]')).toHaveAttribute('aria-label', /the last 30 days/);
     await usage.getByRole('radio', { name: 'Peak memory' }).click();
-    await expect(usage.locator('pw-echart')).toHaveAttribute('aria-label', /Peak memory of Spotter/);
+    await expect(usage.locator('pd-chart [role=img]')).toHaveAttribute('aria-label', /Peak memory of Spotter/);
   });
 
   test('saving a memory share limit shows it in the limits list', async ({ page }) => {
@@ -63,7 +63,7 @@ test.describe('apps and keys', () => {
     await openApp(page, '/');
     const card = page.locator('pw-usage-card');
     await expect(card.getByRole('heading', { name: 'Usage by app' })).toBeVisible();
-    await expect(card.locator('pw-echart canvas')).toBeVisible();
+    await expect(card.locator('pd-chart canvas')).toBeVisible();
     await card.getByRole('radio', { name: '7d' }).click();
     await card.getByRole('link', { name: 'Spotter' }).click();
     await expect(page.getByRole('heading', { name: 'Spotter', level: 2 })).toBeVisible();

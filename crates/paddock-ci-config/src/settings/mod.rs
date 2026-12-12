@@ -50,6 +50,16 @@ impl Vars for Layered<'_> {
     }
 }
 
+/// Sets the declared variable `d` for a child process: the one way a tool writes a `PADDOCK_*` name into a child's environment, by its
+/// declaration and never by a string literal (C175). The value is the caller's.
+pub fn set_in_child<'c>(
+    cmd: &'c mut std::process::Command,
+    d: &Decl,
+    value: impl AsRef<std::ffi::OsStr>,
+) -> &'c mut std::process::Command {
+    cmd.env(d.name, value)
+}
+
 /// Why a declared variable cannot be read: one sentence that names the variable and what it should hold, never the value of a
 /// secret.
 #[derive(Debug, Clone, PartialEq, Eq)]

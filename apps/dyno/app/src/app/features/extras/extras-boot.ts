@@ -3,7 +3,7 @@ import { PdTable, type PdColumn } from '@decryp7/paddock-ui/table';
 import type { BootStep } from '../../core/api.types';
 import { ThemeService } from '../../core/theme';
 import { AsyncState } from '../../shared/async-state';
-import { Chart } from '../../shared/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { formatDayTime, formatSeconds } from '../../shared/format';
 import { Icon } from '../../shared/icon';
 import { ExtrasStore } from '../../state/extras.store';
@@ -13,7 +13,7 @@ import { EXTRAS_STYLES } from './extras-styles';
 /** How long the last start-up took, how recent boots compare, and what slowed the last one. */
 @Component({
   selector: 'dy-extras-boot',
-  imports: [AsyncState, Chart, Icon, PdTable],
+  imports: [AsyncState, PdChart, Icon, PdTable],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <dy-async [loaded]="!!data()" [error]="store.boot().error" what="start-up information" [rows]="5" (retry)="store.loadBoot()">
@@ -33,7 +33,7 @@ import { EXTRAS_STYLES } from './extras-styles';
           @if (hasChart()) {
             <section class="card chartcard" aria-label="Recent boots">
               <h2 class="sec">Time until the system was up <span class="faint muted">seconds, last {{ b.boots.length }} boots</span></h2>
-              <dy-chart [options]="option()" label="Seconds until the system was up for each recent boot, starting at 0" />
+              <pd-chart class="dy-fit" [showTitle]="false" [height]="null" animation="first" [option]="option()" label="Seconds until the system was up for each recent boot, starting at 0" />
             </section>
           }
 

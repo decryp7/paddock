@@ -43,6 +43,6 @@ describe('shared state as contributions (M1)', () => {
     expect(keys('summary').at(-1)).toBe('testValue');
     expect(keys('full')).toEqual([...keys('full').filter((k) => k !== 'testValue'), 'testValue']);
     expect(keys('full').slice(0, 3)).toEqual(['query', 'selected', 'jump']);
-    expect(keys('display')).toEqual(['theme', 'scheme', 'uiFont', 'timezone', 'lifecycle', 'dateFormat', 'density', 'sourceColors']);
+    expect(keys('display')).toEqual(['theme', 'scheme', 'timezone', 'lifecycle', 'dateFormat', 'density', 'sourceColors']);
   });
 });
